@@ -1,5 +1,5 @@
 /**
- * Failure dialogs for the page process and the web-host child.
+ * Failure dialogs for the page process and the local backend connector.
  *
  * Titles, bodies, and button labels are assembled here from the page catalog (`desktop.*`). The
  * main process only shows the result. The reload button loads the host address again; the other
@@ -8,16 +8,13 @@
 import type { Locale } from "@amazme/web/locale";
 import { errorCodeCopy } from "@amazme/web/errors";
 import { translate, type MessageKey } from "@amazme/web/strings";
-import type { HostExitDetail, HostStartupFailure } from "./host.ts";
+import type { HostStartupFailure } from "./host.ts";
 
 /** Chromium `net::ERR_ABORTED`. A load the page itself replaced, or a window tearing down. */
 const ERR_ABORTED = -3;
 
-/** How many trailing output lines a host dialog keeps. The supervisor's buffer is the other bound. */
-export const HOST_DIALOG_TAIL_LINES = 12;
-
-/** Cap on the tail actually placed in the dialog, so one long line cannot fill the box. */
-export const HOST_DIALOG_TAIL_CHARS = 4_000;
+/** Cap on the diagnostic message placed in the dialog box. */
+export const HOST_DIALOG_DETAIL_CHARS = 4_000;
 
 const RENDER_REASONS = {
 	"clean-exit": "desktop.render.reason.clean-exit",
@@ -44,14 +41,10 @@ export type RenderFailure =
 			readonly validatedURL: string;
 	  };
 
-/**
- * A host failure the dialog can explain. `message` is the supervisor's own sentence for
- * failures that are not an exit code. `tail` is the raw bounded stdout/stderr buffer.
- */
+/** A host connection or startup failure that the desktop shell can explain. */
 export type HostFailure =
 	| HostStartupFailure
-	| { readonly kind: "startup-error"; readonly message: string; readonly tail: string }
-	| ({ readonly kind: "unexpected-exit" } & HostExitDetail);
+	| { readonly kind: "startup-error"; readonly message: string };
 
 export interface RenderDialogCopy {
 	readonly title: string;
@@ -65,7 +58,7 @@ export interface HostDialogCopy {
 	readonly title: string;
 	readonly message: string;
 	readonly detail: string;
-	/** The only button quits the app. The dialog has already decided the host is gone. */
+	/** The only button quits the app. The dialog has already decided the host is unavailable. */
 	readonly buttons: readonly [string];
 }
 
@@ -143,32 +136,17 @@ export function shouldPresentRenderFailure(quitting: boolean, failure: RenderFai
 	return !isIntentionalLoadAbort(failure.errorCode, failure.errorDescription);
 }
 
-/** The trailing lines of a host output buffer, empty when the child produced nothing. */
-export function visibleOutputTail(tail: string): string {
-	const normalized = tail.replace(/\r\n/gu, "\n").replace(/\r/gu, "\n").trim();
+function boundedDiagnostic(message: string): string {
+	const normalized = message.replace(/\r\n/gu, "\n").replace(/\r/gu, "\n").trim();
 	if (normalized.length === 0) return "";
-	const lines = normalized.split("\n");
-	const kept = lines.slice(-HOST_DIALOG_TAIL_LINES);
-	let omitted = kept.length < lines.length;
-	let body = kept.join("\n");
-	if (body.length > HOST_DIALOG_TAIL_CHARS) {
-		body = body.slice(-HOST_DIALOG_TAIL_CHARS);
-		omitted = true;
-	}
-	return omitted ? `...\n${body}` : body;
+	return normalized.length > HOST_DIALOG_DETAIL_CHARS
+		? `...\n${normalized.slice(-HOST_DIALOG_DETAIL_CHARS)}`
+		: normalized;
 }
 
 function renderReason(locale: Locale, reason: string): string {
 	const key = Object.hasOwn(RENDER_REASONS, reason) ? RENDER_REASONS[reason as keyof typeof RENDER_REASONS] : undefined;
 	return key === undefined ? translate(locale, "desktop.render.reason.unknown") : translate(locale, key);
-}
-
-function shownCode(locale: Locale, code: number | null): string {
-	return code === null ? translate(locale, "desktop.host.none") : String(code);
-}
-
-function shownSignal(locale: Locale, signal: string | null): string {
-	return signal === null || signal.length === 0 ? translate(locale, "desktop.host.none") : signal;
 }
 
 /** Reload / quit copy for a page-process failure. `detail` is the URL, or empty. */
@@ -199,66 +177,24 @@ function hostCopy(
 	locale: Locale,
 	titleKey: MessageKey,
 	messageKey: MessageKey,
-	values: Record<string, string> | undefined,
-	tail: string,
+	diagnostic: string,
 ): HostDialogCopy {
-	const visible = visibleOutputTail(tail);
+	const visible = boundedDiagnostic(diagnostic);
 	return {
 		title: translate(locale, titleKey),
-		message: translate(locale, messageKey, values),
+		message: translate(locale, messageKey),
 		detail: visible.length > 0 ? visible : translate(locale, "desktop.host.noOutput"),
 		buttons: [translate(locale, "desktop.dialog.quit")],
 	};
 }
 
-function startupDiagnostic(failure: { readonly message: string; readonly tail: string }): string {
-	return [failure.message, failure.tail].filter((value) => value.trim().length > 0).join("\n");
-}
-
-/** Quit-only copy: the kind selects localized prose; generated/raw diagnostics stay in bounded detail. */
+/** Quit-only copy: the kind selects localized prose; connector diagnostics stay in bounded detail. */
 export function hostFailureCopy(locale: Locale, failure: HostFailure): HostDialogCopy {
 	switch (failure.kind) {
 		case "spawn-error":
-			return hostCopy(
-				locale,
-				"desktop.host.spawn.title",
-				"desktop.host.spawn.message",
-				undefined,
-				startupDiagnostic(failure),
-			);
-		case "exit-before-ready":
-			return hostCopy(
-				locale,
-				"desktop.host.early.title",
-				"desktop.host.early.message",
-				{ code: shownCode(locale, failure.code), signal: shownSignal(locale, failure.signal) },
-				failure.tail,
-			);
-		case "readiness-timeout":
-			return hostCopy(
-				locale,
-				"desktop.host.timeout.title",
-				"desktop.host.timeout.duration",
-				{ timeoutMs: String(failure.timeoutMs) },
-				startupDiagnostic(failure),
-			);
-		case "invalid-output":
+			return hostCopy(locale, "desktop.host.spawn.title", "desktop.host.spawn.message", failure.message);
 		case "startup-error":
-			return hostCopy(
-				locale,
-				"desktop.host.invalid.title",
-				"desktop.host.invalid.message",
-				undefined,
-				startupDiagnostic(failure),
-			);
-		case "unexpected-exit":
-			return hostCopy(
-				locale,
-				"desktop.host.crashed.title",
-				"desktop.host.crashed.message",
-				{ code: shownCode(locale, failure.code), signal: shownSignal(locale, failure.signal) },
-				failure.tail,
-			);
+			return hostCopy(locale, "desktop.host.invalid.title", "desktop.host.invalid.message", failure.message);
 		default: {
 			const exhaustive: never = failure;
 			return exhaustive;

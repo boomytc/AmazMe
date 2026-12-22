@@ -1,10 +1,9 @@
 /**
  * Which host and page failures are errors, and which are the app going away.
  * Hiding a window does not set this flag. Only an actual quit or an unrecoverable host failure
- * suppresses the renderer and child-exit diagnostics that follow teardown.
+ * suppresses the renderer diagnostics that follow teardown.
  */
 import { shouldPresentRenderFailure, type HostFailure, type RenderFailure } from "./dialogs.ts";
-import type { HostExitDetail } from "./host.ts";
 
 export interface LoadFailureInput {
 	readonly errorCode: number;
@@ -19,10 +18,9 @@ export interface ShellPorts {
 }
 
 export interface ShellController {
-	/** Normal quit: the quit path, or the dialog's quit button. A host exit after this is expected. */
+	/** Normal quit: the quit path, or the dialog's quit button. */
 	applicationWillQuit(): void;
 	readonly quitting: boolean;
-	hostExited(detail: HostExitDetail): void;
 	startupFailed(failure: HostFailure): void;
 	renderProcessGone(details: { readonly reason: string; readonly exitCode: number }): void;
 	didFailLoad(input: LoadFailureInput): void;
@@ -43,14 +41,6 @@ export function createShellController(ports: ShellPorts): ShellController {
 		},
 		get quitting() {
 			return quitting;
-		},
-		hostExited(detail) {
-			reportHost({
-				kind: "unexpected-exit",
-				code: detail.code,
-				signal: detail.signal,
-				tail: detail.tail,
-			});
 		},
 		startupFailed(failure) {
 			reportHost(failure);

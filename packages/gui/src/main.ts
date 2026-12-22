@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PAGE_DIRECTORY } from "@amazme/web/assets";
+import type { Locale } from "@amazme/web/locale";
 import {
 	app,
 	BrowserWindow,
@@ -12,9 +13,12 @@ import {
 	shell,
 	Tray,
 	type Event as ElectronEvent,
+	type IpcMainEvent,
+	type IpcMainInvokeEvent,
 	type MessageBoxOptions,
 } from "electron";
-import { desktopLocale, readDesktopDocumentLanguage } from "./locale.ts";
+import { attentionOnPendingApprovals } from "./attention.ts";
+import { desktopLocale, parseDesktopLocale } from "./locale.ts";
 import { closeDialogCopy, hostFailureCopy, lifecycleErrorCopy, renderDialogRecovery, renderFailureCopy, type HostFailure, type RenderFailure } from "./dialogs.ts";
 import { createHostConnection, type HostStartupFailure, type HostSupervisor } from "./host.ts";
 import { PythonDesktopApi } from "./desktop-api.ts";
@@ -25,7 +29,6 @@ import { isAllowedNavigation, isExternalUrl, isHostPageDocument } from "./naviga
 import { createShellController, type ShellController } from "./shell.ts";
 import { desktopDataDirectory } from "./data-directory.ts";
 import { withWindowTarget, type WindowAddress } from "./deep-link.ts";
-import { attentionOnTitle } from "./title.ts";
 import { trayMenuTemplate } from "./tray.ts";
 import { translate } from "@amazme/web/strings";
 import { readControlToken, requirePythonBackend } from "./python-backend.ts";
@@ -33,6 +36,7 @@ import { readControlToken, requirePythonBackend } from "./python-backend.ts";
 const APP_NAME = "AmazMe";
 const APP_ICON = join(PAGE_DIRECTORY, "app-icon.png");
 const TRAY_ICON = fileURLToPath(new URL("../assets/tray-icon.png", import.meta.url));
+const STORAGE_PARTITION = "persist:amazme";
 app.setName(APP_NAME);
 const SMOKE = process.env.AMAZME_GUI_SMOKE === "1";
 app.setPath("userData", desktopDataDirectory(process.env));
@@ -51,12 +55,11 @@ const SMOKE_EXPRESSION = `({
 let host: HostSupervisor | undefined;
 /** The host URL without a deep link: what a new window opens. */
 let hostPageUrl: string | undefined;
-/** Open windows. Each has its own in-memory storage partition and its own session selection. */
+/** Open windows sharing the profile's persistent storage partition. */
 const windows = new Set<BrowserWindow>();
 const pageUrls = new Map<number, string>();
-const readiedWindows = new Set<number>();
 const windowPending = new Map<number, number>();
-let nextWindowPartition = 0;
+let cachedLocale: Locale | undefined;
 let showingDialog = false;
 let deferredHost: HostFailure | undefined;
 /** AMAZME_GUI_SESSION opens one conversation without changing the shared last-selection file. */
@@ -83,19 +86,23 @@ function shutdownHost(): Promise<void> {
 	return host.shutdown();
 }
 
-async function currentLocale() {
+function systemLanguages(): readonly string[] {
 	const preferred = app.getPreferredSystemLanguages();
+	if (preferred.length > 0) return preferred;
 	const system = app.getLocale();
-	const languages = preferred.length > 0 ? preferred : system.length > 0 ? [system] : [];
-    const preference = await desktopApi.localePreference().catch(() => undefined);
-	const current = liveWindow();
-	let documentLanguage: unknown;
-	// Constant read from the owned page, not a new renderer capability or arbitrary IPC execution.
-	const pageUrl = current === undefined ? undefined : pageUrls.get(current.id);
-	if (current !== undefined && pageUrl !== undefined && readiedWindows.has(current.id) && isHostPageDocument(current.webContents.getURL(), pageUrl)) {
-		documentLanguage = await readDesktopDocumentLanguage(() => current.webContents.executeJavaScript("document.documentElement.lang"));
-	}
-	return desktopLocale(preference, languages, documentLanguage);
+	return system.length > 0 ? [system] : [];
+}
+
+function currentLocale(): Locale {
+	cachedLocale ??= desktopLocale(undefined, systemLanguages());
+	return cachedLocale;
+}
+
+function updateCachedLocale(next: Locale): void {
+	if (cachedLocale === next) return;
+	cachedLocale = next;
+	refreshApplicationMenu();
+	if (tray !== undefined) refreshTrayMenu();
 }
 
 function liveWindows(): BrowserWindow[] {
@@ -108,6 +115,15 @@ function liveWindow(): BrowserWindow | undefined {
 	if (focused !== null && windows.has(focused) && !focused.isDestroyed()) return focused;
 	const open = liveWindows();
 	return open.find((candidate) => candidate.isVisible()) ?? open[0];
+}
+
+function verifiedSenderWindow(event: IpcMainEvent | IpcMainInvokeEvent): BrowserWindow | undefined {
+	const current = liveWindows().find((candidate) => candidate.webContents === event.sender);
+	if (current === undefined) return undefined;
+	const pageUrl = pageUrls.get(current.id);
+	if (pageUrl === undefined || event.senderFrame !== current.webContents.mainFrame) return undefined;
+	if (!isHostPageDocument(current.webContents.getURL(), pageUrl)) return undefined;
+	return current;
 }
 
 function totalPendingApprovals(): number {
@@ -124,10 +140,10 @@ function showWindow(): void {
 	current.focus();
 }
 
-/** The application menu carries the two session actions the shell can perform for the page. */
-async function refreshApplicationMenu(): Promise<void> {
+/** The application menu carries the session actions the shell can perform for the page. */
+function refreshApplicationMenu(): void {
 	try {
-		const locale = await currentLocale();
+		const locale = currentLocale();
 		const send = (action: "new-session" | "settings") => {
 			const current = liveWindow();
 			if (current === undefined || current.isDestroyed()) return;
@@ -150,7 +166,7 @@ async function refreshApplicationMenu(): Promise<void> {
 }
 
 /** Window close is reversible while the tray exists; leaving is a separate, confirmed action. */
-async function refreshTrayMenu(): Promise<void> {
+function refreshTrayMenu(): void {
 	if (SMOKE) return;
 	try {
 		if (tray === undefined) {
@@ -161,7 +177,7 @@ async function refreshTrayMenu(): Promise<void> {
 			tray.on("click", showWindow);
 			tray.on("double-click", showWindow);
 		}
-		const locale = await currentLocale();
+		const locale = currentLocale();
 		const pending = totalPendingApprovals();
 		tray.setToolTip(pending > 0 ? `${APP_NAME} · ${pending}` : APP_NAME);
 		tray.setContextMenu(Menu.buildFromTemplate(trayMenuTemplate(locale, {
@@ -173,13 +189,11 @@ async function refreshTrayMenu(): Promise<void> {
 	}
 }
 
-ipcMain.handle("amazme:pick-directories", async event => {
-	const current = liveWindows().find((candidate) => candidate.webContents === event.sender);
-	const pageUrl = current === undefined ? undefined : pageUrls.get(current.id);
-	if (!current || pageUrl === undefined || event.senderFrame !== current.webContents.mainFrame
-		|| !isHostPageDocument(current.webContents.getURL(), pageUrl) || notices.quitting) return [];
+ipcMain.handle("amazme:pick-directories", async (event) => {
+	const current = verifiedSenderWindow(event);
+	if (current === undefined || notices.quitting) return [];
 	const pending = folderPicker ??= (async () => {
-		const locale = await currentLocale();
+		const locale = currentLocale();
 		if (current.isDestroyed() || notices.quitting) return [];
 		const result = await dialog.showOpenDialog(current, {
 			title: translate(locale, "project.folders"), buttonLabel: translate(locale, "project.chooseFolder"),
@@ -196,10 +210,24 @@ ipcMain.handle("amazme:pick-directories", async event => {
  */
 ipcMain.on("amazme:set-window-background", (event, value: unknown) => {
 	if (typeof value !== "string" || !/^#[0-9a-fA-F]{6}$/u.test(value)) return;
-	const sender = event.sender;
-	const target = BrowserWindow.fromWebContents(sender);
-	if (target === null || target.isDestroyed() || event.senderFrame !== sender.mainFrame) return;
+	const target = verifiedSenderWindow(event);
+	if (target === undefined) return;
 	target.setBackgroundColor(value);
+});
+
+ipcMain.on("amazme:set-pending-approvals", (event, value: unknown) => {
+	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) return;
+	const target = verifiedSenderWindow(event);
+	if (target === undefined || notices.quitting) return;
+	applyPendingApprovals(target, value);
+});
+
+ipcMain.on("amazme:set-locale", (event, value: unknown) => {
+	const next = parseDesktopLocale(value);
+	if (next === undefined) return;
+	const target = verifiedSenderWindow(event);
+	if (target === undefined || notices.quitting) return;
+	updateCachedLocale(next);
 });
 
 /** A hidden window cannot parent a modal. Show it before the dialog so the buttons are reachable. */
@@ -252,24 +280,20 @@ function finishLifecycleDialog(): void {
 }
 
 function logHostFailure(failure: HostFailure): void {
-	if (failure.kind === "unexpected-exit" || failure.kind === "exit-before-ready") {
-		console.error(`desktop host exited (${failure.kind}, code ${String(failure.code)}, signal ${String(failure.signal)})`);
-		return;
-	}
 	console.error(`desktop host failed (${failure.kind}): ${failure.message}`);
 }
 
 /** Leaving a failed desktop never stops a shared Host. */
 function leaveAfterHostFailure(): void {
-    if (notices.quitting) return;
-    notices.applicationWillQuit();
-    app.exit(1);
+	if (notices.quitting) return;
+	notices.applicationWillQuit();
+	app.exit(1);
 }
 
 function beginHostDialog(failure: HostFailure): void {
 	showingDialog = true;
 	revealWindow();
-	void currentLocale().then((locale) => ask(boxOptions(hostFailureCopy(locale, failure), 0)))
+	void ask(boxOptions(hostFailureCopy(currentLocale(), failure), 0))
 		.catch((error: unknown) => {
 			console.error(error instanceof Error ? error.message : String(error));
 		})
@@ -314,7 +338,7 @@ function presentRenderFailure(failure: RenderFailure): void {
 	if (showingDialog || notices.quitting) return;
 	showingDialog = true;
 	revealWindow();
-	void currentLocale().then((locale) => ask(boxOptions(renderFailureCopy(locale, failure), 1))).then(
+	void ask(boxOptions(renderFailureCopy(currentLocale(), failure), 1)).then(
 		(response) => {
 			finishRenderDialog(response);
 		},
@@ -327,13 +351,13 @@ function presentRenderFailure(failure: RenderFailure): void {
 
 notices = createShellController({ presentHostFailure, presentRenderFailure });
 
-async function lifecycleBox(options: () => Promise<MessageBoxOptions>, cancelId: number, target?: BrowserWindow): Promise<{ readonly response: number; readonly checkboxChecked: boolean }> {
+async function lifecycleBox(options: () => MessageBoxOptions, cancelId: number, target?: BrowserWindow): Promise<{ readonly response: number; readonly checkboxChecked: boolean }> {
 	if (SMOKE) return { response: cancelId, checkboxChecked: false };
 	if (target !== undefined && !target.isDestroyed()) target.show();
 	else showWindow();
 	showingDialog = true;
 	try {
-		const requested = await options();
+		const requested = options();
 		const parent = target !== undefined && !target.isDestroyed() ? target : liveWindow();
 		return parent === undefined ? await dialog.showMessageBox(requested) : await dialog.showMessageBox(parent, requested);
 	} catch (error: unknown) {
@@ -350,8 +374,8 @@ lifecycle = createDesktopLifecycle<BrowserWindow>({
 	readActivity: () => desktopApi.activity(),
 	savePreferences: value => desktopApi.savePreferences(value),
 	confirmClose: async target => {
-		const result = await lifecycleBox(async () => {
-			const copy = closeDialogCopy(await currentLocale());
+		const result = await lifecycleBox(() => {
+			const copy = closeDialogCopy(currentLocale());
 			return {
 				type: "question", title: copy.title, message: copy.message, detail: copy.detail,
 				buttons: [...copy.buttons], defaultId: 0, cancelId: 2, noLink: true,
@@ -365,8 +389,8 @@ lifecycle = createDesktopLifecycle<BrowserWindow>({
 	},
 
 	reportError: async (kind: LifecycleError) => {
-		const result = await lifecycleBox(async () => {
-			const copy = lifecycleErrorCopy(await currentLocale(), kind);
+		const result = await lifecycleBox(() => {
+			const copy = lifecycleErrorCopy(currentLocale(), kind);
 			return {
 				type: "warning", title: copy.title, message: copy.message, detail: copy.detail,
 				buttons: [...copy.buttons], defaultId: 0, cancelId: 1, noLink: true,
@@ -384,42 +408,33 @@ lifecycle = createDesktopLifecycle<BrowserWindow>({
 	releaseQuit: () => app.quit(),
 });
 
-/**
- * The page title is the only signal. Electron still applies it. A rise from no pending approvals
- * to some, while this window is in the background, flashes the frame. The flash stops on focus,
- * and also when the count returns to none before then.
- */
 function updateApprovalIndicators(): void {
 	const pending = totalPendingApprovals();
 	app.dock?.setBadge(pending > 0 ? String(pending) : "");
-	void refreshTrayMenu();
+	if (tray !== undefined) refreshTrayMenu();
 }
 
-function watchPendingApprovals(target: BrowserWindow): void {
-	let pending = 0;
-	target.on("focus", () => {
-		target.flashFrame(false);
-	});
-	target.on("closed", () => {
-		windowPending.delete(target.id);
-		updateApprovalIndicators();
-	});
-	target.webContents.on("page-title-updated", (_event, title: string) => {
-		// A hidden window cannot flash, so a rise also raises a system notification.
-		const attention = attentionOnTitle(pending, title, target.isFocused(), target.isVisible());
-		if (attention.flash !== undefined) target.flashFrame(attention.flash);
-		if (attention.notify) void announceApprovals(title, attention.pending, target);
-		pending = attention.pending;
-		windowPending.set(target.id, attention.pending);
-		updateApprovalIndicators();
-	});
+function clearWindowPending(windowId: number): void {
+	const previous = windowPending.get(windowId) ?? 0;
+	windowPending.delete(windowId);
+	if (previous > 0) updateApprovalIndicators();
+}
+
+function applyPendingApprovals(target: BrowserWindow, count: number): void {
+	const previous = windowPending.get(target.id) ?? 0;
+	const attention = attentionOnPendingApprovals(previous, count, target.isFocused(), target.isVisible());
+	if (attention.flash !== undefined) target.flashFrame(attention.flash);
+	if (attention.notify) announceApprovals(target.getTitle() || APP_NAME, attention.pending, target);
+	if (attention.pending === 0) windowPending.delete(target.id);
+	else windowPending.set(target.id, attention.pending);
+	if (attention.pending !== previous) updateApprovalIndicators();
 }
 
 /** One notification per rise; clicking it brings that window back with the approval in front. */
-async function announceApprovals(title: string, count: number, target: BrowserWindow): Promise<void> {
+function announceApprovals(title: string, count: number, target: BrowserWindow): void {
 	if (SMOKE || !Notification.isSupported()) return;
 	try {
-		const locale = await currentLocale();
+		const locale = currentLocale();
 		const notification = new Notification({
 			title: translate(locale, "desktop.notify.pending", { count: String(count) }),
 			body: title,
@@ -445,7 +460,6 @@ async function openWindow(pageUrl: string, target: WindowAddress = {}): Promise<
 	hostPageUrl ??= pageUrl;
 	const addressed = withWindowTarget(pageUrl, target);
 	const origin = new URL(addressed).origin;
-	nextWindowPartition += 1;
 	const created = new BrowserWindow({
 		width: 1440,
 		height: 920,
@@ -467,55 +481,49 @@ async function openWindow(pageUrl: string, target: WindowAddress = {}): Promise<
 			nodeIntegration: false,
 			sandbox: true,
 			webSecurity: true,
-			// A window is its own tab: drafts and last selection stay out of the other windows.
-			partition: `amazme-window-${nextWindowPartition}`,
+			// Persist UI layout, preferences, and input history under the profile's userData directory.
+			partition: STORAGE_PARTITION,
 		},
 	});
 	windows.add(created);
 	pageUrls.set(created.id, addressed);
-	void refreshApplicationMenu();
 	created.on("closed", () => {
 		windows.delete(created);
 		pageUrls.delete(created.id);
-		readiedWindows.delete(created.id);
+		clearWindowPending(created.id);
+	});
+	created.on("focus", () => {
+		created.flashFrame(false);
 	});
 	// `close` is before the renderer is torn down, so a render-process-gone from that teardown
 	// already sees the quitting flag and does not dialog.
-	created.on("focus", () => {
-		void refreshTrayMenu();
-		void refreshApplicationMenu();
-	});
 	created.on("close", (event) => {
 		if (lifecycle.allowQuit()) return;
 		event.preventDefault();
 		void lifecycle.requestClose(created);
 	});
-	watchPendingApprovals(created);
-	let contextMenuRequest = 0;
 	created.webContents.on("context-menu", (_event, params) => {
-		const request = ++contextMenuRequest;
-		void currentLocale().then((locale) => {
-			if (request !== contextMenuRequest || created.isDestroyed() || notices.quitting || showingDialog) return;
-			const template = editMenuTemplate(params, locale);
-			if (template.length === 0) return;
-			Menu.buildFromTemplate(
-				template.map((item) => ({ role: item.role, label: item.label, enabled: item.enabled })),
-			).popup({ window: created });
-		}).catch((error: unknown) => console.error(error instanceof Error ? error.message : String(error)));
+		if (created.isDestroyed() || notices.quitting || showingDialog) return;
+		const template = editMenuTemplate(params, currentLocale());
+		if (template.length === 0) return;
+		Menu.buildFromTemplate(
+			template.map((item) => ({ role: item.role, label: item.label, enabled: item.enabled })),
+		).popup({ window: created });
 	});
-	created.webContents.on("did-start-loading", () => { readiedWindows.delete(created.id); });
-	created.webContents.on("did-finish-load", () => { readiedWindows.add(created.id); });
+	created.webContents.on("did-start-loading", () => {
+		clearWindowPending(created.id);
+	});
 	created.webContents.on("render-process-gone", (_event, details) => {
-		readiedWindows.delete(created.id);
+		clearWindowPending(created.id);
 		notices.renderProcessGone(details);
 	});
 	created.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
 		notices.didFailLoad({ errorCode, errorDescription, validatedURL, isMainFrame });
 	});
-	created.webContents.on("will-navigate", (event, target) => {
-		if (isAllowedNavigation(target, origin)) return;
+	created.webContents.on("will-navigate", (event, targetUrl) => {
+		if (isAllowedNavigation(targetUrl, origin)) return;
 		event.preventDefault();
-		if (isExternalUrl(target)) void shell.openExternal(target);
+		if (isExternalUrl(targetUrl)) void shell.openExternal(targetUrl);
 	});
 	created.webContents.setWindowOpenHandler(({ url }) => {
 		if (isExternalUrl(url)) void shell.openExternal(url);
@@ -529,11 +537,11 @@ async function openWindow(pageUrl: string, target: WindowAddress = {}): Promise<
 	}
 	if (created.isDestroyed() || notices.quitting) return;
 	created.show();
-	await refreshTrayMenu();
+	if (tray === undefined) refreshTrayMenu();
 	if (!SMOKE) return;
 	const marker: unknown = await created.webContents.executeJavaScript(SMOKE_EXPRESSION);
 	if (typeof marker !== "object" || marker === null) throw new Error("Invalid desktop smoke marker");
-	process.stdout.write(`desktop smoke: ${created.webContents.getURL()} ${JSON.stringify({ ...marker, desktopLocale: await currentLocale() })}\n`);
+	process.stdout.write(`desktop smoke: ${created.webContents.getURL()} ${JSON.stringify({ ...marker, desktopLocale: currentLocale() })}\n`);
 	if (process.env.AMAZME_GUI_SMOKE_HOLD === "1") return;
 	notices.applicationWillQuit();
 	await shutdownHost();
@@ -544,18 +552,21 @@ async function boot(): Promise<void> {
 	app.dock?.setIcon(APP_ICON);
 	const pythonExecutable = requirePythonBackend(process.env.AMAZME_PYTHON_BACKEND);
 	const cwd = hostWorkingDirectory(process.env, process.cwd());
-    host = createHostConnection({
-        executable: pythonExecutable, cwd, env: process.env,
-        ...(readinessTimeout() === undefined ? {} : { readinessTimeoutMs: readinessTimeout() }),
-        onStartupFailure: failure => { startupFailure = failure; },
-    });
-    const pageUrl = await host.start();
-    const connection = host.connection();
-    if (connection === undefined) throw new Error("local_host_unavailable");
-    pythonProfile = connection.profilePath;
-    pythonWebToken = connection.webToken;
-    selectedWorkspace = connection.workspace;
-    if (pythonWebToken === readControlToken(pythonProfile)) throw new Error("desktop control token is not distinct");
+	host = createHostConnection({
+		executable: pythonExecutable, cwd, env: process.env,
+		...(readinessTimeout() === undefined ? {} : { readinessTimeoutMs: readinessTimeout() }),
+		onStartupFailure: failure => { startupFailure = failure; },
+	});
+	const pageUrl = await host.start();
+	const connection = host.connection();
+	if (connection === undefined) throw new Error("local_host_unavailable");
+	pythonProfile = connection.profilePath;
+	pythonWebToken = connection.webToken;
+	selectedWorkspace = connection.workspace;
+	if (pythonWebToken === readControlToken(pythonProfile)) throw new Error("desktop control token is not distinct");
+	const savedLocale = await desktopApi.localePreference().catch(() => undefined);
+	cachedLocale = desktopLocale(savedLocale, systemLanguages());
+	refreshApplicationMenu();
 	const namedSession = deepLinkSession?.trim();
 	await openWindow(pageUrl, pythonWindow(namedSession ? { sessionId: namedSession, workspace: selectedWorkspace } : { workspace: selectedWorkspace }));
 }
@@ -599,7 +610,6 @@ async function initializeDesktop(): Promise<void> {
 		const failure: HostFailure = startupFailure ?? {
 			kind: "startup-error",
 			message,
-			tail: host?.tail() ?? "",
 		};
 		notices.startupFailed(failure);
 	});
