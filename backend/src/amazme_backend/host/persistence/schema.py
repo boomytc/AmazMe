@@ -1,9 +1,75 @@
 import sqlite3
+from pathlib import Path
 
 from amazme_backend.contracts.execution import ProcessLease
 from amazme_backend.host.persistence.owner import PersistenceOwner
-from amazme_backend.platform.sqlite_schema import require_schema
+from amazme_backend.platform.sqlite_schema import Migration, quick_validate_schema
 from amazme_backend.shared.errors import BackendError
+
+SCHEMA_VERSION = 3
+_TERMINAL_REQUEST_STATUSES = ("succeeded", "failed", "cancelled", "unknown")
+
+
+def _count_session_pending(session_db: Path) -> int:
+    conn = sqlite3.connect(session_db.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        terminal_slots = ",".join("?" for _ in _TERMINAL_REQUEST_STATUSES)
+        pending = {
+            str(row[0])
+            for row in conn.execute(
+                f"SELECT id FROM requests WHERE status NOT IN ({terminal_slots})",
+                _TERMINAL_REQUEST_STATUSES,
+            )
+        }
+        pending.update(
+            str(row[0])
+            for row in conn.execute(
+                "SELECT json_extract(payload,'$.request_id') FROM effects "
+                "WHERE NOT json_extract(payload,'$.reconciled') OR NOT json_extract(payload,'$.resource_clean')"
+            )
+        )
+        pending.update(
+            str(row[0]) for row in conn.execute("SELECT request_id FROM resolutions WHERE result=''")
+        )
+        return len(pending)
+    finally:
+        conn.close()
+
+
+def _migrate_v2_to_v3(db: sqlite3.Connection) -> None:
+    """新增 pending_tasks 并按磁盘上未归档会话的真实待处理任务数精准回填。"""
+    db.execute("ALTER TABLE sessions ADD COLUMN pending_tasks INTEGER NOT NULL DEFAULT 0")
+    main_file = ""
+    for row in db.execute("PRAGMA database_list"):
+        if str(row[1]) == "main":
+            main_file = str(row[2] or "")
+            break
+    if not main_file:
+        return
+    profile_dir = Path(main_file).parent
+    for (session_id,) in db.execute("SELECT id FROM sessions WHERE archived=0").fetchall():
+        session_db = profile_dir / "sessions" / str(session_id) / "session.sqlite"
+        if not session_db.is_file() or session_db.stat().st_size == 0:
+            continue
+        try:
+            pending = _count_session_pending(session_db)
+        except (sqlite3.Error, OSError):
+            # 会话库异常时保守标为 1，交由启动后 task_activity 兜底核验。
+            pending = 1
+        if pending > 0:
+            db.execute("UPDATE sessions SET pending_tasks=? WHERE id=?", (pending, str(session_id)))
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(
+        from_version=2,
+        to_version=3,
+        description="为 sessions 表新增 pending_tasks 列并回填未归档会话的活跃任务数",
+        apply=_migrate_v2_to_v3,
+    ),
+)
+
+_CORE_TABLES = ("control", "hosts", "services", "sessions", "deliveries")
 
 SCHEMA = """
 BEGIN IMMEDIATE;
@@ -37,7 +103,8 @@ CREATE TABLE IF NOT EXISTS sessions(
     workspace TEXT NOT NULL DEFAULT 'primary',
     create_digest TEXT NOT NULL DEFAULT '',
     branch_ready INTEGER NOT NULL DEFAULT 1,
-    empty_draft INTEGER NOT NULL DEFAULT 0
+    empty_draft INTEGER NOT NULL DEFAULT 0,
+    pending_tasks INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS session_removals(
     session TEXT PRIMARY KEY,
@@ -191,7 +258,7 @@ CREATE TABLE IF NOT EXISTS session_create_aliases(
     digest TEXT NOT NULL,
     session TEXT NOT NULL
 );
-PRAGMA user_version=2;
+PRAGMA user_version=3;
 INSERT OR IGNORE INTO control(id,epoch) VALUES(1,0);
 INSERT OR IGNORE INTO plugin_package_revision(id,revision) VALUES(1,0);
 INSERT OR IGNORE INTO mcp_config_revision(id,revision) VALUES(1,0);
@@ -200,10 +267,24 @@ COMMIT;
 
 
 def preflight(db: sqlite3.Connection) -> None:
-    require_schema(db, SCHEMA)
+    """轻量 O(1) 开库校验：检查版本号、核心表与 DDL 哈希，不跑全库扫描。"""
+    quick_validate_schema(
+        db,
+        expected_version=SCHEMA_VERSION,
+        schema=SCHEMA,
+        required_tables=_CORE_TABLES,
+    )
     if db.execute("SELECT 1 FROM control WHERE id=1").fetchone() is None:
         raise BackendError("storage_incomplete", status=503)
 
+
+def verify_integrity(db: sqlite3.Connection) -> None:
+    """按需完整诊断校验。"""
+    preflight(db)
+    if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise BackendError("storage_corrupt", status=503)
+    if db.execute("PRAGMA foreign_key_check").fetchone():
+        raise BackendError("storage_corrupt", status=503)
 
 
 async def initialize(self: PersistenceOwner, instance: str, lease: ProcessLease) -> int:

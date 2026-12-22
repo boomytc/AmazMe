@@ -166,7 +166,6 @@ from amazme_backend.interfaces.http.transport import (
     MEDIA_BODY_BYTES,
     app_factory,
 )
-from amazme_backend.interfaces.rpc import RpcCall, handle_rpc
 from amazme_backend.interfaces.web.boot import boot_document
 from amazme_backend.platform.resources import frontend_directory, package_resource
 from amazme_backend.shared.errors import BackendError
@@ -176,7 +175,6 @@ def application(owner: Host) -> FastAPI:
     app = app_factory(
         body_limits={
             "/api/v1/sessions/[a-f0-9]{32}/submissions": MEDIA_BODY_BYTES,
-            "/api/v1/rpc": MEDIA_BODY_BYTES,
             "/api/v1/import": DOCUMENT_BODY_BYTES,
             "/api/v1/mcp-configuration": CONFIG_BODY_BYTES,
             "/api/v1/sessions/[a-f0-9]{32}/mcp(?:-configuration)?": CONFIG_BODY_BYTES,
@@ -732,10 +730,6 @@ def application(owner: Host) -> FastAPI:
             raise BackendError("stale_client_binding")
         owner.sessions.release_attachment(session, identity)
         return {"detached": True}
-
-    @app.post("/api/v1/rpc")
-    async def rpc(value: RpcCall) -> dict[str, object]:
-        return await handle_rpc(owner, value)
 
     @app.get("/api/v1/plugin-packages")
     async def plugin_packages() -> PluginPackages:

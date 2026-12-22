@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import JsonValue
 
 from amazme_backend.contracts.plugins import PluginReply, PluginTool
+from amazme_backend.execution.sandbox import SandboxMode
 from amazme_backend.execution.services import ServiceProcess
 from amazme_backend.shared.errors import BackendError
 
@@ -88,8 +89,31 @@ class PluginClient:
         self.buffer = bytearray(remaining)
         return PluginReply.model_validate_json(raw)
 
-    async def load(self, entry: str, digest: str, config: dict[str, str], session_id: str, workspace: str) -> PluginReply:
-        await self.send({'entry':entry, 'digest':digest, 'config':config, 'session_id':session_id, 'workspace':workspace})
+    async def load(
+        self,
+        entry: str,
+        digest: str,
+        config: dict[str, str],
+        session_id: str,
+        workspace: str,
+        *,
+        profile_dir: str = "",
+        writable_paths: list[str] | None = None,
+        sandbox_mode: SandboxMode = "best_effort",
+    ) -> PluginReply:
+        payload: dict[str, object] = {
+            'entry': entry,
+            'digest': digest,
+            'config': config,
+            'session_id': session_id,
+            'workspace': workspace,
+            'sandbox_mode': sandbox_mode,
+        }
+        if profile_dir:
+            payload['profile_dir'] = profile_dir
+        if writable_paths:
+            payload['writable_paths'] = list(writable_paths)
+        await self.send(payload)
         reply = await asyncio.wait_for(self.read(), 15)
         if reply.phase == 'ready':
             self.tools = reply.tools

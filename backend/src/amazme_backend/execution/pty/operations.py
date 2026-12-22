@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
-import os
 import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,6 +26,7 @@ from amazme_backend.execution.native import (
 )
 from amazme_backend.execution.processes import ProcessReservation
 from amazme_backend.execution.pty.client import PtyClient
+from amazme_backend.execution.sandbox import default_sandbox_mode
 from amazme_backend.execution.services import ServiceProcess
 from amazme_backend.shared.errors import BackendError
 from amazme_backend.workspaces.paths import PRIMARY
@@ -105,7 +105,17 @@ class TerminalOperations:
                 client = PtyClient(process.sock)
                 self.clients[value.terminal_id] = client
                 await self.owner.db.call(lambda db: db.execute("UPDATE terminals SET permitted=1 WHERE id=?", (value.terminal_id,)), write=True)
-                await asyncio.to_thread(client.permit, value.command, os.getuid(), os.getgid(), value.cols, value.rows, location)
+                writable_paths = [location, *(str(path) for _, path in self.owner.queries.load_grants())]
+                await asyncio.to_thread(
+                    client.permit,
+                    value.command,
+                    value.cols,
+                    value.rows,
+                    location,
+                    profile_dir=str(self.owner.profile.path),
+                    writable_paths=writable_paths,
+                    sandbox_mode=default_sandbox_mode(),
+                )
                 await self._store_terminal(client, value.terminal_id, cols=value.cols, rows=value.rows, phase="running")
             except BaseException:
                 row = await self._terminal_row(value.terminal_id)

@@ -44,6 +44,7 @@ from amazme_backend.execution.plugins.client import (
     validate_config,
 )
 from amazme_backend.execution.processes import ProcessReservation, exited
+from amazme_backend.execution.sandbox import default_sandbox_mode
 from amazme_backend.execution.services import ServiceProcess
 from amazme_backend.shared.errors import BackendError
 from amazme_backend.workspaces.paths import PRIMARY
@@ -167,7 +168,17 @@ class PluginOperations:
             location = self.owner.profile.config.workspace if workspace == PRIMARY else dict(self.owner.queries.load_grants()).get(workspace)
             if location is None:
                 raise BackendError("workspace_not_found")
-            reply = await client.load(str(row["entry"]), str(row["source_digest"]), stored_config(json.loads(str(row["config"]))), str(row["session"]), str(location))
+            writable_paths = [str(location), *(str(path) for _, path in self.owner.queries.load_grants())]
+            reply = await client.load(
+                str(row["entry"]),
+                str(row["source_digest"]),
+                stored_config(json.loads(str(row["config"]))),
+                str(row["session"]),
+                str(location),
+                profile_dir=str(self.owner.profile.path),
+                writable_paths=writable_paths,
+                sandbox_mode=default_sandbox_mode(),
+            )
             phase, error, tools = reply.phase, reply.error, reply.tools
         except (OSError, ValueError, BackendError, TimeoutError) as failure:
             error = failure.code if isinstance(failure, BackendError) else type(failure).__name__

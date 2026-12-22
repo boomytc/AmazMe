@@ -40,6 +40,7 @@ from amazme_backend.execution.native import (
 )
 from amazme_backend.execution.output import ARCHIVE_LIMIT, RETENTION_SECONDS, read_archive, read_output
 from amazme_backend.execution.processes import ProcessReservation
+from amazme_backend.execution.sandbox import default_sandbox_mode
 from amazme_backend.execution.state import tool_outcome
 from amazme_backend.shared.errors import BackendError
 from amazme_backend.workspaces.paths import PRIMARY, client_path, tool_path
@@ -176,12 +177,16 @@ class InvocationOperations:
                     self.channels[value.call_id] = channel
                 await self.owner.check_lease(value)
                 await self.phase(value.call_id, "permit_intent")
+                writable_paths = [str(root), *(str(path) for _, path in self.owner.queries.load_grants())]
                 await channel.permit(LocalPermit(call_id=value.call_id, cwd=str(root), command=value.command,
                     timeout_seconds=value.timeout_seconds, file=file, expected_digest=value.expected_digest,
                     file_key=file_key,
                     patch=value.patch,
                     output_read=value.output_read, output_directory=output_directory, log_expires=log_expires,
-                    log_error="output_capacity" if not log_expires else ""))
+                    log_error="output_capacity" if not log_expires else "",
+                    profile_dir=str(self.owner.profile.path),
+                    writable_paths=writable_paths,
+                    sandbox_mode=default_sandbox_mode()))
                 await self.phase(value.call_id, "permitted")
                 if value.run_in_background:
                     scope = await self.scope(value.call_id)

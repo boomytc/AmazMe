@@ -255,6 +255,7 @@
         "amazme_backend.contracts.web",
         "amazme_backend.contracts.workspaces",
         "amazme_backend.execution.client",
+        "amazme_backend.execution.inline",
         "amazme_backend.features.memories.policy",
         "amazme_backend.features.resources.service",
         "amazme_backend.features.tools.search",
@@ -275,6 +276,7 @@
       "public": [
         "amazme_backend.execution.client",
         "amazme_backend.execution.dependencies",
+        "amazme_backend.execution.inline",
         "amazme_backend.execution.mcp.auth",
         "amazme_backend.execution.mcp.configuration",
         "amazme_backend.execution.mcp.gate",
@@ -286,6 +288,7 @@
         "amazme_backend.execution.pty.gate",
         "amazme_backend.execution.remote.client",
         "amazme_backend.execution.remote.ssh",
+        "amazme_backend.execution.sandbox",
         "amazme_backend.execution.services",
         "amazme_backend.execution.supervisor",
         "amazme_backend.execution.web.client"
@@ -587,7 +590,6 @@
       ],
       "public": [
         "amazme_backend.interfaces.http.application",
-        "amazme_backend.interfaces.rpc",
         "amazme_backend.interfaces.supervisor",
         "amazme_backend.interfaces.web.boot",
         "amazme_backend.interfaces.worker"
@@ -735,6 +737,7 @@
         "amazme_backend.execution.plugins.gate",
         "amazme_backend.execution.processes",
         "amazme_backend.execution.pty.gate",
+        "amazme_backend.execution.sandbox",
         "amazme_backend.execution.services",
         "amazme_backend.execution.supervisor",
         "amazme_backend.execution.web.client",
@@ -1006,6 +1009,13 @@
         "spawn",
         "lifecycle"
       ],
+      "amazme_backend.execution.inline": [
+        "spawn",
+        "lifecycle"
+      ],
+      "amazme_backend.execution.sandbox": [
+        "spawn"
+      ],
       "amazme_backend.execution.services": [
         "spawn",
         "lifecycle"
@@ -1049,6 +1059,27 @@
         "scope": "main.handle",
         "apis": [
           "os.fork"
+        ]
+      },
+      {
+        "module": "amazme_backend.execution.plugins.gate",
+        "scope": "_exec_in_sandbox",
+        "apis": [
+          "os.execve"
+        ]
+      },
+      {
+        "module": "amazme_backend.accounts.store",
+        "scope": "AccountStore._keychain_store",
+        "apis": [
+          "subprocess.run"
+        ]
+      },
+      {
+        "module": "amazme_backend.accounts.store",
+        "scope": "AccountStore._keychain_load",
+        "apis": [
+          "subprocess.run"
         ]
       }
     ],

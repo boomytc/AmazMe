@@ -1,4 +1,4 @@
-"""Private session schema and preflight; no database is opened here."""
+"""Private session schema, fast preflight, forward migrations, and on-demand integrity verification."""
 import secrets
 import sqlite3
 
@@ -10,13 +10,23 @@ from amazme_backend.contracts.sessions import (
     Preview,
     Receipt,
 )
-from amazme_backend.platform.sqlite_schema import require_schema
+from amazme_backend.platform.sqlite_schema import Migration, quick_validate_schema
 from amazme_backend.sessions.types import (
     Run,
     Step,
 )
 from amazme_backend.shared.errors import BackendError
 from amazme_backend.shared.model import Model
+
+SCHEMA_VERSION = 2
+MIGRATIONS: tuple[Migration, ...] = ()
+
+_REQUIRED_METADATA_KEYS = frozenset({
+    "stream_id", "revision", "host_epoch", "stopping", "blocked",
+    "driver_id", "execution_epoch",
+})
+
+_CORE_TABLES = ("metadata", "requests", "runs", "messages", "steps", "batches")
 
 SCHEMA = """
 BEGIN IMMEDIATE;
@@ -136,11 +146,31 @@ PRAGMA user_version=2;
 
 
 def preflight(db: sqlite3.Connection) -> None:
-    require_schema(db, SCHEMA)
-    required = {"stream_id", "revision", "host_epoch", "stopping", "blocked",
-                "driver_id", "execution_epoch"}
-    if not required <= {str(r[0]) for r in db.execute("SELECT key FROM metadata")}:
+    """轻量 O(1) 开库校验：检查版本号、表结构哈希和元数据核心键，不扫描业务表行数据。"""
+    quick_validate_schema(
+        db,
+        expected_version=SCHEMA_VERSION,
+        schema=SCHEMA,
+        required_tables=_CORE_TABLES,
+    )
+    keys = {str(r[0]) for r in db.execute("SELECT key FROM metadata")}
+    if not _REQUIRED_METADATA_KEYS <= keys:
         raise BackendError("storage_incomplete", status=503)
+    try:
+        for row in db.execute(
+            "SELECT value FROM metadata WHERE key IN ('revision','host_epoch','execution_epoch')"
+        ):
+            if int(row[0]) < 0:
+                raise ValueError("元数据计数器不能为负数")
+    except ValueError as exc:
+        raise BackendError("storage_corrupt", status=503) from exc
+
+
+def verify_integrity(db: sqlite3.Connection) -> None:
+    """按需完整诊断校验：PRAGMA integrity_check + 全表 JSON 模型反序列化 + 外键检查。"""
+    preflight(db)
+    if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise BackendError("storage_corrupt", status=503)
     models: tuple[tuple[str, type[Model]], ...] = (
         ("requests", Receipt), ("runs", Run), ("messages", Message), ("steps", Step),
         ("approvals", Approval), ("cancellations", Receipt), ("effects", EffectHold),
@@ -150,17 +180,17 @@ def preflight(db: sqlite3.Connection) -> None:
         for table, model in models:
             for row in db.execute(f"SELECT payload FROM {table}"):
                 model.model_validate_json(row[0])
-        for row in db.execute("SELECT value FROM metadata WHERE key IN ('revision','host_epoch','execution_epoch')"):
-            if int(row[0]) < 0:
-                raise ValueError("negative metadata counter")
     except ValueError as exc:
         raise BackendError("storage_corrupt", status=503) from exc
     if db.execute("PRAGMA foreign_key_check").fetchone():
         raise BackendError("storage_corrupt", status=503)
 
+
 def initialize(db: sqlite3.Connection) -> None:
     db.executescript(SCHEMA)
-    for key, value in {"stream_id": secrets.token_hex(16), "revision": "0", "host_epoch": "0",
-                       "stopping": "", "blocked": "", "driver_id": "", "execution_epoch": "0"}.items():
+    for key, value in {
+        "stream_id": secrets.token_hex(16), "revision": "0", "host_epoch": "0",
+        "stopping": "", "blocked": "", "driver_id": "", "execution_epoch": "0",
+    }.items():
         db.execute("INSERT OR IGNORE INTO metadata VALUES(?,?)", (key, value))
     db.execute("COMMIT")

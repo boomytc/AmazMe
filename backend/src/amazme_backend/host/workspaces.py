@@ -250,13 +250,36 @@ class WorkspaceOperations:
             raise BackendError("supervisor_unavailable", status=503)
         health = await self.lifecycle.supervisor.call("GET", "/health", SupervisorHealth)
         self.lifecycle.check_supervisor(health.identity, service, fenced=True)
-        if (
-            (health.blocked) or (health.session_errors.get(value.session_id)) or (health.identity.state != "ready") or (health.identity.instance_id != value.supervisor_id)
-        ):
+        if health.blocked or health.session_errors.get(value.session_id) or health.identity.state != "ready":
             raise BackendError("execution_blocked", status=503)
+        if any(
+            hold.session_id == value.session_id and (not hold.reconciled or not hold.resource_clean)
+            for hold in health.effects
+        ):
+            raise BackendError("unknown_effect_conflict", status=503)
         worker = next((w for w in health.workers if w.worker_id == value.worker_id), None)
+        if value.execution_epoch == 0 and not value.supervisor_id:
+            if (
+                (worker is None)
+                or (worker.session_id != value.session_id)
+                or (worker.host_epoch != value.host_epoch)
+                or (worker.purpose != "business")
+                or (worker.state != "ready")
+                or (worker.process_lease is None)
+                or (exited(worker.process_lease))
+            ):
+                raise BackendError("worker_identity_mismatch", status=503)
+            return
         if (
-            (worker is None) or (worker.session_id != value.session_id) or (worker.host_epoch != value.host_epoch) or (worker.execution_epoch != value.execution_epoch) or (worker.purpose != "business") or (worker.state != "ready") or (worker.process_lease is None) or (exited(worker.process_lease))
+            (health.identity.instance_id != value.supervisor_id)
+            or (worker is None)
+            or (worker.session_id != value.session_id)
+            or (worker.host_epoch != value.host_epoch)
+            or (worker.execution_epoch != value.execution_epoch)
+            or (worker.purpose != "business")
+            or (worker.state != "ready")
+            or (worker.process_lease is None)
+            or (exited(worker.process_lease))
         ):
             raise BackendError("worker_identity_mismatch", status=503)
         if not any(

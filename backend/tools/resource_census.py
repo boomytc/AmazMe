@@ -1,4 +1,4 @@
-"""Disk, process, and VM census for one build or verification round.
+"""Disk and process census for one build or verification round.
 
 A passing test report is not this census. ``reclaimed`` is true only after the
 categories in ``CHECKED`` have been read for the scope below. ``main`` never
@@ -10,28 +10,23 @@ from __future__ import annotations
 import json
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path, PurePosixPath
 from typing import TypedDict
 
 WARN_FREE_BYTES = 50 * 1024**3
-CHECKED = ["processes", "vm_dirs", "temp_dirs", "free_bytes"]
+CHECKED = ["processes", "temp_dirs", "free_bytes"]
 SCOPE = (
     "processes classified by mode token and parentage (serve, supervisor, worker, execute, "
-    "service-runner, pty-gate, mcp-gate, plugin-gate, lima, hostagent, owned headless browsers, descendants); "
-    "VM directories; am2- temp directories; free space on the artifact volume"
+    "service-runner, pty-gate, mcp-gate, plugin-gate, owned headless browsers, descendants); "
+    "am2- temp directories; free space on the artifact volume"
 )
 NOTE = (
     "reclaimed covers only this scope. A test pass is not reclaimed. "
     "A serve-only process match misses supervisor, worker, execute, service-runner, and session gates. "
-    "The census command does not delete directories. Durable profiles stay observed and are not stopped. "
-    "Confirm an unowned VM directory before removing it. Do not install or start a VM to clean one."
+    "The census command does not delete directories. Durable profiles stay observed and are not stopped."
 )
-VM_STEPS = [
-    "do not install, start, or recreate Lima, Docker, Colima, or a Linux VM",
-    "stop only processes whose argv references the confirmed owner profile_path",
-    "after that owner is confirmed and those processes are gone, the VM directory itself must be absent",
-]
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -49,16 +44,13 @@ class Report(TypedDict):
     free_gib: float
     disk_level: str
     artifact_bytes: int
-    vm_bytes: int
     leaks: list[dict[str, object]]
     observed: list[dict[str, object]]
-    vm_dirs: list[dict[str, object]]
     temp_dirs: list[dict[str, object]]
     reclaimed: bool
     build_allowed: bool
     deletion: str
     note: str
-    vm_steps: list[str]
 
 
 def stop_free_bytes() -> int:
@@ -127,7 +119,7 @@ def _canonical_profile(profile: str) -> str:
 def _ephemeral_text(path: str) -> bool:
     if path in {"/tmp", "/private/tmp"}:
         return True
-    if any(marker in path for marker in ("/tmp/", "/private/tmp/", "/.artifacts/", ".amazme-vm", "/am2-")):
+    if any(marker in path for marker in ("/tmp/", "/private/tmp/", "/.artifacts/", "/am2-")):
         return True
     parts = PurePosixPath(path).parts
     if len(parts) >= 6 and parts[0] == "/" and parts[1:3] == ("var", "folders") and parts[5] == "T":
@@ -153,7 +145,7 @@ def _profile_ephemeral(profile: str) -> bool:
 
 
 def _mentions_owned_runtime(blob: str) -> bool:
-    return any(marker in blob for marker in (".amazme-vm", "/.artifacts/", "/am2-"))
+    return any(marker in blob for marker in ("/.artifacts/", "/am2-"))
 
 
 def _backend(argv: list[str]) -> bool:
@@ -161,6 +153,8 @@ def _backend(argv: list[str]) -> bool:
 
 
 def gate_role(argv: list[str]) -> str | None:
+    if "amazme_backend.execution.plugins.gate" in argv:
+        return "plugin-gate"
     if not _backend(argv):
         return None
     for token in argv:
@@ -195,18 +189,13 @@ def classify_argv(argv: list[str], cwd: str = "") -> str | None:
         for token in argv:
             if token in {"service-runner", "serve", "supervisor", "worker", "execute"}:
                 return token
-    if any(name in {"limactl", "lima"} or name.startswith("qemu-system-") for name in names):
-        if _mentions_owned_runtime(blob):
-            return "lima"
-    if any(name == "hostagent" or name.endswith("-hostagent") for name in names) and _mentions_owned_runtime(blob):
-        return "hostagent"
     if _browser_name(names) and _headless(argv) and _mentions_owned_runtime(blob):
         return "browser"
     return None
 
 
 def _disposition(role: str, argv: list[str], _cwd: str) -> str:
-    if role in {"lima", "hostagent", "browser"}:
+    if role == "browser":
         return "leak"
     profile = profile_arg(argv)
     if profile is None or _profile_ephemeral(profile):
@@ -287,31 +276,6 @@ def _topmost(paths: list[Path]) -> list[Path]:
     return chosen
 
 
-def vm_rows(root: Path) -> tuple[list[dict[str, object]], int]:
-    if not root.exists():
-        return [], 0
-    if root.is_symlink():
-        raise RuntimeError(f"VM root is a symlink: {root}")
-    rows: list[dict[str, object]] = []
-    for child in sorted(root.iterdir()):
-        if child.is_symlink() or not child.is_dir():
-            continue
-        owner: dict[str, object] | None = None
-        owner_path = child / "owner.json"
-        if owner_path.is_file() and not owner_path.is_symlink():
-            try:
-                parsed = json.loads(owner_path.read_text())
-            except (OSError, json.JSONDecodeError):
-                owner = {"unreadable": True}
-            else:
-                if isinstance(parsed, dict):
-                    owner = {key: parsed.get(key) for key in ("vm_id", "profile_id", "profile_path")}
-                else:
-                    owner = {"unreadable": True}
-        rows.append({"path": str(child), "owner": owner})
-    return rows, int(_budget().allocated_bytes([root]))
-
-
 def temp_rows(root: Path) -> list[dict[str, object]]:
     if not root.exists():
         return []
@@ -325,15 +289,14 @@ def temp_rows(root: Path) -> list[dict[str, object]]:
 
 
 def assemble(
-    processes: list[ProcessRow], *, free_bytes: int, artifact_roots: list[Path], vm_root: Path, temp_root: Path,
+    processes: list[ProcessRow], *, free_bytes: int, artifact_roots: list[Path], temp_root: Path,
 ) -> Report:
     annotated = annotate(processes)
     leaks = [row for row in annotated if row["disposition"] == "leak"]
     observed = [row for row in annotated if row["disposition"] == "observed"]
-    directories, vm_bytes = vm_rows(vm_root)
     temps = temp_rows(temp_root)
     level = disk_level(free_bytes)
-    reclaimed = not leaks and not directories and not temps
+    reclaimed = not leaks and not temps
     return {
         "scope": SCOPE,
         "checked": list(CHECKED),
@@ -341,16 +304,13 @@ def assemble(
         "free_gib": _gib(free_bytes),
         "disk_level": level,
         "artifact_bytes": int(_budget().allocated_bytes(_topmost(artifact_roots))),
-        "vm_bytes": vm_bytes,
         "leaks": leaks,
         "observed": observed,
-        "vm_dirs": directories,
         "temp_dirs": temps,
         "reclaimed": reclaimed,
         "build_allowed": reclaimed and level != "stop",
         "deletion": "not_performed",
         "note": NOTE,
-        "vm_steps": list(VM_STEPS),
     }
 
 
@@ -384,7 +344,6 @@ def collect(
     free_bytes: int | None = None,
     artifact_roots: list[Path] | None = None,
     extra_artifact_roots: list[Path] | None = None,
-    vm_root: Path | None = None,
     temp_root: Path | None = None,
 ) -> Report:
     rows = live_processes() if processes is None else processes
@@ -392,12 +351,12 @@ def collect(
     if artifact_roots is not None and extra_artifact_roots:
         roots.extend(extra_artifact_roots)
     available = _budget().free_bytes([REPO, Path.home()]) if free_bytes is None else free_bytes
+    default_temp = Path(tempfile.gettempdir()) if os.name == "nt" else Path("/tmp")
     return assemble(
         rows,
         free_bytes=available,
         artifact_roots=roots,
-        vm_root=vm_root if vm_root is not None else Path.home() / ".amazme-vm",
-        temp_root=temp_root if temp_root is not None else Path("/tmp"),
+        temp_root=temp_root if temp_root is not None else default_temp,
     )
 
 
@@ -424,22 +383,18 @@ def record(
         "free_bytes": report.get("free_bytes"),
         "disk_level": report.get("disk_level"),
         "artifact_bytes": report.get("artifact_bytes"),
-        "vm_bytes": report.get("vm_bytes"),
         "reclaimed": report.get("reclaimed"),
         "build_allowed": report.get("build_allowed"),
         "leaks": report.get("leaks", []),
         "observed": report.get("observed", []),
-        "vm_dirs": report.get("vm_dirs", []),
         "temp_dirs": report.get("temp_dirs", []),
         "scope": report.get("scope"),
         "note": report.get("note"),
-        "vm_steps": report.get("vm_steps"),
         "deletion": "not_performed",
     }
     if before is not None:
         row["free_before"] = before.get("free_bytes")
         row["artifact_before"] = before.get("artifact_bytes")
-        row["vm_before"] = before.get("vm_bytes")
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(row, ensure_ascii=False) + "\n")
 
@@ -453,11 +408,9 @@ def refuse_message(report: dict[str, object]) -> str:
         "free_bytes": report.get("free_bytes"),
         "scope": report.get("scope", SCOPE),
         "leaks": report.get("leaks", report.get("processes", [])),
-        "vm_dirs": report.get("vm_dirs", report.get("new_vm_dirs", [])),
         "temp_dirs": report.get("temp_dirs", report.get("new_temp_dirs", [])),
         "deletion": "not_performed",
         "note": report.get("note", NOTE),
-        "vm_steps": report.get("vm_steps", VM_STEPS),
     }
     return json.dumps(payload, ensure_ascii=False)
 
@@ -549,14 +502,11 @@ def owned_after(
     pid = os.getpid() if self_pid is None else self_pid
     hits = owned_hits(roots, processes, pid)
     if before is None:
-        new_vms: list[dict[str, object]] = []
         new_temps: list[dict[str, object]] = []
     else:
-        old_vms = {str(item["path"]) for item in before.get("vm_dirs", []) if isinstance(item, dict)}
         old_temps = {str(item["path"]) for item in before.get("temp_dirs", []) if isinstance(item, dict)}
-        new_vms = [item for item in report["vm_dirs"] if str(item["path"]) not in old_vms]
         new_temps = [item for item in report["temp_dirs"] if str(item["path"]) not in old_temps]
-    owned_reclaimed = not hits and not new_vms and not new_temps
+    owned_reclaimed = not hits and not new_temps
     global_reclaimed = bool(report["reclaimed"])
     return {
         "scope": SCOPE,
@@ -565,16 +515,13 @@ def owned_after(
         "global_reclaimed": global_reclaimed,
         "reclaimed": owned_reclaimed and global_reclaimed,
         "processes": hits,
-        "new_vm_dirs": new_vms,
         "new_temp_dirs": new_temps,
         "leaks": report["leaks"],
-        "vm_dirs": report["vm_dirs"],
         "temp_dirs": report["temp_dirs"],
         "disk_level": report["disk_level"],
         "free_bytes": report["free_bytes"],
         "deletion": "not_performed",
         "note": NOTE,
-        "vm_steps": list(VM_STEPS),
     }
 
 

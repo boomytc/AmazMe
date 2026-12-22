@@ -2,7 +2,7 @@
 
 import asyncio
 import base64
-from typing import Literal, cast
+from typing import Literal
 from urllib.parse import quote
 
 import httpx
@@ -604,19 +604,3 @@ class Client:
                 return found
             await asyncio.sleep(0.05)
         raise BackendError("request_pending", status=503)
-
-    async def rpc(self, method: str, **params: object) -> dict[str, object]:
-        body = {"jsonrpc": "2.0", "id": method, "method": method, "params": params}
-        attachment = str(params.get("attachment_id") or "")
-        payload = await self._send("POST", "/api/v1/rpc", json_body=body, headers=self._write(attachment))
-        if not isinstance(payload, dict):
-            raise BackendError("invalid_rpc_result")
-        record = {str(key): value for key, value in cast(dict[object, object], payload).items()}
-        error = record.get("error")
-        if isinstance(error, dict):
-            message = cast(dict[object, object], error).get("message")
-            raise BackendError(str(message or "rpc_error"))
-        result = record.get("result")
-        if not isinstance(result, dict):
-            raise BackendError("invalid_rpc_result")
-        return {str(key): value for key, value in cast(dict[object, object], result).items()}

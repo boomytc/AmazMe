@@ -1,4 +1,4 @@
-"""Bounded, stop-and-wait delivery of complete session transactions."""
+"""Bounded, stop-and-wait, event-driven delivery of complete session transactions."""
 
 from __future__ import annotations
 
@@ -24,8 +24,9 @@ HELLO_TIMEOUT = 5.0
 ACK_TIMEOUT = 10.0
 SEND_TIMEOUT = 5.0
 PEER_TIMEOUT = 30.0
-POLL_INTERVAL = 0.25
-SNAPSHOT_INTERVAL = 15.0
+# 事件驱动长轮询窗口（毫秒）：有新事件 <1ms 即时返回，空载仅每 4s 保活一次，彻底消除 250ms 盲轮询风暴。
+LONG_POLL_MS = 4000
+SNAPSHOT_INTERVAL = 30.0
 MAX_INPUT_BYTES = 4096
 # Includes the complete pending snapshot, not just the 512 KiB replay window.
 # Session admission must also bound cumulative history/effects to this wire budget.
@@ -102,27 +103,38 @@ async def serve_stream(owner: Host, socket: WebSocket, session: str) -> None:
 
         async def snapshot(reason: str) -> Stream:
             check()
-            async with asyncio.timeout(PEER_TIMEOUT):
-                peer = await owner.access.reader(session)
-                value = await peer.call("GET", "/snapshot", Snapshot)
+            try:
+                async with asyncio.timeout(PEER_TIMEOUT):
+                    peer = await owner.access.reader(session)
+                    value = await peer.call("GET", "/snapshot", Snapshot)
+            except (httpx.TransportError, OSError):
+                await owner.access.invalidate_worker(session)
+                raise
             check()
             if value.session_id != session or not value.stream_id:
                 raise BackendError("snapshot_identity_mismatch")
             sequence(value.seq)
             return Stream(snapshot=value, stream_id=value.stream_id, binding_id=binding, resync=reason)
 
-        async def replay(stream_id: str, cursor: int) -> Replay:
+        async def replay(stream_id: str, cursor: int, *, wait_ms: int = 0) -> Replay:
             check()
-            async with asyncio.timeout(PEER_TIMEOUT):
-                peer = await owner.access.reader(session)
-                value = await peer.call("GET", "/events?" + urlencode({"after": cursor, "stream_id": stream_id}), Replay)
+            query: dict[str, str | int] = {"after": cursor, "stream_id": stream_id}
+            if wait_ms > 0:
+                query["wait_ms"] = wait_ms
+            try:
+                async with asyncio.timeout(PEER_TIMEOUT):
+                    peer = await owner.access.reader(session)
+                    value = await peer.call("GET", "/events?" + urlencode(query), Replay)
+            except (httpx.TransportError, OSError):
+                await owner.access.invalidate_worker(session)
+                raise
             check()
             return value
 
         stream_id, cursor = hello.stream_id, sequence(hello.after)
         frame: Stream | None = None
         if stream_id:
-            value = await replay(stream_id, cursor)
+            value = await replay(stream_id, cursor, wait_ms=0)
             if valid_replay(value, stream_id, cursor) and value.batches:
                 frame = Stream(batches=value.batches, stream_id=stream_id, binding_id=binding)
             elif not valid_replay(value, stream_id, cursor):
@@ -154,14 +166,51 @@ async def serve_stream(owner: Host, socket: WebSocket, session: str) -> None:
                     snapshot_at = asyncio.get_running_loop().time()
                 incoming = asyncio.create_task(receive(socket))
                 frame = None
-            done, _ = await asyncio.wait({incoming}, timeout=POLL_INTERVAL)
-            if done:
-                incoming.result()
-                raise BackendError("unsolicited_ack")
-            if asyncio.get_running_loop().time() - snapshot_at >= SNAPSHOT_INTERVAL:
+            now = asyncio.get_running_loop().time()
+            remaining_snapshot = SNAPSHOT_INTERVAL - (now - snapshot_at)
+            if remaining_snapshot <= 0:
                 frame = await snapshot("refresh")
                 continue
-            value = await replay(stream_id, cursor)
+            wait_ms = min(LONG_POLL_MS, max(200, int(remaining_snapshot * 1000)))
+            host_signal = owner.access.session_signal(session)
+            replay_task = asyncio.create_task(replay(stream_id, cursor, wait_ms=wait_ms))
+            signal_task = asyncio.create_task(host_signal.wait())
+            try:
+                done, pending = await asyncio.wait(
+                    {incoming, replay_task, signal_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if incoming in done:
+                    for task in pending:
+                        task.cancel()
+                    for task in pending:
+                        with contextlib.suppress(
+                            asyncio.CancelledError,
+                            httpx.TransportError,
+                            OSError,
+                            BackendError,
+                            TimeoutError,
+                        ):
+                            await task
+                    incoming.result()
+                    raise BackendError("unsolicited_ack")
+                if replay_task in done:
+                    signal_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await signal_task
+                    value = replay_task.result()
+                else:
+                    # Host 侧收到该会话变更信号：立即打断当前长轮询并发起一次即时重放。
+                    replay_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, httpx.TransportError, OSError, BackendError, TimeoutError):
+                        await replay_task
+                    value = await replay(stream_id, cursor, wait_ms=0)
+            except BaseException:
+                for task in (replay_task, signal_task):
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(replay_task, signal_task, return_exceptions=True)
+                raise
             if not valid_replay(value, stream_id, cursor):
                 frame = await snapshot("cursor_unavailable")
             elif value.batches:

@@ -102,8 +102,9 @@ class ToolInvocation:
     step_id: str
     request_id: str
     generation: int
-    lease: Lease
+    lease: Lease | None
     call: ToolCall
+    inline: bool = False
 
 
 @dataclass(frozen=True)
@@ -215,12 +216,15 @@ class EffectResolved:
 class Failed:
     action: Action
     error: str
+    effect_possible: bool = True
+    resource_clean: bool = True
 
 
 @dataclass(frozen=True)
 class Previewed:
     invocation: ModelInvocation
     preview: Preview
+    persist_row: bool = True
 
 
 @dataclass(frozen=True)

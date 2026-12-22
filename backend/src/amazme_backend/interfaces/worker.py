@@ -47,9 +47,16 @@ def application(owner: Worker) -> FastAPI:
         return SessionOpResult(payload=result)
 
     @app.get("/events")
-    async def events(after: int = 0, stream_id: str = "") -> Replay:
+    async def events(after: int = 0, stream_id: str = "", wait_ms: int = 0) -> Replay:
         await owner.refresh_effect_proofs()
-        return await owner.store.events(after, stream_id)
+        replay = await owner.store.events(after, stream_id)
+        if not replay.resync and not replay.batches and wait_ms > 0:
+            bounded_s = min(max(wait_ms, 0), 5000) / 1000.0
+            woke = await owner.store.wait_for_events(after, bounded_s, stop_event=owner.stop)
+            if woke:
+                await owner.refresh_effect_proofs()
+                replay = await owner.store.events(after, stream_id)
+        return replay
 
     @app.get("/activity")
     async def activity() -> WorkerActivity:

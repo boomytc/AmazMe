@@ -3,8 +3,7 @@ from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from typing import cast
 
-import httpx2
-from openai import APIStatusError, AsyncOpenAI, omit
+from openai import APIStatusError, AsyncOpenAI, DefaultAsyncHttpxClient, omit
 from openai.types.chat import ChatCompletionMessageParam, ChatCompletionToolParam
 
 from amazme_backend.ai.catalog import INDEX
@@ -15,6 +14,7 @@ from amazme_backend.ai.providers.history import (
     replay_reasoning_details,
     tool_image_messages,
 )
+from amazme_backend.ai.providers.sse import is_context_overflow_text
 from amazme_backend.ai.reasoning import completions_thinking
 from amazme_backend.ai.types import (
     PROGRESS,
@@ -141,7 +141,11 @@ async def stream(config: ModelSpec, request: ModelRequest, auth: Auth,
     signature: list[object] = []
     finished = False
     request_headers = base_headers(config, request, auth, transport)
-    http = httpx2.AsyncClient(proxy=transport.proxy or None, trust_env=False, timeout=transport.timeout_seconds)
+    http = DefaultAsyncHttpxClient(
+        proxy=transport.proxy or None,
+        trust_env=False,
+        timeout=transport.timeout_seconds,
+    )
     try:
         async with AsyncOpenAI(api_key=auth.api_key.get_secret_value(), base_url=config.base_url,
                                max_retries=0, timeout=transport.timeout_seconds,
@@ -204,6 +208,11 @@ async def stream(config: ModelSpec, request: ModelRequest, auth: Auth,
     except APIStatusError as error:
         if error.status_code == 413:
             raise BackendError("model_http_413", status=503) from error
+        if error.status_code == 400 and (
+            str(getattr(error, "code", "") or "").lower() in {"context_length_exceeded", "context_limit"}
+            or is_context_overflow_text(str(error))
+        ):
+            raise BackendError("model_context_overflow", status=503) from error
         raise
     finally:
         await http.aclose()

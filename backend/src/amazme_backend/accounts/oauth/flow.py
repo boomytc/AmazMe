@@ -144,12 +144,29 @@ async def post(client: httpx.AsyncClient, url: str, fields: dict[str, str], *,
         raise BackendError("oauth_request_failed", status=503) from exc
 
 
+_PERMANENT_OAUTH_ERRORS = frozenset({
+    "invalid_grant",
+    "invalid_token",
+    "invalid_client",
+    "unauthorized_client",
+    "access_denied",
+})
+
+
 async def copilot_token(client: httpx.AsyncClient, github_token: str) -> OAuthCredential:
-    response = await client.get("https://api.github.com/copilot_internal/v2/token", headers={
-        **COPILOT_HEADERS, "Accept": "application/json", "Authorization": "Bearer " + github_token})
+    try:
+        response = await client.get("https://api.github.com/copilot_internal/v2/token", headers={
+            **COPILOT_HEADERS, "Accept": "application/json", "Authorization": "Bearer " + github_token})
+    except httpx.HTTPError as exc:
+        raise BackendError("oauth_request_failed", status=503) from exc
     if not response.is_success:
-        raise BackendError("oauth_refresh_failed", status=401 if response.status_code in {401, 403} else 503)
-    body = JSON.validate_json(response.content)
+        if response.status_code in {401, 403}:
+            raise BackendError("oauth_login_required", status=401)
+        raise BackendError("oauth_refresh_failed", status=503)
+    try:
+        body = JSON.validate_json(response.content)
+    except ValueError as exc:
+        raise BackendError("oauth_invalid_response", status=503) from exc
     access = required(body, "token")
     proxy = next((part.split("=", 1)[1] for part in access.split(";") if part.startswith("proxy-ep=")), "")
     base = "https://" + proxy.replace("proxy.", "api.", 1) if proxy else "https://api.individual.githubcopilot.com"
@@ -161,7 +178,9 @@ async def meta_key(client: httpx.AsyncClient, identity_token: str) -> OAuthCrede
     status, body = await post(client, "https://api.meta.ai/muse-code/key", {}, as_json=True,
         headers={"Authorization": "Bearer " + identity_token, "x-api-version": "1.0.0"})
     if not 200 <= status < 300:
-        raise BackendError("oauth_login_required" if status in {401, 403} else "oauth_refresh_failed", status=503)
+        if status in {401, 403}:
+            raise BackendError("oauth_login_required", status=401)
+        raise BackendError("oauth_refresh_failed", status=503)
     return OAuthCredential(access=SecretStr(required(body, "api_key")), refresh=SecretStr(identity_token),
                            expires=int(time.time() * 1000) + 86400000)
 
@@ -185,6 +204,7 @@ async def refresh(client: httpx.AsyncClient, provider: str, credential: OAuthCre
     # Pi's Anthropic token endpoint uses JSON; the remaining endpoints use form encoding.
     retries = 3 if provider == "kimi-coding" else 0
     status = 503
+    body: dict[str, object] = {}
     for attempt in range(retries + 1):
         if attempt:
             await asyncio.sleep(2 ** (attempt - 1))
@@ -200,7 +220,10 @@ async def refresh(client: httpx.AsyncClient, provider: str, credential: OAuthCre
                 "account_id": credential.account_id, "base_url": credential.base_url, "scope": result.scope or credential.scope})
         if status != 429 and status < 500:
             break
-    raise BackendError("oauth_login_required" if status in {400, 401, 403} else "oauth_refresh_failed", status=503)
+    error_code = body.get("error")
+    if status in {401, 403} or (status == 400 and isinstance(error_code, str) and error_code in _PERMANENT_OAUTH_ERRORS):
+        raise BackendError("oauth_login_required", status=401)
+    raise BackendError("oauth_refresh_failed", status=503)
 
 
 @dataclass

@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 import shlex
+import sqlite3
 import subprocess
 import sys
 import time
@@ -20,6 +21,7 @@ from amazme_backend.contracts.host import Health
 from amazme_backend.contracts.identity import HostReady, Identity
 from amazme_backend.contracts.profiles import ProviderConfig
 from amazme_backend.contracts.workspaces import WorkspaceGrantView
+from amazme_backend.execution.sandbox import default_sandbox_mode, probe_sandbox
 from amazme_backend.platform.ipc import child_command
 from amazme_backend.platform.private_files import lock
 from amazme_backend.platform.resources import package_root
@@ -136,7 +138,25 @@ def connect(profile_path: Path, workspace: Path) -> LocalConnection:
                                web_token=token, workspace=selected.name)
 
 
-def doctor(profile_path: Path) -> Health:
+def _check_host_db_integrity(profile_path: Path) -> str | None:
+    db_path = profile_path / "host.sqlite"
+    if not db_path.is_file():
+        return None
+    conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()
+        if integrity is None or str(integrity[0]) != "ok":
+            return "host_storage_corrupt"
+        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            return "host_storage_corrupt"
+    except sqlite3.DatabaseError:
+        return "host_storage_corrupt"
+    finally:
+        conn.close()
+    return None
+
+
+def doctor(profile_path: Path, *, deep: bool = False) -> Health:
     profile = Profile(profile_path)
     ready = probe(profile)
     if ready is None:
@@ -147,19 +167,34 @@ def doctor(profile_path: Path) -> Health:
         response.raise_for_status()
         health = Health.model_validate_json(response.content)
     live_host_ready(profile.config.profile_id, ready, health.identity)
+    if deep:
+        extra_errors = list(health.errors)
+        db_error = _check_host_db_integrity(profile.path)
+        if db_error and db_error not in extra_errors:
+            extra_errors.append(db_error)
+        mode = default_sandbox_mode()
+        sandbox_result = probe_sandbox(profile.path, Path(profile.config.workspace), mode=mode)
+        if not sandbox_result.ok and (sandbox_result.enforcement == "enforced" or mode == "strict"):
+            code = sandbox_result.reason or "sandbox_probe_failed"
+            if code not in extra_errors:
+                extra_errors.append(code)
+        if extra_errors != health.errors:
+            health = health.model_copy(update={"errors": extra_errors})
     return health
 
 
 def main(arguments: list[str], mode: Literal["connect", "web", "doctor"] = "connect") -> None:
     parser = argparse.ArgumentParser(prog="amazme-backend " + mode)
     parser.add_argument("--profile", type=Path)
-    if mode != "doctor":
+    if mode == "doctor":
+        parser.add_argument("--deep", action="store_true")
+    else:
         parser.add_argument("--workspace", type=Path, default=Path.cwd())
     args = parser.parse_args(arguments)
     os.umask(0o077)
     try:
         if mode == "doctor":
-            health = doctor(local_profile(args.profile))
+            health = doctor(local_profile(args.profile), deep=bool(args.deep))
             print(health.model_dump_json())
             raise SystemExit(0 if health.state == "ready" and not health.errors else 1)
         result = connect(local_profile(args.profile), args.workspace.resolve(strict=True))

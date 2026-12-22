@@ -92,6 +92,23 @@ from amazme_backend.sessions.types import (
 )
 from amazme_backend.shared.errors import BackendError
 
+INLINE_WORKSPACE_TOOLS = frozenset({
+    "read_file", "glob", "grep", "write_file", "edit_file", "apply_patch", "git_diff", "tool_output",
+})
+INLINE_WRITE_TOOLS = frozenset({"write_file", "edit_file", "apply_patch"})
+WRITE_BARRIER_TOOLS = frozenset({"write_file", "edit_file", "apply_patch", "shell", "plugin_tool"})
+
+
+def _has_unresolved_effect_hold(db: sqlite3.Connection) -> bool:
+    """检查会话库中是否存在未核销或未清理完成的效果屏障（涵盖内联写与 Supervisor 写）。"""
+    return (
+        db.execute(
+            "SELECT 1 FROM effects WHERE NOT json_extract(payload,'$.reconciled') "
+            "OR NOT json_extract(payload,'$.resource_clean') LIMIT 1"
+        ).fetchone()
+        is not None
+    )
+
 
 def advance_request(state: SessionContext, db: sqlite3.Connection, c: Changes, request: Receipt) -> Action:
     run = load_run(db, request.request_id)
@@ -139,6 +156,33 @@ def advance_request(state: SessionContext, db: sqlite3.Connection, c: Changes, r
             assert step.call is not None
             return WebRetrieval(step.step_id, request.request_id, request.generation, step.call)
         if step.kind == "tool" and step.phase == "intent":
+            if step.call is not None and step.call.name in INLINE_WORKSPACE_TOOLS:
+                step.phase = "unknown"
+                save_step(db, step)
+                if step.call.name in INLINE_WRITE_TOOLS:
+                    hold = EffectHold(
+                        call_id=step.step_id,
+                        session_id=state.session_id,
+                        request_id=request.request_id,
+                        reason="inline_tool_outcome_unknown",
+                        resource_clean=True,
+                    )
+                    db.execute(
+                        "INSERT INTO effects VALUES(?,?) ON CONFLICT(id) DO NOTHING",
+                        (hold.call_id, hold.model_dump_json()),
+                    )
+                    c.emit("effect", request.request_id, hold.model_dump_json())
+                decide_request(
+                    db,
+                    c,
+                    request,
+                    Decision(
+                        status="cancelled" if request.cancel_requested else "unknown",
+                        error="" if (request.cancel_requested and step.call.name not in INLINE_WRITE_TOOLS) else "tool_outcome_unknown",
+                    ),
+                )
+                c.emit("tool", request.request_id, event_step_text(step))
+                return Continue()
             if step.call is not None and step.call.name in {"job_list", "job_output", "job_kill"}:
                 if request.cancel_requested or request.decision:
                     step.phase = "result"
@@ -222,6 +266,8 @@ def advance_request(state: SessionContext, db: sqlite3.Connection, c: Changes, r
                     return CloseEpoch(request.request_id, run.lease)
                 return Park("approval")
             assert step.call is not None
+            if step.call.name in WRITE_BARRIER_TOOLS and _has_unresolved_effect_hold(db):
+                raise BackendError("unknown_effect_conflict", status=503)
             if request.status != "running":
                 request.status = "running"
                 save_request(db, c, request)
@@ -253,6 +299,14 @@ def advance_request(state: SessionContext, db: sqlite3.Connection, c: Changes, r
                 save_request(db, c, request)
                 c.emit("tool", request.request_id, event_step_text(step))
                 return WebRetrieval(step.step_id, request.request_id, request.generation, step.call)
+            if step.call.name in INLINE_WORKSPACE_TOOLS:
+                consume_approval(db, c, step)
+                step.phase, step.generation = "intent", request.generation
+                save_step(db, step)
+                request.status = "running"
+                save_request(db, c, request)
+                c.emit("tool", request.request_id, event_step_text(step))
+                return ToolInvocation(step.step_id, request.request_id, request.generation, run.lease, step.call, inline=True)
             if not run.lease:
                 run.opening = True
                 save_run(db, run)
@@ -538,6 +592,46 @@ def apply_observation(state: SessionContext, db: sqlite3.Connection, c: Changes,
                 else:
                     decide_request(db, c, request, Decision(
                         status="cancelled" if request.cancel_requested else "failed", error=observation.error))
+            elif action.inline:
+                if (action.call.name in INLINE_WRITE_TOOLS and observation.effect_possible) or (
+                    not observation.resource_clean
+                ):
+                    step.phase = "unknown"
+                    save_step(db, step)
+                    hold = EffectHold(
+                        call_id=step.step_id,
+                        session_id=state.session_id,
+                        request_id=request.request_id,
+                        reason="inline_tool_outcome_unknown",
+                        resource_clean=observation.resource_clean,
+                    )
+                    db.execute(
+                        "INSERT INTO effects VALUES(?,?) ON CONFLICT(id) DO NOTHING",
+                        (hold.call_id, hold.model_dump_json()),
+                    )
+                    c.emit("effect", request.request_id, hold.model_dump_json())
+                    decide_request(
+                        db,
+                        c,
+                        request,
+                        Decision(
+                            status="cancelled" if request.cancel_requested else "unknown",
+                            error=observation.error or "tool_outcome_unknown",
+                        ),
+                    )
+                else:
+                    step.phase = "applied"
+                    save_step(db, step)
+                    decide_request(
+                        db,
+                        c,
+                        request,
+                        Decision(
+                            status="cancelled" if request.cancel_requested else "failed",
+                            error="" if request.cancel_requested else (observation.error or "tool_failed"),
+                        ),
+                    )
+                c.emit("tool", request.request_id, event_step_text(step))
             # Tool failures are queried; a transport exception says nothing about effects.
             return
         raise BackendError("invalid_failed_action")
@@ -551,14 +645,16 @@ def apply_observation(state: SessionContext, db: sqlite3.Connection, c: Changes,
         preview = observation.preview
         if ((preview.generation != request.generation) or (preview.run_id != request.run_id) or (preview.request_id != request.request_id) or (request.cancel_requested) or (request.decision) or (metadata_value(db, "stopping"))):
             raise BackendError("stale_generation")
-        row = db.execute("SELECT payload FROM previews WHERE request_id=?", (request.request_id,)).fetchone()
-        if row and int(Preview.model_validate_json(row[0]).preview_seq) >= int(preview.preview_seq):
-            return
-        if preview.text and step.first_text_at_ms is None:
+        first_text = bool(preview.text and step.first_text_at_ms is None)
+        if first_text:
             step.first_text_at_ms = clock.now_ms()
             save_step(db, step)
-        db.execute("INSERT INTO previews VALUES(?,?) ON CONFLICT(request_id) DO UPDATE SET payload=excluded.payload",
-                   (request.request_id, preview.model_dump_json()))
+        if observation.persist_row or first_text:
+            row = db.execute("SELECT payload FROM previews WHERE request_id=?", (request.request_id,)).fetchone()
+            if row and int(Preview.model_validate_json(row[0]).preview_seq) >= int(preview.preview_seq):
+                return
+            db.execute("INSERT INTO previews VALUES(?,?) ON CONFLICT(request_id) DO UPDATE SET payload=excluded.payload",
+                       (request.request_id, preview.model_dump_json()))
         c.emit("preview", request.request_id, preview=preview)
         return
     if isinstance(observation, ModelReturned):

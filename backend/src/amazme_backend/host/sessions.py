@@ -58,6 +58,7 @@ from amazme_backend.host.accounts import AccountOperations
 from amazme_backend.host.lifecycle import HostLifecycle
 from amazme_backend.host.records import DeliveryKind
 from amazme_backend.host.session_access import WorkerSessions
+from amazme_backend.host.session_view import SessionView
 from amazme_backend.host.store import Delivery
 from amazme_backend.platform.private_files import lock
 from amazme_backend.profiles.layout import SessionRuntimeFile, session_database
@@ -336,6 +337,7 @@ class SessionOperations:
                         for worker in owners
                     ):
                         async with self.access.worker_locks.setdefault(child_id, asyncio.Lock()):
+                            await self.access.invalidate_reader(child_id)
                             directory = session_database(self.lifecycle.profile.path, child_id).parent
                             if directory.exists():
                                 with lock(directory / SessionRuntimeFile.WRITER_LOCK):
@@ -386,7 +388,23 @@ class SessionOperations:
         path = session_database(self.lifecycle.profile.path, session)
         if not path.is_file():
             return SessionDiagnostic(session_id=session, present=False, state="absent")
-        return await self.access.read(session, lambda store: store.diagnostic())
+
+        async def diagnose(store: SessionView) -> SessionDiagnostic:
+            try:
+                await store.verify_integrity()
+            except BackendError as error:
+                if error.code in {"storage_corrupt", "storage_incomplete", "unsupported_storage_schema"}:
+                    return SessionDiagnostic(
+                        session_id=session,
+                        present=True,
+                        state="blocked",
+                        blocked_code=error.code,
+                        error_codes=[error.code],
+                    )
+                raise
+            return await store.diagnostic()
+
+        return await self.access.read(session, diagnose)
 
     async def archive_session(self, session: str, archived: bool) -> Session:
         async with self.session_management_locks.setdefault(session, asyncio.Lock()):
@@ -402,6 +420,7 @@ class SessionOperations:
             updated = await self.lifecycle.store.set_archived(session, True)
             await self.cancel_unstarted(session)
             await self.retire_session_resources(session)
+            self.access.discard_session_signal(session)
             return updated
 
     async def retire_session_resources(self, session: str) -> None:
@@ -416,9 +435,7 @@ class SessionOperations:
             )
             if result.session_id != session or result.state != "clean" or (not result.proof_id):
                 raise BackendError("execution_cleanup_pending", status=503)
-            cached = self.access.worker_peers.pop(session, None)
-            if cached:
-                await cached[1].close()
+            await self.access.invalidate_worker(session)
 
     async def remove_session(self, session: str) -> None:
         async with self.session_management_locks.setdefault(session, asyncio.Lock()):
@@ -433,6 +450,8 @@ class SessionOperations:
                 await self.retire_session_resources(session)
                 async with self.access.worker_locks.setdefault(session, asyncio.Lock()):
                     await self.retire_session_resources(session)
+                    await self.access.invalidate_reader(session)
+                    self.access.discard_session_signal(session)
                     if directory.exists():
                         handle = lock(directory / SessionRuntimeFile.WRITER_LOCK)
                         try:
@@ -445,6 +464,7 @@ class SessionOperations:
                             self.release_attachment(session, attachment_id)
 
     async def remove_empty_draft_after_shutdown(self, session: str) -> None:
+        self.access.discard_session_signal(session)
         directory = session_database(self.lifecycle.profile.path, session).parent
         if directory.is_symlink() or directory.parent.is_symlink():
             raise BackendError("branch_cleanup_refused")
@@ -685,6 +705,7 @@ class SessionOperations:
             if expected_request and receipt.request_id != expected_request:
                 raise BackendError("receipt_identity_mismatch", status=503)
             result = await self.lifecycle.store.delivered(delivery.delivery_id, receipt)
+            self.access.notify_session(delivery.session_id)
             return result
         except BackendError as error:
             if delivery.kind == "job_notice" and error.code == "queue_full":

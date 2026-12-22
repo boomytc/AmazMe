@@ -1,6 +1,7 @@
 """Complete session operations and the closed IPC dispatcher."""
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 import sqlite3
@@ -85,6 +86,7 @@ from amazme_backend.sessions.persistence.records import (
     load_web_policy,
     load_workflow,
     loaded_mcp_keys,
+    match_compaction,
     metadata_value,
     pending_request_ids,
     refresh_workflow,
@@ -133,8 +135,11 @@ from amazme_backend.sessions.types import (
     Action,
     CloseEpoch,
     Continue,
+    Failed,
+    ModelReturned,
     Observation,
     Park,
+    Previewed,
     ReconcileEffect,
     Run,
     Step,
@@ -146,11 +151,139 @@ from amazme_backend.shared.model import Model
 class SessionStore:
     """Complete session operations; one private writer commits their durable intents and events."""
 
-    def __init__(self, path: Path, session_id: str, *, config: ProviderConfig | None = None, approval_policy: ApprovalPolicy = 'mutations', workspace: str = 'primary', require_existing: bool = False, read_only: bool = False, instance: str = '', model_catalog: Mapping[tuple[str, str], CatalogModel] | None = None, expand_resources: ResourceExpander | None = None, secret_source: SecretSource | None = None):
+    def __init__(self, path: Path, session_id: str, *, config: ProviderConfig | None = None, approval_policy: ApprovalPolicy = 'mutations', workspace: str = 'primary', require_existing: bool = False, read_only: bool = False, verify_integrity: bool = False, instance: str = '', model_catalog: Mapping[tuple[str, str], CatalogModel] | None = None, expand_resources: ResourceExpander | None = None, secret_source: SecretSource | None = None):
         if expand_resources is not None and secret_source is None:
             raise ValueError('Resource expansion requires a fresh secret source')
         self._state = SessionContext(session_id, config or ProviderConfig(provider='faux'), approval_policy, workspace, instance or secrets.token_hex(16), {} if model_catalog is None else model_catalog, expand_resources, (lambda: ()) if secret_source is None else secret_source)
-        self._store = SessionTransactions(path, require_existing=require_existing, read_only=read_only)
+        self._committed_seq = 0
+        self._event_notify = asyncio.Event()
+        self._live_previews: dict[str, Preview] = {}
+        self._store = SessionTransactions(
+            path,
+            require_existing=require_existing,
+            read_only=read_only,
+            verify=verify_integrity,
+            on_commit=self._notify_commit,
+        )
+
+    def _notify_commit(self, seq: int) -> None:
+        if seq > self._committed_seq:
+            self._committed_seq = seq
+        previous = self._event_notify
+        self._event_notify = asyncio.Event()
+        previous.set()
+
+    async def wait_for_events(
+        self,
+        after: int,
+        timeout: float,
+        *,
+        stop_event: asyncio.Event | None = None,
+    ) -> bool:
+        """事件驱动等待新事务提交；一旦有 seq > after 提交立即唤醒，避免高频盲轮询。"""
+        if self._committed_seq > after:
+            return True
+        if timeout <= 0:
+            return False
+        waiter = self._event_notify
+        if self._committed_seq > after:
+            return True
+        if stop_event is not None and stop_event.is_set():
+            return False
+        tasks: set[asyncio.Task[object]] = {asyncio.create_task(waiter.wait())}
+        if stop_event is not None:
+            tasks.add(asyncio.create_task(stop_event.wait()))
+        try:
+            done, pending = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            return bool(done) and self._committed_seq > after
+        except asyncio.CancelledError:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+
+    async def verify_integrity(self) -> None:
+        """显式按需执行完整数据库校验（integrity_check + 全表模型校验 + 外键检查）。"""
+        await self._store.database.verify()
+
+    async def has_unclean_effects(self) -> bool:
+        """O(1) 检查是否存在未清理完成的效果屏障，避免 /events 每次扫全库快照。"""
+        def operation(db: sqlite3.Connection) -> bool:
+            return db.execute(
+                "SELECT 1 FROM effects WHERE NOT json_extract(payload,'$.resource_clean') LIMIT 1"
+            ).fetchone() is not None
+        return await self._store.database.call(operation)
+
+    async def inline_effect_hold(self, call_id: str) -> EffectHold | None:
+        """查询是否为 worker 内联写工具产生且已清理的效果屏障。"""
+        def operation(db: sqlite3.Connection) -> EffectHold | None:
+            row = db.execute("SELECT payload FROM effects WHERE id=?", (call_id,)).fetchone()
+            if row is None:
+                return None
+            hold = EffectHold.model_validate_json(str(row[0]))
+            if hold.reason != "inline_tool_outcome_unknown":
+                return None
+            return hold
+        return await self._store.database.call(operation)
+
+    async def auto_compaction_target(self, current_request_id: str) -> tuple[str, list[str], str] | None:
+        """检查当前请求是否存在可压缩的前置已结算根会话历史。"""
+        def operation(db: sqlite3.Connection) -> tuple[str, list[str], str] | None:
+            has_history = db.execute(
+                "SELECT 1 FROM messages WHERE request_id=? AND message_key LIKE 'history:%' LIMIT 1",
+                (current_request_id,),
+            ).fetchone()
+            if has_history is None:
+                return None
+            previous = db.execute(
+                "SELECT id FROM requests WHERE kind='root' AND status='succeeded' AND id!=? "
+                "ORDER BY ordinal DESC LIMIT 1",
+                (current_request_id,),
+            ).fetchone()
+            if previous is None:
+                return None
+            through_id = str(previous[0])
+            payloads = load_message_payloads(db, through_id)
+            if len(payloads) < 2:
+                return None
+            matched = match_compaction(db, payloads)
+            if matched is not None and matched.message_count >= len(payloads):
+                return None
+            return through_id, payloads, compaction_basis(payloads)
+        return await self._store.database.call(operation)
+
+    async def apply_auto_compaction(self, request_id: str, summary: str) -> list[Message] | None:
+        """用自动压缩摘要替换当前请求的 history:* 拷贝消息，并保留当前轮输入与工具上下文。"""
+        def operation(db: sqlite3.Connection, c: Changes) -> list[Message] | None:
+            rows = db.execute(
+                "SELECT ordinal, message_key, payload FROM messages WHERE request_id=? ORDER BY ordinal",
+                (request_id,),
+            ).fetchall()
+            if not any(str(row[1]).startswith("history:") for row in rows):
+                return None
+            kept: list[tuple[str, str]] = [
+                (str(row[1]), str(row[2]))
+                for row in rows
+                if str(row[1]) != "compaction" and not str(row[1]).startswith("history:")
+            ]
+            summary_msg = Message(role="user", content=summary)
+            db.execute("DELETE FROM messages WHERE request_id=?", (request_id,))
+            db.execute(
+                "INSERT INTO messages(request_id,ordinal,message_key,payload) VALUES(?,?,?,?)",
+                (request_id, 1, "compaction", summary_msg.model_dump_json()),
+            )
+            for idx, (key, payload) in enumerate(kept, start=2):
+                db.execute(
+                    "INSERT INTO messages(request_id,ordinal,message_key,payload) VALUES(?,?,?,?)",
+                    (request_id, idx, key, payload),
+                )
+            c.emit("status", request_id, "auto_compacted")
+            return load_messages(db, request_id)
+        return await self._store.transact(operation)
 
     @property
     def config(self) -> ProviderConfig:
@@ -167,6 +300,10 @@ class SessionStore:
     @property
     def read_only(self) -> bool:
         return self._store.database.read_only
+
+    @property
+    def failed(self) -> bool:
+        return bool(self._store.database.failure)
 
     async def initialize(self) -> None:
         if self.read_only:
@@ -477,7 +614,9 @@ class SessionStore:
             row = db.execute("SELECT payload FROM requests WHERE id=?", (request_id,)).fetchone()
             return Receipt.model_validate_json(row[0] if row else db.execute(
                 "SELECT payload FROM cancellations WHERE id=?", (request_id,)).fetchone()[0])
-        return await self._store.transact(operation)
+        receipt = await self._store.transact(operation)
+        self._live_previews.pop(request_id, None)
+        return receipt
 
     async def approve(self, value: ApprovalDecision, fence: HostFence) -> Receipt:
         def operation(db: sqlite3.Connection, c: Changes) -> Receipt:
@@ -652,7 +791,8 @@ class SessionStore:
             if initial_cleanup and (initial_cleanup.session_id != self._state.session_id
                                     or initial_cleanup.state != "clean" or not initial_cleanup.proof_id):
                 raise BackendError("cleanup_identity_mismatch")
-            if metadata_value(db, "driver_id") != self._state.instance:
+            driver_changed = metadata_value(db, "driver_id") != self._state.instance
+            if driver_changed:
                 set_metadata_value(db, "stopping", "")
                 if initial_cleanup and initial_cleanup.state == "clean" and initial_cleanup.proof_id:
                     set_metadata_value(db, "blocked", "")
@@ -662,6 +802,14 @@ class SessionStore:
                 set_metadata_value(db, "execution_epoch", str(initial_cleanup.execution_epoch))
             if validation:
                 return
+            if driver_changed:
+                # 旧 worker 进程已退出（由新实例接管 session.lock 且切换 driver_id 证明），其进程内联线程不再存活。
+                for row in db.execute("SELECT payload FROM effects").fetchall():
+                    hold = EffectHold.model_validate_json(str(row[0]))
+                    if hold.reason == "inline_tool_outcome_unknown" and not hold.resource_clean:
+                        hold.resource_clean = True
+                        db.execute("UPDATE effects SET payload=? WHERE id=?", (hold.model_dump_json(), hold.call_id))
+                        c.emit("effect", hold.request_id, hold.model_dump_json())
             db.execute("DELETE FROM previews")
             for r in list_requests(db):
                 if r.status in TERMINAL or r.kind == "steer":
@@ -689,6 +837,7 @@ class SessionStore:
                         expire_approvals(db, c, r.request_id)
                         break
         await self._store.transact(operation)
+        self._live_previews.clear()
 
     async def active_summary(self) -> str:
         return await self._store.database.call(load_active_summary)
@@ -748,7 +897,18 @@ class SessionStore:
                 if action.reason in {"approval", "children"}:
                     return action
             return Park("idle", wake)
-        return await self._store.transact(operation)
+        action = await self._store.transact(operation, durable=not isinstance(observation, Previewed))
+        if isinstance(observation, Previewed):
+            prev = self._live_previews.get(observation.preview.request_id)
+            if prev is None or int(observation.preview.preview_seq) >= int(prev.preview_seq):
+                self._live_previews[observation.preview.request_id] = observation.preview
+        elif isinstance(observation, ModelReturned):
+            self._live_previews.pop(observation.invocation.request_id, None)
+        elif isinstance(observation, Failed):
+            req_id = getattr(observation.action, "request_id", None)
+            if isinstance(req_id, str) and req_id:
+                self._live_previews.pop(req_id, None)
+        return action
 
     async def begin_compaction(self, compaction_id: str, through_request_id: str, instructions: str = "") -> Compaction | None:
         """Reserve one summary. A stored row is returned. An open claim is not sent again."""
@@ -855,6 +1015,7 @@ class SessionStore:
                             continue
                         cancel_request_tree(db, c, r.request_id)
         await self._store.transact(operation)
+        self._live_previews.clear()
 
     async def block(self, reason: str) -> None:
         def operation(db: sqlite3.Connection, c: Changes) -> None:
@@ -1118,6 +1279,25 @@ class SessionStore:
             previews = load(Preview, "SELECT p.payload FROM previews p JOIN requests r ON r.id=p.request_id "
                 "WHERE r.status='running' AND json_extract(r.payload,'$.decision') IS NULL "
                 "AND json_extract(p.payload,'$.generation')=json_extract(r.payload,'$.generation')")
+            if self._live_previews:
+                by_request = {item.request_id: item for item in previews}
+                running_by_id = {
+                    item.request_id: item
+                    for item in requests
+                    if item.status == "running" and item.decision is None
+                }
+                for req_id, live in list(self._live_previews.items()):
+                    receipt = running_by_id.get(req_id)
+                    if (
+                        receipt is None
+                        or live.generation != receipt.generation
+                        or live.run_id != receipt.run_id
+                    ):
+                        continue
+                    stored_preview = by_request.get(req_id)
+                    if stored_preview is None or int(live.preview_seq) > int(stored_preview.preview_seq):
+                        by_request[req_id] = live
+                previews = list(by_request.values())
             seq = metadata_value(db, "revision")
             events: list[Event] = []
             for run in load(Run, f"SELECT payload FROM runs WHERE request_id IN ({slots})", ids):

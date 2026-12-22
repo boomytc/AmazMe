@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 import hashlib
 import json
-import os
 import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -38,6 +37,7 @@ from amazme_backend.execution.native import (
     reconcile,
 )
 from amazme_backend.execution.processes import ProcessReservation
+from amazme_backend.execution.sandbox import default_sandbox_mode
 from amazme_backend.execution.services import ServiceProcess
 from amazme_backend.shared.errors import BackendError
 from amazme_backend.workspaces.paths import PRIMARY
@@ -132,8 +132,21 @@ class McpOperations:
                 client = McpClient(process.sock)
                 self.clients[value.server_id] = client
                 await self.owner.db.call(lambda db: db.execute("UPDATE mcp_servers SET permitted=1 WHERE id=?", (value.server_id,)), write=True)
-                await asyncio.to_thread(client.permit, value.command, os.getuid(), os.getgid(), str(cwd), value.environment, value.environment_commands, value.timeout_seconds,
-                                        value.http, str(self.owner.profile.path), value.name or value.server_id)
+                writable_paths = [str(cwd), location, *(str(path) for _, path in self.owner.queries.load_grants())]
+                await asyncio.to_thread(
+                    client.permit,
+                    value.command,
+                    str(cwd),
+                    value.environment,
+                    value.environment_commands,
+                    value.timeout_seconds,
+                    value.http,
+                    str(self.owner.profile.path),
+                    value.name or value.server_id,
+                    profile_dir=str(self.owner.profile.path),
+                    writable_paths=writable_paths,
+                    sandbox_mode=default_sandbox_mode(),
+                )
                 catalog = json.dumps([tool.model_dump() for tool in client.tools], ensure_ascii=False)
                 busy = await self.owner.db.call(lambda db: db.execute(
                     "SELECT 1 FROM mcp_calls WHERE server=? AND phase IN ('waiting_approval','running')",

@@ -9,6 +9,26 @@ from amazme_backend.shared.errors import BackendError
 Record = dict[str, JsonValue]
 RECORD = TypeAdapter(Record)
 RECORDS = TypeAdapter(list[Record])
+_OVERFLOW_BODY_LIMIT = 4096
+_OVERFLOW_PHRASES = (
+    'context_length_exceeded',
+    'maximum context length',
+    'prompt is too long',
+    'input is too long',
+    'too many tokens',
+    'context window',
+    'token limit',
+    'request too large',
+    'exceeds the maximum',
+)
+
+
+def is_context_overflow_text(value: str) -> bool:
+    """识别上游供应商 HTTP 400 错误体中的上下文窗口溢出短语，仅在服务端匹配不外泄原文。"""
+    lowered = value.lower()
+    return any(phrase in lowered for phrase in _OVERFLOW_PHRASES)
+
+
 def record(value: JsonValue) -> Record:
     if not isinstance(value, dict):
         raise BackendError('model_protocol')
@@ -32,6 +52,15 @@ def text(value: JsonValue) -> str:
 async def events(client: httpx.AsyncClient, url: str, headers: dict[str, str], body: Record) -> AsyncGenerator[Record, None]:
     async with client.stream('POST', url, json=body, headers=headers) as response:
         if not response.is_success:
+            if response.status_code == 400:
+                sample = bytearray()
+                async for chunk in response.aiter_bytes():
+                    remaining = _OVERFLOW_BODY_LIMIT - len(sample)
+                    if remaining <= 0:
+                        break
+                    sample.extend(chunk[:remaining])
+                if is_context_overflow_text(sample.decode('utf-8', errors='ignore')):
+                    raise BackendError('model_context_overflow', status=503)
             raise BackendError('model_http_' + str(response.status_code), status=503)
         buf, data = bytearray(), bytearray()
         async for chunk in response.aiter_bytes():

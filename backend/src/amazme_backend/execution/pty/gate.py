@@ -13,8 +13,12 @@ import socket
 import struct
 import sys
 import termios
+from pathlib import Path
+from typing import cast
 
 from amazme_backend.execution.native import tool_environment
+from amazme_backend.execution.sandbox import SandboxMode, SandboxPolicy, wrap_command
+from amazme_backend.shared.errors import BackendError
 
 WINDOW = 32768
 PERMIT, INPUT, CREDIT, OUTPUT, WROTE, EXIT, RESIZE, OUT_CREDIT = range(1, 9)
@@ -50,7 +54,22 @@ def _allowed_cwd(value: object) -> str:
     return value
 
 
-def _child(slave: int, uid: int, gid: int, command: str, cwd: str) -> None:
+def _allowed_path_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        raise SystemExit(125)
+    raw_items = cast(list[object], value)
+    if len(raw_items) > 64:
+        raise SystemExit(125)
+    return [_allowed_cwd(item) for item in raw_items]
+
+
+def _allowed_sandbox_mode(value: object) -> SandboxMode:
+    if value not in {"best_effort", "strict"}:
+        raise SystemExit(125)
+    return cast(SandboxMode, value)
+
+
+def _child(slave: int, argv: list[str], env: dict[str, str], cwd: str) -> None:
     try:
         os.setsid()
         fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
@@ -64,10 +83,7 @@ def _child(slave: int, uid: int, gid: int, command: str, cwd: str) -> None:
             if not os.path.isdir(cwd):
                 os._exit(125)
             os.chdir(cwd)
-        if (uid, gid) != (os.getuid(), os.getgid()):
-            os._exit(125)
-        shell = pwd.getpwuid(uid).pw_shell or "/bin/sh"
-        os.execve(shell, [shell, "-c", command], {**tool_environment(), "TERM": "xterm-256color"})
+        os.execve(argv[0], argv, env)
     finally:
         os._exit(127)
 
@@ -107,15 +123,29 @@ def main() -> int:
                 raise SystemExit(125)
             try:
                 permit = json.loads(payload)
-                command, uid, gid = permit["command"], permit["uid"], permit["gid"]
+                command = permit["command"]
                 cols, rows = permit["cols"], permit["rows"]
                 cwd = _allowed_cwd(permit["cwd"]) if "cwd" in permit else ""
-                if (set(permit) - {"cwd"} != {"command", "uid", "gid", "cols", "rows"}
-                        or type(uid) is not int or type(gid) is not int or uid <= 0 or gid < 0
+                profile_dir = _allowed_cwd(permit["profile_dir"]) if permit.get("profile_dir") else ""
+                writable_paths = _allowed_path_list(permit["writable_paths"]) if "writable_paths" in permit else []
+                sandbox_mode = _allowed_sandbox_mode(permit["sandbox_mode"]) if "sandbox_mode" in permit else "best_effort"
+                optional_keys = {"cwd", "profile_dir", "writable_paths", "sandbox_mode"}
+                if (set(permit) - optional_keys != {"command", "cols", "rows"}
                         or not isinstance(command, str) or not command or len(command) > 16000 or "\0" in command
                         or type(cols) is not int or type(rows) is not int):
                     raise SystemExit(125)
             except (ValueError, TypeError, KeyError):
+                raise SystemExit(125) from None
+            shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
+            policy = SandboxPolicy(
+                workspace_dir=Path(cwd) if cwd else Path.cwd(),
+                profile_dir=Path(profile_dir) if profile_dir else None,
+                writable_paths=tuple(Path(item) for item in writable_paths),
+                mode=sandbox_mode,
+            )
+            try:
+                sandboxed = wrap_command(policy, [shell, "-c", command], {**tool_environment(), "TERM": "xterm-256color"})
+            except BackendError:
                 raise SystemExit(125) from None
             master, slave = os.openpty()
             os.set_blocking(master, False)
@@ -123,7 +153,7 @@ def main() -> int:
             child = os.fork()
             if child == 0:
                 os.close(master)
-                _child(slave, uid, gid, command, cwd)
+                _child(slave, sandboxed.argv, sandboxed.env, cwd)
             os.close(slave)
             credit()
             return

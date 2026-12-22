@@ -20,13 +20,17 @@ _SESSION_FILES = frozenset({
 })
 
 
+def _allowed_session_file(name: str) -> bool:
+    return name in _SESSION_FILES or (name.startswith("session.sqlite.") and name.endswith(".bak"))
+
+
 def remove_session_directory(directory: Path) -> None:
     if not directory.exists():
         return
     if directory.is_symlink() or directory.parent.is_symlink() or not directory.is_dir():
         raise BackendError("branch_cleanup_refused")
     names = {item.name for item in directory.iterdir()}
-    if not names <= _SESSION_FILES:
+    if not all(_allowed_session_file(name) for name in names):
         raise BackendError("branch_cleanup_refused")
     for name in sorted(names):
         (directory / name).unlink()

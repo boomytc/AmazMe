@@ -54,7 +54,15 @@ from amazme_backend.shared.model import Model
 
 class HostStore:
     def __init__(self, path: Path, *, require_existing: bool = False):
-        self.db = Database(path, require_existing=require_existing, preflight=self.preflight)
+        self.db = Database(
+            path,
+            require_existing=require_existing,
+            preflight=self.preflight,
+            deep_verify=schema.verify_integrity,
+            schema_version=schema.SCHEMA_VERSION,
+            migrations=schema.MIGRATIONS,
+            schema=schema.SCHEMA,
+        )
         self.failed = False
 
     @staticmethod
@@ -273,6 +281,12 @@ class HostStore:
 
     async def due(self) -> list[str]:
         return await sessions.due(self)
+
+    async def active_task_candidates(self) -> list[tuple[str, bool, bool, int]]:
+        return await sessions.active_task_candidates(self)
+
+    async def update_pending_tasks(self, session: str, pending: int) -> None:
+        await sessions.update_pending_tasks(self, session, pending)
 
     async def service(self) -> ServiceRecord | None:
         return await registry.service(self)

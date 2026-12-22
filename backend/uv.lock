@@ -7,6 +7,7 @@ name = "amazme-backend"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "cryptography" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "mcp" },
@@ -15,10 +16,14 @@ dependencies = [
     { name = "pillow" },
     { name = "psutil" },
     { name = "pydantic" },
-    { name = "pyicu" },
     { name = "pyyaml" },
     { name = "uvicorn" },
     { name = "websockets" },
+]
+
+[package.optional-dependencies]
+icu = [
+    { name = "pyicu" },
 ]
 
 [package.dev-dependencies]
@@ -31,6 +36,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = "==50.0.2" },
     { name = "fastapi", specifier = "==0.161.1" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "mcp", specifier = "==1.26.0" },
@@ -39,11 +45,12 @@ requires-dist = [
     { name = "pillow", specifier = ">=12.0,<13" },
     { name = "psutil", specifier = "==7.2.2" },
     { name = "pydantic", specifier = "==2.14.1" },
-    { name = "pyicu", specifier = "==2.16.2" },
+    { name = "pyicu", marker = "extra == 'icu'", specifier = "==2.16.2" },
     { name = "pyyaml" },
     { name = "uvicorn", specifier = "==0.54.0" },
     { name = "websockets", specifier = "==17.3" },
 ]
+provides-extras = ["icu"]
 
 [package.metadata.requires-dev]
 dev = [

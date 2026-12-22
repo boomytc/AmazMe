@@ -278,7 +278,7 @@ async def set_archived(self: PersistenceOwner, session_id: str, archived: bool) 
             raise BackendError("session_not_found", status=404)
         db.execute("UPDATE sessions SET archived=? WHERE id=?", (int(archived), session_id))
         if archived:
-            db.execute("UPDATE sessions SET wanted=0,next_check=0 WHERE id=?", (session_id,))
+            db.execute("UPDATE sessions SET wanted=0,next_check=0,pending_tasks=0 WHERE id=?", (session_id,))
             db.execute(
                 "UPDATE deliveries SET state='rejected',error_code='session_archived',error_status=409 WHERE session=? AND kind IN ('submit','job_notice') AND state='pending'",
                 (session_id,),
@@ -316,7 +316,7 @@ async def begin_session_removal(self: PersistenceOwner, session: str) -> bool:
         ).fetchone():
             raise BackendError("schedule_cleanup_pending")
         db.execute("INSERT OR IGNORE INTO session_removals(session) VALUES(?)", (session,))
-        db.execute("UPDATE sessions SET archived=1,wanted=0,next_check=0 WHERE id=?", (session,))
+        db.execute("UPDATE sessions SET archived=1,wanted=0,next_check=0,pending_tasks=0 WHERE id=?", (session,))
         db.execute(
             "UPDATE deliveries SET state='rejected',error_code='session_removed',error_status=409 WHERE session=? AND kind='submit' AND state='pending'",
             (session,),
@@ -364,7 +364,30 @@ async def activity(self: PersistenceOwner, session: str, activity: WorkerActivit
     check = now_ms() + 500 if activity.runnable else activity.next_wake_ms
     await self.call(
         lambda db: db.execute(
-            "UPDATE sessions SET wanted=?,next_check=? WHERE id=?", (int(wanted), check, session)
+            "UPDATE sessions SET wanted=?,next_check=?,pending_tasks=? WHERE id=?",
+            (int(wanted), check, max(0, int(activity.pending)), session),
+        )
+    )
+
+
+async def active_task_candidates(self: PersistenceOwner) -> list[tuple[str, bool, bool, int]]:
+    """仅返回未归档且未就绪/有待检/有活跃任务的会话，避免 O(all_sessions) 扫历史库。"""
+    return await self.call(
+        lambda db: [
+            (str(row[0]), bool(row[1]), bool(row[2]), int(row[3]))
+            for row in db.execute(
+                "SELECT id, branch_ready, wanted, pending_tasks FROM sessions "
+                "WHERE archived=0 AND (branch_ready=0 OR wanted=1 OR pending_tasks>0)"
+            )
+        ]
+    )
+
+
+async def update_pending_tasks(self: PersistenceOwner, session: str, pending: int) -> None:
+    await self.call(
+        lambda db: db.execute(
+            "UPDATE sessions SET pending_tasks=? WHERE id=?",
+            (max(0, int(pending)), session),
         )
     )
 

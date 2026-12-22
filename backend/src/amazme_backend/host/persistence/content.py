@@ -69,7 +69,7 @@ async def update_project(self: PersistenceOwner, project_id: str, value: Project
         )
         if value.removed:
             db.execute(
-                "UPDATE sessions SET archived=1,wanted=0,next_check=0 WHERE id IN (SELECT session FROM project_sessions WHERE project=?)",
+                "UPDATE sessions SET archived=1,wanted=0,next_check=0,pending_tasks=0 WHERE id IN (SELECT session FROM project_sessions WHERE project=?)",
                 (project_id,),
             )
             db.execute(

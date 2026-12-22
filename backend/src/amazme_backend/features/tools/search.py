@@ -2,19 +2,89 @@
 
 import math
 import re
+import unicodedata
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 
-from icu import BreakIterator, Locale, Normalizer2, UnicodeSet, UnicodeString
 from pydantic import JsonValue
 
 from amazme_backend.contracts.mcp import McpOffer
 from amazme_backend.contracts.tools import LoadedTools, ToolSearchOutput
 
+
+def _build_icu_handlers() -> tuple[Callable[[str], str], Callable[[str], list[str]]] | None:
+    """尝试加载 PyICU 精确分词器；环境缺失 C++ ICU 时返回 None 并回退纯 Python 实现。"""
+    try:
+        from icu import BreakIterator, Locale, Normalizer2, UnicodeSet, UnicodeString
+    except ImportError:
+        return None
+    nfc = Normalizer2.getNFCInstance()
+    word_chars = UnicodeSet("[[:L:][:M:][:N:]]")
+    word_chars.freeze()
+
+    def normalize(text: str) -> str:
+        return str(nfc.normalize(text))
+
+    def segment(text: str) -> list[str]:
+        lowered = str(UnicodeString(text).toLower(Locale.getRoot()))
+        cleaned = "".join(char if word_chars.contains(char) else " " for char in lowered)
+        # ICU 偏移按 UTF-16 码元计数，需直接对 UnicodeString 切片。
+        source = UnicodeString(cleaned)
+        segmenter = BreakIterator.createWordInstance(Locale.getRoot())
+        segmenter.setText(source)
+        start = segmenter.first()
+        words: list[str] = []
+        for end in segmenter:
+            if segmenter.getRuleStatus() >= 100:
+                words.append(str(source[start:end]))
+            start = end
+        return words
+
+    return normalize, segment
+
+
+_ICU_HANDLERS = _build_icu_handlers()
 _STOP_WORDS = frozenset("a an and are as at be by for from in is it of on or that the this to with".split())
-_NFC = Normalizer2.getNFCInstance()
-_WORD_CHARACTERS = UnicodeSet("[[:L:][:M:][:N:]]")
-_WORD_CHARACTERS.freeze()
+_CJK_RANGES = (
+    (0x3400, 0x4DBF),   # CJK 扩展 A
+    (0x4E00, 0x9FFF),   # CJK 基本汉字
+    (0xF900, 0xFAFF),   # CJK 兼容汉字
+    (0x3040, 0x309F),   # 日文平假名
+    (0x30A0, 0x30FF),   # 日文片假名
+    (0xAC00, 0xD7AF),   # 韩文音节
+    (0x20000, 0x2A6DF), # CJK 扩展 B
+)
+
+
+def _is_cjk(char: str) -> bool:
+    code = ord(char)
+    return any(low <= code <= high for low, high in _CJK_RANGES)
+
+
+def _fallback_segment_unicode(text: str) -> list[str]:
+    """缺少 PyICU 时的纯 Python Unicode 分词回退：保留 L/M/N 类别字符并按脚本切分。"""
+    lowered = unicodedata.normalize("NFC", text).lower()
+    words: list[str] = []
+    current: list[str] = []
+
+    def flush() -> None:
+        if current:
+            words.append("".join(current))
+            current.clear()
+
+    for char in lowered:
+        category = unicodedata.category(char)
+        if not category or category[0] not in {"L", "M", "N"}:
+            flush()
+            continue
+        if _is_cjk(char):
+            flush()
+            words.append(char)
+        else:
+            current.append(char)
+    flush()
+    return words
 
 
 def _stem(term: str) -> str:
@@ -28,24 +98,18 @@ def _stem(term: str) -> str:
 
 
 def tokenize(text: str) -> list[str]:
-    text = _NFC.normalize(text)
+    if _ICU_HANDLERS is not None:
+        text = _ICU_HANDLERS[0](text)
+    else:
+        text = unicodedata.normalize("NFC", text)
     text = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)
     text = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", text)
     if text.isascii():
         words = re.split(r"[^a-z0-9]+", text.lower())
+    elif _ICU_HANDLERS is not None:
+        words = _ICU_HANDLERS[1](text)
     else:
-        text = str(UnicodeString(text).toLower(Locale.getRoot()))
-        normalized = "".join(char if _WORD_CHARACTERS.contains(char) else " " for char in text)
-        # ICU offsets count UTF-16 units, so slice its UnicodeString rather than Python's code points.
-        source = UnicodeString(normalized)
-        segmenter = BreakIterator.createWordInstance(Locale.getRoot())
-        segmenter.setText(source)
-        start = segmenter.first()
-        words: list[str] = []
-        for end in segmenter:
-            if segmenter.getRuleStatus() >= 100:
-                words.append(str(source[start:end]))
-            start = end
+        words = _fallback_segment_unicode(text)
     return [_stem(word) if word.isascii() else word for word in words if word and word not in _STOP_WORDS]
 
 

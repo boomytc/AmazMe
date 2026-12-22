@@ -1226,88 +1226,6 @@ export type ResourceOptions = {
   "prompt_paths"?: Array<string>;
 };
 
-export type RpcCall = {
-  "jsonrpc"?: "2.0";
-  "id"?: string;
-  "method"?: string;
-  "params"?: RpcParams;
-};
-
-export type RpcParams = {
-  "time_zone"?: string;
-  "model_selection"?: ModelSelection | null;
-  "approval_policy"?: "auto" | "mutations" | "all" | null;
-  "thinking"?: "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | null;
-  "resource_options"?: ResourceOptions;
-  "system_prompt"?: string | null;
-  "append_system_prompt"?: string;
-  "allowed_tools"?: Array<string> | null;
-  "excluded_tools"?: Array<string>;
-  "question_answer"?: QuestionAnswer | null;
-  "provider_check"?: ProviderCheckRequest | null;
-  "feedback"?: AnswerFeedbackWrite | null;
-  "compaction"?: CompactSession | null;
-  "offset"?: number;
-  "provider_configuration"?: ConfigureProvider | null;
-  "mcp_config"?: McpConfigWrite | null;
-  "mcp_patch"?: McpConfigPatch | null;
-  "mcp_reconnect"?: McpReconnect | null;
-  "mcp_login"?: McpLoginRequest | null;
-  "package_id"?: string;
-  "plugin_package"?: PluginPackageAdd | null;
-  "plugin_package_remove"?: PluginPackageRemove | null;
-  "schedule_id"?: string;
-  "schedule"?: ScheduleInput | null;
-  "schedule_now"?: ScheduleNow | null;
-  "schedule_control"?: ScheduleControl | null;
-  "model_scope"?: ModelScopeRequest | null;
-  "code_run"?: CodeRun | null;
-  "run_id"?: string;
-  "tool_call"?: ToolCall | null;
-  "plugin_id"?: string;
-  "plugin_draft"?: PluginDraft | null;
-  "plugin_reload"?: PluginReload | null;
-  "plugin_call"?: PluginCallRequest | null;
-  "provider"?: string;
-  "login_id"?: string;
-  "model_settings"?: UpdateModelSettings | null;
-  "credential"?: CredentialUpdate | null;
-  "oauth"?: OAuthStart | null;
-  "authorization"?: OAuthInput | null;
-  "session_id"?: string;
-  "workspace"?: string;
-  "attachment_id"?: string;
-  "request_id"?: string;
-  "title"?: string;
-  "text"?: string;
-  "images"?: Array<ImagePart>;
-  "not_before_ms"?: number;
-  "decision_id"?: string;
-  "approval_id"?: string;
-  "expected_revision"?: string;
-  "proposal_digest"?: string;
-  "approve"?: boolean | null;
-  "path"?: string;
-  "checkpoint_id"?: string;
-  "terminal_id"?: string;
-  "job_id"?: string;
-  "stream"?: "stdout" | "stderr";
-  "limit"?: number;
-  "command"?: string;
-  "cwd"?: string;
-  "environment"?: Record<string, string>;
-  "cols"?: number;
-  "rows"?: number;
-  "input_id"?: string;
-  "data"?: string;
-  "server_id"?: string;
-  "call_id"?: string;
-  "name"?: string;
-  "arguments"?: Record<string, JsonValue>;
-  "digest"?: string;
-  "schema_digest"?: string;
-};
-
 export type ScheduleControl = {
   "expected_generation": number;
   "enabled"?: boolean | null;
@@ -1989,8 +1907,6 @@ export interface ApiModels {
   ResourceCatalog: ResourceCatalog;
   ResourceItem: ResourceItem;
   ResourceOptions: ResourceOptions;
-  RpcCall: RpcCall;
-  RpcParams: RpcParams;
   ScheduleControl: ScheduleControl;
   ScheduleInput: ScheduleInput;
   ScheduleNow: ScheduleNow;
@@ -2375,7 +2291,6 @@ export interface HttpOperations {
   "session": string;
   "identity": string;
 }; query: Record<string, unknown>; body: undefined };
-  "POST /api/v1/rpc": { response: Record<string, unknown>; path: Record<string, unknown>; query: Record<string, unknown>; body: RpcCall };
   "GET /api/v1/plugin-packages": { response: PluginPackages; path: Record<string, unknown>; query: Record<string, unknown>; body: undefined };
   "POST /api/v1/plugin-packages": { response: PluginPackages; path: Record<string, unknown>; query: Record<string, unknown>; body: PluginPackageAdd };
   "POST /api/v1/plugin-packages/{package_id}/remove": { response: PluginPackages; path: {

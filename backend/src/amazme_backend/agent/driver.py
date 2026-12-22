@@ -5,20 +5,22 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 import httpx
 from pydantic import JsonValue
 
-from amazme_backend.agent.model import stream
+from amazme_backend.agent.model import stream, summarize
 from amazme_backend.agent.prompting import clock_context, job_completion_text
 from amazme_backend.ai.types import Auth
 from amazme_backend.contracts.execution import (
     ApplyPatch,
     Command,
     EditFile,
+    EffectHold,
     FileGlob,
     FileGrep,
     FileObservation,
@@ -80,7 +82,13 @@ from amazme_backend.contracts.profiles import ProviderConfig
 from amazme_backend.contracts.sessions import Preview, Receipt, WorkerState
 from amazme_backend.contracts.web import WebCallRequest, WebCallView, WebFetch, WebSearch
 from amazme_backend.execution.client import SupervisorClient
-from amazme_backend.sessions.service import SessionOps, SessionStore
+from amazme_backend.execution.inline import (
+    InlineCleanupPendingError,
+    InlineToolContext,
+    can_run_inline,
+    run_inline_tool,
+)
+from amazme_backend.sessions.service import TERMINAL, SessionOps, SessionStore
 from amazme_backend.sessions.types import (
     Action,
     CloseEpoch,
@@ -136,6 +144,50 @@ class WorkerContext:
     execute_web: WebExecutor
     mcp_catalog: Callable[[list[McpView]], list[McpOffer]]
     catalog_payload: Callable[[list[McpOffer]], str]
+    primary_workspace: Callable[[], Path] | None = None
+    workspace_grants: Callable[[], Mapping[str, str]] | None = None
+    profile_path: Path | None = None
+
+
+PREVIEW_EMIT_INTERVAL_S = 0.2
+PREVIEW_EMIT_MIN_CHARS = 512
+PREVIEW_PERSIST_INTERVAL_S = 1.0
+_OVERFLOW_CODES = frozenset({
+    "model_http_413",
+    "context_length_exceeded",
+    "context_limit",
+    "model_context_overflow",
+})
+_OVERFLOW_PHRASES = (
+    "context_length_exceeded",
+    "maximum context length",
+    "prompt is too long",
+    "input is too long",
+    "too many tokens",
+    "context window",
+    "token limit",
+    "request too large",
+    "exceeds the maximum",
+)
+
+
+def _is_context_overflow_error(exc: Exception) -> bool:
+    """识别各模型供应商返回的上下文窗口溢出错误，用于单次自动压缩重试。"""
+    if isinstance(exc, BackendError):
+        if exc.code in _OVERFLOW_CODES:
+            return True
+        if exc.code == "model_http_400":
+            lowered = (exc.message or "").lower()
+            return any(phrase in lowered for phrase in _OVERFLOW_PHRASES)
+        return False
+    status_code = getattr(exc, "status_code", None)
+    if status_code not in {400, 413}:
+        return False
+    err_code = str(getattr(exc, "code", "") or "").lower()
+    if err_code in _OVERFLOW_CODES:
+        return True
+    lowered = str(exc).lower()
+    return any(phrase in lowered for phrase in _OVERFLOW_PHRASES)
 
 
 def command_for(call: ToolCall) -> Command:
@@ -183,6 +235,8 @@ class Worker:
         self.stop_requested = False
         self.dispatch_lock = asyncio.Lock()
         self.web_client: httpx.AsyncClient | None = None
+        self._overflow_compacted: set[str] = set()
+        self._pending_inline_cleanups: dict[str, tuple[str, asyncio.Event]] = {}
 
 
     async def identity(self) -> Identity:
@@ -316,13 +370,14 @@ class Worker:
     async def resolve(self, value: ResolutionEnvelope) -> Receipt:
         self._business()
         self.last_demand = time.monotonic()
-        await self.store.resolve(value.value, value)
+        await self.refresh_effect_proofs()
+        resolved = await self.store.resolve(value.value, value)
         self.quiescent.clear()
         self.wake.set()
         await self.quiescent.wait()
         if self.state == "blocked":
             raise BackendError("effect_resolution_blocked", status=503)
-        return await self.store.get((await self.store.resolve(value.value, value)).request_id)
+        return await self.store.get(resolved.request_id)
 
 
     async def settle_validation_cancellations(self) -> None:
@@ -516,7 +571,10 @@ class Worker:
         name, inner = tool_path(self.context.workspace(), write.path)
         path = client_path(name, inner)
         observation = (await self._file_observations(action.request_id)).get(path)
-        request = PrepareFileWrite(**action.lease.model_dump(), host_epoch=epoch,
+        lease = action.lease or Lease(
+            session_id=self.session, worker_id=self.instance, execution_epoch=0, supervisor_id=""
+        )
+        request = PrepareFileWrite(**lease.model_dump(), host_epoch=epoch,
                                    call_id=action.step_id, write=write, observation=observation)
         async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
             response = await client.post(ready.url + "/control/file-writes/prepare", json=request.model_dump(),
@@ -533,7 +591,10 @@ class Worker:
         ready, epoch = await self._file_preparation_ready()
         patch = ApplyPatch.model_validate_json(action.call.arguments)
         observations = await self._file_observations(action.request_id)
-        request = PreparePatch(**action.lease.model_dump(), host_epoch=epoch, call_id=action.step_id,
+        lease = action.lease or Lease(
+            session_id=self.session, worker_id=self.instance, execution_epoch=0, supervisor_id=""
+        )
+        request = PreparePatch(**lease.model_dump(), host_epoch=epoch, call_id=action.step_id,
                                input=patch.input, observations=list(observations.values()))
         async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
             response = await client.post(ready.url + "/control/file-patches/prepare", json=request.model_dump(),
@@ -549,8 +610,26 @@ class Worker:
     async def refresh_effect_proofs(self) -> None:
         if self.validation or not self.storage_ready:
             return
-        snapshot = await self.store.snapshot()
-        if not any(not hold.resource_clean for hold in snapshot.effects):
+        if self._pending_inline_cleanups:
+            completed_inline: list[EffectHold] = []
+            completed_ids: list[str] = []
+            for call_id, (request_id, done_event) in list(self._pending_inline_cleanups.items()):
+                if done_event.is_set():
+                    completed_inline.append(
+                        EffectHold(
+                            call_id=call_id,
+                            session_id=self.session,
+                            request_id=request_id,
+                            reason="inline_tool_outcome_unknown",
+                            resource_clean=True,
+                        )
+                    )
+                    completed_ids.append(call_id)
+            if completed_inline:
+                await self.store.refresh_effect_proofs(completed_inline)
+                for call_id in completed_ids:
+                    self._pending_inline_cleanups.pop(call_id, None)
+        if not await self.store.has_unclean_effects():
             return
         try:
             health = await asyncio.wait_for(self.supervisor.health(), 2)
@@ -641,6 +720,77 @@ class Worker:
         except BackendError as error:
             return ToolReturned(action, ToolResult(call_id=action.step_id, exit_code=1, stdout="", stderr=error.code))
 
+    async def _try_auto_compact_on_overflow(
+        self,
+        action: ModelInvocation,
+        config: ProviderConfig,
+        auth: Auth,
+    ) -> list[Message] | None:
+        """模型上下文溢出时执行单次自动压缩并重建当前请求消息列表，防止死循环。"""
+        if not self.storage_ready or self.stop.is_set() or action.request_id in self._overflow_compacted:
+            return None
+        self._overflow_compacted.add(action.request_id)
+        target = await self.store.auto_compaction_target(action.request_id)
+        if target is None:
+            return None
+        through_request_id, payloads, basis = target
+        source_messages = [Message.model_validate_json(item) for item in payloads]
+        instructions = "上下文超出模型窗口限制，请自动压缩历史对话，保留关键目标、约束、已修改文件与待办事项。"
+        if self.context.contains_secret("\n".join(msg.content for msg in source_messages) + "\n" + instructions):
+            return None
+        compaction_id = "auto-" + action.step_id[:24]
+        try:
+            existing = await self.store.begin_compaction(compaction_id, through_request_id, instructions)
+        except BackendError:
+            return None
+        if existing is None:
+            try:
+                summary = await summarize(
+                    config,
+                    source_messages,
+                    instructions,
+                    auth=auth,
+                    call_id=compaction_id,
+                )
+            except Exception:
+                with contextlib.suppress(BackendError):
+                    await self.store.release_compaction(compaction_id)
+                return None
+            if self.context.contains_secret(summary.text):
+                with contextlib.suppress(BackendError):
+                    await self.store.release_compaction(compaction_id)
+                return None
+            try:
+                existing = await self.store.commit_compaction(
+                    compaction_id,
+                    through_request_id,
+                    summary.text,
+                    basis,
+                    instructions,
+                    summary.usage,
+                )
+            except BackendError:
+                with contextlib.suppress(BackendError):
+                    await self.store.release_compaction(compaction_id)
+                return None
+        try:
+            return await self.store.apply_auto_compaction(action.request_id, existing.summary)
+        except BackendError:
+            return None
+
+    async def _prune_overflow_compacted(self) -> None:
+        """在请求进入终态后清理自动压缩去重记录，防止长寿命 worker 集合无界增长。"""
+        if not self._overflow_compacted:
+            return
+        for request_id in list(self._overflow_compacted):
+            try:
+                receipt = await self.store.get(request_id)
+            except BackendError:
+                self._overflow_compacted.discard(request_id)
+                continue
+            if receipt.status in TERMINAL:
+                self._overflow_compacted.discard(request_id)
+
     async def perform(self, action: Action) -> Observation:
         if self.validation:
             raise BackendError("validation_worker")
@@ -666,10 +816,6 @@ class Worker:
                 status = await self.supervisor.code_status(reference)
             return CodeReturned(action, status)
         if isinstance(action, ModelInvocation):
-            answer = ""
-            completion: Completion | None = None
-            preview_seq = 0
-            last_preview = 0.0
             messages = await self.model_input(action.messages)
             # A direct model probe has no session database. A live turn binds the catalog before any token.
             offers = await self._mcp_offers(action.request_id) if self.storage_ready else []
@@ -684,23 +830,60 @@ class Worker:
                 raise BackendError("workflow_secret")
             context = clock_context(action.config.time_zone, action.started_at_ms)
             config, auth = await self.context.configured_model(action.config)
-            async with contextlib.aclosing(stream(config, messages, offers, plugins, auth=auth, context=context)) as response:
-                async for item in response:
-                    if not isinstance(item, str):
-                        completion = item
-                    else:
-                        answer += item
-                        if len(answer) > 64000:
-                            raise BackendError("model_output_limit")
-                        if time.monotonic() - last_preview >= 0.05:
-                            preview_seq += 1
-                            await self.store.advance(Previewed(action, Preview(
-                                request_id=action.request_id, run_id=action.request_id, generation=action.generation,
-                                preview_seq=str(preview_seq), text=answer)))
-                            last_preview = time.monotonic()
-            if completion is None:
-                raise BackendError("missing_model_completion")
-            return ModelReturned(action, completion)
+            preview_seq = 0
+            for attempt in range(2):
+                answer = ""
+                completion: Completion | None = None
+                emitted = False
+                last_preview = 0.0
+                last_preview_len = 0
+                last_persisted_preview = 0.0
+                try:
+                    async with contextlib.aclosing(stream(config, messages, offers, plugins, auth=auth, context=context)) as response:
+                        async for item in response:
+                            emitted = True
+                            if not isinstance(item, str):
+                                completion = item
+                            else:
+                                answer += item
+                                if len(answer) > 64000:
+                                    raise BackendError("model_output_limit")
+                                now = time.monotonic()
+                                first_chunk = last_preview == 0.0 and bool(answer)
+                                should_emit = (
+                                    first_chunk
+                                    or (now - last_preview >= PREVIEW_EMIT_INTERVAL_S)
+                                    or (len(answer) - last_preview_len >= PREVIEW_EMIT_MIN_CHARS)
+                                )
+                                if should_emit:
+                                    preview_seq += 1
+                                    persist_row = first_chunk or (now - last_persisted_preview >= PREVIEW_PERSIST_INTERVAL_S)
+                                    await self.store.advance(Previewed(
+                                        action,
+                                        Preview(
+                                            request_id=action.request_id,
+                                            run_id=action.request_id,
+                                            generation=action.generation,
+                                            preview_seq=str(preview_seq),
+                                            text=answer,
+                                        ),
+                                        persist_row=persist_row,
+                                    ))
+                                    last_preview = now
+                                    last_preview_len = len(answer)
+                                    if persist_row:
+                                        last_persisted_preview = now
+                except Exception as exc:
+                    if attempt == 0 and not emitted and _is_context_overflow_error(exc):
+                        compacted = await self._try_auto_compact_on_overflow(action, config, auth)
+                        if compacted is not None:
+                            messages = await self.model_input(compacted)
+                            continue
+                    raise
+                if completion is None:
+                    raise BackendError("missing_model_completion")
+                return ModelReturned(action, completion)
+            raise BackendError("missing_model_completion")
         if isinstance(action, OpenEpoch):
             lease = await self.supervisor.open_epoch(self.owner)
             self._validate_lease(lease)
@@ -726,15 +909,55 @@ class Worker:
                                        "patch_syntax", "patch_mismatch", "patch_same_target", "patch_capacity",
                                        "invalid_workspace_path", "workspace_path_escape", "workspace_symlink_write",
                                        "workspace_not_file", "workspace_permission", "workspace_not_found"}:
+                    if action.inline:
+                        return Failed(action, error.code, effect_possible=False)
                     raise
                 return ToolReturned(action, ToolResult(call_id=action.step_id, exit_code=1, stdout="", stderr=error.message))
-            command = command_for(action.call)
-            file = (WriteFile.model_validate_json(action.call.arguments) if action.call.name == "write_file" else
-                    EditFile.model_validate_json(action.call.arguments) if action.call.name == "edit_file" else
-                    ReadFile.model_validate_json(action.call.arguments) if action.call.name == "read_file" else
-                    FileGlob.model_validate_json(action.call.arguments) if action.call.name == "glob" else
-                    FileGrep.model_validate_json(action.call.arguments) if action.call.name == "grep" else
-                    GitDiff.model_validate_json(action.call.arguments) if action.call.name == "git_diff" else None)
+            try:
+                command = command_for(action.call)
+                file = (WriteFile.model_validate_json(action.call.arguments) if action.call.name == "write_file" else
+                        EditFile.model_validate_json(action.call.arguments) if action.call.name == "edit_file" else
+                        ReadFile.model_validate_json(action.call.arguments) if action.call.name == "read_file" else
+                        FileGlob.model_validate_json(action.call.arguments) if action.call.name == "glob" else
+                        FileGrep.model_validate_json(action.call.arguments) if action.call.name == "grep" else
+                        GitDiff.model_validate_json(action.call.arguments) if action.call.name == "git_diff" else None)
+                output_read = OutputRead.model_validate_json(action.call.arguments) if action.call.name == "tool_output" else None
+            except (BackendError, ValueError) as error:
+                if action.inline:
+                    code = error.code if isinstance(error, BackendError) else "invalid_tool_arguments"
+                    return ToolReturned(action, ToolResult(call_id=action.step_id, exit_code=1, stdout="", stderr=code))
+                raise
+            if (
+                action.inline
+                and can_run_inline(action.call.name, run_in_background=command.run_in_background)
+                and self.context.primary_workspace is not None
+            ):
+                inline_context = InlineToolContext(
+                    session_id=self.session,
+                    workspace=self.context.workspace(),
+                    primary_workspace=self.context.primary_workspace(),
+                    grants=self.context.workspace_grants() if self.context.workspace_grants else {},
+                    profile_path=self.context.profile_path,
+                )
+                try:
+                    result = await run_inline_tool(
+                        action.call.name,
+                        call_id=action.step_id,
+                        context=inline_context,
+                        file=file,
+                        expected_digest=prepared.expected_digest if prepared else None,
+                        expected_root=prepared.root if prepared else "",
+                        patch=patch,
+                        output_read=output_read,
+                        timeout_seconds=command.timeout_seconds,
+                    )
+                except InlineCleanupPendingError as exc:
+                    if exc.finished is not None:
+                        self._pending_inline_cleanups[action.step_id] = (action.request_id, exc.finished)
+                    return Failed(action, "execution_interrupted", effect_possible=True, resource_clean=False)
+                return ToolReturned(action, result)
+            if action.lease is None:
+                raise BackendError("execution_lease_mismatch")
             try:
                 result = await self.supervisor.run_tool(RunTool(
                     **action.lease.model_dump(), call_id=action.step_id, request_id=action.request_id,
@@ -743,7 +966,7 @@ class Worker:
                     expected_digest=prepared.expected_digest if prepared else None,
                     expected_root=prepared.root if prepared else "",
                     patch=patch,
-                    output_read=OutputRead.model_validate_json(action.call.arguments) if action.call.name == "tool_output" else None,
+                    output_read=output_read,
                     effect="read" if action.call.name in {"read_file", "glob", "grep", "git_diff", "tool_output"} else "write"))
             except BackendError as error:
                 if error.code != "background_capacity":
@@ -754,6 +977,13 @@ class Worker:
             observed = await self.supervisor.lookup_tool(ToolLookup(**self.owner.model_dump(), call_id=action.step_id))
             return ToolObserved(action, observed)
         if isinstance(action, ReconcileEffect):
+            inline_hold = await self.store.inline_effect_hold(action.resolution.call_id)
+            if inline_hold is not None:
+                if not action.resolution.evidence.strip():
+                    raise BackendError("effect_evidence_required")
+                if not inline_hold.resource_clean:
+                    raise BackendError("execution_cleanup_pending", status=503)
+                return EffectResolved(action.resolution, inline_hold.model_copy(update={"reconciled": True}))
             hold = await self.supervisor.resolve_effect(ResolveEffect(**self.owner.model_dump(), resolution=action.resolution))
             return EffectResolved(action.resolution, hold)
         raise BackendError("invalid_driver_action")
@@ -773,7 +1003,10 @@ class Worker:
                 if isinstance(action, Continue):
                     continue
                 if isinstance(action, Park):
+                    if self._pending_inline_cleanups:
+                        await self.refresh_effect_proofs()
                     activity = await self.store.activity()
+                    await self._prune_overflow_compacted()
                     self.state = activity.state
                     self.quiescent.set()
                     if self.state == "blocked":
@@ -804,6 +1037,8 @@ class Worker:
                 finally:
                     self.run_task = None
                 await self.store.advance(observation)
+                if self._overflow_compacted:
+                    await self._prune_overflow_compacted()
         except BaseException as exc:
             self.state = "blocked"
             self.quiescent.set()

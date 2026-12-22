@@ -34,13 +34,14 @@ from amazme_backend.shared.errors import BackendError
 
 def create_worker(profile: Profile, session: str, instance: str, *, require_existing: bool = False, validation: bool = False) -> Worker:
     queries = HostQueries(profile.path)
+    accounts = AccountStore(profile.path)
 
     def current_provider() -> ProviderConfig:
         profile.reload_provider()
         return profile.config.provider
 
     def account_secrets() -> tuple[str, ...]:
-        return AccountStore(profile.path).secrets()
+        return accounts.secrets()
 
     def resource_secrets() -> tuple[str, ...]:
         return (*account_secrets(), profile.token, profile.config.provider.api_key.get_secret_value())
@@ -67,7 +68,7 @@ def create_worker(profile: Profile, session: str, instance: str, *, require_exis
         return inject_memories(messages, memories)
 
     async def configured_model(config: ProviderConfig) -> tuple[ProviderConfig, Auth]:
-        configured = await AccountStore(profile.path).configured(config)
+        configured = await accounts.configured(config)
         return configured, Auth(api_key=configured.api_key, auth_type=configured.auth_type,
                                 headers=request_identity(configured.provider))
 
@@ -77,14 +78,32 @@ def create_worker(profile: Profile, session: str, instance: str, *, require_exis
                                       contains_secret=contains_secret, secrets=secrets)
 
     def web_key(config: ProviderConfig) -> str:
-        credential = AccountStore(profile.path).read().credentials.get('deepseek')
+        credential = accounts.read().credentials.get('deepseek')
         return credential.key.get_secret_value() if config.provider == 'deepseek' and isinstance(credential, ApiKeyCredential) else ''
 
     def workspace_name() -> str:
         return queries.session_workspace(session)
 
     store = SessionStore(session_database(profile.path, session), session, config=profile.config.provider, approval_policy=profile.config.approval_policy, workspace="primary" if validation else workspace_name(), require_existing=require_existing, instance=instance, model_catalog=SELECTION_INDEX, expand_resources=expand, secret_source=resource_secrets)
-    context = WorkerContext(profile_id=profile.config.profile_id, token=profile.token, identity=lambda state, epoch: profile.identity(instance, role='worker', state=state, host_epoch=epoch), current_provider=current_provider, configured_model=configured_model, secrets=account_secrets, contains_secret=scan, prepare_messages=prepare_messages, workspace=workspace_name, host_ready=lambda: HostReady.model_validate_json((profile.path / 'ready.json').read_bytes()), web_key=web_key, execute_web=execute_web, mcp_catalog=lambda views: offers_from_views(views, surface='catalog'), catalog_payload=catalog_payload)
+    context = WorkerContext(
+        profile_id=profile.config.profile_id,
+        token=profile.token,
+        identity=lambda state, epoch: profile.identity(instance, role='worker', state=state, host_epoch=epoch),
+        current_provider=current_provider,
+        configured_model=configured_model,
+        secrets=account_secrets,
+        contains_secret=scan,
+        prepare_messages=prepare_messages,
+        workspace=workspace_name,
+        host_ready=lambda: HostReady.model_validate_json((profile.path / 'ready.json').read_bytes()),
+        web_key=web_key,
+        execute_web=execute_web,
+        mcp_catalog=lambda views: offers_from_views(views, surface='catalog'),
+        catalog_payload=catalog_payload,
+        primary_workspace=lambda: Path(profile.config.workspace),
+        workspace_grants=lambda: dict(queries.workspace_grants()),
+        profile_path=profile.path,
+    )
     return Worker(session, instance, store=store, supervisor=SupervisorClient(profile.socket('supervisor'), profile.token), context=context, validation=validation)
 
 

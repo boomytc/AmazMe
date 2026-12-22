@@ -95,14 +95,20 @@ class Host:
             await self.titles.close()
 
     async def task_activity(self) -> TaskActivity:
-        sessions = (await self.lifecycle.store.sessions()).sessions
+        """按 Host 索引 O(active) 聚合活跃任务数，不再遍历打开全部历史会话库。"""
+        candidates = await self.lifecycle.store.active_task_candidates()
         tasks = len(await self.lifecycle.store.pending())
-        for session in sessions:
-            if not session.prepared:
+        for session_id, branch_ready, wanted, pending_tasks in candidates:
+            if not branch_ready:
                 tasks += 1
-            if session_database(self.lifecycle.profile.path, session.session_id).is_file():
-                activity = await self.access.read(session.session_id, lambda store: store.activity())
-                tasks += activity.pending
+            if wanted or pending_tasks > 0:
+                if session_database(self.lifecycle.profile.path, session_id).is_file():
+                    activity = await self.access.read(session_id, lambda store: store.activity())
+                    tasks += activity.pending
+                    if activity.pending != pending_tasks:
+                        await self.lifecycle.store.update_pending_tasks(session_id, activity.pending)
+                elif pending_tasks > 0:
+                    await self.lifecycle.store.update_pending_tasks(session_id, 0)
         if self.lifecycle.attached:
             supervised = await self.lifecycle.supervisor.call("GET", "/task-activity", TaskActivity)
             tasks += supervised.tasks
@@ -152,7 +158,9 @@ class Host:
                 snapshot = await self.access.read(session, lambda store: store.snapshot())
                 if snapshot.requests:
                     continue
+            await self.access.invalidate_reader(session)
             await self.sessions.remove_empty_draft_after_shutdown(session)
+        await self.access.close_readers()
         self.lifecycle.stop.set()
 
     async def close(self) -> None:
@@ -174,7 +182,6 @@ class Host:
         try:
             await self.lifecycle.stop_owned_supervisor()
         finally:
-            for _, peer in self.access.worker_peers.values():
-                await peer.close()
+            await self.access.close_all()
             await self.lifecycle.supervisor.close()
             await self.lifecycle.store.db.close()

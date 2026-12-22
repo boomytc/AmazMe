@@ -218,7 +218,7 @@ class HttpGate:
 
 async def run_http_gate(permit: dict[str, JsonValue], *,
                         resolve_credential: CredentialResolver | None = None) -> int:
-    if (permit.get("op") != "permit" or (permit.get("uid"), permit.get("gid")) != (os.getuid(), os.getgid())
+    if (permit.get("op") != "permit"
             or not isinstance(permit.get("profile"), str) or not isinstance(permit.get("cwd"), str) or not isinstance(permit.get("name"), str)):
         return 125
     settings = McpHttpSettings.model_validate(permit.get("http"))

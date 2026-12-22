@@ -9,12 +9,15 @@ import select
 import subprocess
 import time
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import cast
 
 from pydantic import JsonValue, TypeAdapter
 
 from amazme_backend.contracts.mcp import McpLaunch, McpTool
 from amazme_backend.execution.native import tool_environment
+from amazme_backend.execution.sandbox import SandboxMode, SandboxPolicy, wrap_command
+from amazme_backend.shared.errors import BackendError
 
 LIMIT = 16 * 1024 * 1024
 CALL_IDENTITY_LIMIT = 4096
@@ -91,13 +94,23 @@ def _stop_server(server: subprocess.Popen[bytes]) -> int:
     raise TimeoutError("MCP process exit unconfirmed")
 
 
-def launch_environment(launch: McpLaunch, shell: str, cwd: str) -> dict[str, str]:
+def launch_environment(
+    launch: McpLaunch,
+    shell: str,
+    cwd: str,
+    policy: SandboxPolicy | None = None,
+) -> dict[str, str]:
     environment = {**tool_environment(), **launch.environment}
     deadline = time.monotonic() + 10
     cached: dict[str, str] = {}
     for key, command in launch.environment_commands.items():
         if command not in cached:
-            process = subprocess.Popen([shell, "-c", command], cwd=cwd, env=environment,
+            argv = [shell, "-c", command]
+            cmd_env = environment
+            if policy is not None:
+                sandboxed = wrap_command(policy, argv, environment)
+                argv, cmd_env = sandboxed.argv, sandboxed.env
+            process = subprocess.Popen(argv, cwd=cwd, env=cmd_env,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
             assert process.stdout is not None
             fd, output = process.stdout.fileno(), bytearray()
@@ -151,17 +164,37 @@ def main(http_runner: HttpRunner | None = None) -> int:
 
         return asyncio.run(run_http(http_runner))
     command, cwd = permit.get("command"), permit.get("cwd")
-    if (set(permit) != {"op", "command", "cwd", "uid", "gid", "environment", "environment_commands", "timeout_seconds"} or permit["op"] != "permit"
-            or (permit["uid"], permit["gid"]) != (os.getuid(), os.getgid())
+    optional_keys = {"profile_dir", "writable_paths", "sandbox_mode"}
+    required_keys = {"op", "command", "cwd", "environment", "environment_commands", "timeout_seconds"}
+    if (set(permit) - optional_keys != required_keys or permit["op"] != "permit"
             or not isinstance(command, str) or not command or len(command) > 16000 or "\0" in command
             or not isinstance(cwd, str) or not os.path.isabs(cwd) or "\0" in cwd):
+        return 125
+    raw_profile = permit.get("profile_dir", "")
+    raw_writable = permit.get("writable_paths", [])
+    raw_mode = permit.get("sandbox_mode", "best_effort")
+    if (not isinstance(raw_profile, str) or (raw_profile and (not os.path.isabs(raw_profile) or "\0" in raw_profile))
+            or not isinstance(raw_writable, list) or len(raw_writable) > 64
+            or any(not isinstance(item, str) or not os.path.isabs(item) or "\0" in item for item in raw_writable)
+            or raw_mode not in {"best_effort", "strict"}):
         return 125
     try:
         launch = McpLaunch.model_validate({"command": command, "cwd": cwd, "environment": permit["environment"], "environment_commands": permit["environment_commands"], "timeout_seconds": permit["timeout_seconds"]})
     except ValueError:
         return 125
     shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
-    server = subprocess.Popen([shell, "-c", command], cwd=cwd, env=launch_environment(launch, shell, cwd),
+    policy = SandboxPolicy(
+        workspace_dir=Path(cwd),
+        profile_dir=Path(raw_profile) if raw_profile else None,
+        writable_paths=tuple(Path(str(item)) for item in raw_writable),
+        mode=cast(SandboxMode, raw_mode),
+    )
+    try:
+        server_env = launch_environment(launch, shell, cwd, policy)
+        sandboxed = wrap_command(policy, [shell, "-c", command], server_env)
+    except (BackendError, ValueError, TimeoutError):
+        return 125
+    server = subprocess.Popen(sandboxed.argv, cwd=cwd, env=sandboxed.env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               start_new_session=True)
     assert server.stdin is not None and server.stdout is not None

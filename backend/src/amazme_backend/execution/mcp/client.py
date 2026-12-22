@@ -12,6 +12,7 @@ from pydantic import JsonValue
 from amazme_backend.contracts.mcp import McpHttpSettings, McpTool
 from amazme_backend.execution.mcp.gate import LIMIT, MESSAGE
 from amazme_backend.execution.mcp.protocol import McpCatalog, McpResult
+from amazme_backend.execution.sandbox import SandboxMode
 from amazme_backend.shared.errors import BackendError
 
 
@@ -29,12 +30,36 @@ class McpClient:
         self.busy: set[str] = set()
         self.protocol_version = ""
 
-    def permit(self, command: str, uid: int, gid: int, cwd: str, environment: dict[str, str] | None = None,
-               environment_commands: dict[str, str] | None = None, timeout_seconds: float = 60,
-               http: McpHttpSettings | None = None, profile: str = "", name: str = "") -> None:
+    def permit(
+        self,
+        command: str,
+        cwd: str,
+        environment: dict[str, str] | None = None,
+        environment_commands: dict[str, str] | None = None,
+        timeout_seconds: float = 60,
+        http: McpHttpSettings | None = None,
+        profile: str = "",
+        name: str = "",
+        *,
+        profile_dir: str = "",
+        writable_paths: list[str] | None = None,
+        sandbox_mode: SandboxMode = "best_effort",
+    ) -> None:
         values: dict[str, JsonValue] = {key: value for key, value in (environment or {}).items()}
         commands: dict[str, JsonValue] = {key: value for key, value in (environment_commands or {}).items()}
-        permit: dict[str, JsonValue] = {"op": "permit", "command": command, "uid": uid, "gid": gid, "cwd": cwd, "environment": values, "environment_commands": commands, "timeout_seconds": timeout_seconds}
+        permit: dict[str, JsonValue] = {
+            "op": "permit",
+            "command": command,
+            "cwd": cwd,
+            "environment": values,
+            "environment_commands": commands,
+            "timeout_seconds": timeout_seconds,
+            "sandbox_mode": sandbox_mode,
+        }
+        if profile_dir:
+            permit["profile_dir"] = profile_dir
+        if writable_paths:
+            permit["writable_paths"] = list(writable_paths)
         if http is not None:
             permit.update({"http": http.model_dump(mode="json", by_alias=True), "profile": profile, "name": name})
         self._send(permit)

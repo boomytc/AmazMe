@@ -36,6 +36,7 @@ from amazme_backend.contracts.execution import (
 from amazme_backend.contracts.workspaces import FileWrite
 from amazme_backend.execution.output import RETENTION_SECONDS, OutputCapture, decode_prefix, read_output
 from amazme_backend.execution.processes import ProcessReservation, exited, retain_inherited
+from amazme_backend.execution.sandbox import SandboxMode, SandboxPolicy, wrap_command
 from amazme_backend.platform.ipc import child_command
 from amazme_backend.platform.private_files import private_write
 from amazme_backend.shared.errors import BackendError
@@ -79,6 +80,9 @@ class LocalPermit(Model):
     output_directory: str = ""
     log_expires: int = Field(default_factory=lambda: int(time.time()) + RETENTION_SECONDS)
     log_error: str = ""
+    profile_dir: str = ""
+    writable_paths: list[str] = Field(default_factory=list)
+    sandbox_mode: SandboxMode = "best_effort"
 
 
 class LocalReport(Model):
@@ -263,7 +267,14 @@ def runner(profile: Path, instance: str, lifetime_fd: int, directory: Path) -> N
         else:
             shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/sh"
             argv = readonly_command_argv(permit.command) or [shell, "-c", permit.command]
-            child = subprocess.Popen(argv, cwd=permit.cwd, env=tool_environment(),
+            sandbox_policy = SandboxPolicy(
+                workspace_dir=Path(permit.cwd),
+                profile_dir=Path(permit.profile_dir) if permit.profile_dir else profile,
+                writable_paths=tuple(Path(item) for item in permit.writable_paths),
+                mode=permit.sandbox_mode,
+            )
+            sandboxed = wrap_command(sandbox_policy, argv, tool_environment())
+            child = subprocess.Popen(sandboxed.argv, cwd=permit.cwd, env=sandboxed.env,
                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                      start_new_session=True)
             tracked[child.pid] = ProcessIdentity.capture(psutil.Process(child.pid))

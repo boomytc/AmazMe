@@ -21,6 +21,7 @@ from amazme_backend.execution.pty.gate import (
     WROTE,
     frame,
 )
+from amazme_backend.execution.sandbox import SandboxMode
 from amazme_backend.shared.errors import BackendError
 
 # The protocol window stays 32 KiB. Scrollback is the reconnect record, not another window.
@@ -68,10 +69,24 @@ class PtyClient:
         self.pending_output = False
         self.closed = False
 
-    def permit(self, command: str, uid: int, gid: int, cols: int, rows: int, cwd: str = "") -> None:
-        payload: dict[str, object] = {"command": command, "uid": uid, "gid": gid, "cols": cols, "rows": rows}
+    def permit(
+        self,
+        command: str,
+        cols: int,
+        rows: int,
+        cwd: str = "",
+        *,
+        profile_dir: str = "",
+        writable_paths: list[str] | None = None,
+        sandbox_mode: SandboxMode = "best_effort",
+    ) -> None:
+        payload: dict[str, object] = {"command": command, "cols": cols, "rows": rows, "sandbox_mode": sandbox_mode}
         if cwd:
             payload["cwd"] = cwd
+        if profile_dir:
+            payload["profile_dir"] = profile_dir
+        if writable_paths:
+            payload["writable_paths"] = writable_paths
         body = json.dumps(payload).encode()
         self._send(PERMIT, body)
         self.pump(2, lambda: self.credit > 0)
