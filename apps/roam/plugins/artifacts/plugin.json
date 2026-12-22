@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "pi.artifacts",
+	"title": "Artifacts",
+	"description": "Manage session deliverables, internal creations, pinned files, and safe scratch cleanup.",
+	"icon": "apps",
+	"requires": ["pi.harness", "pi.sessions", "pi.transcript", "pi.files", "pi.environments"]
+}

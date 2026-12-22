@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "pi.rewind",
+	"title": "Rewind & Checkpoints",
+	"description": "Edit and resend messages, rewind turns, fork from replies, switch branches, and restore Git workspace checkpoints.",
+	"icon": "history",
+	"requires": ["pi.harness", "pi.sessions", "pi.transcript", "pi.providers"]
+}

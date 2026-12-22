@@ -1,0 +1,164 @@
+// Unit and git integration tests for pi.rewind manifest and git tree checkpoint lifecycle.
+
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, it } from "node:test";
+import { promisify } from "node:util";
+import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
+import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import {
+	captureTree,
+	detectGitRoot,
+	pinRef,
+	previewTreeRestore,
+	REWIND_REF_PREFIX,
+	restoreTree,
+	unpin,
+} from "../git-checkpoint.ts";
+import { rewindPlugin } from "../plugin.ts";
+
+const execFileAsync = promisify(execFile);
+
+/** Minimal local ExecutionEnv backed by /bin/sh for exercising git-checkpoint in a real repo. */
+function localShellEnv(): ExecutionEnv {
+	const exec: ExecutionEnv["exec"] = async (command, options) => {
+		const cmd = typeof command === "string" ? command : command.join(" ");
+		const child = spawn("/bin/sh", ["-c", cmd], {
+			cwd: options?.cwd,
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		let output = "";
+		child.stdout.setEncoding("utf8");
+		child.stderr.setEncoding("utf8");
+		child.stdout.on("data", (chunk: string) => {
+			output += chunk;
+			options?.onOutput?.(chunk, ctx, { stream: "stdout" });
+		});
+		child.stderr.on("data", (chunk: string) => {
+			output += chunk;
+			options?.onOutput?.(chunk, ctx, { stream: "stderr" });
+		});
+		const exitCode = await new Promise<number>((resolve, reject) => {
+			child.on("error", reject);
+			child.on("close", (code: number | null) => resolve(code ?? -1));
+		});
+		return {
+			ok: true,
+			value: {
+				exitCode,
+				output,
+				truncated: false,
+			},
+		};
+	};
+	return { exec } as unknown as ExecutionEnv;
+}
+
+describe("pi.rewind manifest & maker", () => {
+	it("omits version in shipped plugin.json and matches plugin.ts name", async () => {
+		const manifestText = await readFile(new URL("../plugin.json", import.meta.url), "utf8");
+		const parsed = JSON.parse(manifestText) as Record<string, unknown>;
+		assert.equal("version" in parsed, false, "shipped plugin.json must omit version");
+		assert.equal(parsed.name, "pi.rewind");
+		assert.equal(typeof parsed.title, "string");
+		assert.equal(typeof parsed.description, "string");
+		assert.ok(Array.isArray(parsed.requires));
+		assert.equal(rewindPlugin.name, "pi.rewind");
+	});
+});
+
+describe("pi.rewind git checkpoints", () => {
+	const tempDirs: string[] = [];
+	const env = localShellEnv();
+
+	afterEach(async () => {
+		for (const dir of tempDirs.splice(0)) {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("validates pin names and namespaces under refs/amazme-rewind/", () => {
+		assert.equal(pinRef("cp-abc123"), `'${REWIND_REF_PREFIX}cp-abc123'`);
+		assert.equal(pinRef("undo-abc_123"), `'${REWIND_REF_PREFIX}undo-abc_123'`);
+		assert.throws(() => pinRef("bad-prefix"), /Invalid rewind pin/);
+		assert.throws(() => pinRef("cp-a..b"), /Invalid rewind pin/);
+		assert.throws(() => pinRef("cp-foo.lock"), /Invalid rewind pin/);
+		assert.throws(() => pinRef("cp-foo."), /Invalid rewind pin/);
+	});
+
+	it("captures, previews, restores, undoes, and unpins a real Git worktree", async () => {
+		const root = await mkdtemp(join(tmpdir(), "amazme-rewind-test-"));
+		tempDirs.push(root);
+		const nonRepo = await mkdtemp(join(tmpdir(), "amazme-rewind-nonrepo-"));
+		tempDirs.push(nonRepo);
+
+		await execFileAsync("git", ["init", "-q"], { cwd: root });
+		await execFileAsync("git", ["config", "user.name", "Test User"], { cwd: root });
+		await execFileAsync("git", ["config", "user.email", "test@example.com"], { cwd: root });
+
+		await mkdir(join(root, "src"), { recursive: true });
+		await writeFile(join(root, "src", "keep.txt"), "initial-keep\n");
+		await writeFile(join(root, "src", "remove-me.txt"), "initial-remove\n");
+		await execFileAsync("git", ["add", "."], { cwd: root });
+		await execFileAsync("git", ["commit", "-q", "-m", "initial"], { cwd: root });
+
+		const detected = await detectGitRoot(env, join(root, "src"), ctx);
+		assert.ok(detected !== null);
+		assert.equal(await detectGitRoot(env, nonRepo, ctx), null);
+
+		const cpPin = "cp-turn-1";
+		const cpTree = await captureTree(env, detected, ctx, cpPin);
+		assert.ok(cpTree && /^[0-9a-f]{40}$/.test(cpTree), "captured initial tree hash");
+
+		const refHash = (
+			await execFileAsync("git", ["rev-parse", "--verify", `${REWIND_REF_PREFIX}${cpPin}`], { cwd: detected })
+		).stdout.trim();
+		assert.equal(refHash, cpTree);
+
+		// Simulate agent mutating files: modify keep.txt, delete remove-me.txt, add extra.txt
+		await writeFile(join(detected, "src", "keep.txt"), "mutated-keep\n");
+		await unlink(join(detected, "src", "remove-me.txt"));
+		await writeFile(join(detected, "src", "extra.txt"), "brand-new\n");
+
+		const preview = await previewTreeRestore(env, detected, cpTree, ctx);
+		assert.notEqual(preview.currentTree, cpTree);
+		const byPath = new Map(preview.files.map((f) => [f.path, f.status]));
+		assert.equal(byPath.get("src/keep.txt"), "modified");
+		assert.equal(byPath.get("src/remove-me.txt"), "added");
+		assert.equal(byPath.get("src/extra.txt"), "deleted");
+
+		let recordedBackupTree = "";
+		const undoPin = "undo-turn-1";
+		const restored = await restoreTree(env, detected, cpTree, ctx, {
+			expectedTree: preview.currentTree,
+			backupPin: undoPin,
+			beforeWrite: async (backupTree) => {
+				recordedBackupTree = backupTree;
+			},
+		});
+		assert.equal(restored.restoredFiles, 3);
+		assert.equal(recordedBackupTree, preview.currentTree);
+		assert.equal(await readFile(join(detected, "src", "keep.txt"), "utf8"), "initial-keep\n");
+		assert.equal(await readFile(join(detected, "src", "remove-me.txt"), "utf8"), "initial-remove\n");
+		await assert.rejects(readFile(join(detected, "src", "extra.txt"), "utf8"));
+
+		// 1-click Undo restore brings back the mutated state
+		const undoRestore = await restoreTree(env, detected, recordedBackupTree, ctx, {
+			expectedTree: cpTree,
+			backupPin: "undo-turn-2",
+			beforeWrite: async () => {},
+		});
+		assert.equal(undoRestore.restoredFiles, 3);
+		assert.equal(await readFile(join(detected, "src", "keep.txt"), "utf8"), "mutated-keep\n");
+		assert.equal(await readFile(join(detected, "src", "extra.txt"), "utf8"), "brand-new\n");
+		await assert.rejects(readFile(join(detected, "src", "remove-me.txt"), "utf8"));
+
+		await unpin(env, detected, cpPin, ctx);
+		await assert.rejects(
+			execFileAsync("git", ["rev-parse", "--verify", `${REWIND_REF_PREFIX}${cpPin}`], { cwd: detected }),
+		);
+	});
+});
