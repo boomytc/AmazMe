@@ -304,7 +304,7 @@ impl SettingsView {
                 t.settings_language_label,
                 t.settings_language_desc,
                 p,
-                h_flex().gap_1p5().flex_wrap().children(
+                h_flex().gap_2().flex_wrap().children(
                     [
                         (LanguagePreference::Auto, t.settings_lang_auto),
                         (LanguagePreference::ZhCn, t.settings_lang_zh),
@@ -318,7 +318,6 @@ impl SettingsView {
                             ("settings-lang", idx),
                             label,
                             active,
-                            false,
                             p,
                             cx.listener(move |this, _, window, cx| {
                                 let mut next = this.preferences.clone();
@@ -334,7 +333,7 @@ impl SettingsView {
                 t.settings_theme_label,
                 t.settings_theme_desc,
                 p,
-                h_flex().gap_1p5().flex_wrap().children(
+                h_flex().gap_2().flex_wrap().children(
                     [
                         (ThemePreference::System, t.settings_theme_system),
                         (ThemePreference::Light, t.settings_theme_light),
@@ -348,7 +347,6 @@ impl SettingsView {
                             ("settings-theme", idx),
                             label,
                             active,
-                            false,
                             p,
                             cx.listener(move |this, _, window, cx| {
                                 let mut next = this.preferences.clone();
@@ -365,13 +363,12 @@ impl SettingsView {
                 t.settings_send_key_desc,
                 p,
                 h_flex()
-                    .gap_1p5()
+                    .gap_2()
                     .flex_wrap()
                     .child(settings_option_button(
                         "settings-send-enter",
                         t.settings_send_enter,
                         send_enter,
-                        false,
                         p,
                         cx.listener(|this, _, window, cx| {
                             let mut next = this.preferences.clone();
@@ -384,7 +381,6 @@ impl SettingsView {
                         "settings-send-cmd-enter",
                         t.settings_send_cmd_enter,
                         !send_enter,
-                        false,
                         p,
                         cx.listener(|this, _, window, cx| {
                             let mut next = this.preferences.clone();
@@ -395,7 +391,7 @@ impl SettingsView {
                     )),
             ))
             .child(
-                // Default permission mode selector + structured 4-mode impact guide
+                // Unified 2x2 clickable radio cards for default permission mode
                 v_flex()
                     .p_3p5()
                     .gap_3()
@@ -404,208 +400,209 @@ impl SettingsView {
                     .border_1()
                     .border_color(p.border)
                     .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap_x_4()
-                            .gap_y_2p5()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                v_flex()
-                                    .gap_0p5()
-                                    .min_w(px(180.))
-                                    .flex_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(FONT_SIZE_UI))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.fg)
-                                            .child(t.settings_approval_label),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(FONT_SIZE_META))
-                                            .text_color(p.fg_muted)
-                                            .child(t.settings_approval_desc),
-                                    ),
-                            )
-                            .child(
-                                h_flex().gap_1p5().flex_wrap().children(
-                                    [
-                                        ApprovalModePreset::Ask,
-                                        ApprovalModePreset::AutoEdit,
-                                        ApprovalModePreset::ReadOnly,
-                                        ApprovalModePreset::FullAuto,
-                                    ]
-                                    .into_iter()
-                                    .enumerate()
-                                    .map(|(idx, mode)| {
-                                        let active = cur_approval == mode;
-                                        let (label, _) = approval_mode_label(mode, t);
-                                        settings_option_button(
-                                            ("settings-approval-mode", idx),
-                                            label,
-                                            active,
-                                            mode == ApprovalModePreset::FullAuto,
-                                            p,
-                                            cx.listener(move |this, _, window, cx| {
-                                                let mut next = this.preferences.clone();
-                                                next.approval_mode = mode;
-                                                this.preferences = next.clone();
-                                                this.emit_prefs(next, window, cx);
-                                            }),
-                                        )
-                                    }),
-                                ),
-                            ),
-                    )
-                    .child(
                         v_flex()
-                            .pt_2p5()
-                            .gap_1p5()
-                            .border_t_1()
-                            .border_color(p.border_subtle)
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SIZE_UI))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg)
+                                    .child(t.settings_approval_label),
+                            )
                             .child(
                                 div()
                                     .text_size(px(FONT_SIZE_META))
-                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.fg_secondary)
-                                    .child(match locale {
-                                        ResolvedLocale::ZhCn => "权限模式对比与影响说明",
-                                        ResolvedLocale::EnUs => "Permission Mode Scope & Impact",
-                                    }),
-                            )
-                            .children(
-                                [
-                                    ApprovalModePreset::Ask,
-                                    ApprovalModePreset::AutoEdit,
-                                    ApprovalModePreset::ReadOnly,
-                                    ApprovalModePreset::FullAuto,
-                                ]
-                                .into_iter()
-                                .enumerate()
-                                .map(|(idx, mode)| {
-                                    let active = cur_approval == mode;
-                                    let is_full_auto = mode == ApprovalModePreset::FullAuto;
-                                    let (label, _) = approval_mode_label(mode, t);
-                                    let (scope_tag, impact_desc) =
-                                        permission_mode_impact_guide(mode, locale);
-                                    let row_bg = if active {
-                                        if is_full_auto {
-                                            p.danger_bg
-                                        } else {
-                                            p.accent_soft
-                                        }
-                                    } else {
-                                        p.sidebar_bg
-                                    };
-                                    let row_border = if active {
-                                        if is_full_auto {
-                                            p.danger_border
-                                        } else {
-                                            p.accent_border
-                                        }
-                                    } else {
-                                        p.border_subtle
-                                    };
-                                    let active_badge = match locale {
-                                        ResolvedLocale::ZhCn => "当前",
-                                        ResolvedLocale::EnUs => "Active",
-                                    };
-
-                                    v_flex()
-                                        .id(("settings-approval-guide", idx))
-                                        .cursor_pointer()
-                                        .px_2p5()
-                                        .py_2()
-                                        .gap_1()
-                                        .rounded_md()
-                                        .bg(row_bg)
-                                        .border_1()
-                                        .border_color(row_border)
-                                        .hover(|s| if active { s } else { s.bg(p.card_hover_bg) })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            if this.preferences.approval_mode != mode {
-                                                let mut next = this.preferences.clone();
-                                                next.approval_mode = mode;
-                                                this.preferences = next.clone();
-                                                this.emit_prefs(next, window, cx);
+                                    .child(t.settings_approval_desc),
+                            ),
+                    )
+                    .child(
+                        v_flex().gap_2p5().children(
+                            [
+                                [ApprovalModePreset::Ask, ApprovalModePreset::AutoEdit],
+                                [ApprovalModePreset::ReadOnly, ApprovalModePreset::FullAuto],
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(row_idx, pair)| {
+                                h_flex().flex_wrap().gap_2p5().children(
+                                    pair.into_iter().enumerate().map(|(col_idx, mode)| {
+                                        let card_idx = row_idx * 2 + col_idx;
+                                        let active = cur_approval == mode;
+                                        let is_full_auto = mode == ApprovalModePreset::FullAuto;
+                                        let (label, _) = approval_mode_label(mode, t);
+                                        let (scope_tag, impact_desc) =
+                                            permission_mode_impact_guide(mode, locale);
+                                        let card_bg = if active {
+                                            if is_full_auto {
+                                                p.danger_bg
+                                            } else {
+                                                p.accent_soft
                                             }
-                                        }))
-                                        .child(
-                                            h_flex()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .justify_between()
-                                                .gap_2()
-                                                .child(
-                                                    h_flex()
-                                                        .items_center()
-                                                        .gap_1p5()
-                                                        .when(is_full_auto, |row| {
-                                                            row.child(
-                                                                Icon::new(IconName::TriangleAlert)
+                                        } else {
+                                            p.sidebar_bg
+                                        };
+                                        let card_border = if active {
+                                            if is_full_auto { p.danger_fg } else { p.accent }
+                                        } else {
+                                            p.border
+                                        };
+                                        let active_badge = match locale {
+                                            ResolvedLocale::ZhCn => "当前",
+                                            ResolvedLocale::EnUs => "Active",
+                                        };
+
+                                        v_flex()
+                                            .id(("settings-approval-card", card_idx))
+                                            .cursor_pointer()
+                                            .flex_1()
+                                            .min_w(px(210.))
+                                            .p_3()
+                                            .gap_1p5()
+                                            .rounded_lg()
+                                            .bg(card_bg)
+                                            .border_1()
+                                            .border_color(card_border)
+                                            .hover(
+                                                |s| {
+                                                    if active { s } else { s.bg(p.card_hover_bg) }
+                                                },
+                                            )
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if this.preferences.approval_mode != mode {
+                                                    let mut next = this.preferences.clone();
+                                                    next.approval_mode = mode;
+                                                    this.preferences = next.clone();
+                                                    this.emit_prefs(next, window, cx);
+                                                }
+                                            }))
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .gap_2()
+                                                    .child(
+                                                        h_flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .min_w_0()
+                                                            .child(
+                                                                div()
+                                                                    .size(px(18.))
+                                                                    .rounded_full()
+                                                                    .flex()
+                                                                    .items_center()
+                                                                    .justify_center()
+                                                                    .flex_shrink_0()
+                                                                    .border_1()
+                                                                    .bg(if active {
+                                                                        if is_full_auto {
+                                                                            p.danger_fg
+                                                                        } else {
+                                                                            p.accent
+                                                                        }
+                                                                    } else {
+                                                                        p.card_bg
+                                                                    })
+                                                                    .border_color(if active {
+                                                                        if is_full_auto {
+                                                                            p.danger_fg
+                                                                        } else {
+                                                                            p.accent
+                                                                        }
+                                                                    } else {
+                                                                        p.border_strong
+                                                                    })
+                                                                    .when(active, |radio| {
+                                                                        radio.child(
+                                                                            Icon::new(
+                                                                                IconName::Check,
+                                                                            )
+                                                                            .xsmall()
+                                                                            .text_color(
+                                                                                p.primary_btn_fg,
+                                                                            ),
+                                                                        )
+                                                                    }),
+                                                            )
+                                                            .when(is_full_auto, |row| {
+                                                                row.child(
+                                                                    Icon::new(
+                                                                        IconName::TriangleAlert,
+                                                                    )
                                                                     .xsmall()
                                                                     .text_color(p.danger_fg),
-                                                            )
-                                                        })
-                                                        .child(
-                                                            div()
-                                                                .text_size(px(FONT_SIZE_UI))
-                                                                .font_weight(FontWeight::SEMIBOLD)
-                                                                .text_color(
-                                                                    if is_full_auto && active {
-                                                                        p.danger_fg
-                                                                    } else {
-                                                                        p.fg
-                                                                    },
                                                                 )
-                                                                .child(label),
-                                                        )
-                                                        .when(active, |row| {
-                                                            row.child(
+                                                            })
+                                                            .child(
                                                                 div()
-                                                                    .px_1p5()
-                                                                    .py(px(1.))
-                                                                    .rounded_sm()
-                                                                    .bg(if is_full_auto {
-                                                                        p.danger_fg
-                                                                    } else {
-                                                                        p.primary_btn_bg
-                                                                    })
-                                                                    .text_size(px(11.))
+                                                                    .text_size(px(FONT_SIZE_UI))
                                                                     .font_weight(
                                                                         FontWeight::SEMIBOLD,
                                                                     )
-                                                                    .text_color(p.primary_btn_fg)
-                                                                    .child(active_badge),
-                                                            )
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_size(px(FONT_SIZE_META))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(if is_full_auto {
-                                                            p.danger_fg
-                                                        } else {
-                                                            p.fg_muted
-                                                        })
-                                                        .child(scope_tag),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(FONT_SIZE_META))
-                                                .text_color(if active {
-                                                    p.fg_secondary
-                                                } else {
-                                                    p.fg_muted
-                                                })
-                                                .child(impact_desc),
-                                        )
-                                }),
-                            ),
+                                                                    .text_color(
+                                                                        if is_full_auto && active {
+                                                                            p.danger_fg
+                                                                        } else if active {
+                                                                            p.accent
+                                                                        } else {
+                                                                            p.fg
+                                                                        },
+                                                                    )
+                                                                    .truncate()
+                                                                    .child(label),
+                                                            ),
+                                                    )
+                                                    .when(active, |row| {
+                                                        row.child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .px_1p5()
+                                                                .py(px(1.))
+                                                                .rounded_sm()
+                                                                .bg(if is_full_auto {
+                                                                    p.danger_bg
+                                                                } else {
+                                                                    p.selected_bg
+                                                                })
+                                                                .border_1()
+                                                                .border_color(if is_full_auto {
+                                                                    p.danger_border
+                                                                } else {
+                                                                    p.accent_border
+                                                                })
+                                                                .text_size(px(FONT_SIZE_META))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(if is_full_auto {
+                                                                    p.danger_fg
+                                                                } else {
+                                                                    p.accent
+                                                                })
+                                                                .child(active_badge),
+                                                        )
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(if is_full_auto {
+                                                        p.danger_fg
+                                                    } else {
+                                                        p.fg_secondary
+                                                    })
+                                                    .child(scope_tag),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .text_color(p.fg_secondary)
+                                                    .child(impact_desc),
+                                            )
+                                    }),
+                                )
+                            }),
+                        ),
                     ),
             )
     }
@@ -633,7 +630,7 @@ impl SettingsView {
                             .child(
                                 Button::new("settings-providers-refresh")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon(Icon::new(IconName::RefreshCw))
                                     .label(t.common_refresh)
                                     .on_click(move |_, window, cx| {
@@ -648,8 +645,8 @@ impl SettingsView {
                             .bg(p.card_bg)
                             .border_1()
                             .border_color(p.border)
-                            .text_xs()
-                            .text_color(p.fg_muted)
+                            .text_size(px(FONT_SIZE_UI))
+                            .text_color(p.fg_secondary)
                             .child(t.settings_providers_empty)
                             .into_any_element()
                     } else {
@@ -718,7 +715,7 @@ impl SettingsView {
                                                             .text_color(if prov.configured {
                                                                 p.success_fg
                                                             } else {
-                                                                p.fg_muted
+                                                                p.fg_secondary
                                                             })
                                                             .child(if prov.configured {
                                                                 t.settings_provider_configured
@@ -729,7 +726,7 @@ impl SettingsView {
                                                     .child(
                                                         div()
                                                             .text_size(px(FONT_SIZE_META))
-                                                            .text_color(p.fg_muted)
+                                                            .text_color(p.fg_secondary)
                                                             .child(format_model_count(
                                                                 prov.model_count,
                                                                 self.locale,
@@ -739,7 +736,7 @@ impl SettingsView {
                                             .child(
                                                 Button::new(("settings-prov-edit", idx))
                                                     .ghost()
-                                                    .xsmall()
+                                                    .small()
                                                     .icon(Icon::new(IconName::Settings2))
                                                     .label(t.common_edit)
                                                     .on_click(cx.listener(
@@ -757,8 +754,9 @@ impl SettingsView {
                                         h_flex()
                                             .items_center()
                                             .gap_3()
-                                            .text_xs()
-                                            .text_color(p.fg_muted)
+                                            .flex_wrap()
+                                            .text_size(px(FONT_SIZE_META))
+                                            .text_color(p.fg_secondary)
                                             .child(format!(
                                                 "{auth_tag} · {}",
                                                 format_provider_source(&prov.source, self.locale)
@@ -793,7 +791,7 @@ impl SettingsView {
                                                         .gap_1()
                                                         .child(
                                                             div()
-                                                                .text_xs()
+                                                                .text_size(px(FONT_SIZE_UI))
                                                                 .text_color(p.fg_secondary)
                                                                 .child(t.settings_provider_api_key),
                                                         )
@@ -801,7 +799,7 @@ impl SettingsView {
                                                             Input::new(
                                                                 &self.provider_api_key_input,
                                                             )
-                                                            .xsmall(),
+                                                            .small(),
                                                         ),
                                                 )
                                                 .child(
@@ -809,7 +807,7 @@ impl SettingsView {
                                                         .gap_1()
                                                         .child(
                                                             div()
-                                                                .text_xs()
+                                                                .text_size(px(FONT_SIZE_UI))
                                                                 .text_color(p.fg_secondary)
                                                                 .child(t.settings_provider_base_url),
                                                         )
@@ -817,7 +815,7 @@ impl SettingsView {
                                                             Input::new(
                                                                 &self.provider_base_url_input,
                                                             )
-                                                            .xsmall(),
+                                                            .small(),
                                                         ),
                                                 )
                                                 .child(
@@ -827,7 +825,7 @@ impl SettingsView {
                                                         .child(
                                                             Button::new(("prov-clear-key", idx))
                                                                 .danger()
-                                                                .xsmall()
+                                                                .small()
                                                                 .label(
                                                                     t.settings_provider_clear_key,
                                                                 )
@@ -845,7 +843,7 @@ impl SettingsView {
                                                                 .child(
                                                                     Button::new(("prov-cancel", idx))
                                                                         .ghost()
-                                                                        .xsmall()
+                                                                        .small()
                                                                         .label(t.common_cancel)
                                                                         .on_click(cx.listener(
                                                                             |this, _, window, cx| {
@@ -934,18 +932,18 @@ impl SettingsView {
                                                             .bg(h_bg)
                                                             .border_1()
                                                             .border_color(h_border)
-                                                            .text_xs()
+                                                            .text_size(px(FONT_SIZE_META))
                                                             .text_color(h_fg)
                                                             .child(harness_short_label(&kind)),
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_xs()
+                                                            .text_size(px(FONT_SIZE_UI))
                                                             .font_family(MONO_FONT_FAMILY)
                                                             .text_color(if current.is_some() {
                                                                 p.fg
                                                             } else {
-                                                                p.fg_muted
+                                                                p.fg_secondary
                                                             })
                                                             .truncate()
                                                             .child(
@@ -971,7 +969,7 @@ impl SettingsView {
                                                         row.child(
                                                             Button::new(("settings-def-pick", idx))
                                                                 .ghost()
-                                                                .xsmall()
+                                                                .small()
                                                                 .label(if is_picking {
                                                                     t.common_close
                                                                 } else {
@@ -1005,7 +1003,7 @@ impl SettingsView {
                                                         row.child(
                                                             Button::new(("settings-def-clear", idx))
                                                                 .ghost()
-                                                                .xsmall()
+                                                                .small()
                                                                 .label(t.common_clear)
                                                                 .on_click(cx.listener(
                                                                     move |this, _, window, cx| {
@@ -1042,9 +1040,9 @@ impl SettingsView {
                                                         .justify_between()
                                                         .child(
                                                             div()
-                                                                .text_xs()
+                                                                .text_size(px(FONT_SIZE_META))
                                                                 .font_weight(FontWeight::MEDIUM)
-                                                                .text_color(p.fg_muted)
+                                                                .text_color(p.fg_secondary)
                                                                 .child(
                                                                     t.settings_select_default_model,
                                                                 ),
@@ -1056,7 +1054,7 @@ impl SettingsView {
                                                                     idx,
                                                                 ))
                                                                 .ghost()
-                                                                .xsmall()
+                                                                .small()
                                                                 .label(t.common_clear)
                                                                 .on_click(cx.listener(
                                                                     move |this, _, window, cx| {
@@ -1151,7 +1149,7 @@ impl SettingsView {
                                                                                 .min_w_0()
                                                                                 .child(
                                                                                     div()
-                                                                                        .text_xs()
+                                                                                        .text_size(px(FONT_SIZE_UI))
                                                                                         .text_color(
                                                                                             p.fg,
                                                                                         )
@@ -1167,9 +1165,9 @@ impl SettingsView {
                                                                                         .font_family(
                                                                                             MONO_FONT_FAMILY,
                                                                                         )
-                                                                                        .text_xs()
+                                                                                        .text_size(px(FONT_SIZE_META))
                                                                                         .text_color(
-                                                                                            p.fg_muted,
+                                                                                            p.fg_secondary,
                                                                                         )
                                                                                         .truncate()
                                                                                         .child(
@@ -1214,8 +1212,8 @@ impl SettingsView {
                     )
                     .child(if self.preferences.favorite_models.is_empty() {
                         div()
-                            .text_xs()
-                            .text_color(p.fg_muted)
+                            .text_size(px(FONT_SIZE_UI))
+                            .text_color(p.fg_secondary)
                             .child(t.settings_no_favorite_models)
                             .into_any_element()
                     } else {
@@ -1229,13 +1227,13 @@ impl SettingsView {
                                         h_flex()
                                             .items_center()
                                             .gap_1()
-                                            .px_2()
+                                            .px_2p5()
                                             .py_1()
                                             .rounded_full()
                                             .bg(p.card_bg)
                                             .border_1()
                                             .border_color(p.border)
-                                            .text_xs()
+                                            .text_size(px(FONT_SIZE_META))
                                             .text_color(p.fg_secondary)
                                             .child(
                                                 Icon::new(IconName::StarFill)
@@ -1293,7 +1291,7 @@ impl SettingsView {
                     .child(
                         Button::new("settings-harnesses-rescan")
                             .secondary()
-                            .xsmall()
+                            .small()
                             .icon(Icon::new(IconName::RefreshCw))
                             .label(t.settings_harnesses_rescan)
                             .on_click(move |_, window, cx| {
@@ -1356,7 +1354,7 @@ impl SettingsView {
                                                             .bg(h_bg)
                                                             .border_1()
                                                             .border_color(h_border)
-                                                            .text_xs()
+                                                            .text_size(px(FONT_SIZE_META))
                                                             .text_color(h_fg)
                                                             .child(harness_short_label(&h.kind)),
                                                     )
@@ -1370,9 +1368,9 @@ impl SettingsView {
                                                     .when_some(h.version.clone(), |row, ver| {
                                                         row.child(
                                                             div()
-                                                                .text_xs()
+                                                                .text_size(px(FONT_SIZE_META))
                                                                 .font_family(MONO_FONT_FAMILY)
-                                                                .text_color(p.fg_muted)
+                                                                .text_color(p.fg_secondary)
                                                                 .child(ver),
                                                         )
                                                     }),
@@ -1383,11 +1381,11 @@ impl SettingsView {
                                                     .gap_1p5()
                                                     .child(
                                                         div()
-                                                            .text_xs()
+                                                            .text_size(px(FONT_SIZE_META))
                                                             .text_color(if h.available {
                                                                 p.success_fg
                                                             } else {
-                                                                p.fg_muted
+                                                                p.fg_secondary
                                                             })
                                                             .child(if h.available {
                                                                 t.settings_harness_available
@@ -1398,7 +1396,7 @@ impl SettingsView {
                                                     .child(
                                                         Button::new(("settings-harness-edit", idx))
                                                             .ghost()
-                                                            .xsmall()
+                                                            .small()
                                                             .icon(Icon::new(IconName::Settings2))
                                                             .label(t.common_edit)
                                                             .on_click(cx.listener(
@@ -1418,7 +1416,7 @@ impl SettingsView {
                                         card.child(
                                             div()
                                                 .font_family(MONO_FONT_FAMILY)
-                                                .text_xs()
+                                                .text_size(px(FONT_SIZE_META))
                                                 .text_color(p.fg_secondary)
                                                 .truncate()
                                                 .child(cmd.display().to_string()),
@@ -1429,9 +1427,9 @@ impl SettingsView {
                                             format_harness_note(&note, h.available, self.locale);
                                         card.child(
                                             div()
-                                                .text_xs()
+                                                .text_size(px(FONT_SIZE_META))
                                                 .text_color(if h.available {
-                                                    p.fg_muted
+                                                    p.fg_secondary
                                                 } else {
                                                     p.approval_fg
                                                 })
@@ -1445,7 +1443,7 @@ impl SettingsView {
                                                 .py_1()
                                                 .rounded_sm()
                                                 .bg(if ok { p.success_bg } else { p.danger_bg })
-                                                .text_xs()
+                                                .text_size(px(FONT_SIZE_META))
                                                 .text_color(if ok {
                                                     p.success_fg
                                                 } else {
@@ -1466,27 +1464,29 @@ impl SettingsView {
                                             .gap_1()
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(FONT_SIZE_UI))
                                                     .text_color(p.fg_secondary)
                                                     .child(t.settings_harness_command),
                                             )
-                                            .child(Input::new(&self.harness_cmd_input).xsmall()),
+                                            .child(Input::new(&self.harness_cmd_input).small()),
                                     )
                                     .child(
                                         v_flex()
                                             .gap_1()
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(FONT_SIZE_UI))
                                                     .text_color(p.fg_secondary)
                                                     .child(t.settings_harness_args),
                                             )
-                                            .child(Input::new(&self.harness_args_input).xsmall()),
+                                            .child(Input::new(&self.harness_args_input).small()),
                                     )
                                     .child(
                                         h_flex()
                                             .items_center()
                                             .justify_between()
+                                            .flex_wrap()
+                                            .gap_2()
                                             .child(
                                                 h_flex()
                                                     .gap_1p5()
@@ -1497,7 +1497,7 @@ impl SettingsView {
                                                             "harness-toggle-enable",
                                                             idx,
                                                         ))
-                                                        .xsmall()
+                                                        .small()
                                                         .label(if enabled_now {
                                                             t.common_enabled
                                                         } else {
@@ -1519,7 +1519,7 @@ impl SettingsView {
                                                     .child(
                                                         Button::new(("harness-test", idx))
                                                             .secondary()
-                                                            .xsmall()
+                                                            .small()
                                                             .icon(Icon::new(IconName::Play))
                                                             .label(t.settings_harness_test)
                                                             .on_click(cx.listener(
@@ -1539,7 +1539,7 @@ impl SettingsView {
                                                     .child(
                                                         Button::new(("harness-cancel", idx))
                                                             .ghost()
-                                                            .xsmall()
+                                                            .small()
                                                             .label(t.common_cancel)
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
@@ -1622,8 +1622,8 @@ impl SettingsView {
                     )
                     .child(
                         div()
-                            .text_size(px(FONT_SIZE_META))
-                            .text_color(p.fg_muted)
+                            .text_size(px(FONT_SIZE_UI))
+                            .text_color(p.fg_secondary)
                             .child(t.settings_bridge_desc),
                     )
                     .child(if let Some(ref env) = self.bridge_env {
@@ -1652,7 +1652,7 @@ impl SettingsView {
                                 h_flex().justify_end().child(
                                     Button::new("settings-copy-bridge-env")
                                         .secondary()
-                                        .xsmall()
+                                        .small()
                                         .icon(Icon::new(IconName::Copy))
                                         .label(t.settings_bridge_copy_env)
                                         .on_click(cx.listener(move |_, _, window, cx| {
@@ -1669,8 +1669,8 @@ impl SettingsView {
                             .into_any_element()
                     } else {
                         div()
-                            .text_xs()
-                            .text_color(p.fg_muted)
+                            .text_size(px(FONT_SIZE_UI))
+                            .text_color(p.fg_secondary)
                             .child(t.settings_bridge_unavailable)
                             .into_any_element()
                     }),
@@ -1766,30 +1766,22 @@ fn settings_option_button(
     id: impl Into<ElementId>,
     label: &'static str,
     active: bool,
-    danger_when_active: bool,
     p: &CockpitPalette,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let (bg, hover_bg, border, fg) = if active {
-        if danger_when_active {
-            (p.danger_bg, p.danger_bg, p.danger_border, p.danger_fg)
-        } else {
-            (
-                p.primary_btn_bg,
-                p.primary_btn_hover_bg,
-                p.primary_btn_bg,
-                p.primary_btn_fg,
-            )
-        }
+        (p.accent_soft, p.accent_soft, p.accent, p.accent)
     } else {
         (p.card_bg, p.card_hover_bg, p.border, p.fg_secondary)
     };
 
-    div()
+    h_flex()
         .id(id)
         .cursor_pointer()
-        .px_2p5()
-        .py_1()
+        .items_center()
+        .gap_1p5()
+        .px_3()
+        .py_1p5()
         .rounded_md()
         .bg(bg)
         .border_1()
@@ -1803,6 +1795,9 @@ fn settings_option_button(
         })
         .text_color(fg)
         .on_click(on_click)
+        .when(active, |row| {
+            row.child(Icon::new(IconName::Check).xsmall().text_color(p.accent))
+        })
         .child(label)
 }
 
@@ -1816,8 +1811,8 @@ fn settings_primary_button(
     div()
         .id(id)
         .cursor_pointer()
-        .px_3()
-        .py_1()
+        .px_3p5()
+        .py_1p5()
         .rounded_md()
         .bg(p.primary_btn_bg)
         .border_1()
@@ -1862,7 +1857,7 @@ fn settings_row_card(
                 .child(
                     div()
                         .text_size(px(FONT_SIZE_META))
-                        .text_color(p.fg_muted)
+                        .text_color(p.fg_secondary)
                         .child(description.to_owned()),
                 ),
         )
@@ -1885,8 +1880,8 @@ impl Render for SettingsView {
         let on_close_header = Rc::clone(&self.callbacks.on_close);
         let on_close_footer = Rc::clone(&self.callbacks.on_close);
         let footer_hint = match self.locale {
-            ResolvedLocale::ZhCn => "设置变更自动保存 · 可上下滚动查看全部项",
-            ResolvedLocale::EnUs => "Changes save automatically · Scroll for more",
+            ResolvedLocale::ZhCn => "上下滚动查看更多配置项 · 变更自动保存",
+            ResolvedLocale::EnUs => "Scroll for more settings · Changes save automatically",
         };
 
         h_flex()
@@ -1895,16 +1890,16 @@ impl Render for SettingsView {
             .text_color(p.fg)
             .overflow_hidden()
             .child(
-                // Left navigation rail (elastic width for responsive dialog sizing)
+                // Left navigation rail (compact elastic width leaving more room for right content)
                 v_flex()
-                    .w(px(184.))
-                    .min_w(px(156.))
+                    .w(px(164.))
+                    .min_w(px(140.))
                     .flex_shrink_0()
                     .h_full()
                     .bg(p.sidebar_bg)
                     .border_r_1()
                     .border_color(p.border)
-                    .p_3()
+                    .p_2p5()
                     .gap_1()
                     .child(
                         h_flex()
@@ -1937,24 +1932,24 @@ impl Render for SettingsView {
                                     .py_2()
                                     .rounded_md()
                                     .bg(if active {
-                                        p.selected_bg
+                                        p.accent_soft
                                     } else {
                                         transparent_black()
                                     })
                                     .border_1()
                                     .border_color(if active {
-                                        p.border
+                                        p.accent
                                     } else {
                                         transparent_black()
                                     })
-                                    .hover(|s| s.bg(p.card_hover_bg))
+                                    .hover(|s| if active { s } else { s.bg(p.card_hover_bg) })
                                     .text_size(px(FONT_SIZE_UI))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
                                     } else {
                                         FontWeight::MEDIUM
                                     })
-                                    .text_color(if active { p.fg } else { p.fg_secondary })
+                                    .text_color(if active { p.accent } else { p.fg_secondary })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.active_tab = tab;
                                         cx.notify();
@@ -1962,7 +1957,7 @@ impl Render for SettingsView {
                                     .child(Icon::new(tab_icon(tab)).small().text_color(if active {
                                         p.accent
                                     } else {
-                                        p.fg_muted
+                                        p.fg_secondary
                                     }))
                                     .child(div().truncate().child(tab.label(t)))
                             }),
@@ -1994,7 +1989,7 @@ impl Render for SettingsView {
                             .child(
                                 Button::new("settings-close-btn")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon(Icon::new(IconName::Close))
                                     .on_click(move |_, window, cx| {
                                         on_close_header(window, cx);
@@ -2030,19 +2025,31 @@ impl Render for SettingsView {
                             .flex_shrink_0()
                             .px_5()
                             .py_2p5()
-                            .gap_2()
+                            .gap_3()
                             .items_center()
                             .justify_between()
                             .border_t_1()
-                            .border_color(p.border)
+                            .border_color(p.border_strong)
                             .bg(p.sidebar_bg)
                             .child(
-                                div()
+                                h_flex()
                                     .min_w_0()
-                                    .truncate()
-                                    .text_size(px(FONT_SIZE_META))
-                                    .text_color(p.fg_muted)
-                                    .child(footer_hint),
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        Icon::new(IconName::ChevronDown)
+                                            .xsmall()
+                                            .text_color(p.fg_secondary),
+                                    )
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(FONT_SIZE_META))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.fg_secondary)
+                                            .child(footer_hint),
+                                    ),
                             )
                             .child(settings_primary_button(
                                 "settings-footer-close",

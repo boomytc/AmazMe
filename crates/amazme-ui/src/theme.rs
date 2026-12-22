@@ -17,12 +17,12 @@ pub const MONO_FONT_FAMILY: &str = "Consolas";
 pub const MONO_FONT_FAMILY: &str = "monospace";
 
 /// Unified typography scale tokens (logical px) shared across all AmazMe UI surfaces.
-pub const FONT_SIZE_TITLE: f32 = 16.0;
-pub const FONT_SIZE_HEADING: f32 = 14.5;
-pub const FONT_SIZE_BODY: f32 = 14.0;
-pub const FONT_SIZE_UI: f32 = 13.0;
+pub const FONT_SIZE_TITLE: f32 = 17.0;
+pub const FONT_SIZE_HEADING: f32 = 15.0;
+pub const FONT_SIZE_BODY: f32 = 14.5;
+pub const FONT_SIZE_UI: f32 = 13.5;
 pub const FONT_SIZE_CODE: f32 = 13.0;
-pub const FONT_SIZE_META: f32 = 12.0;
+pub const FONT_SIZE_META: f32 = 12.5;
 
 /// Initialize AmazMe theme defaults and synchronize with OS light/dark appearance.
 pub fn init_theme(cx: &mut App) {
@@ -190,7 +190,7 @@ pub fn palette_for(mode: ThemeMode) -> CockpitPalette {
 
             splitter_bg: rgba(0xFFFFFF18).into(),
             splitter_hover_bg: rgba(0x6C8EFF55).into(),
-            splitter_handle: rgba(0xFFFFFF44).into(),
+            splitter_handle: rgba(0xFFFFFF38).into(),
 
             streaming: rgb(0x38BDF8).into(),
             streaming_soft: rgba(0x38BDF820).into(),
@@ -248,36 +248,37 @@ pub fn palette_for(mode: ThemeMode) -> CockpitPalette {
             is_dark: false,
 
             canvas_bg: rgb(0xFFFFFF).into(),
-            sidebar_bg: rgb(0xF7F8FA).into(),
-            inspector_bg: rgb(0xF9FAFC).into(),
-            titlebar_bg: rgb(0xF7F8FA).into(),
+            sidebar_bg: rgb(0xF2F4F8).into(),
+            inspector_bg: rgb(0xF5F7FA).into(),
+            titlebar_bg: rgb(0xF2F4F8).into(),
             card_bg: rgb(0xFFFFFF).into(),
-            card_hover_bg: rgb(0xF1F3F7).into(),
-            selected_bg: rgb(0xE3E9F4).into(),
+            card_hover_bg: rgb(0xEAEFF6).into(),
+            selected_bg: rgb(0xE0E8F9).into(),
             code_bg: rgb(0xF4F6F9).into(),
             input_bg: rgb(0xFFFFFF).into(),
             overlay_backdrop: rgba(0x0F172A44).into(),
 
-            border: rgba(0x0F172A2B).into(),
-            border_subtle: rgba(0x0F172A1C).into(),
-            border_strong: rgba(0x0F172A42).into(),
+            border: rgba(0x0F172A30).into(),
+            border_subtle: rgba(0x0F172A1E).into(),
+            border_strong: rgba(0x0F172A4C).into(),
 
             fg: rgb(0x111827).into(),
-            fg_secondary: rgb(0x4B5563).into(),
+            fg_secondary: rgb(0x374151).into(),
             // WCAG AA >= 4.5:1 against canvas_bg, sidebar_bg, card_bg, and selected_bg.
-            fg_muted: rgb(0x4E5766).into(),
+            fg_muted: rgb(0x4B5563).into(),
 
-            accent: rgb(0x2563EB).into(),
-            accent_soft: rgba(0x2563EB16).into(),
-            accent_border: rgba(0x2563EB40).into(),
+            accent: rgb(0x2454D3).into(),
+            accent_soft: rgba(0x2454D316).into(),
+            accent_border: rgba(0x2454D348).into(),
 
-            primary_btn_bg: rgb(0x2563EB).into(),
-            primary_btn_hover_bg: rgb(0x1D4ED8).into(),
+            // Restrained deep slate blue tuned for calm focus and WCAG AA contrast with white text.
+            primary_btn_bg: rgb(0x2454D3).into(),
+            primary_btn_hover_bg: rgb(0x1E46B5).into(),
             primary_btn_fg: rgb(0xFFFFFF).into(),
 
             splitter_bg: rgba(0x0F172A24).into(),
-            splitter_hover_bg: rgba(0x2563EB48).into(),
-            splitter_handle: rgba(0x0F172A58).into(),
+            splitter_hover_bg: rgba(0x2454D348).into(),
+            splitter_handle: rgba(0x0F172A40).into(),
 
             streaming: rgb(0x0284C7).into(),
             streaming_soft: rgba(0x0284C718).into(),
@@ -310,7 +311,7 @@ pub fn palette_for(mode: ThemeMode) -> CockpitPalette {
 
             terminal_bg: rgb(0xF8FAFC).into(),
             terminal_fg: rgb(0x1E293B).into(),
-            terminal_cursor: rgb(0x2563EB).into(),
+            terminal_cursor: rgb(0x2454D3).into(),
             ansi: [
                 rgb(0x1E293B).into(), // 0 black
                 rgb(0xDC2626).into(), // 1 red
@@ -528,7 +529,7 @@ mod tests {
             FONT_SIZE_CODE,
             FONT_SIZE_META,
         ];
-        assert_eq!(scale, [16.0, 14.5, 14.0, 13.0, 13.0, 12.0]);
+        assert_eq!(scale, [17.0, 15.0, 14.5, 13.5, 13.0, 12.5]);
         assert!(scale.windows(2).all(|pair| pair[0] >= pair[1]));
     }
 

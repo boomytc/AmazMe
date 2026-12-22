@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use amazme_core::{
     DiscoveredHarness, HarnessKind, HarnessProtocol, LanguagePreference, ResolvedLocale, SessionId,
-    SessionSummary,
+    SessionStatus, SessionSummary,
 };
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
@@ -81,6 +81,79 @@ pub struct PaletteCommand {
     pub shortcut: Option<&'static str>,
     pub keywords: Vec<String>,
     pub action: PaletteAction,
+}
+
+/// Format a human-readable subtitle for a session switch entry without ever exposing raw UUIDs.
+pub(crate) fn format_session_palette_subtitle(
+    session: &SessionSummary,
+    locale: ResolvedLocale,
+) -> String {
+    let mut parts = Vec::with_capacity(4);
+    parts.push(harness_short_label(&session.harness));
+
+    if let Some(dir_name) = session
+        .workspace_path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+    {
+        parts.push(dir_name.to_owned());
+    }
+
+    let status_part = match session.status {
+        SessionStatus::Idle => {
+            if session.message_count > 0 {
+                match locale {
+                    ResolvedLocale::ZhCn => format!("{} 条消息", session.message_count),
+                    ResolvedLocale::EnUs => {
+                        if session.message_count == 1 {
+                            "1 message".to_owned()
+                        } else {
+                            format!("{} messages", session.message_count)
+                        }
+                    }
+                }
+            } else {
+                match locale {
+                    ResolvedLocale::ZhCn => "已空闲".to_owned(),
+                    ResolvedLocale::EnUs => "Idle".to_owned(),
+                }
+            }
+        }
+        SessionStatus::Streaming => match locale {
+            ResolvedLocale::ZhCn => "生成中".to_owned(),
+            ResolvedLocale::EnUs => "Streaming".to_owned(),
+        },
+        SessionStatus::AwaitingApproval => match locale {
+            ResolvedLocale::ZhCn => "待审批".to_owned(),
+            ResolvedLocale::EnUs => "Awaiting approval".to_owned(),
+        },
+        SessionStatus::Compacting => match locale {
+            ResolvedLocale::ZhCn => "压缩中".to_owned(),
+            ResolvedLocale::EnUs => "Compacting".to_owned(),
+        },
+        SessionStatus::Error => match locale {
+            ResolvedLocale::ZhCn => "异常".to_owned(),
+            ResolvedLocale::EnUs => "Error".to_owned(),
+        },
+        SessionStatus::Disconnected => match locale {
+            ResolvedLocale::ZhCn => "已断开".to_owned(),
+            ResolvedLocale::EnUs => "Disconnected".to_owned(),
+        },
+    };
+    parts.push(status_part);
+
+    if let Some(model) = session
+        .model_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        parts.push(model.to_owned());
+    }
+
+    parts.join(" · ")
 }
 
 /// Build the full localized live command list from discovered harnesses, sessions, and active state.
@@ -176,18 +249,31 @@ pub fn build_palette_commands_localized(
                 }
             }
         };
+        let mut keywords = vec![
+            "switch".to_owned(),
+            "session".to_owned(),
+            badge.to_lowercase(),
+            session.title.to_lowercase(),
+        ];
+        if let Some(dir_name) = session
+            .workspace_path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+        {
+            keywords.push(dir_name.to_lowercase());
+        }
+        if let Some(model) = session.model_id.as_deref().filter(|m| !m.trim().is_empty()) {
+            keywords.push(model.to_lowercase());
+        }
         commands.push(PaletteCommand {
             id: format!("select-session-{}", session.id),
             category: PaletteCategory::Sessions,
             title,
-            subtitle: Some(format!("{badge} · {}", session.id)),
+            subtitle: Some(format_session_palette_subtitle(session, locale)),
             shortcut: None,
-            keywords: vec![
-                "switch".to_owned(),
-                "session".to_owned(),
-                badge.to_lowercase(),
-                session.title.to_lowercase(),
-            ],
+            keywords,
             action: PaletteAction::SelectSession(session.id.clone()),
         });
     }
@@ -583,10 +669,9 @@ pub fn render_command_palette(
 
     let mut grouped_actions: Vec<Vec<PaletteAction>> = Vec::new();
     let fg = p.fg;
-    let fg_muted = p.fg_muted;
     let fg_secondary = p.fg_secondary;
     let badge_bg = p.selected_bg;
-    let border = p.border;
+    let border_strong = p.border_strong;
     let accent = p.accent;
 
     let mut command_el = Command::new(state)
@@ -596,14 +681,14 @@ pub fn render_command_palette(
         .bg(p.card_bg)
         .text_color(fg)
         .text_size(px(FONT_SIZE_UI))
-        .max_h(px(400.))
+        .max_h(px(440.))
         .empty(move |_, _, _| {
             div()
                 .py_6()
                 .px_4()
                 .text_center()
                 .text_size(px(FONT_SIZE_UI))
-                .text_color(fg_muted)
+                .text_color(fg_secondary)
                 .child(empty_msg)
         });
 
@@ -634,8 +719,8 @@ pub fn render_command_palette(
                 .child(move |_, _| {
                     h_flex()
                         .w_full()
-                        .py_1()
-                        .px_1()
+                        .py_2()
+                        .px_1p5()
                         .items_center()
                         .justify_between()
                         .gap_3()
@@ -650,7 +735,7 @@ pub fn render_command_palette(
                                     v_flex()
                                         .min_w_0()
                                         .flex_1()
-                                        .gap(px(1.))
+                                        .gap(px(2.))
                                         .child(
                                             div()
                                                 .text_size(px(FONT_SIZE_UI))
@@ -663,7 +748,7 @@ pub fn render_command_palette(
                                             col.child(
                                                 div()
                                                     .text_size(px(FONT_SIZE_META))
-                                                    .text_color(fg_muted)
+                                                    .text_color(fg_secondary)
                                                     .truncate()
                                                     .child(sub),
                                             )
@@ -675,15 +760,15 @@ pub fn render_command_palette(
                                 div()
                                     .flex_shrink_0()
                                     .px_2()
-                                    .py(px(2.))
+                                    .py(px(3.))
                                     .rounded_sm()
                                     .bg(badge_bg)
                                     .border_1()
-                                    .border_color(border)
+                                    .border_color(border_strong)
                                     .font_family(MONO_FONT_FAMILY)
                                     .text_size(px(FONT_SIZE_META))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(fg_secondary)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(fg)
                                     .child(key),
                             )
                         })
@@ -761,20 +846,21 @@ pub fn render_command_palette(
                 .child(command_el)
                 .child(
                     h_flex()
-                        .px_3p5()
-                        .py_2()
+                        .px_4()
+                        .py_2p5()
                         .gap_2()
                         .border_t_1()
-                        .border_color(p.border)
+                        .border_color(p.border_strong)
                         .bg(p.sidebar_bg)
                         .justify_between()
                         .text_size(px(FONT_SIZE_META))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(p.fg_secondary)
                         .child(div().min_w_0().truncate().child(t.palette_footer_hint))
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_color(p.fg_muted)
+                                .text_color(p.fg_secondary)
                                 .child(t.palette_footer_brand),
                         ),
                 ),
@@ -915,5 +1001,57 @@ mod tests {
             key_char: None,
         };
         assert!(!is_unmodified_escape(&enter));
+    }
+
+    #[test]
+    fn session_palette_subtitle_never_exposes_raw_uuid_and_is_human_readable() {
+        use std::path::PathBuf;
+
+        let raw_uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let mut session = sample_session(raw_uuid, "Polish cockpit UI", HarnessKind::Pi);
+        session.workspace_path = Some(PathBuf::from("/Users/boom/workspace/AmazMe"));
+        session.model_id = Some("claude-sonnet-4".to_owned());
+        session.message_count = 3;
+
+        let zh_cmds = build_palette_commands_localized(
+            &[],
+            std::slice::from_ref(&session),
+            None,
+            false,
+            false,
+            ResolvedLocale::ZhCn,
+        );
+        let zh_switch = zh_cmds
+            .iter()
+            .find(|c| c.action == PaletteAction::SelectSession(SessionId::new(raw_uuid)))
+            .expect("session switch command");
+        let zh_sub = zh_switch.subtitle.as_deref().expect("subtitle present");
+        assert!(
+            !zh_sub.contains(raw_uuid),
+            "raw session UUID must never appear in palette subtitle: {zh_sub}"
+        );
+        assert!(zh_sub.contains("Pi"));
+        assert!(zh_sub.contains("AmazMe"));
+        assert!(zh_sub.contains("3 条消息"));
+        assert!(zh_sub.contains("claude-sonnet-4"));
+
+        let mut empty_idle =
+            sample_session(raw_uuid, "Fresh session", HarnessKind::DeepSeekHarness);
+        empty_idle.message_count = 0;
+        let en_cmds = build_palette_commands_localized(
+            &[],
+            &[empty_idle],
+            None,
+            false,
+            false,
+            ResolvedLocale::EnUs,
+        );
+        let en_switch = en_cmds
+            .iter()
+            .find(|c| c.action == PaletteAction::SelectSession(SessionId::new(raw_uuid)))
+            .expect("en session switch command");
+        let en_sub = en_switch.subtitle.as_deref().expect("subtitle present");
+        assert!(!en_sub.contains(raw_uuid));
+        assert_eq!(en_sub, "DSH · Idle");
     }
 }

@@ -38,7 +38,7 @@ use tokio::sync::Notify;
 
 use crate::commands::UiCallback;
 use crate::i18n::strings;
-use crate::theme::{CockpitPalette, FONT_SIZE_CODE, FONT_SIZE_META, MONO_FONT_FAMILY, palette};
+use crate::theme::{CockpitPalette, FONT_SIZE_META, FONT_SIZE_UI, MONO_FONT_FAMILY, palette};
 
 const INITIAL_COLS: usize = 80;
 const INITIAL_ROWS: usize = 24;
@@ -47,13 +47,13 @@ const MAX_TERM_COLS: usize = 300;
 const MIN_TERM_ROWS: usize = 4;
 const MAX_TERM_ROWS: usize = 120;
 /// Default monospace font size (px) for the embedded PTY terminal.
-pub const DEFAULT_TERM_FONT_SIZE_PX: f32 = FONT_SIZE_CODE;
+pub const DEFAULT_TERM_FONT_SIZE_PX: f32 = 13.5;
 /// Minimum allowed terminal font size (px).
 pub const MIN_TERM_FONT_SIZE_PX: f32 = 11.0;
 /// Maximum allowed terminal font size (px).
 pub const MAX_TERM_FONT_SIZE_PX: f32 = 18.0;
 const TERM_FONT_STEP_PX: f32 = 1.0;
-const NARROW_TOOLBAR_BREAKPOINT_PX: f32 = 460.0;
+const NARROW_TOOLBAR_BREAKPOINT_PX: f32 = 480.0;
 const NARROW_FOOTER_BREAKPOINT_PX: f32 = 420.0;
 const VIEWPORT_PAD_X: f32 = 20.0;
 const VIEWPORT_PAD_Y: f32 = 16.0;
@@ -69,12 +69,30 @@ pub fn clamp_terminal_font_size(font_size_px: f32) -> f32 {
 
 /// Compute monospace cell `(width_px, height_px)` for a given terminal font size.
 ///
-/// At the default `13.0px`, this yields `(7.8, 19.0)` for clear, comfortable output readability.
+/// At the default `13.5px`, this yields `(8.1, 20.0)` for clear, comfortable output readability.
 pub fn terminal_cell_metrics(font_size_px: f32) -> (f32, f32) {
     let clamped = clamp_terminal_font_size(font_size_px);
     let cell_width_px = (clamped * 0.6).max(1.0);
     let cell_height_px = (clamped * 1.46).round().max(12.0);
     (cell_width_px, cell_height_px)
+}
+
+/// Explicit localized text label for the prominent terminal expand/restore button.
+pub(crate) fn expand_button_label(locale: ResolvedLocale, is_expanded: bool) -> &'static str {
+    match (locale, is_expanded) {
+        (ResolvedLocale::ZhCn, false) => "放大",
+        (ResolvedLocale::ZhCn, true) => "还原",
+        (ResolvedLocale::EnUs, false) => "Expand",
+        (ResolvedLocale::EnUs, true) => "Restore",
+    }
+}
+
+fn format_font_size_label(font_size_px: f32) -> String {
+    if (font_size_px - font_size_px.round()).abs() < 0.05 {
+        format!("{}px", font_size_px.round() as u32)
+    } else {
+        format!("{font_size_px:.1}px")
+    }
 }
 
 /// Compute discrete `(cols, rows)` from container pixel bounds and cell metrics.
@@ -1121,8 +1139,9 @@ impl Render for TerminalPaneView {
         let compact_footer = viewport_w > 1.0 && viewport_w < NARROW_FOOTER_BREAKPOINT_PX;
         let at_min_font = font_size_px <= MIN_TERM_FONT_SIZE_PX + f32::EPSILON;
         let at_max_font = font_size_px >= MAX_TERM_FONT_SIZE_PX - f32::EPSILON;
-        let font_size_label = format!("{}px", font_size_px.round() as u32);
+        let font_size_label = format_font_size_label(font_size_px);
         let is_expanded = self.expanded;
+        let expand_label = expand_button_label(locale, is_expanded);
 
         let view_entity = cx.entity();
         let view_weak = view_entity.downgrade();
@@ -1187,33 +1206,33 @@ impl Render for TerminalPaneView {
                 h_flex()
                     .w_full()
                     .flex_wrap()
-                    .px_2p5()
-                    .py_1p5()
+                    .px_3()
+                    .py_2()
                     .items_center()
                     .justify_between()
-                    .gap_x_2()
-                    .gap_y_1()
+                    .gap_x_2p5()
+                    .gap_y_1p5()
                     .border_b_1()
                     .border_color(p.border)
                     .bg(p.inspector_bg)
                     .child(
                         h_flex()
                             .flex_1()
-                            .min_w(px(96.))
+                            .min_w(px(108.))
                             .items_center()
                             .gap_1p5()
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .size(px(7.))
+                                    .size(px(8.))
                                     .rounded_full()
                                     .flex_shrink_0()
                                     .bg(status_dot_color),
                             )
                             .child(
                                 div()
-                                    .text_size(px(FONT_SIZE_META))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(FONT_SIZE_UI))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.fg)
                                     .truncate()
                                     .child(format!("{shell_label} · {cwd_label}")),
@@ -1221,14 +1240,13 @@ impl Render for TerminalPaneView {
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .items_center()
-                            .gap_1()
-                            .flex_shrink_0()
+                            .gap_1p5()
                             .child(
                                 Button::new("term-font-dec")
                                     .ghost()
-                                    .xsmall()
-                                    .compact()
+                                    .small()
                                     .label("A-")
                                     .tooltip(zoom_out_tip)
                                     .disabled(at_min_font)
@@ -1239,8 +1257,7 @@ impl Render for TerminalPaneView {
                             .child(
                                 Button::new("term-font-inc")
                                     .ghost()
-                                    .xsmall()
-                                    .compact()
+                                    .small()
                                     .label("A+")
                                     .tooltip(zoom_in_tip)
                                     .disabled(at_max_font)
@@ -1251,8 +1268,7 @@ impl Render for TerminalPaneView {
                             .child(
                                 Button::new("term-copy")
                                     .ghost()
-                                    .xsmall()
-                                    .compact()
+                                    .small()
                                     .icon(Icon::new(IconName::Copy))
                                     .tooltip(t.term_copy_output)
                                     .when(!compact_toolbar, |btn| btn.label(t.term_copy_output))
@@ -1263,8 +1279,7 @@ impl Render for TerminalPaneView {
                             .child(
                                 Button::new("term-clear")
                                     .ghost()
-                                    .xsmall()
-                                    .compact()
+                                    .small()
                                     .label(t.term_clear)
                                     .tooltip(t.term_clear)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1275,8 +1290,7 @@ impl Render for TerminalPaneView {
                                 bar.child(
                                     Button::new("term-sync-cwd")
                                         .secondary()
-                                        .xsmall()
-                                        .compact()
+                                        .small()
                                         .label(t.term_sync_cwd)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.sync_cwd(cx);
@@ -1286,8 +1300,7 @@ impl Render for TerminalPaneView {
                             .child(
                                 Button::new("term-restart")
                                     .ghost()
-                                    .xsmall()
-                                    .compact()
+                                    .small()
                                     .icon(Icon::new(IconName::RotateCw))
                                     .tooltip(t.term_restart)
                                     .when(!compact_toolbar, |btn| btn.label(t.term_restart))
@@ -1303,10 +1316,24 @@ impl Render for TerminalPaneView {
                                 };
                                 bar.child(
                                     Button::new("term-toggle-expand")
-                                        .ghost()
-                                        .xsmall()
-                                        .compact()
+                                        .secondary()
+                                        .small()
+                                        .bg(if is_expanded {
+                                            p.accent_soft
+                                        } else {
+                                            p.card_bg
+                                        })
+                                        .border_1()
+                                        .border_color(if is_expanded {
+                                            p.accent
+                                        } else {
+                                            p.accent_border
+                                        })
+                                        .text_size(px(FONT_SIZE_META))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if is_expanded { p.accent } else { p.fg })
                                         .icon(Icon::new(icon))
+                                        .label(expand_label)
                                         .tooltip(expand_tip)
                                         .on_click(move |_, window, cx| {
                                             cb(window, cx);
@@ -1470,8 +1497,7 @@ impl Render for TerminalPaneView {
                                 .child(
                                     Button::new("term-scroll-bottom")
                                         .ghost()
-                                        .xsmall()
-                                        .compact()
+                                        .small()
                                         .icon(Icon::new(IconName::ArrowDown))
                                         .label(back_to_bottom_label)
                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1485,17 +1511,18 @@ impl Render for TerminalPaneView {
             .child(
                 h_flex()
                     .w_full()
-                    .px_2p5()
-                    .py_1()
+                    .px_3()
+                    .py_1p5()
                     .gap_2()
                     .items_center()
                     .justify_between()
                     .overflow_hidden()
                     .border_t_1()
-                    .border_color(p.border_subtle)
+                    .border_color(p.border)
                     .bg(p.inspector_bg)
                     .text_size(px(FONT_SIZE_META))
-                    .text_color(p.fg_muted)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.fg_secondary)
                     .child(div().flex_1().min_w_0().truncate().child(footer_hint))
                     .child(div().flex_shrink_0().whitespace_nowrap().child(format!(
                         "{} · {cols}×{rows_count} · {font_size_label}",
@@ -1520,13 +1547,13 @@ mod tests {
 
     #[test]
     fn default_font_size_and_zoom_metrics_scale_monotonically() {
-        assert_eq!(DEFAULT_TERM_FONT_SIZE_PX, 13.0);
+        assert_eq!(DEFAULT_TERM_FONT_SIZE_PX, 13.5);
         assert_eq!(MIN_TERM_FONT_SIZE_PX, 11.0);
         assert_eq!(MAX_TERM_FONT_SIZE_PX, 18.0);
 
         let (default_w, default_h) = terminal_cell_metrics(DEFAULT_TERM_FONT_SIZE_PX);
-        assert!((default_w - 7.8).abs() < 0.05, "got cell_w={default_w}");
-        assert!((default_h - 19.0).abs() < 0.05, "got cell_h={default_h}");
+        assert!((default_w - 8.1).abs() < 0.05, "got cell_w={default_w}");
+        assert!((default_h - 20.0).abs() < 0.05, "got cell_h={default_h}");
 
         assert_eq!(clamp_terminal_font_size(8.0), MIN_TERM_FONT_SIZE_PX);
         assert_eq!(clamp_terminal_font_size(24.0), MAX_TERM_FONT_SIZE_PX);
@@ -1561,9 +1588,9 @@ mod tests {
             None
         );
 
-        // At default 13.0px (7.8 x 19.0): (644 - 20) / 7.8 = 80, (472 - 16) / 19.0 = 24
+        // At default 13.5px (8.1 x 20.0): (668 - 20) / 8.1 = 80, (496 - 16) / 20.0 = 24
         let (cols, rows) =
-            compute_terminal_dimensions(644.0, 472.0, cell_w, cell_h).expect("valid bounds");
+            compute_terminal_dimensions(668.0, 496.0, cell_w, cell_h).expect("valid bounds");
         assert_eq!(cols, 80);
         assert_eq!(rows, 24);
 
@@ -1571,9 +1598,9 @@ mod tests {
         let (small_w, small_h) = terminal_cell_metrics(MIN_TERM_FONT_SIZE_PX);
         let (large_w, large_h) = terminal_cell_metrics(MAX_TERM_FONT_SIZE_PX);
         let (small_c, small_r) =
-            compute_terminal_dimensions(644.0, 472.0, small_w, small_h).expect("small font bounds");
+            compute_terminal_dimensions(668.0, 496.0, small_w, small_h).expect("small font bounds");
         let (large_c, large_r) =
-            compute_terminal_dimensions(644.0, 472.0, large_w, large_h).expect("large font bounds");
+            compute_terminal_dimensions(668.0, 496.0, large_w, large_h).expect("large font bounds");
         assert!(small_c > cols && small_r > rows);
         assert!(large_c < cols && large_r < rows);
 
@@ -1588,6 +1615,17 @@ mod tests {
             compute_terminal_dimensions(5000.0, 4000.0, cell_w, cell_h).expect("clamped max");
         assert_eq!(max_c, 300);
         assert_eq!(max_r, 120);
+    }
+
+    #[test]
+    fn expand_button_label_is_explicit_in_both_locales() {
+        use super::expand_button_label;
+        use amazme_core::ResolvedLocale;
+
+        assert_eq!(expand_button_label(ResolvedLocale::ZhCn, false), "放大");
+        assert_eq!(expand_button_label(ResolvedLocale::ZhCn, true), "还原");
+        assert_eq!(expand_button_label(ResolvedLocale::EnUs, false), "Expand");
+        assert_eq!(expand_button_label(ResolvedLocale::EnUs, true), "Restore");
     }
 
     #[test]

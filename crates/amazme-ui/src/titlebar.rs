@@ -93,7 +93,7 @@ pub fn render_titlebar(
     let approval_fg = if has_approvals {
         p.approval_fg
     } else {
-        p.fg_muted
+        p.fg_secondary
     };
     let approval_border = if has_approvals {
         p.approval_border
@@ -120,7 +120,7 @@ pub fn render_titlebar(
                         .child(
                             Button::new("titlebar-toggle-sidebar")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(Icon::new(sidebar_icon))
                                 .on_click(move |_, window, cx| {
                                     on_toggle_sidebar(window, cx);
@@ -160,16 +160,16 @@ pub fn render_titlebar(
                                     .flex_shrink_0()
                                     .items_center()
                                     .gap_1p5()
-                                    .px_2()
-                                    .py(px(2.))
-                                    .rounded_md()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_full()
                                     .bg(bg)
                                     .border_1()
                                     .border_color(border)
                                     .text_size(px(FONT_SIZE_META))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .child(div().size(px(6.)).rounded_full().bg(if is_streaming {
+                                    .child(div().size(px(7.)).rounded_full().bg(if is_streaming {
                                         p.streaming
                                     } else {
                                         fg
@@ -182,7 +182,7 @@ pub fn render_titlebar(
                     // Right cluster: Dirty Diff badge + Approval Inbox + ⌘K Palette + Theme + Inspector
                     h_flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap_2()
                         .flex_shrink_0()
                         .when(props.dirty_files_count > 0, |cluster| {
                             cluster.child(
@@ -190,9 +190,9 @@ pub fn render_titlebar(
                                     .id("titlebar-diff-badge")
                                     .cursor_pointer()
                                     .items_center()
-                                    .gap_1()
-                                    .px_2()
-                                    .py(px(3.))
+                                    .gap_1p5()
+                                    .px_2p5()
+                                    .py_1()
                                     .rounded_full()
                                     .bg(p.card_bg)
                                     .border_1()
@@ -205,7 +205,7 @@ pub fn render_titlebar(
                                         on_open_diff(window, cx);
                                     })
                                     .child(
-                                        Icon::new(IconName::FileText).xsmall().text_color(p.accent),
+                                        Icon::new(IconName::FileText).small().text_color(p.accent),
                                     )
                                     .child(format_files_count(
                                         props.dirty_files_count,
@@ -219,12 +219,19 @@ pub fn render_titlebar(
                                 .cursor_pointer()
                                 .items_center()
                                 .gap_1p5()
-                                .px_2()
-                                .py(px(3.))
+                                .px_2p5()
+                                .py_1()
                                 .rounded_full()
                                 .bg(approval_bg)
                                 .border_1()
                                 .border_color(approval_border)
+                                .hover(|s| {
+                                    if has_approvals {
+                                        s
+                                    } else {
+                                        s.bg(p.card_hover_bg)
+                                    }
+                                })
                                 .text_size(px(FONT_SIZE_META))
                                 .font_weight(if has_approvals {
                                     FontWeight::SEMIBOLD
@@ -236,9 +243,9 @@ pub fn render_titlebar(
                                     on_open_approvals(window, cx);
                                 })
                                 .when(has_approvals, |pill| {
-                                    pill.child(div().size(px(6.)).rounded_full().bg(p.approval_fg))
+                                    pill.child(div().size(px(7.)).rounded_full().bg(p.approval_fg))
                                 })
-                                .child(Icon::new(IconName::Inbox).xsmall().text_color(approval_fg))
+                                .child(Icon::new(IconName::Inbox).small().text_color(approval_fg))
                                 .child(if has_approvals {
                                     format_pending_badge(props.pending_approvals, props.locale)
                                 } else {
@@ -250,20 +257,25 @@ pub fn render_titlebar(
                                 .id("titlebar-command-palette")
                                 .cursor_pointer()
                                 .items_center()
-                                .gap_1p5()
-                                .px_2()
-                                .py(px(3.))
+                                .gap_2()
+                                .px_2p5()
+                                .py_1()
                                 .rounded_md()
                                 .bg(p.card_bg)
                                 .border_1()
                                 .border_color(p.border)
                                 .hover(|s| s.bg(p.card_hover_bg))
-                                .text_size(px(FONT_SIZE_META))
+                                .text_size(px(FONT_SIZE_UI))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.fg_secondary)
                                 .on_click(move |_, window, cx| {
                                     on_open_palette(window, cx);
                                 })
-                                .child(Icon::new(IconName::Search).xsmall().text_color(p.fg_muted))
+                                .child(
+                                    Icon::new(IconName::Search)
+                                        .small()
+                                        .text_color(p.fg_secondary),
+                                )
                                 .child(t.titlebar_command)
                                 .child(
                                     div()
@@ -272,17 +284,18 @@ pub fn render_titlebar(
                                         .rounded_sm()
                                         .bg(p.selected_bg)
                                         .border_1()
-                                        .border_color(p.border_subtle)
+                                        .border_color(p.border)
                                         .font_family(MONO_FONT_FAMILY)
                                         .text_size(px(FONT_SIZE_META))
-                                        .text_color(p.fg_secondary)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.fg)
                                         .child(shortcut_mod("K")),
                                 ),
                         )
                         .child(
                             Button::new("titlebar-toggle-theme")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(Icon::new(theme_icon))
                                 .on_click(move |_, window, cx| {
                                     on_toggle_theme(window, cx);
@@ -291,7 +304,7 @@ pub fn render_titlebar(
                         .child(
                             Button::new("titlebar-toggle-inspector")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(Icon::new(inspector_icon))
                                 .on_click(move |_, window, cx| {
                                     on_toggle_inspector(window, cx);
