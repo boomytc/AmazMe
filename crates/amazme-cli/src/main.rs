@@ -10,7 +10,7 @@ use amazme_core::{
 use amazme_harness::bridge::{
     BridgeOpenPayload, BridgeStatusPayload, ENV_BRIDGE_TOKEN, ENV_BRIDGE_URL, bridge_http_request,
 };
-use amazme_harness::discovery::discover_harnesses_async_with_custom;
+use amazme_harness::discovery::discover_harnesses_async_with_configs;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use uuid::Uuid;
@@ -176,11 +176,11 @@ fn require_bridge_credentials(cli: &Cli) -> Result<(&str, &str)> {
 async fn run_cli(cli: Cli) -> Result<String> {
     match &cli.command {
         Command::Discover => {
-            let custom_paths = PreferencesStore::default_location()
+            let custom_harnesses = PreferencesStore::default_location()
                 .ok()
-                .map(|store| store.load_or_default().custom_harness_paths)
+                .map(|store| store.load_or_default().effective_custom_harnesses())
                 .unwrap_or_default();
-            let discovered = discover_harnesses_async_with_custom(&custom_paths).await;
+            let discovered = discover_harnesses_async_with_configs(&custom_harnesses).await;
             if cli.json {
                 return Ok(serde_json::to_string_pretty(&discovered)?);
             }
@@ -468,6 +468,10 @@ mod tests {
             parent_session_id: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            is_pinned: false,
+            has_unread: false,
+            approval_mode: amazme_core::ApprovalModePreset::default(),
+            supported_thinking_levels: Vec::new(),
         });
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut server = DesktopBridgeServer::start(ctx, store, tx)
