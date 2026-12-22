@@ -202,6 +202,13 @@ pub struct HistoricalSessionEntry {
     pub is_subagent: bool,
 }
 
+impl HistoricalSessionEntry {
+    /// Whether this historical session carries a real backend timestamp rather than an unknown sentinel.
+    pub fn has_known_timestamp(&self) -> bool {
+        self.updated_at.timestamp() > 0
+    }
+}
+
 /// Hydrated session state returned when opening or attaching to a session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionSnapshot {

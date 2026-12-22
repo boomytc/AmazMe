@@ -2663,6 +2663,88 @@ fn find_matching_acp_mode(modes: &[AcpModeOption], preset: ApprovalModePreset) -
     None
 }
 
+fn looks_like_raw_session_id(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let body = trimmed
+        .strip_prefix("session-")
+        .or_else(|| trimmed.strip_prefix("sess-"))
+        .or_else(|| trimmed.strip_prefix("session_"))
+        .unwrap_or(trimmed);
+    // UUID-like or opaque hex/alphanumeric token with no whitespace
+    !trimmed.chars().any(char::is_whitespace)
+        && body.len() >= 16
+        && body
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() || c == '-' || c == '_')
+}
+
+fn short_session_id_tag(id: &str) -> String {
+    let body = id
+        .trim()
+        .strip_prefix("session-")
+        .or_else(|| id.trim().strip_prefix("sess-"))
+        .or_else(|| id.trim().strip_prefix("session_"))
+        .unwrap_or(id.trim());
+    let compact: String = body
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(8)
+        .collect();
+    if compact.is_empty() {
+        id.trim().chars().take(8).collect()
+    } else {
+        compact
+    }
+}
+
+fn format_acp_fallback_title(harness: &HarnessKind, id: &str) -> String {
+    let prefix = match harness {
+        HarnessKind::DeepSeekHarness => "DSH",
+        HarnessKind::Pi => "Pi",
+        HarnessKind::ClaudeCode => "Claude",
+        HarnessKind::Codex => "Codex",
+        HarnessKind::Acp => "ACP",
+        HarnessKind::Custom(name) => name.as_str(),
+    };
+    format!("{prefix} · {}", short_session_id_tag(id))
+}
+
+fn parse_acp_timestamp(item: &Value) -> Option<DateTime<Utc>> {
+    for key in [
+        "updatedAt",
+        "updated_at",
+        "lastModified",
+        "createdAt",
+        "created_at",
+    ] {
+        let Some(val) = item.get(key) else {
+            continue;
+        };
+        if let Some(s) = val.as_str()
+            && let Ok(dt) = DateTime::parse_from_rfc3339(s.trim())
+        {
+            return Some(dt.with_timezone(&Utc));
+        }
+        if let Some(n) = val.as_i64() {
+            // Distinguish millisecond vs second Unix timestamps.
+            let dt = if n.abs() >= 100_000_000_000 {
+                DateTime::<Utc>::from_timestamp_millis(n)
+            } else if n > 0 {
+                DateTime::<Utc>::from_timestamp(n, 0)
+            } else {
+                None
+            };
+            if let Some(dt) = dt {
+                return Some(dt);
+            }
+        }
+    }
+    None
+}
+
 fn parse_acp_historical_session(
     harness: &HarnessKind,
     item: &Value,
@@ -2679,21 +2761,19 @@ fn parse_acp_historical_session(
         .and_then(Value::as_str)
         .map(PathBuf::from)
         .unwrap_or_default();
-    let title = item
+    let raw_title = item
         .get("title")
         .or_else(|| item.get("name"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(id)
-        .to_owned();
-    let updated_at = item
-        .get("updatedAt")
-        .or_else(|| item.get("updated_at"))
-        .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(Utc::now);
+        .filter(|s| !s.is_empty());
+    let title = match raw_title {
+        Some(t) if !looks_like_raw_session_id(t) => t.to_owned(),
+        _ => format_acp_fallback_title(harness, id),
+    };
+    // Never fabricate `Utc::now()` when the ACP server omits timestamps (e.g. DSH `session/list`
+    // only returns `{ sessionId, cwd }`), otherwise stale sessions jump to the top as "Just now".
+    let updated_at = parse_acp_timestamp(item).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
     let message_count = item
         .get("messageCount")
         .or_else(|| item.get("message_count"))
@@ -3505,5 +3585,35 @@ for raw in sys.stdin:
         let role_entry =
             parse_acp_historical_session(&HarnessKind::Acp, &role_sub).expect("role sub");
         assert!(role_entry.is_subagent);
+    }
+
+    #[test]
+    fn parse_acp_historical_session_uses_readable_title_and_unknown_timestamp_when_omitted() {
+        // Matches real DSH `session/list` payload `{ sessionId, cwd }` without title/updatedAt.
+        let raw = json!({
+            "sessionId": "session-1234abcd-5678-90ef-1234-567890abcdef",
+            "cwd": "/tmp/demo-repo"
+        });
+        let entry = parse_acp_historical_session(&HarnessKind::DeepSeekHarness, &raw)
+            .expect("dsh historical entry parses");
+        assert_eq!(entry.title, "DSH · 1234abcd");
+        assert!(
+            !entry.has_known_timestamp(),
+            "omitted timestamp must not fabricate Utc::now()"
+        );
+        assert_eq!(entry.updated_at, DateTime::<Utc>::UNIX_EPOCH);
+
+        // Numeric millisecond timestamp and human title are preserved accurately.
+        let with_ms = json!({
+            "sessionId": "session-9988aabb-5678-90ef-1234-567890abcdef",
+            "cwd": "/tmp/demo-repo",
+            "title": "Fix layout",
+            "createdAt": 1_766_000_000_000_i64
+        });
+        let parsed = parse_acp_historical_session(&HarnessKind::DeepSeekHarness, &with_ms)
+            .expect("entry with ms timestamp parses");
+        assert_eq!(parsed.title, "Fix layout");
+        assert!(parsed.has_known_timestamp());
+        assert_eq!(parsed.updated_at.timestamp(), 1_766_000_000);
     }
 }
