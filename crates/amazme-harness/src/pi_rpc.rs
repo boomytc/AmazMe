@@ -259,6 +259,19 @@ impl PiRpcDriver {
             .remove(session_id)
             .ok_or_else(|| CoreError::SessionNotFound(session_id.to_string()))?;
 
+        Self::terminate_handle(handle).await;
+        Ok(())
+    }
+
+    /// Gracefully shut down all active Pi RPC sessions, force-killing any child that ignores EOF.
+    pub async fn shutdown(&self) {
+        let handles: Vec<Arc<PiSessionHandle>> =
+            self.sessions.write().drain().map(|(_, h)| h).collect();
+        let futs = handles.into_iter().map(Self::terminate_handle);
+        futures::future::join_all(futs).await;
+    }
+
+    async fn terminate_handle(handle: Arc<PiSessionHandle>) {
         // Close stdin first so Pi can trigger graceful EOF teardown.
         {
             let mut stdin_guard = handle.stdin.lock().await;
@@ -276,7 +289,6 @@ impl PiRpcDriver {
             let _ = child.wait().await;
         }
         handle.shutdown_sync();
-        Ok(())
     }
 
     /// Query live Pi RPC state (`get_state`) for a running session.
@@ -556,16 +568,18 @@ impl PiRpcDriver {
             .insert(session_id.clone(), Arc::clone(&handle));
 
         // Perform real `get_state` handshake.
-        let state = match handle
-            .call_rpc(json!({ "type": "get_state" }), cfg.rpc_timeout)
-            .await
-        {
-            Ok(resp) => {
-                let data = resp.data.as_ref().ok_or_else(|| {
-                    CoreError::Protocol("pi get_state returned empty data".to_owned())
-                })?;
-                parse_rpc_state(data)?
-            }
+        let handshake = async {
+            let resp = handle
+                .call_rpc(json!({ "type": "get_state" }), cfg.rpc_timeout)
+                .await?;
+            let data = resp.data.as_ref().ok_or_else(|| {
+                CoreError::Protocol("pi get_state returned empty data".to_owned())
+            })?;
+            parse_rpc_state(data)
+        }
+        .await;
+        let state = match handshake {
+            Ok(state) => state,
             Err(err) => {
                 self.sessions.write().remove(&session_id);
                 handle.shutdown_sync();
@@ -3074,7 +3088,8 @@ fn scan_pi_historical_sessions(
 
     let mut entries = Vec::new();
     for path in jsonl_files {
-        let Some(entry) = parse_pi_historical_session_file(&path, canonical_filter.as_deref())
+        let Some(entry) =
+            parse_pi_historical_session_file(sessions_dir, &path, canonical_filter.as_deref())
         else {
             continue;
         };
@@ -3189,17 +3204,6 @@ fn update_latest_ts(latest_ts: &mut Option<DateTime<Utc>>, ts_str: &str) {
 }
 
 fn header_indicates_subagent(obj: &Value) -> bool {
-    let has_non_empty_str = |v: Option<&Value>| {
-        v.and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty())
-    };
-    if has_non_empty_str(obj.get("parentSession"))
-        || has_non_empty_str(obj.get("parentSessionId"))
-        || has_non_empty_str(obj.get("parent_session_id"))
-        || has_non_empty_str(obj.get("parent_session"))
-    {
-        return true;
-    }
     if obj
         .get("isSubagent")
         .or_else(|| obj.get("is_subagent"))
@@ -3226,24 +3230,32 @@ fn header_indicates_subagent(obj: &Value) -> bool {
         {
             return true;
         }
-        if has_non_empty_str(meta.get("parentSession"))
-            || has_non_empty_str(meta.get("parentSessionId"))
-            || has_non_empty_str(meta.get("parent_session_id"))
-        {
-            return true;
-        }
-        if role_is_subagent(meta.get("role")) {
+        if role_is_subagent(meta.get("role")) || role_is_subagent(meta.get("sessionRole")) {
             return true;
         }
     }
     false
 }
 
-fn path_indicates_subagent(path: &Path) -> bool {
+fn path_indicates_subagent(sessions_root: &Path, path: &Path) -> bool {
     if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
         && stem.to_ascii_lowercase().contains("subagent")
     {
         return true;
+    }
+    // 仅检查 sessions_root 之下的相对祖先目录名（跳过 Pi 编码工作区目录 `--...--`），
+    // 避免用户主目录、临时目录或工作区自身目录名含 `subagent` 导致误判。
+    let rel = path.strip_prefix(sessions_root).unwrap_or(path);
+    if let Some(parent) = rel.parent() {
+        for component in parent.components() {
+            if let std::path::Component::Normal(os_name) = component
+                && let Some(name) = os_name.to_str()
+                && !(name.starts_with("--") && name.ends_with("--"))
+                && name.to_ascii_lowercase().contains("subagent")
+            {
+                return true;
+            }
+        }
     }
     // Pi 子代理落盘目录常见形态：`.../<parent>/<subagent-id>/run-<N>/session.jsonl`
     if path
@@ -3263,15 +3275,15 @@ fn path_indicates_subagent(path: &Path) -> bool {
     false
 }
 
-fn title_indicates_subagent(title: &str) -> bool {
+pub(crate) fn title_indicates_subagent(title: &str) -> bool {
     let lower = title.trim().to_ascii_lowercase();
-    lower.starts_with("subagent-delegate")
-        || lower.starts_with("subagent-reviewer")
-        || lower.starts_with("subagent-")
+    lower.starts_with("subagent-")
         || lower.starts_with("subagent_")
         || lower.starts_with("subagent:")
+        || lower.starts_with("subagent ")
         || lower.starts_with("[subagent]")
         || lower.starts_with("[subagent:")
+        || lower.starts_with("<subagent")
         || lower == "subagent"
 }
 
@@ -3294,6 +3306,7 @@ fn prompt_indicates_subagent(prompt: &str) -> bool {
 }
 
 fn parse_pi_historical_session_file(
+    sessions_root: &Path,
     path: &Path,
     canonical_filter: Option<&Path>,
 ) -> Option<HistoricalSessionEntry> {
@@ -3312,7 +3325,7 @@ fn parse_pi_historical_session_file(
     let mut latest_ts: Option<DateTime<Utc>> = None;
     let mut model_id: Option<String> = None;
     let mut message_count: usize = 0;
-    let mut is_subagent = path_indicates_subagent(path);
+    let mut is_subagent = path_indicates_subagent(sessions_root, path);
     let mut saw_valid_json = false;
     let mut line_buf = String::with_capacity(4096);
 
@@ -3499,6 +3512,9 @@ fn parse_pi_historical_session_file(
         .to_owned();
     let id = SessionId::new(session_id.unwrap_or_else(|| file_stem.clone()));
     let title = explicit_title.or(first_user_preview).unwrap_or(file_stem);
+    if !is_subagent && title_indicates_subagent(&title) {
+        is_subagent = true;
+    }
 
     Some(HistoricalSessionEntry {
         id,
@@ -4713,9 +4729,11 @@ for raw in sys.stdin:
             .join("parent-dir")
             .join("child-uuid")
             .join("run-0");
+        let ancestor_subagent_dir = sessions_dir.join("subagents").join("worker-1");
         std::fs::create_dir_all(&ws_target).unwrap();
         std::fs::create_dir_all(&ws_other).unwrap();
         std::fs::create_dir_all(&nested_run_dir).unwrap();
+        std::fs::create_dir_all(&ancestor_subagent_dir).unwrap();
 
         // 1. 普通主会话
         std::fs::write(
@@ -4728,26 +4746,26 @@ for raw in sys.stdin:
         )
         .unwrap();
 
-        // 2. Header 包含 parentSession
+        // 2. /fork 或 /clone 产生的主会话（仅包含 parentSession / parentSessionId，不应误判为子代理）
         std::fs::write(
-            sessions_dir.join("2026-01-01_parent_session.jsonl"),
+            sessions_dir.join("2026-01-01_fork_parent_session.jsonl"),
             format!(
                 "{}\n{}\n",
-                json!({"type": "session", "id": "sub-parent-session", "timestamp": "2026-01-01T10:02:00Z", "cwd": ws_target, "parentSession": "/tmp/parent.jsonl"}),
-                json!({"type": "message", "timestamp": "2026-01-01T10:02:01Z", "message": {"role": "user", "content": "Inspect module"}}),
+                json!({"type": "session", "id": "fork-parent-session", "timestamp": "2026-01-01T10:02:00Z", "cwd": ws_target, "parentSession": "/tmp/parent.jsonl"}),
+                json!({"type": "message", "timestamp": "2026-01-01T10:02:01Z", "message": {"role": "user", "content": "Continue refactoring from branch"}}),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            sessions_dir.join("2026-01-01_fork_parent_id.jsonl"),
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "fork-parent-id", "timestamp": "2026-01-01T10:03:00Z", "cwd": ws_target, "parentSessionId": "main-1", "metadata": {"parentSession": "/tmp/parent.jsonl"}}),
             ),
         )
         .unwrap();
 
-        // 3. Header 包含 parentSessionId / isSubagent / metadata.role
-        std::fs::write(
-            sessions_dir.join("2026-01-01_parent_id.jsonl"),
-            format!(
-                "{}\n",
-                json!({"type": "session", "id": "sub-parent-id", "timestamp": "2026-01-01T10:03:00Z", "cwd": ws_target, "parentSessionId": "main-1"}),
-            ),
-        )
-        .unwrap();
+        // 3. 显式 isSubagent / metadata.role: subagent
         std::fs::write(
             sessions_dir.join("2026-01-01_flag.jsonl"),
             format!(
@@ -4765,7 +4783,7 @@ for raw in sys.stdin:
         )
         .unwrap();
 
-        // 4. 文件名含 subagent 前缀
+        // 4. 文件名含 subagent 前缀 & 祖先目录含 subagent
         std::fs::write(
             sessions_dir.join("subagent-delegate-123.jsonl"),
             format!(
@@ -4774,14 +4792,31 @@ for raw in sys.stdin:
             ),
         )
         .unwrap();
+        std::fs::write(
+            ancestor_subagent_dir.join("2026-01-01_nested.jsonl"),
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "sub-ancestor-dir", "timestamp": "2026-01-01T10:06:30Z", "cwd": ws_target}),
+            ),
+        )
+        .unwrap();
 
-        // 5. 标题（session_info.name）为 subagent-reviewer-*
+        // 5. 标题（session_info.name 及首条消息兜底标题）为泛化 subagent- / subagent / subagent:
         std::fs::write(
             sessions_dir.join("2026-01-01_title.jsonl"),
             format!(
                 "{}\n{}\n",
                 json!({"type": "session", "id": "sub-title", "timestamp": "2026-01-01T10:07:00Z", "cwd": ws_target}),
-                json!({"type": "session_info", "timestamp": "2026-01-01T10:07:01Z", "name": "subagent-reviewer-abc"}),
+                json!({"type": "session_info", "timestamp": "2026-01-01T10:07:01Z", "name": "subagent-auditor-42"}),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            sessions_dir.join("2026-01-01_fallback_title.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type": "session", "id": "sub-fallback-title", "timestamp": "2026-01-01T10:07:30Z", "cwd": ws_target}),
+                json!({"type": "message", "timestamp": "2026-01-01T10:07:31Z", "message": {"role": "user", "content": "subagent worker check lint"}}),
             ),
         )
         .unwrap();
@@ -4824,18 +4859,75 @@ for raw in sys.stdin:
             .map(|e| (e.id.as_str(), e.is_subagent))
             .collect();
 
-        assert_eq!(by_id.len(), 9);
+        assert_eq!(by_id.len(), 11);
         assert_eq!(by_id.get("main-1"), Some(&false));
-        assert_eq!(by_id.get("sub-parent-session"), Some(&true));
-        assert_eq!(by_id.get("sub-parent-id"), Some(&true));
+        assert_eq!(by_id.get("fork-parent-session"), Some(&false));
+        assert_eq!(by_id.get("fork-parent-id"), Some(&false));
         assert_eq!(by_id.get("sub-flag"), Some(&true));
         assert_eq!(by_id.get("sub-meta-role"), Some(&true));
         assert_eq!(by_id.get("sub-filename"), Some(&true));
+        assert_eq!(by_id.get("sub-ancestor-dir"), Some(&true));
         assert_eq!(by_id.get("sub-title"), Some(&true));
+        assert_eq!(by_id.get("sub-fallback-title"), Some(&true));
         assert_eq!(by_id.get("sub-prompt"), Some(&true));
         assert_eq!(by_id.get("sub-run-dir"), Some(&true));
         assert!(!by_id.contains_key("other-sub"));
 
         let _ = std::fs::remove_dir_all(base_dir);
+    }
+
+    #[tokio::test]
+    async fn pi_rpc_driver_shutdown_terminates_all_active_sessions() {
+        let script_path =
+            std::env::temp_dir().join(format!("mock-pi-shutdown-{}.py", Uuid::new_v4()));
+        let script = r#"import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("type") == "get_state":
+        send({
+            "id": msg.get("id"), "type": "response", "command": "get_state", "success": True,
+            "data": {
+                "model": {"provider": "anthropic", "id": "claude-sonnet-4", "contextWindow": 200000},
+                "thinkingLevel": "medium", "isStreaming": False, "isCompacting": False,
+                "sessionId": f"pi-shutdown-{msg.get('id')}", "sessionName": "Shutdown Test",
+                "messageCount": 0, "pendingMessageCount": 0
+            }
+        })
+"#;
+        std::fs::write(&script_path, script).expect("write mock pi shutdown script");
+        let python = which::which("python3").expect("python3 available");
+        let driver = PiRpcDriver::new(PiRpcConfig {
+            binary_path: python,
+            extra_args: vec![script_path.display().to_string()],
+            working_dir: None,
+            bridge_env: None,
+            rpc_timeout: Duration::from_secs(5),
+            pi_agent_dir: None,
+        });
+
+        let s1 = driver
+            .create_session(CreateSessionRequest::default())
+            .await
+            .expect("create session 1");
+        let s2 = driver
+            .create_session(CreateSessionRequest::default())
+            .await
+            .expect("create session 2");
+        assert_eq!(driver.sessions.read().len(), 2);
+
+        driver.shutdown().await;
+        assert!(driver.sessions.read().is_empty());
+        assert!(driver.get_state(&s1.id).await.is_err());
+        assert!(driver.get_state(&s2.id).await.is_err());
+
+        let _ = std::fs::remove_file(script_path);
     }
 }

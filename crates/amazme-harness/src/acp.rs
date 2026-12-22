@@ -2704,17 +2704,32 @@ fn parse_acp_historical_session(
         .or_else(|| item.get("model"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let role_is_subagent = |v: Option<&Value>| {
+        v.and_then(Value::as_str).is_some_and(|role| {
+            let lower = role.trim().to_ascii_lowercase();
+            lower == "subagent" || lower.contains("subagent")
+        })
+    };
+    let meta_subagent = item
+        .get("metadata")
+        .and_then(Value::as_object)
+        .is_some_and(|meta| {
+            meta.get("isSubagent")
+                .or_else(|| meta.get("is_subagent"))
+                .and_then(Value::as_bool)
+                == Some(true)
+                || role_is_subagent(meta.get("role"))
+                || role_is_subagent(meta.get("sessionRole"))
+        });
     let is_subagent = item
         .get("isSubagent")
         .or_else(|| item.get("is_subagent"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
-        || item
-            .get("parentSessionId")
-            .or_else(|| item.get("parent_session_id"))
-            .or_else(|| item.get("parentSession"))
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
+        || role_is_subagent(item.get("role"))
+        || role_is_subagent(item.get("sessionRole"))
+        || meta_subagent
+        || crate::pi_rpc::title_indicates_subagent(&title);
 
     Some(HistoricalSessionEntry {
         id: SessionId::new(id),
@@ -3460,5 +3475,35 @@ for raw in sys.stdin:
             unicode_uri,
             "file:///tmp/%E6%96%87%E6%A1%A3/%E6%B5%8B%E8%AF%95.md"
         );
+    }
+
+    #[test]
+    fn acp_historical_session_subagent_detection_ignores_plain_parent_session() {
+        let fork_item = json!({
+            "sessionId": "acp-fork-1",
+            "title": "Continue feature branch",
+            "parentSession": "/tmp/parent.jsonl",
+            "parentSessionId": "acp-main-1"
+        });
+        let fork_entry =
+            parse_acp_historical_session(&HarnessKind::Acp, &fork_item).expect("fork entry");
+        assert!(!fork_entry.is_subagent);
+
+        let title_sub = json!({
+            "sessionId": "acp-sub-1",
+            "title": "subagent-inspector: check diff"
+        });
+        let title_entry =
+            parse_acp_historical_session(&HarnessKind::Acp, &title_sub).expect("title sub");
+        assert!(title_entry.is_subagent);
+
+        let role_sub = json!({
+            "sessionId": "acp-sub-2",
+            "title": "Audit task",
+            "metadata": { "role": "subagent" }
+        });
+        let role_entry =
+            parse_acp_historical_session(&HarnessKind::Acp, &role_sub).expect("role sub");
+        assert!(role_entry.is_subagent);
     }
 }
