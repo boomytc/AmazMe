@@ -4,6 +4,7 @@ pub mod cockpit;
 pub mod commands;
 pub mod composer;
 pub mod conversation;
+pub mod file_tree;
 pub mod i18n;
 pub mod inspector;
 pub mod palette;
@@ -11,6 +12,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod terminal;
 pub mod theme;
+pub mod timeline_grouping;
 pub mod titlebar;
 
 pub use cockpit::{
@@ -22,6 +24,9 @@ pub use cockpit::{
 pub use commands::{
     FilePreview, InspectorTab, ModelOption, SettingsTab, ToastLevel, ToastNotification, UiCommand,
     UiCommandSender, UiEvent,
+};
+pub use file_tree::{
+    FileTreeRow, build_file_tree_rows, default_expanded_dirs, is_markdown_path, split_file_display,
 };
 pub use i18n::{
     EN_US, LocaleTable, MenuStrings, ZH_CN, detect_system_locale, format_discovered_harnesses,
@@ -43,4 +48,8 @@ pub use theme::{
     CockpitPalette, FONT_SIZE_BODY, FONT_SIZE_CODE, FONT_SIZE_HEADING, FONT_SIZE_META,
     FONT_SIZE_TITLE, FONT_SIZE_UI, MONO_FONT_FAMILY, init_theme, palette, palette_for,
     set_theme_mode, set_theme_preference, set_theme_preference_in_window, toggle_theme,
+};
+pub use timeline_grouping::{
+    TimelineGroupItem, TurnActivityGroup, TurnActivityStats, format_turn_activity_summary,
+    group_turn_activities, humanize_tool_action, tool_requires_prominent_card,
 };
