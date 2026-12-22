@@ -2,6 +2,14 @@
 
 本文件只记录 2026-10-24 起的 Python 产品线。变更按日期分组，新的日期在前。旧产品记录保留在 Git 历史。
 
+## 2026-12-22
+
+- 执行面与 OS 级沙箱：新增纯工作区工具内联快路径（`read_file`、`glob`、`grep`、`write_file`、`edit_file`、`apply_patch`、`git_diff`、`tool_output`），跳过子进程冷启动与 Supervisor 全局控制锁，同时保留审批、工作区授权边界、写前检查点与异常恢复屏障；`shell`、PTY、MCP 与插件子进程统一接入 OS 级沙箱（macOS Seatbelt / Linux `bwrap`），默认禁写并显式阻断访问 profile 目录、`accounts`、IPC 与敏感凭据路径。
+- 凭据加密、服务回收与跨平台修复：账号库改为 Fernet 静态加密落盘（持久化 profile 在 macOS 优先用 Keychain 托管密钥，其余平台或临时 profile 回退 `0600` 密钥文件，兼容旧明文自动升级），OAuth 刷新改为按 provider 隔离文件锁与调用取消屏蔽，区分真实认证失效与瞬态网络错误；`service-runner` 改为 `SIGCHLD` + `select` 事件驱动回收并清理 Lima/VM 残留；移除 `ai/providers/completions.py` 对未声明依赖 `httpx2` 的直接导入（改用 `openai.DefaultAsyncHttpxClient`），将 `pyicu` 迁为可选 extra（缺失时自动回退纯 Python Unicode 分词）并同步 `uv.lock`。
+- 运行时持久化、事件流与接口瘦身：新增 SQLite 前向版本迁移框架（迁移前自动在线备份，Host 库升级至 v3 并实现 O(active) 活跃任务聚合）与 O(1) 快速开库校验，修复 `VACUUM` 缩容误触发 `storage_blocked` 503；WebSocket 改为事件驱动长轮询并降低流式 preview 写放大；补齐上下文溢出单次自动压缩重试并修复重复 `resolve`；移除 `/api/v1/rpc` 与 SDK `Client.rpc()` 并刷新 OpenAPI/TypeScript 契约。
+- Web 与桌面壳重构：为 React 状态切片补齐编译期穷尽键约束并修复 `ComposerView` 遗漏字段；流式事件处理改用结构共享与预编译正则校验，列表与消息块补齐缓存和 `React.memo`；自研基于 `@floating-ui/dom` 的无障碍 Combobox 并移除 `@base-ui/react`、`lucide-react` 与无消费者死导出，清扫业务层硬编码中文穿透；Electron 改用持久化分区 `persist:amazme`，通过受验 IPC 通道同步待审批数与语言设置以取代标题 `(n) ` 解析和聚焦 HTTP 轮询，补齐结构化 `DesktopApiError`。
+- 构建闭包、门禁与常驻回归测试：`@amazme/codemode` 纳入桌面与 Web 启动构建闭包并统一跨平台 Python 解析与双指纹缓存；`check:workspace` 接入 `export_contracts.py --check` 防止契约漂移，放开常驻核心回归测试目录并清除 `resource_census.py` 中的 VM/Lima 化石；新增覆盖文件安全原语、内联与沙箱执行、SQLite 迁移、运行时事件流、凭据加密、资源普查及 Web/GUI 核心不变量的常驻测试套件。
+
 ## 2026-11-06
 
 - 会话起名进一步区分解释、比较和修改意图，强化沿用用户语言及不代答、不替用户选型的约束；标题清洗只成对去除外层引号或格式符号，保留文案内部引号及 `.NET` 等名称的起始句点。

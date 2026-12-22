@@ -6,7 +6,7 @@
 
 产品仅通过仓库启动脚本运行源码，不提供分发或打包构建。启动时自动编译必要的客户端与 helper，不生成独立安装包或冻结 Python 后端，也不维护公证、发布和安装包更新流程。更新源码后先停止共享后台，再重新运行启动脚本。
 
-会话支持分支、压缩、子任务、记忆、定时任务、工作流、搜索、项目、产物、分享及新格式导入导出。未知副作用保留原调用 ID，不自动重放；取消受理和进程退出分别核对。本机 shell 使用当前用户权限，路径校验和审批不构成操作系统沙箱。
+会话支持分支、压缩、子任务、记忆、定时任务、工作流、搜索、项目、产物、分享及新格式导入导出。未知副作用保留原调用 ID，不自动重放；取消受理和进程退出分别核对。纯工作区工具走内联快路径；`shell`、PTY、MCP 与插件子进程默认经 OS 级沙箱执行（macOS 使用 Seatbelt `sandbox-exec`，Linux 使用 `bwrap`），默认禁写并阻断访问 profile 目录与凭据路径，仅放行授权工作区；不支持平台按沙箱模式拒绝执行或诚实降级报告 `unsupported`。
 
 ## 从源码安装与使用
 
@@ -45,7 +45,7 @@ Web 和 Desktop 默认共用 `~/.amazme/agent/python-host`。Host 按需启动�
 
 `AMAZME_HOME` 改变产品根目录。`AMAZME_AGENT_DIR` 可覆盖 agent 目录，`AMAZME_PROFILE` 可单独选择业务 profile；显式 `--profile` 优先。`AMAZME_GUI_USER_DATA_DIR` 只选择桌面壳目录，不再隐式选择业务数据。
 
-桌面与 Web 都调用 Python 的本机连接入口，并发启动只产生一个 Host。更新源码后先停止后台，再重新启动。源码工具的 Node 由启动器显式传入。产品不读取旧目录，不迁移旧内容，也不接受退休字段和旧环境变量。
+桌面与 Web 都调用 Python 的本机连接入口，并发启动只产生一个 Host。更新源码后先停止后台，再重新启动。源码工具的 Node 由启动器显式传入，桌面与 Web 启动脚本均将 `@amazme/codemode` 纳入自动构建闭包。产品不读取旧目录或接受退休字段和旧环境变量，SQLite 内部 schema 演进通过前向版本迁移自动备份升级。
 
 ### 浏览器页面
 
@@ -92,7 +92,7 @@ SSH 使用系统 OpenSSH 和明确的主机密钥接纳，需要用户自己的�
 
 Python factory 注册会话插件工具和命令，Codemode 通过现有 QuickJS helper 调用这些工具。
 项目记忆、检查点、网页、定时任务等使用 Python 业务入口，不加载旧 TS Host、Chord facets 或 Durable 会话。
-OAuth 沿用 Pi 的客户端 ID、回调及请求身份；凭据由 Python 私有账号库管理，不写入会话导出或工具环境。
+OAuth 沿用 Pi 的客户端 ID、回调及请求身份；凭据由 Python 私有账号库以 Fernet 静态加密管理（持久化 profile 在 macOS 优先用 Keychain 托管密钥），不写入会话导出或工具环境。
 
 ### 桌面操控（macOS）
 
@@ -119,7 +119,7 @@ curl -fsSL https://cdn.kimi.com/kimi-computer-use/latest/setup_macos.sh | bash
 | QuickJS helper | [Codemode](packages/codemode/README.md) |
 | 上游移植依据 | [UPSTREAM](UPSTREAM.md) |
 
-开发采用 `confident-development-conventions`，代码逻辑正确性优先。改包后构建该包，按影响选择 Ruff、Pyright、TypeScript 类型与 `check:workspace` 检查，以及受影响的实际使用路径；必要验收通过后交付，同一份改动不重复验证。临时验证资产完成即清理，真实模型评测仍由 `npm run eval` 显式启动。不要主动运行根目录完整构建。
+开发采用逻辑正确性优先并配以常驻核心不变量回归测试（`backend/tests`、`packages/web/tests`、`packages/gui/tests`）。改包后构建该包，按影响选择 Ruff、Pyright、TypeScript 类型、`check:workspace`（含架构与 `export_contracts.py --check` 契约校验）与回归测试，以及受影响的实际使用路径；临时验证资产完成即清理，真实模型评测仍由 `npm run eval` 显式启动。不要主动运行根目录完整构建。
 资源阈值由 `backend/tools/resource_census.py` 统一报告。产品仅供个人通过启动脚本运行源码；保留启动所需编译和类型检查，不生成安装包或冻结后端，不签名、公证、打标签或发布。
 
 AmazMe 保留 Pi 的 MIT 许可证和版权归属，见 [LICENSE](LICENSE)。

@@ -25,11 +25,11 @@
 backend/.venv/bin/python backend/tools/resource_census.py
 ```
 
-阈值、归类和退出码以 `backend/tools/resource_census.py` 为准。空闲磁盘低于 50 GiB 预警，退出码 2。低于 20 GiB，或仍有临时 profile 上的 serve / supervisor / worker / execute / service-runner、无主 pty-gate / mcp-gate、Lima / hostagent、带本机产物路径的无头浏览器、VM 目录、`am2-` 临时目录，退出码 1。临时 profile 含 `/tmp`、`/private/tmp`、`.artifacts`、`am2-`、`.amazme-vm`，以及 macOS 用户临时目录 `/var/folders/<两级>/T` 和 `/private/var` 下的同一路径；目录已经不在也按启动参数里的路径归类。`/var/folders` 的 `C` 缓存和用户主目录里的常驻服务只记为 observed，不当作泄漏，也不按进程名停止。
+阈值、归类和退出码以 `backend/tools/resource_census.py` 为准。空闲磁盘低于 50 GiB 预警，退出码 2。低于 20 GiB，或仍有临时 profile 上的 serve / supervisor / worker / execute / service-runner、无主 pty-gate / mcp-gate / plugin-gate、带本机产物路径的无头浏览器、`am2-` 临时目录，退出码 1。临时 profile 含 `/tmp`、`/private/tmp`、`.artifacts`、`am2-`，以及 macOS 用户临时目录 `/var/folders/<两级>/T` 和 `/private/var` 下的同一路径；目录已经不在也按启动参数里的路径归类。`/var/folders` 的 `C` 缓存和用户主目录里的常驻服务只记为 observed，不当作泄漏，也不按进程名停止。
 
 `reclaimed` 只对应该次输出的 `scope`。测试 passed、某次 cleanup 字符串、或只匹配 `amazme_backend serve` 的 pgrep，都不是资源已经收回。
 
-普查命令只报告，不删除目录。运行器达到自己的目录上限时，先去掉最旧且没有进程引用的那一份，不提高上限。VM 目录要先确认 owner；不要为了清理去安装或启动虚拟机。
+普查命令只报告，不删除目录。运行器达到自己的目录上限时，先去掉最旧且没有进程引用的那一份，不提高上限。
 
 台账在 `.artifacts/resource-ledger.jsonl`。
 
@@ -44,7 +44,7 @@ npm run build --workspace <name>
 npm run typecheck
 ```
 
-`npm run check:workspace` 覆盖私有清单、依赖精确版本、临时目录、依赖方向、构建入口和测试资产残留。推送前使用当前改动的检查结果；有新改动或失败时再重跑受影响部分。
+`npm run check:workspace` 覆盖私有清单、依赖精确版本、临时目录、依赖方向、构建入口、Python↔TS 契约一致性（`export_contracts.py --check`）、Python 架构检查与开发资产清理。仓库常驻核心不变量回归测试位于 `backend/tests/**`、`packages/web/tests/**`、`packages/gui/tests/**`（可用 `npm run test:backend`、`npm run test:web`、`npm run test:gui` 运行），目录外游离测试与临时脚本仍受门禁拦截。推送前使用当前改动的检查结果；有新改动或失败时再重跑受影响部分。
 
 不要主动跑根目录完整 `npm run build`。`npm install` 用 `--ignore-scripts`。
 
@@ -60,9 +60,9 @@ npm run typecheck
 ## 启动与交付
 
 - 仅通过 `./start.sh` 启动桌面，`./start.sh web` 启动 Web；`./start.sh --prepare` 准备本机依赖。
-- 保留运行必需的 TypeScript、页面和 helper 编译，以及类型、依赖和资源检查。启动脚本按源码与产物指纹自动编译所需 workspace。
+- 保留运行必需的 TypeScript、页面和 helper 编译，以及类型、依赖、契约和资源检查。桌面与 Web 启动脚本均将 `@amazme/codemode` 纳入构建闭包，按源码与产物双指纹自动编译所需 workspace。
 - 产品仅供个人源码运行，不分发、不打包，不生成独立应用、DMG 或冻结 Python 后端，不复制或签名 Electron 应用缓存，不执行公证、标签、GitHub Release 或安装包更新。
-- 不维护旧内容迁移、退休字段或旧入口兼容。
+- 不维护旧产品目录、退休字段或旧入口兼容（SQLite 内部 schema 使用前向版本迁移自动备份升级）。
 - 清单 `version` 只供 npm 和 hatchling 解析依赖。`CHANGELOG.md` 按日期记录变更。不新增 `.github/workflows`。
 
 ## 分支

@@ -12,7 +12,7 @@ Web 和 Electron 共用的 React 19 + TypeScript 页面：导航、聊天、模�
 
 动作失败、连接诊断和 shell 结束这类提示统一显示在窗口右上角的悬浮卡片层：成功与状态类默认 2.5 秒后消失；失败类保持显示，直到读者点卡片上的关闭按钮；连接从不可用恢复到已连接时只清除连接类错误卡，未落盘的保存失败等操作错误保留到关闭（切换会话也经历连接状态变化，不据此清卡）。多条按新到旧堆叠，相同文案只保留一张；指针移到卡片区域时暂停计时，移开后重新计时。该层浮在页面上、不占布局高度，提示的出现和消失都不会推动或重排页面；停靠栏打开时这层让出面板宽度，不遮挡面板控件。
 
-`npm run build --workspace @amazme/web` 生成 `dist/page`。Python Host 在源码模式读取该目录，冻结包将同一目录装入资源；`npm run dev:web` 会先构建客户端。HTTP/事件类型及运行时校验由 `backend/tools/export_contracts.py` 从 Python 生成到 `src/generated/`（`contracts.ts`、`schema.json`），`--check` 检查漂移。
+`npm run build --workspace @amazme/web` 生成 `dist/page`。Python Host 直接读取该目录提供页面服务；`./start.sh` 与 `./start.sh web` 按源码与产物指纹自动触发增量构建。HTTP/事件类型及运行时校验由 `backend/tools/export_contracts.py` 从 Python 生成到 `src/generated/`（`contracts.ts`、`schema.json`），`--check` 检查漂移。
 
 会话事件连接被明确拒绝时停止自动重试，空会话正文保留失败原因与重新连接入口；已收到冻结、阻塞或停止状态时显示实际状态，不再承诺正在载入。重新连接只重新绑定与读取，不重放业务请求。连接状态分三档：已连接、会话未启动（宿主可达但当前会话运行时未就绪，warn 色）、已断开（宿主不可达，danger 色）；宿主返回的生命周期错误码先映射成可读文案再显示；API 错误同时带 code 与内部 message 时以 code 的文案为准。会话不可用时空会话正文给出原因与「重新连接」；管理视图不显示会话正文，因此标题栏右侧在已知会话时提供「重新连接」动作。失败提示保持到读者关闭，不建议只依赖自动消失的 toast。
 
@@ -20,9 +20,9 @@ Web 和 Electron 共用的 React 19 + TypeScript 页面：导航、聊天、模�
 
 归档会话只读：发送、分叉、终端创建与输入、文件检查点都按 `sessionCapabilities` 统一关闭，只保留历史浏览和只读文件查看。
 
-正式页面由 React 接管，继续复用现有 CSS、主题和文案。唯一浏览器构建链路是 `build-page.mjs` 的 esbuild；TSX 同时进入 TypeScript 检查，生产 bundle 使用 React 的 production 构建。`dist` 还包含公开 TypeScript 包导出；`./locale`、`./strings`、`./typography` 和 `./errors` 是无 React/DOM 副作用的轻量入口，Electron 主进程只使用这些入口。
+正式页面由 React 接管，继续复用现有 CSS、主题和文案。唯一浏览器构建链路是 `build-page.mjs` 的 esbuild（启用压缩与 sourcemap）；TSX 同时进入 TypeScript 检查，生产 bundle 使用 React 的 production 构建。`dist` 还包含公开 TypeScript 包导出；`./assets`、`./locale`、`./strings` 和 `./errors` 是无 React/DOM 副作用的轻量入口，Electron 主进程只使用这些入口。待审批数量与界面语言通过 `window.amazmeDesktop` 窄桥接方法（`setPendingApprovals`、`setLocale`）直报桌面壳，不再依赖窗口标题前缀。
 
-公共控件采用同一套灰阶、圆角、聚焦和按压状态。密码框参考 [OpenSourceUI](https://opensourceui.in/components/password-field-input) 的行内眼睛控件，输入、按钮和浮层参考 [EasyUI](https://easyui.site/docs/introduction) 的组件模式，映射到现有 `tokens.css` 和 CSS；Lucide 提供标准 Eye/EyeOff 图标。供应商搜索选择使用 Base UI Combobox 处理键盘、焦点、定位和列表语义，浮层挂入所属原生 dialog，供应商 ID 仍由 Host 目录提供。来源与许可随 [页面资产](src/page/third-party-notices.txt) 打包。
+公共控件采用同一套灰阶、圆角、聚焦和按压状态。密码框参考 [OpenSourceUI](https://opensourceui.in/components/password-field-input) 的行内眼睛控件，输入、按钮和浮层参考 [EasyUI](https://easyui.site/docs/introduction) 的组件模式，映射到现有 `tokens.css` 和 CSS；全部图标统一使用页面内置 SVG sprite。供应商搜索选择由轻量无障碍自研组合框组件（基于 `@floating-ui/dom` 定位与完整 ARIA 键盘语义）提供，浮层挂入所属原生 dialog，供应商 ID 仍由 Host 目录提供。来源与许可随 [页面资产](src/page/third-party-notices.txt) 打包。
 
 `src/page.ts` 为每个窗口创建 `PageRuntime` 和 React `Presentation`。运行实例拥有 PythonClient、导航、待确认账本及页面释放；`app/` 中的草稿、历史、设置、供应商、集成、自动化和工作区模块分别拥有对应状态。页面启动在 React 生命周期之外，普通重挂载不会重新连接或写入。运行实例销毁是终态，关闭页面会使导航续体失效。
 
