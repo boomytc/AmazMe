@@ -59,7 +59,7 @@ amazme-ctl sessions --json
 amazme-ctl open src/main.rs:42
 amazme-ctl open crates/amazme-app/src/runtime.rs --diff
 amazme-ctl prompt "运行 cargo test 并总结失败项" --mode follow-up
-amazme-ctl notify "构建完成" "全部 53 项工作区测试通过" --level info
+amazme-ctl notify "构建完成" "全部 54 项工作区测试通过" --level info
 ```
 
 ## 快捷键一览
@@ -106,7 +106,7 @@ amazme-ctl notify "构建完成" "全部 53 项工作区测试通过" --level in
 
 | 产物 | 实测体积 |
 | --- | --- |
-| `target/release/amazme` | **31.07 MiB**（`32,577,328` bytes） |
+| `target/release/amazme` | **31.07 MiB**（`32,576,640` bytes） |
 | `target/release/amazme-ctl` | **2.24 MiB**（`2,352,112` bytes） |
 
 ## 开源协议

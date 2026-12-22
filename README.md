@@ -59,7 +59,7 @@ amazme-ctl sessions --json
 amazme-ctl open src/main.rs:42
 amazme-ctl open crates/amazme-app/src/runtime.rs --diff
 amazme-ctl prompt "Run cargo test and summarize failures" --mode follow-up
-amazme-ctl notify "Build Ready" "All 53 workspace tests passed" --level info
+amazme-ctl notify "Build Ready" "All 54 workspace tests passed" --level info
 ```
 
 ## Keyboard Shortcuts
@@ -106,7 +106,7 @@ amazme-ctl notify "Build Ready" "All 53 workspace tests passed" --level info
 
 | Binary | Size |
 | --- | --- |
-| `target/release/amazme` | **31.07 MiB** (`32,577,328` bytes) |
+| `target/release/amazme` | **31.07 MiB** (`32,576,640` bytes) |
 | `target/release/amazme-ctl` | **2.24 MiB** (`2,352,112` bytes) |
 
 ## License
