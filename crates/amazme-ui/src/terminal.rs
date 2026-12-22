@@ -617,7 +617,9 @@ impl TerminalPaneView {
     }
 
     pub fn set_active_session_id(&mut self, session_id: Option<String>) {
-        if let Some(ref mut env) = self.bridge_env {
+        if let Some(ref mut env) = self.bridge_env
+            && env.session_id != session_id
+        {
             env.session_id = session_id;
         }
     }

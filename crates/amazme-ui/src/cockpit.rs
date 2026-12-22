@@ -357,7 +357,6 @@ impl CockpitView {
     pub fn apply_ui_event(&mut self, event: UiEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             UiEvent::StateUpdated(next_state) => {
-                let prev_workspace = self.state.desktop_context.active_workspace.clone();
                 let prev_active_sid = self.state.active_session_id.clone();
                 let prev_session_diffs = self
                     .state
@@ -403,27 +402,22 @@ impl CockpitView {
                     }
                 }
 
+                // Sync terminal CWD and active session ID unconditionally (both setters are
+                // idempotent) so optimistic local UI updates never mask authoritative state.
                 let new_workspace = self
                     .state
                     .active_workspace()
                     .map(|w| w.path.clone())
                     .or_else(|| self.state.desktop_context.active_workspace.clone());
-                if new_workspace != prev_workspace {
-                    self.terminal_view.update(cx, |term, cx| {
-                        term.set_workspace_cwd(new_workspace, cx);
-                    });
-                }
-
-                if self.state.active_session_id != prev_active_sid {
-                    let active_sid_str = self
-                        .state
-                        .active_session_id
-                        .as_ref()
-                        .map(|id| id.as_str().to_owned());
-                    self.terminal_view.update(cx, |term, _| {
-                        term.set_active_session_id(active_sid_str);
-                    });
-                }
+                let active_sid_str = self
+                    .state
+                    .active_session_id
+                    .as_ref()
+                    .map(|id| id.as_str().to_owned());
+                self.terminal_view.update(cx, |term, cx| {
+                    term.set_workspace_cwd(new_workspace, cx);
+                    term.set_active_session_id(active_sid_str);
+                });
 
                 // H2: Auto-dispatch queued "Start & Send" prompt as soon as the new session is ready.
                 if let Some(sid) = self.state.active_session_id.clone()
@@ -638,8 +632,7 @@ impl CockpitView {
                 }
             }
             BridgeAction::FocusSession { session_id } => {
-                self.state.select_session(&session_id);
-                self.send_cmd(UiCommand::SelectSession { session_id });
+                self.select_session_local(session_id, cx);
             }
             BridgeAction::Notify { level, title, body } => {
                 let toast_level = match level {
@@ -673,6 +666,20 @@ impl CockpitView {
             }
             BridgeAction::Status | BridgeAction::GetContext | BridgeAction::ListSessions => {}
         }
+    }
+
+    fn select_session_local(&mut self, session_id: SessionId, cx: &mut Context<Self>) {
+        self.state.select_session(&session_id);
+        let active_sid_str = self
+            .state
+            .active_session_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned());
+        self.terminal_view.update(cx, |term, _| {
+            term.set_active_session_id(active_sid_str);
+        });
+        self.send_cmd(UiCommand::SelectSession { session_id });
+        self.sync_diff_state(cx);
     }
 
     fn create_session(&mut self, harness: HarnessKind, cx: &mut Context<Self>) {
@@ -789,9 +796,7 @@ impl CockpitView {
         match action {
             PaletteAction::CreateSession(kind) => self.create_session(kind, cx),
             PaletteAction::SelectSession(session_id) => {
-                self.state.select_session(&session_id);
-                self.send_cmd(UiCommand::SelectSession { session_id });
-                self.sync_diff_state(cx);
+                self.select_session_local(session_id, cx);
             }
             PaletteAction::ToggleTheme => {
                 let mode = toggle_theme(cx);
@@ -1050,9 +1055,7 @@ impl Render for CockpitView {
                         let e = entity.clone();
                         Rc::new(move |session_id, _, cx| {
                             e.update(cx, |this, cx| {
-                                this.state.select_session(&session_id);
-                                this.send_cmd(UiCommand::SelectSession { session_id });
-                                this.sync_diff_state(cx);
+                                this.select_session_local(session_id, cx);
                                 cx.notify();
                             });
                         })
@@ -1295,7 +1298,9 @@ impl Render for CockpitView {
                         e.update(cx, |this, cx| {
                             this.set_inspector_visible(true, cx);
                             this.inspector_tab = InspectorTab::ContextTree;
-                            if let Some(session_id) = this.state.active_session_id.clone() {
+                            if this.active_session_capabilities().supports_tree
+                                && let Some(session_id) = this.state.active_session_id.clone()
+                            {
                                 this.send_cmd(UiCommand::LoadSessionTree { session_id });
                             }
                             cx.notify();
@@ -1448,6 +1453,9 @@ impl Render for CockpitView {
                         let e = entity.clone();
                         Rc::new(move |session_id, _, cx| {
                             e.update(cx, |this, cx| {
+                                if !this.active_session_capabilities().supports_tree {
+                                    return;
+                                }
                                 this.send_cmd(UiCommand::LoadSessionTree { session_id });
                                 cx.notify();
                             });
@@ -1457,6 +1465,9 @@ impl Render for CockpitView {
                         let e = entity.clone();
                         Rc::new(move |session_id, entry_id, _, cx| {
                             e.update(cx, |this, cx| {
+                                if !this.active_session_capabilities().supports_fork {
+                                    return;
+                                }
                                 this.send_cmd(UiCommand::ForkSession {
                                     session_id,
                                     entry_id,
@@ -1469,8 +1480,7 @@ impl Render for CockpitView {
                         let e = entity.clone();
                         Rc::new(move |session_id, _, cx| {
                             e.update(cx, |this, cx| {
-                                this.state.select_session(&session_id);
-                                this.send_cmd(UiCommand::SelectSession { session_id });
+                                this.select_session_local(session_id, cx);
                                 cx.notify();
                             });
                         })

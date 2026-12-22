@@ -628,6 +628,7 @@ fn render_context_tree_tab(
                     &session.summary.id,
                     session.session_tree.as_ref(),
                     sid_tree,
+                    props.active_capabilities,
                     on_refresh_tree,
                     &handlers.on_fork_session,
                     p,
@@ -836,14 +837,25 @@ fn flatten_tree_nodes<'a>(
     }
 }
 
+fn session_tree_empty_hint(supports_tree: bool) -> &'static str {
+    if supports_tree {
+        "No branch nodes loaded yet. Click Load Tree to inspect this session's branches."
+    } else {
+        "Session branch tree is not supported by this harness (available on Pi sessions)."
+    }
+}
+
 fn render_session_tree_card(
     session_id: &SessionId,
     tree: Option<&SessionTree>,
     sid_refresh: SessionId,
+    capabilities: HarnessCapabilities,
     on_refresh_tree: UiArgCallback<SessionId>,
     on_fork_session: &UiArg2Callback<SessionId, String>,
     p: &CockpitPalette,
 ) -> impl IntoElement {
+    let supports_tree = capabilities.supports_tree;
+    let supports_fork = capabilities.supports_fork;
     let mut flat = Vec::new();
     if let Some(tree) = tree {
         flatten_tree_nodes(&tree.roots, 0, &mut flat);
@@ -867,23 +879,25 @@ fn render_session_tree_card(
                         .text_color(p.fg)
                         .child("Session Branch Tree"),
                 )
-                .child(
-                    Button::new("inspector-tree-refresh")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::RefreshCw))
-                        .label("Load Tree")
-                        .on_click(move |_, window, cx| {
-                            on_refresh_tree(sid_refresh.clone(), window, cx);
-                        }),
-                ),
+                .when(supports_tree, |row| {
+                    row.child(
+                        Button::new("inspector-tree-refresh")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::RefreshCw))
+                            .label("Load Tree")
+                            .on_click(move |_, window, cx| {
+                                on_refresh_tree(sid_refresh.clone(), window, cx);
+                            }),
+                    )
+                }),
         )
         .child(if flat.is_empty() {
             div()
                 .py_2()
                 .text_xs()
                 .text_color(p.fg_muted)
-                .child("No branch nodes loaded yet. Click Load Tree or start a Pi/DSH session.")
+                .child(session_tree_empty_hint(supports_tree))
                 .into_any_element()
         } else {
             v_flex()
@@ -947,15 +961,17 @@ fn render_session_tree_card(
                                         ),
                                 ),
                         )
-                        .child(
-                            Button::new(("tree-fork-btn", idx))
-                                .ghost()
-                                .xsmall()
-                                .label("Fork")
-                                .on_click(move |_, window, cx| {
-                                    on_fork(sid.clone(), entry_id.clone(), window, cx);
-                                }),
-                        )
+                        .when(supports_fork, |row| {
+                            row.child(
+                                Button::new(("tree-fork-btn", idx))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Fork")
+                                    .on_click(move |_, window, cx| {
+                                        on_fork(sid.clone(), entry_id.clone(), window, cx);
+                                    }),
+                            )
+                        })
                 }))
                 .into_any_element()
         })
@@ -1364,7 +1380,7 @@ fn render_approval_card(
 
 #[cfg(test)]
 mod tests {
-    use super::synthesize_unified_patch;
+    use super::{session_tree_empty_hint, synthesize_unified_patch};
     use amazme_core::diff_texts;
 
     #[test]
@@ -1378,5 +1394,13 @@ mod tests {
         let parsed = gpui_kit::component::diff::DiffFile::parse(&patch)
             .expect("synthesized patch should parse in gpui-component DiffFile");
         assert_eq!(parsed.len(), 1);
+    }
+
+    #[test]
+    fn session_tree_empty_hint_reflects_harness_capability() {
+        assert!(session_tree_empty_hint(true).contains("Load Tree"));
+        let unsupported = session_tree_empty_hint(false);
+        assert!(unsupported.contains("not supported"));
+        assert!(!unsupported.contains("DSH"));
     }
 }
