@@ -1,19 +1,36 @@
-# Rust build artifacts
-/target
-**/*.rs.bk
-
-# macOS
-.DS_Store
-.AppleDouble
-.LSOverride
-
-# IDE / Editors
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# Local runtime & verification artifacts
+node_modules/
+dist/
 .artifacts/
 *.log
-*.sock
+.DS_Store
+*.tsbuildinfo
+packages/*/dist/
+apps/roam/dist/
+apps/roam-mac/build/
+apps/roam-mac/.build/
+apps/roam-mac/.swiftpm/
+apps/roam-mac/xcuserdata/
+packages/ai/src/providers/data/
+packages/ai/src/providers/.model-generation-*/
+*.cpuprofile
+
+# Environment
+.env
+
+# Editor files
+.vscode/
+.zed/
+.idea/
+.claude/
+*.swp
+*.swo
+*~
+
+# Package specific
+.npm/
+coverage/
+.nyc_output/
+.pi_config/
+packages/env/bin/
+packages/env/daemon/target/
+apps/roam/test/timings.json

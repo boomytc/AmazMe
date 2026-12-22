@@ -1,0 +1,209 @@
+{
+	"about": "Where AmazMe keeps its files, per platform (paths.md in this folder). AmazMe's tests (apps/roam/test/files.test.ts) and pi-env's check their code against these cases.",
+	"cases": [
+		{
+			"name": "macOS: Apple's folders, no variable read",
+			"platform": "darwin",
+			"home": "/Users/ada",
+			"env": {
+				"XDG_CONFIG_HOME": "/elsewhere/config",
+				"XDG_DATA_HOME": "/elsewhere/share",
+				"XDG_STATE_HOME": "/elsewhere/state",
+				"XDG_CACHE_HOME": "/elsewhere/cache"
+			},
+			"pi": "work",
+			"expect": {
+				"pis": "/Users/ada/Library/Application Support/AmazMe/pis",
+				"pi": {
+					"config": "/Users/ada/.config/amazme/server/work",
+					"plugins": ["/Users/ada/.config/amazme/server/work/plugins", "/Users/ada/.config/amazme/plugins"],
+					"data": "/Users/ada/Library/Application Support/AmazMe/pis/work",
+					"state": "/Users/ada/Library/Logs/AmazMe/pis/work",
+					"cache": "/Users/ada/Library/Caches/AmazMe/pis/work"
+				},
+				"env": {
+					"data": "/Users/ada/Library/Application Support/AmazMe/env",
+					"state": "/Users/ada/Library/Logs/AmazMe/env"
+				},
+				"tools": "/Users/ada/Library/Application Support/AmazMe/tools",
+				"uploads": "/Users/ada/Library/Application Support/AmazMe/uploads"
+			}
+		},
+		{
+			"name": "Linux: the XDG defaults",
+			"platform": "linux",
+			"home": "/home/ada",
+			"env": {},
+			"pi": "default",
+			"expect": {
+				"pis": "/home/ada/.local/share/amazme/pis",
+				"pi": {
+					"config": "/home/ada/.config/amazme/server/default",
+					"plugins": ["/home/ada/.config/amazme/server/default/plugins", "/home/ada/.config/amazme/plugins"],
+					"data": "/home/ada/.local/share/amazme/pis/default",
+					"state": "/home/ada/.local/state/amazme/pis/default",
+					"cache": "/home/ada/.cache/amazme/pis/default"
+				},
+				"env": {
+					"data": "/home/ada/.local/share/amazme/env",
+					"state": "/home/ada/.local/state/amazme/env"
+				},
+				"tools": "/home/ada/.local/share/amazme/tools",
+				"uploads": "/home/ada/.local/share/amazme/uploads"
+			}
+		},
+		{
+			"name": "Linux: absolute XDG variables move a Pi's kinds; pi-env follows none",
+			"platform": "linux",
+			"home": "/home/ada",
+			"env": {
+				"XDG_CONFIG_HOME": "/srv/ada/config",
+				"XDG_DATA_HOME": "/srv/ada/share",
+				"XDG_STATE_HOME": "/srv/ada/state",
+				"XDG_CACHE_HOME": "/srv/ada/cache"
+			},
+			"pi": "work",
+			"expect": {
+				"pis": "/srv/ada/share/amazme/pis",
+				"pi": {
+					"config": "/srv/ada/config/amazme/server/work",
+					"plugins": ["/srv/ada/config/amazme/server/work/plugins", "/srv/ada/config/amazme/plugins"],
+					"data": "/srv/ada/share/amazme/pis/work",
+					"state": "/srv/ada/state/amazme/pis/work",
+					"cache": "/srv/ada/cache/amazme/pis/work"
+				},
+				"env": {
+					"data": "/home/ada/.local/share/amazme/env",
+					"state": "/home/ada/.local/state/amazme/env"
+				},
+				"tools": "/home/ada/.local/share/amazme/tools",
+				"uploads": "/home/ada/.local/share/amazme/uploads"
+			}
+		},
+		{
+			"name": "Linux: relative and empty XDG variables are ignored",
+			"platform": "linux",
+			"home": "/home/ada",
+			"env": {
+				"XDG_CONFIG_HOME": "config",
+				"XDG_DATA_HOME": "",
+				"XDG_STATE_HOME": "./state",
+				"XDG_CACHE_HOME": "~/cache"
+			},
+			"pi": "default",
+			"expect": {
+				"pis": "/home/ada/.local/share/amazme/pis",
+				"pi": {
+					"config": "/home/ada/.config/amazme/server/default",
+					"plugins": ["/home/ada/.config/amazme/server/default/plugins", "/home/ada/.config/amazme/plugins"],
+					"data": "/home/ada/.local/share/amazme/pis/default",
+					"state": "/home/ada/.local/state/amazme/pis/default",
+					"cache": "/home/ada/.cache/amazme/pis/default"
+				},
+				"env": {
+					"data": "/home/ada/.local/share/amazme/env",
+					"state": "/home/ada/.local/state/amazme/env"
+				},
+				"tools": "/home/ada/.local/share/amazme/tools",
+				"uploads": "/home/ada/.local/share/amazme/uploads"
+			}
+		},
+		{
+			"name": "Android: as Linux",
+			"platform": "android",
+			"home": "/data/data/com.termux/files/home",
+			"env": { "XDG_DATA_HOME": "/data/data/com.termux/files/usr/share" },
+			"pi": "default",
+			"expect": {
+				"pis": "/data/data/com.termux/files/usr/share/amazme/pis",
+				"pi": {
+					"config": "/data/data/com.termux/files/home/.config/amazme/server/default",
+					"plugins": ["/data/data/com.termux/files/home/.config/amazme/server/default/plugins", "/data/data/com.termux/files/home/.config/amazme/plugins"],
+					"data": "/data/data/com.termux/files/usr/share/amazme/pis/default",
+					"state": "/data/data/com.termux/files/home/.local/state/amazme/pis/default",
+					"cache": "/data/data/com.termux/files/home/.cache/amazme/pis/default"
+				},
+				"env": {
+					"data": "/data/data/com.termux/files/home/.local/share/amazme/env",
+					"state": "/data/data/com.termux/files/home/.local/state/amazme/env"
+				},
+				"tools": "/data/data/com.termux/files/home/.local/share/amazme/tools",
+				"uploads": "/data/data/com.termux/files/home/.local/share/amazme/uploads"
+			}
+		},
+		{
+			"name": "Windows: LOCALAPPDATA holds data, state and cache; the config is in the home",
+			"platform": "win32",
+			"home": "C:\\Users\\ada",
+			"env": {
+				"APPDATA": "D:\\Profiles\\ada\\Roaming",
+				"LOCALAPPDATA": "D:\\Profiles\\ada\\Local",
+				"XDG_DATA_HOME": "C:\\elsewhere"
+			},
+			"pi": "work",
+			"expect": {
+				"pis": "D:\\Profiles\\ada\\Local\\AmazMe\\pis",
+				"pi": {
+					"config": "C:\\Users\\ada\\.config\\amazme\\server\\work",
+					"plugins": ["C:\\Users\\ada\\.config\\amazme\\server\\work\\plugins", "C:\\Users\\ada\\.config\\amazme\\plugins"],
+					"data": "D:\\Profiles\\ada\\Local\\AmazMe\\pis\\work",
+					"state": "D:\\Profiles\\ada\\Local\\AmazMe\\logs\\pis\\work",
+					"cache": "D:\\Profiles\\ada\\Local\\AmazMe\\cache\\pis\\work"
+				},
+				"env": {
+					"data": "D:\\Profiles\\ada\\Local\\AmazMe\\env",
+					"state": "D:\\Profiles\\ada\\Local\\AmazMe\\logs\\env"
+				},
+				"tools": "D:\\Profiles\\ada\\Local\\AmazMe\\tools",
+				"uploads": "D:\\Profiles\\ada\\Local\\AmazMe\\uploads"
+			}
+		},
+		{
+			"name": "Windows: without the variables, their defaults under the home",
+			"platform": "win32",
+			"home": "C:\\Users\\ada",
+			"env": { "LOCALAPPDATA": "Local" },
+			"pi": "default",
+			"expect": {
+				"pis": "C:\\Users\\ada\\AppData\\Local\\AmazMe\\pis",
+				"pi": {
+					"config": "C:\\Users\\ada\\.config\\amazme\\server\\default",
+					"plugins": ["C:\\Users\\ada\\.config\\amazme\\server\\default\\plugins", "C:\\Users\\ada\\.config\\amazme\\plugins"],
+					"data": "C:\\Users\\ada\\AppData\\Local\\AmazMe\\pis\\default",
+					"state": "C:\\Users\\ada\\AppData\\Local\\AmazMe\\logs\\pis\\default",
+					"cache": "C:\\Users\\ada\\AppData\\Local\\AmazMe\\cache\\pis\\default"
+				},
+				"env": {
+					"data": "C:\\Users\\ada\\AppData\\Local\\AmazMe\\env",
+					"state": "C:\\Users\\ada\\AppData\\Local\\AmazMe\\logs\\env"
+				},
+				"tools": "C:\\Users\\ada\\AppData\\Local\\AmazMe\\tools",
+				"uploads": "C:\\Users\\ada\\AppData\\Local\\AmazMe\\uploads"
+			}
+		}
+	],
+	"socketLinks": [
+		{
+			"name": "macOS: in the per-user temporary folder",
+			"platform": "darwin",
+			"env": {},
+			"userTemp": "/var/folders/ab/cdefghijklmnopqrstuvwxyz0000gn/T/",
+			"data": "/Users/ada/Library/Application Support/AmazMe/pis/a-pi-with-a-long-name-for-tests",
+			"link": "/var/folders/ab/cdefghijklmnopqrstuvwxyz0000gn/T/amazme/0e08ef5b3acb50ec"
+		},
+		{
+			"name": "Linux: in XDG_RUNTIME_DIR",
+			"platform": "linux",
+			"env": { "XDG_RUNTIME_DIR": "/run/user/1000" },
+			"data": "/home/ada/.local/share/amazme/pis/work",
+			"link": "/run/user/1000/amazme/d9856f293c5fbcbf"
+		},
+		{
+			"name": "Linux: none without XDG_RUNTIME_DIR",
+			"platform": "linux",
+			"env": {},
+			"data": "/home/ada/.local/share/amazme/pis/work",
+			"link": null
+		}
+	]
+}

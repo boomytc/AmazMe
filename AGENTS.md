@@ -1,57 +1,70 @@
-# AGENTS.md — AmazMe Development Guide
+# AmazMe Repository Guide
 
-AmazMe is a pure Rust + GPUI Kit native desktop cockpit for orchestrating multiple AI coding-agent harnesses (`Pi`, `DeepSeek Harness`, and `ACP`-compatible agents) side by side.
+AmazMe is a native macOS desktop and web AI workspace built on the **Pi Roam 1.11.0** architecture (`apps/roam` + `apps/roam-mac` + 8 core `packages/*`), branded as **AmazMe** (`AmazingBoom`) and fully isolated for zero-conflict side-by-side operation alongside installed `/Applications/Pi Roam.app`.
 
-## Workspace Layout
+## Architecture
 
-```text
-crates/
-├── amazme-core     # Shared domain types, unified diff engine, AppStateStore reducer, PreferencesStore
-├── amazme-harness  # Pi RPC, DeepSeek Harness, ACP drivers, discovery, Git/file helpers, loopback Bridge server
-├── amazme-cli      # Bidirectional CLI (`amazme-ctl`) for inspecting & driving a running cockpit
-├── amazme-ui       # Native GPUI Kit views, 4-in-1 Inspector, embedded PTY terminal, ⌘K command palette
-└── amazme-app      # Native desktop entry point (`amazme`), AppRuntime actor, macOS menu bar
-```
+- **`packages/*`** (8 workspace libraries): `telemetry`, `schema`, `codemode`, `mcp`, `ai`, `chord`, `durable`, `env`.
+- **`apps/roam`**: Node + TypeScript server, web app, and built-in plugins (`apps/roam/plugins/*`).
+  - **Compatibility invariant**: Keep `@earendil-works/pi-roam/v1*` package exports and `/_pi-roam/` internal routes unchanged so built-in and third-party Pi Roam plugins remain 100% compatible.
+- **`apps/roam-mac`**: Native macOS SwiftUI + WebKit shell (`App/`, `PiKit/` SwiftPM package, `AppTests/`, `UITests/`).
+- **`./start.sh`**: Single entry point for launching (`run [--build]`), foreground dev server (`dev`), stopping (`stop`), status (`status`), checking (`check`), testing (`test`), and building (`build`).
 
-Dependency direction is strictly acyclic:
+## Toolchain & Node Requirement
 
-- `amazme-core` has zero UI, runtime, or driver dependencies.
-- `amazme-harness` depends only on `amazme-core`.
-- `amazme-ui` depends only on `amazme-core` and `gpui-kit` (+ `portable-pty` / `alacritty_terminal`).
-- `amazme-cli` depends on `amazme-core` and `amazme-harness`.
-- `amazme-app` wires `amazme-core`, `amazme-harness`, and `amazme-ui`.
+- **Node `>= 26.15.1`** is strictly required (`apps/roam/src/minimum-node.ts` and `engines.node`).
+- On macOS hosts where login-shell `PATH` puts an older Node (e.g. `node@22`) before `/opt/homebrew/bin/node`, always prepend `/opt/homebrew/bin` or set `AMAZME_NODE` / `PI_ROAM_NODE`:
+  ```bash
+  export PATH="/opt/homebrew/bin:$PATH"
+  node -v  # must be >= v26.15.1
+  ```
+- `apps/roam-mac/PiKit/Sources/Pi/PiRoamCommand.swift` resolves Node in order: explicit `AMAZME_NODE` / `PI_ROAM_NODE` overrides (honored directly without `--version` validation), then auto-discovered `/opt/homebrew/opt/node@26/bin/node` → `/opt/homebrew/bin/node` → `/usr/local/bin/node` → `PATH`, selecting the first binary whose `--version` is `>= 26.15.1`.
+- Model provider data under `packages/ai/src/providers/data/` is gitignored; regenerate with `PATH="/opt/homebrew/bin:$PATH" npm run hydrate:model-data` when needed.
 
-## Mandatory Quality Gates
+## Side-by-Side Isolation Invariants (vs `/Applications/Pi Roam.app`)
 
-Run all three gates before considering any change complete:
+AmazMe MUST NEVER collide with Pi Roam (`com.earendil.pi-roam`, port `8799`, `~/Library/Application Support/Pi`, `~/.config/pi`, `pi-roam-socket:*`):
 
-```bash
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-```
+| Resource | Pi Roam | AmazMe |
+| --- | --- | --- |
+| Default HTTP port | `8799` | **`8899`** (`apps/roam/src/files.ts`) |
+| macOS config / data / state / cache | `~/.config/pi`, `~/Library/{Application Support,Logs,Caches}/Pi` | **`~/.config/amazme`**, **`~/Library/{Application Support,Logs,Caches}/AmazMe`** (`packages/env/src/paths.ts`, `Pi.swift`) |
+| Windows config / local appdata | `<home>\.config\pi`, `%LOCALAPPDATA%\Pi` | **`<home>\.config\amazme`**, **`%LOCALAPPDATA%\AmazMe`** |
+| Linux / XDG | `$XDG_*_HOME/pi` | **`$XDG_*_HOME/amazme`** |
+| Socket short-link folder & take lock | `pi`, `pi-roam-socket:*` | **`amazme`**, **`amazme-socket:*`** (`apps/roam/src/local-socket.ts`) |
+| Windows named pipe & HMAC domain | `\\.\pipe\pi-roam-`, `pi-roam-channel-v1\0` | **`\\.\pipe\amazme-`**, **`amazme-channel-v1\0`** (`apps/roam/src/local-pipe.ts`) |
+| Managed preferences / policy paths | `com.earendil.pi`, `/Library/Application Support/Pi`, `/etc/pi`, `HKLM\SOFTWARE\Policies\Pi` | **`app.amazingboom.amazme`**, **`/Library/Application Support/AmazMe`**, **`/etc/amazme`**, **`HKLM\SOFTWARE\Policies\AmazMe`** (`apps/roam/src/config/places.ts`) |
+| macOS bundle IDs & product names | `com.earendil.pi-roam[.dev]`, `Pi Roam[ Dev]` | **`app.amazingboom.amazme[.dev]`**, **`AmazMe[ Dev]`** (`apps/roam-mac/Config/App.xcconfig`) |
+| macOS WebKit data store / runtime / menu bar | `pi-roam:<key>`, `Pi/runtime`, autosave `Pi` | **`amazme:<key>`**, **`AmazMe/runtime`**, autosave **`AmazMe`** |
 
-Or via `./start.sh check && ./start.sh test`.
+`./start.sh stop` must ONLY terminate AmazMe desktop apps and AmazMe checkout/server processes, never touching `/Applications/Pi Roam.app` or port `8799`.
 
-## Architectural Invariants
+Note: While AmazMe's own server, daemon, socket, and desktop app state are fully isolated under `~/.config/amazme` and `~/Library/*/AmazMe`, user-authored agent prompt and skill locations (`~/.config/pi/AGENTS.md`, `~/.config/pi/skills`, `~/.agents/skills`) intentionally remain shared with Pi CLI/Roam.
 
-1. **Zero Hidden Context / Zero Implicit Memory**
-   - `PreferencesStore` persists only explicit UI layout, theme mode, registered workspaces, and default/custom harness settings (`0600` atomic write).
-   - Never persist or silently inject user profiles, prompt history, or implicit editor state.
-   - Desktop context is attached to prompts only when the user explicitly opts in, transparently formatted via `amazme_harness::format_explicit_desktop_context`.
+## Mandatory Verification Gates
 
-2. **Zero Orphan Processes**
-   - Every harness subprocess (`PiRpcDriver`, `DshDriver`, `AcpDriver`) and embedded PTY (`TerminalPaneView`) must close stdin / drop PTY master, wait briefly for graceful exit, force-kill on timeout, and clean up inside `Drop`.
-   - `AppRuntime::shutdown` must terminate all active harness sessions and stop `DesktopBridgeServer` on app quit or window close.
-   - Verify zero lingering child processes after running integration or manual tests.
+Run with `PATH="/opt/homebrew/bin:$PATH"`:
 
-3. **Security & Isolation**
-   - `DesktopBridgeServer` binds strictly to `127.0.0.1:0`, rejects non-loopback `Host` headers (`403`), and requires a per-launch 256-bit random Bearer token checked in constant time.
-   - File reads (`read_workspace_file`) use bounded reads (`AsyncReadExt::take`) and canonicalize paths to block traversal and symlink escape; external opens (`validate_external_target`) block non-`http(s)` URI schemes and shell interpolation (`rundll32.exe` / `explorer.exe` on Windows, `open` on macOS, `xdg-open` on Linux).
-   - ACP permission denial (`ApprovalOutcome::Deny`) never falls back to approving an `allow_*` option; when no `reject_*` option exists, it replies with `cancelled`.
-   - Never interpolate untrusted strings into a shell command.
+1. **Lint, typecheck & machine-path check**:
+   ```bash
+   PATH="/opt/homebrew/bin:$PATH" npm run check
+   ```
+2. **Packages & Roam tests**:
+   ```bash
+   PATH="/opt/homebrew/bin:$PATH" npm --prefix packages/env run build
+   PATH="/opt/homebrew/bin:$PATH" PI_ENV_DAEMON="" npm --prefix packages/env test -- test/paths.test.ts
+   PATH="/opt/homebrew/bin:$PATH" npm --prefix apps/roam test
+   ```
+3. **macOS Swift lint (`swift-format --strict`) & PiKit tests**:
+   ```bash
+   (cd apps/roam-mac && ./scripts/test-pikit.sh)
+   ```
+4. **macOS App build (`AmazMe Dev.app`)**:
+   ```bash
+   (cd apps/roam-mac && xcodebuild -scheme Pi -destination 'platform=macOS,arch=arm64' -derivedDataPath build/dd -quiet build)
+   ```
 
-4. **Strict Lints & Code Hygiene**
-   - Workspace lints deny `unsafe_code`, `clippy::dbg_macro`, `clippy::todo`, and `clippy::unimplemented`.
-   - Keep code identifiers in English, avoid dead compatibility shims, and avoid adding new external crates unless strictly necessary.
-   - Keep all file path handling cross-platform (`std::path::Path` / `PathBuf`).
+## Security, Privacy & Attribution Rules
+
+- **Zero personal secrets / identifiers**: Never commit API keys, OAuth tokens, personal account IDs/UUIDs, machine-specific absolute paths, or local session state.
+- **MIT license & upstream attribution**: Preserve `LICENSE` attribution for both **Earendil Inc.** (upstream Pi Roam) and **AmazingBoom / AmazMe Contributors**.
