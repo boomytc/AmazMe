@@ -1262,9 +1262,9 @@ pub fn render_sidebar(
                                                                     } else {
                                                                         CursorStyle::PointingHand
                                                                     })
-                                                                    .px_2p5()
-                                                                    .py_2()
-                                                                    .gap_1p5()
+                                                                    .px_2()
+                                                                    .py_1p5()
+                                                                    .gap_1()
                                                                     .rounded_md()
                                                                     .bg(if is_resuming {
                                                                         p.accent_soft
@@ -1408,13 +1408,22 @@ pub fn render_sidebar(
                                                                                         p.fg_muted,
                                                                                     )
                                                                                     .child(
-                                                                                        format_relative_time(
-                                                                                            entry
-                                                                                                .updated_at,
-                                                                                            now,
-                                                                                            props
-                                                                                                .locale,
-                                                                                        ),
+                                                                                        if entry.has_known_timestamp() {
+                                                                                            format_relative_time(
+                                                                                                entry
+                                                                                                    .updated_at,
+                                                                                                now,
+                                                                                                props
+                                                                                                    .locale,
+                                                                                            )
+                                                                                        } else {
+                                                                                            loc(
+                                                                                                props.locale,
+                                                                                                "已保存",
+                                                                                                "Saved",
+                                                                                            )
+                                                                                            .to_owned()
+                                                                                        },
                                                                                     )
                                                                                     .into_any_element()
                                                                             }),

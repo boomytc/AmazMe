@@ -1901,8 +1901,8 @@ fn render_model_row(
         .id(("model-row", idx))
         .cursor_pointer()
         .px_2p5()
-        .py_2()
-        .gap_1()
+        .py_1p5()
+        .gap_0p5()
         .rounded_md()
         .bg(if selected {
             p.accent_soft
@@ -1968,7 +1968,7 @@ fn render_model_row(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(26.))
+                        .size(px(28.))
                         .flex_shrink_0()
                         .rounded_md()
                         .hover(|s| s.bg(p.selected_bg))

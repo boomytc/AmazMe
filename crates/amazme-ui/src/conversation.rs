@@ -215,6 +215,7 @@ pub struct ConversationHandlers {
     pub on_error_cta: UiArgCallback<ErrorCtaAction>,
     pub on_abort_session: UiCallback,
     pub on_retry_resume_session: UiArgCallback<HistoricalSessionEntry>,
+    pub on_cancel_lifecycle: UiCallback,
     pub on_dismiss_lifecycle_error: UiCallback,
     pub on_jump_user_message: UiArgCallback<isize>,
     pub on_scroll_to_bottom: UiCallback,
@@ -855,94 +856,135 @@ fn render_empty_cockpit(
                 )
                 .when_some(props.creating_session_harness, |col, kind| {
                     let h_name = harness_short_label(kind);
+                    let on_cancel = Rc::clone(&handlers.on_cancel_lifecycle);
                     col.child(
                         h_flex()
-                            .p_3p5()
+                            .p_3()
                             .gap_2p5()
                             .items_center()
+                            .justify_between()
                             .rounded_lg()
                             .bg(p.accent_soft)
                             .border_1()
                             .border_color(p.accent_border)
                             .child(
-                                Icon::new(IconName::LoaderCircle)
-                                    .small()
-                                    .text_color(p.accent),
-                            )
-                            .child(
-                                v_flex()
-                                    .gap_0p5()
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_2p5()
                                     .child(
-                                        div()
-                                            .text_size(px(FONT_SIZE_UI))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.fg)
-                                            .child(match props.locale {
-                                                ResolvedLocale::ZhCn => {
-                                                    format!("正在启动 {h_name} 会话…")
-                                                }
-                                                ResolvedLocale::EnUs => {
-                                                    format!("Starting {h_name} session…")
-                                                }
-                                            }),
+                                        Icon::new(IconName::LoaderCircle)
+                                            .small()
+                                            .text_color(p.accent),
                                     )
                                     .child(
-                                        div()
-                                            .text_size(px(FONT_SIZE_META))
-                                            .text_color(p.fg_secondary)
-                                            .child(loc(
-                                                props.locale,
-                                                "正在初始化后端运行时与模型连接，请稍候",
-                                                "Initializing harness runtime and model connection…",
-                                            )),
+                                        v_flex()
+                                            .min_w_0()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_SIZE_UI))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.fg)
+                                                    .child(match props.locale {
+                                                        ResolvedLocale::ZhCn => {
+                                                            format!("正在启动 {h_name} 会话…")
+                                                        }
+                                                        ResolvedLocale::EnUs => {
+                                                            format!("Starting {h_name} session…")
+                                                        }
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .text_color(p.fg_secondary)
+                                                    .child(loc(
+                                                        props.locale,
+                                                        "正在初始化后端运行时与模型连接（首次冷启动可能需要数秒）",
+                                                        "Initializing harness runtime and model connection (first cold start may take a few seconds)",
+                                                    )),
+                                            ),
                                     ),
+                            )
+                            .child(
+                                Button::new("welcome-cancel-create")
+                                    .ghost()
+                                    .small()
+                                    .compact()
+                                    .label(loc(props.locale, "取消等待", "Cancel"))
+                                    .on_click(move |_, window, cx| {
+                                        on_cancel(window, cx);
+                                    }),
                             ),
                     )
                 })
                 .when_some(props.resuming_session, |col, (_, title)| {
+                    let on_cancel = Rc::clone(&handlers.on_cancel_lifecycle);
                     col.child(
                         h_flex()
-                            .p_3p5()
+                            .p_3()
                             .gap_2p5()
                             .items_center()
+                            .justify_between()
                             .rounded_lg()
                             .bg(p.accent_soft)
                             .border_1()
                             .border_color(p.accent_border)
                             .child(
-                                Icon::new(IconName::LoaderCircle)
-                                    .small()
-                                    .text_color(p.accent),
-                            )
-                            .child(
-                                v_flex()
-                                    .gap_0p5()
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_2p5()
                                     .child(
-                                        div()
-                                            .text_size(px(FONT_SIZE_UI))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.fg)
-                                            .child(match props.locale {
-                                                ResolvedLocale::ZhCn => {
-                                                    format!("正在恢复历史会话「{title}」…")
-                                                }
-                                                ResolvedLocale::EnUs => {
-                                                    format!(
-                                                        "Resuming historical session \"{title}\"…"
-                                                    )
-                                                }
-                                            }),
+                                        Icon::new(IconName::LoaderCircle)
+                                            .small()
+                                            .text_color(p.accent),
                                     )
                                     .child(
-                                        div()
-                                            .text_size(px(FONT_SIZE_META))
-                                            .text_color(p.fg_secondary)
-                                            .child(loc(
-                                                props.locale,
-                                                "正在重建对话上下文与分支记录",
-                                                "Restoring conversation history and context",
-                                            )),
+                                        v_flex()
+                                            .min_w_0()
+                                            .gap_0p5()
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(FONT_SIZE_UI))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.fg)
+                                                    .child(match props.locale {
+                                                        ResolvedLocale::ZhCn => {
+                                                            format!("正在恢复历史会话「{title}」…")
+                                                        }
+                                                        ResolvedLocale::EnUs => {
+                                                            format!(
+                                                                "Resuming historical session \"{title}\"…"
+                                                            )
+                                                        }
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .text_color(p.fg_secondary)
+                                                    .child(loc(
+                                                        props.locale,
+                                                        "正在重建对话上下文与分支记录",
+                                                        "Restoring conversation history and context",
+                                                    )),
+                                            ),
                                     ),
+                            )
+                            .child(
+                                Button::new("welcome-cancel-resume")
+                                    .ghost()
+                                    .small()
+                                    .compact()
+                                    .label(loc(props.locale, "取消等待", "Cancel"))
+                                    .on_click(move |_, window, cx| {
+                                        on_cancel(window, cx);
+                                    }),
                             ),
                     )
                 })
@@ -1276,13 +1318,19 @@ fn render_empty_cockpit(
                                     .id(("welcome-harness-card", idx))
                                     .cursor_pointer()
                                     .flex_1()
-                                    .p_4()
-                                    .gap_2p5()
+                                    .p_3p5()
+                                    .gap_2()
                                     .rounded_lg()
-                                    .bg(if is_selected { p.accent_soft } else { p.card_bg })
+                                    .bg(if is_starting_this {
+                                        p.accent_soft
+                                    } else {
+                                        p.card_bg
+                                    })
                                     .border_1()
-                                    .border_color(if is_selected || is_starting_this {
+                                    .border_color(if is_starting_this {
                                         p.accent
+                                    } else if is_selected {
+                                        p.border_strong
                                     } else {
                                         p.border
                                     })
@@ -1315,28 +1363,29 @@ fn render_empty_cockpit(
                                                     .small()
                                                     .text_color(p.accent)
                                                     .into_any_element()
-                                            } else if is_selected {
+                                            } else {
                                                 h_flex()
                                                     .items_center()
                                                     .gap_1()
-                                                    .px_1p5()
-                                                    .py(px(2.))
-                                                    .rounded_sm()
-                                                    .bg(p.card_bg)
-                                                    .border_1()
-                                                    .border_color(p.accent)
                                                     .text_size(px(FONT_SIZE_META))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.accent)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(if available {
+                                                        p.success_fg
+                                                    } else {
+                                                        p.fg_muted
+                                                    })
                                                     .child(
-                                                        Icon::new(IconName::Check)
-                                                            .xsmall()
-                                                            .text_color(p.accent),
+                                                        div()
+                                                            .size(px(6.))
+                                                            .rounded_full()
+                                                            .bg(if available {
+                                                                p.success_fg
+                                                            } else {
+                                                                p.fg_muted
+                                                            }),
                                                     )
-                                                    .child(loc(props.locale, "默认", "Selected"))
+                                                    .child(ready_label)
                                                     .into_any_element()
-                                            } else {
-                                                div().into_any_element()
                                             }),
                                     )
                                     .child(
@@ -1356,57 +1405,24 @@ fn render_empty_cockpit(
                                                     .child(desc),
                                             ),
                                     )
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_2()
-                                            .pt_1()
-                                            .child(
-                                                h_flex()
-                                                    .items_center()
-                                                    .gap_1()
-                                                    .px_2()
-                                                    .py_0p5()
-                                                    .rounded_full()
-                                                    .bg(if available {
-                                                        p.success_bg
-                                                    } else {
-                                                        p.code_bg
-                                                    })
-                                                    .text_size(px(FONT_SIZE_META))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(if available {
-                                                        p.success_fg
-                                                    } else {
-                                                        p.fg_muted
-                                                    })
-                                                    .child(
-                                                        div()
-                                                            .size(px(6.))
-                                                            .rounded_full()
-                                                            .bg(if available {
-                                                                p.success_fg
-                                                            } else {
-                                                                p.fg_muted
-                                                            }),
-                                                    )
-                                                    .child(ready_label),
-                                            )
-                                            .when(available, |row| {
-                                                row.child(
-                                                    div()
-                                                        .text_size(px(FONT_SIZE_META))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(p.accent)
-                                                        .child(loc(
-                                                            props.locale,
-                                                            "新建会话 →",
-                                                            "Start →",
-                                                        )),
-                                                )
-                                            }),
-                                    )
+                                    .when(available, |card| {
+                                        card.child(
+                                            div()
+                                                .pt_0p5()
+                                                .text_size(px(FONT_SIZE_META))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if is_selected {
+                                                    p.accent
+                                                } else {
+                                                    p.fg_secondary
+                                                })
+                                                .child(loc(
+                                                    props.locale,
+                                                    "点击开启对话 →",
+                                                    "Start conversation →",
+                                                )),
+                                        )
+                                    })
                             },
                         )),
                 )
@@ -1776,32 +1792,40 @@ fn render_timeline_entry(
             let on_fork = Rc::clone(&handlers.on_fork_entry);
             let user_md_id = ElementId::Name(format!("user-md-{}", entry.id).into());
 
-            // Tier 1: User prompt card with subtle accent border and clear FONT_SIZE_BODY (14px)
+            // Tier 1: User prompt with soft tinted surface (no heavy border) sharing exact content alignment with assistant replies
             v_flex()
                 .id(("user-msg-card", idx))
                 .group("msg-card")
                 .w_full()
-                .p_3p5()
+                .px_3p5()
+                .py_3()
                 .gap_2()
                 .rounded_lg()
-                .bg(p.card_bg)
+                .bg(p.sidebar_bg)
                 .border_1()
-                .border_color(p.accent_border)
+                .border_color(p.border_subtle)
                 .child(
                     h_flex()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             h_flex()
                                 .items_center()
                                 .gap_1p5()
-                                .child(Icon::new(IconName::User).xsmall().text_color(p.accent))
+                                .child(Icon::new(IconName::User).small().text_color(p.accent))
                                 .child(
                                     div()
                                         .text_size(px(FONT_SIZE_UI))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.fg)
                                         .child(t.conv_you),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_SIZE_META))
+                                        .text_color(p.fg_muted)
+                                        .child(format!("· {}", format_local_time(entry.timestamp))),
                                 )
                                 .when(*mode != PromptMode::Normal, |hdr| {
                                     hdr.child(
@@ -1850,57 +1874,46 @@ fn render_timeline_entry(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap_1()
+                                .gap_0p5()
+                                .opacity(0.0)
+                                .group_hover("msg-card", |s| s.opacity(1.0))
                                 .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_0p5()
-                                        .opacity(0.0)
-                                        .group_hover("msg-card", |s| s.opacity(1.0))
-                                        .child(
-                                            Button::new(("user-copy", idx))
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(Icon::new(IconName::Copy))
-                                                .label(t.common_copy)
-                                                .on_click(move |_, window, cx| {
-                                                    on_copy(copy_text.clone(), window, cx);
-                                                }),
-                                        )
-                                        .child(
-                                            Button::new(("user-edit", idx))
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(Icon::new(IconName::Replace))
-                                                .label(t.conv_edit_resend)
-                                                .on_click(move |_, window, cx| {
-                                                    on_edit(edit_text.clone(), window, cx);
-                                                }),
-                                        )
-                                        .when(
-                                            !is_pending
-                                                && props.active_capabilities.supports_fork
-                                                && !fork_id.trim().is_empty()
-                                                && !text.trim().is_empty(),
-                                            |bar| {
-                                                bar.child(
-                                                    Button::new(("user-fork", idx))
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .icon(Icon::new(IconName::Network))
-                                                        .label(t.conv_fork)
-                                                        .on_click(move |_, window, cx| {
-                                                            on_fork(fork_id.clone(), window, cx);
-                                                        }),
-                                                )
-                                            },
-                                        ),
+                                    Button::new(("user-copy", idx))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Copy))
+                                        .label(t.common_copy)
+                                        .on_click(move |_, window, cx| {
+                                            on_copy(copy_text.clone(), window, cx);
+                                        }),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(FONT_SIZE_META))
-                                        .text_color(p.fg_muted)
-                                        .child(format_local_time(entry.timestamp)),
+                                    Button::new(("user-edit", idx))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(Icon::new(IconName::Replace))
+                                        .label(t.conv_edit_resend)
+                                        .on_click(move |_, window, cx| {
+                                            on_edit(edit_text.clone(), window, cx);
+                                        }),
+                                )
+                                .when(
+                                    !is_pending
+                                        && props.active_capabilities.supports_fork
+                                        && !fork_id.trim().is_empty()
+                                        && !text.trim().is_empty(),
+                                    |bar| {
+                                        bar.child(
+                                            Button::new(("user-fork", idx))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Network))
+                                                .label(t.conv_fork)
+                                                .on_click(move |_, window, cx| {
+                                                    on_fork(fork_id.clone(), window, cx);
+                                                }),
+                                        )
+                                    },
                                 ),
                         ),
                 )
@@ -1965,32 +1978,40 @@ fn render_timeline_entry(
             let on_copy = Rc::clone(&handlers.on_copy_text);
             let on_retry = Rc::clone(&handlers.on_retry_prompt);
 
-            // Tier 2: Substantive assistant reply with clean editorial typography (FONT_SIZE_BODY 14px)
+            // Tier 2: Substantive assistant reply sharing the exact horizontal padding/baseline as user messages
             v_flex()
                 .id(("assistant-msg-card", idx))
                 .group("msg-card")
                 .w_full()
-                .gap_2p5()
-                .py_1p5()
+                .px_3p5()
+                .py_2()
+                .gap_2()
                 .child(
                     h_flex()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             h_flex()
                                 .items_center()
                                 .gap_1p5()
-                                .child(Icon::new(IconName::Bot).xsmall().text_color(p.accent))
+                                .child(Icon::new(IconName::Bot).small().text_color(p.accent))
                                 .child(
                                     div()
                                         .text_size(px(FONT_SIZE_UI))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.fg_secondary)
+                                        .text_color(p.fg)
                                         .child(
                                             model_id
                                                 .clone()
                                                 .unwrap_or_else(|| t.conv_assistant.to_owned()),
                                         ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_SIZE_META))
+                                        .text_color(p.fg_muted)
+                                        .child(format!("· {}", format_local_time(entry.timestamp))),
                                 )
                                 .when(*is_streaming, |hdr| {
                                     hdr.child(
@@ -2013,48 +2034,40 @@ fn render_timeline_entry(
                                     )
                                 }),
                         )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1()
-                                .when(!*is_streaming && !text.is_empty(), |hdr| {
-                                    hdr.child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_0p5()
-                                            .opacity(0.0)
-                                            .group_hover("msg-card", |s| s.opacity(1.0))
-                                            .child(
-                                                Button::new(("asst-copy", idx))
+                        .child(h_flex().items_center().gap_1().when(
+                            !*is_streaming && !text.is_empty(),
+                            |hdr| {
+                                hdr.child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_0p5()
+                                        .opacity(0.0)
+                                        .group_hover("msg-card", |s| s.opacity(1.0))
+                                        .child(
+                                            Button::new(("asst-copy", idx))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Copy))
+                                                .label(t.conv_copy_markdown)
+                                                .on_click(move |_, window, cx| {
+                                                    on_copy(copy_md.clone(), window, cx);
+                                                }),
+                                        )
+                                        .when_some(preceding_user_prompt, |bar, prompt| {
+                                            bar.child(
+                                                Button::new(("asst-retry", idx))
                                                     .ghost()
                                                     .xsmall()
-                                                    .icon(Icon::new(IconName::Copy))
-                                                    .label(t.conv_copy_markdown)
+                                                    .icon(Icon::new(IconName::RotateCw))
+                                                    .label(t.common_retry)
                                                     .on_click(move |_, window, cx| {
-                                                        on_copy(copy_md.clone(), window, cx);
+                                                        on_retry(prompt.clone(), window, cx);
                                                     }),
                                             )
-                                            .when_some(preceding_user_prompt, |bar, prompt| {
-                                                bar.child(
-                                                    Button::new(("asst-retry", idx))
-                                                        .ghost()
-                                                        .xsmall()
-                                                        .icon(Icon::new(IconName::RotateCw))
-                                                        .label(t.common_retry)
-                                                        .on_click(move |_, window, cx| {
-                                                            on_retry(prompt.clone(), window, cx);
-                                                        }),
-                                                )
-                                            }),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_SIZE_META))
-                                        .text_color(p.fg_muted)
-                                        .child(format_local_time(entry.timestamp)),
-                                ),
-                        ),
+                                        }),
+                                )
+                            },
+                        )),
                 )
                 .when_some(
                     thinking.as_deref().filter(|th| !th.is_empty()),

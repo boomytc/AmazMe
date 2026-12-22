@@ -76,10 +76,10 @@ fn loc(locale: ResolvedLocale, zh: &'static str, en: &'static str) -> &'static s
     }
 }
 
-/// Concise Tier-1 tab labels that never truncate in the default narrow inspector width.
+/// Concise Tier-1 tab labels that never truncate and never collide with Tier-2 "Files (N)".
 fn inspector_tab_short_label(tab: InspectorTab, locale: ResolvedLocale) -> &'static str {
     match tab {
-        InspectorTab::DiffFiles => loc(locale, "文件", "Files"),
+        InspectorTab::DiffFiles => loc(locale, "工作区", "Workspace"),
         InspectorTab::ContextTree => loc(locale, "上下文", "Context"),
         InspectorTab::Approvals => loc(locale, "审批", "Approvals"),
         InspectorTab::Terminal => loc(locale, "终端", "Terminal"),
@@ -272,6 +272,9 @@ pub struct InspectorProps<'a> {
     pub locale: ResolvedLocale,
     pub active_tab: InspectorTab,
     pub inspector_expanded: bool,
+    /// True when expanded on a narrow window so the inspector temporarily takes full width
+    /// instead of squeezing the conversation column below comfortable width.
+    pub inspector_focus_mode: bool,
     pub diff_surface: DiffTabSurface,
     pub diff_mode: DiffMode,
     pub diff_files: &'a [CoreDiffFile],
@@ -279,6 +282,7 @@ pub struct InspectorProps<'a> {
     pub diff_state: &'a Entity<DiffState>,
     pub active_workspace_root: Option<&'a Path>,
     pub workspace_files: &'a [WorkspaceFileItem],
+    pub attached_files: &'a [PathBuf],
     pub expanded_file_dirs: &'a HashSet<String>,
     pub file_search_input: &'a Entity<InputState>,
     pub file_search_query: &'a str,
@@ -401,7 +405,13 @@ pub fn render_inspector(
     let pending_count = props.pending_approvals.len();
     let on_toggle_expand = Rc::clone(&handlers.on_toggle_expand);
     let on_collapse = Rc::clone(&handlers.on_collapse_inspector);
-    let expand_tip = if props.inspector_expanded {
+    let expand_tip = if props.inspector_focus_mode {
+        loc(
+            props.locale,
+            "返回对话分栏视图",
+            "Return to split conversation view",
+        )
+    } else if props.inspector_expanded {
         loc(props.locale, "还原右栏宽度", "Restore inspector width")
     } else {
         loc(props.locale, "放大右栏视野", "Expand inspector pane")
@@ -525,6 +535,9 @@ pub fn render_inspector(
                                 } else {
                                     IconName::Maximize
                                 }))
+                                .when(props.inspector_focus_mode, |btn| {
+                                    btn.secondary().label(loc(props.locale, "返回对话", "Back"))
+                                })
                                 .tooltip(expand_tip)
                                 .on_click(move |_, window, cx| {
                                     on_toggle_expand(window, cx);
@@ -1386,18 +1399,9 @@ fn render_file_preview(
                 format!("{parent_dir}/{file_name}")
             }
         });
-    let workspace_badge = props
-        .active_workspace_root
-        .and_then(|root| root.file_name())
-        .and_then(|n| n.to_str())
-        .filter(|s| !s.is_empty())
-        .map(|ws_name| match props.locale {
-            ResolvedLocale::ZhCn => format!("工作区 · {ws_name}"),
-            ResolvedLocale::EnUs => format!("Workspace · {ws_name}"),
-        })
-        .unwrap_or_else(|| loc(props.locale, "工作区文件", "Workspace file").to_owned());
 
     let attach_path = preview.path.clone();
+    let is_attached = props.attached_files.iter().any(|p| p == &preview.path);
     let is_markdown = is_markdown_path(&preview.path);
     let show_rendered_markdown = is_markdown && props.file_preview_render_markdown;
     let wrap_lines = props.file_preview_wrap;
@@ -1411,12 +1415,20 @@ fn render_file_preview(
     let scroll_handle = props.preview_scroll_handle;
 
     let wrap_label = loc(props.locale, "自动换行", "Wrap");
-    let expand_label = if props.inspector_expanded {
+    let expand_label = if props.inspector_focus_mode {
+        loc(props.locale, "返回对话", "Back to chat")
+    } else if props.inspector_expanded {
         loc(props.locale, "还原", "Restore")
     } else {
         loc(props.locale, "放大", "Expand")
     };
-    let expand_tip = if props.inspector_expanded {
+    let expand_tip = if props.inspector_focus_mode {
+        loc(
+            props.locale,
+            "退出全宽阅读并返回对话",
+            "Exit wide preview and return to conversation",
+        )
+    } else if props.inspector_expanded {
         loc(props.locale, "还原右栏默认宽度", "Restore inspector width")
     } else {
         loc(
@@ -1428,8 +1440,25 @@ fn render_file_preview(
     let close_label = loc(props.locale, "关闭", "Close");
     let md_render_label = loc(props.locale, "渲染", "Render");
     let md_source_label = loc(props.locale, "源码", "Source");
-    let path_tip_row1 = full_path_str.clone();
-    let path_tip_row2 = full_path_str;
+    let attach_label = if is_attached {
+        loc(props.locale, "已附加", "Attached")
+    } else {
+        t.inspector_preview_attach
+    };
+    let attach_tip = if is_attached {
+        loc(
+            props.locale,
+            "已加入当前输入框附件，点击可移除",
+            "Attached to composer; click to remove",
+        )
+    } else {
+        loc(
+            props.locale,
+            "将此文件附加到输入框上下文",
+            "Attach this file to the composer",
+        )
+    };
+    let path_tip_row1 = full_path_str;
 
     let footer_hint = if show_rendered_markdown {
         match props.locale {
@@ -1577,38 +1606,13 @@ fn render_file_preview(
                     h_flex()
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap_1p5()
                         .flex_wrap()
-                        .child(
-                            h_flex()
-                                .id("inspector-preview-workspace-badge")
-                                .items_center()
-                                .gap_1()
-                                .px_2()
-                                .py_0p5()
-                                .rounded_sm()
-                                .bg(p.accent_soft)
-                                .border_1()
-                                .border_color(p.accent_border)
-                                .text_size(px(FONT_SIZE_META))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.accent)
-                                .tooltip(move |window, cx| {
-                                    Tooltip::new(path_tip_row2.clone()).build(window, cx)
-                                })
-                                .child(
-                                    Icon::new(IconName::FolderOpen)
-                                        .xsmall()
-                                        .text_color(p.accent),
-                                )
-                                .child(workspace_badge),
-                        )
                         .child(
                             h_flex()
                                 .items_center()
                                 .gap_1p5()
                                 .flex_wrap()
-                                .flex_shrink_0()
                                 .when(is_markdown, |bar| {
                                     let on_to_render = Rc::clone(&on_toggle_md);
                                     let on_to_source = Rc::clone(&on_toggle_md);
@@ -1700,7 +1704,7 @@ fn render_file_preview(
                                         h_flex()
                                             .id("inspector-preview-wrap-toggle")
                                             .cursor_pointer()
-                                            .min_h(px(26.))
+                                            .min_h(px(28.))
                                             .items_center()
                                             .gap_1()
                                             .px_2()
@@ -1737,18 +1741,46 @@ fn render_file_preview(
                                             })
                                             .child(wrap_label),
                                     )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .id("inspector-preview-attach")
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .min_h(px(28.))
+                                .items_center()
+                                .gap_1()
+                                .px_2p5()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(if is_attached { p.success_bg } else { p.card_bg })
+                                .border_1()
+                                .border_color(if is_attached { p.success_fg } else { p.border })
+                                .hover(|s| s.bg(p.card_hover_bg))
+                                .text_size(px(FONT_SIZE_META))
+                                .font_weight(if is_attached {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if is_attached { p.success_fg } else { p.fg })
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(attach_tip).build(window, cx)
+                                })
+                                .on_click(move |_, window, cx| {
+                                    on_attach(attach_path.clone(), window, cx);
                                 })
                                 .child(
-                                    Button::new("inspector-preview-attach")
-                                        .secondary()
-                                        .small()
-                                        .compact()
-                                        .icon(Icon::new(IconName::Plus))
-                                        .label(t.inspector_preview_attach)
-                                        .on_click(move |_, window, cx| {
-                                            on_attach(attach_path.clone(), window, cx);
-                                        }),
-                                ),
+                                    Icon::new(if is_attached {
+                                        IconName::Check
+                                    } else {
+                                        IconName::Plus
+                                    })
+                                    .xsmall()
+                                    .text_color(if is_attached { p.success_fg } else { p.accent }),
+                                )
+                                .child(attach_label),
                         ),
                 ),
         )
@@ -2351,6 +2383,48 @@ fn render_session_tree_card(
     let t = strings(locale);
     let supports_tree = capabilities.supports_tree;
     let supports_fork = capabilities.supports_fork;
+    if !supports_tree && tree.is_none() && tree_error.is_none() && !tree_loading {
+        return h_flex()
+            .px_3()
+            .py_2p5()
+            .gap_2()
+            .items_start()
+            .rounded_lg()
+            .bg(p.sidebar_bg)
+            .border_1()
+            .border_color(p.border)
+            .child(
+                div().pt(px(2.)).child(
+                    Icon::new(IconName::Network)
+                        .xsmall()
+                        .text_color(p.fg_muted),
+                ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_UI))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.fg_secondary)
+                            .child(t.inspector_tree_title),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_META))
+                            .text_color(p.fg_muted)
+                            .child(loc(
+                                locale,
+                                "当前引擎协议暂不支持会话分支树（Pi 会话支持分支与分叉）。",
+                                "Branch tree is not supported by this harness protocol (available in Pi sessions).",
+                            )),
+                    ),
+            )
+            .into_any_element();
+    }
     let mut flat = Vec::new();
     if let Some(tree) = tree {
         flatten_tree_nodes(&tree.roots, 0, &mut flat);
@@ -2700,6 +2774,7 @@ fn render_session_tree_card(
                     .into_any_element()
             }
         })
+        .into_any_element()
 }
 
 fn approval_kind_label(kind: ApprovalKind, t: &LocaleTable) -> &'static str {

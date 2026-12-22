@@ -504,6 +504,7 @@ fn should_auto_render_markdown(path: &Path, line: Option<u32>, content_len: usiz
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct CockpitPaneLayout {
     show_sidebar: bool,
+    show_center: bool,
     sidebar_w: f32,
     sidebar_min: f32,
     sidebar_max: f32,
@@ -522,16 +523,29 @@ fn compute_cockpit_pane_layout(
     pref_inspector_w: f32,
 ) -> CockpitPaneLayout {
     let vp_w = if viewport_w > 1.0 { viewport_w } else { 1280.0 };
-    let center_min = (vp_w * 0.40).clamp(240.0, 400.0).min(vp_w);
+
+    // On narrow viewports (< 1040px), expanding the inspector switches to a dedicated wide
+    // reading surface (hiding sidebar & center) instead of crushing the conversation column to ~220px.
+    if inspector_visible && inspector_expanded && vp_w < 1040.0 {
+        return CockpitPaneLayout {
+            show_sidebar: false,
+            show_center: false,
+            sidebar_w: 0.0,
+            sidebar_min: MIN_SIDEBAR_WIDTH,
+            sidebar_max: MAX_SIDEBAR_WIDTH,
+            center_min: 0.0,
+            inspector_w: vp_w,
+            inspector_min: MIN_INSPECTOR_WIDTH.min(vp_w),
+            inspector_max: vp_w,
+        };
+    }
+
+    let center_min = (vp_w * 0.42).clamp(260.0, 400.0).min(vp_w);
     let side_budget = (vp_w - center_min).max(0.0);
 
-    // On narrow viewports, temporarily fold the sidebar when the inspector is expanded or when
-    // 3 panes cannot fit minimal side bounds, preventing horizontal overflow.
-    let show_sidebar = if sidebar_visible
-        && inspector_visible
-        && ((inspector_expanded && vp_w < MIN_SIDEBAR_WIDTH + center_min + 360.0)
-            || side_budget < 280.0)
-    {
+    // On narrow viewports, temporarily fold the sidebar when 3 panes cannot fit minimal side bounds,
+    // preventing horizontal overflow.
+    let show_sidebar = if sidebar_visible && inspector_visible && side_budget < 280.0 {
         false
     } else {
         sidebar_visible
@@ -570,6 +584,7 @@ fn compute_cockpit_pane_layout(
             };
             CockpitPaneLayout {
                 show_sidebar: true,
+                show_center: true,
                 sidebar_w,
                 sidebar_min,
                 sidebar_max,
@@ -585,6 +600,7 @@ fn compute_cockpit_pane_layout(
             let sidebar_w = pref_sidebar_w.clamp(sidebar_min, sidebar_max);
             CockpitPaneLayout {
                 show_sidebar: true,
+                show_center: true,
                 sidebar_w,
                 sidebar_min,
                 sidebar_max,
@@ -604,6 +620,7 @@ fn compute_cockpit_pane_layout(
             };
             CockpitPaneLayout {
                 show_sidebar: false,
+                show_center: true,
                 sidebar_w: 0.0,
                 sidebar_min: MIN_SIDEBAR_WIDTH,
                 sidebar_max: MAX_SIDEBAR_WIDTH,
@@ -615,6 +632,7 @@ fn compute_cockpit_pane_layout(
         }
         (false, false) => CockpitPaneLayout {
             show_sidebar: false,
+            show_center: true,
             sidebar_w: 0.0,
             sidebar_min: MIN_SIDEBAR_WIDTH,
             sidebar_max: MAX_SIDEBAR_WIDTH,
@@ -3121,7 +3139,8 @@ impl Render for CockpitView {
             self.sidebar_width,
             self.inspector_width,
         );
-        let layout_key = ((pane_layout.show_sidebar as usize) << 2)
+        let layout_key = ((pane_layout.show_sidebar as usize) << 3)
+            | ((pane_layout.show_center as usize) << 2)
             | ((self.inspector_visible as usize) << 1)
             | (self.inspector_expanded as usize);
         self.last_effective_show_sidebar = pane_layout.show_sidebar;
@@ -3695,6 +3714,21 @@ impl Render for CockpitView {
                         });
                     })
                 },
+                on_cancel_lifecycle: {
+                    let e = entity.clone();
+                    Rc::new(move |window, cx| {
+                        e.update(cx, |this, cx| {
+                            this.lifecycle.creating_session_harness = None;
+                            this.lifecycle.resuming_session_id = None;
+                            this.lifecycle.resuming_session_title = None;
+                            this.lifecycle.resuming_entry = None;
+                            if let Some(queued) = this.pending_initial_prompt.take() {
+                                this.restore_queued_prompt(queued, window, cx);
+                            }
+                            cx.notify();
+                        });
+                    })
+                },
                 on_dismiss_lifecycle_error: {
                     let e = entity.clone();
                     Rc::new(move |_, cx| {
@@ -4056,6 +4090,7 @@ impl Render for CockpitView {
                     locale: self.locale,
                     active_tab: self.inspector_tab,
                     inspector_expanded: self.inspector_expanded,
+                    inspector_focus_mode: !pane_layout.show_center,
                     diff_surface: self.diff_surface,
                     diff_mode,
                     diff_files: &diff_files,
@@ -4063,6 +4098,7 @@ impl Render for CockpitView {
                     diff_state: &self.diff_state,
                     active_workspace_root: self.state.active_workspace().map(|w| w.path.as_path()),
                     workspace_files: &self.state.workspace_files,
+                    attached_files: &self.attached_files,
                     expanded_file_dirs: &self.expanded_file_dirs,
                     file_search_input: &self.file_search_input,
                     file_search_query: &file_search_query,
@@ -4227,16 +4263,17 @@ impl Render for CockpitView {
                     },
                     on_attach_preview_file: {
                         let e = entity.clone();
-                        Rc::new(move |path, window, cx| {
+                        Rc::new(move |path, _, cx| {
                             e.update(cx, |this, cx| {
-                                if !this.attached_files.contains(&path) {
+                                // Toggle attachment inline without pushing a top-right toast that
+                                // obscures the Inspector navigation bar or lingers after removal.
+                                if let Some(idx) =
+                                    this.attached_files.iter().position(|p| p == &path)
+                                {
+                                    this.attached_files.remove(idx);
+                                } else {
                                     this.attached_files.push(path);
                                 }
-                                let t_inner = strings(this.locale);
-                                window.push_notification(
-                                    Notification::success(t_inner.inspector_preview_attached_toast),
-                                    cx,
-                                );
                                 cx.notify();
                             });
                         })
@@ -4376,41 +4413,47 @@ impl Render for CockpitView {
             None
         };
 
-        // Resizable 3-pane workspace body with viewport-aware minimum widths so narrow windows
-        // (e.g. 774x488) and expanded Inspector never overflow horizontally.
-        let mut split = h_resizable(("amazme-cockpit-split", layout_key))
-            .with_state(&self.resizable_state)
-            .with_handle_appearance(cockpit_splitter_appearance(p));
-        if pane_layout.show_sidebar
-            && let Some(sidebar) = sidebar_el
+        // Resizable 3-pane workspace body (or dedicated full-width Inspector focus mode on narrow windows).
+        let body_el = if !pane_layout.show_center
+            && let Some(inspector) = inspector_el
         {
+            div().size_full().child(inspector).into_any_element()
+        } else {
+            let mut split = h_resizable(("amazme-cockpit-split", layout_key))
+                .with_state(&self.resizable_state)
+                .with_handle_appearance(cockpit_splitter_appearance(p));
+            if pane_layout.show_sidebar
+                && let Some(sidebar) = sidebar_el
+            {
+                split = split.child(
+                    resizable_panel()
+                        .size(px(pane_layout.sidebar_w))
+                        .size_range(px(pane_layout.sidebar_min)..px(pane_layout.sidebar_max))
+                        .fixed()
+                        .child(sidebar),
+                );
+            }
             split = split.child(
-                resizable_panel()
-                    .size(px(pane_layout.sidebar_w))
-                    .size_range(px(pane_layout.sidebar_min)..px(pane_layout.sidebar_max))
-                    .fixed()
-                    .child(sidebar),
+                resizable_panel().child(
+                    v_flex()
+                        .size_full()
+                        .min_w(px(pane_layout.center_min))
+                        .bg(p.canvas_bg)
+                        .child(div().flex_1().min_h_0().child(conversation_el))
+                        .child(composer_el),
+                ),
             );
-        }
-        split = split.child(
-            resizable_panel().child(
-                v_flex()
-                    .size_full()
-                    .min_w(px(pane_layout.center_min))
-                    .bg(p.canvas_bg)
-                    .child(div().flex_1().min_h_0().child(conversation_el))
-                    .child(composer_el),
-            ),
-        );
-        if let Some(inspector) = inspector_el {
-            split = split.child(
-                resizable_panel()
-                    .size(px(pane_layout.inspector_w))
-                    .size_range(px(pane_layout.inspector_min)..px(pane_layout.inspector_max))
-                    .fixed()
-                    .child(inspector),
-            );
-        }
+            if let Some(inspector) = inspector_el {
+                split = split.child(
+                    resizable_panel()
+                        .size(px(pane_layout.inspector_w))
+                        .size_range(px(pane_layout.inspector_min)..px(pane_layout.inspector_max))
+                        .fixed()
+                        .child(inspector),
+                );
+            }
+            split.into_any_element()
+        };
 
         // Clean StatusBar (no PTY 88×28, no `no-git`, no raw toast text!)
         let branch_opt = self
@@ -4581,6 +4624,8 @@ impl Render for CockpitView {
                 } else if this.confirm_close_session_id.is_some() {
                     this.confirm_close_session_id = None;
                     cx.notify();
+                } else if this.inspector_visible && this.inspector_expanded {
+                    this.toggle_inspector_expanded(cx);
                 } else if let Some(queued) = this.pending_initial_prompt.take() {
                     this.restore_queued_prompt(queued, window, cx);
                     cx.notify();
@@ -4607,7 +4652,7 @@ impl Render for CockpitView {
                     .bg(p.canvas_bg)
                     .text_color(p.fg)
                     .child(titlebar_el)
-                    .child(div().flex_1().min_h_0().child(split))
+                    .child(div().flex_1().min_h_0().child(body_el))
                     .child(StatusBar::new().left(left_status).right(right_status)),
             )
             .when_some(palette_overlay, |root, overlay| root.child(overlay))
@@ -4739,12 +4784,14 @@ mod tests {
         let expanded = compute_cockpit_pane_layout(774.0, true, true, true, 260.0, 380.0);
         assert!(!expanded.show_sidebar);
         assert!(
-            expanded.center_min + expanded.inspector_w <= 774.0 + 0.5,
-            "expanded inspector overflowed 774px: {expanded:?}"
+            !expanded.show_center,
+            "narrow 774px expanded inspector should switch to full-width reading focus instead of crushing center"
         );
+        assert!((expanded.inspector_w - 774.0).abs() <= 0.5);
 
         let wide = compute_cockpit_pane_layout(1440.0, true, true, true, 260.0, 380.0);
         assert!(wide.show_sidebar);
+        assert!(wide.show_center);
         assert!(wide.sidebar_w + wide.center_min + wide.inspector_w <= 1440.0 + 0.5);
 
         // Ultra-narrow viewport (480px): auto-folds sidebar and never overflows.

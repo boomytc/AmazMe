@@ -48,6 +48,7 @@ pub struct SettingsCallbacks {
 /// Persistent entity rendered inside the centered 2-column Settings Dialog.
 pub struct SettingsView {
     active_tab: SettingsTab,
+    tab_scroll_handles: HashMap<SettingsTab, ScrollHandle>,
     locale: ResolvedLocale,
     preferences: Preferences,
     discovered_harnesses: Vec<DiscoveredHarness>,
@@ -96,8 +97,14 @@ impl SettingsView {
         let harness_args_input = cx
             .new(|cx| InputState::new(window, cx).placeholder(t.settings_harness_args_placeholder));
 
+        let mut tab_scroll_handles = HashMap::new();
+        for &tab in SettingsTab::ALL {
+            tab_scroll_handles.insert(tab, ScrollHandle::new());
+        }
+
         Self {
             active_tab: SettingsTab::General,
+            tab_scroll_handles,
             locale,
             preferences,
             discovered_harnesses: Vec::new(),
@@ -119,6 +126,9 @@ impl SettingsView {
 
     pub fn set_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
+        if let Some(handle) = self.tab_scroll_handles.get(&tab) {
+            handle.set_offset(point(px(0.), px(0.)));
+        }
         cx.notify();
     }
 
@@ -299,7 +309,7 @@ impl SettingsView {
         let cur_approval = self.preferences.approval_mode;
 
         v_flex()
-            .gap_4()
+            .gap_2p5()
             .child(settings_row_card(
                 t.settings_language_label,
                 t.settings_language_desc,
@@ -393,8 +403,8 @@ impl SettingsView {
             .child(
                 // Unified 2x2 clickable radio cards for default permission mode
                 v_flex()
-                    .p_3p5()
-                    .gap_3()
+                    .p_3()
+                    .gap_2()
                     .rounded_lg()
                     .bg(p.card_bg)
                     .border_1()
@@ -1833,9 +1843,9 @@ fn settings_row_card(
 ) -> impl IntoElement {
     h_flex()
         .flex_wrap()
-        .p_3p5()
-        .gap_x_4()
-        .gap_y_2p5()
+        .p_2p5()
+        .gap_x_3()
+        .gap_y_2()
         .rounded_lg()
         .bg(p.card_bg)
         .border_1()
@@ -1951,8 +1961,7 @@ impl Render for SettingsView {
                                     })
                                     .text_color(if active { p.accent } else { p.fg_secondary })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.active_tab = tab;
-                                        cx.notify();
+                                        this.set_tab(tab, cx);
                                     }))
                                     .child(Icon::new(tab_icon(tab)).small().text_color(if active {
                                         p.accent
@@ -1996,15 +2005,23 @@ impl Render for SettingsView {
                                     }),
                             ),
                     )
-                    .child(
+                    .child({
+                        let scroll_handle = self
+                            .tab_scroll_handles
+                            .get(&self.active_tab)
+                            .cloned()
+                            .unwrap_or_default();
                         div()
-                            .id("settings-content-scroll")
+                            .id(("settings-content-scroll", self.active_tab as usize))
+                            .relative()
                             .flex_1()
                             .min_h_0()
-                            .px_5()
-                            .pt_4()
+                            .px_4()
+                            .pt_3()
                             .pb_6()
-                            .overflow_y_scrollbar()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll_handle)
+                            .vertical_scrollbar(&scroll_handle)
                             .child(match self.active_tab {
                                 SettingsTab::General => {
                                     self.render_general_tab(&p, cx).into_any_element()
@@ -2018,8 +2035,8 @@ impl Render for SettingsView {
                                 SettingsTab::BridgeShortcuts => {
                                     self.render_bridge_shortcuts_tab(&p, cx).into_any_element()
                                 }
-                            }),
-                    )
+                            })
+                    })
                     .child(
                         h_flex()
                             .flex_shrink_0()
