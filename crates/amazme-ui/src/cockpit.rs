@@ -163,6 +163,7 @@ pub struct CockpitView {
     inspector_tab: InspectorTab,
     palette_open: bool,
     history_expanded: bool,
+    history_show_subagents: bool,
     selected_new_harness: HarnessKind,
     pre_session_thinking: ThinkingLevel,
 
@@ -171,6 +172,7 @@ pub struct CockpitView {
     composer_state: Entity<TextareaState>,
     model_search_input: Entity<InputState>,
     file_search_input: Entity<InputState>,
+    history_search_input: Entity<InputState>,
     rename_input: Entity<InputState>,
     composer_approval_inputs: HashMap<String, Entity<InputState>>,
     composer_approval_input_subs: HashMap<String, Subscription>,
@@ -187,6 +189,7 @@ pub struct CockpitView {
     model_popover_open: bool,
     model_selected_index: usize,
     at_mention_selected_index: usize,
+    at_mention_dismissed_text: Option<String>,
     thinking_popover_open: bool,
     permission_popover_open: bool,
     attach_popover_open: bool,
@@ -212,6 +215,7 @@ pub struct CockpitView {
     expanded_session_groups: HashSet<String>,
     renaming_session_id: Option<SessionId>,
     confirm_close_session_id: Option<SessionId>,
+    open_session_menu_id: Option<SessionId>,
 
     // Per-session scroll position memory
     session_scroll_offsets: HashMap<SessionId, Point<Pixels>>,
@@ -265,6 +269,9 @@ impl CockpitView {
             cx.new(|cx| InputState::new(window, cx).placeholder(t.composer_model_search));
         let file_search_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(t.inspector_files_search));
+        let history_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t.sidebar_history_search_placeholder)
+        });
         let rename_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(t.sidebar_rename_placeholder));
 
@@ -381,6 +388,7 @@ impl CockpitView {
                 }
                 InputEvent::Change => {
                     this.at_mention_selected_index = 0;
+                    this.at_mention_dismissed_text = None;
                     cx.notify();
                 }
                 _ => {}
@@ -405,6 +413,12 @@ impl CockpitView {
                 cx.notify();
             }
         });
+        let history_search_sub =
+            cx.subscribe(&history_search_input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            });
         let rename_sub = cx.subscribe_in(
             &rename_input,
             window,
@@ -448,12 +462,14 @@ impl CockpitView {
             inspector_tab: InspectorTab::DiffFiles,
             palette_open: false,
             history_expanded: false,
+            history_show_subagents: false,
             selected_new_harness,
             pre_session_thinking: ThinkingLevel::Medium,
             settings_view,
             composer_state,
             model_search_input,
             file_search_input,
+            history_search_input,
             rename_input,
             composer_approval_inputs: HashMap::new(),
             composer_approval_input_subs: HashMap::new(),
@@ -468,6 +484,7 @@ impl CockpitView {
             model_popover_open: false,
             model_selected_index: 0,
             at_mention_selected_index: 0,
+            at_mention_dismissed_text: None,
             thinking_popover_open: false,
             permission_popover_open: false,
             attach_popover_open: false,
@@ -489,6 +506,7 @@ impl CockpitView {
             expanded_session_groups: HashSet::new(),
             renaming_session_id: None,
             confirm_close_session_id: None,
+            open_session_menu_id: None,
             session_scroll_offsets: HashMap::new(),
             workspace_diffs: Vec::new(),
             selected_diff_path: None,
@@ -509,6 +527,7 @@ impl CockpitView {
                 composer_sub,
                 model_search_sub,
                 file_search_sub,
+                history_search_sub,
                 rename_sub,
                 appearance_sub,
             ],
@@ -677,6 +696,9 @@ impl CockpitView {
         });
         self.file_search_input.update(cx, |inp, cx| {
             inp.set_placeholder(t.inspector_files_search, window, cx);
+        });
+        self.history_search_input.update(cx, |inp, cx| {
+            inp.set_placeholder(t.sidebar_history_search_placeholder, window, cx);
         });
         self.rename_input.update(cx, |inp, cx| {
             inp.set_placeholder(t.sidebar_rename_placeholder, window, cx);
@@ -1827,11 +1849,13 @@ impl CockpitView {
             )
         });
         if is_busy && self.confirm_close_session_id.as_ref() != Some(&session_id) {
-            self.confirm_close_session_id = Some(session_id);
+            self.confirm_close_session_id = Some(session_id.clone());
+            self.open_session_menu_id = Some(session_id);
             cx.notify();
             return;
         }
         self.confirm_close_session_id = None;
+        self.open_session_menu_id = None;
         self.session_models.remove(&session_id);
         self.session_scroll_offsets.remove(&session_id);
         self.session_tree_errors.remove(&session_id);
@@ -2219,6 +2243,9 @@ impl CockpitView {
 
     fn current_at_mention_matches(&self, cx: &App) -> Vec<String> {
         let text = self.composer_state.read(cx).value().to_string();
+        if self.at_mention_dismissed_text.as_deref() == Some(text.as_str()) {
+            return Vec::new();
+        }
         let Some(query) = extract_at_mention_query(&text) else {
             return Vec::new();
         };
@@ -2226,6 +2253,13 @@ impl CockpitView {
             .into_iter()
             .map(|item| item.rel_path.clone())
             .collect()
+    }
+
+    fn dismiss_at_mention(&mut self, cx: &mut Context<Self>) {
+        let text = self.composer_state.read(cx).value().to_string();
+        self.at_mention_dismissed_text = Some(text);
+        self.at_mention_selected_index = 0;
+        cx.notify();
     }
 
     fn has_active_at_mention_matches(&self, cx: &App) -> bool {
@@ -2406,6 +2440,7 @@ impl Render for CockpitView {
         );
 
         // Sidebar
+        let history_search_query = self.history_search_input.read(cx).value().to_string();
         let sidebar_el = if self.sidebar_visible {
             Some(render_sidebar(
                 SidebarProps {
@@ -2413,15 +2448,23 @@ impl Render for CockpitView {
                     workspaces: &self.state.workspaces,
                     active_workspace_id: self.state.active_workspace_id.as_deref(),
                     selected_new_harness: &self.selected_new_harness,
+                    creating_session_harness: self.creating_session_harness.as_ref(),
+                    creation_error: self.creation_error.as_ref(),
                     sessions: &self.state.sessions,
                     active_session_id: self.state.active_session_id.as_ref(),
                     discovered_harnesses: &self.state.discovered_harnesses,
                     historical_sessions: &self.state.historical_sessions,
                     history_expanded: self.history_expanded,
+                    history_search_input: &self.history_search_input,
+                    history_search_query: &history_search_query,
+                    history_show_subagents: self.history_show_subagents,
+                    resuming_session_id: self.resuming_session_id.as_ref(),
+                    resume_error: self.resume_error.as_ref(),
                     expanded_session_groups: &self.expanded_session_groups,
                     renaming_session_id: self.renaming_session_id.as_ref(),
                     rename_input: &self.rename_input,
                     confirm_close_session_id: self.confirm_close_session_id.as_ref(),
+                    open_session_menu_id: self.open_session_menu_id.as_ref(),
                 },
                 &p,
                 SidebarHandlers {
@@ -2483,6 +2526,15 @@ impl Render for CockpitView {
                             e.update(cx, |this, cx| this.create_session(kind, cx));
                         })
                     },
+                    on_dismiss_creation_error: {
+                        let e = entity.clone();
+                        Rc::new(move |_, cx| {
+                            e.update(cx, |this, cx| {
+                                this.creation_error = None;
+                                cx.notify();
+                            });
+                        })
+                    },
                     on_select_session: {
                         let e = entity.clone();
                         Rc::new(move |session_id, _, cx| {
@@ -2531,6 +2583,18 @@ impl Render for CockpitView {
                             });
                         })
                     },
+                    on_session_menu_open_change: {
+                        let e = entity.clone();
+                        Rc::new(move |maybe_sid, _, cx| {
+                            e.update(cx, |this, cx| {
+                                if maybe_sid.is_none() {
+                                    this.confirm_close_session_id = None;
+                                }
+                                this.open_session_menu_id = maybe_sid;
+                                cx.notify();
+                            });
+                        })
+                    },
                     on_toggle_group_expand: {
                         let e = entity.clone();
                         Rc::new(move |group_id, _, cx| {
@@ -2557,11 +2621,29 @@ impl Render for CockpitView {
                             });
                         })
                     },
+                    on_toggle_history_show_subagents: {
+                        let e = entity.clone();
+                        Rc::new(move |_, cx| {
+                            e.update(cx, |this, cx| {
+                                this.history_show_subagents = !this.history_show_subagents;
+                                cx.notify();
+                            });
+                        })
+                    },
                     on_resume_historical: {
                         let e = entity.clone();
                         Rc::new(move |entry, _, cx| {
                             e.update(cx, |this, cx| {
                                 this.resume_historical_session(entry, cx);
+                            });
+                        })
+                    },
+                    on_dismiss_resume_error: {
+                        let e = entity.clone();
+                        Rc::new(move |_, cx| {
+                            e.update(cx, |this, cx| {
+                                this.resume_error = None;
+                                cx.notify();
                             });
                         })
                     },
@@ -2783,7 +2865,12 @@ impl Render for CockpitView {
         // Composer
         let available_models = self.merged_available_models();
         let composer_text = self.composer_state.read(cx).value().to_string();
-        let at_query_owned = extract_at_mention_query(&composer_text).map(str::to_owned);
+        let at_query_owned =
+            if self.at_mention_dismissed_text.as_deref() == Some(composer_text.as_str()) {
+                None
+            } else {
+                extract_at_mention_query(&composer_text).map(str::to_owned)
+            };
         let model_search_query = self.model_search_input.read(cx).value().to_string();
 
         let pre_session_sel = self
@@ -2974,6 +3061,14 @@ impl Render for CockpitView {
                     Rc::new(move |window, cx| {
                         e.update(cx, |this, cx| {
                             this.confirm_at_mention(window, cx);
+                        });
+                    })
+                },
+                on_at_mention_dismiss: {
+                    let e = entity.clone();
+                    Rc::new(move |_, cx| {
+                        e.update(cx, |this, cx| {
+                            this.dismiss_at_mention(cx);
                         });
                     })
                 },
@@ -3521,6 +3616,12 @@ impl Render for CockpitView {
                     this.thinking_popover_open = false;
                     this.permission_popover_open = false;
                     this.attach_popover_open = false;
+                    cx.notify();
+                } else if this.has_active_at_mention_matches(cx) {
+                    this.dismiss_at_mention(cx);
+                } else if this.open_session_menu_id.is_some() {
+                    this.open_session_menu_id = None;
+                    this.confirm_close_session_id = None;
                     cx.notify();
                 } else if this.renaming_session_id.is_some() {
                     this.renaming_session_id = None;

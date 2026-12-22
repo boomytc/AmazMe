@@ -27,9 +27,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::commands::{ModelOption, UiArg2Callback, UiArg3Callback, UiArgCallback, UiCallback};
+use crate::file_tree::split_file_display;
 use crate::i18n::{approval_mode_label, strings, thinking_level_label};
 use crate::palette::fuzzy_match_score;
-use crate::theme::{CockpitPalette, MONO_FONT_FAMILY};
+use crate::theme::{CockpitPalette, FONT_SIZE_META, FONT_SIZE_UI, MONO_FONT_FAMILY};
 
 /// Canonical ordering of all [`ThinkingLevel`] variants.
 pub const THINKING_LEVELS: &[ThinkingLevel] = &[
@@ -79,6 +80,25 @@ pub fn format_tokens_compact(tokens: u64) -> String {
         format!("{:.1}M", tokens as f64 / 1_000_000.0)
     } else if tokens >= 1_000 {
         format!("{:.1}k", tokens as f64 / 1_000.0)
+    } else {
+        tokens.to_string()
+    }
+}
+
+/// Format a model's context window as a crisp uppercase badge (`200K`, `128K`, `1M`, `1.5M`).
+pub fn format_model_context_badge(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        if tokens.is_multiple_of(1_000_000) {
+            format!("{}M", tokens / 1_000_000)
+        } else {
+            format!("{:.1}M", tokens as f64 / 1_000_000.0)
+        }
+    } else if tokens >= 1_000 {
+        if tokens.is_multiple_of(1_000) {
+            format!("{}K", tokens / 1_000)
+        } else {
+            format!("{:.1}K", tokens as f64 / 1_000.0)
+        }
     } else {
         tokens.to_string()
     }
@@ -279,6 +299,7 @@ pub struct ComposerHandlers {
     pub on_model_nav: UiArgCallback<isize>,
     pub on_at_mention_nav: UiArgCallback<isize>,
     pub on_at_mention_confirm: UiCallback,
+    pub on_at_mention_dismiss: UiCallback,
     pub on_set_thinking_level: UiArgCallback<ThinkingLevel>,
     pub on_set_approval_mode: UiArgCallback<ApprovalModePreset>,
     pub on_model_popover_change: UiArgCallback<bool>,
@@ -399,6 +420,7 @@ pub fn render_composer(
     let on_model_nav = Rc::clone(&handlers.on_model_nav);
     let on_at_nav = Rc::clone(&handlers.on_at_mention_nav);
     let on_at_confirm = Rc::clone(&handlers.on_at_mention_confirm);
+    let on_at_dismiss = Rc::clone(&handlers.on_at_mention_dismiss);
     let on_set_thinking = Rc::clone(&handlers.on_set_thinking_level);
     let on_set_approval = Rc::clone(&handlers.on_set_approval_mode);
     let on_attach_file_pop = Rc::clone(&handlers.on_attach_file);
@@ -438,54 +460,141 @@ pub fn render_composer(
             ))
         })
         .when(!at_matches.is_empty(), |outer| {
-            // Live `@file` fuzzy completion popup above composer
+            // Live `@file` fuzzy completion popup above composer with clear keyboard affordances
             outer.child(
                 v_flex()
                     .w_full()
-                    .max_h(px(180.))
                     .rounded_md()
                     .bg(p.card_bg)
                     .border_1()
                     .border_color(p.border_strong)
                     .shadow_md()
-                    .overflow_y_scrollbar()
-                    .p_1()
-                    .gap_0p5()
-                    .children(at_matches.into_iter().enumerate().map(|(idx, item)| {
-                        let rel = item.rel_path.clone();
-                        let on_pick = Rc::clone(&handlers.on_attach_file);
-                        let is_highlighted = idx == at_selected_idx;
-                        h_flex()
-                            .id(("at-mention-item", idx))
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .rounded_sm()
-                            .items_center()
-                            .gap_1p5()
-                            .bg(if is_highlighted {
-                                p.selected_bg
-                            } else {
-                                transparent_black()
-                            })
-                            .hover(|s| s.bg(p.card_hover_bg))
-                            .on_click(move |_, window, cx| {
-                                on_pick(rel.clone(), true, window, cx);
-                            })
-                            .child(
-                                Icon::new(IconName::FileText)
-                                    .xsmall()
-                                    .text_color(p.accent),
-                            )
-                            .child(
-                                div()
-                                    .font_family(MONO_FONT_FAMILY)
-                                    .text_xs()
-                                    .text_color(p.fg)
-                                    .truncate()
-                                    .child(item.rel_path),
-                            )
-                    })),
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id("at-mention-list-scroll")
+                            .max_h(px(210.))
+                            .overflow_y_scrollbar()
+                            .p_1()
+                            .child(v_flex().gap_0p5().children(at_matches.into_iter().enumerate().map(
+                                |(idx, item)| {
+                                    let rel = item.rel_path.clone();
+                                    let (file_name, parent_dir) = split_file_display(&item.rel_path);
+                                    let file_name = file_name.to_owned();
+                                    let parent_dir = parent_dir.to_owned();
+                                    let on_pick = Rc::clone(&handlers.on_attach_file);
+                                    let is_highlighted = idx == at_selected_idx;
+                                    h_flex()
+                                        .id(("at-mention-item", idx))
+                                        .cursor_pointer()
+                                        .overflow_hidden()
+                                        .rounded_sm()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .bg(if is_highlighted {
+                                            p.accent_soft
+                                        } else {
+                                            transparent_black()
+                                        })
+                                        .border_1()
+                                        .border_color(if is_highlighted {
+                                            p.accent_border
+                                        } else {
+                                            transparent_black()
+                                        })
+                                        .hover(|s| s.bg(p.card_hover_bg))
+                                        .on_click(move |_, window, cx| {
+                                            on_pick(rel.clone(), true, window, cx);
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .when(is_highlighted, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .w(px(3.))
+                                                            .h(px(22.))
+                                                            .flex_shrink_0()
+                                                            .bg(p.accent),
+                                                    )
+                                                })
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .px_2()
+                                                        .py_1p5()
+                                                        .child(
+                                                            Icon::new(IconName::FileText)
+                                                                .small()
+                                                                .text_color(if is_highlighted {
+                                                                    p.accent
+                                                                } else {
+                                                                    p.fg_muted
+                                                                }),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(FONT_SIZE_UI))
+                                                                .font_weight(if is_highlighted {
+                                                                    FontWeight::SEMIBOLD
+                                                                } else {
+                                                                    FontWeight::MEDIUM
+                                                                })
+                                                                .text_color(p.fg)
+                                                                .flex_shrink_0()
+                                                                .child(file_name),
+                                                        )
+                                                        .when(!parent_dir.is_empty(), |row| {
+                                                            row.child(
+                                                                div()
+                                                                    .font_family(MONO_FONT_FAMILY)
+                                                                    .text_size(px(FONT_SIZE_META))
+                                                                    .text_color(p.fg_muted)
+                                                                    .truncate()
+                                                                    .child(parent_dir),
+                                                            )
+                                                        }),
+                                                ),
+                                        )
+                                        .when(is_highlighted, |row| {
+                                            row.child(
+                                                div()
+                                                    .mr_2()
+                                                    .flex_shrink_0()
+                                                    .px_1p5()
+                                                    .py(px(1.))
+                                                    .rounded_sm()
+                                                    .bg(p.card_bg)
+                                                    .border_1()
+                                                    .border_color(p.accent_border)
+                                                    .font_family(MONO_FONT_FAMILY)
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.accent)
+                                                    .child("↵"),
+                                            )
+                                        })
+                                },
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .px_2p5()
+                            .py_1p5()
+                            .border_t_1()
+                            .border_color(p.border_subtle)
+                            .bg(p.sidebar_bg)
+                            .text_size(px(FONT_SIZE_META))
+                            .text_color(p.fg_secondary)
+                            .child(t.composer_at_mention_hint),
+                    ),
             )
         })
         .child(
@@ -519,14 +628,16 @@ pub fn render_composer(
                                             row.child(
                                                 h_flex()
                                                     .items_center()
-                                                    .gap_1()
-                                                    .px_2()
-                                                    .py(px(2.))
+                                                    .gap_1p5()
+                                                    .pl_2p5()
+                                                    .pr_1()
+                                                    .py(px(3.))
                                                     .rounded_full()
                                                     .bg(p.accent_soft)
                                                     .border_1()
                                                     .border_color(p.accent_border)
-                                                    .text_xs()
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(p.accent)
                                                     .child(
                                                         Icon::new(IconName::FileText)
@@ -538,6 +649,12 @@ pub fn render_composer(
                                                         div()
                                                             .id("composer-rm-desktop-ctx")
                                                             .cursor_pointer()
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .size(px(20.))
+                                                            .rounded_sm()
+                                                            .hover(|s| s.bg(p.danger_bg))
                                                             .on_click(move |_, window, cx| {
                                                                 rm(window, cx);
                                                             })
@@ -562,14 +679,16 @@ pub fn render_composer(
                                                 .unwrap_or_else(|| path.display().to_string());
                                             h_flex()
                                                 .items_center()
-                                                .gap_1()
-                                                .px_2()
-                                                .py(px(2.))
+                                                .gap_1p5()
+                                                .pl_2p5()
+                                                .pr_1()
+                                                .py(px(3.))
                                                 .rounded_full()
                                                 .bg(p.selected_bg)
                                                 .border_1()
                                                 .border_color(p.border)
-                                                .text_xs()
+                                                .text_size(px(FONT_SIZE_META))
+                                                .font_weight(FontWeight::MEDIUM)
                                                 .text_color(p.fg_secondary)
                                                 .child(
                                                     Icon::new(IconName::FileText)
@@ -581,6 +700,12 @@ pub fn render_composer(
                                                     div()
                                                         .id(("composer-rm-att", idx))
                                                         .cursor_pointer()
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .size(px(20.))
+                                                        .rounded_sm()
+                                                        .hover(|s| s.bg(p.danger_bg))
                                                         .on_click(move |_, window, cx| {
                                                             on_rm(path_rm.clone(), window, cx);
                                                         })
@@ -728,6 +853,9 @@ pub fn render_composer(
                             } else if (key == "tab" || key == "enter") && !mods.modified() {
                                 on_at_confirm(window, cx);
                                 cx.stop_propagation();
+                            } else if key == "escape" && !mods.modified() {
+                                on_at_dismiss(window, cx);
+                                cx.stop_propagation();
                             }
                         })
                         .child(
@@ -737,19 +865,22 @@ pub fn render_composer(
                         )
                 })
                 .child(
-                    // Bottom compact toolbar: + Attach | Model Popover | Thinking Popover | Permission Popover | Waterline || Send
+                    // Bottom responsive toolbar: + Attach | Model | Thinking | Permission | Waterline || Stop / Send
                     h_flex()
-                        .px_2()
-                        .py_1p5()
+                        .flex_wrap()
+                        .px_2p5()
+                        .py_2()
                         .border_t_1()
                         .border_color(p.border_subtle)
                         .items_center()
                         .justify_between()
-                        .gap_2()
+                        .gap_x_2()
+                        .gap_y_1p5()
                         .child(
                             h_flex()
+                                .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_1p5()
                                 .min_w_0()
                                 .child(
                                     // `+` File Attach Popover
@@ -762,8 +893,10 @@ pub fn render_composer(
                                         })
                                         .trigger(
                                             Button::new("composer-attach-btn")
-                                                .ghost()
-                                                .xsmall()
+                                                .secondary()
+                                                .small()
+                                                .bg(p.card_bg)
+                                                .border_color(p.border)
                                                 .icon(Icon::new(IconName::Plus)),
                                         )
                                         .content(move |_, _, _| {
@@ -902,10 +1035,14 @@ pub fn render_composer(
                                         })
                                         .trigger(
                                             Button::new("composer-model-btn")
-                                                .ghost()
-                                                .xsmall()
+                                                .secondary()
+                                                .small()
+                                                .dropdown_caret(true)
+                                                .bg(p.card_bg)
+                                                .border_color(p.border)
+                                                .text_size(px(FONT_SIZE_UI))
                                                 .icon(Icon::new(IconName::Cpu))
-                                                .label(truncate_label(&model_label, 24)),
+                                                .label(truncate_label(&model_label, 26)),
                                         )
                                         .content(move |_, _, _| {
                                             render_model_popover_content(
@@ -936,8 +1073,12 @@ pub fn render_composer(
                                             })
                                             .trigger(
                                                 Button::new("composer-thinking-btn")
-                                                    .ghost()
-                                                    .xsmall()
+                                                    .secondary()
+                                                    .small()
+                                                    .dropdown_caret(true)
+                                                    .bg(p.card_bg)
+                                                    .border_color(p.border)
+                                                    .text_size(px(FONT_SIZE_UI))
                                                     .icon(Icon::new(IconName::Asterisk))
                                                     .label(format!(
                                                         "{}: {}",
@@ -1026,8 +1167,18 @@ pub fn render_composer(
                                         })
                                         .trigger(
                                             Button::new("composer-permission-btn")
-                                                .ghost()
-                                                .xsmall()
+                                                .secondary()
+                                                .small()
+                                                .dropdown_caret(true)
+                                                .bg(p.card_bg)
+                                                .border_color(if current_approval
+                                                    == ApprovalModePreset::FullAuto
+                                                {
+                                                    p.danger_border
+                                                } else {
+                                                    p.border
+                                                })
+                                                .text_size(px(FONT_SIZE_UI))
                                                 .icon(
                                                     Icon::new(if current_approval
                                                         == ApprovalModePreset::FullAuto
@@ -1146,32 +1297,58 @@ pub fn render_composer(
                                         .cursor_pointer()
                                         .items_center()
                                         .gap_1p5()
-                                        .px_1p5()
-                                        .py(px(3.))
+                                        .px_2()
+                                        .py_1()
                                         .rounded_md()
+                                        .bg(if usage_ratio >= 0.85 {
+                                            p.danger_bg
+                                        } else if usage_ratio >= 0.65 {
+                                            p.approval_bg
+                                        } else {
+                                            p.card_bg
+                                        })
+                                        .border_1()
+                                        .border_color(if usage_ratio >= 0.85 {
+                                            p.danger_border
+                                        } else if usage_ratio >= 0.65 {
+                                            p.approval_border
+                                        } else {
+                                            p.border
+                                        })
                                         .hover(|s| s.bg(p.card_hover_bg))
                                         .on_click(move |_, window, cx| {
                                             on_open_ctx(window, cx);
                                         })
                                         .child(
                                             div()
-                                                .w(px(36.))
-                                                .h(px(5.))
+                                                .w(px(40.))
+                                                .h(px(6.))
                                                 .rounded_full()
                                                 .bg(p.ctx_track)
                                                 .overflow_hidden()
                                                 .child(
                                                     div()
                                                         .h_full()
-                                                        .w(px(36.0 * usage_ratio.clamp(0.0, 1.0)))
+                                                        .w(px(40.0 * usage_ratio.clamp(0.0, 1.0)))
                                                         .rounded_full()
                                                         .bg(waterline_color),
                                                 ),
                                         )
                                         .child(
                                             div()
-                                                .text_xs()
-                                                .text_color(p.fg_muted)
+                                                .text_size(px(FONT_SIZE_META))
+                                                .font_weight(if usage_ratio >= 0.65 {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(if usage_ratio >= 0.85 {
+                                                    p.danger_fg
+                                                } else if usage_ratio >= 0.65 {
+                                                    p.approval_fg
+                                                } else {
+                                                    p.fg_secondary
+                                                })
                                                 .child(waterline_label),
                                         ),
                                 ),
@@ -1179,11 +1356,11 @@ pub fn render_composer(
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap_1p5()
+                                .gap_2()
                                 .flex_shrink_0()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FONT_SIZE_META))
                                         .text_color(p.fg_muted)
                                         .child(if props.send_on_enter {
                                             t.composer_hint_enter
@@ -1193,36 +1370,70 @@ pub fn render_composer(
                                 )
                                 .when(is_streaming, |actions| {
                                     actions.child(
-                                        Button::new("composer-stop-btn")
-                                            .danger()
-                                            .xsmall()
-                                            .icon(Icon::new(IconName::Square))
-                                            .label(t.composer_stop)
+                                        h_flex()
+                                            .id("composer-stop-btn")
+                                            .cursor_pointer()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded_md()
+                                            .bg(p.danger_bg)
+                                            .border_1()
+                                            .border_color(p.danger_border)
+                                            .hover(|s| s.border_color(p.danger_fg))
+                                            .text_size(px(FONT_SIZE_UI))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.danger_fg)
                                             .on_click(move |_, window, cx| {
                                                 on_abort(window, cx);
-                                            }),
+                                            })
+                                            .child(
+                                                Icon::new(IconName::Square)
+                                                    .xsmall()
+                                                    .text_color(p.danger_fg),
+                                            )
+                                            .child(t.composer_stop_esc),
                                     )
                                 })
-                                .child(
-                                    Button::new("composer-send-btn")
-                                        .primary()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::ArrowUp))
-                                        .label(if is_streaming {
-                                            match effective_streaming_mode {
-                                                PromptMode::Steer => t.composer_steer,
-                                                PromptMode::FollowUp => t.composer_queue,
-                                                PromptMode::Normal => t.composer_send,
-                                            }
-                                        } else if props.has_session {
-                                            t.composer_send
-                                        } else {
-                                            t.composer_start_and_send
-                                        })
+                                .child({
+                                    let send_label = if is_streaming {
+                                        match effective_streaming_mode {
+                                            PromptMode::Steer => t.composer_steer,
+                                            PromptMode::FollowUp => t.composer_queue,
+                                            PromptMode::Normal => t.composer_send,
+                                        }
+                                    } else if props.has_session {
+                                        t.composer_send
+                                    } else {
+                                        t.composer_start_and_send
+                                    };
+                                    let hover_bg = p.primary_btn_hover_bg;
+                                    h_flex()
+                                        .id("composer-send-btn")
+                                        .cursor_pointer()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .px_3()
+                                        .py_1p5()
+                                        .rounded_md()
+                                        .bg(p.primary_btn_bg)
+                                        .border_1()
+                                        .border_color(p.primary_btn_bg)
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .text_size(px(FONT_SIZE_UI))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.primary_btn_fg)
                                         .on_click(move |_, window, cx| {
                                             on_send(window, cx);
-                                        }),
-                                ),
+                                        })
+                                        .child(
+                                            Icon::new(IconName::ArrowUp)
+                                                .small()
+                                                .text_color(p.primary_btn_fg),
+                                        )
+                                        .child(send_label)
+                                }),
                         ),
                 ),
         )
@@ -1288,20 +1499,26 @@ fn render_model_popover_content(
     };
 
     let mut row_id = 0usize;
-    let mut list_col = v_flex().gap_1p5();
+    let mut section_count = 0usize;
+    let mut list_col = v_flex().gap_1();
 
     if models.is_empty() {
         list_col = list_col.child(
             div()
-                .px_2()
-                .py_3()
-                .text_xs()
+                .px_2p5()
+                .py_4()
+                .text_size(px(FONT_SIZE_UI))
                 .text_color(p.fg_muted)
                 .child(t.composer_model_empty),
         );
     } else {
         if !fav_list.is_empty() {
-            list_col = list_col.child(model_section_header(t.composer_model_favorites, p));
+            list_col = list_col.child(model_section_header(
+                t.composer_model_favorites,
+                section_count > 0,
+                p,
+            ));
+            section_count += 1;
             for m in fav_list {
                 list_col = list_col.child(render_model_row(
                     row_id,
@@ -1309,6 +1526,7 @@ fn render_model_popover_content(
                     is_selected(&m.provider, &m.model_id),
                     row_id == clamped_highlight,
                     true,
+                    locale,
                     p,
                     on_select,
                     on_toggle_fav,
@@ -1317,7 +1535,12 @@ fn render_model_popover_content(
             }
         }
         if !recent_list.is_empty() {
-            list_col = list_col.child(model_section_header(t.composer_model_recent, p));
+            list_col = list_col.child(model_section_header(
+                t.composer_model_recent,
+                section_count > 0,
+                p,
+            ));
+            section_count += 1;
             for m in recent_list {
                 list_col = list_col.child(render_model_row(
                     row_id,
@@ -1325,6 +1548,7 @@ fn render_model_popover_content(
                     is_selected(&m.provider, &m.model_id),
                     row_id == clamped_highlight,
                     is_fav(&m.provider, &m.model_id),
+                    locale,
                     p,
                     on_select,
                     on_toggle_fav,
@@ -1338,7 +1562,8 @@ fn render_model_popover_content(
             } else {
                 prov.as_str()
             };
-            list_col = list_col.child(model_section_header(header, p));
+            list_col = list_col.child(model_section_header(header, section_count > 0, p));
+            section_count += 1;
             for m in items {
                 list_col = list_col.child(render_model_row(
                     row_id,
@@ -1346,6 +1571,7 @@ fn render_model_popover_content(
                     is_selected(&m.provider, &m.model_id),
                     row_id == clamped_highlight,
                     is_fav(&m.provider, &m.model_id),
+                    locale,
                     p,
                     on_select,
                     on_toggle_fav,
@@ -1359,7 +1585,8 @@ fn render_model_popover_content(
     let on_nav_down = Rc::clone(on_nav);
     let on_nav_cb = Rc::clone(on_nav);
     v_flex()
-        .w(px(340.))
+        .w(px(396.))
+        .max_w(relative(0.92))
         .gap_2()
         // Intercept MoveUp/MoveDown in GPUI capture phase BEFORE `InputState`'s bubble-phase
         // keybindings consume the arrow keys (which would otherwise bypass `capture_key_down`).
@@ -1381,24 +1608,28 @@ fn render_model_popover_content(
                 cx.stop_propagation();
             }
         })
-        .child(Input::new(search_input).xsmall())
+        .child(Input::new(search_input).small())
         .child(
             div()
                 .id("composer-model-list-scroll")
-                .max_h(px(300.))
+                .max_h(px(340.))
                 .overflow_y_scrollbar()
                 .child(list_col),
         )
         .into_any_element()
 }
 
-fn model_section_header(title: &str, p: &CockpitPalette) -> impl IntoElement {
+fn model_section_header(title: &str, with_divider: bool, p: &CockpitPalette) -> impl IntoElement {
     div()
-        .px_2()
-        .pt_1()
-        .text_xs()
+        .px_2p5()
+        .pt(if with_divider { px(8.) } else { px(4.) })
+        .pb_1()
+        .when(with_divider, |el| {
+            el.mt_1().border_t_1().border_color(p.border_subtle)
+        })
+        .text_size(px(FONT_SIZE_META))
         .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.fg_muted)
+        .text_color(p.fg_secondary)
         .child(title.to_owned())
 }
 
@@ -1409,94 +1640,99 @@ fn render_model_row(
     selected: bool,
     highlighted: bool,
     starred: bool,
+    locale: ResolvedLocale,
     p: &CockpitPalette,
     on_select: &UiArg2Callback<String, String>,
     on_toggle_fav: &UiArg2Callback<String, String>,
 ) -> impl IntoElement {
+    let t = strings(locale);
     let prov = m.provider.clone();
     let mid = m.model_id.clone();
     let prov_fav = m.provider.clone();
     let mid_fav = m.model_id.clone();
     let select_cb = Rc::clone(on_select);
     let fav_cb = Rc::clone(on_toggle_fav);
+    let supports_thinking = m.supports_thinking || !m.thinking_levels.is_empty();
+    let provider_badge = if m.provider.is_empty() {
+        t.composer_provider_default.to_owned()
+    } else {
+        m.provider.clone()
+    };
 
-    h_flex()
+    v_flex()
         .id(("model-row", idx))
         .cursor_pointer()
-        .px_2()
-        .py_1()
-        .rounded_sm()
-        .items_center()
-        .justify_between()
-        .gap_2()
-        .bg(if highlighted || selected {
+        .px_2p5()
+        .py_2()
+        .gap_1()
+        .rounded_md()
+        .bg(if highlighted {
+            p.accent_soft
+        } else if selected {
             p.selected_bg
         } else {
             transparent_black()
         })
-        .when(highlighted, |row| {
-            row.border_1().border_color(p.accent_border)
+        .border_1()
+        .border_color(if highlighted {
+            p.accent_border
+        } else if selected {
+            p.border_strong
+        } else {
+            transparent_black()
         })
         .hover(|s| s.bg(p.card_hover_bg))
         .on_click(move |_, window, cx| {
             select_cb(prov.clone(), mid.clone(), window, cx);
         })
         .child(
+            // Line 1: human-readable display name + selected check badge + generous star button
             h_flex()
                 .items_center()
-                .gap_1p5()
-                .min_w_0()
-                .flex_1()
-                .child(div().w(px(14.)).flex_shrink_0().when(selected, |el| {
-                    el.child(Icon::new(IconName::Check).xsmall().text_color(p.accent))
-                }))
+                .justify_between()
+                .gap_2()
                 .child(
-                    v_flex()
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
                         .min_w_0()
                         .flex_1()
                         .child(
                             div()
-                                .text_xs()
-                                .font_weight(if selected {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
+                                .text_size(px(FONT_SIZE_UI))
+                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.fg)
                                 .truncate()
                                 .child(m.display_name.clone()),
                         )
-                        .when(m.display_name != m.model_id, |col| {
-                            col.child(
-                                div()
-                                    .font_family(MONO_FONT_FAMILY)
-                                    .text_xs()
-                                    .text_color(p.fg_muted)
-                                    .truncate()
-                                    .child(m.model_id.clone()),
+                        .when(selected, |row| {
+                            row.child(
+                                h_flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .px_1()
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .bg(p.accent_soft)
+                                    .border_1()
+                                    .border_color(p.accent_border)
+                                    .child(
+                                        Icon::new(IconName::Check).xsmall().text_color(p.accent),
+                                    ),
                             )
                         }),
-                ),
-        )
-        .child(
-            h_flex()
-                .items_center()
-                .gap_1p5()
-                .flex_shrink_0()
-                .when_some(m.context_window, |row, ctx_win| {
-                    row.child(
-                        div()
-                            .text_xs()
-                            .text_color(p.fg_muted)
-                            .child(format_tokens_compact(ctx_win)),
-                    )
-                })
+                )
                 .child(
                     div()
                         .id(("model-star", idx))
                         .cursor_pointer()
-                        .p(px(2.))
-                        .rounded_sm()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(26.))
+                        .flex_shrink_0()
+                        .rounded_md()
                         .hover(|s| s.bg(p.selected_bg))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(move |_, window, cx| {
@@ -1509,13 +1745,87 @@ fn render_model_row(
                             } else {
                                 IconName::Star
                             })
-                            .xsmall()
+                            .small()
                             .text_color(if starred {
                                 p.approval_fg
                             } else {
                                 p.fg_muted
                             }),
                         ),
+                ),
+        )
+        .child(
+            // Line 2: provider tag + monospace model_id + context window + thinking badge
+            h_flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded_sm()
+                                .bg(p.sidebar_bg)
+                                .border_1()
+                                .border_color(p.border_subtle)
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.fg_secondary)
+                                .child(provider_badge),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT_FAMILY)
+                                .text_size(px(FONT_SIZE_META))
+                                .text_color(p.fg_muted)
+                                .truncate()
+                                .child(m.model_id.clone()),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .flex_shrink_0()
+                        .when_some(m.context_window, |row, ctx_win| {
+                            row.child(
+                                div()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .bg(p.sidebar_bg)
+                                    .border_1()
+                                    .border_color(p.border_subtle)
+                                    .font_family(MONO_FONT_FAMILY)
+                                    .text_size(px(11.))
+                                    .text_color(p.fg_secondary)
+                                    .child(format_model_context_badge(ctx_win)),
+                            )
+                        })
+                        .when(supports_thinking, |row| {
+                            row.child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_0p5()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .bg(p.accent_soft)
+                                    .text_size(px(11.))
+                                    .text_color(p.accent)
+                                    .child(
+                                        Icon::new(IconName::Asterisk).xsmall().text_color(p.accent),
+                                    )
+                                    .child(t.composer_model_thinking_tag),
+                            )
+                        }),
                 ),
         )
 }
@@ -1940,5 +2250,9 @@ mod tests {
         assert_eq!(format_tokens_compact(512), "512");
         assert_eq!(format_tokens_compact(24_500), "24.5k");
         assert_eq!(format_tokens_compact(1_250_000), "1.2M");
+        assert_eq!(super::format_model_context_badge(200_000), "200K");
+        assert_eq!(super::format_model_context_badge(128_000), "128K");
+        assert_eq!(super::format_model_context_badge(1_000_000), "1M");
+        assert_eq!(super::format_model_context_badge(1_500_000), "1.5M");
     }
 }
