@@ -309,97 +309,109 @@ impl SettingsView {
         let cur_approval = self.preferences.approval_mode;
 
         v_flex()
-            .gap_2p5()
-            .child(settings_row_card(
-                t.settings_language_label,
-                t.settings_language_desc,
-                p,
-                h_flex().gap_2().flex_wrap().children(
-                    [
-                        (LanguagePreference::Auto, t.settings_lang_auto),
-                        (LanguagePreference::ZhCn, t.settings_lang_zh),
-                        (LanguagePreference::EnUs, t.settings_lang_en),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, (lang, label))| {
-                        let active = cur_lang == lang;
-                        settings_option_button(
-                            ("settings-lang", idx),
-                            label,
-                            active,
-                            p,
-                            cx.listener(move |this, _, window, cx| {
-                                let mut next = this.preferences.clone();
-                                next.language = lang;
-                                this.preferences = next.clone();
-                                this.emit_prefs(next, window, cx);
-                            }),
-                        )
-                    }),
-                ),
-            ))
-            .child(settings_row_card(
-                t.settings_theme_label,
-                t.settings_theme_desc,
-                p,
-                h_flex().gap_2().flex_wrap().children(
-                    [
-                        (ThemePreference::System, t.settings_theme_system),
-                        (ThemePreference::Light, t.settings_theme_light),
-                        (ThemePreference::Dark, t.settings_theme_dark),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, (pref, label))| {
-                        let active = cur_theme == pref;
-                        settings_option_button(
-                            ("settings-theme", idx),
-                            label,
-                            active,
-                            p,
-                            cx.listener(move |this, _, window, cx| {
-                                let mut next = this.preferences.clone();
-                                next.theme_mode = pref;
-                                this.preferences = next.clone();
-                                this.emit_prefs(next, window, cx);
-                            }),
-                        )
-                    }),
-                ),
-            ))
-            .child(settings_row_card(
-                t.settings_send_key_label,
-                t.settings_send_key_desc,
-                p,
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(settings_option_button(
-                        "settings-send-enter",
-                        t.settings_send_enter,
-                        send_enter,
+            .gap_3()
+            .child(
+                // Unified grouped preferences surface (replaces 3 stacked boxes so all 4 permission
+                // cards fit cleanly on the first screen without clipping behind the footer).
+                v_flex()
+                    .rounded_lg()
+                    .bg(p.card_bg)
+                    .border_1()
+                    .border_color(p.border)
+                    .child(settings_grouped_row(
+                        t.settings_language_label,
+                        t.settings_language_desc,
+                        false,
                         p,
-                        cx.listener(|this, _, window, cx| {
-                            let mut next = this.preferences.clone();
-                            next.send_on_enter = true;
-                            this.preferences = next.clone();
-                            this.emit_prefs(next, window, cx);
-                        }),
+                        h_flex().gap_1p5().flex_wrap().children(
+                            [
+                                (LanguagePreference::Auto, t.settings_lang_auto),
+                                (LanguagePreference::ZhCn, t.settings_lang_zh),
+                                (LanguagePreference::EnUs, t.settings_lang_en),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, (lang, label))| {
+                                let active = cur_lang == lang;
+                                settings_option_button(
+                                    ("settings-lang", idx),
+                                    label,
+                                    active,
+                                    p,
+                                    cx.listener(move |this, _, window, cx| {
+                                        let mut next = this.preferences.clone();
+                                        next.language = lang;
+                                        this.preferences = next.clone();
+                                        this.emit_prefs(next, window, cx);
+                                    }),
+                                )
+                            }),
+                        ),
                     ))
-                    .child(settings_option_button(
-                        "settings-send-cmd-enter",
-                        t.settings_send_cmd_enter,
-                        !send_enter,
+                    .child(settings_grouped_row(
+                        t.settings_theme_label,
+                        t.settings_theme_desc,
+                        true,
                         p,
-                        cx.listener(|this, _, window, cx| {
-                            let mut next = this.preferences.clone();
-                            next.send_on_enter = false;
-                            this.preferences = next.clone();
-                            this.emit_prefs(next, window, cx);
-                        }),
+                        h_flex().gap_1p5().flex_wrap().children(
+                            [
+                                (ThemePreference::System, t.settings_theme_system),
+                                (ThemePreference::Light, t.settings_theme_light),
+                                (ThemePreference::Dark, t.settings_theme_dark),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, (pref, label))| {
+                                let active = cur_theme == pref;
+                                settings_option_button(
+                                    ("settings-theme", idx),
+                                    label,
+                                    active,
+                                    p,
+                                    cx.listener(move |this, _, window, cx| {
+                                        let mut next = this.preferences.clone();
+                                        next.theme_mode = pref;
+                                        this.preferences = next.clone();
+                                        this.emit_prefs(next, window, cx);
+                                    }),
+                                )
+                            }),
+                        ),
+                    ))
+                    .child(settings_grouped_row(
+                        t.settings_send_key_label,
+                        t.settings_send_key_desc,
+                        true,
+                        p,
+                        h_flex()
+                            .gap_1p5()
+                            .flex_wrap()
+                            .child(settings_option_button(
+                                "settings-send-enter",
+                                t.settings_send_enter,
+                                send_enter,
+                                p,
+                                cx.listener(|this, _, window, cx| {
+                                    let mut next = this.preferences.clone();
+                                    next.send_on_enter = true;
+                                    this.preferences = next.clone();
+                                    this.emit_prefs(next, window, cx);
+                                }),
+                            ))
+                            .child(settings_option_button(
+                                "settings-send-cmd-enter",
+                                t.settings_send_cmd_enter,
+                                !send_enter,
+                                p,
+                                cx.listener(|this, _, window, cx| {
+                                    let mut next = this.preferences.clone();
+                                    next.send_on_enter = false;
+                                    this.preferences = next.clone();
+                                    this.emit_prefs(next, window, cx);
+                                }),
+                            )),
                     )),
-            ))
+            )
             .child(
                 // Unified 2x2 clickable radio cards for default permission mode
                 v_flex()
@@ -427,7 +439,7 @@ impl SettingsView {
                             ),
                     )
                     .child(
-                        v_flex().gap_2p5().children(
+                        v_flex().gap_2().children(
                             [
                                 [ApprovalModePreset::Ask, ApprovalModePreset::AutoEdit],
                                 [ApprovalModePreset::ReadOnly, ApprovalModePreset::FullAuto],
@@ -435,7 +447,7 @@ impl SettingsView {
                             .into_iter()
                             .enumerate()
                             .map(|(row_idx, pair)| {
-                                h_flex().flex_wrap().gap_2p5().children(
+                                h_flex().flex_wrap().gap_2().children(
                                     pair.into_iter().enumerate().map(|(col_idx, mode)| {
                                         let card_idx = row_idx * 2 + col_idx;
                                         let active = cur_approval == mode;
@@ -467,8 +479,8 @@ impl SettingsView {
                                             .cursor_pointer()
                                             .flex_1()
                                             .min_w(px(210.))
-                                            .p_3()
-                                            .gap_1p5()
+                                            .p_2p5()
+                                            .gap_1()
                                             .rounded_lg()
                                             .bg(card_bg)
                                             .border_1()
@@ -1835,27 +1847,28 @@ fn settings_primary_button(
         .child(label)
 }
 
-fn settings_row_card(
+fn settings_grouped_row(
     title: &str,
     description: &str,
+    top_divider: bool,
     p: &CockpitPalette,
     control: impl IntoElement,
 ) -> impl IntoElement {
     h_flex()
         .flex_wrap()
-        .p_2p5()
+        .px_3()
+        .py_2()
         .gap_x_3()
-        .gap_y_2()
-        .rounded_lg()
-        .bg(p.card_bg)
-        .border_1()
-        .border_color(p.border)
+        .gap_y_1p5()
+        .when(top_divider, |el| {
+            el.border_t_1().border_color(p.border_subtle)
+        })
         .items_center()
         .justify_between()
         .child(
             v_flex()
                 .gap_0p5()
-                .min_w(px(180.))
+                .min_w(px(170.))
                 .flex_1()
                 .child(
                     div()
@@ -2062,7 +2075,7 @@ impl Render for SettingsView {
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(FONT_SIZE_META))
+                                            .text_size(px(FONT_SIZE_UI - 1.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(p.fg_secondary)
                                             .child(footer_hint),

@@ -789,14 +789,15 @@ fn render_empty_cockpit(
                 .w_full()
                 .min_h_full()
                 .items_center()
-                .justify_center()
+                .justify_end()
                 .px_6()
-                .py_5()
+                .pt_6()
+                .pb_4()
                 .child(
                     v_flex()
                         .w_full()
                         .max_w(px(720.))
-                        .gap_4()
+                        .gap_3p5()
                 .child(
                     v_flex()
                         .gap_1p5()
@@ -902,17 +903,17 @@ fn render_empty_cockpit(
                                                     .text_color(p.fg_secondary)
                                                     .child(loc(
                                                         props.locale,
-                                                        "正在初始化后端运行时与模型连接（首次冷启动可能需要数秒）",
-                                                        "Initializing harness runtime and model connection (first cold start may take a few seconds)",
+                                                        "正在初始化后端运行时与模型连接（不会重复启动，首次冷启动可能需要数秒）",
+                                                        "Initializing harness runtime and model connection (won't duplicate; first cold start may take a few seconds)",
                                                     )),
                                             ),
                                     ),
                             )
                             .child(
                                 Button::new("welcome-cancel-create")
-                                    .ghost()
+                                    .secondary()
                                     .small()
-                                    .compact()
+                                    .icon(Icon::new(IconName::Close))
                                     .label(loc(props.locale, "取消等待", "Cancel"))
                                     .on_click(move |_, window, cx| {
                                         on_cancel(window, cx);
@@ -978,9 +979,9 @@ fn render_empty_cockpit(
                             )
                             .child(
                                 Button::new("welcome-cancel-resume")
-                                    .ghost()
+                                    .secondary()
                                     .small()
-                                    .compact()
+                                    .icon(Icon::new(IconName::Close))
                                     .label(loc(props.locale, "取消等待", "Cancel"))
                                     .on_click(move |_, window, cx| {
                                         on_cancel(window, cx);
@@ -1359,9 +1360,15 @@ fn render_empty_cockpit(
                                                     .child(short_label),
                                             )
                                             .child(if is_starting_this {
-                                                Icon::new(IconName::LoaderCircle)
-                                                    .small()
+                                                div()
+                                                    .px_2()
+                                                    .py(px(1.))
+                                                    .rounded_full()
+                                                    .bg(p.accent_soft)
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(p.accent)
+                                                    .child(loc(props.locale, "启动中", "Starting"))
                                                     .into_any_element()
                                             } else {
                                                 h_flex()
@@ -1792,178 +1799,188 @@ fn render_timeline_entry(
             let on_fork = Rc::clone(&handlers.on_fork_entry);
             let user_md_id = ElementId::Name(format!("user-md-{}", entry.id).into());
 
-            // Tier 1: User prompt with soft tinted surface (no heavy border) sharing exact content alignment with assistant replies
-            v_flex()
+            // Tier 1: Content-sized user prompt bubble (avoids stretching 1-word prompts across
+            // the full 860px column) without heavy outer box borders.
+            h_flex()
                 .id(("user-msg-card", idx))
                 .group("msg-card")
                 .w_full()
-                .px_3p5()
-                .py_3()
-                .gap_2()
-                .rounded_lg()
-                .bg(p.sidebar_bg)
-                .border_1()
-                .border_color(p.border_subtle)
                 .child(
-                    h_flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
+                    v_flex()
+                        .min_w(px(220.))
+                        .max_w(relative(0.88))
+                        .px_4()
+                        .py_3()
+                        .gap_1p5()
+                        .rounded_xl()
+                        .bg(p.sidebar_bg)
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap_1p5()
-                                .child(Icon::new(IconName::User).small().text_color(p.accent))
+                                .justify_between()
+                                .gap_4()
                                 .child(
-                                    div()
-                                        .text_size(px(FONT_SIZE_UI))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.fg)
-                                        .child(t.conv_you),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_SIZE_META))
-                                        .text_color(p.fg_muted)
-                                        .child(format!("· {}", format_local_time(entry.timestamp))),
-                                )
-                                .when(*mode != PromptMode::Normal, |hdr| {
-                                    hdr.child(
-                                        div()
-                                            .px_1p5()
-                                            .py(px(1.))
-                                            .rounded_sm()
-                                            .bg(p.accent_soft)
-                                            .text_size(px(FONT_SIZE_META))
-                                            .text_color(p.accent)
-                                            .child(match mode {
-                                                PromptMode::Steer => t.composer_steer,
-                                                PromptMode::FollowUp => t.composer_follow_up,
-                                                PromptMode::Normal => "",
-                                            }),
-                                    )
-                                })
-                                .when(is_pending, |hdr| {
-                                    hdr.child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .px_1p5()
-                                            .py(px(1.))
-                                            .rounded_full()
-                                            .bg(p.streaming_soft)
-                                            .child(
-                                                Icon::new(IconName::LoaderCircle)
-                                                    .xsmall()
-                                                    .text_color(p.streaming),
-                                            )
-                                            .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            Icon::new(IconName::User).small().text_color(p.accent),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(FONT_SIZE_UI))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.fg)
+                                                .child(t.conv_you),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(FONT_SIZE_META))
+                                                .text_color(p.fg_muted)
+                                                .child(format!(
+                                                    "· {}",
+                                                    format_local_time(entry.timestamp)
+                                                )),
+                                        )
+                                        .when(*mode != PromptMode::Normal, |hdr| {
+                                            hdr.child(
                                                 div()
+                                                    .px_1p5()
+                                                    .py(px(1.))
+                                                    .rounded_sm()
+                                                    .bg(p.accent_soft)
                                                     .text_size(px(FONT_SIZE_META))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(p.streaming)
-                                                    .child(loc(
-                                                        props.locale,
-                                                        "发送中…",
-                                                        "Sending…",
-                                                    )),
-                                            ),
-                                    )
-                                }),
-                        )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_0p5()
-                                .opacity(0.0)
-                                .group_hover("msg-card", |s| s.opacity(1.0))
-                                .child(
-                                    Button::new(("user-copy", idx))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Copy))
-                                        .label(t.common_copy)
-                                        .on_click(move |_, window, cx| {
-                                            on_copy(copy_text.clone(), window, cx);
+                                                    .text_color(p.accent)
+                                                    .child(match mode {
+                                                        PromptMode::Steer => t.composer_steer,
+                                                        PromptMode::FollowUp => {
+                                                            t.composer_follow_up
+                                                        }
+                                                        PromptMode::Normal => "",
+                                                    }),
+                                            )
+                                        })
+                                        .when(is_pending, |hdr| {
+                                            hdr.child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .px_1p5()
+                                                    .py(px(1.))
+                                                    .rounded_full()
+                                                    .bg(p.streaming_soft)
+                                                    .child(
+                                                        Icon::new(IconName::LoaderCircle)
+                                                            .xsmall()
+                                                            .text_color(p.streaming),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(px(FONT_SIZE_META))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(p.streaming)
+                                                            .child(loc(
+                                                                props.locale,
+                                                                "发送中…",
+                                                                "Sending…",
+                                                            )),
+                                                    ),
+                                            )
                                         }),
                                 )
                                 .child(
-                                    Button::new(("user-edit", idx))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(Icon::new(IconName::Replace))
-                                        .label(t.conv_edit_resend)
-                                        .on_click(move |_, window, cx| {
-                                            on_edit(edit_text.clone(), window, cx);
-                                        }),
-                                )
-                                .when(
-                                    !is_pending
-                                        && props.active_capabilities.supports_fork
-                                        && !fork_id.trim().is_empty()
-                                        && !text.trim().is_empty(),
-                                    |bar| {
-                                        bar.child(
-                                            Button::new(("user-fork", idx))
+                                    h_flex()
+                                        .items_center()
+                                        .gap_0p5()
+                                        .opacity(0.0)
+                                        .group_hover("msg-card", |s| s.opacity(1.0))
+                                        .child(
+                                            Button::new(("user-copy", idx))
                                                 .ghost()
                                                 .xsmall()
-                                                .icon(Icon::new(IconName::Network))
-                                                .label(t.conv_fork)
+                                                .icon(Icon::new(IconName::Copy))
+                                                .label(t.common_copy)
                                                 .on_click(move |_, window, cx| {
-                                                    on_fork(fork_id.clone(), window, cx);
+                                                    on_copy(copy_text.clone(), window, cx);
                                                 }),
                                         )
-                                    },
+                                        .child(
+                                            Button::new(("user-edit", idx))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(Icon::new(IconName::Replace))
+                                                .label(t.conv_edit_resend)
+                                                .on_click(move |_, window, cx| {
+                                                    on_edit(edit_text.clone(), window, cx);
+                                                }),
+                                        )
+                                        .when(
+                                            !is_pending
+                                                && props.active_capabilities.supports_fork
+                                                && !fork_id.trim().is_empty()
+                                                && !text.trim().is_empty(),
+                                            |bar| {
+                                                bar.child(
+                                                    Button::new(("user-fork", idx))
+                                                        .ghost()
+                                                        .xsmall()
+                                                        .icon(Icon::new(IconName::Network))
+                                                        .label(t.conv_fork)
+                                                        .on_click(move |_, window, cx| {
+                                                            on_fork(fork_id.clone(), window, cx);
+                                                        }),
+                                                )
+                                            },
+                                        ),
                                 ),
-                        ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_SIZE_BODY + 0.5))
+                                .line_height(px(23.))
+                                .text_color(p.fg)
+                                .child(
+                                    TextView::markdown(user_md_id, text.clone()).selectable(true),
+                                ),
+                        )
+                        .when(!attachments.is_empty(), |card| {
+                            card.child(h_flex().gap_1p5().flex_wrap().children(
+                                attachments.iter().map(|att| {
+                                    let label = match att {
+                                        amazme_core::PromptAttachment::FilePath { path } => path
+                                            .file_name()
+                                            .and_then(|n| n.to_str())
+                                            .map(str::to_owned)
+                                            .unwrap_or_else(|| path.display().to_string()),
+                                        amazme_core::PromptAttachment::ImageBase64 {
+                                            mime_type,
+                                            ..
+                                        } => {
+                                            format!("{} ({mime_type})", t.conv_image_attachment)
+                                        }
+                                    };
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .px_1p5()
+                                        .py(px(2.))
+                                        .rounded_sm()
+                                        .bg(p.code_bg)
+                                        .border_1()
+                                        .border_color(p.border)
+                                        .font_family(MONO_FONT_FAMILY)
+                                        .text_size(px(FONT_SIZE_META))
+                                        .text_color(p.fg_secondary)
+                                        .child(
+                                            Icon::new(IconName::FileText)
+                                                .xsmall()
+                                                .text_color(p.fg_muted),
+                                        )
+                                        .child(label)
+                                }),
+                            ))
+                        }),
                 )
-                .child(
-                    div()
-                        .text_size(px(FONT_SIZE_BODY))
-                        .line_height(px(22.))
-                        .text_color(p.fg)
-                        .child(TextView::markdown(user_md_id, text.clone()).selectable(true)),
-                )
-                .when(!attachments.is_empty(), |card| {
-                    card.child(
-                        h_flex()
-                            .gap_1p5()
-                            .flex_wrap()
-                            .children(attachments.iter().map(|att| {
-                                let label = match att {
-                                    amazme_core::PromptAttachment::FilePath { path } => path
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .map(str::to_owned)
-                                        .unwrap_or_else(|| path.display().to_string()),
-                                    amazme_core::PromptAttachment::ImageBase64 {
-                                        mime_type,
-                                        ..
-                                    } => {
-                                        format!("{} ({mime_type})", t.conv_image_attachment)
-                                    }
-                                };
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .px_1p5()
-                                    .py(px(2.))
-                                    .rounded_sm()
-                                    .bg(p.code_bg)
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .font_family(MONO_FONT_FAMILY)
-                                    .text_size(px(FONT_SIZE_META))
-                                    .text_color(p.fg_secondary)
-                                    .child(
-                                        Icon::new(IconName::FileText)
-                                            .xsmall()
-                                            .text_color(p.fg_muted),
-                                    )
-                                    .child(label)
-                            })),
-                    )
-                })
                 .into_any_element()
         }
 
@@ -2081,8 +2098,8 @@ fn render_timeline_entry(
                     let md_id = ElementId::Name(format!("assistant-md-{}", entry.id).into());
                     body.child(
                         div()
-                            .text_size(px(FONT_SIZE_BODY))
-                            .line_height(px(23.))
+                            .text_size(px(FONT_SIZE_BODY + 0.5))
+                            .line_height(px(24.))
                             .text_color(p.fg)
                             .child(
                                 TextView::markdown(md_id, text.clone())

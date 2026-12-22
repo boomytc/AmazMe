@@ -524,9 +524,10 @@ fn compute_cockpit_pane_layout(
 ) -> CockpitPaneLayout {
     let vp_w = if viewport_w > 1.0 { viewport_w } else { 1280.0 };
 
-    // On narrow viewports (< 1040px), expanding the inspector switches to a dedicated wide
-    // reading surface (hiding sidebar & center) instead of crushing the conversation column to ~220px.
-    if inspector_visible && inspector_expanded && vp_w < 1040.0 {
+    // On viewports below 1280px, expanding the inspector switches to a dedicated full-width
+    // reading surface (hiding sidebar & center) instead of crushing the conversation and composer
+    // into a narrow multi-row strip.
+    if inspector_visible && inspector_expanded && vp_w < 1280.0 {
         return CockpitPaneLayout {
             show_sidebar: false,
             show_center: false,
@@ -674,6 +675,7 @@ pub struct CockpitView {
     inspector_tab: InspectorTab,
     palette_open: bool,
     history_expanded: bool,
+    history_loading: bool,
     history_show_subagents: bool,
     selected_new_harness: HarnessKind,
     pre_session_thinking: ThinkingLevel,
@@ -979,6 +981,7 @@ impl CockpitView {
             inspector_tab: InspectorTab::DiffFiles,
             palette_open: false,
             history_expanded: false,
+            history_loading: false,
             history_show_subagents: false,
             selected_new_harness,
             pre_session_thinking: ThinkingLevel::Medium,
@@ -1632,6 +1635,7 @@ impl CockpitView {
         self.state.desktop_context.active_file = None;
         self.workspace_diffs.clear();
         self.selected_diff_path = None;
+        self.history_loading = false;
         if self.diff_surface == DiffTabSurface::FilePreview {
             self.diff_surface = DiffTabSurface::DiffView;
         }
@@ -2330,6 +2334,7 @@ impl CockpitView {
                 if !self.workspace_matches_active(workspace_path.as_deref()) {
                     return;
                 }
+                self.history_loading = false;
                 self.state.set_historical_sessions(entries);
             }
             UiEvent::WorkspaceFilesLoaded {
@@ -2975,6 +2980,7 @@ impl CockpitView {
     fn current_ordered_model_items(&self, cx: &App) -> Vec<ModelOption> {
         let available = self.merged_available_models();
         let query = self.model_search_input.read(cx).value().to_string();
+        let is_searching = !query.trim().is_empty();
         let filtered: Vec<ModelOption> = fuzzy_filter_models(&available, &query)
             .into_iter()
             .cloned()
@@ -2983,12 +2989,14 @@ impl CockpitView {
             &filtered,
             &self.preferences.favorite_models,
             &self.preferences.recent_models,
+            is_searching,
         )
     }
 
     fn navigate_model_picker(&mut self, delta: isize, cx: &mut Context<Self>) {
         let available = self.merged_available_models();
         let query = self.model_search_input.read(cx).value().to_string();
+        let is_searching = !query.trim().is_empty();
         let filtered: Vec<ModelOption> = fuzzy_filter_models(&available, &query)
             .into_iter()
             .cloned()
@@ -2997,6 +3005,7 @@ impl CockpitView {
             &filtered,
             &self.preferences.favorite_models,
             &self.preferences.recent_models,
+            is_searching,
         );
         let len = items.len();
         if len == 0 {
@@ -3010,6 +3019,7 @@ impl CockpitView {
             &filtered,
             &self.preferences.favorite_models,
             &self.preferences.recent_models,
+            is_searching,
             next,
         ) {
             self.model_list_scroll_handle.scroll_to_item(child_ix);
@@ -3260,6 +3270,7 @@ impl Render for CockpitView {
                     discovered_harnesses: &self.state.discovered_harnesses,
                     historical_sessions: &self.state.historical_sessions,
                     history_expanded: self.history_expanded,
+                    history_loading: self.history_loading,
                     history_search_input: &self.history_search_input,
                     history_search_query: &history_search_query,
                     history_show_subagents: self.history_show_subagents,
@@ -3427,6 +3438,7 @@ impl Render for CockpitView {
                             e.update(cx, |this, cx| {
                                 this.history_expanded = !this.history_expanded;
                                 if this.history_expanded {
+                                    this.history_loading = true;
                                     let ws = this.state.active_workspace().map(|w| w.path.clone());
                                     this.send_cmd(UiCommand::ListHistoricalSessions {
                                         workspace_path: ws,
@@ -3827,6 +3839,7 @@ impl Render for CockpitView {
                 model_selected_index: self.model_selected_index,
                 at_mention_selected_index: self.at_mention_selected_index,
                 has_session: active_session.is_some(),
+                is_starting_session: self.lifecycle.is_busy(),
                 send_on_enter: self.preferences.send_on_enter,
                 status: active_session
                     .map(|s| s.summary.status)
@@ -4788,6 +4801,13 @@ mod tests {
             "narrow 774px expanded inspector should switch to full-width reading focus instead of crushing center"
         );
         assert!((expanded.inspector_w - 774.0).abs() <= 0.5);
+
+        let medium_expanded = compute_cockpit_pane_layout(1120.0, true, true, true, 260.0, 380.0);
+        assert!(
+            !medium_expanded.show_center,
+            "1120px expanded inspector should also use exclusive reading focus instead of squeezing conversation"
+        );
+        assert!((medium_expanded.inspector_w - 1120.0).abs() <= 0.5);
 
         let wide = compute_cockpit_pane_layout(1440.0, true, true, true, 260.0, 380.0);
         assert!(wide.show_sidebar);

@@ -122,6 +122,7 @@ pub struct SidebarProps<'a> {
     pub discovered_harnesses: &'a [DiscoveredHarness],
     pub historical_sessions: &'a [HistoricalSessionEntry],
     pub history_expanded: bool,
+    pub history_loading: bool,
     pub history_search_input: &'a Entity<InputState>,
     pub history_search_query: &'a str,
     pub history_show_subagents: bool,
@@ -951,10 +952,35 @@ pub fn render_sidebar(
                                                         ),
                                                 )
                                                 .child(
-                                                    div()
-                                                        .text_size(px(FONT_SIZE_META))
-                                                        .text_color(p.fg_muted)
-                                                        .child(history_badge_count.to_string()),
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap_1()
+                                                        .when(props.history_loading, |row| {
+                                                            row.child(
+                                                                Icon::new(IconName::LoaderCircle)
+                                                                    .xsmall()
+                                                                    .text_color(p.accent),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(FONT_SIZE_META))
+                                                                .text_color(if props.history_loading {
+                                                                    p.accent
+                                                                } else {
+                                                                    p.fg_muted
+                                                                })
+                                                                .child(if props.history_loading {
+                                                                    loc(
+                                                                        props.locale,
+                                                                        "同步中…",
+                                                                        "Syncing…",
+                                                                    )
+                                                                    .to_owned()
+                                                                } else {
+                                                                    history_badge_count.to_string()
+                                                                }),
+                                                        ),
                                                 ),
                                         )
                                         .when(props.history_expanded, |hist| {
@@ -1205,6 +1231,11 @@ pub fn render_sidebar(
                                                         .when_some(
                                                             subagent_caption,
                                                             |col, caption| {
+                                                                let scope_note = loc(
+                                                                    props.locale,
+                                                                    "已打开会话在上方",
+                                                                    "Open sessions above",
+                                                                );
                                                                 col.child(
                                                                     div()
                                                                         .px_0p5()
@@ -1213,7 +1244,9 @@ pub fn render_sidebar(
                                                                         ))
                                                                         .text_color(p.fg_muted)
                                                                         .truncate()
-                                                                        .child(caption),
+                                                                        .child(format!(
+                                                                            "{scope_note} · {caption}"
+                                                                        )),
                                                                 )
                                                             },
                                                         ),
@@ -1263,26 +1296,17 @@ pub fn render_sidebar(
                                                                         CursorStyle::PointingHand
                                                                     })
                                                                     .px_2()
-                                                                    .py_1p5()
+                                                                    .py_2()
                                                                     .gap_1()
                                                                     .rounded_md()
                                                                     .bg(if is_resuming {
                                                                         p.accent_soft
                                                                     } else {
-                                                                        p.card_bg
-                                                                    })
-                                                                    .border_1()
-                                                                    .border_color(if is_resuming {
-                                                                        p.accent
-                                                                    } else {
-                                                                        p.border_subtle
+                                                                        transparent_black()
                                                                     })
                                                                     .when(!is_busy_lifecycle, |el| {
                                                                         el.hover(|s| {
                                                                             s.bg(p.card_hover_bg)
-                                                                                .border_color(
-                                                                                    p.border_strong,
-                                                                                )
                                                                         })
                                                                     })
                                                                     .on_click(
@@ -1516,6 +1540,9 @@ fn render_session_row(
     let p_copy = *p;
     let locale = props.locale;
 
+    // Active session uses clean left rail + soft tint without stacking an extra outer border
+    // or idle blue dot; status dot appears only for active states (streaming/approval/error/unread).
+    let show_status_dot = summary.status != SessionStatus::Idle || summary.has_unread;
     h_flex()
         .id(("sidebar-session-row", idx))
         .group("session-row")
@@ -1525,12 +1552,6 @@ fn render_session_row(
         .rounded_md()
         .bg(if is_active {
             p.selected_bg
-        } else {
-            transparent_black()
-        })
-        .border_1()
-        .border_color(if is_active {
-            p.border_strong
         } else {
             transparent_black()
         })
@@ -1611,13 +1632,15 @@ fn render_session_row(
                     h_flex()
                         .items_center()
                         .gap_1p5()
-                        .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(
-                            if summary.has_unread && summary.status == SessionStatus::Idle {
-                                p.accent
-                            } else {
-                                status_dot_color(summary.status, p)
-                            },
-                        ))
+                        .when(show_status_dot, |row| {
+                            row.child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(
+                                if summary.has_unread && summary.status == SessionStatus::Idle {
+                                    p.accent
+                                } else {
+                                    status_dot_color(summary.status, p)
+                                },
+                            ))
+                        })
                         .child(
                             div()
                                 .id(("sidebar-session-title", idx))

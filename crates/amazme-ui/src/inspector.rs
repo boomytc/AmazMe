@@ -536,7 +536,8 @@ pub fn render_inspector(
                                     IconName::Maximize
                                 }))
                                 .when(props.inspector_focus_mode, |btn| {
-                                    btn.secondary().label(loc(props.locale, "返回对话", "Back"))
+                                    btn.secondary()
+                                        .label(loc(props.locale, "← 返回对话", "← Back"))
                                 })
                                 .tooltip(expand_tip)
                                 .on_click(move |_, window, cx| {
@@ -964,12 +965,12 @@ fn render_workspace_files_browser(
                                     h_flex()
                                         .id(("inspector-ws-dir-row", idx))
                                         .cursor_pointer()
+                                        .min_h(px(30.))
                                         .pl(indent)
                                         .pr_2()
-                                        .py_1()
+                                        .py_1p5()
                                         .rounded_sm()
                                         .items_center()
-                                        .justify_between()
                                         .gap_1p5()
                                         .hover(|s| s.bg(p.card_hover_bg))
                                         .tooltip(move |window, cx| {
@@ -979,51 +980,39 @@ fn render_workspace_files_browser(
                                             on_toggle_dir(rel_path.clone(), window, cx);
                                         })
                                         .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap_1p5()
+                                            Icon::new(if expanded {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .small()
+                                            .text_color(p.fg_secondary),
+                                        )
+                                        .child(
+                                            Icon::new(if expanded {
+                                                IconName::FolderOpen
+                                            } else {
+                                                IconName::Folder
+                                            })
+                                            .small()
+                                            .text_color(p.accent),
+                                        )
+                                        .child(
+                                            div()
                                                 .min_w_0()
-                                                .flex_1()
-                                                .child(
-                                                    Icon::new(if expanded {
-                                                        IconName::ChevronDown
-                                                    } else {
-                                                        IconName::ChevronRight
-                                                    })
-                                                    .xsmall()
-                                                    .text_color(p.fg_muted),
-                                                )
-                                                .child(
-                                                    Icon::new(if expanded {
-                                                        IconName::FolderOpen
-                                                    } else {
-                                                        IconName::Folder
-                                                    })
-                                                    .xsmall()
-                                                    .text_color(p.accent),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(px(FONT_SIZE_UI))
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(p.fg)
-                                                        .child(name),
-                                                ),
+                                                .truncate()
+                                                .text_size(px(FONT_SIZE_UI))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.fg)
+                                                .child(name),
                                         )
                                         .child(
                                             div()
                                                 .flex_shrink_0()
-                                                .px_1p5()
-                                                .py(px(1.))
-                                                .rounded_full()
-                                                .bg(p.code_bg)
                                                 .font_family(MONO_FONT_FAMILY)
                                                 .text_size(px(FONT_SIZE_META))
                                                 .text_color(p.fg_muted)
-                                                .child(file_count.to_string()),
+                                                .child(format!("({file_count})")),
                                         )
                                         .into_any_element()
                                 }
@@ -1115,9 +1104,10 @@ fn render_workspace_files_browser(
                                         h_flex()
                                             .id(("inspector-ws-file-row", idx))
                                             .cursor_pointer()
+                                            .min_h(px(28.))
                                             .pl(indent)
                                             .pr_2()
-                                            .py_1()
+                                            .py_1p5()
                                             .rounded_sm()
                                             .items_center()
                                             .gap_1p5()
@@ -1139,7 +1129,7 @@ fn render_workspace_files_browser(
                                                 } else {
                                                     IconName::FileText
                                                 })
-                                                .xsmall()
+                                                .small()
                                                 .text_color(if is_selected {
                                                     p.accent
                                                 } else {
@@ -1437,7 +1427,8 @@ fn render_file_preview(
             "Expand preview pane for comfortable reading",
         )
     };
-    let close_label = loc(props.locale, "关闭", "Close");
+    let show_secondary_rel_path = display_rel_path != file_name;
+    let close_label = loc(props.locale, "关闭文件", "Close file");
     let md_render_label = loc(props.locale, "渲染", "Render");
     let md_source_label = loc(props.locale, "源码", "Source");
     let attach_label = if is_attached {
@@ -1558,14 +1549,16 @@ fn render_file_preview(
                                                     )
                                                 }),
                                         )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .font_family(MONO_FONT_FAMILY)
-                                                .text_size(px(FONT_SIZE_META))
-                                                .text_color(p.fg_muted)
-                                                .child(display_rel_path),
-                                        ),
+                                        .when(show_secondary_rel_path, |col| {
+                                            col.child(
+                                                div()
+                                                    .truncate()
+                                                    .font_family(MONO_FONT_FAMILY)
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .text_color(p.fg_muted)
+                                                    .child(display_rel_path),
+                                            )
+                                        }),
                                 ),
                         )
                         .child(
@@ -1573,22 +1566,24 @@ fn render_file_preview(
                                 .items_center()
                                 .gap_1p5()
                                 .flex_shrink_0()
-                                .child(
-                                    Button::new("inspector-preview-expand")
-                                        .secondary()
-                                        .small()
-                                        .compact()
-                                        .icon(Icon::new(if props.inspector_expanded {
-                                            IconName::Minimize
-                                        } else {
-                                            IconName::Maximize
-                                        }))
-                                        .label(expand_label)
-                                        .tooltip(expand_tip)
-                                        .on_click(move |_, window, cx| {
-                                            on_toggle_expand(window, cx);
-                                        }),
-                                )
+                                .when(!props.inspector_focus_mode, |actions| {
+                                    actions.child(
+                                        Button::new("inspector-preview-expand")
+                                            .secondary()
+                                            .small()
+                                            .compact()
+                                            .icon(Icon::new(if props.inspector_expanded {
+                                                IconName::Minimize
+                                            } else {
+                                                IconName::Maximize
+                                            }))
+                                            .label(expand_label)
+                                            .tooltip(expand_tip)
+                                            .on_click(move |_, window, cx| {
+                                                on_toggle_expand(window, cx);
+                                            }),
+                                    )
+                                })
                                 .child(
                                     Button::new("inspector-preview-close")
                                         .ghost()
@@ -1629,8 +1624,11 @@ fn render_file_preview(
                                                 div()
                                                     .id("inspector-preview-md-render")
                                                     .cursor_pointer()
-                                                    .px_2()
-                                                    .py_0p5()
+                                                    .min_h(px(28.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .px_2p5()
+                                                    .py_1()
                                                     .rounded_sm()
                                                     .bg(if show_rendered_markdown {
                                                         p.accent_soft
@@ -1665,8 +1663,11 @@ fn render_file_preview(
                                                 div()
                                                     .id("inspector-preview-md-source")
                                                     .cursor_pointer()
-                                                    .px_2()
-                                                    .py_0p5()
+                                                    .min_h(px(28.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .px_2p5()
+                                                    .py_1()
                                                     .rounded_sm()
                                                     .bg(if !show_rendered_markdown {
                                                         p.accent_soft
@@ -1704,11 +1705,11 @@ fn render_file_preview(
                                         h_flex()
                                             .id("inspector-preview-wrap-toggle")
                                             .cursor_pointer()
-                                            .min_h(px(28.))
+                                            .min_h(px(30.))
                                             .items_center()
                                             .gap_1()
-                                            .px_2()
-                                            .py_0p5()
+                                            .px_2p5()
+                                            .py_1()
                                             .rounded_md()
                                             .bg(if wrap_lines { p.accent_soft } else { p.card_bg })
                                             .border_1()
@@ -1748,11 +1749,11 @@ fn render_file_preview(
                                 .id("inspector-preview-attach")
                                 .cursor_pointer()
                                 .flex_shrink_0()
-                                .min_h(px(28.))
+                                .min_h(px(30.))
                                 .items_center()
                                 .gap_1()
                                 .px_2p5()
-                                .py_0p5()
+                                .py_1()
                                 .rounded_md()
                                 .bg(if is_attached { p.success_bg } else { p.card_bg })
                                 .border_1()
@@ -2036,37 +2037,27 @@ fn render_context_budget_card(
         ContextAlertLevel::Normal => (p.border, p.fg_muted),
     };
 
-    let remaining_notice = if window > 0 {
+    // Show alert banner only when warning/critical so normal usage doesn't repeat the same numbers 3 times.
+    let remaining_notice = if window > 0 && alert_level != ContextAlertLevel::Normal {
         let rem_str = format_tokens_compact(remaining);
         Some(match alert_level {
             ContextAlertLevel::Critical => match locale {
                 ResolvedLocale::ZhCn => {
-                    format!("已使用 {usage_pct}%，仅剩约 {rem_str} tokens，即将触发上下文上限")
+                    format!("仅剩约 {rem_str} tokens，即将触及上下文上限，建议立即压缩")
                 }
                 ResolvedLocale::EnUs => {
-                    format!(
-                        "{usage_pct}% used, only ~{rem_str} tokens left — nearing context limit"
-                    )
+                    format!("Only ~{rem_str} tokens left — nearing limit, compact now")
                 }
             },
             ContextAlertLevel::Warning => match locale {
                 ResolvedLocale::ZhCn => {
-                    format!("已使用 {usage_pct}%，剩余约 {rem_str} tokens，建议适时压缩释放空间")
+                    format!("剩余约 {rem_str} tokens，建议适时压缩释放空间")
                 }
                 ResolvedLocale::EnUs => {
-                    format!(
-                        "{usage_pct}% used, ~{rem_str} tokens remaining — consider compacting soon"
-                    )
+                    format!("~{rem_str} tokens remaining — consider compacting soon")
                 }
             },
-            ContextAlertLevel::Normal => match locale {
-                ResolvedLocale::ZhCn => {
-                    format!("已使用 {usage_pct}%，剩余约 {rem_str} tokens 可用")
-                }
-                ResolvedLocale::EnUs => {
-                    format!("{usage_pct}% used, ~{rem_str} tokens available")
-                }
-            },
+            ContextAlertLevel::Normal => unreachable!(),
         })
     } else {
         None

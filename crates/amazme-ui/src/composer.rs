@@ -21,6 +21,7 @@ use gpui_kit::component::{
     input::{Enter, IndentInline, Input, InputState, MoveDown, MoveUp, Textarea, TextareaState},
     popover::Popover,
     scroll::ScrollableElement as _,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -156,13 +157,26 @@ pub fn strip_trailing_at_mention(text: &str) -> String {
 }
 
 /// Deterministic ordered row list matching the rendered sections of the Model Picker Popover
-/// (Favorites -> Recent -> Grouped by Provider) so keyboard `Up`/`Down`/`Enter` indices match
-/// visual row indices 1:1.
+/// so keyboard `Up`/`Down`/`Enter` indices match visual row indices 1:1.
+///
+/// - When `is_searching` is `true`, returns a flat, deduplicated list preserving search relevance.
+/// - When `is_searching` is `false`, deduplicates across sections (`Favorites -> Recent -> Provider`)
+///   so each `(provider, model_id)` appears at most once.
 pub fn ordered_model_picker_items(
     models: &[ModelOption],
     favorites: &[ModelSelection],
     recents: &[ModelSelection],
+    is_searching: bool,
 ) -> Vec<ModelOption> {
+    let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
+    if is_searching {
+        return models
+            .iter()
+            .filter(|m| seen.insert((m.provider.as_str(), m.model_id.as_str())))
+            .cloned()
+            .collect();
+    }
+
     let is_fav = |prov: &str, id: &str| {
         favorites
             .iter()
@@ -170,7 +184,9 @@ pub fn ordered_model_picker_items(
     };
     let mut ordered = Vec::new();
     for m in models {
-        if is_fav(&m.provider, &m.model_id) {
+        if is_fav(&m.provider, &m.model_id)
+            && seen.insert((m.provider.as_str(), m.model_id.as_str()))
+        {
             ordered.push(m.clone());
         }
     }
@@ -179,6 +195,7 @@ pub fn ordered_model_picker_items(
         if let Some(m) = models
             .iter()
             .find(|m| m.provider == r.provider && m.model_id == r.model_id)
+            && seen.insert((m.provider.as_str(), m.model_id.as_str()))
         {
             ordered.push(m.clone());
             recent_added += 1;
@@ -189,14 +206,16 @@ pub fn ordered_model_picker_items(
     }
     let mut by_provider: BTreeMap<String, Vec<&ModelOption>> = BTreeMap::new();
     for m in models {
-        by_provider
-            .entry(if m.provider.is_empty() {
-                String::new()
-            } else {
-                m.provider.clone()
-            })
-            .or_default()
-            .push(m);
+        if seen.insert((m.provider.as_str(), m.model_id.as_str())) {
+            by_provider
+                .entry(if m.provider.is_empty() {
+                    String::new()
+                } else {
+                    m.provider.clone()
+                })
+                .or_default()
+                .push(m);
+        }
     }
     for (_, items) in by_provider {
         for m in items {
@@ -263,38 +282,58 @@ pub fn model_picker_child_index(
     models: &[ModelOption],
     favorites: &[ModelSelection],
     recents: &[ModelSelection],
+    is_searching: bool,
     target_row_index: usize,
 ) -> Option<usize> {
     if models.is_empty() {
         return None;
     }
+    let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
+    if is_searching {
+        let unique_count = models
+            .iter()
+            .filter(|m| seen.insert((m.provider.as_str(), m.model_id.as_str())))
+            .count();
+        return (target_row_index < unique_count).then_some(target_row_index);
+    }
+
     let is_fav = |prov: &str, id: &str| {
         favorites
             .iter()
             .any(|f| f.provider == prov && f.model_id == id)
     };
-    let fav_count = models
-        .iter()
-        .filter(|m| is_fav(&m.provider, &m.model_id))
-        .count();
-    let recent_count = recents
-        .iter()
-        .filter(|r| {
-            models
-                .iter()
-                .any(|m| m.provider == r.provider && m.model_id == r.model_id)
-        })
-        .take(5)
-        .count();
+    let mut fav_count = 0usize;
+    for m in models {
+        if is_fav(&m.provider, &m.model_id)
+            && seen.insert((m.provider.as_str(), m.model_id.as_str()))
+        {
+            fav_count += 1;
+        }
+    }
+    let mut recent_count = 0usize;
+    for r in recents.iter() {
+        if let Some(m) = models
+            .iter()
+            .find(|m| m.provider == r.provider && m.model_id == r.model_id)
+            && seen.insert((m.provider.as_str(), m.model_id.as_str()))
+        {
+            recent_count += 1;
+            if recent_count >= 5 {
+                break;
+            }
+        }
+    }
     let mut by_provider: BTreeMap<String, usize> = BTreeMap::new();
     for m in models {
-        *by_provider
-            .entry(if m.provider.is_empty() {
-                String::new()
-            } else {
-                m.provider.clone()
-            })
-            .or_default() += 1;
+        if seen.insert((m.provider.as_str(), m.model_id.as_str())) {
+            *by_provider
+                .entry(if m.provider.is_empty() {
+                    String::new()
+                } else {
+                    m.provider.clone()
+                })
+                .or_default() += 1;
+        }
     }
 
     let mut child_idx = 0usize;
@@ -337,6 +376,7 @@ pub struct ComposerProps<'a> {
     pub model_selected_index: usize,
     pub at_mention_selected_index: usize,
     pub has_session: bool,
+    pub is_starting_session: bool,
     pub send_on_enter: bool,
     pub status: SessionStatus,
     pub capabilities: HarnessCapabilities,
@@ -436,7 +476,7 @@ pub fn render_composer(
     };
     let waterline_label = match props.context_budget {
         Some(b) if b.effective_window_tokens() > 0 => format!(
-            "{} / {} ({}%)",
+            "{}/{} · {}%",
             format_tokens_compact(b.total_tokens()),
             format_tokens_compact(b.effective_window_tokens()),
             usage_percent
@@ -458,6 +498,7 @@ pub fn render_composer(
     // Prepare owned data for Popover closures
     let p_copy = *p;
     let locale = props.locale;
+    let model_is_searching = !props.model_search_query.trim().is_empty();
     let filtered_models: Vec<ModelOption> =
         fuzzy_filter_models(props.available_models, props.model_search_query)
             .into_iter()
@@ -1196,14 +1237,14 @@ pub fn render_composer(
                                             Button::new("composer-model-btn")
                                                 .secondary()
                                                 .small()
-                                                .min_h(px(28.))
+                                                .min_h(px(30.))
                                                 .px_2p5()
                                                 .dropdown_caret(true)
                                                 .bg(p.card_bg)
                                                 .border_color(p.border_strong)
                                                 .text_size(px(FONT_SIZE_UI))
                                                 .icon(Icon::new(IconName::Cpu))
-                                                .label(truncate_label(&model_label, 24)),
+                                                .label(truncate_label(&model_label, 22)),
                                         )
                                         .content(move |_, _, _| {
                                             render_model_popover_content(
@@ -1212,6 +1253,7 @@ pub fn render_composer(
                                                 &filtered_models,
                                                 &favorites_owned,
                                                 &recents_owned,
+                                                model_is_searching,
                                                 cur_provider_owned.as_deref(),
                                                 cur_model_owned.as_deref(),
                                                 model_selected_idx,
@@ -1237,7 +1279,7 @@ pub fn render_composer(
                                                 Button::new("composer-thinking-btn")
                                                     .secondary()
                                                     .small()
-                                                    .min_h(px(28.))
+                                                    .min_h(px(30.))
                                                     .px_2p5()
                                                     .dropdown_caret(true)
                                                     .bg(p.card_bg)
@@ -1346,7 +1388,7 @@ pub fn render_composer(
                                             Button::new("composer-permission-btn")
                                                 .secondary()
                                                 .small()
-                                                .min_h(px(28.))
+                                                .min_h(px(30.))
                                                 .px_2p5()
                                                 .dropdown_caret(true)
                                                 .bg(p.card_bg)
@@ -1489,7 +1531,7 @@ pub fn render_composer(
                                     h_flex()
                                         .id("composer-context-waterline")
                                         .cursor_pointer()
-                                        .min_h(px(28.))
+                                        .min_h(px(30.))
                                         .items_center()
                                         .gap_1p5()
                                         .px_2p5()
@@ -1584,7 +1626,11 @@ pub fn render_composer(
                                     )
                                 })
                                 .child({
-                                    let send_label = if is_streaming {
+                                    let is_starting_new =
+                                        props.is_starting_session && !props.has_session;
+                                    let send_label = if is_starting_new {
+                                        loc(props.locale, "启动中…", "Starting…")
+                                    } else if is_streaming {
                                         match effective_streaming_mode {
                                             PromptMode::Steer => {
                                                 loc(props.locale, "插话引导", "Steer")
@@ -1599,52 +1645,73 @@ pub fn render_composer(
                                     } else {
                                         t.composer_start_and_send
                                     };
+                                    let send_tip = if is_starting_new {
+                                        loc(
+                                            props.locale,
+                                            "会话正在启动，就绪后即可发送",
+                                            "Session is starting; you can send once ready",
+                                        )
+                                    } else if props.send_on_enter {
+                                        t.composer_hint_enter
+                                    } else {
+                                        t.composer_hint_cmd_enter
+                                    };
                                     let hover_bg = p.primary_btn_hover_bg;
                                     h_flex()
                                         .id("composer-send-btn")
-                                        .cursor_pointer()
                                         .min_h(px(30.))
                                         .items_center()
                                         .gap_1p5()
                                         .px_3()
                                         .py_1p5()
                                         .rounded_md()
-                                        .bg(p.primary_btn_bg)
+                                        .bg(if is_starting_new {
+                                            p.selected_bg
+                                        } else {
+                                            p.primary_btn_bg
+                                        })
                                         .border_1()
-                                        .border_color(p.primary_btn_bg)
-                                        .hover(move |s| s.bg(hover_bg))
+                                        .border_color(if is_starting_new {
+                                            p.border_strong
+                                        } else {
+                                            p.primary_btn_bg
+                                        })
                                         .text_size(px(FONT_SIZE_UI))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.primary_btn_fg)
-                                        .on_click(move |_, window, cx| {
-                                            on_send(window, cx);
+                                        .text_color(if is_starting_new {
+                                            p.fg_secondary
+                                        } else {
+                                            p.primary_btn_fg
+                                        })
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(send_tip).build(window, cx)
+                                        })
+                                        .when(is_starting_new, |el| {
+                                            el.cursor(CursorStyle::Arrow)
+                                        })
+                                        .when(!is_starting_new, |el| {
+                                            el.cursor_pointer()
+                                                .hover(move |s| s.bg(hover_bg))
+                                                .on_click(move |_, window, cx| {
+                                                    on_send(window, cx);
+                                                })
                                         })
                                         .child(
-                                            Icon::new(IconName::ArrowUp)
-                                                .small()
-                                                .text_color(p.primary_btn_fg),
+                                            Icon::new(if is_starting_new {
+                                                IconName::LoaderCircle
+                                            } else {
+                                                IconName::ArrowUp
+                                            })
+                                            .small()
+                                            .text_color(if is_starting_new {
+                                                p.accent
+                                            } else {
+                                                p.primary_btn_fg
+                                            }),
                                         )
                                         .child(send_label)
                                 }),
                         ),
-                ),
-        )
-        .child(
-            // Stable bottom shortcut caption right-aligned beneath the send cluster
-            h_flex()
-                .w_full()
-                .items_center()
-                .justify_end()
-                .px_1()
-                .child(
-                    div()
-                        .text_size(px(FONT_SIZE_META))
-                        .text_color(p.fg_secondary)
-                        .child(if props.send_on_enter {
-                            t.composer_hint_enter
-                        } else {
-                            t.composer_hint_cmd_enter
-                        }),
                 ),
         )
 }
@@ -1656,6 +1723,7 @@ fn render_model_popover_content(
     models: &[ModelOption],
     favorites: &[ModelSelection],
     recents: &[ModelSelection],
+    is_searching: bool,
     current_provider: Option<&str>,
     current_model: Option<&str>,
     highlighted_index: usize,
@@ -1675,34 +1743,57 @@ fn render_model_popover_content(
         current_model == Some(id) && (current_provider.is_none() || current_provider == Some(prov))
     };
 
-    let fav_list: Vec<&ModelOption> = models
-        .iter()
-        .filter(|m| is_fav(&m.provider, &m.model_id))
-        .collect();
-    let recent_list: Vec<&ModelOption> = recents
-        .iter()
-        .filter_map(|r| {
-            models
+    let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
+    let mut flat_search_list: Vec<&ModelOption> = Vec::new();
+    let mut fav_list: Vec<&ModelOption> = Vec::new();
+    let mut recent_list: Vec<&ModelOption> = Vec::new();
+    let mut by_provider: BTreeMap<String, Vec<&ModelOption>> = BTreeMap::new();
+
+    if is_searching {
+        for m in models {
+            if seen.insert((m.provider.as_str(), m.model_id.as_str())) {
+                flat_search_list.push(m);
+            }
+        }
+    } else {
+        for m in models {
+            if is_fav(&m.provider, &m.model_id)
+                && seen.insert((m.provider.as_str(), m.model_id.as_str()))
+            {
+                fav_list.push(m);
+            }
+        }
+        for r in recents.iter() {
+            if let Some(m) = models
                 .iter()
                 .find(|m| m.provider == r.provider && m.model_id == r.model_id)
-        })
-        .take(5)
-        .collect();
-
-    let mut by_provider: BTreeMap<String, Vec<&ModelOption>> = BTreeMap::new();
-    for m in models {
-        by_provider
-            .entry(if m.provider.is_empty() {
-                String::new()
-            } else {
-                m.provider.clone()
-            })
-            .or_default()
-            .push(m);
+                && seen.insert((m.provider.as_str(), m.model_id.as_str()))
+            {
+                recent_list.push(m);
+                if recent_list.len() >= 5 {
+                    break;
+                }
+            }
+        }
+        for m in models {
+            if seen.insert((m.provider.as_str(), m.model_id.as_str())) {
+                by_provider
+                    .entry(if m.provider.is_empty() {
+                        String::new()
+                    } else {
+                        m.provider.clone()
+                    })
+                    .or_default()
+                    .push(m);
+            }
+        }
     }
 
-    let total_rows =
-        fav_list.len() + recent_list.len() + by_provider.values().map(Vec::len).sum::<usize>();
+    let total_rows = if is_searching {
+        flat_search_list.len()
+    } else {
+        fav_list.len() + recent_list.len() + by_provider.values().map(Vec::len).sum::<usize>()
+    };
     let clamped_highlight = if total_rows == 0 {
         0
     } else {
@@ -1711,20 +1802,28 @@ fn render_model_popover_content(
 
     let mut row_id = 0usize;
     let mut section_count = 0usize;
-    let model_count = models.len();
-    let footer_hint = match locale {
-        ResolvedLocale::ZhCn => format!("共 {model_count} 个模型 · ↑↓ 选择 · Enter 确认"),
-        ResolvedLocale::EnUs => format!("{model_count} models · ↑↓ Select · Enter Confirm"),
+    let footer_hint = if is_searching {
+        match locale {
+            ResolvedLocale::ZhCn => format!("匹配 {total_rows} 个模型 · ↑↓ 移动 · Enter 切换"),
+            ResolvedLocale::EnUs => {
+                format!("{total_rows} matching · ↑↓ Move · Enter Switch")
+            }
+        }
+    } else {
+        match locale {
+            ResolvedLocale::ZhCn => format!("共 {total_rows} 个模型 · ↑↓ 移动 · Enter 切换"),
+            ResolvedLocale::EnUs => format!("{total_rows} models · ↑↓ Move · Enter Switch"),
+        }
     };
     let mut list_col = v_flex()
         .id("composer-model-list-scroll")
-        .max_h(px(230.))
+        .max_h(px(260.))
         .pr_1()
         .gap_1()
         .overflow_y_scroll()
         .track_scroll(scroll_handle);
 
-    if models.is_empty() {
+    if total_rows == 0 {
         list_col = list_col.child(
             div()
                 .px_2p5()
@@ -1733,6 +1832,21 @@ fn render_model_popover_content(
                 .text_color(p.fg_muted)
                 .child(t.composer_model_empty),
         );
+    } else if is_searching {
+        for m in flat_search_list {
+            list_col = list_col.child(render_model_row(
+                row_id,
+                m,
+                is_selected(&m.provider, &m.model_id),
+                row_id == clamped_highlight,
+                is_fav(&m.provider, &m.model_id),
+                locale,
+                p,
+                on_select,
+                on_toggle_fav,
+            ));
+            row_id += 1;
+        }
     } else {
         if !fav_list.is_empty() {
             list_col = list_col.child(model_section_header(
@@ -1897,17 +2011,19 @@ fn render_model_row(
         m.provider.clone()
     };
 
+    // Clearly separate "Active model" (accent surface + explicit 当前/Active badge) from
+    // "Keyboard focus" (neutral hover surface + crisp subtle border) so focus never looks active.
     v_flex()
         .id(("model-row", idx))
         .cursor_pointer()
         .px_2p5()
-        .py_1p5()
-        .gap_0p5()
+        .py_2()
+        .gap_1()
         .rounded_md()
         .bg(if selected {
             p.accent_soft
         } else if highlighted {
-            p.selected_bg
+            p.card_hover_bg
         } else {
             transparent_black()
         })
@@ -1919,12 +2035,12 @@ fn render_model_row(
         } else {
             transparent_black()
         })
-        .hover(|s| s.bg(p.card_hover_bg))
+        .hover(|s| if selected { s } else { s.bg(p.card_hover_bg) })
         .on_click(move |_, window, cx| {
             select_cb(prov.clone(), mid.clone(), window, cx);
         })
         .child(
-            // Line 1: human-readable display name + selected check badge + generous star button
+            // Line 1: human-readable display name + explicit Active pill + generous star button
             h_flex()
                 .items_center()
                 .justify_between()
@@ -1939,7 +2055,7 @@ fn render_model_row(
                             div()
                                 .text_size(px(FONT_SIZE_UI))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.fg)
+                                .text_color(if selected { p.accent } else { p.fg })
                                 .truncate()
                                 .child(m.display_name.clone()),
                         )
@@ -1948,15 +2064,24 @@ fn render_model_row(
                                 h_flex()
                                     .flex_shrink_0()
                                     .items_center()
-                                    .justify_center()
-                                    .px_1()
+                                    .gap_0p5()
+                                    .px_1p5()
                                     .py(px(1.))
-                                    .rounded_sm()
-                                    .bg(p.accent_soft)
+                                    .rounded_full()
+                                    .bg(p.success_bg)
                                     .border_1()
-                                    .border_color(p.accent_border)
+                                    .border_color(p.success_fg)
                                     .child(
-                                        Icon::new(IconName::Check).xsmall().text_color(p.accent),
+                                        Icon::new(IconName::Check)
+                                            .xsmall()
+                                            .text_color(p.success_fg),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.success_fg)
+                                            .child(loc(locale, "当前", "Active")),
                                     ),
                             )
                         }),
@@ -1968,7 +2093,7 @@ fn render_model_row(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(28.))
+                        .size(px(30.))
                         .flex_shrink_0()
                         .rounded_md()
                         .hover(|s| s.bg(p.selected_bg))
@@ -2466,46 +2591,55 @@ mod tests {
         let models: Vec<ModelOption> = (0..7)
             .map(|i| ModelOption::new("openai", format!("m-{i}"), format!("Model {i}")))
             .collect();
-        // Include a duplicate favorite entry to verify recent cap stays at exactly 5.
+        // Include a duplicate favorite entry and overlapping recent entry to verify deduplication
+        // across Favorites -> Recent -> Provider and recent cap of 5.
         let favorites = vec![
             super::ModelSelection::new("openai", "m-0"),
             super::ModelSelection::new("openai", "m-0"),
         ];
-        let recents: Vec<super::ModelSelection> = (1..7)
+        let recents: Vec<super::ModelSelection> = (0..7)
             .map(|i| super::ModelSelection::new("openai", format!("m-{i}")))
             .collect();
-        let ordered = super::ordered_model_picker_items(&models, &favorites, &recents);
-        // 1 favorite (m-0) + 5 recent (m-1..m-5) + 7 provider rows (m-0..m-6) = 13 rows.
-        assert_eq!(ordered.len(), 13);
+        let ordered = super::ordered_model_picker_items(&models, &favorites, &recents, false);
+        // Deduplicated: 1 favorite (m-0) + 5 recent (m-1..m-5) + 1 remaining provider row (m-6) = 7 unique rows.
+        assert_eq!(ordered.len(), 7);
         assert_eq!(ordered[0].model_id, "m-0");
         assert_eq!(ordered[1].model_id, "m-1");
         assert_eq!(ordered[5].model_id, "m-5");
-        assert_eq!(ordered[6].model_id, "m-0");
+        assert_eq!(ordered[6].model_id, "m-6");
 
         // Direct child indices account for section headers:
-        // [0]=FavHdr, [1]=m-0, [2]=RecHdr, [3..=7]=m-1..m-5, [8]=ProvHdr, [9..=15]=m-0..m-6
+        // [0]=FavHdr, [1]=m-0, [2]=RecHdr, [3..=7]=m-1..m-5, [8]=ProvHdr, [9]=m-6
         assert_eq!(
-            super::model_picker_child_index(&models, &favorites, &recents, 0),
+            super::model_picker_child_index(&models, &favorites, &recents, false, 0),
             Some(1)
         );
         assert_eq!(
-            super::model_picker_child_index(&models, &favorites, &recents, 1),
+            super::model_picker_child_index(&models, &favorites, &recents, false, 1),
             Some(3)
         );
         assert_eq!(
-            super::model_picker_child_index(&models, &favorites, &recents, 5),
+            super::model_picker_child_index(&models, &favorites, &recents, false, 5),
             Some(7)
         );
         assert_eq!(
-            super::model_picker_child_index(&models, &favorites, &recents, 6),
+            super::model_picker_child_index(&models, &favorites, &recents, false, 6),
             Some(9)
         );
         assert_eq!(
-            super::model_picker_child_index(&models, &favorites, &recents, 12),
-            Some(15)
+            super::model_picker_child_index(&models, &favorites, &recents, false, 7),
+            None
+        );
+
+        // Search mode returns a flat deduplicated list with 1:1 child index and no section headers.
+        let searched = super::ordered_model_picker_items(&models[..1], &favorites, &recents, true);
+        assert_eq!(searched.len(), 1);
+        assert_eq!(
+            super::model_picker_child_index(&models[..1], &favorites, &recents, true, 0),
+            Some(0)
         );
         assert_eq!(
-            super::model_picker_child_index(&models, &favorites, &recents, 13),
+            super::model_picker_child_index(&models[..1], &favorites, &recents, true, 1),
             None
         );
     }
