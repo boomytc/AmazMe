@@ -1,0 +1,2917 @@
+//! Pi RPC JSONL driver (`pi --mode rpc`) over child stdin/stdout.
+//!
+//! Strictly implements the real Pi RPC wire protocol from
+//! `packages/coding-agent/src/modes/rpc/{rpc-types.ts,rpc-mode.ts,jsonl.ts}`:
+//! - LF-only JSONL framing (`\n`, optional trailing `\r` stripped)
+//! - Correlated command requests (`prompt`, `steer`, `follow_up`, `abort`, `get_state`,
+//!   `get_session_stats`, `compact`, `set_model`, `set_thinking_level`, `fork`,
+//!   `get_fork_messages`, `get_tree`, `get_messages`, `set_session_name`)
+//! - Streaming events (`message_start`, `message_update` -> `text_delta`/`thinking_delta`,
+//!   `message_end`, `tool_execution_start/update/end`, `compaction_*`/`auto_compaction_*`,
+//!   `agent_start`, `agent_end`, `agent_settled`)
+//! - Bidirectional `extension_ui_request` <-> `extension_ui_response` approval bridge
+//! - Independent stderr drain and reliable child process cleanup on Drop/close.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use amazme_core::{
+    ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest, ContextBudget, CoreError,
+    CoreResult, CreateSessionRequest, HarnessCapabilities, HarnessDriver, HarnessEvent,
+    HarnessEventKind, HarnessKind, HarnessStatus, NoticeLevel, PromptAttachment, PromptMode,
+    PromptRequest, SessionId, SessionSnapshot, SessionStatus, SessionSummary, SessionTree,
+    SessionTreeNode, ThinkingLevel, TimelineEntry, TimelineEntryKind, ToolCallState,
+    ToolCallStatus, ToolKind,
+};
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use parking_lot::{Mutex, RwLock};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::{broadcast, oneshot};
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+
+use crate::bridge::{BridgeEnv, format_explicit_desktop_context};
+use crate::discovery::pi_capabilities;
+use crate::git::current_branch;
+use amazme_core::diff::parse_unified_diff;
+
+const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const EVENT_CHANNEL_CAPACITY: usize = 512;
+
+/// Launch configuration for a Pi RPC child process.
+#[derive(Debug, Clone)]
+pub struct PiRpcConfig {
+    pub binary_path: PathBuf,
+    /// Optional extra arguments inserted before `--mode rpc` (useful for wrapper/mock scripts).
+    pub extra_args: Vec<String>,
+    pub working_dir: Option<PathBuf>,
+    pub bridge_env: Option<BridgeEnv>,
+    pub rpc_timeout: Duration,
+}
+
+impl Default for PiRpcConfig {
+    fn default() -> Self {
+        Self {
+            binary_path: PathBuf::from("pi"),
+            extra_args: Vec::new(),
+            working_dir: None,
+            bridge_env: None,
+            rpc_timeout: DEFAULT_RPC_TIMEOUT,
+        }
+    }
+}
+
+/// Decoded Pi `get_state` response data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PiRpcState {
+    pub session_id: String,
+    pub session_file: Option<String>,
+    pub session_name: Option<String>,
+    pub provider: Option<String>,
+    pub model_id: Option<String>,
+    pub context_window: u64,
+    pub thinking_level: ThinkingLevel,
+    pub is_streaming: bool,
+    pub is_compacting: bool,
+    pub message_count: usize,
+    pub pending_message_count: usize,
+}
+
+/// Entry returned by Pi's `get_fork_messages` command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PiForkMessage {
+    pub entry_id: String,
+    pub text: String,
+}
+
+#[derive(Debug)]
+struct RpcResponseEnvelope {
+    command: String,
+    success: bool,
+    data: Option<Value>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingApprovalMeta {
+    kind: ApprovalKind,
+    options: Vec<String>,
+}
+
+struct PiSessionHandle {
+    session_id: SessionId,
+    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    child: Mutex<Option<Child>>,
+    pending_rpc: Mutex<HashMap<String, oneshot::Sender<RpcResponseEnvelope>>>,
+    pending_approvals: Mutex<HashMap<String, PendingApprovalMeta>>,
+    summary: RwLock<SessionSummary>,
+    timeline: RwLock<Vec<TimelineEntry>>,
+    active_tools: Mutex<HashMap<String, ToolCallState>>,
+    active_assistant_entry: Mutex<Option<String>>,
+    pending_prompt_modes: Mutex<VecDeque<PromptMode>>,
+    saw_compaction_end: AtomicBool,
+    context_window_tokens: AtomicU64,
+    next_req_id: AtomicU64,
+    reader_task: Mutex<Option<JoinHandle<()>>>,
+    stderr_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl PiSessionHandle {
+    async fn send_line(&self, value: &Value) -> CoreResult<()> {
+        let mut serialized = serde_json::to_string(value)?;
+        serialized.push('\n');
+        let mut guard = self.stdin.lock().await;
+        let stdin = guard.as_mut().ok_or_else(|| {
+            CoreError::Transport(format!(
+                "pi rpc stdin is closed for session `{}`",
+                self.session_id
+            ))
+        })?;
+        stdin
+            .write_all(serialized.as_bytes())
+            .await
+            .map_err(|e| CoreError::Transport(format!("failed writing to pi rpc stdin: {e}")))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| CoreError::Transport(format!("failed flushing pi rpc stdin: {e}")))?;
+        Ok(())
+    }
+
+    async fn call_rpc(
+        &self,
+        mut command: Value,
+        timeout: Duration,
+    ) -> CoreResult<RpcResponseEnvelope> {
+        let req_id = format!("req-{}", self.next_req_id.fetch_add(1, Ordering::Relaxed));
+        if let Some(obj) = command.as_object_mut() {
+            obj.insert("id".to_owned(), Value::String(req_id.clone()));
+        }
+
+        let (tx, rx) = oneshot::channel();
+        self.pending_rpc.lock().insert(req_id.clone(), tx);
+
+        if let Err(err) = self.send_line(&command).await {
+            self.pending_rpc.lock().remove(&req_id);
+            return Err(err);
+        }
+
+        let response = tokio::time::timeout(timeout, rx)
+            .await
+            .map_err(|_| {
+                self.pending_rpc.lock().remove(&req_id);
+                CoreError::Transport(format!(
+                    "pi rpc command `{}` timed out after {}ms",
+                    command
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown"),
+                    timeout.as_millis()
+                ))
+            })?
+            .map_err(|_| {
+                CoreError::Transport("pi rpc child exited before responding".to_owned())
+            })?;
+
+        if !response.success {
+            let msg = response
+                .error
+                .unwrap_or_else(|| format!("pi rpc command `{}` failed", response.command));
+            return Err(CoreError::Protocol(msg));
+        }
+
+        Ok(response)
+    }
+
+    fn shutdown_sync(&self) {
+        if let Some(task) = self.reader_task.lock().take() {
+            task.abort();
+        }
+        if let Some(task) = self.stderr_task.lock().take() {
+            task.abort();
+        }
+        if let Ok(mut stdin_guard) = self.stdin.try_lock() {
+            drop(stdin_guard.take());
+        }
+        if let Some(mut child) = self.child.lock().take() {
+            let _ = child.start_kill();
+            let _ = child.try_wait();
+        }
+    }
+}
+
+impl Drop for PiSessionHandle {
+    fn drop(&mut self) {
+        self.shutdown_sync();
+    }
+}
+
+/// Multi-session Pi RPC driver managing one `pi --mode rpc` subprocess per session.
+pub struct PiRpcDriver {
+    config: RwLock<PiRpcConfig>,
+    sessions: RwLock<HashMap<SessionId, Arc<PiSessionHandle>>>,
+    events: broadcast::Sender<HarnessEvent>,
+}
+
+impl PiRpcDriver {
+    pub fn new(config: PiRpcConfig) -> Self {
+        let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        Self {
+            config: RwLock::new(config),
+            sessions: RwLock::new(HashMap::new()),
+            events,
+        }
+    }
+
+    /// Attach or update the loopback bridge environment injected into newly spawned sessions.
+    pub fn set_bridge_env(&self, bridge_env: Option<BridgeEnv>) {
+        self.config.write().bridge_env = bridge_env;
+    }
+
+    /// Close a session and terminate its `pi --mode rpc` child process cleanly.
+    pub async fn close_session(&self, session_id: &SessionId) -> CoreResult<()> {
+        let handle = self
+            .sessions
+            .write()
+            .remove(session_id)
+            .ok_or_else(|| CoreError::SessionNotFound(session_id.to_string()))?;
+
+        // Close stdin first so Pi can trigger graceful EOF teardown.
+        {
+            let mut stdin_guard = handle.stdin.lock().await;
+            drop(stdin_guard.take());
+        }
+
+        // Wait briefly for graceful exit, then force-kill to guarantee zero zombies.
+        let child_opt = handle.child.lock().take();
+        if let Some(mut child) = child_opt
+            && tokio::time::timeout(Duration::from_millis(600), child.wait())
+                .await
+                .is_err()
+        {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+        }
+        handle.shutdown_sync();
+        Ok(())
+    }
+
+    /// Query live Pi RPC state (`get_state`) for a running session.
+    pub async fn get_state(&self, session_id: &SessionId) -> CoreResult<PiRpcState> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+        let resp = handle
+            .call_rpc(json!({ "type": "get_state" }), timeout)
+            .await?;
+        let data = resp
+            .data
+            .ok_or_else(|| CoreError::Protocol("pi get_state returned empty data".to_owned()))?;
+        let state = parse_rpc_state(&data)?;
+        if state.context_window > 0 {
+            handle
+                .context_window_tokens
+                .store(state.context_window, Ordering::Relaxed);
+        }
+        self.apply_state_to_summary(&handle, &state);
+        Ok(state)
+    }
+
+    /// Query Pi session statistics (`get_session_stats`) and map them to a real [`ContextBudget`].
+    pub async fn get_session_stats(&self, session_id: &SessionId) -> CoreResult<ContextBudget> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+        let resp = handle
+            .call_rpc(json!({ "type": "get_session_stats" }), timeout)
+            .await?;
+        let data = resp.data.ok_or_else(|| {
+            CoreError::Protocol("pi get_session_stats returned empty data".to_owned())
+        })?;
+        let fallback_window = handle.context_window_tokens.load(Ordering::Relaxed);
+        let budget = parse_session_stats_budget(&data, fallback_window);
+
+        {
+            let mut summary = handle.summary.write();
+            summary.context_budget = Some(budget.clone());
+            summary.updated_at = Utc::now();
+        }
+        let _ = self.events.send(HarnessEvent {
+            session_id: handle.session_id.clone(),
+            harness: HarnessKind::Pi,
+            timestamp: Utc::now(),
+            kind: HarnessEventKind::ContextBudgetUpdated(budget.clone()),
+        });
+        Ok(budget)
+    }
+
+    /// Query available provider/model options (`get_available_models`) from Pi RPC.
+    pub async fn get_available_models(
+        &self,
+        session_id: &SessionId,
+    ) -> CoreResult<Vec<(String, String, String)>> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+        let resp = handle
+            .call_rpc(json!({ "type": "get_available_models" }), timeout)
+            .await?;
+        let models = resp
+            .data
+            .as_ref()
+            .and_then(|d| d.get("models").or(Some(d)))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let provider = item
+                            .get("provider")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        let model_id = item
+                            .get("id")
+                            .or_else(|| item.get("modelId"))
+                            .and_then(Value::as_str)?
+                            .to_owned();
+                        let name = item
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or(&model_id)
+                            .to_owned();
+                        Some((provider, model_id, name))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(models)
+    }
+
+    /// Query forkable user messages (`get_fork_messages`) for a Pi session.
+    pub async fn get_fork_messages(
+        &self,
+        session_id: &SessionId,
+    ) -> CoreResult<Vec<PiForkMessage>> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+        let resp = handle
+            .call_rpc(json!({ "type": "get_fork_messages" }), timeout)
+            .await?;
+        let messages = resp
+            .data
+            .as_ref()
+            .and_then(|d| d.get("messages"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| {
+                        let entry_id = item.get("entryId")?.as_str()?.to_owned();
+                        let text = item
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_owned();
+                        Some(PiForkMessage { entry_id, text })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(messages)
+    }
+
+    fn require_session(&self, session_id: &SessionId) -> CoreResult<Arc<PiSessionHandle>> {
+        self.sessions
+            .read()
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| CoreError::SessionNotFound(session_id.to_string()))
+    }
+
+    fn apply_state_to_summary(&self, handle: &PiSessionHandle, state: &PiRpcState) {
+        let updated = {
+            let mut summary = handle.summary.write();
+            if let Some(name) = &state.session_name
+                && !name.trim().is_empty()
+            {
+                summary.title = name.clone();
+            }
+            if state.provider.is_some() {
+                summary.provider = state.provider.clone();
+            }
+            if state.model_id.is_some() {
+                summary.model_id = state.model_id.clone();
+            }
+            summary.thinking_level = state.thinking_level;
+            summary.message_count = state.message_count;
+            summary.pending_message_count = state.pending_message_count;
+            summary.status = if state.is_compacting {
+                SessionStatus::Compacting
+            } else if state.is_streaming {
+                SessionStatus::Streaming
+            } else if summary.pending_approval_count > 0 {
+                SessionStatus::AwaitingApproval
+            } else {
+                SessionStatus::Idle
+            };
+            summary.updated_at = Utc::now();
+            summary.clone()
+        };
+
+        let _ = self.events.send(HarnessEvent {
+            session_id: handle.session_id.clone(),
+            harness: HarnessKind::Pi,
+            timestamp: Utc::now(),
+            kind: HarnessEventKind::SessionStateChanged(updated),
+        });
+    }
+}
+
+impl Drop for PiRpcDriver {
+    fn drop(&mut self) {
+        let handles: Vec<Arc<PiSessionHandle>> =
+            self.sessions.write().drain().map(|(_, h)| h).collect();
+        for handle in handles {
+            handle.shutdown_sync();
+        }
+    }
+}
+
+#[async_trait]
+impl HarnessDriver for PiRpcDriver {
+    fn kind(&self) -> HarnessKind {
+        HarnessKind::Pi
+    }
+
+    fn capabilities(&self) -> HarnessCapabilities {
+        pi_capabilities()
+    }
+
+    async fn status(&self) -> CoreResult<HarnessStatus> {
+        let cfg = self.config.read().clone();
+        let resolved = if cfg.binary_path.is_file() {
+            Some(cfg.binary_path)
+        } else {
+            which::which(&cfg.binary_path).ok()
+        };
+
+        Ok(HarnessStatus {
+            kind: HarnessKind::Pi,
+            available: resolved.is_some(),
+            version: None,
+            binary_path: resolved,
+            endpoint: None,
+            message: Some("Pi JSONL RPC over stdio".to_owned()),
+        })
+    }
+
+    async fn list_sessions(&self, workspace: Option<&Path>) -> CoreResult<Vec<SessionSummary>> {
+        let mut list: Vec<SessionSummary> = self
+            .sessions
+            .read()
+            .values()
+            .map(|h| h.summary.read().clone())
+            .filter(|summary| match workspace {
+                Some(ws) => summary.workspace_path.as_deref() == Some(ws),
+                None => true,
+            })
+            .collect();
+        list.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+        Ok(list)
+    }
+
+    async fn create_session(&self, request: CreateSessionRequest) -> CoreResult<SessionSummary> {
+        let cfg = self.config.read().clone();
+        let cwd = request
+            .workspace_path
+            .clone()
+            .or_else(|| cfg.working_dir.clone());
+        let provisional_id = SessionId::new(Uuid::new_v4().to_string());
+
+        let mut cmd = Command::new(&cfg.binary_path);
+        for arg in &cfg.extra_args {
+            cmd.arg(arg);
+        }
+        cmd.args(["--mode", "rpc"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        if let Some(dir) = &cwd {
+            cmd.current_dir(dir);
+        }
+        if let Some(bridge_env) = &cfg.bridge_env {
+            bridge_env
+                .with_session_id(&provisional_id)
+                .apply_to_command(&mut cmd);
+        } else {
+            cmd.env(crate::bridge::ENV_SESSION_ID, provisional_id.as_str());
+        }
+
+        let mut child = cmd.spawn().map_err(|err| CoreError::HarnessUnavailable {
+            harness: "pi".to_owned(),
+            reason: format!("failed to spawn `{}`: {err}", cfg.binary_path.display()),
+        })?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| CoreError::Transport("failed to capture pi rpc stdin".to_owned()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| CoreError::Transport("failed to capture pi rpc stdout".to_owned()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| CoreError::Transport("failed to capture pi rpc stderr".to_owned()))?;
+
+        let git_branch = match &cwd {
+            Some(dir) => current_branch(dir).await.unwrap_or(None),
+            None => None,
+        };
+        let now = Utc::now();
+        let initial_title = request
+            .title
+            .clone()
+            .unwrap_or_else(|| "Pi Session".to_owned());
+
+        let summary = SessionSummary {
+            id: provisional_id.clone(),
+            harness: HarnessKind::Pi,
+            title: initial_title,
+            workspace_path: cwd,
+            git_branch,
+            provider: None,
+            model_id: None,
+            thinking_level: ThinkingLevel::Medium,
+            status: SessionStatus::Idle,
+            message_count: 0,
+            pending_message_count: 0,
+            pending_approval_count: 0,
+            context_budget: None,
+            parent_session_id: request.parent_session_id.clone(),
+            created_at: now,
+            updated_at: now,
+        };
+
+        let handle = Arc::new(PiSessionHandle {
+            session_id: provisional_id.clone(),
+            stdin: tokio::sync::Mutex::new(Some(stdin)),
+            child: Mutex::new(Some(child)),
+            pending_rpc: Mutex::new(HashMap::new()),
+            pending_approvals: Mutex::new(HashMap::new()),
+            summary: RwLock::new(summary),
+            timeline: RwLock::new(Vec::new()),
+            active_tools: Mutex::new(HashMap::new()),
+            active_assistant_entry: Mutex::new(None),
+            pending_prompt_modes: Mutex::new(VecDeque::new()),
+            saw_compaction_end: AtomicBool::new(false),
+            context_window_tokens: AtomicU64::new(0),
+            next_req_id: AtomicU64::new(1),
+            reader_task: Mutex::new(None),
+            stderr_task: Mutex::new(None),
+        });
+
+        // Drain stderr independently so pipe buffers can never deadlock the child.
+        let stderr_session_id = provisional_id.clone();
+        let stderr_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            while let Ok(n) = reader.read_line(&mut line).await {
+                if n == 0 {
+                    break;
+                }
+                tracing::debug!(session = %stderr_session_id, "pi stderr: {}", line.trim_end());
+                line.clear();
+            }
+        });
+        *handle.stderr_task.lock() = Some(stderr_task);
+
+        // Spawn strict LF-only JSONL stdout reader.
+        let reader_handle = Arc::clone(&handle);
+        let events_tx = self.events.clone();
+        let reader_task = tokio::spawn(async move {
+            run_pi_stdout_loop(reader_handle, stdout, events_tx).await;
+        });
+        *handle.reader_task.lock() = Some(reader_task);
+
+        // Register before handshake so events emitted during init can resolve cleanly.
+        self.sessions
+            .write()
+            .insert(provisional_id.clone(), Arc::clone(&handle));
+
+        // Perform real `get_state` handshake.
+        let state = match handle
+            .call_rpc(json!({ "type": "get_state" }), cfg.rpc_timeout)
+            .await
+        {
+            Ok(resp) => {
+                let data = resp.data.ok_or_else(|| {
+                    CoreError::Protocol("pi get_state returned empty data".to_owned())
+                })?;
+                parse_rpc_state(&data)?
+            }
+            Err(err) => {
+                self.sessions.write().remove(&provisional_id);
+                handle.shutdown_sync();
+                return Err(err);
+            }
+        };
+
+        if state.context_window > 0 {
+            handle
+                .context_window_tokens
+                .store(state.context_window, Ordering::Relaxed);
+        }
+        self.apply_state_to_summary(&handle, &state);
+
+        // Apply requested provider/model if specified.
+        if let (Some(provider), Some(model_id)) = (&request.provider, &request.model_id) {
+            let _ = self.set_model(&provisional_id, provider, model_id).await;
+        }
+        if let Some(title) = &request.title
+            && !title.trim().is_empty()
+        {
+            let _ = handle
+                .call_rpc(
+                    json!({ "type": "set_session_name", "name": title.trim() }),
+                    cfg.rpc_timeout,
+                )
+                .await;
+        }
+
+        let final_summary = handle.summary.read().clone();
+        Ok(final_summary)
+    }
+
+    async fn load_session(&self, session_id: &SessionId) -> CoreResult<SessionSnapshot> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+
+        // Refresh state and prefer authoritative `get_messages` from Pi when available,
+        // falling back to our locally accumulated timeline (never returning empty assistant shells).
+        let _ = self.get_state(session_id).await;
+        let entries = if let Ok(resp) = handle
+            .call_rpc(json!({ "type": "get_messages" }), timeout)
+            .await
+            && let Some(msgs) = resp
+                .data
+                .as_ref()
+                .and_then(|d| d.get("messages"))
+                .and_then(Value::as_array)
+        {
+            let hydrated = pi_messages_to_timeline(session_id, msgs);
+            if !hydrated.is_empty() {
+                *handle.timeline.write() = hydrated.clone();
+                hydrated
+            } else {
+                handle.timeline.read().clone()
+            }
+        } else {
+            handle.timeline.read().clone()
+        };
+
+        Ok(SessionSnapshot {
+            summary: handle.summary.read().clone(),
+            entries,
+            active_leaf_id: None,
+        })
+    }
+
+    async fn send_prompt(&self, session_id: &SessionId, request: PromptRequest) -> CoreResult<()> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+
+        let mut message = String::new();
+        if let Some(ctx) = &request.desktop_context {
+            let formatted = format_explicit_desktop_context(ctx);
+            if !formatted.is_empty() {
+                message.push_str(&formatted);
+                message.push_str("\n\n");
+            }
+        }
+
+        let mut images = Vec::new();
+        let mut file_refs = Vec::new();
+        for attachment in &request.attachments {
+            match attachment {
+                PromptAttachment::ImageBase64 { mime_type, data } => {
+                    images.push(json!({
+                        "type": "image",
+                        "data": data,
+                        "mimeType": mime_type,
+                    }));
+                }
+                PromptAttachment::FilePath { path } => {
+                    file_refs.push(path.display().to_string());
+                }
+            }
+        }
+        if !file_refs.is_empty() {
+            message.push_str("Attached files:\n");
+            for path in file_refs {
+                message.push_str("- ");
+                message.push_str(&path);
+                message.push('\n');
+            }
+            message.push('\n');
+        }
+        message.push_str(&request.message);
+
+        let command_type = match request.mode {
+            PromptMode::Normal => "prompt",
+            PromptMode::Steer => "steer",
+            PromptMode::FollowUp => "follow_up",
+        };
+
+        let mut payload = json!({
+            "type": command_type,
+            "message": message,
+        });
+        if !images.is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("images".to_owned(), Value::Array(images));
+        }
+
+        handle.pending_prompt_modes.lock().push_back(request.mode);
+        if let Err(err) = handle.call_rpc(payload, timeout).await {
+            handle.pending_prompt_modes.lock().pop_back();
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    async fn abort(&self, session_id: &SessionId) -> CoreResult<()> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+        handle.call_rpc(json!({ "type": "abort" }), timeout).await?;
+        Ok(())
+    }
+
+    async fn respond_approval(
+        &self,
+        session_id: &SessionId,
+        decision: ApprovalDecision,
+    ) -> CoreResult<()> {
+        let handle = self.require_session(session_id)?;
+        let meta = handle.pending_approvals.lock().remove(&decision.request_id);
+
+        let response = match &decision.outcome {
+            ApprovalOutcome::Cancel => json!({
+                "type": "extension_ui_response",
+                "id": decision.request_id,
+                "cancelled": true,
+            }),
+            ApprovalOutcome::ApproveOnce | ApprovalOutcome::ApproveSession => {
+                if let Some(PendingApprovalMeta {
+                    kind: ApprovalKind::ExtensionSelect,
+                    options,
+                }) = &meta
+                    && let Some(first) = options.first()
+                {
+                    json!({
+                        "type": "extension_ui_response",
+                        "id": decision.request_id,
+                        "value": first,
+                    })
+                } else {
+                    json!({
+                        "type": "extension_ui_response",
+                        "id": decision.request_id,
+                        "confirmed": true,
+                    })
+                }
+            }
+            ApprovalOutcome::Deny { .. } => {
+                if matches!(
+                    meta.as_ref().map(|m| m.kind),
+                    Some(ApprovalKind::ExtensionSelect | ApprovalKind::ExtensionInput)
+                ) {
+                    json!({
+                        "type": "extension_ui_response",
+                        "id": decision.request_id,
+                        "cancelled": true,
+                    })
+                } else {
+                    json!({
+                        "type": "extension_ui_response",
+                        "id": decision.request_id,
+                        "confirmed": false,
+                    })
+                }
+            }
+            ApprovalOutcome::Select { value } | ApprovalOutcome::Input { value } => json!({
+                "type": "extension_ui_response",
+                "id": decision.request_id,
+                "value": value,
+            }),
+        };
+
+        handle.send_line(&response).await?;
+
+        let updated = {
+            let mut summary = handle.summary.write();
+            summary.pending_approval_count = summary.pending_approval_count.saturating_sub(1);
+            if summary.pending_approval_count == 0
+                && summary.status == SessionStatus::AwaitingApproval
+            {
+                summary.status = SessionStatus::Streaming;
+            }
+            summary.updated_at = Utc::now();
+            summary.clone()
+        };
+
+        let now = Utc::now();
+        let _ = self.events.send(HarnessEvent {
+            session_id: handle.session_id.clone(),
+            harness: HarnessKind::Pi,
+            timestamp: now,
+            kind: HarnessEventKind::ApprovalResolved {
+                request_id: decision.request_id,
+                outcome: decision.outcome,
+            },
+        });
+        let _ = self.events.send(HarnessEvent {
+            session_id: handle.session_id.clone(),
+            harness: HarnessKind::Pi,
+            timestamp: now,
+            kind: HarnessEventKind::SessionStateChanged(updated),
+        });
+        Ok(())
+    }
+
+    async fn set_model(
+        &self,
+        session_id: &SessionId,
+        provider: &str,
+        model_id: &str,
+    ) -> CoreResult<()> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+        let resp = handle
+            .call_rpc(
+                json!({
+                    "type": "set_model",
+                    "provider": provider,
+                    "modelId": model_id,
+                }),
+                timeout,
+            )
+            .await?;
+
+        if let Some(cw) = resp
+            .data
+            .as_ref()
+            .and_then(|d| d.get("contextWindow"))
+            .and_then(Value::as_u64)
+        {
+            handle.context_window_tokens.store(cw, Ordering::Relaxed);
+        }
+
+        let updated = {
+            let mut summary = handle.summary.write();
+            summary.provider = Some(provider.to_owned());
+            summary.model_id = Some(model_id.to_owned());
+            summary.updated_at = Utc::now();
+            summary.clone()
+        };
+        let _ = self.events.send(HarnessEvent {
+            session_id: handle.session_id.clone(),
+            harness: HarnessKind::Pi,
+            timestamp: Utc::now(),
+            kind: HarnessEventKind::SessionStateChanged(updated),
+        });
+        Ok(())
+    }
+
+    async fn set_thinking_level(
+        &self,
+        session_id: &SessionId,
+        level: ThinkingLevel,
+    ) -> CoreResult<()> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+        handle
+            .call_rpc(
+                json!({
+                    "type": "set_thinking_level",
+                    "level": thinking_level_to_pi(level),
+                }),
+                timeout,
+            )
+            .await?;
+
+        let updated = {
+            let mut summary = handle.summary.write();
+            summary.thinking_level = level;
+            summary.updated_at = Utc::now();
+            summary.clone()
+        };
+        let _ = self.events.send(HarnessEvent {
+            session_id: handle.session_id.clone(),
+            harness: HarnessKind::Pi,
+            timestamp: Utc::now(),
+            kind: HarnessEventKind::SessionStateChanged(updated),
+        });
+        Ok(())
+    }
+
+    async fn get_session_tree(&self, session_id: &SessionId) -> CoreResult<SessionTree> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+        let resp = handle
+            .call_rpc(json!({ "type": "get_tree" }), timeout)
+            .await?;
+        let data = resp
+            .data
+            .ok_or_else(|| CoreError::Protocol("pi get_tree returned empty data".to_owned()))?;
+        Ok(parse_pi_session_tree(&data))
+    }
+
+    async fn fork_session(
+        &self,
+        session_id: &SessionId,
+        entry_id: &str,
+    ) -> CoreResult<SessionSummary> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+        let resp = handle
+            .call_rpc(
+                json!({
+                    "type": "fork",
+                    "entryId": entry_id,
+                }),
+                timeout,
+            )
+            .await?;
+
+        let cancelled = resp
+            .data
+            .as_ref()
+            .and_then(|d| d.get("cancelled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if cancelled {
+            return Err(CoreError::Protocol(
+                "pi fork operation was cancelled".to_owned(),
+            ));
+        }
+
+        let _ = self.get_state(session_id).await?;
+        // Reload messages after fork so subsequent `load_session` reflects the forked branch.
+        if let Ok(msg_resp) = handle
+            .call_rpc(json!({ "type": "get_messages" }), timeout)
+            .await
+            && let Some(msgs) = msg_resp
+                .data
+                .as_ref()
+                .and_then(|d| d.get("messages"))
+                .and_then(Value::as_array)
+        {
+            let hydrated = pi_messages_to_timeline(session_id, msgs);
+            *handle.timeline.write() = hydrated;
+        }
+        Ok(handle.summary.read().clone())
+    }
+
+    async fn compact_session(
+        &self,
+        session_id: &SessionId,
+        instructions: Option<&str>,
+    ) -> CoreResult<()> {
+        let handle = self.require_session(session_id)?;
+        let timeout = self.config.read().rpc_timeout;
+        let mut payload = json!({ "type": "compact" });
+        if let Some(inst) = instructions
+            && !inst.trim().is_empty()
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert(
+                "customInstructions".to_owned(),
+                Value::String(inst.to_owned()),
+            );
+        }
+
+        handle.saw_compaction_end.store(false, Ordering::SeqCst);
+        let resp = handle.call_rpc(payload, timeout).await?;
+        // Only emit fallback CompactionFinished if no `compaction_end` streaming event arrived.
+        if !handle.saw_compaction_end.swap(false, Ordering::SeqCst)
+            && let Some(summary_text) = resp
+                .data
+                .as_ref()
+                .and_then(|d| d.get("summary"))
+                .and_then(Value::as_str)
+        {
+            let _ = self.events.send(HarnessEvent {
+                session_id: handle.session_id.clone(),
+                harness: HarnessKind::Pi,
+                timestamp: Utc::now(),
+                kind: HarnessEventKind::CompactionFinished {
+                    summary: summary_text.to_owned(),
+                },
+            });
+        }
+        Ok(())
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<HarnessEvent> {
+        self.events.subscribe()
+    }
+}
+
+async fn run_pi_stdout_loop(
+    handle: Arc<PiSessionHandle>,
+    stdout: tokio::process::ChildStdout,
+    events: broadcast::Sender<HarnessEvent>,
+) {
+    let mut reader = BufReader::new(stdout);
+    let mut line_buf = Vec::with_capacity(4096);
+
+    loop {
+        line_buf.clear();
+        match reader.read_until(b'\n', &mut line_buf).await {
+            Ok(0) => break,
+            Ok(_) => {
+                while matches!(line_buf.last(), Some(b'\n' | b'\r')) {
+                    line_buf.pop();
+                }
+                if line_buf.is_empty() {
+                    continue;
+                }
+                let Ok(line_str) = std::str::from_utf8(&line_buf) else {
+                    tracing::warn!(session = %handle.session_id, "ignoring non-UTF-8 pi stdout line");
+                    continue;
+                };
+                match serde_json::from_str::<Value>(line_str) {
+                    Ok(msg) => dispatch_pi_message(&handle, &events, msg),
+                    Err(err) => {
+                        tracing::debug!(
+                            session = %handle.session_id,
+                            "ignoring non-JSON pi stdout line ({err}): {line_str}"
+                        );
+                    }
+                }
+            }
+            Err(err) => {
+                tracing::warn!(session = %handle.session_id, "pi stdout read error: {err}");
+                break;
+            }
+        }
+    }
+
+    // Fail any pending RPC calls cleanly on EOF.
+    let pending: Vec<_> = handle.pending_rpc.lock().drain().collect();
+    for (_id, tx) in pending {
+        drop(tx);
+    }
+
+    {
+        let mut summary = handle.summary.write();
+        summary.status = SessionStatus::Disconnected;
+        summary.updated_at = Utc::now();
+    }
+    let _ = events.send(HarnessEvent {
+        session_id: handle.session_id.clone(),
+        harness: HarnessKind::Pi,
+        timestamp: Utc::now(),
+        kind: HarnessEventKind::Disconnected {
+            reason: "pi rpc process exited".to_owned(),
+        },
+    });
+}
+
+fn dispatch_pi_message(
+    handle: &PiSessionHandle,
+    events: &broadcast::Sender<HarnessEvent>,
+    msg: Value,
+) {
+    let Some(msg_type) = msg.get("type").and_then(Value::as_str) else {
+        return;
+    };
+
+    match msg_type {
+        "response" => {
+            let envelope = RpcResponseEnvelope {
+                command: msg
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned(),
+                success: msg.get("success").and_then(Value::as_bool).unwrap_or(false),
+                data: msg.get("data").cloned(),
+                error: msg.get("error").and_then(Value::as_str).map(str::to_owned),
+            };
+            if let Some(id) = msg.get("id").and_then(Value::as_str)
+                && let Some(tx) = handle.pending_rpc.lock().remove(id)
+            {
+                let _ = tx.send(envelope);
+            }
+        }
+        "extension_ui_request" => handle_pi_extension_ui_request(handle, events, &msg),
+        "agent_start" => {
+            update_session_status(handle, events, SessionStatus::Streaming);
+        }
+        "agent_end" | "agent_settled" => {
+            finalize_active_assistant_entry(handle, events, None);
+            update_session_status(handle, events, SessionStatus::Idle);
+        }
+        "message_start" => {
+            if let Some(message) = msg.get("message") {
+                let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+                if role == "assistant" {
+                    let entry_id = Uuid::new_v4().to_string();
+                    *handle.active_assistant_entry.lock() = Some(entry_id.clone());
+                    let entry = TimelineEntry {
+                        id: entry_id,
+                        session_id: handle.session_id.clone(),
+                        parent_id: None,
+                        timestamp: Utc::now(),
+                        kind: TimelineEntryKind::AssistantMessage {
+                            text: String::new(),
+                            thinking: None,
+                            is_streaming: true,
+                            model_id: handle.summary.read().model_id.clone(),
+                            usage: None,
+                        },
+                    };
+                    handle.timeline.write().push(entry.clone());
+                    emit_event(handle, events, HarnessEventKind::TimelineAppended(entry));
+                } else if role == "user" {
+                    let text = extract_content_text(message.get("content"));
+                    let mode = handle
+                        .pending_prompt_modes
+                        .lock()
+                        .pop_front()
+                        .unwrap_or(PromptMode::Normal);
+                    let entry = TimelineEntry {
+                        id: Uuid::new_v4().to_string(),
+                        session_id: handle.session_id.clone(),
+                        parent_id: None,
+                        timestamp: Utc::now(),
+                        kind: TimelineEntryKind::UserMessage {
+                            text,
+                            attachments: Vec::new(),
+                            mode,
+                        },
+                    };
+                    handle.timeline.write().push(entry.clone());
+                    emit_event(handle, events, HarnessEventKind::TimelineAppended(entry));
+                }
+            }
+        }
+        "message_update" => {
+            if let Some(usage) = msg.get("usage")
+                && let Some(budget) =
+                    parse_usage_budget(usage, handle.context_window_tokens.load(Ordering::Relaxed))
+            {
+                let changed = {
+                    let mut summary = handle.summary.write();
+                    if summary.context_budget.as_ref() != Some(&budget) {
+                        summary.context_budget = Some(budget.clone());
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    emit_event(
+                        handle,
+                        events,
+                        HarnessEventKind::ContextBudgetUpdated(budget),
+                    );
+                }
+            }
+
+            if let Some(ame) = msg.get("assistantMessageEvent") {
+                let ame_type = ame.get("type").and_then(Value::as_str).unwrap_or("");
+                match ame_type {
+                    "text_delta" => {
+                        if let Some(delta) = ame.get("delta").and_then(Value::as_str)
+                            && !delta.is_empty()
+                        {
+                            let entry_id = ensure_active_assistant_entry(handle, events);
+                            append_pi_assistant_text(handle, &entry_id, delta);
+                            emit_event(
+                                handle,
+                                events,
+                                HarnessEventKind::TextDelta {
+                                    entry_id,
+                                    delta: delta.to_owned(),
+                                },
+                            );
+                        }
+                    }
+                    "thinking_delta" => {
+                        if let Some(delta) = ame.get("delta").and_then(Value::as_str)
+                            && !delta.is_empty()
+                        {
+                            let entry_id = ensure_active_assistant_entry(handle, events);
+                            append_pi_assistant_thinking(handle, &entry_id, delta);
+                            emit_event(
+                                handle,
+                                events,
+                                HarnessEventKind::ThinkingDelta {
+                                    entry_id,
+                                    delta: delta.to_owned(),
+                                },
+                            );
+                        }
+                    }
+                    "error" => {
+                        let err_msg = ame
+                            .get("error")
+                            .and_then(|e| e.get("errorMessage"))
+                            .and_then(Value::as_str)
+                            .or_else(|| ame.get("reason").and_then(Value::as_str))
+                            .unwrap_or("assistant generation error")
+                            .to_owned();
+                        emit_event(
+                            handle,
+                            events,
+                            HarnessEventKind::Error {
+                                code: "pi_assistant_error".to_owned(),
+                                message: err_msg,
+                                recoverable: true,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "message_end" => {
+            if let Some(usage) = msg.get("message").and_then(|m| m.get("usage"))
+                && let Some(budget) =
+                    parse_usage_budget(usage, handle.context_window_tokens.load(Ordering::Relaxed))
+            {
+                let changed = {
+                    let mut summary = handle.summary.write();
+                    if summary.context_budget.as_ref() != Some(&budget) {
+                        summary.context_budget = Some(budget.clone());
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    emit_event(
+                        handle,
+                        events,
+                        HarnessEventKind::ContextBudgetUpdated(budget),
+                    );
+                }
+            }
+            if let Some(message) = msg.get("message")
+                && message.get("role").and_then(Value::as_str) == Some("assistant")
+            {
+                finalize_active_assistant_entry(handle, events, Some(message));
+            }
+        }
+        "tool_execution_start" => {
+            // Finalize any still-streaming assistant bubble before the tool card so it never
+            // stays stuck showing "Streaming" while tools run or await approval.
+            finalize_active_assistant_entry(handle, events, None);
+
+            let call_id = msg
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("tool-unknown")
+                .to_owned();
+            let name = msg
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_owned();
+            let raw_input = msg.get("args").cloned().unwrap_or(Value::Null);
+            let now = Utc::now();
+            let state = ToolCallState {
+                call_id: call_id.clone(),
+                kind: infer_tool_kind(&name),
+                title: build_tool_title(&name, &raw_input),
+                name,
+                status: ToolCallStatus::Running,
+                raw_input,
+                output_preview: None,
+                output_full: None,
+                diff: None,
+                sandbox: None,
+                is_error: false,
+                started_at: now,
+                finished_at: None,
+                duration_ms: None,
+            };
+            handle.active_tools.lock().insert(call_id, state.clone());
+            upsert_pi_tool_timeline(handle, state.clone(), now);
+            emit_event(handle, events, HarnessEventKind::ToolCallStarted(state));
+        }
+        "tool_execution_update" => {
+            let call_id = msg
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("tool-unknown")
+                .to_owned();
+            let chunk = extract_tool_result_text(msg.get("partialResult"));
+            if !chunk.is_empty() {
+                emit_event(
+                    handle,
+                    events,
+                    HarnessEventKind::ToolCallOutputDelta { call_id, chunk },
+                );
+            }
+        }
+        "tool_execution_end" => {
+            let call_id = msg
+                .get("toolCallId")
+                .and_then(Value::as_str)
+                .unwrap_or("tool-unknown")
+                .to_owned();
+            let name = msg
+                .get("toolName")
+                .and_then(Value::as_str)
+                .unwrap_or("tool")
+                .to_owned();
+            let is_error = msg.get("isError").and_then(Value::as_bool).unwrap_or(false);
+            let now = Utc::now();
+            let output_text = extract_tool_result_text(msg.get("result"));
+            let output_preview = if output_text.is_empty() {
+                None
+            } else {
+                Some(truncate_preview(&output_text, 400))
+            };
+            let output_full = if output_text.is_empty() {
+                None
+            } else {
+                Some(output_text)
+            };
+
+            let diff = msg
+                .get("result")
+                .and_then(|r| r.get("details"))
+                .and_then(|d| d.get("patch").or_else(|| d.get("diff")))
+                .and_then(Value::as_str)
+                .and_then(|patch| parse_unified_diff(patch).into_iter().next());
+
+            let prev = handle.active_tools.lock().remove(&call_id);
+            let started_at = prev.as_ref().map(|p| p.started_at).unwrap_or(now);
+            let duration_ms = msg
+                .get("durationMs")
+                .and_then(Value::as_u64)
+                .or_else(|| (now - started_at).num_milliseconds().try_into().ok());
+
+            let finished = ToolCallState {
+                call_id,
+                kind: prev
+                    .as_ref()
+                    .map(|p| p.kind)
+                    .unwrap_or_else(|| infer_tool_kind(&name)),
+                title: prev.as_ref().and_then(|p| p.title.clone()),
+                name,
+                status: if is_error {
+                    ToolCallStatus::Failed
+                } else {
+                    ToolCallStatus::Completed
+                },
+                raw_input: prev.map(|p| p.raw_input).unwrap_or(Value::Null),
+                output_preview,
+                output_full,
+                diff: diff.clone(),
+                sandbox: None,
+                is_error,
+                started_at,
+                finished_at: Some(now),
+                duration_ms,
+            };
+
+            upsert_pi_tool_timeline(handle, finished.clone(), now);
+            if let Some(diff_file) = diff {
+                emit_event(handle, events, HarnessEventKind::DiffUpdated(diff_file));
+            }
+            emit_event(handle, events, HarnessEventKind::ToolCallFinished(finished));
+        }
+        "compaction_start" | "auto_compaction_start" => {
+            update_session_status(handle, events, SessionStatus::Compacting);
+            emit_event(handle, events, HarnessEventKind::CompactionStarted);
+        }
+        "compaction_end" | "auto_compaction_end" => {
+            handle.saw_compaction_end.store(true, Ordering::SeqCst);
+            let summary = msg
+                .get("result")
+                .and_then(|r| r.get("summary"))
+                .and_then(Value::as_str)
+                .or_else(|| msg.get("errorMessage").and_then(Value::as_str))
+                .unwrap_or("Context compacted")
+                .to_owned();
+            update_session_status(handle, events, SessionStatus::Idle);
+            emit_event(
+                handle,
+                events,
+                HarnessEventKind::CompactionFinished { summary },
+            );
+        }
+        "thinking_level_changed" => {
+            if let Some(level_str) = msg.get("level").and_then(Value::as_str) {
+                let updated = {
+                    let mut summary = handle.summary.write();
+                    summary.thinking_level = pi_to_thinking_level(level_str);
+                    summary.updated_at = Utc::now();
+                    summary.clone()
+                };
+                emit_event(
+                    handle,
+                    events,
+                    HarnessEventKind::SessionStateChanged(updated),
+                );
+            }
+        }
+        "session_info_changed" => {
+            if let Some(name) = msg.get("name").and_then(Value::as_str)
+                && !name.trim().is_empty()
+            {
+                let updated = {
+                    let mut summary = handle.summary.write();
+                    summary.title = name.to_owned();
+                    summary.updated_at = Utc::now();
+                    summary.clone()
+                };
+                emit_event(
+                    handle,
+                    events,
+                    HarnessEventKind::SessionStateChanged(updated),
+                );
+            }
+        }
+        "extension_error" => {
+            let message = msg
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("extension error")
+                .to_owned();
+            emit_event(
+                handle,
+                events,
+                HarnessEventKind::Error {
+                    code: "pi_extension_error".to_owned(),
+                    message,
+                    recoverable: true,
+                },
+            );
+        }
+        "auto_retry_start" => {
+            let attempt = msg.get("attempt").and_then(Value::as_u64).unwrap_or(1);
+            let max_attempts = msg.get("maxAttempts").and_then(Value::as_u64).unwrap_or(1);
+            let err_msg = msg
+                .get("errorMessage")
+                .and_then(Value::as_str)
+                .unwrap_or("retrying");
+            let entry = TimelineEntry {
+                id: Uuid::new_v4().to_string(),
+                session_id: handle.session_id.clone(),
+                parent_id: None,
+                timestamp: Utc::now(),
+                kind: TimelineEntryKind::SystemNotice {
+                    level: NoticeLevel::Warning,
+                    message: format!("Auto-retry {attempt}/{max_attempts}: {err_msg}"),
+                },
+            };
+            handle.timeline.write().push(entry.clone());
+            emit_event(handle, events, HarnessEventKind::TimelineAppended(entry));
+        }
+        _ => {}
+    }
+}
+
+fn handle_pi_extension_ui_request(
+    handle: &PiSessionHandle,
+    events: &broadcast::Sender<HarnessEvent>,
+    msg: &Value,
+) {
+    let id = msg
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+
+    match method {
+        "confirm" | "select" | "input" | "editor" => {
+            let kind = match method {
+                "confirm" => ApprovalKind::ExtensionConfirm,
+                "select" => ApprovalKind::ExtensionSelect,
+                _ => ApprovalKind::ExtensionInput,
+            };
+            let title = msg
+                .get("title")
+                .and_then(Value::as_str)
+                .unwrap_or("Confirmation Required")
+                .to_owned();
+            let description = msg
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| msg.get("prefill").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_owned();
+            let options: Vec<String> = msg
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let placeholder = msg
+                .get("placeholder")
+                .and_then(Value::as_str)
+                .or_else(|| msg.get("prefill").and_then(Value::as_str))
+                .map(str::to_owned);
+            let timeout_ms = msg.get("timeout").and_then(Value::as_u64);
+
+            handle.pending_approvals.lock().insert(
+                id.clone(),
+                PendingApprovalMeta {
+                    kind,
+                    options: options.clone(),
+                },
+            );
+
+            let req = ApprovalRequest {
+                id,
+                session_id: handle.session_id.clone(),
+                tool_call_id: None,
+                kind,
+                title,
+                description,
+                command_or_path: None,
+                diff_preview: None,
+                options,
+                placeholder,
+                timeout_ms,
+                created_at: Utc::now(),
+            };
+
+            let updated = {
+                let mut summary = handle.summary.write();
+                summary.pending_approval_count += 1;
+                summary.status = SessionStatus::AwaitingApproval;
+                summary.updated_at = Utc::now();
+                summary.clone()
+            };
+            emit_event(handle, events, HarnessEventKind::ApprovalRequested(req));
+            emit_event(
+                handle,
+                events,
+                HarnessEventKind::SessionStateChanged(updated),
+            );
+        }
+        "notify" => {
+            let level = match msg.get("notifyType").and_then(Value::as_str) {
+                Some("warning") => NoticeLevel::Warning,
+                Some("error") => NoticeLevel::Error,
+                _ => NoticeLevel::Info,
+            };
+            let message = msg
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let entry = TimelineEntry {
+                id,
+                session_id: handle.session_id.clone(),
+                parent_id: None,
+                timestamp: Utc::now(),
+                kind: TimelineEntryKind::SystemNotice { level, message },
+            };
+            handle.timeline.write().push(entry.clone());
+            emit_event(handle, events, HarnessEventKind::TimelineAppended(entry));
+        }
+        "setStatus" => {
+            if let Some(key) = msg.get("statusKey").and_then(Value::as_str) {
+                let text = msg
+                    .get("statusText")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                emit_event(
+                    handle,
+                    events,
+                    HarnessEventKind::ExtensionStatus {
+                        key: key.to_owned(),
+                        text,
+                    },
+                );
+            }
+        }
+        "setWidget" => {
+            if let Some(key) = msg.get("widgetKey").and_then(Value::as_str) {
+                let lines = msg.get("widgetLines").and_then(Value::as_array).map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                });
+                emit_event(
+                    handle,
+                    events,
+                    HarnessEventKind::ExtensionWidget {
+                        key: key.to_owned(),
+                        lines,
+                    },
+                );
+            }
+        }
+        "setTitle" => {
+            if let Some(title) = msg.get("title").and_then(Value::as_str) {
+                let updated = {
+                    let mut summary = handle.summary.write();
+                    summary.title = title.to_owned();
+                    summary.updated_at = Utc::now();
+                    summary.clone()
+                };
+                emit_event(
+                    handle,
+                    events,
+                    HarnessEventKind::SessionStateChanged(updated),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn ensure_active_assistant_entry(
+    handle: &PiSessionHandle,
+    events: &broadcast::Sender<HarnessEvent>,
+) -> String {
+    let mut guard = handle.active_assistant_entry.lock();
+    if let Some(existing) = guard.as_ref() {
+        return existing.clone();
+    }
+    let entry_id = Uuid::new_v4().to_string();
+    *guard = Some(entry_id.clone());
+    drop(guard);
+
+    let entry = TimelineEntry {
+        id: entry_id.clone(),
+        session_id: handle.session_id.clone(),
+        parent_id: None,
+        timestamp: Utc::now(),
+        kind: TimelineEntryKind::AssistantMessage {
+            text: String::new(),
+            thinking: None,
+            is_streaming: true,
+            model_id: handle.summary.read().model_id.clone(),
+            usage: None,
+        },
+    };
+    handle.timeline.write().push(entry.clone());
+    emit_event(handle, events, HarnessEventKind::TimelineAppended(entry));
+    entry_id
+}
+
+fn append_pi_assistant_text(handle: &PiSessionHandle, entry_id: &str, delta: &str) {
+    if let Some(entry) = handle
+        .timeline
+        .write()
+        .iter_mut()
+        .rev()
+        .find(|e| e.id == entry_id)
+        && let TimelineEntryKind::AssistantMessage { text, .. } = &mut entry.kind
+    {
+        text.push_str(delta);
+    }
+}
+
+fn append_pi_assistant_thinking(handle: &PiSessionHandle, entry_id: &str, delta: &str) {
+    if let Some(entry) = handle
+        .timeline
+        .write()
+        .iter_mut()
+        .rev()
+        .find(|e| e.id == entry_id)
+        && let TimelineEntryKind::AssistantMessage { thinking, .. } = &mut entry.kind
+    {
+        thinking.get_or_insert_with(String::new).push_str(delta);
+    }
+}
+
+fn finalize_active_assistant_entry(
+    handle: &PiSessionHandle,
+    events: &broadcast::Sender<HarnessEvent>,
+    message: Option<&Value>,
+) {
+    let Some(entry_id) = handle.active_assistant_entry.lock().take() else {
+        return;
+    };
+    let finalized = {
+        let mut timeline = handle.timeline.write();
+        timeline
+            .iter_mut()
+            .rev()
+            .find(|e| e.id == entry_id)
+            .map(|entry| {
+                if let TimelineEntryKind::AssistantMessage {
+                    text,
+                    thinking,
+                    is_streaming,
+                    ..
+                } = &mut entry.kind
+                {
+                    *is_streaming = false;
+                    if let Some(msg) = message {
+                        let full_text = extract_content_text(msg.get("content"));
+                        if !full_text.is_empty() && text.is_empty() {
+                            *text = full_text;
+                        }
+                        if thinking.is_none()
+                            && let Some(full_thought) = extract_thinking_text(msg.get("content"))
+                        {
+                            *thinking = Some(full_thought);
+                        }
+                    }
+                }
+                entry.clone()
+            })
+    };
+    if let Some(entry) = finalized {
+        emit_event(handle, events, HarnessEventKind::TimelineAppended(entry));
+    }
+}
+
+fn upsert_pi_tool_timeline(
+    handle: &PiSessionHandle,
+    state: ToolCallState,
+    timestamp: DateTime<Utc>,
+) {
+    let entry_id = format!("tool:{}", state.call_id);
+    let mut timeline = handle.timeline.write();
+    if let Some(existing) = timeline.iter_mut().rev().find(|e| e.id == entry_id) {
+        existing.timestamp = timestamp;
+        existing.kind = TimelineEntryKind::ToolCall(state);
+    } else {
+        timeline.push(TimelineEntry {
+            id: entry_id,
+            session_id: handle.session_id.clone(),
+            parent_id: None,
+            timestamp,
+            kind: TimelineEntryKind::ToolCall(state),
+        });
+    }
+}
+
+fn update_session_status(
+    handle: &PiSessionHandle,
+    events: &broadcast::Sender<HarnessEvent>,
+    status: SessionStatus,
+) {
+    let updated = {
+        let mut summary = handle.summary.write();
+        summary.status = status;
+        summary.updated_at = Utc::now();
+        summary.clone()
+    };
+    emit_event(
+        handle,
+        events,
+        HarnessEventKind::SessionStateChanged(updated),
+    );
+}
+
+fn emit_event(
+    handle: &PiSessionHandle,
+    events: &broadcast::Sender<HarnessEvent>,
+    kind: HarnessEventKind,
+) {
+    let _ = events.send(HarnessEvent {
+        session_id: handle.session_id.clone(),
+        harness: HarnessKind::Pi,
+        timestamp: Utc::now(),
+        kind,
+    });
+}
+
+fn parse_rpc_state(data: &Value) -> CoreResult<PiRpcState> {
+    let session_id = data
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or("pi-session")
+        .to_owned();
+    let model = data.get("model");
+    let provider = model
+        .and_then(|m| m.get("provider"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let model_id = model
+        .and_then(|m| m.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let context_window = model
+        .and_then(|m| m.get("contextWindow"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let thinking_level = data
+        .get("thinkingLevel")
+        .and_then(Value::as_str)
+        .map(pi_to_thinking_level)
+        .unwrap_or(ThinkingLevel::Medium);
+
+    Ok(PiRpcState {
+        session_id,
+        session_file: data
+            .get("sessionFile")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        session_name: data
+            .get("sessionName")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        provider,
+        model_id,
+        context_window,
+        thinking_level,
+        is_streaming: data
+            .get("isStreaming")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        is_compacting: data
+            .get("isCompacting")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        message_count: data
+            .get("messageCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize,
+        pending_message_count: data
+            .get("pendingMessageCount")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize,
+    })
+}
+
+fn parse_session_stats_budget(data: &Value, fallback_window: u64) -> ContextBudget {
+    let tokens = data.get("tokens");
+    let input_tokens = tokens
+        .and_then(|t| t.get("input"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output_tokens = tokens
+        .and_then(|t| t.get("output"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_read_tokens = tokens
+        .and_then(|t| t.get("cacheRead"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_write_tokens = tokens
+        .and_then(|t| t.get("cacheWrite"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total_tokens = tokens
+        .and_then(|t| t.get("total"))
+        .and_then(Value::as_u64)
+        .unwrap_or(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens);
+
+    let ctx_usage = data.get("contextUsage");
+    let used_tokens = ctx_usage
+        .and_then(|c| c.get("tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(total_tokens);
+    let max_tokens = ctx_usage
+        .and_then(|c| c.get("contextWindow"))
+        .and_then(Value::as_u64)
+        .unwrap_or(fallback_window);
+    let cost_usd = data.get("cost").and_then(Value::as_f64);
+
+    ContextBudget {
+        used_tokens,
+        max_tokens,
+        window_tokens: max_tokens,
+        system_tokens: 0,
+        history_tokens: input_tokens,
+        tool_output_tokens: 0,
+        image_tokens: 0,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        cost_usd,
+    }
+}
+
+fn parse_usage_budget(usage: &Value, fallback_window: u64) -> Option<ContextBudget> {
+    let input_tokens = usage.get("input").and_then(Value::as_u64).unwrap_or(0);
+    let output_tokens = usage.get("output").and_then(Value::as_u64).unwrap_or(0);
+    let cache_read_tokens = usage.get("cacheRead").and_then(Value::as_u64).unwrap_or(0);
+    let cache_write_tokens = usage.get("cacheWrite").and_then(Value::as_u64).unwrap_or(0);
+    let total = usage
+        .get("totalTokens")
+        .or_else(|| usage.get("total"))
+        .and_then(Value::as_u64)
+        .unwrap_or(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens);
+
+    if total == 0 && input_tokens == 0 && output_tokens == 0 {
+        return None;
+    }
+
+    let cost_usd = usage.get("cost").and_then(|c| {
+        c.get("total")
+            .and_then(Value::as_f64)
+            .or_else(|| c.as_f64())
+    });
+
+    Some(ContextBudget {
+        used_tokens: total,
+        max_tokens: fallback_window,
+        window_tokens: fallback_window,
+        system_tokens: 0,
+        history_tokens: input_tokens,
+        tool_output_tokens: 0,
+        image_tokens: 0,
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        cost_usd,
+    })
+}
+
+fn parse_pi_session_tree(data: &Value) -> SessionTree {
+    let active_leaf_id = data
+        .get("leafId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let raw_roots = data
+        .get("tree")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut active_branch_ids = HashSet::new();
+    if let Some(leaf) = &active_leaf_id {
+        for root in &raw_roots {
+            collect_active_branch_ids(root, leaf, &mut active_branch_ids);
+        }
+    }
+
+    let roots = raw_roots
+        .iter()
+        .filter_map(|node| {
+            convert_pi_tree_node(node, &active_branch_ids, active_leaf_id.as_deref())
+        })
+        .collect();
+
+    SessionTree {
+        roots,
+        active_leaf_id,
+    }
+}
+
+fn collect_active_branch_ids(node: &Value, leaf_id: &str, out: &mut HashSet<String>) -> bool {
+    let id = node
+        .get("entry")
+        .and_then(|e| e.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if id == leaf_id {
+        out.insert(id.to_owned());
+        return true;
+    }
+    if let Some(children) = node.get("children").and_then(Value::as_array) {
+        for child in children {
+            if collect_active_branch_ids(child, leaf_id, out) {
+                if !id.is_empty() {
+                    out.insert(id.to_owned());
+                }
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn convert_pi_tree_node(
+    node: &Value,
+    active_branch_ids: &HashSet<String>,
+    active_leaf_id: Option<&str>,
+) -> Option<SessionTreeNode> {
+    let entry = node.get("entry")?;
+    let entry_id = entry.get("id")?.as_str()?.to_owned();
+    let parent_id = entry
+        .get("parentId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let timestamp = entry
+        .get("timestamp")
+        .and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(Utc::now);
+    let entry_type = entry.get("type").and_then(Value::as_str).unwrap_or("entry");
+    let role = if entry_type == "message" {
+        entry
+            .get("message")
+            .and_then(|m| m.get("role"))
+            .and_then(Value::as_str)
+            .unwrap_or("message")
+            .to_owned()
+    } else {
+        entry_type.to_owned()
+    };
+    let preview = if entry_type == "message" {
+        truncate_preview(
+            &extract_content_text(entry.get("message").and_then(|m| m.get("content"))),
+            120,
+        )
+    } else if entry_type == "compaction" {
+        truncate_preview(
+            entry
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("Compaction"),
+            120,
+        )
+    } else {
+        entry_type.to_owned()
+    };
+    let label = node.get("label").and_then(Value::as_str).map(str::to_owned);
+
+    let children: Vec<SessionTreeNode> = node
+        .get("children")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|child| convert_pi_tree_node(child, active_branch_ids, active_leaf_id))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let is_leaf = children.is_empty() || active_leaf_id == Some(entry_id.as_str());
+    let is_active_branch = active_branch_ids.contains(&entry_id);
+
+    Some(SessionTreeNode {
+        entry_id,
+        parent_id,
+        role,
+        label,
+        preview,
+        timestamp,
+        is_active_branch,
+        is_leaf,
+        children,
+    })
+}
+
+fn pi_messages_to_timeline(session_id: &SessionId, msgs: &[Value]) -> Vec<TimelineEntry> {
+    let mut entries: Vec<TimelineEntry> = Vec::new();
+    let mut tool_index: HashMap<String, usize> = HashMap::new();
+
+    for (index, msg) in msgs.iter().enumerate() {
+        let Some(role) = msg.get("role").and_then(Value::as_str) else {
+            continue;
+        };
+        let now = Utc::now();
+        let id = msg
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("msg-{index}"));
+
+        match role {
+            "user" => {
+                let text = extract_content_text(msg.get("content"));
+                entries.push(TimelineEntry {
+                    id,
+                    session_id: session_id.clone(),
+                    parent_id: None,
+                    timestamp: now,
+                    kind: TimelineEntryKind::UserMessage {
+                        text,
+                        attachments: Vec::new(),
+                        mode: PromptMode::Normal,
+                    },
+                });
+            }
+            "assistant" => {
+                let text = extract_content_text(msg.get("content"));
+                let thinking = extract_thinking_text(msg.get("content"));
+                if !text.is_empty() || thinking.is_some() {
+                    entries.push(TimelineEntry {
+                        id,
+                        session_id: session_id.clone(),
+                        parent_id: None,
+                        timestamp: now,
+                        kind: TimelineEntryKind::AssistantMessage {
+                            text,
+                            thinking,
+                            is_streaming: false,
+                            model_id: msg.get("model").and_then(Value::as_str).map(str::to_owned),
+                            usage: msg.get("usage").and_then(|u| parse_usage_budget(u, 0)),
+                        },
+                    });
+                }
+                if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+                    for (tc_idx, block) in arr.iter().enumerate() {
+                        if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                            continue;
+                        }
+                        let call_id = block
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("tc-{index}-{tc_idx}"));
+                        let name = block
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("tool")
+                            .to_owned();
+                        let raw_input = block.get("arguments").cloned().unwrap_or(Value::Null);
+                        let tc_state = ToolCallState {
+                            call_id: call_id.clone(),
+                            kind: infer_tool_kind(&name),
+                            title: build_tool_title(&name, &raw_input),
+                            name,
+                            status: ToolCallStatus::Completed,
+                            raw_input,
+                            output_preview: None,
+                            output_full: None,
+                            diff: None,
+                            sandbox: None,
+                            is_error: false,
+                            started_at: now,
+                            finished_at: Some(now),
+                            duration_ms: None,
+                        };
+                        let pos = entries.len();
+                        tool_index.insert(call_id.clone(), pos);
+                        entries.push(TimelineEntry {
+                            id: format!("tool:{call_id}"),
+                            session_id: session_id.clone(),
+                            parent_id: None,
+                            timestamp: now,
+                            kind: TimelineEntryKind::ToolCall(tc_state),
+                        });
+                    }
+                }
+            }
+            "toolResult" => {
+                let call_id = msg
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let is_error = msg.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                let output_text = extract_tool_result_text(Some(msg));
+                let output_preview =
+                    (!output_text.is_empty()).then(|| truncate_preview(&output_text, 400));
+                let output_full = (!output_text.is_empty()).then_some(output_text);
+                let diff = msg
+                    .get("details")
+                    .and_then(|d| d.get("patch").or_else(|| d.get("diff")))
+                    .and_then(Value::as_str)
+                    .and_then(|patch| parse_unified_diff(patch).into_iter().next());
+
+                if let Some(&pos) = tool_index.get(&call_id)
+                    && let Some(TimelineEntry {
+                        kind: TimelineEntryKind::ToolCall(tc),
+                        ..
+                    }) = entries.get_mut(pos)
+                {
+                    tc.is_error = is_error;
+                    tc.status = if is_error {
+                        ToolCallStatus::Failed
+                    } else {
+                        ToolCallStatus::Completed
+                    };
+                    tc.output_preview = output_preview;
+                    tc.output_full = output_full;
+                    tc.diff = diff;
+                } else if !call_id.is_empty() {
+                    let name = msg
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tool")
+                        .to_owned();
+                    let pos = entries.len();
+                    tool_index.insert(call_id.clone(), pos);
+                    entries.push(TimelineEntry {
+                        id: format!("tool:{call_id}"),
+                        session_id: session_id.clone(),
+                        parent_id: None,
+                        timestamp: now,
+                        kind: TimelineEntryKind::ToolCall(ToolCallState {
+                            call_id,
+                            kind: infer_tool_kind(&name),
+                            title: None,
+                            name,
+                            status: if is_error {
+                                ToolCallStatus::Failed
+                            } else {
+                                ToolCallStatus::Completed
+                            },
+                            raw_input: Value::Null,
+                            output_preview,
+                            output_full,
+                            diff,
+                            sandbox: None,
+                            is_error,
+                            started_at: now,
+                            finished_at: Some(now),
+                            duration_ms: None,
+                        }),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    entries
+}
+
+pub(crate) fn thinking_level_to_pi(level: ThinkingLevel) -> &'static str {
+    match level {
+        ThinkingLevel::Off => "off",
+        ThinkingLevel::Minimal => "minimal",
+        ThinkingLevel::Low => "low",
+        ThinkingLevel::Medium => "medium",
+        ThinkingLevel::High => "high",
+        ThinkingLevel::XHigh => "xhigh",
+    }
+}
+
+pub(crate) fn pi_to_thinking_level(raw: &str) -> ThinkingLevel {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" => ThinkingLevel::Off,
+        "minimal" => ThinkingLevel::Minimal,
+        "low" => ThinkingLevel::Low,
+        "medium" => ThinkingLevel::Medium,
+        "high" => ThinkingLevel::High,
+        "xhigh" | "max" => ThinkingLevel::XHigh,
+        _ => ThinkingLevel::Medium,
+    }
+}
+
+pub(crate) fn infer_tool_kind(name: &str) -> ToolKind {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("mcp__") || lower.contains("mcp") {
+        ToolKind::Mcp
+    } else if lower.contains("bash")
+        || lower.contains("shell")
+        || lower.contains("exec")
+        || lower.contains("terminal")
+    {
+        ToolKind::Bash
+    } else if lower.contains("edit") || lower.contains("patch") || lower.contains("replace") {
+        ToolKind::Edit
+    } else if lower.contains("write") || lower.contains("create") {
+        ToolKind::Write
+    } else if lower.contains("read") || lower.contains("cat") || lower.contains("view") {
+        ToolKind::Read
+    } else if lower.contains("grep")
+        || lower.contains("find")
+        || lower.contains("glob")
+        || lower.contains("search")
+    {
+        ToolKind::Search
+    } else if lower.contains("web") || lower.contains("fetch") || lower.contains("http") {
+        ToolKind::Web
+    } else {
+        ToolKind::Other
+    }
+}
+
+pub(crate) fn build_tool_title(name: &str, args: &Value) -> Option<String> {
+    if let Some(cmd) = args.get("command").and_then(Value::as_str) {
+        return Some(format!("{name}: {}", truncate_preview(cmd, 80)));
+    }
+    if let Some(path) = args
+        .get("path")
+        .or_else(|| args.get("file_path"))
+        .and_then(Value::as_str)
+    {
+        return Some(format!("{name}: {path}"));
+    }
+    None
+}
+
+fn extract_content_text(content: Option<&Value>) -> String {
+    let Some(value) = content else {
+        return String::new();
+    };
+    if let Some(s) = value.as_str() {
+        return s.to_owned();
+    }
+    if let Some(arr) = value.as_array() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if item.get("type").and_then(Value::as_str) == Some("text")
+                && let Some(text) = item.get("text").and_then(Value::as_str)
+            {
+                parts.push(text);
+            }
+        }
+        return parts.join("");
+    }
+    String::new()
+}
+
+fn extract_thinking_text(content: Option<&Value>) -> Option<String> {
+    let arr = content?.as_array()?;
+    let mut parts = Vec::new();
+    for item in arr {
+        let ty = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if (ty == "thinking" || ty == "reasoning")
+            && let Some(text) = item
+                .get("thinking")
+                .or_else(|| item.get("text"))
+                .and_then(Value::as_str)
+        {
+            parts.push(text);
+        }
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n"))
+    }
+}
+
+fn extract_tool_result_text(result: Option<&Value>) -> String {
+    let Some(value) = result else {
+        return String::new();
+    };
+    if let Some(s) = value.as_str() {
+        return s.to_owned();
+    }
+    if let Some(content) = value.get("content") {
+        let text = extract_content_text(Some(content));
+        if !text.is_empty() {
+            return text;
+        }
+    }
+    if let Some(output) = value.get("output").and_then(Value::as_str) {
+        return output.to_owned();
+    }
+    String::new()
+}
+
+pub(crate) fn truncate_preview(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for (idx, ch) in text.chars().enumerate() {
+        if idx >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_mock_pi_script(name: &str) -> PathBuf {
+        let script_path = std::env::temp_dir().join(format!("{name}-{}.py", Uuid::new_v4()));
+        let script = r#"import json, sys, os
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+model = {"provider": "anthropic", "id": "claude-sonnet-4", "contextWindow": 200000}
+thinking = "medium"
+session_id = os.environ.get("AMAZME_SESSION_ID", "pi-mock-session")
+bridge_url = os.environ.get("AMAZME_BRIDGE_URL", "")
+bridge_token = os.environ.get("AMAZME_BRIDGE_TOKEN", "")
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    t = msg.get("type")
+    rid = msg.get("id")
+    if t == "get_state":
+        send({
+            "id": rid,
+            "type": "response",
+            "command": "get_state",
+            "success": True,
+            "data": {
+                "model": model,
+                "thinkingLevel": thinking,
+                "isStreaming": False,
+                "isCompacting": False,
+                "steeringMode": "all",
+                "followUpMode": "all",
+                "sessionId": session_id,
+                "sessionName": f"Mock Pi ({bool(bridge_url)}/{bool(bridge_token)})",
+                "autoCompactionEnabled": True,
+                "messageCount": 2,
+                "pendingMessageCount": 0,
+            }
+        })
+    elif t == "get_session_stats":
+        send({
+            "id": rid,
+            "type": "response",
+            "command": "get_session_stats",
+            "success": True,
+            "data": {
+                "sessionId": session_id,
+                "tokens": {"input": 1200, "output": 350, "cacheRead": 800, "cacheWrite": 100, "total": 2450},
+                "cost": 0.0123,
+                "contextUsage": {"tokens": 2450, "contextWindow": 200000, "percent": 1.225}
+            }
+        })
+    elif t == "prompt":
+        send({"id": rid, "type": "response", "command": "prompt", "success": True, "data": {"disposition": "started"}})
+        send({"type": "agent_start"})
+        send({"type": "message_start", "message": {"role": "assistant", "content": []}})
+        send({"type": "message_update", "usage": {"input": 100, "output": 10, "cacheRead": 50, "cacheWrite": 0, "totalTokens": 160}, "assistantMessageEvent": {"type": "thinking_delta", "contentIndex": 0, "delta": "Checking..."}})
+        send({"type": "message_update", "usage": {"input": 100, "output": 20, "cacheRead": 50, "cacheWrite": 0, "totalTokens": 170}, "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "Hello "}})
+        send({"type": "message_update", "usage": {"input": 100, "output": 30, "cacheRead": 50, "cacheWrite": 0, "totalTokens": 180}, "assistantMessageEvent": {"type": "text_delta", "contentIndex": 1, "delta": "from Pi!"}})
+        send({"type": "tool_execution_start", "toolCallId": "tc-1", "toolName": "bash", "args": {"command": "echo hi"}})
+        send({"type": "tool_execution_update", "toolCallId": "tc-1", "toolName": "bash", "args": {"command": "echo hi"}, "partialResult": {"content": [{"type": "text", "text": "hi\n"}]}})
+        send({"type": "extension_ui_request", "id": "ui-confirm-1", "method": "confirm", "title": "Approve bash?", "message": "Run echo hi"})
+    elif t == "extension_ui_response":
+        confirmed = msg.get("confirmed", False)
+        send({"type": "tool_execution_end", "toolCallId": "tc-1", "toolName": "bash", "result": {"content": [{"type": "text", "text": f"confirmed={confirmed}"}]}, "isError": not confirmed, "durationMs": 15})
+        send({"type": "agent_end", "messages": [], "willRetry": False})
+    elif t == "steer":
+        send({"id": rid, "type": "response", "command": "steer", "success": True, "data": {"disposition": "queued"}})
+    elif t == "follow_up":
+        send({"id": rid, "type": "response", "command": "follow_up", "success": True, "data": {"disposition": "queued"}})
+    elif t == "abort":
+        send({"id": rid, "type": "response", "command": "abort", "success": True})
+    elif t == "compact":
+        send({"type": "compaction_start", "reason": "manual"})
+        send({"type": "compaction_end", "reason": "manual", "result": {"summary": "Compacted 12 messages"}, "aborted": False, "willRetry": False})
+        send({"id": rid, "type": "response", "command": "compact", "success": True, "data": {"summary": "Compacted 12 messages"}})
+    elif t == "set_model":
+        model = {"provider": msg["provider"], "id": msg["modelId"], "contextWindow": 128000}
+        send({"id": rid, "type": "response", "command": "set_model", "success": True, "data": model})
+    elif t == "set_thinking_level":
+        thinking = msg["level"]
+        send({"id": rid, "type": "response", "command": "set_thinking_level", "success": True})
+    elif t == "get_tree":
+        send({
+            "id": rid,
+            "type": "response",
+            "command": "get_tree",
+            "success": True,
+            "data": {
+                "leafId": "e2",
+                "tree": [{
+                    "entry": {"type": "message", "id": "e1", "parentId": None, "timestamp": "2026-01-01T00:00:00Z", "message": {"role": "user", "content": "hi"}},
+                    "children": [{
+                        "entry": {"type": "message", "id": "e2", "parentId": "e1", "timestamp": "2026-01-01T00:00:01Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "hello"}]}},
+                        "children": []
+                    }]
+                }]
+            }
+        })
+    elif t == "get_fork_messages":
+        send({"id": rid, "type": "response", "command": "get_fork_messages", "success": True, "data": {"messages": [{"entryId": "e1", "text": "hi"}]}})
+    elif t == "fork":
+        send({"id": rid, "type": "response", "command": "fork", "success": True, "data": {"text": "hi", "cancelled": False}})
+"#;
+        std::fs::write(&script_path, script).expect("write mock pi script");
+        script_path
+    }
+
+    #[tokio::test]
+    async fn pi_rpc_driver_full_protocol_lifecycle() {
+        let script = write_mock_pi_script("mock-pi-rpc");
+        let python = which::which("python3").expect("python3 available");
+        let driver = PiRpcDriver::new(PiRpcConfig {
+            binary_path: python,
+            extra_args: vec![script.display().to_string()],
+            working_dir: None,
+            bridge_env: Some(BridgeEnv {
+                url: "http://127.0.0.1:19999".to_owned(),
+                token: "test-token".to_owned(),
+                session_id: None,
+            }),
+            rpc_timeout: Duration::from_secs(5),
+        });
+
+        let mut rx = driver.subscribe();
+        let summary = driver
+            .create_session(CreateSessionRequest::default())
+            .await
+            .expect("create pi session");
+        assert!(summary.title.contains("True/True"));
+        assert_eq!(summary.model_id.as_deref(), Some("claude-sonnet-4"));
+
+        // Stats -> ContextBudget
+        let budget = driver
+            .get_session_stats(&summary.id)
+            .await
+            .expect("get_session_stats");
+        assert_eq!(budget.used_tokens, 2450);
+        assert_eq!(budget.max_tokens, 200_000);
+        assert_eq!(budget.cache_read_tokens, 800);
+
+        // Prompt -> thinking + text deltas + tool call + approval roundtrip
+        driver
+            .send_prompt(
+                &summary.id,
+                PromptRequest {
+                    message: "Run echo hi".to_owned(),
+                    mode: PromptMode::Normal,
+                    attachments: Vec::new(),
+                    desktop_context: None,
+                },
+            )
+            .await
+            .expect("send prompt");
+
+        let mut got_thinking = String::new();
+        let mut got_text = String::new();
+        let mut got_tool_start = false;
+        let mut got_tool_delta = false;
+        let mut approval_id = None;
+
+        for _ in 0..25 {
+            let ev = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .expect("event before timeout")
+                .expect("event ok");
+            match ev.kind {
+                HarnessEventKind::ThinkingDelta { delta, .. } => got_thinking.push_str(&delta),
+                HarnessEventKind::TextDelta { delta, .. } => got_text.push_str(&delta),
+                HarnessEventKind::ToolCallStarted(tc) if tc.call_id == "tc-1" => {
+                    got_tool_start = true;
+                }
+                HarnessEventKind::ToolCallOutputDelta { call_id, .. } if call_id == "tc-1" => {
+                    got_tool_delta = true;
+                }
+                HarnessEventKind::ApprovalRequested(req) => {
+                    approval_id = Some(req.id);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(got_thinking, "Checking...");
+        assert_eq!(got_text, "Hello from Pi!");
+        assert!(got_tool_start);
+        assert!(got_tool_delta);
+        let req_id = approval_id.expect("received approval request");
+
+        // Respond to extension_ui_request -> tool_execution_end arrives.
+        driver
+            .respond_approval(
+                &summary.id,
+                ApprovalDecision {
+                    request_id: req_id,
+                    outcome: ApprovalOutcome::ApproveOnce,
+                },
+            )
+            .await
+            .expect("respond approval");
+
+        let mut tool_finished = false;
+        for _ in 0..10 {
+            let ev = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .expect("finish event")
+                .expect("event ok");
+            if let HarnessEventKind::ToolCallFinished(tc) = ev.kind
+                && tc.call_id == "tc-1"
+            {
+                assert_eq!(tc.status, ToolCallStatus::Completed);
+                assert_eq!(tc.output_full.as_deref(), Some("confirmed=True"));
+                tool_finished = true;
+                break;
+            }
+        }
+        assert!(tool_finished);
+
+        // Steer, follow-up, abort, compact, set_model, set_thinking_level, tree & fork
+        driver
+            .send_prompt(
+                &summary.id,
+                PromptRequest {
+                    message: "steer now".to_owned(),
+                    mode: PromptMode::Steer,
+                    ..PromptRequest::default()
+                },
+            )
+            .await
+            .expect("steer");
+        driver
+            .send_prompt(
+                &summary.id,
+                PromptRequest {
+                    message: "follow up".to_owned(),
+                    mode: PromptMode::FollowUp,
+                    ..PromptRequest::default()
+                },
+            )
+            .await
+            .expect("follow_up");
+        driver.abort(&summary.id).await.expect("abort");
+        driver
+            .compact_session(&summary.id, Some("keep code"))
+            .await
+            .expect("compact");
+        driver
+            .set_model(&summary.id, "openai", "gpt-5")
+            .await
+            .expect("set_model");
+        driver
+            .set_thinking_level(&summary.id, ThinkingLevel::High)
+            .await
+            .expect("set_thinking_level");
+
+        let tree = driver
+            .get_session_tree(&summary.id)
+            .await
+            .expect("get_tree");
+        assert_eq!(tree.active_leaf_id.as_deref(), Some("e2"));
+        assert_eq!(tree.roots.len(), 1);
+        assert!(tree.roots[0].is_active_branch);
+
+        let fork_msgs = driver
+            .get_fork_messages(&summary.id)
+            .await
+            .expect("get_fork_messages");
+        assert_eq!(fork_msgs.len(), 1);
+        assert_eq!(fork_msgs[0].entry_id, "e1");
+
+        let forked = driver
+            .fork_session(&summary.id, "e1")
+            .await
+            .expect("fork_session");
+        assert_eq!(forked.thinking_level, ThinkingLevel::High);
+
+        driver
+            .close_session(&summary.id)
+            .await
+            .expect("close session");
+        let _ = std::fs::remove_file(script);
+    }
+
+    #[tokio::test]
+    async fn real_pi_binary_get_state_handshake_if_installed() {
+        let Some(pi_path) = dirs::home_dir()
+            .map(|h| h.join(".local/bin/pi"))
+            .filter(|p| p.is_file())
+            .or_else(|| which::which("pi").ok())
+        else {
+            return;
+        };
+
+        let driver = PiRpcDriver::new(PiRpcConfig {
+            binary_path: pi_path,
+            extra_args: vec!["--no-session".to_owned()],
+            working_dir: Some(std::env::temp_dir()),
+            bridge_env: None,
+            rpc_timeout: Duration::from_secs(15),
+        });
+
+        let summary = driver
+            .create_session(CreateSessionRequest {
+                workspace_path: Some(std::env::temp_dir()),
+                ..CreateSessionRequest::default()
+            })
+            .await
+            .expect("real pi --mode rpc get_state handshake should succeed");
+        assert!(!summary.id.as_str().is_empty());
+
+        let state = driver
+            .get_state(&summary.id)
+            .await
+            .expect("real pi get_state succeeds");
+        assert!(!state.session_id.is_empty());
+
+        driver
+            .close_session(&summary.id)
+            .await
+            .expect("real pi child process shuts down cleanly");
+    }
+
+    #[tokio::test]
+    async fn pi_rpc_handles_details_patch_message_end_dedup_compact_and_select_cancel() {
+        let script_path =
+            std::env::temp_dir().join(format!("mock-pi-regression-{}.py", Uuid::new_v4()));
+        let script = r#"import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    t = msg.get("type")
+    rid = msg.get("id")
+    if t == "get_state":
+        send({"id": rid, "type": "response", "command": "get_state", "success": True, "data": {
+            "model": {"provider": "anthropic", "id": "claude-sonnet-4", "contextWindow": 200000},
+            "thinkingLevel": "medium", "isStreaming": False, "isCompacting": False,
+            "sessionId": "pi-reg-1", "sessionName": "Regression", "messageCount": 1, "pendingMessageCount": 0
+        }})
+    elif t == "get_available_models":
+        send({"id": rid, "type": "response", "command": "get_available_models", "success": True, "data": {
+            "models": [
+                {"provider": "anthropic", "id": "claude-sonnet-4", "name": "Claude Sonnet 4"},
+                {"provider": "deepseek", "id": "deepseek-reasoner", "name": "DeepSeek Reasoner"}
+            ]
+        }})
+    elif t == "prompt":
+        send({"id": rid, "type": "response", "command": "prompt", "success": True})
+        send({"type": "agent_start"})
+        send({"type": "message_start", "message": {"role": "assistant", "content": []}})
+        send({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "Editing file..."}})
+        send({"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": "Editing file..."}]}})
+        send({"type": "message_update", "assistantMessageEvent": {"type": "done"}})
+        send({"type": "tool_execution_start", "toolCallId": "tc-edit", "toolName": "edit", "args": {"path": "src/app.rs"}})
+        send({"type": "extension_ui_request", "id": "sel-1", "method": "select", "title": "Choose mode", "options": ["Fast", "Safe"]})
+    elif t == "extension_ui_response":
+        was_cancelled = bool(msg.get("cancelled"))
+        patch = "diff --git a/src/app.rs b/src/app.rs\n--- a/src/app.rs\n+++ b/src/app.rs\n@@ -1,1 +1,2 @@\n fn main() {}\n+fn extra() {}\n"
+        send({
+            "type": "tool_execution_end",
+            "toolCallId": "tc-edit",
+            "toolName": "edit",
+            "isError": False,
+            "result": {
+                "content": [{"type": "text", "text": f"cancelled={was_cancelled}"}],
+                "details": {
+                    "diff": "1   fn main() {}\n2 + fn extra() {}",
+                    "patch": patch
+                }
+            }
+        })
+        send({"type": "agent_end", "messages": []})
+    elif t == "compact":
+        send({"type": "compaction_start", "reason": "manual"})
+        send({"type": "compaction_end", "reason": "manual", "result": {"summary": "Trimmed once"}})
+        send({"id": rid, "type": "response", "command": "compact", "success": True, "data": {"summary": "Trimmed once"}})
+    elif t == "get_messages":
+        send({"id": rid, "type": "response", "command": "get_messages", "success": True, "data": {"messages": [
+            {"role": "user", "content": "Edit app.rs"},
+            {"role": "assistant", "content": [
+                {"type": "text", "text": "Editing file..."},
+                {"type": "toolCall", "id": "tc-edit", "name": "edit", "arguments": {"path": "src/app.rs"}}
+            ]},
+            {"role": "toolResult", "toolCallId": "tc-edit", "toolName": "edit", "isError": False, "content": [{"type": "text", "text": "ok"}]}
+        ]}})
+"#;
+        std::fs::write(&script_path, script).expect("write regression mock pi");
+        let python = which::which("python3").expect("python3 available");
+        let driver = PiRpcDriver::new(PiRpcConfig {
+            binary_path: python,
+            extra_args: vec![script_path.display().to_string()],
+            working_dir: None,
+            bridge_env: None,
+            rpc_timeout: Duration::from_secs(5),
+        });
+
+        let mut rx = driver.subscribe();
+        let summary = driver
+            .create_session(CreateSessionRequest::default())
+            .await
+            .expect("create session");
+
+        // H8: get_available_models
+        let models = driver
+            .get_available_models(&summary.id)
+            .await
+            .expect("get_available_models");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[1].1, "deepseek-reasoner");
+
+        // Send prompt
+        driver
+            .send_prompt(
+                &summary.id,
+                PromptRequest {
+                    message: "Edit app.rs".to_owned(),
+                    ..PromptRequest::default()
+                },
+            )
+            .await
+            .expect("send prompt");
+
+        // H14: verify message_end emitted finalized AssistantMessage (is_streaming = false) BEFORE approval!
+        let mut saw_finalized_assistant = false;
+        let mut select_req_id = None;
+        for _ in 0..20 {
+            let ev = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .expect("event")
+                .expect("ok");
+            match ev.kind {
+                HarnessEventKind::TimelineAppended(entry) => {
+                    if let TimelineEntryKind::AssistantMessage {
+                        text,
+                        is_streaming: false,
+                        ..
+                    } = entry.kind
+                        && text == "Editing file..."
+                    {
+                        saw_finalized_assistant = true;
+                    }
+                }
+                HarnessEventKind::ApprovalRequested(req) => {
+                    assert_eq!(req.kind, ApprovalKind::ExtensionSelect);
+                    select_req_id = Some(req.id);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            saw_finalized_assistant,
+            "message_end must finalize assistant message before tool/approval"
+        );
+
+        // M11: Deny on ExtensionSelect must send cancelled: true
+        driver
+            .respond_approval(
+                &summary.id,
+                ApprovalDecision {
+                    request_id: select_req_id.expect("select req id"),
+                    outcome: ApprovalOutcome::Deny { reason: None },
+                },
+            )
+            .await
+            .expect("deny select");
+
+        // H12: verify result.details.patch was parsed into DiffUpdated & ToolCallFinished.diff
+        let mut saw_patch_diff = false;
+        let mut saw_cancelled_reply = false;
+        for _ in 0..15 {
+            let ev = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .expect("event")
+                .expect("ok");
+            match ev.kind {
+                HarnessEventKind::DiffUpdated(df) if df.path == "src/app.rs" => {
+                    assert_eq!(df.additions, 1);
+                    saw_patch_diff = true;
+                }
+                HarnessEventKind::ToolCallFinished(tc) if tc.call_id == "tc-edit" => {
+                    assert_eq!(tc.output_full.as_deref(), Some("cancelled=True"));
+                    assert!(tc.diff.is_some());
+                    saw_cancelled_reply = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_patch_diff, "details.patch must be parsed");
+        assert!(
+            saw_cancelled_reply,
+            "ExtensionSelect Deny must send cancelled: true"
+        );
+
+        // H7: compact_session must emit CompactionFinished ONCE (not twice!)
+        driver
+            .compact_session(&summary.id, None)
+            .await
+            .expect("compact");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut compaction_finished_count = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev.kind, HarnessEventKind::CompactionFinished { .. }) {
+                compaction_finished_count += 1;
+            }
+        }
+        assert_eq!(
+            compaction_finished_count, 1,
+            "CompactionFinished must be emitted exactly once"
+        );
+
+        // H14: load_session returns populated user, assistant, AND tool call entries without phantom bubbles
+        let snap = driver
+            .load_session(&summary.id)
+            .await
+            .expect("load_session");
+        assert_eq!(snap.entries.len(), 3);
+        assert!(snap.entries.iter().any(|e| matches!(
+            &e.kind,
+            TimelineEntryKind::ToolCall(tc)
+                if tc.call_id == "tc-edit" && tc.output_full.as_deref() == Some("ok")
+        )));
+        assert!(!snap.entries.iter().any(|e| matches!(
+            &e.kind,
+            TimelineEntryKind::AssistantMessage { text, is_streaming: true, .. } if text.is_empty()
+        )));
+
+        driver.close_session(&summary.id).await.expect("close");
+        let _ = std::fs::remove_file(script_path);
+    }
+}
