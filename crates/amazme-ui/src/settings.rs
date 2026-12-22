@@ -31,7 +31,8 @@ use crate::i18n::{
 };
 use crate::terminal::TerminalBridgeEnv;
 use crate::theme::{
-    CockpitPalette, MONO_FONT_FAMILY, harness_badge_colors, harness_short_label, palette,
+    CockpitPalette, FONT_SIZE_CODE, FONT_SIZE_HEADING, FONT_SIZE_META, FONT_SIZE_TITLE,
+    FONT_SIZE_UI, MONO_FONT_FAMILY, harness_badge_colors, harness_short_label, palette,
 };
 
 /// Callbacks wired from `CockpitView` into [`SettingsView`].
@@ -291,6 +292,7 @@ impl SettingsView {
 
     fn render_general_tab(&self, p: &CockpitPalette, cx: &mut Context<Self>) -> impl IntoElement {
         let t = strings(self.locale);
+        let locale = self.locale;
         let cur_lang = self.preferences.language;
         let cur_theme = self.preferences.theme_mode;
         let send_enter = self.preferences.send_on_enter;
@@ -302,7 +304,7 @@ impl SettingsView {
                 t.settings_language_label,
                 t.settings_language_desc,
                 p,
-                h_flex().gap_1p5().children(
+                h_flex().gap_1p5().flex_wrap().children(
                     [
                         (LanguagePreference::Auto, t.settings_lang_auto),
                         (LanguagePreference::ZhCn, t.settings_lang_zh),
@@ -312,20 +314,19 @@ impl SettingsView {
                     .enumerate()
                     .map(|(idx, (lang, label))| {
                         let active = cur_lang == lang;
-                        let btn = Button::new(("settings-lang", idx))
-                            .xsmall()
-                            .label(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        settings_option_button(
+                            ("settings-lang", idx),
+                            label,
+                            active,
+                            false,
+                            p,
+                            cx.listener(move |this, _, window, cx| {
                                 let mut next = this.preferences.clone();
                                 next.language = lang;
                                 this.preferences = next.clone();
                                 this.emit_prefs(next, window, cx);
-                            }));
-                        if active {
-                            btn.primary()
-                        } else {
-                            btn.secondary()
-                        }
+                            }),
+                        )
                     }),
                 ),
             ))
@@ -333,7 +334,7 @@ impl SettingsView {
                 t.settings_theme_label,
                 t.settings_theme_desc,
                 p,
-                h_flex().gap_1p5().children(
+                h_flex().gap_1p5().flex_wrap().children(
                     [
                         (ThemePreference::System, t.settings_theme_system),
                         (ThemePreference::Light, t.settings_theme_light),
@@ -343,20 +344,19 @@ impl SettingsView {
                     .enumerate()
                     .map(|(idx, (pref, label))| {
                         let active = cur_theme == pref;
-                        let btn = Button::new(("settings-theme", idx))
-                            .xsmall()
-                            .label(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                        settings_option_button(
+                            ("settings-theme", idx),
+                            label,
+                            active,
+                            false,
+                            p,
+                            cx.listener(move |this, _, window, cx| {
                                 let mut next = this.preferences.clone();
                                 next.theme_mode = pref;
                                 this.preferences = next.clone();
                                 this.emit_prefs(next, window, cx);
-                            }));
-                        if active {
-                            btn.primary()
-                        } else {
-                            btn.secondary()
-                        }
+                            }),
+                        )
                     }),
                 ),
             ))
@@ -366,76 +366,248 @@ impl SettingsView {
                 p,
                 h_flex()
                     .gap_1p5()
-                    .child({
-                        let btn = Button::new("settings-send-enter")
-                            .xsmall()
-                            .label(t.settings_send_enter)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let mut next = this.preferences.clone();
-                                next.send_on_enter = true;
-                                this.preferences = next.clone();
-                                this.emit_prefs(next, window, cx);
-                            }));
-                        if send_enter {
-                            btn.primary()
-                        } else {
-                            btn.secondary()
-                        }
-                    })
-                    .child({
-                        let btn = Button::new("settings-send-cmd-enter")
-                            .xsmall()
-                            .label(t.settings_send_cmd_enter)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let mut next = this.preferences.clone();
-                                next.send_on_enter = false;
-                                this.preferences = next.clone();
-                                this.emit_prefs(next, window, cx);
-                            }));
-                        if !send_enter {
-                            btn.primary()
-                        } else {
-                            btn.secondary()
-                        }
-                    }),
+                    .flex_wrap()
+                    .child(settings_option_button(
+                        "settings-send-enter",
+                        t.settings_send_enter,
+                        send_enter,
+                        false,
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            let mut next = this.preferences.clone();
+                            next.send_on_enter = true;
+                            this.preferences = next.clone();
+                            this.emit_prefs(next, window, cx);
+                        }),
+                    ))
+                    .child(settings_option_button(
+                        "settings-send-cmd-enter",
+                        t.settings_send_cmd_enter,
+                        !send_enter,
+                        false,
+                        p,
+                        cx.listener(|this, _, window, cx| {
+                            let mut next = this.preferences.clone();
+                            next.send_on_enter = false;
+                            this.preferences = next.clone();
+                            this.emit_prefs(next, window, cx);
+                        }),
+                    )),
             ))
-            .child(settings_row_card(
-                t.settings_approval_label,
-                t.settings_approval_desc,
-                p,
-                h_flex().gap_1p5().flex_wrap().children(
-                    [
-                        ApprovalModePreset::Ask,
-                        ApprovalModePreset::AutoEdit,
-                        ApprovalModePreset::ReadOnly,
-                        ApprovalModePreset::FullAuto,
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(idx, mode)| {
-                        let active = cur_approval == mode;
-                        let (label, _) = approval_mode_label(mode, t);
-                        let btn = Button::new(("settings-approval-mode", idx))
-                            .xsmall()
-                            .label(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let mut next = this.preferences.clone();
-                                next.approval_mode = mode;
-                                this.preferences = next.clone();
-                                this.emit_prefs(next, window, cx);
-                            }));
-                        if active {
-                            if mode == ApprovalModePreset::FullAuto {
-                                btn.danger()
-                            } else {
-                                btn.primary()
-                            }
-                        } else {
-                            btn.secondary()
-                        }
-                    }),
-                ),
-            ))
+            .child(
+                // Default permission mode selector + structured 4-mode impact guide
+                v_flex()
+                    .p_3p5()
+                    .gap_3()
+                    .rounded_lg()
+                    .bg(p.card_bg)
+                    .border_1()
+                    .border_color(p.border)
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_x_4()
+                            .gap_y_2p5()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .min_w(px(180.))
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_SIZE_UI))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.fg)
+                                            .child(t.settings_approval_label),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_SIZE_META))
+                                            .text_color(p.fg_muted)
+                                            .child(t.settings_approval_desc),
+                                    ),
+                            )
+                            .child(
+                                h_flex().gap_1p5().flex_wrap().children(
+                                    [
+                                        ApprovalModePreset::Ask,
+                                        ApprovalModePreset::AutoEdit,
+                                        ApprovalModePreset::ReadOnly,
+                                        ApprovalModePreset::FullAuto,
+                                    ]
+                                    .into_iter()
+                                    .enumerate()
+                                    .map(|(idx, mode)| {
+                                        let active = cur_approval == mode;
+                                        let (label, _) = approval_mode_label(mode, t);
+                                        settings_option_button(
+                                            ("settings-approval-mode", idx),
+                                            label,
+                                            active,
+                                            mode == ApprovalModePreset::FullAuto,
+                                            p,
+                                            cx.listener(move |this, _, window, cx| {
+                                                let mut next = this.preferences.clone();
+                                                next.approval_mode = mode;
+                                                this.preferences = next.clone();
+                                                this.emit_prefs(next, window, cx);
+                                            }),
+                                        )
+                                    }),
+                                ),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .pt_2p5()
+                            .gap_1p5()
+                            .border_t_1()
+                            .border_color(p.border_subtle)
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SIZE_META))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.fg_secondary)
+                                    .child(match locale {
+                                        ResolvedLocale::ZhCn => "权限模式对比与影响说明",
+                                        ResolvedLocale::EnUs => "Permission Mode Scope & Impact",
+                                    }),
+                            )
+                            .children(
+                                [
+                                    ApprovalModePreset::Ask,
+                                    ApprovalModePreset::AutoEdit,
+                                    ApprovalModePreset::ReadOnly,
+                                    ApprovalModePreset::FullAuto,
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(idx, mode)| {
+                                    let active = cur_approval == mode;
+                                    let is_full_auto = mode == ApprovalModePreset::FullAuto;
+                                    let (label, _) = approval_mode_label(mode, t);
+                                    let (scope_tag, impact_desc) =
+                                        permission_mode_impact_guide(mode, locale);
+                                    let row_bg = if active {
+                                        if is_full_auto {
+                                            p.danger_bg
+                                        } else {
+                                            p.accent_soft
+                                        }
+                                    } else {
+                                        p.sidebar_bg
+                                    };
+                                    let row_border = if active {
+                                        if is_full_auto {
+                                            p.danger_border
+                                        } else {
+                                            p.accent_border
+                                        }
+                                    } else {
+                                        p.border_subtle
+                                    };
+                                    let active_badge = match locale {
+                                        ResolvedLocale::ZhCn => "当前",
+                                        ResolvedLocale::EnUs => "Active",
+                                    };
+
+                                    v_flex()
+                                        .id(("settings-approval-guide", idx))
+                                        .cursor_pointer()
+                                        .px_2p5()
+                                        .py_2()
+                                        .gap_1()
+                                        .rounded_md()
+                                        .bg(row_bg)
+                                        .border_1()
+                                        .border_color(row_border)
+                                        .hover(|s| if active { s } else { s.bg(p.card_hover_bg) })
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            if this.preferences.approval_mode != mode {
+                                                let mut next = this.preferences.clone();
+                                                next.approval_mode = mode;
+                                                this.preferences = next.clone();
+                                                this.emit_prefs(next, window, cx);
+                                            }
+                                        }))
+                                        .child(
+                                            h_flex()
+                                                .flex_wrap()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_2()
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .when(is_full_auto, |row| {
+                                                            row.child(
+                                                                Icon::new(IconName::TriangleAlert)
+                                                                    .xsmall()
+                                                                    .text_color(p.danger_fg),
+                                                            )
+                                                        })
+                                                        .child(
+                                                            div()
+                                                                .text_size(px(FONT_SIZE_UI))
+                                                                .font_weight(FontWeight::SEMIBOLD)
+                                                                .text_color(
+                                                                    if is_full_auto && active {
+                                                                        p.danger_fg
+                                                                    } else {
+                                                                        p.fg
+                                                                    },
+                                                                )
+                                                                .child(label),
+                                                        )
+                                                        .when(active, |row| {
+                                                            row.child(
+                                                                div()
+                                                                    .px_1p5()
+                                                                    .py(px(1.))
+                                                                    .rounded_sm()
+                                                                    .bg(if is_full_auto {
+                                                                        p.danger_fg
+                                                                    } else {
+                                                                        p.primary_btn_bg
+                                                                    })
+                                                                    .text_size(px(11.))
+                                                                    .font_weight(
+                                                                        FontWeight::SEMIBOLD,
+                                                                    )
+                                                                    .text_color(p.primary_btn_fg)
+                                                                    .child(active_badge),
+                                                            )
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(FONT_SIZE_META))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(if is_full_auto {
+                                                            p.danger_fg
+                                                        } else {
+                                                            p.fg_muted
+                                                        })
+                                                        .child(scope_tag),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(FONT_SIZE_META))
+                                                .text_color(if active {
+                                                    p.fg_secondary
+                                                } else {
+                                                    p.fg_muted
+                                                })
+                                                .child(impact_desc),
+                                        )
+                                }),
+                            ),
+                    ),
+            )
     }
 
     fn render_providers_tab(&self, p: &CockpitPalette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -453,7 +625,7 @@ impl SettingsView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FONT_SIZE_HEADING))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.fg)
                                     .child(t.settings_providers_heading),
@@ -527,7 +699,7 @@ impl SettingsView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_xs()
+                                                            .text_size(px(FONT_SIZE_UI))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(p.fg)
                                                             .child(prov.display_name.clone()),
@@ -542,7 +714,7 @@ impl SettingsView {
                                                             } else {
                                                                 p.selected_bg
                                                             })
-                                                            .text_xs()
+                                                            .text_size(px(FONT_SIZE_META))
                                                             .text_color(if prov.configured {
                                                                 p.success_fg
                                                             } else {
@@ -556,7 +728,7 @@ impl SettingsView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_xs()
+                                                            .text_size(px(FONT_SIZE_META))
                                                             .text_color(p.fg_muted)
                                                             .child(format_model_count(
                                                                 prov.model_count,
@@ -685,19 +857,18 @@ impl SettingsView {
                                                                             },
                                                                         )),
                                                                 )
-                                                                .child(
-                                                                    Button::new(("prov-save", idx))
-                                                                        .primary()
-                                                                        .xsmall()
-                                                                        .label(t.common_save)
-                                                                        .on_click(cx.listener(
-                                                                            |this, _, window, cx| {
-                                                                                this.save_provider_edit(
-                                                                                    false, window, cx,
-                                                                                );
-                                                                            },
-                                                                        )),
-                                                                ),
+                                                                .child(settings_primary_button(
+                                                                    ("prov-save", idx),
+                                                                    t.common_save,
+                                                                    p,
+                                                                    cx.listener(
+                                                                        |this, _, window, cx| {
+                                                                            this.save_provider_edit(
+                                                                                false, window, cx,
+                                                                            );
+                                                                        },
+                                                                    ),
+                                                                )),
                                                         ),
                                                 ),
                                         )
@@ -712,7 +883,7 @@ impl SettingsView {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FONT_SIZE_HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.fg)
                             .child(t.settings_default_models_heading),
@@ -1036,7 +1207,7 @@ impl SettingsView {
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FONT_SIZE_HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.fg)
                             .child(t.settings_favorite_models_heading),
@@ -1114,7 +1285,7 @@ impl SettingsView {
                     .justify_between()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FONT_SIZE_HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.fg)
                             .child(t.settings_harnesses_heading),
@@ -1191,7 +1362,7 @@ impl SettingsView {
                                                     )
                                                     .child(
                                                         div()
-                                                            .text_xs()
+                                                            .text_size(px(FONT_SIZE_UI))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(p.fg)
                                                             .child(h.display_name.clone()),
@@ -1378,19 +1549,14 @@ impl SettingsView {
                                                                 },
                                                             )),
                                                     )
-                                                    .child(
-                                                        Button::new(("harness-save", idx))
-                                                            .primary()
-                                                            .xsmall()
-                                                            .label(t.common_save)
-                                                            .on_click(cx.listener(
-                                                                |this, _, window, cx| {
-                                                                    this.save_harness_edit(
-                                                                        window, cx,
-                                                                    );
-                                                                },
-                                                            )),
-                                                    ),
+                                                    .child(settings_primary_button(
+                                                        ("harness-save", idx),
+                                                        t.common_save,
+                                                        p,
+                                                        cx.listener(|this, _, window, cx| {
+                                                            this.save_harness_edit(window, cx);
+                                                        }),
+                                                    )),
                                             ),
                                     ),
                             )
@@ -1449,14 +1615,14 @@ impl SettingsView {
                     .border_color(p.border)
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FONT_SIZE_HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.fg)
                             .child(t.settings_bridge_heading),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FONT_SIZE_META))
                             .text_color(p.fg_muted)
                             .child(t.settings_bridge_desc),
                     )
@@ -1478,7 +1644,7 @@ impl SettingsView {
                                     .border_1()
                                     .border_color(p.border_subtle)
                                     .font_family(MONO_FONT_FAMILY)
-                                    .text_xs()
+                                    .text_size(px(FONT_SIZE_CODE))
                                     .text_color(p.fg_secondary)
                                     .child(format!("AMAZME_BRIDGE_URL={}", env.url)),
                             )
@@ -1519,7 +1685,7 @@ impl SettingsView {
                     .border_color(p.border)
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FONT_SIZE_HEADING))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.fg)
                             .child(t.settings_shortcuts_heading),
@@ -1532,7 +1698,7 @@ impl SettingsView {
                                     .items_center()
                                     .justify_between()
                                     .py_0p5()
-                                    .text_xs()
+                                    .text_size(px(FONT_SIZE_UI))
                                     .child(
                                         div().text_color(p.fg_secondary).child((*desc).to_owned()),
                                     )
@@ -1543,8 +1709,9 @@ impl SettingsView {
                                             .rounded_sm()
                                             .bg(p.selected_bg)
                                             .border_1()
-                                            .border_color(p.border_subtle)
+                                            .border_color(p.border)
                                             .font_family(MONO_FONT_FAMILY)
+                                            .text_size(px(FONT_SIZE_META))
                                             .text_color(p.fg)
                                             .child((*key).to_owned()),
                                     )
@@ -1554,6 +1721,115 @@ impl SettingsView {
     }
 }
 
+/// Structured bilingual `(scope_tag, impact_description)` guide for each [`ApprovalModePreset`].
+pub(crate) fn permission_mode_impact_guide(
+    mode: ApprovalModePreset,
+    locale: ResolvedLocale,
+) -> (&'static str, &'static str) {
+    match (mode, locale) {
+        (ApprovalModePreset::Ask, ResolvedLocale::ZhCn) => (
+            "推荐 · 读写与命令均审批",
+            "读取与代码检索自动放行；文件写入与终端命令均需逐次确认，兼顾灵活性与仓库安全。",
+        ),
+        (ApprovalModePreset::Ask, ResolvedLocale::EnUs) => (
+            "Recommended · Prompts for edits & shell",
+            "Reads and searches run freely; every file edit and shell command asks for confirmation first.",
+        ),
+        (ApprovalModePreset::AutoEdit, ResolvedLocale::ZhCn) => (
+            "中等 · 自动改码，命令仍审批",
+            "自动放行工作区内的文件修改，但执行终端命令与高风险操作仍需人工批准，适合高频迭代。",
+        ),
+        (ApprovalModePreset::AutoEdit, ResolvedLocale::EnUs) => (
+            "Balanced · Auto file edits, shell asks",
+            "Applies workspace file edits automatically while still requiring approval before running shell commands.",
+        ),
+        (ApprovalModePreset::ReadOnly, ResolvedLocale::ZhCn) => (
+            "最严 · 禁止写入与命令",
+            "仅允许阅读、搜索与分析，拦截全部文件写入和终端命令，适合代码审查与只读排查。",
+        ),
+        (ApprovalModePreset::ReadOnly, ResolvedLocale::EnUs) => (
+            "Strictest · No writes or shell",
+            "Allows reading, searching, and analysis only; blocks all file edits and shell execution.",
+        ),
+        (ApprovalModePreset::FullAuto, ResolvedLocale::ZhCn) => (
+            "高风险 · 跳过全部审批",
+            "跳过全部审批确认，自动修改文件并执行终端命令。仅建议在隔离分支或受控沙箱中启用。",
+        ),
+        (ApprovalModePreset::FullAuto, ResolvedLocale::EnUs) => (
+            "High Risk · Skips all approvals",
+            "Automatically applies file writes and executes shell commands without prompting. Use only in isolated sandboxes.",
+        ),
+    }
+}
+
+fn settings_option_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    active: bool,
+    danger_when_active: bool,
+    p: &CockpitPalette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let (bg, hover_bg, border, fg) = if active {
+        if danger_when_active {
+            (p.danger_bg, p.danger_bg, p.danger_border, p.danger_fg)
+        } else {
+            (
+                p.primary_btn_bg,
+                p.primary_btn_hover_bg,
+                p.primary_btn_bg,
+                p.primary_btn_fg,
+            )
+        }
+    } else {
+        (p.card_bg, p.card_hover_bg, p.border, p.fg_secondary)
+    };
+
+    div()
+        .id(id)
+        .cursor_pointer()
+        .px_2p5()
+        .py_1()
+        .rounded_md()
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .hover(move |s| s.bg(hover_bg))
+        .text_size(px(FONT_SIZE_UI))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(fg)
+        .on_click(on_click)
+        .child(label)
+}
+
+fn settings_primary_button(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    p: &CockpitPalette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let hover_bg = p.primary_btn_hover_bg;
+    div()
+        .id(id)
+        .cursor_pointer()
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .bg(p.primary_btn_bg)
+        .border_1()
+        .border_color(p.primary_btn_bg)
+        .hover(move |s| s.bg(hover_bg))
+        .text_size(px(FONT_SIZE_UI))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(p.primary_btn_fg)
+        .on_click(on_click)
+        .child(label)
+}
+
 fn settings_row_card(
     title: &str,
     description: &str,
@@ -1561,8 +1837,10 @@ fn settings_row_card(
     control: impl IntoElement,
 ) -> impl IntoElement {
     h_flex()
-        .p_3()
-        .gap_4()
+        .flex_wrap()
+        .p_3p5()
+        .gap_x_4()
+        .gap_y_2p5()
         .rounded_lg()
         .bg(p.card_bg)
         .border_1()
@@ -1572,18 +1850,18 @@ fn settings_row_card(
         .child(
             v_flex()
                 .gap_0p5()
-                .min_w_0()
+                .min_w(px(180.))
                 .flex_1()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FONT_SIZE_UI))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.fg)
                         .child(title.to_owned()),
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FONT_SIZE_META))
                         .text_color(p.fg_muted)
                         .child(description.to_owned()),
                 ),
@@ -1604,18 +1882,24 @@ impl Render for SettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let t = strings(self.locale);
-        let on_close = Rc::clone(&self.callbacks.on_close);
+        let on_close_header = Rc::clone(&self.callbacks.on_close);
+        let on_close_footer = Rc::clone(&self.callbacks.on_close);
+        let footer_hint = match self.locale {
+            ResolvedLocale::ZhCn => "设置变更自动保存 · 可上下滚动查看全部项",
+            ResolvedLocale::EnUs => "Changes save automatically · Scroll for more",
+        };
 
         h_flex()
-            .w(px(760.))
-            .h(px(540.))
+            .size_full()
             .bg(p.canvas_bg)
             .text_color(p.fg)
             .overflow_hidden()
             .child(
-                // Left navigation rail
+                // Left navigation rail (elastic width for responsive dialog sizing)
                 v_flex()
-                    .w(px(196.))
+                    .w(px(184.))
+                    .min_w(px(156.))
+                    .flex_shrink_0()
                     .h_full()
                     .bg(p.sidebar_bg)
                     .border_r_1()
@@ -1631,7 +1915,7 @@ impl Render for SettingsView {
                             .child(Icon::new(IconName::Settings).small().text_color(p.accent))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(FONT_SIZE_TITLE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.fg)
                                     .child(t.settings_title),
@@ -1657,46 +1941,52 @@ impl Render for SettingsView {
                                     } else {
                                         transparent_black()
                                     })
+                                    .border_1()
+                                    .border_color(if active {
+                                        p.border
+                                    } else {
+                                        transparent_black()
+                                    })
                                     .hover(|s| s.bg(p.card_hover_bg))
-                                    .text_xs()
+                                    .text_size(px(FONT_SIZE_UI))
                                     .font_weight(if active {
                                         FontWeight::SEMIBOLD
                                     } else {
-                                        FontWeight::NORMAL
+                                        FontWeight::MEDIUM
                                     })
                                     .text_color(if active { p.fg } else { p.fg_secondary })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.active_tab = tab;
                                         cx.notify();
                                     }))
-                                    .child(
-                                        Icon::new(tab_icon(tab)).xsmall().text_color(if active {
-                                            p.accent
-                                        } else {
-                                            p.fg_muted
-                                        }),
-                                    )
-                                    .child(tab.label(t))
+                                    .child(Icon::new(tab_icon(tab)).small().text_color(if active {
+                                        p.accent
+                                    } else {
+                                        p.fg_muted
+                                    }))
+                                    .child(div().truncate().child(tab.label(t)))
                             }),
                     ),
             )
             .child(
-                // Right scrollable content pane
+                // Right scrollable content pane + fixed footer boundary
                 v_flex()
                     .flex_1()
                     .min_w_0()
+                    .min_h_0()
                     .h_full()
                     .child(
                         h_flex()
+                            .flex_shrink_0()
                             .px_5()
                             .py_3()
                             .items_center()
                             .justify_between()
                             .border_b_1()
-                            .border_color(p.border_subtle)
+                            .border_color(p.border)
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(FONT_SIZE_HEADING))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.fg)
                                     .child(self.active_tab.label(t)),
@@ -1707,7 +1997,7 @@ impl Render for SettingsView {
                                     .xsmall()
                                     .icon(Icon::new(IconName::Close))
                                     .on_click(move |_, window, cx| {
-                                        on_close(window, cx);
+                                        on_close_header(window, cx);
                                     }),
                             ),
                     )
@@ -1716,7 +2006,9 @@ impl Render for SettingsView {
                             .id("settings-content-scroll")
                             .flex_1()
                             .min_h_0()
-                            .p_5()
+                            .px_5()
+                            .pt_4()
+                            .pb_6()
                             .overflow_y_scrollbar()
                             .child(match self.active_tab {
                                 SettingsTab::General => {
@@ -1732,6 +2024,34 @@ impl Render for SettingsView {
                                     self.render_bridge_shortcuts_tab(&p, cx).into_any_element()
                                 }
                             }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .px_5()
+                            .py_2p5()
+                            .gap_2()
+                            .items_center()
+                            .justify_between()
+                            .border_t_1()
+                            .border_color(p.border)
+                            .bg(p.sidebar_bg)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(FONT_SIZE_META))
+                                    .text_color(p.fg_muted)
+                                    .child(footer_hint),
+                            )
+                            .child(settings_primary_button(
+                                "settings-footer-close",
+                                t.common_close,
+                                &p,
+                                move |_, window, cx| {
+                                    on_close_footer(window, cx);
+                                },
+                            )),
                     ),
             )
     }
@@ -2129,5 +2449,31 @@ mod tests {
         assert!(!prefs.custom_harnesses.contains_key("deepseek-harness"));
         assert!(!prefs.custom_harnesses.contains_key("dsh"));
         assert!(!prefs.custom_harness_paths.contains_key("dsh"));
+    }
+
+    #[test]
+    fn permission_mode_impact_guide_covers_all_presets_in_both_locales() {
+        use super::permission_mode_impact_guide;
+        use amazme_core::{ApprovalModePreset, ResolvedLocale};
+        use std::collections::HashSet;
+
+        let presets = [
+            ApprovalModePreset::Ask,
+            ApprovalModePreset::AutoEdit,
+            ApprovalModePreset::ReadOnly,
+            ApprovalModePreset::FullAuto,
+        ];
+        for locale in [ResolvedLocale::ZhCn, ResolvedLocale::EnUs] {
+            let mut seen_descs = HashSet::new();
+            for mode in presets {
+                let (scope, desc) = permission_mode_impact_guide(mode, locale);
+                assert!(!scope.trim().is_empty());
+                assert!(!desc.trim().is_empty());
+                assert!(
+                    seen_descs.insert(desc),
+                    "duplicate permission guide for {mode:?} in {locale:?}"
+                );
+            }
+        }
     }
 }

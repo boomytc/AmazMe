@@ -23,7 +23,7 @@ use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor, Processor};
 use amazme_core::ResolvedLocale;
 use gpui_kit::component::{
-    Icon, IconName, Sizable as _, WindowExt as _,
+    Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Paste,
@@ -36,8 +36,9 @@ use parking_lot::Mutex;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::Notify;
 
+use crate::commands::UiCallback;
 use crate::i18n::strings;
-use crate::theme::{CockpitPalette, MONO_FONT_FAMILY, palette};
+use crate::theme::{CockpitPalette, FONT_SIZE_CODE, FONT_SIZE_META, MONO_FONT_FAMILY, palette};
 
 const INITIAL_COLS: usize = 80;
 const INITIAL_ROWS: usize = 24;
@@ -45,11 +46,36 @@ const MIN_TERM_COLS: usize = 20;
 const MAX_TERM_COLS: usize = 300;
 const MIN_TERM_ROWS: usize = 4;
 const MAX_TERM_ROWS: usize = 120;
-const CELL_WIDTH_PX: f32 = 7.25;
-const CELL_HEIGHT_PX: f32 = 16.0;
+/// Default monospace font size (px) for the embedded PTY terminal.
+pub const DEFAULT_TERM_FONT_SIZE_PX: f32 = FONT_SIZE_CODE;
+/// Minimum allowed terminal font size (px).
+pub const MIN_TERM_FONT_SIZE_PX: f32 = 11.0;
+/// Maximum allowed terminal font size (px).
+pub const MAX_TERM_FONT_SIZE_PX: f32 = 18.0;
+const TERM_FONT_STEP_PX: f32 = 1.0;
+const NARROW_TOOLBAR_BREAKPOINT_PX: f32 = 460.0;
+const NARROW_FOOTER_BREAKPOINT_PX: f32 = 420.0;
 const VIEWPORT_PAD_X: f32 = 20.0;
 const VIEWPORT_PAD_Y: f32 = 16.0;
 const MAX_READ_BUFFER: usize = 8192;
+
+/// Clamp a requested terminal font size into the supported readable range (`11.0..=18.0`).
+pub fn clamp_terminal_font_size(font_size_px: f32) -> f32 {
+    if !font_size_px.is_finite() {
+        return DEFAULT_TERM_FONT_SIZE_PX;
+    }
+    font_size_px.clamp(MIN_TERM_FONT_SIZE_PX, MAX_TERM_FONT_SIZE_PX)
+}
+
+/// Compute monospace cell `(width_px, height_px)` for a given terminal font size.
+///
+/// At the default `13.0px`, this yields `(7.8, 19.0)` for clear, comfortable output readability.
+pub fn terminal_cell_metrics(font_size_px: f32) -> (f32, f32) {
+    let clamped = clamp_terminal_font_size(font_size_px);
+    let cell_width_px = (clamped * 0.6).max(1.0);
+    let cell_height_px = (clamped * 1.46).round().max(12.0);
+    (cell_width_px, cell_height_px)
+}
 
 /// Compute discrete `(cols, rows)` from container pixel bounds and cell metrics.
 ///
@@ -197,6 +223,14 @@ impl TerminalGrid {
 
     pub fn scroll_display(&mut self, delta_lines: i32) {
         self.term.scroll_display(Scroll::Delta(delta_lines));
+    }
+
+    pub fn display_offset(&self) -> usize {
+        self.term.grid().display_offset()
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        self.term.scroll_display(Scroll::Bottom);
     }
 
     pub fn columns(&self) -> usize {
@@ -648,7 +682,11 @@ pub struct TerminalPaneView {
     bridge_env: Option<TerminalBridgeEnv>,
     locale: ResolvedLocale,
     last_error: Option<String>,
+    font_size_px: f32,
+    last_viewport_px: Rc<Cell<(f32, f32)>>,
     last_measured_dims: Rc<Cell<(u16, u16)>>,
+    expanded: bool,
+    on_toggle_expand: Option<UiCallback>,
     ime_preedit: Option<String>,
     _pump_task: Task<()>,
 }
@@ -693,7 +731,11 @@ impl TerminalPaneView {
             bridge_env,
             locale: ResolvedLocale::EnUs,
             last_error: None,
+            font_size_px: DEFAULT_TERM_FONT_SIZE_PX,
+            last_viewport_px: Rc::new(Cell::new((0.0, 0.0))),
             last_measured_dims: Rc::new(Cell::new((INITIAL_COLS as u16, INITIAL_ROWS as u16))),
+            expanded: false,
+            on_toggle_expand: None,
             ime_preedit: None,
             _pump_task: pump_task,
         };
@@ -719,6 +761,54 @@ impl TerminalPaneView {
     pub fn dimensions(&self) -> (usize, usize) {
         let g = self.grid.lock();
         (g.columns(), g.screen_lines())
+    }
+
+    pub fn font_size_px(&self) -> f32 {
+        self.font_size_px
+    }
+
+    /// Update terminal font size (clamped to `11.0..=18.0`) and immediately recompute PTY `cols×rows`.
+    pub fn set_font_size_px(&mut self, font_size_px: f32, cx: &mut Context<Self>) {
+        let next = clamp_terminal_font_size(font_size_px);
+        if (self.font_size_px - next).abs() < f32::EPSILON {
+            return;
+        }
+        self.font_size_px = next;
+        let (viewport_w, viewport_h) = self.last_viewport_px.get();
+        let (cell_w, cell_h) = terminal_cell_metrics(self.font_size_px);
+        if let Some((cols, rows)) =
+            compute_terminal_dimensions(viewport_w, viewport_h, cell_w, cell_h)
+        {
+            self.last_measured_dims.set((cols as u16, rows as u16));
+            self.resize_grid(cols, rows, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn adjust_font_size(&mut self, delta_px: f32, cx: &mut Context<Self>) {
+        self.set_font_size_px(self.font_size_px + delta_px, cx);
+    }
+
+    /// Register an optional callback invoked when the user clicks the toolbar Expand/Restore button.
+    pub fn set_on_toggle_expand(&mut self, cb: Option<UiCallback>) {
+        self.on_toggle_expand = cb;
+    }
+
+    /// Synchronize the terminal toolbar's visual expanded/restored icon state.
+    pub fn set_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        if self.expanded != expanded {
+            self.expanded = expanded;
+            cx.notify();
+        }
+    }
+
+    pub fn is_expanded(&self) -> bool {
+        self.expanded
+    }
+
+    pub fn scroll_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.grid.lock().scroll_to_bottom();
+        cx.notify();
     }
 
     pub fn set_workspace_cwd(&mut self, cwd: Option<PathBuf>, cx: &mut Context<Self>) {
@@ -778,6 +868,12 @@ impl TerminalPaneView {
 
     pub fn send_text(&self, text: &str) {
         if let Some(ref pty) = self.pty {
+            {
+                let mut g = self.grid.lock();
+                if g.display_offset() > 0 {
+                    g.scroll_to_bottom();
+                }
+            }
             pty.write_bytes(text.as_bytes());
         }
     }
@@ -862,6 +958,12 @@ impl TerminalPaneView {
         if let Some(bytes) = encode_control_keystroke(&event.keystroke)
             && let Some(ref pty) = self.pty
         {
+            {
+                let mut g = self.grid.lock();
+                if g.display_offset() > 0 {
+                    g.scroll_to_bottom();
+                }
+            }
             pty.write_bytes(&bytes);
             cx.stop_propagation();
         }
@@ -951,11 +1053,12 @@ impl EntityInputHandler for TerminalPaneView {
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let cursor = self.grid.lock().cursor();
-        let x = element_bounds.origin.x + px(10.0 + cursor.col as f32 * CELL_WIDTH_PX);
-        let y = element_bounds.origin.y + px(8.0 + cursor.row as f32 * CELL_HEIGHT_PX);
+        let (cell_w, cell_h) = terminal_cell_metrics(self.font_size_px);
+        let x = element_bounds.origin.x + px(10.0 + cursor.col as f32 * cell_w);
+        let y = element_bounds.origin.y + px(8.0 + cursor.row as f32 * cell_h);
         Some(Bounds {
             origin: point(x, y),
-            size: size(px(CELL_WIDTH_PX), px(CELL_HEIGHT_PX)),
+            size: size(px(cell_w), px(cell_h)),
         })
     }
 
@@ -979,10 +1082,19 @@ impl Render for TerminalPaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let t = strings(self.locale);
+        let locale = self.locale;
         let is_focused = self.focus_handle.is_focused(window);
-        let (cols, rows_count, rendered_rows, cursor) = {
+        let font_size_px = self.font_size_px;
+        let (cell_w, cell_h) = terminal_cell_metrics(font_size_px);
+        let (cols, rows_count, rendered_rows, cursor, display_offset) = {
             let g = self.grid.lock();
-            (g.columns(), g.screen_lines(), g.snapshot_rows(), g.cursor())
+            (
+                g.columns(),
+                g.screen_lines(),
+                g.snapshot_rows(),
+                g.cursor(),
+                g.display_offset(),
+            )
         };
         let (shell_label, cwd_label, exited) = match &self.pty {
             Some(pty) => (
@@ -1004,32 +1116,77 @@ impl Render for TerminalPaneView {
             .is_some_and(|(wanted, current)| wanted != current);
 
         let status_dot_color = if exited { p.danger_fg } else { p.success_fg };
+        let viewport_w = self.last_viewport_px.get().0;
+        let compact_toolbar = viewport_w <= 1.0 || viewport_w < NARROW_TOOLBAR_BREAKPOINT_PX;
+        let compact_footer = viewport_w > 1.0 && viewport_w < NARROW_FOOTER_BREAKPOINT_PX;
+        let at_min_font = font_size_px <= MIN_TERM_FONT_SIZE_PX + f32::EPSILON;
+        let at_max_font = font_size_px >= MAX_TERM_FONT_SIZE_PX - f32::EPSILON;
+        let font_size_label = format!("{}px", font_size_px.round() as u32);
+        let is_expanded = self.expanded;
 
         let view_entity = cx.entity();
         let view_weak = view_entity.downgrade();
         let focus_for_paint = self.focus_handle.clone();
+        let last_viewport = Rc::clone(&self.last_viewport_px);
         let last_dims = Rc::clone(&self.last_measured_dims);
         let ime_preedit = self.ime_preedit.clone();
+
+        let footer_hint = if is_focused {
+            if compact_footer {
+                match locale {
+                    ResolvedLocale::ZhCn => "已聚焦 · Ctrl+C · ⌘V",
+                    ResolvedLocale::EnUs => "Focused · Ctrl+C · ⌘V",
+                }
+            } else {
+                t.term_focused_hint
+            }
+        } else {
+            t.term_unfocused_hint
+        };
+
+        let zoom_out_tip = match locale {
+            ResolvedLocale::ZhCn => format!("缩小字号 ({font_size_label})"),
+            ResolvedLocale::EnUs => format!("Decrease font size ({font_size_label})"),
+        };
+        let zoom_in_tip = match locale {
+            ResolvedLocale::ZhCn => format!("放大字号 ({font_size_label})"),
+            ResolvedLocale::EnUs => format!("Increase font size ({font_size_label})"),
+        };
+        let expand_tip = match (locale, is_expanded) {
+            (ResolvedLocale::ZhCn, false) => "放大终端",
+            (ResolvedLocale::ZhCn, true) => "还原终端",
+            (ResolvedLocale::EnUs, false) => "Expand terminal",
+            (ResolvedLocale::EnUs, true) => "Restore terminal",
+        };
+        let back_to_bottom_label = match locale {
+            ResolvedLocale::ZhCn => "回到底部",
+            ResolvedLocale::EnUs => "Back to bottom",
+        };
 
         v_flex()
             .size_full()
             .bg(p.terminal_bg)
             .child(
-                // Compact terminal toolbar (auto-sized, no fixed dimension presets)
+                // Responsive terminal toolbar: wraps cleanly at narrow inspector widths without clipping
                 h_flex()
-                    .px_3()
+                    .w_full()
+                    .flex_wrap()
+                    .px_2p5()
                     .py_1p5()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap_x_2()
+                    .gap_y_1()
                     .border_b_1()
                     .border_color(p.border)
                     .bg(p.inspector_bg)
                     .child(
                         h_flex()
+                            .flex_1()
+                            .min_w(px(96.))
                             .items_center()
-                            .gap_2()
-                            .min_w_0()
+                            .gap_1p5()
+                            .overflow_hidden()
                             .child(
                                 div()
                                     .size(px(7.))
@@ -1039,7 +1196,7 @@ impl Render for TerminalPaneView {
                             )
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(FONT_SIZE_META))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.fg)
                                     .truncate()
@@ -1052,11 +1209,37 @@ impl Render for TerminalPaneView {
                             .gap_1()
                             .flex_shrink_0()
                             .child(
+                                Button::new("term-font-dec")
+                                    .ghost()
+                                    .xsmall()
+                                    .compact()
+                                    .label("A-")
+                                    .tooltip(zoom_out_tip)
+                                    .disabled(at_min_font)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.adjust_font_size(-TERM_FONT_STEP_PX, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("term-font-inc")
+                                    .ghost()
+                                    .xsmall()
+                                    .compact()
+                                    .label("A+")
+                                    .tooltip(zoom_in_tip)
+                                    .disabled(at_max_font)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.adjust_font_size(TERM_FONT_STEP_PX, cx);
+                                    })),
+                            )
+                            .child(
                                 Button::new("term-copy")
                                     .ghost()
                                     .xsmall()
+                                    .compact()
                                     .icon(Icon::new(IconName::Copy))
-                                    .label(t.term_copy_output)
+                                    .tooltip(t.term_copy_output)
+                                    .when(!compact_toolbar, |btn| btn.label(t.term_copy_output))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.copy_visible_output(window, cx);
                                     })),
@@ -1065,7 +1248,9 @@ impl Render for TerminalPaneView {
                                 Button::new("term-clear")
                                     .ghost()
                                     .xsmall()
+                                    .compact()
                                     .label(t.term_clear)
+                                    .tooltip(t.term_clear)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.clear(cx);
                                     })),
@@ -1075,6 +1260,7 @@ impl Render for TerminalPaneView {
                                     Button::new("term-sync-cwd")
                                         .secondary()
                                         .xsmall()
+                                        .compact()
                                         .label(t.term_sync_cwd)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.sync_cwd(cx);
@@ -1085,12 +1271,32 @@ impl Render for TerminalPaneView {
                                 Button::new("term-restart")
                                     .ghost()
                                     .xsmall()
+                                    .compact()
                                     .icon(Icon::new(IconName::RotateCw))
-                                    .label(t.term_restart)
+                                    .tooltip(t.term_restart)
+                                    .when(!compact_toolbar, |btn| btn.label(t.term_restart))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.restart(cx);
                                     })),
-                            ),
+                            )
+                            .when_some(self.on_toggle_expand.clone(), |bar, cb| {
+                                let icon = if is_expanded {
+                                    IconName::Minimize
+                                } else {
+                                    IconName::Maximize
+                                };
+                                bar.child(
+                                    Button::new("term-toggle-expand")
+                                        .ghost()
+                                        .xsmall()
+                                        .compact()
+                                        .icon(Icon::new(icon))
+                                        .tooltip(expand_tip)
+                                        .on_click(move |_, window, cx| {
+                                            cb(window, cx);
+                                        }),
+                                )
+                            }),
                     ),
             )
             .when_some(self.last_error.clone(), |this, err| {
@@ -1101,7 +1307,7 @@ impl Render for TerminalPaneView {
                         .bg(p.danger_bg)
                         .border_b_1()
                         .border_color(p.danger_border)
-                        .text_xs()
+                        .text_size(px(FONT_SIZE_META))
                         .text_color(p.danger_fg)
                         .child(err),
                 )
@@ -1125,8 +1331,8 @@ impl Render for TerminalPaneView {
                         transparent_black()
                     })
                     .font_family(MONO_FONT_FAMILY)
-                    .text_xs()
-                    .line_height(px(CELL_HEIGHT_PX))
+                    .text_size(px(font_size_px))
+                    .line_height(px(cell_h))
                     .overflow_hidden()
                     .on_action(cx.listener(|this, _: &Paste, _, cx| {
                         this.paste_clipboard(cx);
@@ -1139,12 +1345,10 @@ impl Render for TerminalPaneView {
                         }),
                     )
                     .on_key_down(cx.listener(Self::handle_key_down))
-                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                         let delta_y = match ev.delta {
                             ScrollDelta::Lines(pt) => pt.y.round() as i32,
-                            ScrollDelta::Pixels(pt) => {
-                                (f32::from(pt.y) / CELL_HEIGHT_PX).round() as i32
-                            }
+                            ScrollDelta::Pixels(pt) => (f32::from(pt.y) / cell_h).round() as i32,
                         };
                         if delta_y != 0 {
                             this.grid.lock().scroll_display(delta_y);
@@ -1157,8 +1361,9 @@ impl Render for TerminalPaneView {
                             move |bounds, window, cx| {
                                 let w = f32::from(bounds.size.width);
                                 let h = f32::from(bounds.size.height);
+                                last_viewport.set((w, h));
                                 if let Some((next_cols, next_rows)) =
-                                    compute_terminal_dimensions(w, h, CELL_WIDTH_PX, CELL_HEIGHT_PX)
+                                    compute_terminal_dimensions(w, h, cell_w, cell_h)
                                 {
                                     let next_pair = (next_cols as u16, next_rows as u16);
                                     if last_dims.get() != next_pair {
@@ -1189,7 +1394,7 @@ impl Render for TerminalPaneView {
                             .w_full()
                             .children(rendered_rows.into_iter().map(|row| {
                                 h_flex()
-                                    .h(px(CELL_HEIGHT_PX))
+                                    .h(px(cell_h))
                                     .w_full()
                                     .whitespace_nowrap()
                                     .children(row.spans.into_iter().map(|span| {
@@ -1218,8 +1423,8 @@ impl Render for TerminalPaneView {
                             })),
                     )
                     .when_some(ime_preedit, |viewport, preedit| {
-                        let left_px = 10.0 + cursor.col as f32 * CELL_WIDTH_PX;
-                        let top_px = 8.0 + cursor.row as f32 * CELL_HEIGHT_PX;
+                        let left_px = 10.0 + cursor.col as f32 * cell_w;
+                        let top_px = 8.0 + cursor.row as f32 * cell_h;
                         viewport.child(
                             div()
                                 .absolute()
@@ -1232,27 +1437,54 @@ impl Render for TerminalPaneView {
                                 .text_color(p.terminal_fg)
                                 .child(preedit),
                         )
+                    })
+                    .when(display_offset > 0, |viewport| {
+                        viewport.child(
+                            div()
+                                .absolute()
+                                .right_3()
+                                .bottom_2()
+                                .rounded_md()
+                                .bg(p.card_bg)
+                                .border_1()
+                                .border_color(p.accent_border)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    Button::new("term-scroll-bottom")
+                                        .ghost()
+                                        .xsmall()
+                                        .compact()
+                                        .icon(Icon::new(IconName::ArrowDown))
+                                        .label(back_to_bottom_label)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.scroll_to_bottom(cx);
+                                            window.focus(&this.focus_handle, cx);
+                                        })),
+                                ),
+                        )
                     }),
             )
             .child(
                 h_flex()
-                    .px_3()
+                    .w_full()
+                    .px_2p5()
                     .py_1()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .overflow_hidden()
                     .border_t_1()
                     .border_color(p.border_subtle)
                     .bg(p.inspector_bg)
-                    .justify_between()
-                    .text_xs()
+                    .text_size(px(FONT_SIZE_META))
                     .text_color(p.fg_muted)
-                    .child(if is_focused {
-                        t.term_focused_hint
-                    } else {
-                        t.term_unfocused_hint
-                    })
-                    .child(format!(
-                        "{} · {cols}×{rows_count}",
+                    .child(div().flex_1().min_w_0().truncate().child(footer_hint))
+                    .child(div().flex_shrink_0().whitespace_nowrap().child(format!(
+                        "{} · {cols}×{rows_count} · {font_size_label}",
                         if exited { t.term_exited } else { t.term_live }
-                    )),
+                    ))),
             )
     }
 }
@@ -1260,8 +1492,9 @@ impl Render for TerminalPaneView {
 #[cfg(test)]
 mod tests {
     use super::{
-        TerminalGrid, compute_terminal_dimensions, encode_control_keystroke, encode_keystroke,
-        format_cd_command, resolve_ansi_color,
+        DEFAULT_TERM_FONT_SIZE_PX, MAX_TERM_FONT_SIZE_PX, MIN_TERM_FONT_SIZE_PX, TerminalGrid,
+        clamp_terminal_font_size, compute_terminal_dimensions, encode_control_keystroke,
+        encode_keystroke, format_cd_command, resolve_ansi_color, terminal_cell_metrics,
     };
     use crate::theme::palette_for;
     use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor};
@@ -1270,26 +1503,88 @@ mod tests {
     use std::path::Path;
 
     #[test]
-    fn dynamic_terminal_dimension_calculation_scales_and_clamps() {
-        assert_eq!(compute_terminal_dimensions(0.0, 200.0, 7.25, 16.0), None);
-        assert_eq!(compute_terminal_dimensions(300.0, -5.0, 7.25, 16.0), None);
+    fn default_font_size_and_zoom_metrics_scale_monotonically() {
+        assert_eq!(DEFAULT_TERM_FONT_SIZE_PX, 13.0);
+        assert_eq!(MIN_TERM_FONT_SIZE_PX, 11.0);
+        assert_eq!(MAX_TERM_FONT_SIZE_PX, 18.0);
 
+        let (default_w, default_h) = terminal_cell_metrics(DEFAULT_TERM_FONT_SIZE_PX);
+        assert!((default_w - 7.8).abs() < 0.05, "got cell_w={default_w}");
+        assert!((default_h - 19.0).abs() < 0.05, "got cell_h={default_h}");
+
+        assert_eq!(clamp_terminal_font_size(8.0), MIN_TERM_FONT_SIZE_PX);
+        assert_eq!(clamp_terminal_font_size(24.0), MAX_TERM_FONT_SIZE_PX);
+        assert_eq!(
+            clamp_terminal_font_size(f32::NAN),
+            DEFAULT_TERM_FONT_SIZE_PX
+        );
+        assert_eq!(
+            clamp_terminal_font_size(f32::INFINITY),
+            DEFAULT_TERM_FONT_SIZE_PX
+        );
+        assert_eq!(clamp_terminal_font_size(15.0), 15.0);
+
+        let mut prev = terminal_cell_metrics(MIN_TERM_FONT_SIZE_PX);
+        for size in 12..=18 {
+            let cur = terminal_cell_metrics(size as f32);
+            assert!(cur.0 > prev.0, "cell width should increase at {size}px");
+            assert!(cur.1 >= prev.1, "cell height should not shrink at {size}px");
+            prev = cur;
+        }
+    }
+
+    #[test]
+    fn dynamic_terminal_dimension_calculation_scales_and_clamps() {
+        let (cell_w, cell_h) = terminal_cell_metrics(DEFAULT_TERM_FONT_SIZE_PX);
+        assert_eq!(
+            compute_terminal_dimensions(0.0, 200.0, cell_w, cell_h),
+            None
+        );
+        assert_eq!(
+            compute_terminal_dimensions(300.0, -5.0, cell_w, cell_h),
+            None
+        );
+
+        // At default 13.0px (7.8 x 19.0): (644 - 20) / 7.8 = 80, (472 - 16) / 19.0 = 24
         let (cols, rows) =
-            compute_terminal_dimensions(600.0, 400.0, 7.25, 16.0).expect("valid bounds");
-        assert_eq!(cols, 80); // (600 - 20) / 7.25 = 80
-        assert_eq!(rows, 24); // (400 - 16) / 16 = 24
+            compute_terminal_dimensions(644.0, 472.0, cell_w, cell_h).expect("valid bounds");
+        assert_eq!(cols, 80);
+        assert_eq!(rows, 24);
+
+        // Zooming in reduces cols/rows for the same container; zooming out increases them.
+        let (small_w, small_h) = terminal_cell_metrics(MIN_TERM_FONT_SIZE_PX);
+        let (large_w, large_h) = terminal_cell_metrics(MAX_TERM_FONT_SIZE_PX);
+        let (small_c, small_r) =
+            compute_terminal_dimensions(644.0, 472.0, small_w, small_h).expect("small font bounds");
+        let (large_c, large_r) =
+            compute_terminal_dimensions(644.0, 472.0, large_w, large_h).expect("large font bounds");
+        assert!(small_c > cols && small_r > rows);
+        assert!(large_c < cols && large_r < rows);
 
         // Narrow panel clamps cleanly to minimum usable grid
         let (min_c, min_r) =
-            compute_terminal_dimensions(100.0, 40.0, 7.25, 16.0).expect("clamped min");
+            compute_terminal_dimensions(100.0, 40.0, cell_w, cell_h).expect("clamped min");
         assert_eq!(min_c, 20);
         assert_eq!(min_r, 4);
 
         // Ultrawide panel clamps to maximum bounds
         let (max_c, max_r) =
-            compute_terminal_dimensions(5000.0, 4000.0, 7.25, 16.0).expect("clamped max");
+            compute_terminal_dimensions(5000.0, 4000.0, cell_w, cell_h).expect("clamped max");
         assert_eq!(max_c, 300);
         assert_eq!(max_r, 120);
+    }
+
+    #[test]
+    fn terminal_grid_tracks_scrollback_offset_and_resets_to_bottom() {
+        let mut grid = TerminalGrid::new(40, 4);
+        for idx in 0..20 {
+            grid.advance(format!("line {idx}\r\n").as_bytes());
+        }
+        assert_eq!(grid.display_offset(), 0);
+        grid.scroll_display(5);
+        assert!(grid.display_offset() > 0);
+        grid.scroll_to_bottom();
+        assert_eq!(grid.display_offset(), 0);
     }
 
     #[test]

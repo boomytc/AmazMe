@@ -16,6 +16,14 @@ pub const MONO_FONT_FAMILY: &str = "Consolas";
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub const MONO_FONT_FAMILY: &str = "monospace";
 
+/// Unified typography scale tokens (logical px) shared across all AmazMe UI surfaces.
+pub const FONT_SIZE_TITLE: f32 = 16.0;
+pub const FONT_SIZE_HEADING: f32 = 14.5;
+pub const FONT_SIZE_BODY: f32 = 14.0;
+pub const FONT_SIZE_UI: f32 = 13.0;
+pub const FONT_SIZE_CODE: f32 = 13.0;
+pub const FONT_SIZE_META: f32 = 12.0;
+
 /// Initialize AmazMe theme defaults and synchronize with OS light/dark appearance.
 pub fn init_theme(cx: &mut App) {
     Theme::sync_system_appearance(None, cx);
@@ -86,6 +94,16 @@ pub struct CockpitPalette {
     pub accent: Hsla,
     pub accent_soft: Hsla,
     pub accent_border: Hsla,
+
+    // Restrained primary action button tokens
+    pub primary_btn_bg: Hsla,
+    pub primary_btn_hover_bg: Hsla,
+    pub primary_btn_fg: Hsla,
+
+    // Resizable pane splitter tokens
+    pub splitter_bg: Hsla,
+    pub splitter_hover_bg: Hsla,
+    pub splitter_handle: Hsla,
 
     pub streaming: Hsla,
     pub streaming_soft: Hsla,
@@ -165,6 +183,15 @@ pub fn palette_for(mode: ThemeMode) -> CockpitPalette {
             accent_soft: rgba(0x6C8EFF22).into(),
             accent_border: rgba(0x6C8EFF55).into(),
 
+            // Soft bright blue tuned to preserve WCAG AA >= 4.5:1 contrast with white label text.
+            primary_btn_bg: rgb(0x2E6EE6).into(),
+            primary_btn_hover_bg: rgb(0x2563EB).into(),
+            primary_btn_fg: rgb(0xFFFFFF).into(),
+
+            splitter_bg: rgba(0xFFFFFF18).into(),
+            splitter_hover_bg: rgba(0x6C8EFF55).into(),
+            splitter_handle: rgba(0xFFFFFF44).into(),
+
             streaming: rgb(0x38BDF8).into(),
             streaming_soft: rgba(0x38BDF820).into(),
 
@@ -226,23 +253,31 @@ pub fn palette_for(mode: ThemeMode) -> CockpitPalette {
             titlebar_bg: rgb(0xF7F8FA).into(),
             card_bg: rgb(0xFFFFFF).into(),
             card_hover_bg: rgb(0xF1F3F7).into(),
-            selected_bg: rgb(0xE9ECF2).into(),
+            selected_bg: rgb(0xE3E9F4).into(),
             code_bg: rgb(0xF4F6F9).into(),
             input_bg: rgb(0xFFFFFF).into(),
             overlay_backdrop: rgba(0x0F172A44).into(),
 
-            border: rgba(0x0F172A18).into(),
-            border_subtle: rgba(0x0F172A0E).into(),
-            border_strong: rgba(0x0F172A2E).into(),
+            border: rgba(0x0F172A2B).into(),
+            border_subtle: rgba(0x0F172A1C).into(),
+            border_strong: rgba(0x0F172A42).into(),
 
             fg: rgb(0x111827).into(),
             fg_secondary: rgb(0x4B5563).into(),
-            // WCAG AA >= 4.5:1 against canvas_bg, sidebar_bg, and card_bg.
-            fg_muted: rgb(0x5B6370).into(),
+            // WCAG AA >= 4.5:1 against canvas_bg, sidebar_bg, card_bg, and selected_bg.
+            fg_muted: rgb(0x4E5766).into(),
 
             accent: rgb(0x2563EB).into(),
             accent_soft: rgba(0x2563EB16).into(),
             accent_border: rgba(0x2563EB40).into(),
+
+            primary_btn_bg: rgb(0x2563EB).into(),
+            primary_btn_hover_bg: rgb(0x1D4ED8).into(),
+            primary_btn_fg: rgb(0xFFFFFF).into(),
+
+            splitter_bg: rgba(0x0F172A24).into(),
+            splitter_hover_bg: rgba(0x2563EB48).into(),
+            splitter_handle: rgba(0x0F172A58).into(),
 
             streaming: rgb(0x0284C7).into(),
             streaming_soft: rgba(0x0284C718).into(),
@@ -445,6 +480,21 @@ mod tests {
                 contrast_ratio(p.fg_muted, p.sidebar_bg)
             );
             assert!(
+                contrast_ratio(p.fg_muted, p.selected_bg) >= 4.5,
+                "muted text must meet WCAG AA against selected_bg in {mode:?} (got {:.2})",
+                contrast_ratio(p.fg_muted, p.selected_bg)
+            );
+            assert!(
+                contrast_ratio(p.primary_btn_fg, p.primary_btn_bg) >= 4.5,
+                "primary button text must meet WCAG AA against primary_btn_bg in {mode:?} (got {:.2})",
+                contrast_ratio(p.primary_btn_fg, p.primary_btn_bg)
+            );
+            assert!(
+                contrast_ratio(p.primary_btn_fg, p.primary_btn_hover_bg) >= 4.5,
+                "primary button text must meet WCAG AA against primary_btn_hover_bg in {mode:?} (got {:.2})",
+                contrast_ratio(p.primary_btn_fg, p.primary_btn_hover_bg)
+            );
+            assert!(
                 contrast_ratio(p.terminal_fg, p.terminal_bg) >= 10.0,
                 "terminal text must have high contrast in {mode:?}"
             );
@@ -457,6 +507,20 @@ mod tests {
                 "approval badge foreground must be legible in {mode:?}"
             );
         }
+    }
+
+    #[test]
+    fn typography_scale_tokens_are_ordered_and_readable() {
+        let scale = [
+            FONT_SIZE_TITLE,
+            FONT_SIZE_HEADING,
+            FONT_SIZE_BODY,
+            FONT_SIZE_UI,
+            FONT_SIZE_CODE,
+            FONT_SIZE_META,
+        ];
+        assert_eq!(scale, [16.0, 14.5, 14.0, 13.0, 13.0, 12.0]);
+        assert!(scale.windows(2).all(|pair| pair[0] >= pair[1]));
     }
 
     #[test]

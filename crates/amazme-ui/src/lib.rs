@@ -35,10 +35,12 @@ pub use palette::{
 };
 pub use settings::{SettingsCallbacks, SettingsView};
 pub use terminal::{
-    TerminalBridgeEnv, TerminalGrid, TerminalPaneView, compute_terminal_dimensions,
-    format_cd_command,
+    DEFAULT_TERM_FONT_SIZE_PX, MAX_TERM_FONT_SIZE_PX, MIN_TERM_FONT_SIZE_PX, TerminalBridgeEnv,
+    TerminalGrid, TerminalPaneView, clamp_terminal_font_size, compute_terminal_dimensions,
+    format_cd_command, terminal_cell_metrics,
 };
 pub use theme::{
-    CockpitPalette, MONO_FONT_FAMILY, init_theme, palette, palette_for, set_theme_mode,
-    set_theme_preference, set_theme_preference_in_window, toggle_theme,
+    CockpitPalette, FONT_SIZE_BODY, FONT_SIZE_CODE, FONT_SIZE_HEADING, FONT_SIZE_META,
+    FONT_SIZE_TITLE, FONT_SIZE_UI, MONO_FONT_FAMILY, init_theme, palette, palette_for,
+    set_theme_mode, set_theme_preference, set_theme_preference_in_window, toggle_theme,
 };

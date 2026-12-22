@@ -16,7 +16,9 @@ use gpui_kit::*;
 
 use crate::commands::{InspectorTab, SettingsTab};
 use crate::i18n::{LocaleTable, strings};
-use crate::theme::{CockpitPalette, harness_short_label};
+use crate::theme::{
+    CockpitPalette, FONT_SIZE_META, FONT_SIZE_UI, MONO_FONT_FAMILY, harness_short_label,
+};
 
 /// Category grouping commands inside the `⌘K` palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -545,6 +547,16 @@ fn icon_for_action(action: &PaletteAction) -> IconName {
     }
 }
 
+/// Return `true` when `keystroke` is a bare `Escape` press with no modifiers.
+pub(crate) fn is_unmodified_escape(keystroke: &Keystroke) -> bool {
+    keystroke.key == "escape"
+        && !keystroke.modifiers.control
+        && !keystroke.modifiers.alt
+        && !keystroke.modifiers.shift
+        && !keystroke.modifiers.platform
+        && !keystroke.modifiers.function
+}
+
 /// Render the centered `⌘K` Command Palette modal overlay with subtitles & right-aligned shortcut badges.
 pub fn render_command_palette(
     state: &Entity<CommandState>,
@@ -559,19 +571,39 @@ pub fn render_command_palette(
     let on_close = Rc::new(on_close);
     let on_close_backdrop = Rc::clone(&on_close);
     let on_close_cancel = Rc::clone(&on_close);
+    let on_close_escape = Rc::clone(&on_close);
+    let state_for_escape = state.clone();
+
+    let empty_msg = match locale {
+        ResolvedLocale::ZhCn => "没有找到匹配的命令",
+        ResolvedLocale::EnUs => "No matching commands found",
+    };
 
     let mut grouped_actions: Vec<Vec<PaletteAction>> = Vec::new();
-    let mut command_el = Command::new(state)
-        .placeholder(t.palette_placeholder)
-        .highlight_matches(true)
-        .bordered(false)
-        .max_h(px(380.));
-
     let fg = p.fg;
     let fg_muted = p.fg_muted;
     let fg_secondary = p.fg_secondary;
     let badge_bg = p.selected_bg;
-    let border_subtle = p.border_subtle;
+    let border = p.border;
+    let accent = p.accent;
+
+    let mut command_el = Command::new(state)
+        .placeholder(t.palette_placeholder)
+        .highlight_matches(true)
+        .bordered(false)
+        .bg(p.card_bg)
+        .text_color(fg)
+        .text_size(px(FONT_SIZE_UI))
+        .max_h(px(400.))
+        .empty(move |_, _, _| {
+            div()
+                .py_6()
+                .px_4()
+                .text_center()
+                .text_size(px(FONT_SIZE_UI))
+                .text_color(fg_muted)
+                .child(empty_msg)
+        });
 
     for &category in PaletteCategory::ORDER {
         let items_in_cat: Vec<&PaletteCommand> = commands
@@ -600,27 +632,26 @@ pub fn render_command_palette(
                 .child(move |_, _| {
                     h_flex()
                         .w_full()
+                        .py_1()
+                        .px_1()
                         .items_center()
                         .justify_between()
                         .gap_3()
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap_2()
+                                .gap_2p5()
                                 .min_w_0()
                                 .flex_1()
-                                .child(
-                                    Icon::new(icon_name.clone())
-                                        .xsmall()
-                                        .text_color(fg_secondary),
-                                )
+                                .child(Icon::new(icon_name.clone()).small().text_color(accent))
                                 .child(
                                     v_flex()
                                         .min_w_0()
                                         .flex_1()
+                                        .gap(px(1.))
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(px(FONT_SIZE_UI))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(fg)
                                                 .truncate()
@@ -629,7 +660,7 @@ pub fn render_command_palette(
                                         .when_some(subtitle_text.clone(), |col, sub| {
                                             col.child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(FONT_SIZE_META))
                                                     .text_color(fg_muted)
                                                     .truncate()
                                                     .child(sub),
@@ -641,14 +672,16 @@ pub fn render_command_palette(
                             row.child(
                                 div()
                                     .flex_shrink_0()
-                                    .px_1p5()
-                                    .py(px(1.))
+                                    .px_2()
+                                    .py(px(2.))
                                     .rounded_sm()
                                     .bg(badge_bg)
                                     .border_1()
-                                    .border_color(border_subtle)
-                                    .text_xs()
-                                    .text_color(fg_muted)
+                                    .border_color(border)
+                                    .font_family(MONO_FONT_FAMILY)
+                                    .text_size(px(FONT_SIZE_META))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg_secondary)
                                     .child(key),
                             )
                         })
@@ -684,7 +717,19 @@ pub fn render_command_palette(
         .flex()
         .items_start()
         .justify_center()
-        .pt(px(84.))
+        .pt(px(72.))
+        .px_4()
+        // Intercept bare Escape in the capture phase so Esc always closes the palette in one
+        // step even when the query input is non-empty, matching the "Esc 关闭 / Esc close" footer.
+        .capture_key_down(move |event: &KeyDownEvent, window, cx| {
+            if is_unmodified_escape(&event.keystroke) {
+                state_for_escape.update(cx, |cmd_state, cx| {
+                    cmd_state.set_query("", window, cx);
+                });
+                on_close_escape(window, cx);
+                cx.stop_propagation();
+            }
+        })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             on_close_backdrop(window, cx);
         })
@@ -692,6 +737,7 @@ pub fn render_command_palette(
             v_flex()
                 .id("command-palette-modal")
                 .w(px(580.))
+                .max_w(relative(0.92))
                 .rounded_lg()
                 .bg(p.card_bg)
                 .border_1()
@@ -704,16 +750,22 @@ pub fn render_command_palette(
                 .child(command_el)
                 .child(
                     h_flex()
-                        .px_3()
-                        .py_1p5()
+                        .px_3p5()
+                        .py_2()
+                        .gap_2()
                         .border_t_1()
-                        .border_color(p.border_subtle)
+                        .border_color(p.border)
                         .bg(p.sidebar_bg)
                         .justify_between()
-                        .text_xs()
-                        .text_color(p.fg_muted)
-                        .child(t.palette_footer_hint)
-                        .child(t.palette_footer_brand),
+                        .text_size(px(FONT_SIZE_META))
+                        .text_color(p.fg_secondary)
+                        .child(div().min_w_0().truncate().child(t.palette_footer_hint))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(p.fg_muted)
+                                .child(t.palette_footer_brand),
+                        ),
                 ),
         )
         .into_any_element()
@@ -822,5 +874,35 @@ mod tests {
             .find(|c| c.id == "add-workspace")
             .expect("add-workspace command");
         assert_eq!(add_ws.shortcut, Some("⌘O"));
+    }
+
+    #[test]
+    fn unmodified_escape_detector_matches_only_bare_escape() {
+        use super::is_unmodified_escape;
+        use gpui_kit::{Keystroke, Modifiers};
+
+        let bare_esc = Keystroke {
+            modifiers: Modifiers::default(),
+            key: "escape".to_owned(),
+            key_char: None,
+        };
+        assert!(is_unmodified_escape(&bare_esc));
+
+        let cmd_esc = Keystroke {
+            modifiers: Modifiers {
+                platform: true,
+                ..Modifiers::default()
+            },
+            key: "escape".to_owned(),
+            key_char: None,
+        };
+        assert!(!is_unmodified_escape(&cmd_esc));
+
+        let enter = Keystroke {
+            modifiers: Modifiers::default(),
+            key: "enter".to_owned(),
+            key_char: None,
+        };
+        assert!(!is_unmodified_escape(&enter));
     }
 }

@@ -15,7 +15,20 @@ use gpui_kit::*;
 
 use crate::commands::UiBoxCallback;
 use crate::i18n::{format_files_count, format_pending_badge, strings};
-use crate::theme::{CockpitPalette, harness_badge_colors, harness_short_label};
+use crate::theme::{
+    CockpitPalette, FONT_SIZE_META, FONT_SIZE_UI, MONO_FONT_FAMILY, harness_badge_colors,
+    harness_short_label,
+};
+
+/// Format the prominent active-session harness pill so it is unmistakably distinct from
+/// the sidebar's "New Session" engine selector.
+pub(crate) fn format_active_harness_badge(kind: &HarnessKind, locale: ResolvedLocale) -> String {
+    let short = harness_short_label(kind);
+    match locale {
+        ResolvedLocale::ZhCn => format!("当前：{short}"),
+        ResolvedLocale::EnUs => format!("Active: {short}"),
+    }
+}
 
 /// Callbacks wired from `CockpitView` into [`render_titlebar`].
 pub struct TitlebarHandlers {
@@ -115,48 +128,53 @@ pub fn render_titlebar(
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FONT_SIZE_UI))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.fg)
                                 .truncate()
-                                .max_w(px(180.))
+                                .max_w(px(190.))
                                 .child(props.workspace_name.to_owned()),
                         )
                         .when_some(props.session_title, |this, title| {
-                            this.child(div().text_xs().text_color(p.fg_muted).child("/"))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(p.fg_secondary)
-                                        .truncate()
-                                        .max_w(px(240.))
-                                        .child(title.to_owned()),
-                                )
+                            this.child(
+                                div()
+                                    .text_size(px(FONT_SIZE_UI))
+                                    .text_color(p.fg_muted)
+                                    .child("/"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SIZE_UI))
+                                    .text_color(p.fg_secondary)
+                                    .truncate()
+                                    .max_w(px(240.))
+                                    .child(title.to_owned()),
+                            )
                         })
                         .when_some(props.harness, |this, kind| {
                             let (bg, fg, border) = harness_badge_colors(kind, p);
+                            let is_streaming =
+                                props.session_status == Some(SessionStatus::Streaming);
                             this.child(
                                 h_flex()
+                                    .flex_shrink_0()
                                     .items_center()
-                                    .gap_1()
-                                    .px_1p5()
-                                    .py(px(1.))
-                                    .rounded_sm()
+                                    .gap_1p5()
+                                    .px_2()
+                                    .py(px(2.))
+                                    .rounded_md()
                                     .bg(bg)
                                     .border_1()
                                     .border_color(border)
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(px(FONT_SIZE_META))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(fg)
-                                    .when(
-                                        props.session_status == Some(SessionStatus::Streaming),
-                                        |badge| {
-                                            badge.child(
-                                                div().size(px(6.)).rounded_full().bg(p.streaming),
-                                            )
-                                        },
-                                    )
-                                    .child(harness_short_label(kind)),
+                                    .child(div().size(px(6.)).rounded_full().bg(if is_streaming {
+                                        p.streaming
+                                    } else {
+                                        fg
+                                    }))
+                                    .child(format_active_harness_badge(kind, props.locale)),
                             )
                         }),
                 )
@@ -180,7 +198,8 @@ pub fn render_titlebar(
                                     .border_1()
                                     .border_color(p.border)
                                     .hover(|s| s.bg(p.card_hover_bg))
-                                    .text_xs()
+                                    .text_size(px(FONT_SIZE_META))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.fg_secondary)
                                     .on_click(move |_, window, cx| {
                                         on_open_diff(window, cx);
@@ -206,11 +225,11 @@ pub fn render_titlebar(
                                 .bg(approval_bg)
                                 .border_1()
                                 .border_color(approval_border)
-                                .text_xs()
+                                .text_size(px(FONT_SIZE_META))
                                 .font_weight(if has_approvals {
                                     FontWeight::SEMIBOLD
                                 } else {
-                                    FontWeight::NORMAL
+                                    FontWeight::MEDIUM
                                 })
                                 .text_color(approval_fg)
                                 .on_click(move |_, window, cx| {
@@ -239,7 +258,7 @@ pub fn render_titlebar(
                                 .border_1()
                                 .border_color(p.border)
                                 .hover(|s| s.bg(p.card_hover_bg))
-                                .text_xs()
+                                .text_size(px(FONT_SIZE_META))
                                 .text_color(p.fg_secondary)
                                 .on_click(move |_, window, cx| {
                                     on_open_palette(window, cx);
@@ -248,10 +267,15 @@ pub fn render_titlebar(
                                 .child(t.titlebar_command)
                                 .child(
                                     div()
-                                        .px_1()
+                                        .px_1p5()
+                                        .py(px(1.))
                                         .rounded_sm()
                                         .bg(p.selected_bg)
-                                        .text_color(p.fg_muted)
+                                        .border_1()
+                                        .border_color(p.border_subtle)
+                                        .font_family(MONO_FONT_FAMILY)
+                                        .text_size(px(FONT_SIZE_META))
+                                        .text_color(p.fg_secondary)
                                         .child("⌘K"),
                                 ),
                         )
@@ -275,4 +299,30 @@ pub fn render_titlebar(
                         ),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_active_harness_badge;
+    use amazme_core::{HarnessKind, ResolvedLocale};
+
+    #[test]
+    fn active_harness_badge_distinguishes_current_session_engine() {
+        assert_eq!(
+            format_active_harness_badge(&HarnessKind::Pi, ResolvedLocale::ZhCn),
+            "当前：Pi"
+        );
+        assert_eq!(
+            format_active_harness_badge(&HarnessKind::DeepSeekHarness, ResolvedLocale::ZhCn),
+            "当前：DSH"
+        );
+        assert_eq!(
+            format_active_harness_badge(&HarnessKind::Pi, ResolvedLocale::EnUs),
+            "Active: Pi"
+        );
+        assert_eq!(
+            format_active_harness_badge(&HarnessKind::Acp, ResolvedLocale::EnUs),
+            "Active: ACP"
+        );
+    }
 }
