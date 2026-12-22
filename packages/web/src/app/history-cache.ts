@@ -50,7 +50,7 @@ export class HistoryCache {
 			connection.active() && generation === this.historyGeneration;
 		const merge = (page: HistoryPage, prepend: boolean) => {
 			if (page.session_id !== connection.sessionId)
-				throw new Error("历史记录的会话归属不匹配");
+				throw new Error("history_session_mismatch");
 			const previous = this.history;
 			const ordered = prepend
 				? [...page.requests, ...(previous?.requests ?? [])]
@@ -108,7 +108,7 @@ export class HistoryCache {
 				);
 				if (!current()) return;
 				if (page.more && (!page.cursor || page.cursor === before))
-					throw new Error("历史游标未前进");
+					throw new Error("history_cursor_stalled");
 				merge(page, true);
 				this.changed();
 			} while (all && current());

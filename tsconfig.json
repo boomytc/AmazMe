@@ -8,9 +8,6 @@
 			"@amazme/codemode": [
 				"./packages/codemode/src/index.ts"
 			],
-			"@amazme/web": [
-				"./packages/web/dist/index.d.ts"
-			],
 			"@amazme/web/assets": [
 				"./packages/web/src/assets.ts"
 			],
@@ -19,9 +16,6 @@
 			],
 			"@amazme/web/strings": [
 				"./packages/web/src/strings.ts"
-			],
-			"@amazme/web/typography": [
-				"./packages/web/src/typography.ts"
 			],
 			"@amazme/web/errors": [
 				"./packages/web/src/errors.ts"

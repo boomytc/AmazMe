@@ -43,6 +43,15 @@ const SESSION_CLOSE_REASON =
 
 class ConnectionIdentityError extends Error {}
 
+const MAX_STREAM_FRAME_BYTES = 33 * 1024 * 1024;
+const utf8Encoder = new TextEncoder();
+
+function exceedsStreamFrameLimit(data: string): boolean {
+	// Each UTF-16 code unit encodes to at most 3 UTF-8 bytes; skip TextEncoder on ordinary frames.
+	if (data.length * 3 <= MAX_STREAM_FRAME_BYTES) return false;
+	return utf8Encoder.encode(data).length > MAX_STREAM_FRAME_BYTES;
+}
+
 /** Browser transport only. Python remains the sole owner of admissions and execution. */
 export class PythonClient {
 	identity?: Identity;
@@ -63,7 +72,7 @@ export class PythonClient {
 		const [method, template] = operation.split(" ");
 		const path = template.replace(/\{([^}]+)\}/g, (_match, key: string) => {
 			const value: unknown = options.path && Reflect.get(options.path, key);
-			if (typeof value !== "string" || !value) throw new Error(`缺少请求路径：${key}`);
+			if (typeof value !== "string" || !value) throw new Error(`missing_request_path:${key}`);
 			return encodeURIComponent(value);
 		});
 		const url = new URL(path, this.origin);
@@ -71,7 +80,7 @@ export class PythonClient {
 		const headers: Record<string, string> = {};
 		if (method !== "GET") {
 			const fence = options.connection?.identity ?? options.identity ?? this.identity;
-			if (!fence) throw new Error("请先连接后端");
+			if (!fence) throw new Error("connect_backend_first");
 			headers["x-amazme-epoch"] = String(fence.host_epoch);
 			if (options.connection?.attachment) headers["x-amazme-attachment"] = options.connection.attachment.attachment_id;
 		}
@@ -85,8 +94,8 @@ export class PythonClient {
 
 	async bootstrap(): Promise<Identity> {
 		const identity = await this.call("GET /api/v1/bootstrap");
-		if (identity.role !== "host" || identity.protocol !== "amazme-http/1" || !identity.host_epoch) throw new ConnectionIdentityError("后端启动身份不匹配，请重新启动。");
-		if (this.identity && this.identity.profile_id !== identity.profile_id) throw new ConnectionIdentityError("宿主已更换；请重新打开对应窗口，原操作编号仍保留。");
+		if (identity.role !== "host" || identity.protocol !== "amazme-http/1" || !identity.host_epoch) throw new ConnectionIdentityError("host_identity_mismatch");
+		if (this.identity && this.identity.profile_id !== identity.profile_id) throw new ConnectionIdentityError("host_changed");
 		this.identity = identity;
 		return identity;
 	}
@@ -96,12 +105,12 @@ export class PythonClient {
 		const current = this.connection;
 		if (current?.sessionId === sessionId && current.ready && current.active()) return work(current);
 		const identity = this.identity;
-		if (!identity) throw new Error("请先连接后端");
+		if (!identity) throw new Error("connect_backend_first");
 		const attachment = await this.call("POST /api/v1/sessions/{session}/attachments", { path: { session: sessionId }, identity });
 		const connection: ClientConnection = { sessionId, identity, attachment, generation: this.generation, ready: true,
 			active: () => this.identity === identity };
 		try {
-			if (attachment.session_id !== sessionId || attachment.host_epoch !== identity.host_epoch) throw new ConnectionIdentityError("会话绑定不匹配，请重新打开窗口。");
+			if (attachment.session_id !== sessionId || attachment.host_epoch !== identity.host_epoch) throw new ConnectionIdentityError("session_binding_mismatch");
 			return await work(connection);
 		}
 		finally { await this.detach(connection); }
@@ -126,7 +135,7 @@ export class PythonClient {
 			const attachment = await this.call("POST /api/v1/sessions/{session}/attachments", { path: { session: sessionId }, identity });
 			connection.attachment = attachment;
 			if (!connection.active()) { void this.detach(connection); return; }
-			if (attachment.session_id !== sessionId || attachment.host_epoch !== identity.host_epoch) throw new ConnectionIdentityError("会话绑定不匹配，请重新打开窗口。");
+			if (attachment.session_id !== sessionId || attachment.host_epoch !== identity.host_epoch) throw new ConnectionIdentityError("session_binding_mismatch");
 			const url = new URL(`/api/v1/events/${encodeURIComponent(sessionId)}`, this.origin);
 			url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
 			const socket = new WebSocket(url);
@@ -139,7 +148,7 @@ export class PythonClient {
 			socket.onmessage = event => {
 				if (!connection.active() || this.timer) return;
 				try {
-					if (typeof event.data !== "string" || new TextEncoder().encode(event.data).length > 33 * 1024 * 1024) throw new Error("事件帧超过限制");
+					if (typeof event.data !== "string" || exceedsStreamFrameLimit(event.data)) throw new Error("stream_frame_too_large");
 					const frame = parseContract("Stream", JSON.parse(event.data));
 					connection.snapshot = applyFrame(connection.snapshot, frame, attachment);
 					connection.ready = true;

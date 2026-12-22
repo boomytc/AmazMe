@@ -1182,22 +1182,23 @@ export function automationPanel(locale: Locale, input: AutomationPanelInput): Pa
 }
 
 function mcpStatusCopy(locale: Locale, state: string): string {
-	const labels: Record<string, readonly [string, string]> = {
-		connecting: ["连接中", "Connecting"],
-		connected: ["已连接", "Connected"],
-		disconnected: ["已断开", "Disconnected"],
-		disabled: ["已禁用", "Disabled"],
-		"needs-auth": ["需要登录", "Sign-in required"],
-		failed: ["连接失败", "Failed"],
-		closed: ["已关闭", "Closed"],
-		preparing: ["准备登录", "Preparing sign-in"],
-		awaiting: ["等待授权", "Awaiting authorization"],
-		finishing: ["完成登录中", "Finishing sign-in"],
-		done: ["登录完成", "Signed in"],
-		cancelled: ["已取消", "Cancelled"],
-		error: ["登录失败", "Sign-in failed"],
+	const keys: Readonly<Record<string, MessageKey>> = {
+		connecting: "panel.plugins.mcpStatus.connecting",
+		connected: "panel.plugins.mcpStatus.connected",
+		disconnected: "panel.plugins.mcpStatus.disconnected",
+		disabled: "panel.plugins.mcpStatus.disabled",
+		"needs-auth": "panel.plugins.mcpStatus.needsAuth",
+		failed: "panel.plugins.mcpStatus.failed",
+		closed: "panel.plugins.mcpStatus.closed",
+		preparing: "panel.plugins.mcpStatus.preparing",
+		awaiting: "panel.plugins.mcpStatus.awaiting",
+		finishing: "panel.plugins.mcpStatus.finishing",
+		done: "panel.plugins.mcpStatus.done",
+		cancelled: "panel.plugins.mcpStatus.cancelled",
+		error: "panel.plugins.mcpStatus.error",
 	};
-	return labels[state]?.[locale === "zh" ? 0 : 1] ?? state;
+	const key = keys[state];
+	return key === undefined ? state : translate(locale, key);
 }
 
 /** The exposure names the MCP configuration accepts, with the reader's names for them. */

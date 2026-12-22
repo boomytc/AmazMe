@@ -5,6 +5,7 @@ import type {
 } from "react";
 import {
 	Component,
+	memo,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -38,110 +39,11 @@ import { transcriptSearchHits } from "../view.ts";
 import type { TranscriptProps } from "./chat.tsx";
 import { CredentialText } from "./chat-credential.tsx";
 import { Markdown } from "./markdown.tsx";
+import { CopyButton, dispatchCommand as command, Icon } from "./primitives.tsx";
 
-type IconName =
-	| "alert"
-	| "check"
-	| "chevron-down"
-	| "copy"
-	| "folder"
-	| "plus"
-	| "sparkles"
-	| "spinner"
-	| "square-pen"
-	| "thumb-down"
-	| "thumb-up"
-	| "wrench"
-	| "x";
-
-interface IconProps {
-	readonly name: IconName;
-	readonly className?: string;
-}
-
-function Icon({ name, className = "icon" }: IconProps) {
-	return (
-		<svg
-			className={className}
-			viewBox="0 0 24 24"
-			aria-hidden="true"
-			focusable="false"
-		>
-			<use href={`#i-${name}`} />
-		</svg>
-	);
-}
-
-function command(actions: PageRenderer, id: string, data?: string) {
-	actions.onPanelAction({ kind: "command", id, data });
-}
-
-interface CopyButtonProps {
-	readonly locale: Locale;
-	readonly text: string;
-	readonly label: MessageKey;
-	readonly className?: string;
-	readonly visibleLabel?: boolean;
-}
-
-function CopyButton({
-	locale,
-	text,
-	label,
-	className = "message-action icon-button icon-button--compact",
-	visibleLabel = false,
-}: CopyButtonProps) {
-	const [outcome, setOutcome] = useState<"idle" | "copied" | "failed">("idle");
-	const timer = useRef<number | undefined>(undefined);
-
-	useEffect(
-		() => () => {
-			if (timer.current !== undefined) window.clearTimeout(timer.current);
-		},
-		[],
-	);
-
-	const showOutcome = (next: "copied" | "failed") => {
-		setOutcome(next);
-		if (timer.current !== undefined) window.clearTimeout(timer.current);
-		timer.current = window.setTimeout(() => setOutcome("idle"), 1200);
-	};
-
-	const copy = () => {
-		const written = navigator.clipboard?.writeText(text);
-		if (written === undefined) {
-			showOutcome("failed");
-			return;
-		}
-		void written.then(
-			() => showOutcome("copied"),
-			() => showOutcome("failed"),
-		);
-	};
-
-	const shownLabel = translate(
-		locale,
-		outcome === "idle"
-			? label
-			: outcome === "copied"
-				? "copy.copied"
-				: "copy.failed",
-	);
-	const icon =
-		outcome === "copied" ? "check" : outcome === "failed" ? "x" : "copy";
-	return (
-		<button
-			type="button"
-			className={className}
-			title={shownLabel}
-			aria-label={shownLabel}
-			onClick={copy}
-		>
-			<Icon name={icon} />
-			{visibleLabel ? <span className="copy-label">{shownLabel}</span> : null}
-		</button>
-	);
-}
+const EMPTY_SEARCH_ENTRIES: readonly { readonly id: string; readonly text: string }[] = [];
+const EMPTY_HITS: readonly string[] = [];
+const EMPTY_HIT_SET: ReadonlySet<string> = new Set();
 
 function maskedText(text: string): string {
 	let from = 0;
@@ -390,18 +292,16 @@ interface ToolBlockProps {
 	readonly open: boolean;
 	readonly rawOpen: boolean;
 	readonly searchHit: boolean;
-	readonly onOpenChange: (open: boolean) => void;
-	readonly onRawOpenChange: (open: boolean) => void;
+	readonly onBlockOpenChange: (id: string, open: boolean) => void;
 }
 
-function ToolBlock({
+const ToolBlock = memo(function ToolBlock({
 	block,
 	locale,
 	open,
 	rawOpen,
 	searchHit,
-	onOpenChange,
-	onRawOpenChange,
+	onBlockOpenChange,
 }: ToolBlockProps) {
 	const [preview, setPreview] = useState<{
 		readonly dataUrl: string;
@@ -420,7 +320,7 @@ function ToolBlock({
 			<Disclosure
 				className={`${tone}${searchHit ? " search-hit" : ""}`.trim()}
 				open={open}
-				onOpenChange={onOpenChange}
+				onOpenChange={(next) => onBlockOpenChange(block.id, next)}
 				dataBlockId={block.id}
 			>
 				<summary className="disclosure-row" title={block.toolName}>
@@ -553,7 +453,7 @@ function ToolBlock({
 					<Disclosure
 						className="tool-raw"
 						open={rawOpen}
-						onOpenChange={onRawOpenChange}
+						onOpenChange={(next) => onBlockOpenChange(`${block.id}:raw`, next)}
 					>
 						<summary className="reader-meta">
 							{translate(locale, "tool.rawResult")}
@@ -571,26 +471,26 @@ function ToolBlock({
 			)}
 		</>
 	);
-}
+});
 
 interface ReasoningBlockProps {
 	readonly block: TranscriptBlock;
 	readonly open: boolean;
 	readonly searchHit: boolean;
-	readonly onOpenChange: (open: boolean) => void;
+	readonly onBlockOpenChange: (id: string, open: boolean) => void;
 }
 
-function ReasoningBlock({
+const ReasoningBlock = memo(function ReasoningBlock({
 	block,
 	open,
 	searchHit,
-	onOpenChange,
+	onBlockOpenChange,
 }: ReasoningBlockProps) {
 	return (
 		<Disclosure
 			className={searchHit ? "search-hit" : ""}
 			open={open}
-			onOpenChange={onOpenChange}
+			onOpenChange={(next) => onBlockOpenChange(block.id, next)}
 			dataBlockId={block.id}
 		>
 			<summary className="disclosure-row">
@@ -606,7 +506,7 @@ function ReasoningBlock({
 			</div>
 		</Disclosure>
 	);
-}
+});
 
 interface ProcessRowProps {
 	readonly group: ProcessGroup;
@@ -616,12 +516,54 @@ interface ProcessRowProps {
 	readonly open: boolean;
 	readonly openBlocks: ReadonlyMap<string, boolean>;
 	readonly searchHits: ReadonlySet<string>;
-	readonly onOpenChange: (open: boolean) => void;
 	readonly onBlockOpenChange: (id: string, open: boolean) => void;
 	readonly onRevealFailure: (id: string) => void;
 }
 
-function ProcessRow({
+function sameProcessRowProps(
+	previous: ProcessRowProps,
+	next: ProcessRowProps,
+): boolean {
+	if (
+		previous.area !== next.area ||
+		previous.answerId !== next.answerId ||
+		previous.locale !== next.locale ||
+		previous.open !== next.open ||
+		previous.onBlockOpenChange !== next.onBlockOpenChange ||
+		previous.onRevealFailure !== next.onRevealFailure
+	)
+		return false;
+	const left = previous.group;
+	const right = next.group;
+	if (
+		left.id !== right.id ||
+		left.state !== right.state ||
+		left.open !== right.open ||
+		left.tools !== right.tools ||
+		left.thoughts !== right.thoughts ||
+		left.activity !== right.activity ||
+		left.failures.length !== right.failures.length ||
+		left.blocks.length !== right.blocks.length
+	)
+		return false;
+	for (let index = 0; index < left.failures.length; index++) {
+		if (left.failures[index] !== right.failures[index]) return false;
+	}
+	for (let index = 0; index < left.blocks.length; index++) {
+		const block = left.blocks[index]!;
+		if (block !== right.blocks[index]) return false;
+		if (
+			previous.openBlocks.get(block.id) !== next.openBlocks.get(block.id) ||
+			previous.openBlocks.get(`${block.id}:raw`) !==
+				next.openBlocks.get(`${block.id}:raw`) ||
+			previous.searchHits.has(block.id) !== next.searchHits.has(block.id)
+		)
+			return false;
+	}
+	return true;
+}
+
+const ProcessRow = memo(function ProcessRow({
 	group,
 	area,
 	answerId,
@@ -629,10 +571,10 @@ function ProcessRow({
 	open,
 	openBlocks,
 	searchHits,
-	onOpenChange,
 	onBlockOpenChange,
 	onRevealFailure,
 }: ProcessRowProps) {
+	const processKey = `process:${area}:${group.id}`;
 	const stateLabel: Readonly<Record<ProcessGroup["state"], MessageKey>> = {
 		running: "process.running",
 		completed: "process.completed",
@@ -661,7 +603,7 @@ function ProcessRow({
 	return (
 		<section
 			className="turn-process"
-			data-flow-key={`process:${area}:${group.id}`}
+			data-flow-key={processKey}
 			data-open={open}
 			data-state={group.state}
 		>
@@ -670,7 +612,7 @@ function ProcessRow({
 					type="button"
 					className="process-toggle"
 					aria-expanded={open}
-					onClick={() => onOpenChange(!open)}
+					onClick={() => onBlockOpenChange(processKey, !open)}
 				>
 					<Icon name="chevron-down" className="icon process-chevron" />
 					<span className="process-title">
@@ -718,7 +660,7 @@ function ProcessRow({
 							open={openBlocks.get(block.id) ?? false}
 							searchHit={searchHits.has(block.id)}
 							key={block.id}
-							onOpenChange={(next) => onBlockOpenChange(block.id, next)}
+							onBlockOpenChange={onBlockOpenChange}
 						/>
 					) : (
 						<ToolBlock
@@ -728,17 +670,129 @@ function ProcessRow({
 							rawOpen={openBlocks.get(`${block.id}:raw`) ?? false}
 							searchHit={searchHits.has(block.id)}
 							key={block.id}
-							onOpenChange={(next) => onBlockOpenChange(block.id, next)}
-							onRawOpenChange={(next) =>
-								onBlockOpenChange(`${block.id}:raw`, next)
-							}
+							onBlockOpenChange={onBlockOpenChange}
 						/>
 					),
 				)}
 			</div>
 		</section>
 	);
+}, sameProcessRowProps);
+
+interface UserMessageCardProps {
+	readonly block: TranscriptBlock;
+	readonly locale: Locale;
+	readonly actions: PageRenderer;
+	readonly searchHit: boolean;
 }
+
+const UserMessageCard = memo(function UserMessageCard({
+	block,
+	locale,
+	actions,
+	searchHit,
+}: UserMessageCardProps) {
+	return (
+		<div
+			className={`turn-user${searchHit ? " search-hit" : ""}`}
+			data-block-id={block.id}
+			data-flow-key={`block:${block.id}`}
+		>
+			<div className="bubble">
+				{(block.images ?? []).map((image, imageIndex) => (
+					<img
+						className="bubble-image"
+						src={image.dataUrl}
+						alt={image.alt}
+						key={`${block.id}:image:${imageIndex}`}
+					/>
+				))}
+				{block.text.length > 0 ? (
+					<CredentialText
+						text={block.text}
+						className="bubble-text"
+						locale={locale}
+						textKey="message"
+					/>
+				) : null}
+			</div>
+			{block.text.length > 0 ? (
+				<MessageActions block={block} locale={locale} actions={actions} />
+			) : null}
+		</div>
+	);
+});
+
+interface AssistantMessageCardProps {
+	readonly block: TranscriptBlock;
+	readonly locale: Locale;
+	readonly actions: PageRenderer;
+	readonly searchHit: boolean;
+	readonly onFile: (file: FileLocation) => void;
+}
+
+const AssistantMessageCard = memo(function AssistantMessageCard({
+	block,
+	locale,
+	actions,
+	searchHit,
+	onFile,
+}: AssistantMessageCardProps) {
+	return (
+		<div
+			className={`turn-response${searchHit ? " search-hit" : ""}`}
+			data-block-id={block.id}
+			data-flow-key={`block:${block.id}`}
+			tabIndex={-1}
+		>
+			<div className="markdown" data-text-key="answer">
+				<Markdown text={block.text} onFile={onFile} />
+			</div>
+			<MessageActions block={block} locale={locale} actions={actions} />
+		</div>
+	);
+});
+
+interface NoticeCardProps {
+	readonly block: TranscriptBlock;
+	readonly locale: Locale;
+	readonly searchHit: boolean;
+}
+
+const NoticeCard = memo(function NoticeCard({
+	block,
+	locale,
+	searchHit,
+}: NoticeCardProps) {
+	return block.tone === "error" ? (
+		<div
+			className={`error-row${searchHit ? " search-hit" : ""}`}
+			data-block-id={block.id}
+			data-flow-key={`block:${block.id}`}
+		>
+			<Icon name="alert" className="icon error-icon" />
+			<div className="error-copy">
+				<span className="error-title">{block.title}</span>
+				<span className="error-message">
+					{errorMessageCopy(locale, block.text)}
+				</span>
+			</div>
+		</div>
+	) : (
+		<div
+			className={`notice${searchHit ? " search-hit" : ""}`}
+			data-block-id={block.id}
+			data-flow-key={`block:${block.id}`}
+		>
+			<p className="notice-rule">{block.title}</p>
+			{block.text.length > 0 ? (
+				<div className="notice-body" data-text-key="notice">
+					{block.text}
+				</div>
+			) : null}
+		</div>
+	);
+});
 
 function searchableText(block: TranscriptBlock): string {
 	return [
@@ -783,7 +837,7 @@ interface TranscriptEntriesProps {
 	readonly onRevealFailure: (id: string) => void;
 }
 
-function TranscriptEntries({
+const TranscriptEntries = memo(function TranscriptEntries({
 	blocks,
 	area,
 	locale,
@@ -795,15 +849,21 @@ function TranscriptEntries({
 	onBlockOpenChange,
 	onRevealFailure,
 }: TranscriptEntriesProps) {
-	const items = processGroups(blocks, area === "current" && busy);
-	const openFile = (file: FileLocation) => {
-		if (sessionId === undefined) return;
-		command(
-			actions,
-			WORKSPACE_FILE_LINK_ACTION,
-			JSON.stringify({ kind: "link", sessionId, ...file }),
-		);
-	};
+	const items = useMemo(
+		() => processGroups(blocks, area === "current" && busy),
+		[blocks, area, busy],
+	);
+	const openFile = useCallback(
+		(file: FileLocation) => {
+			if (sessionId === undefined) return;
+			command(
+				actions,
+				WORKSPACE_FILE_LINK_ACTION,
+				JSON.stringify({ kind: "link", sessionId, ...file }),
+			);
+		},
+		[actions, sessionId],
+	);
 	return items.map((item, index) => {
 		if (item.kind === "process") {
 			const next = items[index + 1];
@@ -821,9 +881,6 @@ function TranscriptEntries({
 					openBlocks={openBlocks}
 					searchHits={searchHits}
 					key={`process:${area}:${item.id}`}
-					onOpenChange={(open) =>
-						onBlockOpenChange(`process:${area}:${item.id}`, open)
-					}
 					onBlockOpenChange={onBlockOpenChange}
 					onRevealFailure={onRevealFailure}
 				/>
@@ -832,84 +889,37 @@ function TranscriptEntries({
 		const block = item.block;
 		if (block.kind === "user") {
 			return (
-				<div
-					className={`turn-user${searchHits.has(block.id) ? " search-hit" : ""}`}
-					data-block-id={block.id}
-					data-flow-key={`block:${block.id}`}
+				<UserMessageCard
 					key={block.id}
-				>
-					<div className="bubble">
-						{(block.images ?? []).map((image, imageIndex) => (
-							<img
-								className="bubble-image"
-								src={image.dataUrl}
-								alt={image.alt}
-								key={`${block.id}:image:${imageIndex}`}
-							/>
-						))}
-						{block.text.length > 0 ? (
-							<CredentialText
-								text={block.text}
-								className="bubble-text"
-								locale={locale}
-								textKey="message"
-							/>
-						) : null}
-					</div>
-					{block.text.length > 0 ? (
-						<MessageActions block={block} locale={locale} actions={actions} />
-					) : null}
-				</div>
+					block={block}
+					locale={locale}
+					actions={actions}
+					searchHit={searchHits.has(block.id)}
+				/>
 			);
 		}
 		if (block.kind === "assistant") {
 			return (
-				<div
-					className={`turn-response${searchHits.has(block.id) ? " search-hit" : ""}`}
-					data-block-id={block.id}
-					data-flow-key={`block:${block.id}`}
-					tabIndex={-1}
+				<AssistantMessageCard
 					key={block.id}
-				>
-					<div className="markdown" data-text-key="answer">
-						<Markdown text={block.text} onFile={openFile} />
-					</div>
-					<MessageActions block={block} locale={locale} actions={actions} />
-				</div>
+					block={block}
+					locale={locale}
+					actions={actions}
+					searchHit={searchHits.has(block.id)}
+					onFile={openFile}
+				/>
 			);
 		}
-		return block.tone === "error" ? (
-			<div
-				className={`error-row${searchHits.has(block.id) ? " search-hit" : ""}`}
-				data-block-id={block.id}
-				data-flow-key={`block:${block.id}`}
+		return (
+			<NoticeCard
 				key={block.id}
-			>
-				<Icon name="alert" className="icon error-icon" />
-				<div className="error-copy">
-					<span className="error-title">{block.title}</span>
-					<span className="error-message">
-						{errorMessageCopy(locale, block.text)}
-					</span>
-				</div>
-			</div>
-		) : (
-			<div
-				className={`notice${searchHits.has(block.id) ? " search-hit" : ""}`}
-				data-block-id={block.id}
-				data-flow-key={`block:${block.id}`}
-				key={block.id}
-			>
-				<p className="notice-rule">{block.title}</p>
-				{block.text.length > 0 ? (
-					<div className="notice-body" data-text-key="notice">
-						{block.text}
-					</div>
-				) : null}
-			</div>
+				block={block}
+				locale={locale}
+				searchHit={searchHits.has(block.id)}
+			/>
 		);
 	});
-}
+});
 
 function EmptyState({ view, actions }: TranscriptProps) {
 	if (view.sessionDraft !== undefined) {
@@ -1287,17 +1297,19 @@ export function ChatTranscript({ view, actions }: TranscriptProps) {
 
 	const allEntries = useMemo(
 		() =>
-			[...view.history.blocks, ...view.blocks].map((block) => ({
-				id: block.id,
-				text: searchableText(block),
-			})),
-		[view.blocks, view.history.blocks],
+			searchOpen
+				? [...view.history.blocks, ...view.blocks].map((block) => ({
+						id: block.id,
+						text: searchableText(block),
+					}))
+				: EMPTY_SEARCH_ENTRIES,
+		[searchOpen, view.blocks, view.history.blocks],
 	);
 	const hits = useMemo(
-		() => transcriptSearchHits(allEntries, query),
+		() => (query.trim().length === 0 ? EMPTY_HITS : transcriptSearchHits(allEntries, query)),
 		[allEntries, query],
 	);
-	const hitSet = useMemo(() => new Set(hits), [hits]);
+	const hitSet = useMemo(() => (hits.length === 0 ? EMPTY_HIT_SET : new Set(hits)), [hits]);
 	const activeHitId = hits[activeHit];
 	const processOwners = useMemo(() => {
 		const owners = new Map<string, string>();
@@ -1316,17 +1328,20 @@ export function ChatTranscript({ view, actions }: TranscriptProps) {
 		collect(view.blocks, "current", view.busy);
 		return owners;
 	}, [view.blocks, view.busy, view.history.blocks]);
+	const processOwnersRef = useRef(processOwners);
+	processOwnersRef.current = processOwners;
 
-	const setBlockOpen = (id: string, open: boolean) => {
+	const setBlockOpen = useCallback((id: string, open: boolean) => {
 		setExpanded((current) => {
+			if (current.get(id) === open) return current;
 			const next = new Map(current);
 			next.set(id, open);
 			return next;
 		});
-	};
+	}, []);
 
-	const revealFailure = (id: string) => {
-		const group = processOwners.get(id);
+	const revealFailure = useCallback((id: string) => {
+		const group = processOwnersRef.current.get(id);
 		setExpanded((current) => {
 			const next = new Map(current);
 			next.set(id, true);
@@ -1338,7 +1353,7 @@ export function ChatTranscript({ view, actions }: TranscriptProps) {
 				?.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(id)}"]`)
 				?.scrollIntoView({ block: "nearest" });
 		});
-	};
+	}, []);
 
 	useEffect(() => {
 		const onSearchRequest = (event: Event) => {

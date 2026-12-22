@@ -63,13 +63,16 @@ export type ShellView = Pick<
 	>;
 };
 function fields<T extends object>(
-	keys: readonly (keyof T)[],
+	spec: { readonly [K in keyof T]-?: true },
 ): (left: T | undefined, right: T | undefined) => boolean {
+	const keys = Object.keys(spec);
 	return (left, right) =>
 		left === right ||
 		(left !== undefined &&
 			right !== undefined &&
-			keys.every((key) => sameViewValue(left[key], right[key])));
+			keys.every((key) =>
+				sameViewValue(Reflect.get(left, key), Reflect.get(right, key)),
+			));
 }
 
 export interface ConnectionNotice {
@@ -96,73 +99,75 @@ export class Presentation implements PageRenderer {
 	readonly state = new Snapshot<WebView | undefined>(undefined);
 	readonly shell = new Snapshot<ShellView | undefined>(
 		undefined,
-		fields<ShellView>([
-			"locale",
-			"typography",
-			"sidebar",
-			"rosterFilter",
-			"newSession",
-			"transcriptScope",
-			"attachedId",
-			"sessionLabel",
-			"approvalIndicator",
-			"status",
-			"run",
-			"lane",
-			"readOnly",
-			"connecting",
-			"connectionIssue",
-			"sessionDraft",
-			"emptyTranscript",
-			"pageTitle",
-			"dock",
-			"panel",
-		]),
+		fields<ShellView>({
+			locale: true,
+			typography: true,
+			sidebar: true,
+			rosterFilter: true,
+			newSession: true,
+			transcriptScope: true,
+			attachedId: true,
+			sessionLabel: true,
+			approvalIndicator: true,
+			status: true,
+			run: true,
+			lane: true,
+			readOnly: true,
+			connecting: true,
+			connectionIssue: true,
+			sessionDraft: true,
+			emptyTranscript: true,
+			pageTitle: true,
+			dock: true,
+			panel: true,
+		}),
 	);
 	readonly transcript = new Snapshot<TranscriptView | undefined>(
 		undefined,
-		fields<TranscriptView>([
-			"locale",
-			"transcriptScope",
-			"attachedId",
-			"readOnly",
-			"connecting",
-			"connectionIssue",
-			"blocks",
-			"history",
-			"status",
-			"busy",
-			"sidebar",
-			"rosterFilter",
-			"newSession",
-			"sessionDraft",
-			"model",
-			"empty",
-		]),
+		fields<TranscriptView>({
+			locale: true,
+			transcriptScope: true,
+			attachedId: true,
+			readOnly: true,
+			connecting: true,
+			connectionIssue: true,
+			blocks: true,
+			history: true,
+			status: true,
+			busy: true,
+			sidebar: true,
+			rosterFilter: true,
+			newSession: true,
+			sessionDraft: true,
+			model: true,
+			empty: true,
+		}),
 	);
 	readonly composer = new Snapshot<ComposerView | undefined>(
 		undefined,
-		fields<ComposerView>([
-			"locale",
-			"transcriptScope",
-			"attachedId",
-			"readOnly",
-			"sessionDraft",
-			"attachments",
-			"approvals",
-			"questions",
-			"queue",
-			"palette",
-			"run",
-			"model",
-			"modelPending",
-			"approvalPolicy",
-			"busy",
-			"suggestion",
-			"commandLine",
-			"shortcuts",
-			"meter",
-		]),
+		fields<ComposerView>({
+			locale: true,
+			transcriptScope: true,
+			attachedId: true,
+			readOnly: true,
+			connecting: true,
+			sessionDraft: true,
+			attachments: true,
+			approvals: true,
+			questions: true,
+			queue: true,
+			palette: true,
+			promptHistory: true,
+			run: true,
+			model: true,
+			modelPending: true,
+			approvalPolicy: true,
+			busy: true,
+			suggestion: true,
+			commandLine: true,
+			shortcuts: true,
+			meter: true,
+		}),
 	);
 	readonly management = new Snapshot<
 		| Pick<WebView, "panel" | "locale" | "modelConnections" | "typography">
@@ -171,7 +176,12 @@ export class Presentation implements PageRenderer {
 		undefined,
 		fields<
 			Pick<WebView, "panel" | "locale" | "modelConnections" | "typography">
-		>(["panel", "locale", "modelConnections", "typography"]),
+		>({
+			panel: true,
+			locale: true,
+			modelConnections: true,
+			typography: true,
+		}),
 	);
 	readonly dock = new Snapshot<WebView["dock"] | undefined>(undefined);
 	readonly draft = new Snapshot("");
@@ -217,7 +227,13 @@ export class Presentation implements PageRenderer {
 	> = (id, cols, rows) => this.onTerminalResize?.(id, cols, rows);
 	readonly browseDirectories: NonNullable<PageRenderer["onBrowseDirectories"]> =
 		async (path) => {
-			if (!this.onBrowseDirectories) throw new Error("目录浏览不可用");
+			if (!this.onBrowseDirectories)
+				throw new Error(
+					translate(
+						this.view?.locale ?? "en",
+						"error.browseDirectoriesUnavailable",
+					),
+				);
 			return this.onBrowseDirectories(path);
 		};
 	readonly pickDirectories: NonNullable<PageRenderer["onPickDirectories"]> =

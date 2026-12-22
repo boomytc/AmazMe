@@ -26,7 +26,7 @@ import {
 	readSidebarWidth,
 	storeSidebarWidth,
 } from "../app/sidebar-preferences.ts";
-import { desktopBridge } from "../desktop.ts";
+import { desktopBridge, setDesktopLocale, setPendingApprovals } from "../desktop.ts";
 import type { Locale } from "../locale.ts";
 import { CHAT_VIEW, SETTINGS_VIEW } from "../panels.ts";
 import * as P from "../projects.ts";
@@ -46,15 +46,8 @@ import { Composer, Transcript } from "./chat.tsx";
 import { Dock } from "./dock.tsx";
 import { Management, ManagementModal } from "./management.tsx";
 import type { ConnectionNotice, Presentation, ShellView } from "./state.ts";
+import { Icon, type IconName } from "./primitives.tsx";
 import { ToastLayer } from "./toast.tsx";
-
-export function Icon({ name }: { readonly name: string }) {
-	return (
-		<svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
-			<use href={`#i-${name}`} />
-		</svg>
-	);
-}
 
 interface MenuItem {
 	readonly id: string;
@@ -828,7 +821,8 @@ export function App({ presentation }: { readonly presentation: Presentation }) {
 	const dockLoanedSidebar = useRef(false);
 	const sidebarLoanWasOpen = useRef(false);
 	const sidebarToggledManually = useRef(false);
-	const typography = view?.typography,
+	const locale = view?.locale,
+		typography = view?.typography,
 		pageTitle = view?.pageTitle,
 		pendingCount = view?.approvalIndicator?.count ?? 0,
 		dockOpen = view?.dock.open ?? false,
@@ -850,9 +844,15 @@ export function App({ presentation }: { readonly presentation: Presentation }) {
 		document.title = windowTitle({
 			appName: presentation.app.name,
 			sessionName: pageTitle,
-			pendingCount,
 		});
-	}, [typography, pageTitle, pendingCount, presentation]);
+	}, [typography, pageTitle, presentation]);
+	/* Report pending approvals and active locale directly over the desktop IPC bridge. */
+	useEffect(() => {
+		setPendingApprovals(pendingCount);
+	}, [pendingCount]);
+	useEffect(() => {
+		if (locale !== undefined) setDesktopLocale(locale);
+	}, [locale]);
 	/* CSS derives the track and panel position from the same reveal fraction. */
 	useLayoutEffect(() => {
 		const body = document.body;
@@ -985,7 +985,7 @@ export function App({ presentation }: { readonly presentation: Presentation }) {
 	const copy = (key: Parameters<typeof translate>[1]) =>
 		translate(view.locale, key);
 	const report = presentation.dispatchPanelAction;
-	const glyphs: Readonly<Record<string, string>> = {
+	const glyphs: Readonly<Record<string, IconName>> = {
 		chat: "message",
 		plugins: "package",
 		skills: "sparkles",

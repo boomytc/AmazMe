@@ -135,7 +135,7 @@ export class WorkspaceController {
 			view.terminal_id !== terminal.id ||
 			(view.session_id && view.session_id !== terminal.connection.sessionId)
 		)
-			throw new Error("终端归属不匹配");
+			throw new Error("terminal_ownership_mismatch");
 		if (
 			(view.output_seq ?? 0) < (terminal.view.output_seq ?? 0) ||
 			(terminal.view.phase === "exited" && view.phase === "running")
@@ -325,7 +325,7 @@ export class WorkspaceController {
 				: undefined) ??
 			roots.find((item) => item.name === session?.workspace) ??
 			roots[0];
-		if (!root) throw new Error("工作区目录不可用");
+		if (!root) throw new Error("workspace_unavailable");
 		this.dockOpen = true;
 		this.dockTab = "files";
 		this.services.changed();
@@ -337,7 +337,11 @@ export class WorkspaceController {
 					cwd: root.host_path,
 					name: root.name,
 					workspaces: roots.map((item) => item.host_path),
-					view: { kind: "denied", path, reason: "目录不属于当前项目" },
+					view: {
+						kind: "denied",
+						path,
+						reason: translate(locale, "dock.directoryOutsideProject"),
+					},
 				};
 				this.services.changed();
 				return;
@@ -357,7 +361,11 @@ export class WorkspaceController {
 					cwd: root.host_path,
 					name: root.name,
 					workspaces: roots.map((item) => item.host_path),
-					view: { kind: "denied", path, reason: "目录不属于当前项目" },
+					view: {
+						kind: "denied",
+						path,
+						reason: translate(locale, "dock.directoryOutsideProject"),
+					},
 				};
 				this.services.changed();
 				return;

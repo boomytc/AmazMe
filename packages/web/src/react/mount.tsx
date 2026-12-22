@@ -9,7 +9,7 @@ export function mountPresentation(
 	presentation: Presentation,
 	container: HTMLElement,
 ): void {
-	if (owners.has(container)) throw new Error("页面容器已经挂载");
+	if (owners.has(container)) throw new Error("container_already_mounted");
 	const root = createRoot(container);
 	owners.add(container);
 	presentation.attach(() => {

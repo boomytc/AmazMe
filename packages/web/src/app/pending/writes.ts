@@ -41,12 +41,12 @@ export class PendingWrites {
 		if (!raw) return undefined;
 		let value: unknown = JSON.parse(raw);
 		if (isRecord(value) && typeof value.payload === "string") {
-			if (value.payload !== `${this.prefix}${key}:${value.id}`) throw new Error("待确认输入归属不匹配；原记录已保留。");
+			if (value.payload !== `${this.prefix}${key}:${value.id}`) throw new Error("write_payload_mismatch");
 			const restored: unknown = JSON.parse(PendingWrites.payloads.get(value.payload));
-			if (!isRecord(restored) || restored.id !== value.id || restored.operation !== value.operation) throw new Error("原输入编号不匹配；记录已保留。");
+			if (!isRecord(restored) || restored.id !== value.id || restored.operation !== value.operation) throw new Error("write_id_mismatch");
 			value = restored;
 		}
-		if (!isRecord(value) || typeof value.id !== "string" || value.operation !== operation || !isRecord(value.path)) throw new Error("待确认操作记录损坏；原记录已保留。");
+		if (!isRecord(value) || typeof value.id !== "string" || value.operation !== operation || !isRecord(value.path)) throw new Error("write_record_corrupted");
 		validateRequest(operation, value.body);
 		return value as unknown as PendingWrite<K>;
 	}
@@ -85,15 +85,15 @@ export class PendingWrites {
 	async send<K extends Operation>(key: string, record: PendingWrite<K>, client: PythonClient, binding: ClientConnection | Identity): Promise<HttpOperations[K]["response"]> {
 		const connection = "sessionId" in binding ? binding : undefined;
 		const identity = connection?.identity ?? ("profile_id" in binding ? binding : undefined);
-		if (!identity || this.prefix !== `amazme:write:${identity.profile_id}:${connection?.sessionId ?? ""}:`) throw new Error("操作属于其他会话或宿主；原记录已保留。");
+		if (!identity || this.prefix !== `amazme:write:${identity.profile_id}:${connection?.sessionId ?? ""}:`) throw new Error("write_other_scope");
 		for (const field of ["session", "session_id"]) {
 			const target: unknown = Reflect.get(record.path, field);
-			if (target !== undefined && target !== connection?.sessionId) throw new Error("操作目标与原会话不一致；原记录已保留。");
+			if (target !== undefined && target !== connection?.sessionId) throw new Error("write_target_mismatch");
 		}
 		const boundBody: unknown = record.body;
-		if (isRecord(boundBody) && typeof boundBody.session_id === "string" && boundBody.session_id !== connection?.sessionId) throw new Error("操作内容属于其他会话；原记录已保留。");
-		if (connection ? !connection.active() || !connection.ready : client.identity !== identity) throw new Error("请等待原会话或宿主重新连接；操作编号仍保留。");
-		if (this.running.has(key)) throw new Error("原操作仍在发送");
+		if (isRecord(boundBody) && typeof boundBody.session_id === "string" && boundBody.session_id !== connection?.sessionId) throw new Error("write_body_mismatch");
+		if (connection ? !connection.active() || !connection.ready : client.identity !== identity) throw new Error("write_wait_reconnect");
+		if (this.running.has(key)) throw new Error("write_still_running");
 		this.running.add(key);
 		try {
 			const writing = PendingWrites.payloads.writing(`${this.prefix}${key}:${record.id}`);
@@ -101,9 +101,9 @@ export class PendingWrites {
 			const result = await client.call(record.operation, { path: record.path, body: record.body, ...(connection ? { connection } : { identity }) });
 			const value: unknown = result;
 			const body: unknown = record.body;
-			if (isRecord(value) && isRecord(body) && typeof body.branch_id === "string" && value.session_id !== body.branch_id) throw new Error("分叉回执编号不匹配；原记录已保留。");
+			if (isRecord(value) && isRecord(body) && typeof body.branch_id === "string" && value.session_id !== body.branch_id) throw new Error("write_branch_receipt_mismatch");
 			if (isRecord(value) && isRecord(body)) for (const field of ["operation_id", "request_id", "terminal_id", "call_id", "compaction_id", "workflow_id", "plugin_id", "schedule_id"]) {
-				if (typeof body[field] === "string" && typeof value[field] === "string" && body[field] !== value[field]) throw new Error("回执操作编号不匹配；原记录已保留。");
+				if (typeof body[field] === "string" && typeof value[field] === "string" && body[field] !== value[field]) throw new Error("write_receipt_mismatch");
 			}
 			const acceptedDecision = record.operation === "POST /api/v1/sessions/{session}/approvals" || record.operation === "POST /api/v1/sessions/{session}/questions" || record.operation === "POST /api/v1/sessions/{session}/effects/resolve";
 			if (acceptedDecision || !isRecord(value) || (value.phase !== "unknown" && value.input_status !== "unknown" && value.status !== "unknown")) await this.forget(key, record);

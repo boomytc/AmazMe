@@ -9,7 +9,8 @@ export interface TerminalBinding {
 	error(error: unknown): void;
 	changed(): void;
 }
-const bytes = (value: string): number => new TextEncoder().encode(value).length;
+const utf8Encoder = new TextEncoder();
+const bytes = (value: string): number => utf8Encoder.encode(value).length;
 
 /** One bounded input head at a time; reconnecting preserves uncertain bytes and IDs. */
 export class TerminalInputQueue {
@@ -22,7 +23,7 @@ export class TerminalInputQueue {
 	constructor(storage: Storage, key: string) {
 		this.storage = storage; this.key = key;
 		const value: unknown = JSON.parse(storage.getItem(key) ?? "[]");
-		if (!Array.isArray(value) || !value.every(item => isRecord(item) && typeof item.input_id === "string" && typeof item.data === "string")) throw new Error("终端待确认记录损坏；原记录已保留。");
+		if (!Array.isArray(value) || !value.every(item => isRecord(item) && typeof item.input_id === "string" && typeof item.data === "string")) throw new Error("terminal_pending_corrupted");
 		this.pending = value;
 		this.paused = this.pending.length > 0;
 	}
@@ -37,8 +38,8 @@ export class TerminalInputQueue {
 		this.pending = items; this.changed();
 	}
 	enqueue(data: string): void {
-		if (this.paused) throw new Error("输入尚未确认；请重试原输入或核对后继续。");
-		if (bytes(data) + this.pending.reduce((sum, item) => sum + bytes(item.data), 0) > 65536) throw new Error("终端输入队列已满（64 KiB）；本次输入未接收，请等待后重试。");
+		if (this.paused) throw new Error("terminal_input_pending");
+		if (bytes(data) + this.pending.reduce((sum, item) => sum + bytes(item.data), 0) > 65536) throw new Error("terminal_queue_full");
 		const items = this.pending.map(item => ({ ...item }));
 		let chunk = "";
 		const append = () => {
@@ -61,7 +62,7 @@ export class TerminalInputQueue {
 			while (this.pending.length && this.binding === binding && binding.active() && !this.paused) {
 				const head = this.pending[0];
 				const result = await binding.send(head);
-				if (result.input_status !== "accepted" || result.input_id !== head.input_id) throw new Error("输入结果未知，未自动重发；请核对终端内容。");
+				if (result.input_status !== "accepted" || result.input_id !== head.input_id) throw new Error("terminal_input_unknown");
 				this.save(this.pending.filter(item => item.input_id !== head.input_id));
 			}
 		} catch (error) { this.paused = true; if (binding.active()) binding.error(error); }

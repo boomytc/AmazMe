@@ -20,6 +20,7 @@ import {
 import type { ProviderAuthLike } from "../provider-auth.ts";
 import { providerLoginModal } from "../provider-auth.ts";
 import type { PanelModal } from "../panels.ts";
+import { translate } from "../strings.ts";
 import { parseContract } from "../transport/api.ts";
 import { newId } from "./pending/writes.ts";
 import type { PageServices } from "./services.ts";
@@ -129,7 +130,7 @@ export class Providers {
 			methods: [
 				{ type: "api_key", label: "API Key" },
 				...(OAUTH_METHODS[id]
-					? [{ type: "oauth" as const, label: "登录" }]
+					? [{ type: "oauth" as const, label: translate(this.services.locale(), "providers.oauthSignIn") }]
 					: []),
 			],
 		})).sort((left, right) => left.name.localeCompare(right.name));
@@ -163,7 +164,7 @@ export class Providers {
 								? {
 										id: login.login_id,
 										type: "secret",
-										message: "回调地址或授权码",
+										message: translate(this.services.locale(), "providers.oauthPrompt"),
 									}
 								: null,
 						error: login.error ?? null,
@@ -274,8 +275,13 @@ export class Providers {
 		const selected = (models: readonly CatalogModel[]) => models.filter(model => enabled === null
 			? known.some(item => item.model === model.model)
 			: enabled.includes(`${provider}/${model.model}`)).map(model => model.model);
-		const modal: PanelModal = { ...providerModelsModal(this.services.locale(), provider, known, selected(known)),
-			submit: undefined, fields: [], notice: { tone: "info", text: "正在获取供应商模型列表…" } };
+		const locale = this.services.locale();
+		const modal: PanelModal = {
+			...providerModelsModal(locale, provider, known, selected(known)),
+			submit: undefined,
+			fields: [],
+			notice: { tone: "info", text: translate(locale, "providers.fetchingModels") },
+		};
 		const operation: ModelSelectionOperation = { identity, provider, generation: this.services.panels.generation,
 			revision: this.catalog?.configuration_revision ?? 0, models: known, modal };
 		this.modelSelection = operation;
@@ -286,7 +292,8 @@ export class Providers {
 			const result = await this.services.client.call("POST /api/v1/providers/{provider}/models/discover", {
 				path: { provider }, identity,
 			});
-			if (result.provider !== provider) throw new Error("模型列表归属不匹配");
+			if (result.provider !== provider)
+				throw new Error(translate(this.services.locale(), "error.providerModelListMismatch"));
 			if (!this.modelModalActive(operation)) return;
 			const retained = new Set(selected(known));
 			const models = new Map(known.filter(model => retained.has(model.model)).map(model => [model.model, model]));
@@ -297,8 +304,13 @@ export class Providers {
 			failure = true;
 		}
 		if (!this.modelModalActive(operation)) return;
-		operation.modal = { ...providerModelsModal(this.services.locale(), provider, operation.models, selected(operation.models)),
-			...(failure ? { notice: { tone: "warning", text: "无法获取供应商模型列表，当前显示已有目录。可稍后重新获取。" } } : {}) };
+		const currentLocale = this.services.locale();
+		operation.modal = {
+			...providerModelsModal(currentLocale, provider, operation.models, selected(operation.models)),
+			...(failure
+				? { notice: { tone: "warning", text: translate(currentLocale, "providers.fetchModelsFallback") } }
+				: {}),
+		};
 		this.services.panels.modal = operation.modal;
 		this.services.changed();
 	}
@@ -309,7 +321,8 @@ export class Providers {
 		const { provider, identity } = operation;
 		const parsed = parseContract("InterfacePreferences", { enabledModels: JSON.parse(fields.models ?? "[]") }).enabledModels;
 		const selected = parsed ?? operation.models.map(model => model.model);
-		if (selected.some(id => !operation.models.some(model => model.model === id))) throw new Error("请选择列表中的模型");
+		if (selected.some(id => !operation.models.some(model => model.model === id)))
+			throw new Error(translate(this.services.locale(), "error.selectListedModels"));
 		const known = this.catalog?.models.filter(model => model.provider === provider) ?? [];
 		const added = operation.models.filter(model => selected.includes(model.model) && !known.some(item => item.model === model.model));
 		this.services.panels.pendingModal = operation.modal;
@@ -318,22 +331,23 @@ export class Providers {
 			await this.services.refresh();
 			if (!this.services.hostActive(identity)) return;
 			if (!operation.configuration && (this.catalog?.configuration_revision ?? 0) !== operation.revision)
-				throw new Error("供应商配置已变化，请重新获取模型列表。");
+				throw new Error(translate(this.services.locale(), "error.providerConfigChangedRefetch"));
 			if (added.length > 0 || operation.configuration) {
 				const current = this.connections(provider).state.providers.find(item => item.id === provider);
-				if (!current || current.api === "auto") throw new Error("请先为供应商选择 API 协议，再启用新增模型。");
+				if (!current || current.api === "auto")
+					throw new Error(translate(this.services.locale(), "error.selectProviderApiFirst"));
 				operation.configuration ??= parseContract("ConfigureProvider", {
 					provider, operation_id: newId(), expected_revision: operation.revision,
 					name: current.name, base_url: current.baseUrl, api: current.api,
 					model_ids: [...new Set([...known.map(model => model.model), ...added.map(model => model.model)])],
 				});
 				if (selected.some(id => !operation.configuration?.model_ids?.includes(id)))
-					throw new Error("上次目录保存尚待确认，请先重试原选择，或重新获取模型列表。");
+					throw new Error(translate(this.services.locale(), "error.pendingCatalogSave"));
 				const result = await this.services.client.call("PUT /api/v1/providers/{provider}", {
 					path: { provider }, identity, body: operation.configuration,
 				});
 				if (result.operation_id !== operation.configuration.operation_id || result.provider !== provider)
-					throw new Error("模型目录保存回执不匹配");
+					throw new Error(translate(this.services.locale(), "error.catalogSaveReceiptMismatch"));
 				if (!this.services.hostActive(identity)) return;
 				await this.services.refresh();
 			}
@@ -374,7 +388,7 @@ export class Providers {
 				path: { provider: model.provider }, identity, body: operation.configuration,
 			});
 			if (result.operation_id !== operation.configuration.operation_id || result.provider !== model.provider)
-				throw new Error("模型参数保存回执不匹配");
+				throw new Error(translate(this.services.locale(), "error.modelOptionsReceiptMismatch"));
 			if (!this.services.hostActive(identity)) return;
 			await this.services.refresh();
 			if (this.modelModalActive(operation)) this.services.panels.modal = undefined;
@@ -435,7 +449,8 @@ export class Providers {
 								: [model],
 					},
 		);
-		if (body.provider !== provider) throw new Error("原检查不属于此供应商");
+		if (body.provider !== provider)
+			throw new Error(translate(this.services.locale(), "error.checkProviderMismatch"));
 		const serialized = JSON.stringify(body);
 		sessionStorage.setItem(key, serialized);
 		this.checkingProviders.add(provider);
@@ -450,12 +465,13 @@ export class Providers {
 				result.operation_id !== body.operation_id ||
 				result.provider !== provider
 			)
-				throw new Error("检查回执编号不匹配；原编号已保留");
+				throw new Error(translate(this.services.locale(), "error.checkReceiptMismatch"));
 			if (result.phase === "done" && sessionStorage.getItem(key) === serialized)
 				sessionStorage.removeItem(key);
 			if (!this.services.hostActive(identity)) return;
 			this.providerVerification.set(provider, result);
 			if (this.services.panels.modal === modal) {
+				const locale = this.services.locale();
 				const current =
 					result.configuration_revision ===
 						(this.catalog?.configuration_revision ?? 0) &&
@@ -468,11 +484,11 @@ export class Providers {
 								? "info"
 								: "error",
 						text: !current
-							? "供应商配置已变化；这是原配置的检查结果。"
+							? translate(locale, "providers.checkConfigChanged")
 							: result.phase !== "done"
-								? "原检查尚未确认；再次提交仅核对原编号，不会重新请求模型。"
+								? translate(locale, "providers.checkPending")
 								: verificationStatusText(
-										this.services.locale(),
+										locale,
 										{
 											status: result.failed?.length ? "error" : "success",
 											checkedAt: result.checked_at || undefined,
@@ -500,18 +516,18 @@ export class Providers {
 			modal = this.services.panels.modal,
 			generation = this.services.panels.generation;
 		if (!identity || !modal || !provider)
-			throw new Error("请选择供应商并连接后端");
+			throw new Error(translate(this.services.locale(), "error.selectProviderAndConnect"));
 		if (!this.services.hostActive(identity)) return;
 		const oauthKey = `amazme:oauth:${identity.profile_id}:${provider}`;
 		const oauth = !clear && fields[`method:${provider}`] === "oauth";
 		if (oauth && !OAUTH_METHODS[provider])
-			throw new Error("供应商不支持此登录方式");
+			throw new Error(translate(this.services.locale(), "error.providerOAuthUnsupported"));
 		const storedOAuth = oauth ? sessionStorage.getItem(oauthKey) : null;
 		const savedOAuth = storedOAuth
 			? parseContract("OAuthStart", JSON.parse(storedOAuth))
 			: undefined;
 		if (savedOAuth && savedOAuth.provider !== provider)
-			throw new Error("授权归属不匹配，原记录已保留");
+			throw new Error(translate(this.services.locale(), "error.authOwnershipMismatch"));
 		const oauthOperation = oauth
 			? this.beginOAuth(
 					identity,
@@ -564,7 +580,7 @@ export class Providers {
 										}),
 							});
 					if (owner.configuration.provider !== provider)
-						throw new Error("配置归属不匹配，原记录已保留");
+						throw new Error(translate(this.services.locale(), "error.configOwnershipMismatch"));
 					sessionStorage.setItem(
 						storageKey,
 						JSON.stringify(owner.configuration),
@@ -577,7 +593,7 @@ export class Providers {
 						result.operation_id !== owner.configuration.operation_id ||
 						result.provider !== provider
 					)
-						throw new Error("配置回执归属不匹配，原记录已保留");
+						throw new Error(translate(this.services.locale(), "error.configReceiptMismatch"));
 					owner.credentialRevision = result.credential_revision;
 					const stored = sessionStorage.getItem(storageKey);
 					if (
@@ -621,7 +637,7 @@ export class Providers {
 						this.catalog.current.key_configured
 					)
 				)
-					throw new Error("请输入密钥或选择登录方式");
+					throw new Error(translate(this.services.locale(), "error.enterKeyOrSignIn"));
 			}
 			if (this.services.hostActive(identity)) await this.services.refresh();
 			if (current()) {
@@ -693,7 +709,7 @@ export class Providers {
 			login.login_id !== operation.loginId ||
 			login.provider !== operation.provider
 		)
-			throw new Error("授权回执归属不匹配，原记录已保留");
+			throw new Error(translate(this.services.locale(), "error.authReceiptMismatch"));
 		if (!this.oauthActive(operation)) return;
 		operation.view = login;
 		if (this.oauthVisible(operation)) {

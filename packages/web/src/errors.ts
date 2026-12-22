@@ -57,6 +57,51 @@ const ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
 	stale_client_binding: "error.staleBinding",
 	connection_not_restored: "error.connectionNotRestored",
 	host_upgrade_required: "error.unsupported",
+	/* Client-side internal codes: transport, persistence, and UI controllers throw machine codes so
+	   presentation localizes them into the active interface language. */
+	connect_backend_first: "error.connectBackendFirst",
+	session_connecting: "error.sessionConnecting",
+	container_already_mounted: "error.containerAlreadyMounted",
+	mount_unavailable: "error.mountUnavailable",
+	job_not_found: "error.jobNotFound",
+	invalid_model_selection: "error.invalidModelSelection",
+	history_session_mismatch: "error.historySessionMismatch",
+	history_cursor_stalled: "error.historyCursorStalled",
+	terminal_ownership_mismatch: "error.terminalOwnershipMismatch",
+	workspace_unavailable: "error.workspaceUnavailable",
+	terminal_load_failed: "error.terminalLoadFailed",
+	terminal_interface_mismatch: "error.terminalInterfaceMismatch",
+	pending_payload_open_failed: "error.pendingPayloadOpenFailed",
+	pending_payload_read_failed: "error.pendingPayloadReadFailed",
+	pending_payload_missing: "error.pendingPayloadMissing",
+	pending_payload_save_failed: "error.pendingPayloadSaveFailed",
+	terminal_pending_corrupted: "error.terminalPendingCorrupted",
+	terminal_input_pending: "error.terminalInputPending",
+	terminal_queue_full: "error.terminalQueueFull",
+	terminal_input_unknown: "error.terminalInputUnknown",
+	write_payload_mismatch: "error.writePayloadMismatch",
+	write_id_mismatch: "error.writeIdMismatch",
+	write_record_corrupted: "error.writeRecordCorrupted",
+	write_other_scope: "error.writeOtherScope",
+	write_target_mismatch: "error.writeTargetMismatch",
+	write_body_mismatch: "error.writeBodyMismatch",
+	write_wait_reconnect: "error.writeWaitReconnect",
+	write_still_running: "error.writeStillRunning",
+	write_branch_receipt_mismatch: "error.writeBranchReceiptMismatch",
+	write_receipt_mismatch: "error.writeReceiptMismatch",
+	host_identity_mismatch: "error.hostIdentityMismatch",
+	host_changed: "error.hostChanged",
+	session_binding_mismatch: "error.sessionBindingMismatch",
+	stream_frame_too_large: "error.streamFrameTooLarge",
+	stream_invalid_seq: "error.streamInvalidSeq",
+	stream_binding_mismatch: "error.streamBindingMismatch",
+	stream_snapshot_mismatch: "error.streamSnapshotMismatch",
+	stream_snapshot_regression: "error.streamSnapshotRegression",
+	stream_resync_required: "error.streamResyncRequired",
+	stream_batch_invalid: "error.streamBatchInvalid",
+	stream_gap: "error.streamGap",
+	stream_receipt_mismatch: "error.streamReceiptMismatch",
+	stream_question_mismatch: "error.streamQuestionMismatch",
 };
 
 /** Known codes have page copy; unknown provider and extension messages remain useful as written. */
@@ -80,6 +125,14 @@ export function errorMessageCopy(locale: Locale, message: string): string {
 	if (message === "no credentials") return translate(locale, "error.credentials");
 	if (message === "Read the existing file before replacing it") return translate(locale, "error.readFirst");
 	if (message === "Another writer created the file; read it before replacing it") return translate(locale, "error.changed");
+	if (message.startsWith("contract_unsupported_type:"))
+		return translate(locale, "error.contractUnsupportedType", { type: message.slice("contract_unsupported_type:".length) });
+	if (message.startsWith("contract_response_invalid:"))
+		return translate(locale, "error.contractResponseInvalid", { name: message.slice("contract_response_invalid:".length) });
+	if (message.startsWith("contract_request_invalid:"))
+		return translate(locale, "error.contractRequestInvalid", { operation: message.slice("contract_request_invalid:".length) });
+	if (message.startsWith("missing_request_path:"))
+		return translate(locale, "error.missingRequestPath", { key: message.slice("missing_request_path:".length) });
 	const envelope = /^(?:\d{3}\s+)?(\{[\s\S]*\})$/u.exec(message);
 	if (envelope !== null) {
 		try {

@@ -7,6 +7,7 @@ import type {
 	PluginView,
 } from "../generated/contracts.ts";
 import * as P from "../panels.ts";
+import { translate } from "../strings.ts";
 import { definitive, isRecord, parseContract } from "../transport/api.ts";
 import { newId } from "./pending/writes.ts";
 import type { PageServices } from "./services.ts";
@@ -96,10 +97,11 @@ export class Integrations {
 			return false;
 		const connection = this.services.client.connection,
 			identity = this.services.client.identity,
-			modal = this.services.panels.modal;
-		if (!identity) throw new Error("请先连接后端");
+			modal = this.services.panels.modal,
+			locale = this.services.locale();
+		if (!identity) throw new Error(translate(locale, "error.connectBackendFirst"));
 		if (connection && !connection.ready)
-			throw new Error("请等待原会话重新连接");
+			throw new Error(translate(locale, "error.waitSessionReconnect"));
 		const ledger = connection
 				? this.services.ledger(connection)
 				: this.services.hostLedger(identity),
@@ -107,20 +109,20 @@ export class Integrations {
 		const path = connection ? { session_id: connection.sessionId } : {},
 			config = this.mcpConfiguration;
 		const globalLedger = this.services.hostLedger(identity);
-		if (!config) throw new Error("请等待 MCP 配置加载完成");
+		if (!config) throw new Error(translate(locale, "error.mcpConfigLoading"));
 		const target = config.servers.find((item) => item.name === data);
 		if (id === P.PLUGIN_MCP_ADD_ACTION) {
 			const previous = globalLedger.read(
 				"mcp:save",
 				"POST /api/v1/mcp-configuration",
 			);
-			this.services.panels.modal = P.addMcpServerModal(this.services.locale());
+			this.services.panels.modal = P.addMcpServerModal(locale);
 			if (previous)
 				this.services.panels.modal = {
 					...this.services.panels.modal,
 					notice: {
 						tone: "info",
-						text: "上次配置尚待确认；提交将沿用原编号和内容。",
+						text: translate(locale, "modal.pendingConfigNotice"),
 					},
 					fields: this.services.panels.modal.fields.map((field) => ({
 						...field,
@@ -135,12 +137,9 @@ export class Integrations {
 			return true;
 		}
 		if (id === P.PLUGIN_MCP_PROJECT_ACTION) {
-			if (!connection) throw new Error("请先选择项目会话");
-			if (!target) throw new Error("MCP 配置不存在");
-			this.services.panels.modal = P.mcpProjectModal(
-				this.services.locale(),
-				target,
-			);
+			if (!connection) throw new Error(translate(locale, "error.selectProjectSession"));
+			if (!target) throw new Error(translate(locale, "error.mcpConfigNotFound"));
+			this.services.panels.modal = P.mcpProjectModal(locale, target);
 			this.services.panels.modal = {
 				...this.services.panels.modal,
 				data: JSON.stringify({ name: target.name, revision: config.revision }),
@@ -149,14 +148,16 @@ export class Integrations {
 			return true;
 		}
 		if (id === P.PLUGIN_MCP_REMOVE_ACTION) {
-			if (!target) throw new Error("MCP 配置不存在");
+			if (!target) throw new Error(translate(locale, "error.mcpConfigNotFound"));
 			this.services.panels.modal = {
 				id: "plugins:mcp-remove-confirm",
-				title: "移除 MCP 服务",
-				description: `停止配置所属连接并移除 ${target.name}，原调用结果保留。`,
+				title: translate(locale, "modal.mcpRemove.title"),
+				description: translate(locale, "modal.mcpRemove.description", {
+					name: target.name,
+				}),
 				fields: [],
 				danger: true,
-				submit: "移除",
+				submit: translate(locale, "modal.mcpRemove.submit"),
 				data: JSON.stringify({ name: target.name, revision: config.revision }),
 			};
 			this.services.changed();
@@ -190,8 +191,8 @@ export class Integrations {
 					{ path: { session_id: connection.sessionId }, connection },
 				);
 		} else if (id === P.PLUGIN_MCP_RECONNECT_ACTION) {
-			if (!connection) throw new Error("请先选择会话，再连接 MCP 服务");
-			if (!target) throw new Error("MCP 配置不存在");
+			if (!connection) throw new Error(translate(locale, "error.selectSessionForMcp"));
+			if (!target) throw new Error(translate(locale, "error.mcpConfigNotFound"));
 			const key = `mcp:reconnect:${target.name}`;
 			await ledger.send(
 				key,
@@ -221,14 +222,14 @@ export class Integrations {
 					typeof original.name !== "string" ||
 					typeof original.revision !== "number"
 				)
-					throw new Error("MCP 配置归属损坏");
+					throw new Error(translate(locale, "error.mcpConfigCorrupted"));
 				name = original.name;
 				revision = original.revision;
 				scope = id === P.PLUGIN_MCP_PROJECT_MODAL ? "project" : "global";
 			}
-			if (!name) throw new Error("MCP 配置不存在");
+			if (!name) throw new Error(translate(locale, "error.mcpConfigNotFound"));
 			if (scope === "project" && !connection)
-				throw new Error("请先选择项目会话");
+				throw new Error(translate(locale, "error.selectProjectSession"));
 			const enabled =
 				id === P.PLUGIN_MCP_ENABLED_ACTION
 					? action.kind === "control" && action.value === "true"
@@ -281,18 +282,20 @@ export class Integrations {
 	private async mcpLoginAction(action: P.PanelAction): Promise<void> {
 		if (action.kind === "open" || action.kind === "modal-close") return;
 		const identity = this.services.client.identity,
+			locale = this.services.locale(),
 			{ id, data } = action;
-		if (!identity) throw new Error("请先连接后端");
+		if (!identity) throw new Error(translate(locale, "error.connectBackendFirst"));
 		if (id === P.PLUGIN_MCP_LOGIN_OPEN_ACTION) {
 			if (!data || data !== this.mcpLogin?.url || !/^https?:\/\//.test(data))
-				throw new Error("授权链接已变化");
+				throw new Error(translate(locale, "error.authUrlChanged"));
 			window.open(data, "_blank", "noopener,noreferrer");
 			return;
 		}
 		if (id === P.PLUGIN_MCP_LOGIN_ACTION) {
 			const config = this.mcpConfiguration,
 				server = config?.servers.find((item) => item.name === data);
-			if (!config || !server?.can_login) throw new Error("MCP 未配置 OAuth");
+			if (!config || !server?.can_login)
+				throw new Error(translate(locale, "error.mcpNoOAuth"));
 			const key = `amazme:mcp-login:${identity.profile_id}:${server.name}`,
 				raw = sessionStorage.getItem(key);
 			const request = raw
@@ -321,14 +324,21 @@ export class Integrations {
 		const login = this.mcpLogin,
 			generation = this.mcpLoginGeneration;
 		if (!login || data !== login.login_id)
-			throw new Error("原授权已变化，请核对当前记录");
+			throw new Error(translate(locale, "error.originalAuthChanged"));
 		if (id === P.PLUGIN_MCP_LOGIN_REDIRECT_ACTION) {
 			this.services.panels.modal = {
 				id: P.PLUGIN_MCP_LOGIN_MODAL,
-				title: "完成 MCP 登录",
-				description: "粘贴浏览器中的完整回调地址。",
-				fields: [{ id: "value", label: "回调地址", kind: "text", value: "" }],
-				submit: "确认",
+				title: translate(locale, "modal.mcpLogin.title"),
+				description: translate(locale, "modal.mcpLogin.description"),
+				fields: [
+					{
+						id: "value",
+						label: translate(locale, "modal.mcpLogin.field"),
+						kind: "text",
+						value: "",
+					},
+				],
+				submit: translate(locale, "modal.mcpLogin.submit"),
 				data: login.login_id,
 			};
 			this.services.changed();
@@ -384,7 +394,7 @@ export class Integrations {
 		generation: number,
 	): void {
 		if (result.login_id !== loginId || result.provider !== name)
-			throw new Error("MCP 授权回执归属不匹配；原编号已保留");
+			throw new Error(translate(this.services.locale(), "error.mcpAuthReceiptMismatch"));
 		const key = `amazme:mcp-login:${identity.profile_id}:${name}`,
 			raw = sessionStorage.getItem(key);
 		if (
@@ -443,12 +453,13 @@ export class Integrations {
 			return false;
 		const identity = this.services.client.identity,
 			connection = this.services.client.connection,
-			modal = this.services.panels.modal;
-		if (!identity) throw new Error("请先连接后端");
+			modal = this.services.panels.modal,
+			locale = this.services.locale();
+		if (!identity) throw new Error(translate(locale, "error.connectBackendFirst"));
 		const key = `amazme:plugin-package:${identity.profile_id}`,
 			raw = sessionStorage.getItem(key);
 		if (id === P.PLUGIN_PACKAGE_ADD_ACTION) {
-			this.services.panels.modal = P.addPackageModal(this.services.locale());
+			this.services.panels.modal = P.addPackageModal(locale);
 			this.services.panels.modal = {
 				...this.services.panels.modal,
 				fields: this.services.panels.modal.fields.map((field) =>
@@ -465,7 +476,7 @@ export class Integrations {
 					? {
 							notice: {
 								tone: "info",
-								text: "上次添加尚待确认；提交将沿用原路径与编号。",
+								text: translate(locale, "modal.pendingAddNotice"),
 							},
 						}
 					: {}),
@@ -477,13 +488,16 @@ export class Integrations {
 			(item) => item.entry === data,
 		);
 		if (id === P.PLUGIN_PACKAGE_REMOVE_ACTION) {
-			if (!target || !this.pluginPackages) throw new Error("插件配置不存在");
+			if (!target || !this.pluginPackages)
+				throw new Error(translate(locale, "error.pluginConfigNotFound"));
 			this.services.panels.modal = {
 				id: "plugins:package-remove-confirm",
-				title: "移除插件",
-				description: `停止此配置在各会话中的插件进程并移除配置：${target.entry}`,
+				title: translate(locale, "modal.pluginRemove.title"),
+				description: translate(locale, "modal.pluginRemove.description", {
+					entry: target.entry,
+				}),
 				fields: [],
-				submit: "移除",
+				submit: translate(locale, "modal.pluginRemove.submit"),
 				danger: true,
 				data: JSON.stringify({
 					id: target.package_id,
@@ -537,7 +551,7 @@ export class Integrations {
 				typeof target.id !== "string" ||
 				typeof target.revision !== "number"
 			)
-				throw new Error("插件配置归属损坏");
+				throw new Error(translate(locale, "error.pluginConfigCorrupted"));
 			await this.services.client.call(
 				"POST /api/v1/plugin-packages/{package_id}/remove",
 				{
@@ -547,7 +561,7 @@ export class Integrations {
 				},
 			);
 		} else if (id === "plugins:package-reload") {
-			if (!target) throw new Error("插件配置不存在");
+			if (!target) throw new Error(translate(locale, "error.pluginConfigNotFound"));
 			const selected = this.services.connection(),
 				runtime = this.pluginRuntime.find(
 					(item) => item.package_id === target.package_id,
@@ -587,6 +601,7 @@ export class Integrations {
 		mcpPath: string,
 	): P.PluginsStateLike | undefined {
 		if (!packages) return undefined;
+		const locale = this.services.locale();
 		return {
 			packages: packages.packages.map((item) => item.entry),
 			packageDetails: Object.fromEntries(
@@ -596,10 +611,10 @@ export class Integrations {
 					);
 					const detail =
 						item.phase === "removing"
-							? "移除等待资源退出，请重试移除"
+							? translate(locale, "panel.plugins.removingDetail")
 							: runtime
-								? `${runtime.phase} · ${runtime.tools?.length ?? 0} 工具${runtime.error ? ` · ${runtime.error}` : ""}`
-								: "已配置，将在会话执行时加载";
+								? `${translate(locale, "panel.plugins.runtimeDetail", { phase: runtime.phase ?? "", count: String(runtime.tools?.length ?? 0) })}${runtime.error ? ` · ${runtime.error}` : ""}`
+								: translate(locale, "panel.plugins.configuredDetail");
 					return [
 						item.entry,
 						{ detail, canLoad: canLoad && item.phase === "installed" },
@@ -677,7 +692,7 @@ export class Integrations {
 					canLogin: item.can_login === true,
 					error:
 						live?.phase === "unknown"
-							? "连接结果待核对；显式重连会先核对原资源退出。"
+							? translate(this.services.locale(), "panel.plugins.mcpUnknownError")
 							: null,
 				};
 			}),

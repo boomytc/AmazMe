@@ -15,36 +15,12 @@ import { USAGE_ACTION } from "../usage.ts";
 import type { ModelOption } from "../view.ts";
 import type { ComposerView } from "./chat.tsx";
 import { useAnchoredPopover } from "./anchored-popover.ts";
+import { dispatchCommand as command, Icon } from "./primitives.tsx";
 
 const RECENT_KEY = "amazme.recent-models";
 const RECENT_STORED = 6;
 const RECENT_SHOWN = 4;
 const RECENT_MIN_OPTIONS = 7;
-
-type IconName = "check" | "chevron-down" | "search" | "sliders";
-
-function Icon({
-	name,
-	className = "icon",
-}: {
-	readonly name: IconName;
-	readonly className?: string;
-}) {
-	return (
-		<svg
-			className={className}
-			viewBox="0 0 24 24"
-			aria-hidden="true"
-			focusable="false"
-		>
-			<use href={`#i-${name}`} />
-		</svg>
-	);
-}
-
-function command(actions: PageRenderer, id: string, data?: string): void {
-	actions.onPanelAction({ kind: "command", id, data });
-}
 
 function optionKey(option: ModelOption): string {
 	return JSON.stringify([option.provider, option.modelId]);

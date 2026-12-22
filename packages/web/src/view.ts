@@ -689,35 +689,18 @@ export function attachedSessionLabel(directory: SessionDirectoryLike | undefined
 }
 
 /**
- * A leading `(digits) ` is the desktop shell's pending-count prefix. A session name that starts
- * that way is rewritten with full-width parentheses so only a real pending count produces the prefix.
- */
-const TITLE_COUNT_PREFIX = /^\((\d+)\) /u;
-
-function titleSessionName(name: string): string {
-	return name.replace(TITLE_COUNT_PREFIX, "（$1） ");
-}
-
-/**
- * The window title. No session name returns the app name.
- * A session uses the roster display name and the app name, with `(n) ` in front while
- * the approval indicator count is above zero.
+ * The window title. No session name returns the app name; a session uses its roster display name
+ * and the app name. Pending approval counts travel over the desktop IPC bridge instead of the title.
  */
 export function windowTitle(input: {
 	readonly appName: string;
 	/** `sessionLabel`: the display name the roster shows, or the untitled label when `/name` has not set one. */
 	readonly sessionName: string | undefined;
-	/** `approvalIndicator.count`, or 0 when the indicator is absent. */
-	readonly pendingCount: number;
 }): string {
 	if (input.sessionName === undefined || input.sessionName.length === 0) {
 		return input.appName;
 	}
-	const sessionName = titleSessionName(input.sessionName);
-	if (Number.isInteger(input.pendingCount) && input.pendingCount > 0) {
-		return `(${input.pendingCount}) ${sessionName} — ${input.appName}`;
-	}
-	return `${sessionName} — ${input.appName}`;
+	return `${input.sessionName} — ${input.appName}`;
 }
 
 /**

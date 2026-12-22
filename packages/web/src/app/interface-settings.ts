@@ -5,8 +5,10 @@ import type {
 	ProductSettings,
 } from "../generated/contracts.ts";
 import contracts from "../generated/schema.json" with { type: "json" };
+import { setDesktopLocale } from "../desktop.ts";
 import { type Locale, resolveLocale } from "../locale.ts";
 import type { SettingDescriptorLike } from "../panels.ts";
+import { translate } from "../strings.ts";
 import { applyTheme, resolveThemePreference } from "../theme.ts";
 import { parseContract } from "../transport/api.ts";
 import type { PythonClient } from "../transport/client.ts";
@@ -69,13 +71,15 @@ export class InterfaceSettings {
 			preferences.locale ?? "auto",
 			navigator.languages,
 		);
+		setDesktopLocale(this.locale);
 		this.typography = resolveTypography(preferences);
 		applyTheme(resolveThemePreference(preferences.appearance));
 		this.services.applied();
 	}
 	setProviderModels(provider: string, models: readonly string[], identity: Identity): Promise<void> {
 		return this.updateSettings(async current => {
-			if (!this.services.active(identity)) throw new Error("后端连接已变化，请重新选择模型");
+			if (!this.services.active(identity))
+				throw new Error(translate(this.locale, "error.hostConnectionChanged"));
 			const catalog = this.services.catalog();
 			const enabled = await this.resolveModelIds(current.preferences?.enabledModels ?? null, identity, catalog)
 				?? catalog?.models.map(model => `${model.provider}/${model.model}`) ?? [];
@@ -93,7 +97,7 @@ export class InterfaceSettings {
 		) => Promise<ProductSettings>,
 	): Promise<void> {
 		const identity = this.services.client.identity;
-		if (!identity) return Promise.reject(new Error("请先连接后端"));
+		if (!identity) return Promise.reject(new Error(translate(this.locale, "error.connectBackendFirst")));
 		const task = this.settingsQueue
 			.catch(() => {})
 			.then(async () => {

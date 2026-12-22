@@ -8,10 +8,6 @@
 	],
 	"description": "AmazMe desktop and web client presentation for the Python backend",
 	"exports": {
-		".": {
-			"types": "./dist/index.d.ts",
-			"import": "./dist/index.js"
-		},
 		"./assets": {
 			"types": "./dist/assets.d.ts",
 			"import": "./dist/assets.js"
@@ -24,10 +20,6 @@
 			"types": "./dist/strings.d.ts",
 			"import": "./dist/strings.js"
 		},
-		"./typography": {
-			"types": "./dist/typography.d.ts",
-			"import": "./dist/typography.js"
-		},
 		"./errors": {
 			"types": "./dist/errors.d.ts",
 			"import": "./dist/errors.js"
@@ -35,9 +27,9 @@
 	},
 	"scripts": {
 		"clean": "node ../../scripts/locked-workspace-task.mjs @amazme/web clean",
-		"clean:unlocked": "python3 ../../backend/tools/workspace_lock.py --require && node ../../scripts/package-files.mjs clean dist",
+		"clean:unlocked": "node ../../scripts/python.mjs ../../backend/tools/workspace_lock.py --require && node ../../scripts/package-files.mjs clean dist",
 		"build": "node ../../scripts/locked-workspace-task.mjs @amazme/web build",
-		"build:unlocked": "python3 ../../backend/tools/workspace_lock.py --require && npm run clean:unlocked && tsc -p tsconfig.build.json && node ../../scripts/package-files.mjs copy src/page dist && node build-page.mjs",
+		"build:unlocked": "node ../../scripts/python.mjs ../../backend/tools/workspace_lock.py --require && npm run clean:unlocked && tsc -p tsconfig.build.json && node ../../scripts/package-files.mjs copy src/page dist && node build-page.mjs",
 		"typecheck": "tsc -p tsconfig.build.json --noEmit"
 	},
 	"devDependencies": {
@@ -45,9 +37,7 @@
 		"@types/react-dom": "19.3.0"
 	},
 	"dependencies": {
-		"@base-ui/react": "1.9.0",
 		"@floating-ui/dom": "1.8.0",
-		"lucide-react": "1.66.0",
 		"react": "19.3.1",
 		"react-dom": "19.3.1"
 	}

@@ -70,7 +70,7 @@ export class Jobs {
 	}
 	async select(jobId: string): Promise<void> {
 		if (!this.state?.jobs.some((job) => job.job_id === jobId))
-			throw new Error("作业不存在");
+			throw new Error("job_not_found");
 		this.state = { ...this.state, selected: jobId, output: undefined };
 		await this.readOutput(jobId, "stdout", 0, false);
 	}

@@ -44,29 +44,12 @@ import {
 	type UpdateControlEdit,
 } from "./management-fields.tsx";
 
-type DockIconName =
-	| "activity"
-	| "alert"
-	| "arrow-up"
-	| "check"
-	| "chevron-down"
-	| "compass"
-	| "copy"
-	| "file"
-	| "folder"
-	| "fullscreen"
-	| "git-fork"
-	| "message"
-	| "more"
-	| "panel-right"
-	| "plus"
-	| "refresh"
-	| "restore"
-	| "search"
-	| "square-pen"
-	| "terminal"
-	| "wrap"
-	| "x";
+import {
+	CopyButton,
+	Icon,
+	type IconName,
+	scrollableAncestor,
+} from "./primitives.tsx";
 
 interface SourcePosition {
 	readonly top: number;
@@ -100,7 +83,7 @@ export interface DockProps {
 	readonly onTerminalResize?: (id: string, cols: number, rows: number) => void;
 }
 
-const DOCK_ICONS: Readonly<Record<DockTabId, DockIconName>> = {
+const DOCK_ICONS: Readonly<Record<DockTabId, IconName>> = {
 	guide: "compass",
 	files: "folder",
 	terminal: "terminal",
@@ -128,25 +111,6 @@ function applyDockWidth(width: number | null): void {
 	const style = document.documentElement.style;
 	if (width === null) style.removeProperty("--dock-preferred-width");
 	else style.setProperty("--dock-preferred-width", `${width}px`);
-}
-
-function Icon({
-	name,
-	className = "icon",
-}: {
-	readonly name: DockIconName;
-	readonly className?: string;
-}): ReactElement {
-	return (
-		<svg
-			className={className}
-			viewBox="0 0 24 24"
-			aria-hidden="true"
-			focusable="false"
-		>
-			<use href={`#i-${name}`} />
-		</svg>
-	);
 }
 
 function sourceKey(scope: string, text: PanelText): string {
@@ -190,18 +154,6 @@ function captureSource(
 			: { offset: first.getBoundingClientRect().top - top }),
 		...(revision === undefined ? {} : { revision }),
 	});
-}
-
-function scrollableAncestor(node: HTMLElement | null): HTMLElement | undefined {
-	for (
-		let current = node?.parentElement;
-		current;
-		current = current.parentElement
-	) {
-		const style = getComputedStyle(current);
-		if (/auto|scroll/.test(style.overflowY)) return current;
-	}
-	return undefined;
 }
 
 function captureReadingPosition(
@@ -248,67 +200,6 @@ function panelButtonClass(
 	action: Pick<PanelButton, "weight" | "danger">,
 ): string {
 	return `panel-button weight-${action.weight}${action.danger === true ? " is-danger" : ""}`;
-}
-
-function CopyControl({
-	locale,
-	label,
-	text,
-	className,
-	visibleLabel = false,
-}: {
-	readonly locale: Locale;
-	readonly label: string;
-	readonly text: string;
-	readonly className: string;
-	readonly visibleLabel?: boolean;
-}): ReactElement {
-	const [status, setStatus] = useState<"idle" | "copied" | "failed">("idle");
-	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	useEffect(
-		() => () => {
-			if (timer.current !== undefined) clearTimeout(timer.current);
-		},
-		[],
-	);
-	const show = (state: "copied" | "failed"): void => {
-		setStatus(state);
-		if (timer.current !== undefined) clearTimeout(timer.current);
-		timer.current = setTimeout(() => {
-			setStatus("idle");
-		}, 1200);
-	};
-	const shown =
-		status === "copied"
-			? translate(locale, "copy.copied")
-			: status === "failed"
-				? translate(locale, "copy.failed")
-				: label;
-	const icon: DockIconName =
-		status === "copied" ? "check" : status === "failed" ? "x" : "copy";
-	return (
-		<button
-			type="button"
-			className={className}
-			title={shown}
-			aria-label={shown}
-			data-copy-label={visibleLabel ? "visible" : undefined}
-			onClick={() => {
-				const written = navigator.clipboard?.writeText(text);
-				if (written === undefined) {
-					show("failed");
-					return;
-				}
-				void written.then(
-					() => show("copied"),
-					() => show("failed"),
-				);
-			}}
-		>
-			<Icon name={icon} />
-			{visibleLabel ? <span className="copy-label">{shown}</span> : null}
-		</button>
-	);
 }
 
 function WrapControl({
@@ -688,9 +579,9 @@ function SourcePreview({
 						reading.wrap.set(key, next);
 					}}
 				/>
-				<CopyControl
+				<CopyButton
 					locale={locale}
-					label={translate(locale, "dock.copyContents")}
+					label="dock.copyContents"
 					text={displayed}
 					className="reader-button reader-copy"
 					visibleLabel
@@ -833,9 +724,9 @@ function DiffPreview({
 							{foldLabel}
 						</button>
 					) : null}
-					<CopyControl
+					<CopyButton
 						locale={locale}
-						label={translate(locale, "dock.copyContents")}
+						label="dock.copyContents"
 						text={text.text}
 						className="reader-button reader-copy"
 						visibleLabel
@@ -960,9 +851,9 @@ function PlainTextPreview({
 						{foldLabel}
 					</button>
 				) : null}
-				<CopyControl
+				<CopyButton
 					locale={locale}
-					label={translate(locale, "tool.copyOutput")}
+					label="tool.copyOutput"
 					text={text.text}
 					className="reader-button reader-copy"
 					visibleLabel
@@ -1361,9 +1252,9 @@ function FileNavigation({
 						<Icon name="refresh" />
 					</button>
 				)}
-				<CopyControl
+				<CopyButton
 					locale={locale}
-					label={translate(locale, "dock.copyPath")}
+					label="dock.copyPath"
 					text={files.breadcrumbs.at(-1)?.path ?? files.cwd}
 					className="file-icon-button icon-button"
 				/>

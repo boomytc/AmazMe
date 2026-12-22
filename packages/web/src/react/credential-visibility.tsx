@@ -1,7 +1,7 @@
-import { Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 import type { Locale } from "../locale.ts";
 import { translate } from "../strings.ts";
+import { Icon } from "./primitives.tsx";
 
 interface CredentialToggleProps {
 	readonly shown: boolean;
@@ -22,7 +22,6 @@ export function CredentialToggle({
 		locale,
 		shown ? "secret.hideAria" : "secret.showAria",
 	);
-	const VisibilityIcon = shown ? EyeOff : Eye;
 	return (
 		<button
 			type="button"
@@ -34,7 +33,7 @@ export function CredentialToggle({
 			disabled={disabled}
 			onClick={onToggle}
 		>
-			<VisibilityIcon size={18} strokeWidth={1.75} aria-hidden="true" />
+			<Icon name={shown ? "eye-off" : "eye"} />
 		</button>
 	);
 }

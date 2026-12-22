@@ -220,7 +220,7 @@ export class Automation {
 					...this.services.panels.modal,
 					notice: {
 						tone: "info",
-						text: "上次创建尚待确认；本次提交沿用原编号和输入。",
+						text: translate(this.services.locale(), "modal.pendingCreateNotice"),
 					},
 					fields: this.services.panels.modal.fields.map((field) => ({
 						...field,

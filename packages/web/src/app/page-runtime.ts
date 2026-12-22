@@ -147,16 +147,17 @@ export class PageRuntime {
 	private interactionGeneration = 0;
 	private selectionGeneration = 0;
 	private get commands(): CommandLike[] {
+		const locale = this.preferences.locale;
 		const builtins: CommandLike[] = [
-			{ name: "new", description: "新建会话", source: "builtin" },
-			{ name: "model", description: "模型与连接", source: "builtin" },
-			{ name: "settings", description: "设置", source: "builtin" },
-			{ name: "compact", description: "压缩上下文", source: "builtin" },
-			{ name: "fork", description: "分叉会话", source: "builtin" },
-			{ name: "export", description: "导出会话", source: "builtin" },
+			{ name: "new", description: translate(locale, "command.new"), source: "builtin" },
+			{ name: "model", description: translate(locale, "command.model"), source: "builtin" },
+			{ name: "settings", description: translate(locale, "command.settings"), source: "builtin" },
+			{ name: "compact", description: translate(locale, "command.compact"), source: "builtin" },
+			{ name: "fork", description: translate(locale, "command.fork"), source: "builtin" },
+			{ name: "export", description: translate(locale, "command.export"), source: "builtin" },
 			{
 				name: "diff",
-				description: "只读审阅本地 Git 变更",
+				description: translate(locale, "command.diff"),
 				argumentHint: "[uncommitted|unstaged|staged]",
 				source: "builtin",
 			},
@@ -463,7 +464,7 @@ export class PageRuntime {
 		   transient condition with its own retry surface (session screen or titlebar), so it keeps
 		   the timed card instead of stacking sticky copies. An API error owns a machine code: the
 		   code's copy wins over its internal message, which may be a raw diagnostic. */
-		const transient = message === "请等待会话连接完成";
+		const transient = message === "session_connecting";
 		const copy =
 			error instanceof ApiError
 				? apiErrorMessageCopy(this.preferences.locale, error.code, message)
@@ -474,7 +475,7 @@ export class PageRuntime {
 	private requireConnection(): ClientConnection {
 		const connection = this.client.connection;
 		if (!connection?.ready || !connection.active())
-			throw new Error("请等待会话连接完成");
+			throw new Error("session_connecting");
 		return connection;
 	}
 	private ledger(connection: ClientConnection): PendingWrites {
@@ -501,7 +502,7 @@ export class PageRuntime {
 	}
 	start(): Promise<void> {
 		if (this.disposed)
-			return Promise.reject(new Error("页面已经关闭，请重新打开。"));
+			return Promise.reject(new Error(translate(this.preferences.locale, "error.pageClosed")));
 		if (!this.starting) this.starting = this.startOnce().catch(error => {
 			this.starting = undefined;
 			this.ready = false;
@@ -525,7 +526,7 @@ export class PageRuntime {
 			target.get("host") &&
 			target.get("host") !== this.client.identity?.profile_id
 		)
-			throw new Error("链接属于其他宿主，请从原启动器打开。");
+			throw new Error(translate(this.preferences.locale, "error.linkOtherHost"));
 		const sessionId = target.get("session");
 		if (sessionId) {
 			const session = this.sessions.find(
@@ -536,7 +537,7 @@ export class PageRuntime {
 				(target.get("workspace") &&
 					target.get("workspace") !== session.workspace)
 			)
-				throw new Error("链接的会话与工作区不匹配。");
+				throw new Error(translate(this.preferences.locale, "error.linkWorkspaceMismatch"));
 			await this.selectSession(sessionId);
 		} else if (target.get("new") === "1") await this.createSession();
 		else {
@@ -697,7 +698,7 @@ export class PageRuntime {
 			}
 			if (!connection.active()) return;
 			if (health.identity.profile_id !== connection.identity.profile_id)
-				throw new Error("宿主身份已更换");
+				throw new Error(translate(this.preferences.locale, "error.hostIdentityChanged"));
 			if (
 				health.identity.host_epoch !== connection.identity.host_epoch
 			) {
@@ -793,9 +794,9 @@ export class PageRuntime {
 		this.navigationGeneration++;
 		this.panels.generation++;
 		const session = this.sessions.find((item) => item.session_id === id);
-		if (!session) throw new Error("会话不存在");
+		if (!session) throw new Error(translate(this.preferences.locale, "error.sessionNotFound"));
 		if (session.prepared === false)
-			throw new Error("分叉仍在准备，请先重试原创建请求");
+			throw new Error(translate(this.preferences.locale, "error.forkPreparing"));
 		this.selectedProject = session.project_id || undefined;
 		const connecting = this.client.connect(id);
 		this.drafts.select(id);
@@ -817,7 +818,7 @@ export class PageRuntime {
 	private async createSession(projectId = this.selectedProject): Promise<void> {
 		if (this.newSessionPending) return;
 		const identity = this.client.identity;
-		if (!identity) throw new Error("请先连接后端");
+		if (!identity) throw new Error(translate(this.preferences.locale, "error.connectBackendFirst"));
 		const navigation = ++this.navigationGeneration;
 		const project = this.projects.find(
 			(item) => item.project_id === projectId && !item.removed,
@@ -892,7 +893,7 @@ export class PageRuntime {
 					)
 				: undefined;
 		if (expectedRequest && previous?.id !== expectedRequest)
-			throw new Error("原请求已变化，请核对当前记录");
+			throw new Error(translate(this.preferences.locale, "error.originalRequestChanged"));
 		let review: GitDiff | undefined;
 		if (!previous) {
 			const command = parseCommandLine(text);
@@ -900,9 +901,11 @@ export class PageRuntime {
 				const descriptor = this.commands.find(
 					(item) => item.name === command.name,
 				);
-				if (!descriptor) throw new Error(`未识别的命令：/${command.name}`);
+				if (!descriptor)
+					throw new Error(translate(this.preferences.locale, "error.unknownCommand", { command: command.name }));
 				if (descriptor.source === "builtin" && command.name === "diff") {
-					if (images.length) throw new Error("/diff 不接受图片；请先移除附件");
+					if (images.length)
+						throw new Error(translate(this.preferences.locale, "error.diffNoImages"));
 					review = parseContract("GitDiff", {
 						scope: command.args.trim() || "uncommitted",
 					});
@@ -926,7 +929,7 @@ export class PageRuntime {
 				"POST /api/v1/sessions/{session_id}/plugins/{plugin_id}/calls",
 			)
 		)
-			throw new Error("原插件命令尚未确认，请先重试原命令或核对结果");
+			throw new Error(translate(this.preferences.locale, "error.pendingPluginCommand"));
 		const displayedModel = this.selection ?? this.providers.catalog?.current;
 		const root = connection.snapshot?.requests.find(
 			(item) => item.kind === "root" && !settled.has(item.status),
@@ -1026,7 +1029,7 @@ export class PageRuntime {
 			"POST /api/v1/sessions/{session_id}/plugins/{plugin_id}/calls",
 		);
 		if (expectedCall && record?.id !== expectedCall)
-			throw new Error("原命令已变化，请核对当前记录");
+			throw new Error(translate(this.preferences.locale, "error.originalCommandChanged"));
 		if (!record) {
 			const plugin = this.integrations.pluginRuntime.find(
 				(plugin) =>
@@ -1035,7 +1038,7 @@ export class PageRuntime {
 						(tool) => tool.kind === "command" && tool.name === name,
 					),
 			);
-			if (!plugin) throw new Error("插件命令尚未加载，请检查插件配置");
+			if (!plugin) throw new Error(translate(this.preferences.locale, "error.pluginCommandNotLoaded"));
 			record = ledger.prepare(
 				"command",
 				"POST /api/v1/sessions/{session_id}/plugins/{plugin_id}/calls",
@@ -1140,7 +1143,12 @@ export class PageRuntime {
 			export: A.SESSION_EXPORT_ACTION,
 		};
 		const id = alias[name];
-		if (id === undefined) throw new Error(`未识别的命令：/${name} ${args}`);
+		if (id === undefined)
+			throw new Error(
+				translate(this.preferences.locale, "error.unknownCommand", {
+					command: args.length > 0 ? `${name} ${args}` : name,
+				}),
+			);
 		await this.action({ kind: "command", id, data: undefined });
 	}
 	private download(data: string, name: string, type: string): void {
@@ -1165,7 +1173,7 @@ export class PageRuntime {
 					"POST /api/v1/sessions/{session}/branches",
 				);
 				if (expectedBranch && record?.id !== expectedBranch)
-					throw new Error("原分叉请求已变化，请核对当前记录");
+					throw new Error(translate(this.preferences.locale, "error.originalForkChanged"));
 				if (!record) {
 					const snapshot =
 						this.client.connection?.sessionId === sessionId
@@ -1177,7 +1185,7 @@ export class PageRuntime {
 					const request = snapshot?.requests.findLast(
 						(item) => item.kind === "root" && item.status === "succeeded",
 					);
-					if (!request) throw new Error("请先完成一个成功回合");
+					if (!request) throw new Error(translate(this.preferences.locale, "error.needSucceededTurn"));
 					record = ledger.prepare(
 						"branch",
 						"POST /api/v1/sessions/{session}/branches",
@@ -1236,7 +1244,7 @@ export class PageRuntime {
 			if (!data) return;
 			const target = this.integrations.mcpCallTargets()[data];
 			if (target === undefined || target.tools.length === 0)
-				throw new Error("MCP 服务没有可调用的工具");
+				throw new Error(translate(this.preferences.locale, "error.mcpNoCallableTools"));
 			this.panels.modal = P.mcpCallModal(
 				this.preferences.locale,
 				data,
@@ -1248,17 +1256,19 @@ export class PageRuntime {
 		if (id === P.PLUGIN_MCP_CALL_MODAL) {
 			if (action.kind !== "modal-submit" || !data) return;
 			const target = this.integrations.mcpCallTargets()[data];
-			if (target === undefined) throw new Error("MCP 服务已变化，请重新读取");
+			if (target === undefined)
+				throw new Error(translate(this.preferences.locale, "error.mcpServerChanged"));
 			const tool = fields.tool ?? "";
 			if (!target.tools.some((item) => item.name === tool))
-				throw new Error("请选择可用工具");
+				throw new Error(translate(this.preferences.locale, "error.mcpSelectTool"));
 			let parsed: unknown;
 			try {
 				parsed = JSON.parse(fields.arguments ?? "{}");
 			} catch {
-				throw new Error("参数必须是 JSON 对象");
+				throw new Error(translate(this.preferences.locale, "error.argumentsMustBeJsonObject"));
 			}
-			if (!isRecord(parsed)) throw new Error("参数必须是 JSON 对象");
+			if (!isRecord(parsed))
+				throw new Error(translate(this.preferences.locale, "error.argumentsMustBeJsonObject"));
 			const connection = this.requireConnection();
 			const call = await this.client.call(
 				"POST /api/v1/sessions/{session_id}/mcp/{server_id}/calls",
@@ -1300,7 +1310,7 @@ export class PageRuntime {
 				typeof target.digest !== "string" ||
 				typeof target.approve !== "boolean"
 			)
-				throw new Error("MCP 审批目标无效");
+				throw new Error(translate(this.preferences.locale, "error.mcpApprovalTargetInvalid"));
 			const connection = this.requireConnection();
 			const call = await this.client.call(
 				"POST /api/v1/sessions/{session_id}/mcp/{server_id}/calls/{call_id}/decision",
@@ -1413,7 +1423,7 @@ export class PageRuntime {
 				JSON.stringify(record.body.answers ?? []) !==
 					JSON.stringify(answer.answers ?? [])
 			) {
-				throw new Error("原回答尚未确认，请先核对或重试原回答。");
+				throw new Error(translate(this.preferences.locale, "error.originalAnswerPending"));
 			}
 			await ledger.send(key, record, this.client, connection);
 			return;
@@ -1485,7 +1495,7 @@ export class PageRuntime {
 				typeof target.path !== "string" ||
 				target.path.length === 0
 			)
-				throw new Error("检查点路径无效");
+				throw new Error(translate(this.preferences.locale, "error.invalidCheckpointPath"));
 			const saved = await this.client.call("POST /api/v1/checkpoints", {
 				body: {
 					checkpoint_id: newId(),
@@ -1559,14 +1569,14 @@ export class PageRuntime {
 				typeof target[1] !== "string" ||
 				!/^[a-f0-9]{64}$/.test(target[1])
 			)
-				throw new Error("脚本不属于当前会话");
+				throw new Error(translate(this.preferences.locale, "error.scriptNotInSession"));
 			const hold = connection.snapshot?.effects?.find(
 				(item) =>
 					item.call_id === target[1] &&
 					item.reason === "codemode_outcome_unknown" &&
 					!item.reconciled,
 			);
-			if (!hold) throw new Error("原脚本状态已变化，请核对当前记录");
+			if (!hold) throw new Error(translate(this.preferences.locale, "error.scriptStateChanged"));
 			await this.client.call(
 				"POST /api/v1/sessions/{session_id}/code/{run_id}/cancel",
 				{
@@ -1592,33 +1602,38 @@ export class PageRuntime {
 				target[0] !== connection.sessionId ||
 				typeof target[1] !== "string"
 			)
-				throw new Error("核对操作不属于当前会话");
+				throw new Error(translate(this.preferences.locale, "error.verifyNotInSession"));
 			const hold = connection.snapshot?.effects?.find(
 				(item) => item.call_id === target[1] && !item.reconciled,
 			);
 			if (!hold || !hold.resource_clean)
-				throw new Error("请先等待原资源退出并核对当前状态");
+				throw new Error(translate(this.preferences.locale, "error.waitResourceExit"));
 			if (id === A.EFFECT_REVIEW_ACTION) {
+				const locale = this.preferences.locale;
 				this.panels.modal = {
 					id: A.EFFECT_RESOLVE_ACTION,
 					data,
-					title: "核对执行效果",
-					description:
-						"根据本机文件或外部系统的实际状态填写证据。核对不会重新执行原调用。",
-					submit: "提交核对",
+					title: translate(locale, "modal.effectResolve.title"),
+					description: translate(locale, "modal.effectResolve.description"),
+					submit: translate(locale, "modal.effectResolve.submit"),
 					fields: [
 						{
 							id: "outcome",
-							label: "实际效果",
+							label: translate(locale, "modal.effectResolve.outcome"),
 							kind: "select",
 							value: "",
 							options: [
-								{ value: "", label: "请选择核对结果" },
-								{ value: "applied", label: "效果已发生" },
-								{ value: "not_applied", label: "确认效果未发生" },
+								{ value: "", label: translate(locale, "modal.effectResolve.chooseOutcome") },
+								{ value: "applied", label: translate(locale, "modal.effectResolve.applied") },
+								{ value: "not_applied", label: translate(locale, "modal.effectResolve.notApplied") },
 							],
 						},
-						{ id: "evidence", label: "核对证据", kind: "textarea", value: "" },
+						{
+							id: "evidence",
+							label: translate(locale, "modal.effectResolve.evidence"),
+							kind: "textarea",
+							value: "",
+						},
 					],
 				};
 				this.render();
@@ -1665,16 +1680,16 @@ export class PageRuntime {
 				target[0] !== connection.sessionId ||
 				typeof target[1] !== "string"
 			)
-				throw new Error("反馈不属于当前答案，请刷新后重试");
+				throw new Error(translate(this.preferences.locale, "error.feedbackNotForAnswer"));
 			const ledger = this.ledger(connection),
 				key = `feedback:${target[1]}`;
 			let record = ledger.read(key, "POST /api/v1/sessions/{session}/feedback");
 			if (id === A.WRITE_RETRY_FEEDBACK_ACTION) {
 				if (target.length !== 3 || !record || record.id !== target[2])
-					throw new Error("原反馈请求已变化，请核对当前记录");
+					throw new Error(translate(this.preferences.locale, "error.originalFeedbackChanged"));
 			} else {
 				if (target.length !== 4 || ![null, "up", "down"].includes(target[2]))
-					throw new Error("答案反馈无效");
+					throw new Error(translate(this.preferences.locale, "error.invalidFeedback"));
 				const rating = id === A.FEEDBACK_UP_ACTION ? "up" : "down";
 				const value = parseContract("AnswerFeedbackWrite", {
 					operation_id: newId(),
@@ -1706,13 +1721,13 @@ export class PageRuntime {
 			return;
 		}
 		if (id === A.TERMINAL_CONFIRM_ACTION) {
+			const locale = this.preferences.locale;
 			this.panels.modal = {
 				id: A.TERMINAL_CONFIRM_MODAL,
-				title: "核对终端输入",
-				description:
-					"确认已经核对终端内容后，清除这些未确认输入；不会重新发送它们。",
+				title: translate(locale, "modal.terminalConfirm.title"),
+				description: translate(locale, "modal.terminalConfirm.description"),
 				fields: [],
-				submit: "已核对，继续",
+				submit: translate(locale, "modal.terminalConfirm.submit"),
 				data: this.dock.terminal?.id,
 			};
 			this.render();
@@ -1729,12 +1744,12 @@ export class PageRuntime {
 			return;
 		}
 		if (id === A.WRITE_RETRY_SUBMIT_ACTION) {
-			if (!data) throw new Error("缺少原请求编号");
+			if (!data) throw new Error(translate(this.preferences.locale, "error.missingRequestId"));
 			await this.submit(this.drafts.current.text, data);
 			return;
 		}
 		if (id === A.WRITE_RETRY_COMMAND_ACTION) {
-			if (!data) throw new Error("缺少原命令编号");
+			if (!data) throw new Error(translate(this.preferences.locale, "error.missingCommandId"));
 			await this.runPluginCommand("", "", data);
 			return;
 		}
@@ -1750,7 +1765,7 @@ export class PageRuntime {
 				record.id !== data ||
 				typeof record.path.plugin_id !== "string"
 			)
-				throw new Error("原命令已变化，请核对当前记录");
+				throw new Error(translate(this.preferences.locale, "error.originalCommandChanged"));
 			const result = await this.client.call(
 				"POST /api/v1/sessions/{session_id}/plugins/{plugin_id}/calls/{call_id}/cancel",
 				{
@@ -1775,7 +1790,8 @@ export class PageRuntime {
 				"submission",
 				"POST /api/v1/sessions/{session}/submissions",
 			);
-			if (record?.id !== data) throw new Error("原请求已变化，请核对当前记录");
+			if (record?.id !== data)
+				throw new Error(translate(this.preferences.locale, "error.originalRequestChanged"));
 			if (record) {
 				await this.cancel(record.body.request_id);
 				await ledger.forget("submission", record);
@@ -1788,7 +1804,7 @@ export class PageRuntime {
 			return;
 		}
 		if (id === A.WRITE_RETRY_BRANCH_ACTION) {
-			if (!data) throw new Error("缺少原分叉编号");
+			if (!data) throw new Error(translate(this.preferences.locale, "error.missingForkId"));
 			await this.fork(this.requireConnection().sessionId, data);
 			return;
 		}
@@ -1819,7 +1835,7 @@ export class PageRuntime {
 				const through = connection.snapshot?.requests.findLast(
 					(item) => item.kind === "root" && item.status === "succeeded",
 				);
-				if (!through) throw new Error("没有可压缩的成功回合");
+				if (!through) throw new Error(translate(this.preferences.locale, "error.noCompactableTurn"));
 				record = ledger.prepare(
 					"compaction",
 					"POST /api/v1/sessions/{session}/compactions",
@@ -1846,7 +1862,8 @@ export class PageRuntime {
 			const proposal = connection.snapshot?.approvals?.find(
 				(item) => item.approval_id === data && item.state === "pending",
 			);
-			if (!proposal) throw new Error("审批提案已变化，请核对当前记录");
+			if (!proposal)
+				throw new Error(translate(this.preferences.locale, "error.approvalProposalChanged"));
 			const key = `approval:${proposal.approval_id}`;
 			const record = ledger.prepare(
 				key,
@@ -1863,7 +1880,7 @@ export class PageRuntime {
 				}),
 			);
 			if (record.body.approve !== (id === A.APPROVAL_APPROVE_ACTION))
-				throw new Error("原审批决定尚未确认；请先重试原决定。");
+				throw new Error(translate(this.preferences.locale, "error.originalApprovalPending"));
 			await ledger.send(key, record, this.client, connection);
 			return;
 		}
@@ -1950,7 +1967,8 @@ export class PageRuntime {
 		}
 		if (id === A.MODEL_DEFAULTS_ACTION) {
 			const identity = this.client.identity;
-			if (!identity || !this.providers.catalog) throw new Error("请先连接后端");
+			if (!identity || !this.providers.catalog)
+				throw new Error(translate(this.preferences.locale, "error.connectBackendFirst"));
 			const selected = data
 				? modelReference(data)
 				: (this.selection ?? this.providers.catalog.current);
@@ -1958,7 +1976,7 @@ export class PageRuntime {
 				(item) =>
 					item.provider === selected.provider && item.model === selected.model,
 			);
-			if (!model) throw new Error("模型不可用");
+			if (!model) throw new Error(translate(this.preferences.locale, "error.modelUnavailable"));
 			const levels = model.thinking_levels ?? ["off"],
 				thinking =
 					levels.find((level) => level === this.thinking) ?? levels[0] ?? "off";
@@ -1977,7 +1995,8 @@ export class PageRuntime {
 		}
 		if (id === A.MODEL_TITLE_ACTION) {
 			const identity = this.client.identity;
-			if (!identity || !this.providers.catalog) throw new Error("请先连接后端");
+			if (!identity || !this.providers.catalog)
+				throw new Error(translate(this.preferences.locale, "error.connectBackendFirst"));
 			const selection = data
 				? (() => {
 						const selected = modelReference(data);
@@ -1985,7 +2004,7 @@ export class PageRuntime {
 							(item) =>
 								item.provider === selected.provider && item.model === selected.model,
 						);
-						if (!model) throw new Error("模型不可用");
+						if (!model) throw new Error(translate(this.preferences.locale, "error.modelUnavailable"));
 						return { provider: selected.provider, model: selected.model };
 					})()
 				: null;
@@ -2043,7 +2062,7 @@ export class PageRuntime {
 					...this.panels.modal,
 					notice: {
 						tone: "info",
-						text: "上次配置尚待确认；提交将沿用原编号和内容。",
+						text: translate(this.preferences.locale, "modal.pendingConfigNotice"),
 					},
 					fields: this.panels.modal.fields.map((field) => {
 						const values: Readonly<Record<string, string>> = {
@@ -2093,7 +2112,8 @@ export class PageRuntime {
 			return;
 		}
 		if (id === A.PROVIDER_AUTH_OPEN_ACTION) {
-			if (!data || !/^https?:\/\//.test(data)) throw new Error("授权链接无效");
+			if (!data || !/^https?:\/\//.test(data))
+				throw new Error(translate(this.preferences.locale, "error.authUrlInvalid"));
 			window.open(data, "_blank", "noopener,noreferrer");
 			return;
 		}
@@ -2142,7 +2162,7 @@ export class PageRuntime {
 			}
 			const state = this.providers.connections(),
 				target = state.state.providers.find((item) => item.id === provider);
-			if (!target) throw new Error("供应商不可用");
+			if (!target) throw new Error(translate(this.preferences.locale, "error.providerUnavailable"));
 			this.panels.modal = providerConfigurationModal(
 				this.preferences.locale,
 				target,
@@ -2185,7 +2205,8 @@ export class PageRuntime {
 		if (id === PROVIDER_TEST_ACTION) {
 			const state = this.providers.connections(),
 				provider = state.state.providers.find((item) => item.id === data);
-			if (!provider?.configured) throw new Error("请先配置供应商账号");
+			if (!provider?.configured)
+				throw new Error(translate(this.preferences.locale, "error.configureProviderFirst"));
 			const models = state.enabledModels.filter(
 				(item) => item.provider === provider.id,
 			);
@@ -2249,7 +2270,7 @@ export class PageRuntime {
 			}
 			return;
 		}
-		throw new Error(`入口尚未接通：${id}`);
+		throw new Error(translate(this.preferences.locale, "error.actionNotWired", { id }));
 	}
 	private async managementAction(
 		id: string,
@@ -2272,7 +2293,7 @@ export class PageRuntime {
 			return true;
 		}
 		if (id === A.SESSION_REMOVE_ACTION) {
-			if (!session) throw new Error("会话不存在");
+			if (!session) throw new Error(translate(this.preferences.locale, "error.sessionNotFound"));
 			this.panels.modal = P.removeSessionModal(
 				this.preferences.locale,
 				session.session_id,
@@ -2327,7 +2348,7 @@ export class PageRuntime {
 			return true;
 		}
 		if (id === A.SESSION_RENAME_ACTION) {
-			if (!session) throw new Error("会话不存在");
+			if (!session) throw new Error(translate(this.preferences.locale, "error.sessionNotFound"));
 			this.sessionEdit = session;
 			this.panels.modal = P.renameSessionModal(
 				this.preferences.locale,
@@ -2355,7 +2376,7 @@ export class PageRuntime {
 			return true;
 		}
 		if (id === A.SESSION_ARCHIVE_ACTION) {
-			if (!session) throw new Error("会话不存在");
+			if (!session) throw new Error(translate(this.preferences.locale, "error.sessionNotFound"));
 			this.panels.modal = Projects.archiveSessionModal(
 				this.preferences.locale,
 				session.session_id,
@@ -2364,7 +2385,7 @@ export class PageRuntime {
 			return true;
 		}
 		if (id === A.SESSION_ARCHIVE_MODAL || id === A.SESSION_RESTORE_ACTION) {
-			if (!session) throw new Error("会话不存在");
+			if (!session) throw new Error(translate(this.preferences.locale, "error.sessionNotFound"));
 			const modal = this.panels.modal;
 			await this.client.withSession(session.session_id, (connection) =>
 				this.client.call("POST /api/v1/sessions/{session}/archive", {
@@ -2388,7 +2409,7 @@ export class PageRuntime {
 			return true;
 		}
 		if (id === Projects.PROJECT_SELECT_ACTION) {
-			if (!project) throw new Error("项目不存在");
+			if (!project) throw new Error(translate(this.preferences.locale, "error.projectNotFound"));
 			this.selectedProject = project.project_id;
 			this.render();
 			return true;
@@ -2408,7 +2429,7 @@ export class PageRuntime {
 			id === Projects.PROJECT_RENAME_ACTION ||
 			id === Projects.PROJECT_REMOVE_ACTION
 		) {
-			if (!project) throw new Error("项目不存在");
+			if (!project) throw new Error(translate(this.preferences.locale, "error.projectNotFound"));
 			this.projectEdit = project;
 			const paths =
 				project.workspaces?.map(
@@ -2468,7 +2489,7 @@ export class PageRuntime {
 						(item) => typeof item === "string" && item.startsWith("/"),
 					)
 				)
-					throw new Error("请选择项目目录");
+					throw new Error(translate(this.preferences.locale, "error.projectDirectoryRequired"));
 				workspaces = [];
 				for (const path of paths) {
 					const grant = await this.client.call(
@@ -2834,17 +2855,19 @@ export class PageRuntime {
 			if (command)
 				commandPending.push({
 					id: command.id,
-					text: `插件命令尚未确认：/${command.body.name}`,
+					text: translate(this.preferences.locale, "queue.pendingCommand", {
+						name: command.body.name,
+					}),
 					retry: {
 						id: A.WRITE_RETRY_COMMAND_ACTION,
 						data: command.id,
-						label: "重试原命令",
+						label: translate(this.preferences.locale, "queue.retryCommand"),
 						weight: "line",
 					},
 					cancel: {
 						id: A.WRITE_CANCEL_COMMAND_ACTION,
 						data: command.id,
-						label: "取消原命令",
+						label: translate(this.preferences.locale, "queue.cancelCommand"),
 						weight: "text",
 					},
 				});
@@ -2871,7 +2894,7 @@ export class PageRuntime {
 					if (record)
 						feedbackPending.push({
 							id: record.id,
-							text: "答案反馈尚未确认",
+							text: translate(this.preferences.locale, "queue.pendingFeedback"),
 							retry: {
 								id: A.WRITE_RETRY_FEEDBACK_ACTION,
 								data: JSON.stringify([
@@ -2879,7 +2902,7 @@ export class PageRuntime {
 									request,
 									record.id,
 								]),
-								label: "重试原反馈",
+								label: translate(this.preferences.locale, "queue.retryFeedback"),
 								weight: "line",
 							},
 						});
@@ -3020,11 +3043,11 @@ export class PageRuntime {
 					? [
 							{
 								id: branchPending,
-								text: "分叉创建尚未确认",
+								text: translate(this.preferences.locale, "queue.pendingBranch"),
 								retry: {
 									id: A.WRITE_RETRY_BRANCH_ACTION,
 									data: branchPending,
-									label: "重试原分叉",
+									label: translate(this.preferences.locale, "queue.retryBranch"),
 									weight: "line" as const,
 								},
 							},
@@ -3034,17 +3057,19 @@ export class PageRuntime {
 					? [
 							{
 								id: pending.id,
-								text: `请求尚未确认：${pending.body.text}`,
+								text: translate(this.preferences.locale, "queue.pendingSubmit", {
+									text: pending.body.text,
+								}),
 								retry: {
 									id: A.WRITE_RETRY_SUBMIT_ACTION,
 									data: pending.id,
-									label: "重试原请求",
+									label: translate(this.preferences.locale, "queue.retrySubmit"),
 									weight: "line" as const,
 								},
 								cancel: {
 									id: A.WRITE_CANCEL_SUBMIT_ACTION,
 									data: pending.id,
-									label: "取消原请求",
+									label: translate(this.preferences.locale, "queue.cancelSubmit"),
 									weight: "text" as const,
 								},
 							},
@@ -3064,7 +3089,10 @@ export class PageRuntime {
 											actions: [
 												{
 													id: A.TERMINAL_RETRY_ACTION,
-													label: "重试原输入",
+													label: translate(
+														this.preferences.locale,
+														"dock.terminalRetryInput",
+													),
 													weight: "line" as const,
 													disabled:
 														terminal.queue.busy ||
@@ -3072,7 +3100,10 @@ export class PageRuntime {
 												},
 												{
 													id: A.TERMINAL_CONFIRM_ACTION,
-													label: "核对后继续",
+													label: translate(
+														this.preferences.locale,
+														"dock.terminalConfirmInput",
+													),
 													weight: "text" as const,
 													disabled:
 														terminal.queue.busy ||

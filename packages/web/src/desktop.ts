@@ -16,6 +16,10 @@ export interface DesktopBridge {
 	onMenuAction?(listener: (action: "new-session" | "settings") => void): () => void;
 	/** Keep the native window backdrop on the page's canvas colour across resizes and theme flips. */
 	setWindowBackground?(color: string): void;
+	/** Report the window's pending approval count for badge, flash, notifications, and tray. */
+	setPendingApprovals?(count: number): void;
+	/** Report the active interface locale so the shell refreshes menus and tray copy. */
+	setLocale?(locale: string): void;
 }
 
 declare global {
@@ -43,4 +47,16 @@ export function applyDesktopChrome(root: HTMLElement): void {
 export function setWindowBackground(color: string): void {
 	if (!/^#[0-9a-fA-F]{6}$/u.test(color)) return;
 	desktopBridge()?.setWindowBackground?.(color);
+}
+
+/** Report the window's pending approval count to the desktop shell; no-op in a plain browser. */
+export function setPendingApprovals(count: number): void {
+	if (!Number.isSafeInteger(count) || count < 0) return;
+	desktopBridge()?.setPendingApprovals?.(count);
+}
+
+/** Report the active interface locale to the desktop shell; no-op in a plain browser. */
+export function setDesktopLocale(locale: string): void {
+	if (locale.length === 0 || locale.length > 32) return;
+	desktopBridge()?.setLocale?.(locale);
 }

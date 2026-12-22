@@ -102,9 +102,9 @@ export function createPtySurface(report: { data(id: string, data: string): void;
 				if (!terminal) {
 					const module: unknown = await import(new URL("/client-assets/xterm-terminal.js", location.origin).href);
 					if (token !== generation || current?.id !== view.id) return;
-					if (!isRecord(module) || typeof module.Terminal !== "function") throw new Error("终端组件加载失败");
+					if (!isRecord(module) || typeof module.Terminal !== "function") throw new Error("terminal_load_failed");
 					const instance: unknown = Reflect.construct(module.Terminal, [{ cols: view.cols, rows: view.rows, scrollback: 1000, convertEol: false, disableStdin: !view.inputEnabled, fontFamily: "ui-monospace, monospace", fontSize: 13 }]);
-					if (!isXterm(instance)) throw new Error("终端组件接口不匹配");
+					if (!isXterm(instance)) throw new Error("terminal_interface_mismatch");
 					terminal = instance;
 					terminal.open(element);
 					terminal.onData(data => { if (current?.inputEnabled && token === generation) report.data(view.id, data); });

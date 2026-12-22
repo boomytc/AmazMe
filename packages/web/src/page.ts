@@ -23,7 +23,7 @@ function startWindow(): void {
 			? { name: boot.app.name }
 			: { name: "AmazMe" };
 	const container = document.getElementById("amazme-root");
-	if (!container) throw new Error("页面挂载入口不可用，请重新打开 AmazMe。");
+	if (!container) throw new Error(errorMessageCopy(bootLocale(), "mount_unavailable"));
 	const presentation = new Presentation(app);
 	const runtime = new PageRuntime(presentation);
 	page = runtime;

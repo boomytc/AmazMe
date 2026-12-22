@@ -26,17 +26,7 @@ import type { ProcessGroup } from "../process-groups.ts";
 import { translate } from "../strings.ts";
 import type { ToolResultView } from "../tool-results.ts";
 import type { TranscriptBlock } from "../view.ts";
-
-type MarkdownIconName =
-	| "alert"
-	| "check"
-	| "chevron-down"
-	| "copy"
-	| "sparkles"
-	| "spinner"
-	| "wrench"
-	| "wrap"
-	| "x";
+import { CopyButton, Icon, scrollableAncestor } from "./primitives.tsx";
 
 export interface MarkdownProps {
 	readonly text: string;
@@ -67,43 +57,10 @@ interface ScrollAnchor {
 	readonly left: number;
 }
 
-type CopyStatus = "idle" | "copied" | "failed";
-
-function Icon({
-	name,
-	className = "icon",
-}: {
-	readonly name: MarkdownIconName;
-	readonly className?: string;
-}): ReactElement {
-	return (
-		<svg
-			className={className}
-			viewBox="0 0 24 24"
-			aria-hidden="true"
-			focusable="false"
-		>
-			<use href={`#i-${name}`} />
-		</svg>
-	);
-}
-
 function documentLocale(): Locale {
 	return document.documentElement.lang.toLowerCase().startsWith("zh")
 		? "zh"
 		: "en";
-}
-
-function scrollableAncestor(node: HTMLElement | null): HTMLElement | undefined {
-	for (
-		let current = node?.parentElement;
-		current;
-		current = current.parentElement
-	) {
-		const style = getComputedStyle(current);
-		if (/auto|scroll/.test(style.overflowY)) return current;
-	}
-	return undefined;
 }
 
 function captureScroll(node: HTMLElement | null): ScrollAnchor | undefined {
@@ -130,83 +87,6 @@ function usePendingScroll(anchor: { current: ScrollAnchor | undefined }): void {
 		anchor.current = undefined;
 		restoreScroll(pending);
 	});
-}
-
-function useCopy(text: string): {
-	readonly status: CopyStatus;
-	readonly copy: () => void;
-} {
-	const [status, setStatus] = useState<CopyStatus>("idle");
-	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-	const mounted = useRef(true);
-	useEffect(() => {
-		mounted.current = true;
-		return () => {
-			mounted.current = false;
-			if (timer.current !== undefined) clearTimeout(timer.current);
-		};
-	}, []);
-	const finish = (next: Exclude<CopyStatus, "idle">): void => {
-		if (!mounted.current) return;
-		setStatus(next);
-		if (timer.current !== undefined) clearTimeout(timer.current);
-		timer.current = setTimeout(() => {
-			if (mounted.current) setStatus("idle");
-		}, 1200);
-	};
-	return {
-		status,
-		copy: () => {
-			const written = navigator.clipboard?.writeText(text);
-			if (written === undefined) {
-				finish("failed");
-				return;
-			}
-			void written.then(
-				() => finish("copied"),
-				() => finish("failed"),
-			);
-		},
-	};
-}
-
-function CopyButton({
-	label,
-	text,
-	className,
-	visibleLabel = false,
-}: {
-	readonly label: string;
-	readonly text: string;
-	readonly className: string;
-	readonly visibleLabel?: boolean;
-}): ReactElement {
-	const copy = useCopy(text);
-	const shown =
-		copy.status === "copied"
-			? translate(documentLocale(), "copy.copied")
-			: copy.status === "failed"
-				? translate(documentLocale(), "copy.failed")
-				: label;
-	const icon =
-		copy.status === "copied"
-			? "check"
-			: copy.status === "failed"
-				? "x"
-				: "copy";
-	return (
-		<button
-			type="button"
-			className={className}
-			title={shown}
-			aria-label={shown}
-			data-copy-label={visibleLabel ? "visible" : undefined}
-			onClick={copy.copy}
-		>
-			<Icon name={icon} />
-			{visibleLabel ? <span className="copy-label">{shown}</span> : null}
-		</button>
-	);
 }
 
 function WrapButton({
@@ -394,7 +274,8 @@ function CodeBlock({
 						</button>
 					) : null}
 					<CopyButton
-						label={translate(locale, "copy.code")}
+						locale={locale}
+						label="copy.code"
 						text={text}
 						className="reader-button reader-copy"
 						visibleLabel
@@ -733,10 +614,8 @@ function DiffView({
 						</button>
 					) : null}
 					<CopyButton
-						label={translate(
-							locale,
-							patch === undefined ? "dock.copyContents" : "tool.copyPatch",
-						)}
+						locale={locale}
+						label={patch === undefined ? "dock.copyContents" : "tool.copyPatch"}
 						text={patch ?? text}
 						className="reader-button reader-copy"
 						visibleLabel
@@ -829,7 +708,8 @@ function ToolOutput({
 					</button>
 				) : null}
 				<CopyButton
-					label={translate(locale, "tool.copyOutput")}
+					locale={locale}
+					label="tool.copyOutput"
 					text={text}
 					className="reader-button reader-copy"
 					visibleLabel

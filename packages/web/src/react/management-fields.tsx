@@ -28,38 +28,9 @@ import {
 import { translate } from "../strings.ts";
 import { FONT_FAMILY_FIELDS, normalizeFontFamily } from "../typography.ts";
 import { CredentialSecret, CredentialToggle } from "./credential-visibility.tsx";
+import { Icon, type IconName, type IconProps } from "./primitives.tsx";
 
-export type IconName =
-	| "arrow-left"
-	| "arrow-up"
-	| "check"
-	| "chevron-down"
-	| "clock"
-	| "copy"
-	| "file"
-	| "folder"
-	| "git-fork"
-	| "info"
-	| "more"
-	| "play"
-	| "plus"
-	| "refresh"
-	| "search"
-	| "square-pen"
-	| "x";
-
-export interface IconProps {
-	readonly name: IconName;
-	readonly className?: string;
-}
-
-export function Icon({ name, className = "icon" }: IconProps) {
-	return (
-		<svg className={className} viewBox="0 0 24 24" aria-hidden="true">
-			<use href={`#i-${name}`} />
-		</svg>
-	);
-}
+export { Icon, type IconName, type IconProps };
 
 interface SensitiveTextProps {
 	readonly text: string;

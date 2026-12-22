@@ -34,41 +34,8 @@ import {
 import { useAnchoredPopover } from "./anchored-popover.ts";
 import { CredentialText } from "./chat-credential.tsx";
 import { Hint } from "./hint.tsx";
+import { dispatchCommand as command, Icon, type IconName } from "./primitives.tsx";
 import { QuestionForm } from "./questions.tsx";
-
-type IconName =
-	| "check"
-	| "chevron-down"
-	| "folder"
-	| "hand"
-	| "plus"
-	| "shield-alert"
-	| "shield-terminal"
-	| "spinner"
-	| "stop"
-	| "x";
-
-interface IconProps {
-	readonly name: IconName;
-	readonly className?: string;
-}
-
-function Icon({ name, className = "icon" }: IconProps) {
-	return (
-		<svg
-			className={className}
-			viewBox="0 0 24 24"
-			aria-hidden="true"
-			focusable="false"
-		>
-			<use href={`#i-${name}`} />
-		</svg>
-	);
-}
-
-function command(actions: PageRenderer, id: string, data?: string) {
-	actions.onPanelAction({ kind: "command", id, data });
-}
 
 function panelButtonClass(action: PanelButton): string {
 	return `panel-button weight-${action.weight}${action.danger === true ? " is-danger" : ""}`;
