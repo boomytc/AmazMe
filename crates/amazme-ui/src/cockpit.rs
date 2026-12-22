@@ -36,14 +36,14 @@ use crate::commands::{
 };
 use crate::composer::{
     ComposerHandlers, ComposerProps, effective_thinking_levels, extract_at_mention_query,
-    fuzzy_filter_models, fuzzy_filter_workspace_files, next_approval_mode,
-    ordered_model_picker_items, render_composer, strip_trailing_at_mention,
+    fuzzy_filter_models, fuzzy_filter_workspace_files, model_picker_child_index,
+    next_approval_mode, ordered_model_picker_items, render_composer, strip_trailing_at_mention,
 };
 use crate::conversation::{
     ConversationHandlers, ConversationProps, ErrorCtaAction, collect_user_timeline_item_indices,
     next_user_message_item_index, render_conversation,
 };
-use crate::file_tree::default_expanded_dirs;
+use crate::file_tree::{default_expanded_dirs, is_markdown_path};
 use crate::i18n::{resolve_locale, strings};
 use crate::inspector::{
     DiffTabSurface, InspectorHandlers, InspectorProps, render_inspector, synthesize_unified_patch,
@@ -200,6 +200,255 @@ fn cockpit_splitter_appearance(p: CockpitPalette) -> ResizeHandleRenderer {
     })
 }
 
+/// Maximum Markdown payload size (bytes) auto-rendered on open; larger files default to source
+/// view to keep the UI thread responsive (users can still toggle rendered Markdown manually).
+const MAX_AUTO_RENDER_MARKDOWN_BYTES: usize = 128 * 1024;
+
+#[derive(Debug, Clone)]
+struct InFlightPrompt {
+    local_id: String,
+    request: PromptRequest,
+    /// Number of non-local backend timeline entries present when this prompt was dispatched.
+    baseline_entry_count: usize,
+}
+
+fn text_matches_in_flight(actual_text: &str, expected: &str) -> bool {
+    let actual = actual_text.trim();
+    actual == expected || (!expected.is_empty() && actual.ends_with(expected))
+}
+
+/// Reconcile queued optimistic prompts against an authoritative backend snapshot in FIFO order,
+/// matching ONLY entries at or after each prompt's `baseline_entry_count` so repeated short
+/// prompts (`"继续"`, `"ok"`) in earlier turns never falsely confirm a newly dispatched prompt.
+fn reconcile_in_flight_queue(
+    entries: &mut Vec<TimelineEntry>,
+    session_id: &SessionId,
+    queue: &mut Vec<InFlightPrompt>,
+) {
+    let mut next_real_idx = 0usize;
+    let mut confirmed_ids = Vec::new();
+    let mut remaining = Vec::with_capacity(queue.len());
+
+    for mut item in queue.drain(..) {
+        let search_start = item.baseline_entry_count.max(next_real_idx);
+        let expected = item.request.message.trim();
+        let matched_real_pos = entries
+            .iter()
+            .filter(|e| !e.id.starts_with("local-pending-"))
+            .enumerate()
+            .skip(search_start)
+            .find(|(_, e)| {
+                matches!(
+                    &e.kind,
+                    TimelineEntryKind::UserMessage { text, .. }
+                        if text_matches_in_flight(text, expected)
+                )
+            })
+            .map(|(real_idx, _)| real_idx);
+
+        if let Some(real_pos) = matched_real_pos {
+            confirmed_ids.push(item.local_id);
+            next_real_idx = real_pos + 1;
+        } else {
+            // Advance baseline past any earlier confirmed matches so a subsequent snapshot
+            // cannot falsely re-match an already-consumed identical prompt.
+            item.baseline_entry_count = item.baseline_entry_count.max(next_real_idx);
+            remaining.push(item);
+        }
+    }
+
+    if !confirmed_ids.is_empty() {
+        entries.retain(|e| !confirmed_ids.iter().any(|id| id == &e.id));
+    }
+
+    for item in &remaining {
+        if !entries.iter().any(|e| e.id == item.local_id) {
+            entries.push(TimelineEntry {
+                id: item.local_id.clone(),
+                session_id: session_id.clone(),
+                parent_id: None,
+                timestamp: chrono::Utc::now(),
+                kind: TimelineEntryKind::UserMessage {
+                    text: item.request.message.clone(),
+                    attachments: item.request.attachments.clone(),
+                    mode: item.request.mode,
+                },
+            });
+        }
+    }
+
+    *queue = remaining;
+}
+
+/// Confirm the earliest matching in-flight prompt when a real backend `UserMessage` arrives.
+fn confirm_in_flight_on_user_message(
+    entries: &mut Vec<TimelineEntry>,
+    queue: &mut Vec<InFlightPrompt>,
+    incoming_text: &str,
+) -> bool {
+    let real_count = entries
+        .iter()
+        .filter(|e| !e.id.starts_with("local-pending-"))
+        .count();
+
+    let Some(pos) = queue.iter().position(|item| {
+        real_count >= item.baseline_entry_count
+            && text_matches_in_flight(incoming_text, item.request.message.trim())
+    }) else {
+        return false;
+    };
+
+    let confirmed = queue.remove(pos);
+    entries.retain(|e| e.id != confirmed.local_id);
+
+    // Advance remaining prompts' baselines past this newly appended real entry so a subsequent
+    // snapshot cannot double-confirm the next queued prompt with the same message.
+    let next_baseline = real_count.saturating_add(1);
+    for item in queue.iter_mut() {
+        item.baseline_entry_count = item.baseline_entry_count.max(next_baseline);
+    }
+    true
+}
+
+fn should_auto_render_markdown(path: &Path, line: Option<u32>, content_len: usize) -> bool {
+    is_markdown_path(path) && line.is_none() && content_len <= MAX_AUTO_RENDER_MARKDOWN_BYTES
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CockpitPaneLayout {
+    show_sidebar: bool,
+    sidebar_w: f32,
+    sidebar_min: f32,
+    sidebar_max: f32,
+    center_min: f32,
+    inspector_w: f32,
+    inspector_min: f32,
+    inspector_max: f32,
+}
+
+fn compute_cockpit_pane_layout(
+    viewport_w: f32,
+    sidebar_visible: bool,
+    inspector_visible: bool,
+    inspector_expanded: bool,
+    pref_sidebar_w: f32,
+    pref_inspector_w: f32,
+) -> CockpitPaneLayout {
+    let vp_w = if viewport_w > 1.0 { viewport_w } else { 1280.0 };
+    let center_min = (vp_w * 0.40).clamp(240.0, 400.0).min(vp_w);
+    let side_budget = (vp_w - center_min).max(0.0);
+
+    // On narrow viewports, temporarily fold the sidebar when the inspector is expanded or when
+    // 3 panes cannot fit minimal side bounds, preventing horizontal overflow.
+    let show_sidebar = if sidebar_visible
+        && inspector_visible
+        && ((inspector_expanded && vp_w < MIN_SIDEBAR_WIDTH + center_min + 360.0)
+            || side_budget < 280.0)
+    {
+        false
+    } else {
+        sidebar_visible
+    };
+
+    let inspector_max_cap = if inspector_expanded {
+        MAX_INSPECTOR_WIDTH.max(680.0)
+    } else {
+        MAX_INSPECTOR_WIDTH
+    };
+
+    match (show_sidebar, inspector_visible) {
+        (true, true) => {
+            let (sidebar_min, inspector_min) =
+                if MIN_SIDEBAR_WIDTH + MIN_INSPECTOR_WIDTH <= side_budget {
+                    (MIN_SIDEBAR_WIDTH, MIN_INSPECTOR_WIDTH)
+                } else {
+                    let ratio = (side_budget / (MIN_SIDEBAR_WIDTH + MIN_INSPECTOR_WIDTH)).max(0.0);
+                    let sb = (MIN_SIDEBAR_WIDTH * ratio)
+                        .floor()
+                        .clamp(120.0, (side_budget - 160.0).max(120.0));
+                    let ins = (side_budget - sb).floor().max(160.0);
+                    (sb, ins)
+                };
+            let sidebar_max = MAX_SIDEBAR_WIDTH
+                .min((side_budget - inspector_min).max(sidebar_min))
+                .max(sidebar_min);
+            let sidebar_w = pref_sidebar_w.clamp(sidebar_min, sidebar_max);
+            let inspector_max = inspector_max_cap
+                .min((side_budget - sidebar_w).max(inspector_min))
+                .max(inspector_min);
+            let desired_inspector = if inspector_expanded {
+                (vp_w * 0.55).clamp(inspector_min, inspector_max)
+            } else {
+                pref_inspector_w.clamp(inspector_min, inspector_max)
+            };
+            CockpitPaneLayout {
+                show_sidebar: true,
+                sidebar_w,
+                sidebar_min,
+                sidebar_max,
+                center_min,
+                inspector_w: desired_inspector,
+                inspector_min,
+                inspector_max,
+            }
+        }
+        (true, false) => {
+            let sidebar_min = MIN_SIDEBAR_WIDTH.min(side_budget);
+            let sidebar_max = MAX_SIDEBAR_WIDTH.min(side_budget).max(sidebar_min);
+            let sidebar_w = pref_sidebar_w.clamp(sidebar_min, sidebar_max);
+            CockpitPaneLayout {
+                show_sidebar: true,
+                sidebar_w,
+                sidebar_min,
+                sidebar_max,
+                center_min,
+                inspector_w: 0.0,
+                inspector_min: MIN_INSPECTOR_WIDTH,
+                inspector_max: inspector_max_cap,
+            }
+        }
+        (false, true) => {
+            let inspector_min = MIN_INSPECTOR_WIDTH.min(side_budget);
+            let inspector_max = inspector_max_cap.min(side_budget).max(inspector_min);
+            let inspector_w = if inspector_expanded {
+                (vp_w * 0.55).clamp(inspector_min, inspector_max)
+            } else {
+                pref_inspector_w.clamp(inspector_min, inspector_max)
+            };
+            CockpitPaneLayout {
+                show_sidebar: false,
+                sidebar_w: 0.0,
+                sidebar_min: MIN_SIDEBAR_WIDTH,
+                sidebar_max: MAX_SIDEBAR_WIDTH,
+                center_min,
+                inspector_w,
+                inspector_min,
+                inspector_max,
+            }
+        }
+        (false, false) => CockpitPaneLayout {
+            show_sidebar: false,
+            sidebar_w: 0.0,
+            sidebar_min: MIN_SIDEBAR_WIDTH,
+            sidebar_max: MAX_SIDEBAR_WIDTH,
+            center_min,
+            inspector_w: 0.0,
+            inspector_min: MIN_INSPECTOR_WIDTH,
+            inspector_max: inspector_max_cap,
+        },
+    }
+}
+
+fn paths_match_workspace(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
 /// Top-level native GPUI cockpit view driven by `AppState` and bidirectional `UiCommand`/`UiEvent`.
 pub struct CockpitView {
     focus_handle: FocusHandle,
@@ -238,9 +487,14 @@ pub struct CockpitView {
     command_state: Entity<CommandState>,
     resizable_state: Entity<ResizableState>,
     resizable_sub: Option<Subscription>,
+    last_effective_show_sidebar: bool,
+    last_layout_key: Option<usize>,
     terminal_view: Entity<TerminalPaneView>,
-    timeline_scroll_handle: ScrollHandle,
+    timeline_scroll_handles: HashMap<SessionId, ScrollHandle>,
+    fallback_timeline_scroll_handle: ScrollHandle,
     preview_scroll_handle: ScrollHandle,
+    model_list_scroll_handle: ScrollHandle,
+    pending_selected_session: Option<SessionId>,
 
     // Composer popovers, mentions & attachments
     model_popover_open: bool,
@@ -253,9 +507,10 @@ pub struct CockpitView {
     prompt_mode: PromptMode,
     pending_initial_prompt: Option<PromptRequest>,
     next_local_prompt_seq: u64,
-    in_flight_prompts: HashMap<SessionId, (String, PromptRequest)>,
+    in_flight_prompts: HashMap<SessionId, Vec<InFlightPrompt>>,
     in_flight_prev_status: HashMap<SessionId, SessionStatus>,
     prompt_send_errors: HashMap<SessionId, String>,
+    failed_prompt_drafts: HashMap<SessionId, PromptRequest>,
     attach_desktop_context: bool,
     attached_files: Vec<PathBuf>,
     session_models: HashMap<SessionId, Vec<ModelOption>>,
@@ -273,9 +528,6 @@ pub struct CockpitView {
     renaming_session_id: Option<SessionId>,
     confirm_close_session_id: Option<SessionId>,
     open_session_menu_id: Option<SessionId>,
-
-    // Per-session scroll position memory
-    session_scroll_offsets: HashMap<SessionId, Point<Pixels>>,
 
     // Diff, file preview & session tree state
     workspace_diffs: Vec<CoreDiffFile>,
@@ -462,6 +714,8 @@ impl CockpitView {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.model_selected_index = 0;
+                    this.model_list_scroll_handle
+                        .set_offset(point(px(0.), px(0.)));
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } if this.model_popover_open => {
@@ -542,9 +796,14 @@ impl CockpitView {
             command_state,
             resizable_state,
             resizable_sub: None,
+            last_effective_show_sidebar: true,
+            last_layout_key: None,
             terminal_view,
-            timeline_scroll_handle: ScrollHandle::new(),
+            timeline_scroll_handles: HashMap::new(),
+            fallback_timeline_scroll_handle: ScrollHandle::new(),
             preview_scroll_handle: ScrollHandle::new(),
+            model_list_scroll_handle: ScrollHandle::new(),
+            pending_selected_session: None,
             model_popover_open: false,
             model_selected_index: 0,
             at_mention_selected_index: 0,
@@ -558,6 +817,7 @@ impl CockpitView {
             in_flight_prompts: HashMap::new(),
             in_flight_prev_status: HashMap::new(),
             prompt_send_errors: HashMap::new(),
+            failed_prompt_drafts: HashMap::new(),
             attach_desktop_context: false,
             attached_files: Vec::new(),
             session_models: HashMap::new(),
@@ -571,7 +831,6 @@ impl CockpitView {
             renaming_session_id: None,
             confirm_close_session_id: None,
             open_session_menu_id: None,
-            session_scroll_offsets: HashMap::new(),
             workspace_diffs: Vec::new(),
             selected_diff_path: None,
             diff_surface: DiffTabSurface::DiffView,
@@ -820,11 +1079,11 @@ impl CockpitView {
         if window.has_active_dialog(cx) {
             return;
         }
-        let vp = window.viewport_size();
-        let w = (f32::from(vp.width) - 48.0).clamp(520.0, 840.0);
-        let h = (f32::from(vp.height) - 48.0).clamp(360.0, 620.0);
         let view = self.settings_view.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
+        window.open_dialog(cx, move |dialog, window, _| {
+            let vp = window.viewport_size();
+            let w = (f32::from(vp.width) - 48.0).clamp(520.0, 840.0);
+            let h = (f32::from(vp.height) - 48.0).clamp(360.0, 620.0);
             dialog
                 .centered()
                 .w(px(w))
@@ -864,7 +1123,19 @@ impl CockpitView {
     }
 
     fn add_workspace_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.state.add_workspace(WorkspaceEntry::from_path(&path));
+        self.clear_workspace_transient_state();
+        let entry = WorkspaceEntry::from_path(&path);
+        let entry_id = entry.id.clone();
+        self.state.add_workspace(entry);
+        let target_id = self
+            .state
+            .workspaces
+            .iter()
+            .find(|w| w.path == path)
+            .map(|w| w.id.clone())
+            .unwrap_or(entry_id);
+        self.state.select_workspace(&target_id);
+        self.sync_diff_state(cx);
         self.send_cmd(UiCommand::AddWorkspace { path: path.clone() });
         self.send_cmd(UiCommand::ListWorkspaceFiles {
             workspace_path: Some(path),
@@ -1022,7 +1293,7 @@ impl CockpitView {
                 if matches!(event, ResizablePanelEvent::Resized) {
                     let sizes = state.read(cx).sizes().clone();
                     let mut changed = false;
-                    if this.sidebar_visible
+                    if this.last_effective_show_sidebar
                         && sizes.len() >= 2
                         && let Some(&w) = sizes.first()
                     {
@@ -1127,16 +1398,41 @@ impl CockpitView {
         cx.notify();
     }
 
-    fn save_session_scroll_offset(&mut self, session_id: &SessionId) {
-        self.session_scroll_offsets
-            .insert(session_id.clone(), self.timeline_scroll_handle.offset());
+    fn timeline_scroll_handle_for(&mut self, session_id: &SessionId) -> ScrollHandle {
+        self.timeline_scroll_handles
+            .entry(session_id.clone())
+            .or_default()
+            .clone()
     }
 
-    fn restore_session_scroll_offset(&self, session_id: &SessionId) {
-        if let Some(&offset) = self.session_scroll_offsets.get(session_id) {
-            self.timeline_scroll_handle.set_offset(offset);
+    fn active_timeline_scroll_handle(&mut self) -> ScrollHandle {
+        if let Some(sid) = self.state.active_session_id.clone() {
+            self.timeline_scroll_handle_for(&sid)
         } else {
-            self.timeline_scroll_handle.scroll_to_bottom();
+            self.fallback_timeline_scroll_handle.clone()
+        }
+    }
+
+    fn workspace_matches_active(&self, workspace_path: Option<&Path>) -> bool {
+        let active = self.state.active_workspace().map(|w| w.path.as_path());
+        match (workspace_path.filter(|p| !p.as_os_str().is_empty()), active) {
+            (None, None) => true,
+            (Some(incoming), Some(cur)) => paths_match_workspace(incoming, cur),
+            _ => false,
+        }
+    }
+
+    fn clear_workspace_transient_state(&mut self) {
+        self.next_file_preview_req_id = self.next_file_preview_req_id.saturating_add(1);
+        self.active_file_preview_req_id = self.next_file_preview_req_id;
+        self.file_preview = None;
+        self.loading_file_path = None;
+        self.file_preview_error = None;
+        self.state.desktop_context.active_file = None;
+        self.workspace_diffs.clear();
+        self.selected_diff_path = None;
+        if self.diff_surface == DiffTabSurface::FilePreview {
+            self.diff_surface = DiffTabSurface::DiffView;
         }
     }
 
@@ -1169,18 +1465,22 @@ impl CockpitView {
         {
             self.diff_surface = DiffTabSurface::FilesBrowser;
         }
+        self.send_cmd(UiCommand::ClearActiveFilePreview);
         cx.notify();
     }
 
     fn jump_user_message(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(session) = self.state.active_session() else {
+        let Some(sid) = self.state.active_session_id.clone() else {
+            return;
+        };
+        let Some(session) = self.state.session(&sid) else {
             return;
         };
         let user_indices = collect_user_timeline_item_indices(&session.entries);
-        let (top_ix, _) = self.timeline_scroll_handle.logical_scroll_top();
+        let handle = self.timeline_scroll_handle_for(&sid);
+        let (top_ix, _) = handle.logical_scroll_top();
         if let Some(target_idx) = next_user_message_item_index(&user_indices, top_ix, delta) {
-            self.timeline_scroll_handle
-                .scroll_to_top_of_item(target_idx);
+            handle.scroll_to_top_of_item(target_idx);
             cx.notify();
         }
     }
@@ -1196,6 +1496,7 @@ impl CockpitView {
         if self.resuming_session_id.is_some() || self.creating_session_harness.is_some() {
             return;
         }
+        self.pending_selected_session = None;
         self.resuming_session_id = Some(entry.id.clone());
         self.resuming_session_title = Some(entry.title.clone());
         self.resuming_entry = Some(entry.clone());
@@ -1207,11 +1508,18 @@ impl CockpitView {
     fn dispatch_prompt_optimistic(&mut self, session_id: SessionId, request: PromptRequest) {
         self.next_local_prompt_seq = self.next_local_prompt_seq.saturating_add(1);
         let local_entry_id = format!("local-pending-{}", self.next_local_prompt_seq);
-        let prev_status = self
+        let (prev_status, baseline_entry_count) = self
             .state
             .session(&session_id)
-            .map(|s| s.summary.status)
-            .unwrap_or(SessionStatus::Idle);
+            .map(|s| {
+                let real_count = s
+                    .entries
+                    .iter()
+                    .filter(|e| !e.id.starts_with("local-pending-"))
+                    .count();
+                (s.summary.status, real_count)
+            })
+            .unwrap_or((SessionStatus::Idle, 0));
         if let Some(session) = self.state.session_mut(&session_id) {
             session.entries.push(TimelineEntry {
                 id: local_entry_id.clone(),
@@ -1228,69 +1536,85 @@ impl CockpitView {
             session.error_banner = None;
         }
         self.in_flight_prompts
-            .insert(session_id.clone(), (local_entry_id, request.clone()));
+            .entry(session_id.clone())
+            .or_default()
+            .push(InFlightPrompt {
+                local_id: local_entry_id,
+                request: request.clone(),
+                baseline_entry_count,
+            });
         self.in_flight_prev_status
-            .insert(session_id.clone(), prev_status);
+            .entry(session_id.clone())
+            .or_insert(prev_status);
         self.prompt_send_errors.remove(&session_id);
-        self.timeline_scroll_handle.scroll_to_bottom();
+        self.failed_prompt_drafts.remove(&session_id);
+        let handle = self.timeline_scroll_handle_for(&session_id);
+        handle.scroll_to_bottom();
         self.send_cmd(UiCommand::SendPrompt {
             session_id,
             request,
         });
     }
 
-    /// 当后端推送全量 `StateUpdated` 时，保留尚未被真实事件替换的本地乐观用户消息与等待态。
+    /// 当后端推送全量 `StateUpdated` 时，按 FIFO 队列保留尚未被真实事件替换的本地乐观用户消息与等待态，
+    /// 并保留尚未被用户忽略或重发清除的本地发送失败横幅（含待恢复草稿提示）。
     fn preserve_in_flight_prompts_after_snapshot(&mut self) {
         let sids: Vec<SessionId> = self.in_flight_prompts.keys().cloned().collect();
         for sid in sids {
-            let Some((local_id, req)) = self.in_flight_prompts.get(&sid).cloned() else {
-                continue;
-            };
             let Some(session) = self.state.session_mut(&sid) else {
                 self.in_flight_prompts.remove(&sid);
                 self.in_flight_prev_status.remove(&sid);
                 continue;
             };
-            let expected = req.message.trim();
-            let already_confirmed = session.entries.iter().rev().take(6).any(|e| {
-                !e.id.starts_with("local-pending-")
-                    && matches!(
-                        &e.kind,
-                        TimelineEntryKind::UserMessage { text, .. }
-                            if text.trim() == expected
-                                || (!expected.is_empty() && text.trim().ends_with(expected))
-                    )
-            });
-            if already_confirmed {
+            let Some(queue) = self.in_flight_prompts.get_mut(&sid) else {
+                continue;
+            };
+            reconcile_in_flight_queue(&mut session.entries, &sid, queue);
+            if queue.is_empty() {
                 self.in_flight_prompts.remove(&sid);
                 self.in_flight_prev_status.remove(&sid);
-                continue;
-            }
-            if !session.entries.iter().any(|e| e.id == local_id) {
-                session.entries.push(TimelineEntry {
-                    id: local_id,
-                    session_id: sid.clone(),
-                    parent_id: None,
-                    timestamp: chrono::Utc::now(),
-                    kind: TimelineEntryKind::UserMessage {
-                        text: req.message,
-                        attachments: req.attachments,
-                        mode: req.mode,
-                    },
-                });
-            }
-            if session.summary.status == SessionStatus::Idle {
+            } else if session.summary.status == SessionStatus::Idle {
                 session.summary.status = SessionStatus::Streaming;
+            }
+        }
+
+        let err_sids: Vec<SessionId> = self.prompt_send_errors.keys().cloned().collect();
+        for sid in err_sids {
+            let Some(msg) = self.prompt_send_errors.get(&sid).cloned() else {
+                continue;
+            };
+            let has_saved_draft = self.failed_prompt_drafts.contains_key(&sid);
+            if let Some(session) = self.state.session_mut(&sid)
+                && session.error_banner.is_none()
+            {
+                session.error_banner = Some(SessionErrorBanner {
+                    code: if has_saved_draft {
+                        "prompt_send_failed_saved".to_owned()
+                    } else {
+                        "prompt_send_failed".to_owned()
+                    },
+                    message: msg,
+                    recoverable: true,
+                    timestamp: chrono::Utc::now(),
+                });
             }
         }
     }
 
     fn is_timeline_near_bottom(&self) -> bool {
-        let max_y = f32::from(self.timeline_scroll_handle.max_offset().y);
+        let Some(handle) = self
+            .state
+            .active_session_id
+            .as_ref()
+            .and_then(|sid| self.timeline_scroll_handles.get(sid))
+        else {
+            return true;
+        };
+        let max_y = f32::from(handle.max_offset().y);
         if max_y <= 1.0 {
             return true;
         }
-        let cur_y = f32::from(self.timeline_scroll_handle.offset().y);
+        let cur_y = f32::from(handle.offset().y);
         (max_y + cur_y) <= 48.0
     }
 
@@ -1363,7 +1687,7 @@ impl CockpitView {
     /// Push a [`UiEvent`] from `amazme-app` into the cockpit view and trigger a GPUI re-render.
     pub fn apply_ui_event(&mut self, event: UiEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            UiEvent::StateUpdated(next_state) => {
+            UiEvent::StateUpdated(mut next_state) => {
                 let prev_active_sid = self.state.active_session_id.clone();
                 let prev_session_ids: HashSet<SessionId> = self
                     .state
@@ -1383,13 +1707,37 @@ impl CockpitView {
                     .unwrap_or(0);
                 let stick = self.is_timeline_near_bottom();
 
-                if let Some(ref old_sid) = prev_active_sid
-                    && next_state.active_session_id.as_ref() != Some(old_sid)
-                {
-                    self.save_session_scroll_offset(old_sid);
+                // Guard against in-flight stale snapshots flashing back to a previous session
+                // right after the user optimistically switched sessions locally.
+                if let Some(pending_sid) = self.pending_selected_session.clone() {
+                    let backend_activated_brand_new = next_state
+                        .active_session_id
+                        .as_ref()
+                        .is_some_and(|id| !prev_session_ids.contains(id));
+                    if next_state.active_session_id.as_ref() == Some(&pending_sid)
+                        || backend_activated_brand_new
+                    {
+                        self.pending_selected_session = None;
+                    } else if next_state.session(&pending_sid).is_some() {
+                        next_state.select_session(&pending_sid);
+                    } else {
+                        self.pending_selected_session = None;
+                    }
                 }
 
                 self.state = *next_state;
+                let live_ids: HashSet<SessionId> = self
+                    .state
+                    .sessions
+                    .iter()
+                    .map(|s| s.summary.id.clone())
+                    .collect();
+                self.timeline_scroll_handles
+                    .retain(|sid, _| live_ids.contains(sid));
+                self.prompt_send_errors
+                    .retain(|sid, _| live_ids.contains(sid));
+                self.failed_prompt_drafts
+                    .retain(|sid, _| live_ids.contains(sid));
                 self.preserve_in_flight_prompts_after_snapshot();
                 if self.expanded_file_dirs.is_empty() && !self.state.workspace_files.is_empty() {
                     self.expanded_file_dirs = default_expanded_dirs(&self.state.workspace_files);
@@ -1479,17 +1827,21 @@ impl CockpitView {
                 }
 
                 if self.state.active_session_id != prev_active_sid {
-                    if let Some(ref next_sid) = self.state.active_session_id {
-                        self.restore_session_scroll_offset(next_sid);
+                    if let Some(next_sid) = self.state.active_session_id.clone()
+                        && !self.timeline_scroll_handles.contains_key(&next_sid)
+                    {
+                        let handle = self.timeline_scroll_handle_for(&next_sid);
+                        handle.scroll_to_bottom();
                     }
-                } else {
+                } else if let Some(active_sid) = self.state.active_session_id.clone() {
                     let next_entry_count = self
                         .state
-                        .active_session()
+                        .session(&active_sid)
                         .map(|s| s.entries.len())
                         .unwrap_or(0);
                     if stick && next_entry_count > prev_entry_count {
-                        self.timeline_scroll_handle.scroll_to_bottom();
+                        let handle = self.timeline_scroll_handle_for(&active_sid);
+                        handle.scroll_to_bottom();
                     }
                 }
 
@@ -1519,26 +1871,20 @@ impl CockpitView {
                         | HarnessEventKind::CompactionFinished { .. }
                 );
                 let stick = affects_timeline && self.is_timeline_near_bottom();
-                let is_active = self.state.active_session_id.as_ref() == Some(&ev.session_id);
+                let ev_sid = ev.session_id.clone();
+                let is_active = self.state.active_session_id.as_ref() == Some(&ev_sid);
 
-                // 当收到匹配的真实 UserMessage 时移除对应本地乐观条目；会话结束时清理在途标记。
+                // 当收到匹配的真实 UserMessage 时按 FIFO 队列移除对应本地乐观条目；会话结束时清理在途标记。
                 match &ev.kind {
                     HarnessEventKind::TimelineAppended(entry) => {
                         if let TimelineEntryKind::UserMessage { text, .. } = &entry.kind
-                            && let Some((local_id, req)) =
-                                self.in_flight_prompts.get(&ev.session_id)
+                            && let Some(session) = self.state.session_mut(&ev_sid)
+                            && let Some(queue) = self.in_flight_prompts.get_mut(&ev_sid)
                         {
-                            let expected = req.message.trim();
-                            let actual = text.trim();
-                            if actual == expected
-                                || (!expected.is_empty() && actual.ends_with(expected))
-                            {
-                                let remove_id = local_id.clone();
-                                if let Some(session) = self.state.session_mut(&ev.session_id) {
-                                    session.entries.retain(|e| e.id != remove_id);
-                                }
-                                self.in_flight_prompts.remove(&ev.session_id);
-                                self.in_flight_prev_status.remove(&ev.session_id);
+                            confirm_in_flight_on_user_message(&mut session.entries, queue, text);
+                            if queue.is_empty() {
+                                self.in_flight_prompts.remove(&ev_sid);
+                                self.in_flight_prev_status.remove(&ev_sid);
                             }
                         }
                     }
@@ -1550,8 +1896,8 @@ impl CockpitView {
                                 | SessionStatus::Disconnected
                         ) =>
                     {
-                        self.in_flight_prompts.remove(&ev.session_id);
-                        self.in_flight_prev_status.remove(&ev.session_id);
+                        self.in_flight_prompts.remove(&ev_sid);
+                        self.in_flight_prev_status.remove(&ev_sid);
                     }
                     _ => {}
                 }
@@ -1568,16 +1914,20 @@ impl CockpitView {
                     self.sync_approval_inputs(window, cx);
                 }
                 if stick && is_active {
-                    self.timeline_scroll_handle.scroll_to_bottom();
+                    let handle = self.timeline_scroll_handle_for(&ev_sid);
+                    handle.scroll_to_bottom();
                 }
             }
             UiEvent::BridgeActionReceived(action) => {
                 self.handle_bridge_action(action, window, cx);
             }
             UiEvent::GitDiffLoaded {
-                workspace_path: _,
+                workspace_path,
                 files,
             } => {
+                if !self.workspace_matches_active(Some(workspace_path.as_path())) {
+                    return;
+                }
                 self.workspace_diffs = files;
                 if self.selected_diff_path.is_none()
                     || !self
@@ -1616,11 +1966,22 @@ impl CockpitView {
                         .push(preview.path.clone());
                 }
                 let scroll_line = preview.line;
+                if is_markdown_path(&preview.path) {
+                    self.file_preview_render_markdown = should_auto_render_markdown(
+                        &preview.path,
+                        preview.line,
+                        preview.content.len(),
+                    );
+                }
+                let show_rendered_md =
+                    is_markdown_path(&preview.path) && self.file_preview_render_markdown;
                 self.file_preview = Some(preview);
                 self.set_inspector_visible_with_source(true, false, cx);
                 self.inspector_tab = InspectorTab::DiffFiles;
                 self.diff_surface = DiffTabSurface::FilePreview;
-                if let Some(ln) = scroll_line {
+                if let Some(ln) = scroll_line
+                    && !show_rendered_md
+                {
                     let target_idx = (ln as usize).saturating_sub(4);
                     self.preview_scroll_handle.scroll_to_top_of_item(target_idx);
                 } else {
@@ -1658,28 +2019,87 @@ impl CockpitView {
                 request,
                 message,
             } => {
-                let removed = self.in_flight_prompts.remove(&session_id);
-                let prev_status = self
-                    .in_flight_prev_status
-                    .remove(&session_id)
-                    .unwrap_or(SessionStatus::Idle);
+                let mut removed_local_id = None;
+                let mut queue_now_empty = true;
+                if let Some(queue) = self.in_flight_prompts.get_mut(&session_id) {
+                    let pos = queue
+                        .iter()
+                        .position(|item| {
+                            item.request.message == request.message
+                                && item.request.mode == request.mode
+                        })
+                        .or_else(|| (!queue.is_empty()).then_some(0));
+                    if let Some(idx) = pos {
+                        removed_local_id = Some(queue.remove(idx).local_id);
+                    }
+                    queue_now_empty = queue.is_empty();
+                    if queue_now_empty {
+                        self.in_flight_prompts.remove(&session_id);
+                    }
+                }
+                let prev_status = if queue_now_empty {
+                    self.in_flight_prev_status
+                        .remove(&session_id)
+                        .unwrap_or(SessionStatus::Idle)
+                } else {
+                    SessionStatus::Streaming
+                };
+
+                let is_active = self.state.active_session_id.as_ref() == Some(&session_id);
+                let composer_empty = self.composer_state.read(cx).value().trim().is_empty();
+                let restored_directly = is_active && composer_empty;
+                let banner_msg = if restored_directly {
+                    message
+                } else {
+                    let preview: String = request.message.trim().chars().take(48).collect();
+                    match self.locale {
+                        ResolvedLocale::ZhCn => {
+                            format!("{message}（未覆写当前草稿，失败内容：「{preview}」）")
+                        }
+                        ResolvedLocale::EnUs => {
+                            format!("{message} (current draft preserved; failed: \"{preview}\")")
+                        }
+                    }
+                };
                 if let Some(session) = self.state.session_mut(&session_id) {
-                    if let Some((local_id, _)) = removed {
+                    if let Some(local_id) = removed_local_id {
                         session.entries.retain(|e| e.id != local_id);
                     }
-                    session.summary.status = prev_status;
+                    if queue_now_empty {
+                        session.summary.status = prev_status;
+                    }
                     session.error_banner = Some(SessionErrorBanner {
-                        code: "prompt_send_failed".to_owned(),
-                        message: message.clone(),
+                        code: if restored_directly {
+                            "prompt_send_failed".to_owned()
+                        } else {
+                            "prompt_send_failed_saved".to_owned()
+                        },
+                        message: banner_msg.clone(),
                         recoverable: true,
                         timestamp: chrono::Utc::now(),
                     });
                 }
-                self.prompt_send_errors.insert(session_id.clone(), message);
-                let is_active = self.state.active_session_id.as_ref() == Some(&session_id);
-                let composer_empty = self.composer_state.read(cx).value().trim().is_empty();
-                if is_active || composer_empty {
+                self.prompt_send_errors
+                    .insert(session_id.clone(), banner_msg);
+                if restored_directly {
+                    self.failed_prompt_drafts.remove(&session_id);
                     self.restore_queued_prompt(request, window, cx);
+                } else {
+                    self.failed_prompt_drafts.insert(session_id, request);
+                }
+            }
+            UiEvent::SessionResumed {
+                requested_id,
+                session_id,
+            } => {
+                if self.resuming_session_id.as_ref() == Some(&requested_id)
+                    || self.resuming_session_id.as_ref() == Some(&session_id)
+                {
+                    self.resuming_session_id = None;
+                    self.resuming_session_title = None;
+                    self.resuming_entry = None;
+                    self.resume_error = None;
+                    self.maybe_auto_open_inspector(cx);
                 }
             }
             UiEvent::SessionResumeFailed {
@@ -1708,6 +2128,9 @@ impl CockpitView {
                         is_subagent: false,
                     });
                 self.resume_error = Some((entry, message));
+                if let Some(queued) = self.pending_initial_prompt.take() {
+                    self.restore_queued_prompt(queued, window, cx);
+                }
             }
             UiEvent::AvailableModelsLoaded { session_id, models } => {
                 if !models.is_empty()
@@ -1724,13 +2147,22 @@ impl CockpitView {
                 self.state.set_providers(providers);
                 self.sync_settings_view(cx);
             }
-            UiEvent::HistoricalSessionsLoaded(entries) => {
+            UiEvent::HistoricalSessionsLoaded {
+                workspace_path,
+                entries,
+            } => {
+                if !self.workspace_matches_active(workspace_path.as_deref()) {
+                    return;
+                }
                 self.state.set_historical_sessions(entries);
             }
             UiEvent::WorkspaceFilesLoaded {
                 workspace_path,
                 files,
             } => {
+                if !self.workspace_matches_active(Some(workspace_path.as_path())) {
+                    return;
+                }
                 let workspace_changed =
                     self.expanded_file_dirs_workspace.as_ref() != Some(&workspace_path);
                 self.state.set_workspace_files(files);
@@ -1883,12 +2315,13 @@ impl CockpitView {
     }
 
     fn select_session_local(&mut self, session_id: SessionId, cx: &mut Context<Self>) {
-        if let Some(prev_sid) = self.state.active_session_id.clone()
-            && prev_sid != session_id
-        {
-            self.save_session_scroll_offset(&prev_sid);
-        }
         self.confirm_close_session_id = None;
+        self.pending_selected_session = Some(session_id.clone());
+        let first_view = !self.timeline_scroll_handles.contains_key(&session_id);
+        let handle = self.timeline_scroll_handle_for(&session_id);
+        if first_view {
+            handle.scroll_to_bottom();
+        }
         self.state.select_session(&session_id);
         let active_sid_str = self
             .state
@@ -1898,7 +2331,6 @@ impl CockpitView {
         self.terminal_view.update(cx, |term, _| {
             term.set_active_session_id(active_sid_str);
         });
-        self.restore_session_scroll_offset(&session_id);
         self.send_cmd(UiCommand::SelectSession { session_id });
         self.sync_diff_state(cx);
     }
@@ -1930,6 +2362,7 @@ impl CockpitView {
         if self.creating_session_harness.is_some() || self.resuming_session_id.is_some() {
             return;
         }
+        self.pending_selected_session = None;
         self.selected_new_harness = harness.clone();
         self.creating_session_harness = Some(harness.clone());
         self.creation_error = None;
@@ -1970,14 +2403,18 @@ impl CockpitView {
         }
         self.confirm_close_session_id = None;
         self.open_session_menu_id = None;
+        if self.pending_selected_session.as_ref() == Some(&session_id) {
+            self.pending_selected_session = None;
+        }
         self.session_models.remove(&session_id);
-        self.session_scroll_offsets.remove(&session_id);
+        self.timeline_scroll_handles.remove(&session_id);
         self.session_tree_errors.remove(&session_id);
         self.session_tree_loading.remove(&session_id);
         self.session_tree_error_details_open.remove(&session_id);
         self.in_flight_prompts.remove(&session_id);
         self.in_flight_prev_status.remove(&session_id);
         self.prompt_send_errors.remove(&session_id);
+        self.failed_prompt_drafts.remove(&session_id);
         self.state.remove_session(&session_id);
         self.send_cmd(UiCommand::CloseSession { session_id });
         self.sync_diff_state(cx);
@@ -2132,6 +2569,21 @@ impl CockpitView {
         if text.is_empty() {
             return;
         }
+
+        // Prevent silently overwriting an already-queued initial prompt while the first session
+        // is still booting; keep the user's new draft intact in the composer and notify cleanly.
+        if self.state.active_session_id.is_none() && self.pending_initial_prompt.is_some() {
+            let msg = match self.locale {
+                ResolvedLocale::ZhCn => "会话正在启动，首条消息已排队；当前输入已保留",
+                ResolvedLocale::EnUs => {
+                    "Session is still starting with your first message queued; current draft kept"
+                }
+            };
+            window.push_notification(Notification::info(msg), cx);
+            cx.notify();
+            return;
+        }
+
         self.composer_state.update(cx, |input, cx| {
             input.set_value("", window, cx);
         });
@@ -2304,6 +2756,8 @@ impl CockpitView {
         self.close_all_composer_popovers();
         self.model_popover_open = true;
         self.model_selected_index = 0;
+        self.model_list_scroll_handle
+            .set_offset(point(px(0.), px(0.)));
         self.model_search_input.update(cx, |inp, cx| {
             inp.set_value("", window, cx);
             inp.focus(window, cx);
@@ -2334,7 +2788,17 @@ impl CockpitView {
     }
 
     fn navigate_model_picker(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let items = self.current_ordered_model_items(cx);
+        let available = self.merged_available_models();
+        let query = self.model_search_input.read(cx).value().to_string();
+        let filtered: Vec<ModelOption> = fuzzy_filter_models(&available, &query)
+            .into_iter()
+            .cloned()
+            .collect();
+        let items = ordered_model_picker_items(
+            &filtered,
+            &self.preferences.favorite_models,
+            &self.preferences.recent_models,
+        );
         let len = items.len();
         if len == 0 {
             self.model_selected_index = 0;
@@ -2343,6 +2807,14 @@ impl CockpitView {
         let cur = self.model_selected_index.min(len - 1) as isize;
         let next = (cur + delta).rem_euclid(len as isize) as usize;
         self.model_selected_index = next;
+        if let Some(child_ix) = model_picker_child_index(
+            &filtered,
+            &self.preferences.favorite_models,
+            &self.preferences.recent_models,
+            next,
+        ) {
+            self.model_list_scroll_handle.scroll_to_item(child_ix);
+        }
         cx.notify();
     }
 
@@ -2458,6 +2930,24 @@ impl Focusable for CockpitView {
 
 impl Render for CockpitView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let active_timeline_scroll_handle = self.active_timeline_scroll_handle();
+        let viewport_w = f32::from(window.viewport_size().width);
+        let pane_layout = compute_cockpit_pane_layout(
+            viewport_w,
+            self.sidebar_visible,
+            self.inspector_visible,
+            self.inspector_expanded,
+            self.sidebar_width,
+            self.inspector_width,
+        );
+        let layout_key = ((pane_layout.show_sidebar as usize) << 2)
+            | ((self.inspector_visible as usize) << 1)
+            | (self.inspector_expanded as usize);
+        self.last_effective_show_sidebar = pane_layout.show_sidebar;
+        if self.last_layout_key != Some(layout_key) {
+            self.last_layout_key = Some(layout_key);
+            self.resizable_state.update(cx, |state, _| state.clear());
+        }
         let p = palette(cx);
         let t = strings(self.locale);
         let active_session = self.state.active_session();
@@ -2587,6 +3077,7 @@ impl Render for CockpitView {
                         let e = entity.clone();
                         Rc::new(move |path, _, cx| {
                             e.update(cx, |this, cx| {
+                                this.clear_workspace_transient_state();
                                 if let Some((ws_id, ws_default_harness)) = this
                                     .state
                                     .workspaces
@@ -2602,6 +3093,7 @@ impl Render for CockpitView {
                                 this.terminal_view.update(cx, |term, cx| {
                                     term.set_workspace_cwd(Some(path.clone()), cx);
                                 });
+                                this.sync_diff_state(cx);
                                 this.send_cmd(UiCommand::SelectWorkspace { path: path.clone() });
                                 this.send_cmd(UiCommand::ListWorkspaceFiles {
                                     workspace_path: Some(path),
@@ -2620,7 +3112,13 @@ impl Render for CockpitView {
                         let e = entity.clone();
                         Rc::new(move |workspace_id, _, cx| {
                             e.update(cx, |this, cx| {
+                                let was_active = this.state.active_workspace_id.as_deref()
+                                    == Some(workspace_id.as_str());
                                 this.state.remove_workspace(&workspace_id);
+                                if was_active {
+                                    this.clear_workspace_transient_state();
+                                    this.sync_diff_state(cx);
+                                }
                                 this.send_cmd(UiCommand::RemoveWorkspace { workspace_id });
                                 cx.notify();
                             });
@@ -2790,7 +3288,7 @@ impl Render for CockpitView {
                 resuming_session: self.resuming_session(),
                 resume_error: self.resume_error.as_ref(),
                 is_near_bottom: self.is_timeline_near_bottom(),
-                scroll_handle: &self.timeline_scroll_handle,
+                scroll_handle: &active_timeline_scroll_handle,
                 expanded_tools: &self.expanded_tools,
                 expanded_tool_groups: &self.expanded_tool_groups,
                 expanded_thinking: &self.expanded_thinking,
@@ -2949,6 +3447,8 @@ impl Render for CockpitView {
                     Rc::new(move |_, cx| {
                         e.update(cx, |this, cx| {
                             if let Some(session_id) = this.state.active_session_id.clone() {
+                                this.prompt_send_errors.remove(&session_id);
+                                this.failed_prompt_drafts.remove(&session_id);
                                 this.state.dismiss_error(&session_id);
                                 this.send_cmd(UiCommand::DismissSessionError { session_id });
                             }
@@ -2960,6 +3460,17 @@ impl Render for CockpitView {
                     let e = entity.clone();
                     Rc::new(move |action, window, cx| {
                         e.update(cx, |this, cx| match action {
+                            ErrorCtaAction::RestoreFailedDraft => {
+                                if let Some(session_id) = this.state.active_session_id.clone()
+                                    && let Some(saved) =
+                                        this.failed_prompt_drafts.remove(&session_id)
+                                {
+                                    this.prompt_send_errors.remove(&session_id);
+                                    this.state.dismiss_error(&session_id);
+                                    this.restore_queued_prompt(saved, window, cx);
+                                    cx.notify();
+                                }
+                            }
                             ErrorCtaAction::OpenProviderSettings => {
                                 this.open_settings(Some(SettingsTab::ProvidersModels), window, cx);
                             }
@@ -3021,7 +3532,8 @@ impl Render for CockpitView {
                     let e = entity.clone();
                     Rc::new(move |_, cx| {
                         e.update(cx, |this, cx| {
-                            this.timeline_scroll_handle.scroll_to_bottom();
+                            let handle = this.active_timeline_scroll_handle();
+                            handle.scroll_to_bottom();
                             cx.notify();
                         });
                     })
@@ -3092,6 +3604,7 @@ impl Render for CockpitView {
                 textarea: &self.composer_state,
                 model_search_input: &self.model_search_input,
                 model_search_focus_handle: &model_search_focus_handle,
+                model_list_scroll_handle: &self.model_list_scroll_handle,
                 model_selected_index: self.model_selected_index,
                 at_mention_selected_index: self.at_mention_selected_index,
                 has_session: active_session.is_some(),
@@ -3363,6 +3876,7 @@ impl Render for CockpitView {
                     diff_files: &diff_files,
                     selected_diff_path: self.selected_diff_path.as_deref(),
                     diff_state: &self.diff_state,
+                    active_workspace_root: self.state.active_workspace().map(|w| w.path.as_path()),
                     workspace_files: &self.state.workspace_files,
                     expanded_file_dirs: &self.expanded_file_dirs,
                     file_search_input: &self.file_search_input,
@@ -3677,25 +4191,18 @@ impl Render for CockpitView {
             None
         };
 
-        // Resizable 3-pane workspace body (collapsed right pane takes 0px; center column min_w 400px)
-        let viewport_w = f32::from(window.viewport_size().width);
-        let effective_inspector_width = if self.inspector_expanded {
-            (viewport_w * 0.55).clamp(560.0, MAX_INSPECTOR_WIDTH.max(680.0))
-        } else {
-            self.inspector_width
-        };
-        let effective_inspector_max = MAX_INSPECTOR_WIDTH.max(effective_inspector_width);
-        let layout_key = ((self.sidebar_visible as usize) << 2)
-            | ((self.inspector_visible as usize) << 1)
-            | (self.inspector_expanded as usize);
+        // Resizable 3-pane workspace body with viewport-aware minimum widths so narrow windows
+        // (e.g. 774x488) and expanded Inspector never overflow horizontally.
         let mut split = h_resizable(("amazme-cockpit-split", layout_key))
             .with_state(&self.resizable_state)
             .with_handle_appearance(cockpit_splitter_appearance(p));
-        if let Some(sidebar) = sidebar_el {
+        if pane_layout.show_sidebar
+            && let Some(sidebar) = sidebar_el
+        {
             split = split.child(
                 resizable_panel()
-                    .size(px(self.sidebar_width))
-                    .size_range(px(MIN_SIDEBAR_WIDTH)..px(MAX_SIDEBAR_WIDTH))
+                    .size(px(pane_layout.sidebar_w))
+                    .size_range(px(pane_layout.sidebar_min)..px(pane_layout.sidebar_max))
                     .fixed()
                     .child(sidebar),
             );
@@ -3704,7 +4211,7 @@ impl Render for CockpitView {
             resizable_panel().child(
                 v_flex()
                     .size_full()
-                    .min_w(px(400.))
+                    .min_w(px(pane_layout.center_min))
                     .bg(p.canvas_bg)
                     .child(div().flex_1().min_h_0().child(conversation_el))
                     .child(composer_el),
@@ -3713,8 +4220,8 @@ impl Render for CockpitView {
         if let Some(inspector) = inspector_el {
             split = split.child(
                 resizable_panel()
-                    .size(px(effective_inspector_width))
-                    .size_range(px(MIN_INSPECTOR_WIDTH)..px(effective_inspector_max))
+                    .size(px(pane_layout.inspector_w))
+                    .size_range(px(pane_layout.inspector_min)..px(pane_layout.inspector_max))
                     .fixed()
                     .child(inspector),
             );
@@ -3919,5 +4426,166 @@ impl Render for CockpitView {
                     .child(StatusBar::new().left(left_status).right(right_status)),
             )
             .when_some(palette_overlay, |root, overlay| root.child(overlay))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        InFlightPrompt, MAX_AUTO_RENDER_MARKDOWN_BYTES, compute_cockpit_pane_layout,
+        confirm_in_flight_on_user_message, reconcile_in_flight_queue, should_auto_render_markdown,
+    };
+    use amazme_core::{PromptMode, PromptRequest, SessionId, TimelineEntry, TimelineEntryKind};
+    use std::path::Path;
+
+    fn make_user_entry(id: &str, text: &str) -> TimelineEntry {
+        TimelineEntry {
+            id: id.to_owned(),
+            session_id: SessionId::new("s1"),
+            parent_id: None,
+            timestamp: chrono::Utc::now(),
+            kind: TimelineEntryKind::UserMessage {
+                text: text.to_owned(),
+                attachments: Vec::new(),
+                mode: PromptMode::Normal,
+            },
+        }
+    }
+
+    fn make_prompt(msg: &str, mode: PromptMode) -> PromptRequest {
+        PromptRequest {
+            message: msg.to_owned(),
+            mode,
+            attachments: Vec::new(),
+            desktop_context: None,
+        }
+    }
+
+    #[test]
+    fn in_flight_queue_does_not_false_confirm_repeated_short_prompts_from_history() {
+        let sid = SessionId::new("s1");
+        // History already contains "继续" and "ok" at indices 0 and 1.
+        let mut snapshot_entries =
+            vec![make_user_entry("u-0", "继续"), make_user_entry("u-1", "ok")];
+        let mut queue = vec![
+            InFlightPrompt {
+                local_id: "local-pending-1".to_owned(),
+                request: make_prompt("继续", PromptMode::Normal),
+                baseline_entry_count: 2,
+            },
+            InFlightPrompt {
+                local_id: "local-pending-2".to_owned(),
+                request: make_prompt("继续", PromptMode::FollowUp),
+                baseline_entry_count: 2,
+            },
+        ];
+
+        // Snapshot still has only the 2 historical entries; neither in-flight prompt may be confirmed.
+        reconcile_in_flight_queue(&mut snapshot_entries, &sid, &mut queue);
+        assert_eq!(queue.len(), 2);
+        assert!(snapshot_entries.iter().any(|e| e.id == "local-pending-1"));
+        assert!(snapshot_entries.iter().any(|e| e.id == "local-pending-2"));
+
+        // Backend echoes the first new "继续" at index 2 -> only local-pending-1 is confirmed,
+        // and local-pending-2's baseline advances past index 2 to 3.
+        let mut snapshot_after_first = vec![
+            make_user_entry("u-0", "继续"),
+            make_user_entry("u-1", "ok"),
+            make_user_entry("u-2", "继续"),
+        ];
+        reconcile_in_flight_queue(&mut snapshot_after_first, &sid, &mut queue);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].local_id, "local-pending-2");
+        assert_eq!(queue[0].baseline_entry_count, 3);
+        assert!(
+            !snapshot_after_first
+                .iter()
+                .any(|e| e.id == "local-pending-1")
+        );
+        assert!(
+            snapshot_after_first
+                .iter()
+                .any(|e| e.id == "local-pending-2")
+        );
+
+        // Another snapshot arrives BEFORE the second "继续" is echoed (e.g. assistant reply or
+        // status tick). local-pending-2 MUST NOT re-match u-2 and disappear!
+        let mut snapshot_before_second = vec![
+            make_user_entry("u-0", "继续"),
+            make_user_entry("u-1", "ok"),
+            make_user_entry("u-2", "继续"),
+        ];
+        reconcile_in_flight_queue(&mut snapshot_before_second, &sid, &mut queue);
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].local_id, "local-pending-2");
+        assert!(
+            snapshot_before_second
+                .iter()
+                .any(|e| e.id == "local-pending-2")
+        );
+
+        // Second real "继续" arrives incrementally -> confirms local-pending-2 and clears queue.
+        let confirmed =
+            confirm_in_flight_on_user_message(&mut snapshot_before_second, &mut queue, "继续");
+        assert!(confirmed);
+        assert!(queue.is_empty());
+        assert!(
+            !snapshot_before_second
+                .iter()
+                .any(|e| e.id == "local-pending-2")
+        );
+    }
+
+    #[test]
+    fn narrow_viewport_pane_layout_never_overflows_774px_window() {
+        let normal = compute_cockpit_pane_layout(774.0, true, true, false, 260.0, 380.0);
+        assert!(normal.show_sidebar);
+        assert!(
+            normal.sidebar_w + normal.center_min + normal.inspector_w <= 774.0 + 0.5,
+            "3-pane layout overflowed 774px: {normal:?}"
+        );
+
+        let expanded = compute_cockpit_pane_layout(774.0, true, true, true, 260.0, 380.0);
+        assert!(!expanded.show_sidebar);
+        assert!(
+            expanded.center_min + expanded.inspector_w <= 774.0 + 0.5,
+            "expanded inspector overflowed 774px: {expanded:?}"
+        );
+
+        let wide = compute_cockpit_pane_layout(1440.0, true, true, true, 260.0, 380.0);
+        assert!(wide.show_sidebar);
+        assert!(wide.sidebar_w + wide.center_min + wide.inspector_w <= 1440.0 + 0.5);
+
+        // Ultra-narrow viewport (480px): auto-folds sidebar and never overflows.
+        let ultra_narrow = compute_cockpit_pane_layout(480.0, true, true, false, 260.0, 380.0);
+        assert!(!ultra_narrow.show_sidebar);
+        assert!(
+            ultra_narrow.center_min + ultra_narrow.inspector_w <= 480.0 + 0.5,
+            "ultra-narrow layout overflowed 480px: {ultra_narrow:?}"
+        );
+    }
+
+    #[test]
+    fn markdown_auto_render_switches_to_source_for_line_jump_or_large_file() {
+        assert!(should_auto_render_markdown(
+            Path::new("README.md"),
+            None,
+            2048
+        ));
+        assert!(!should_auto_render_markdown(
+            Path::new("README.md"),
+            Some(42),
+            2048
+        ));
+        assert!(!should_auto_render_markdown(
+            Path::new("HUGE.md"),
+            None,
+            MAX_AUTO_RENDER_MARKDOWN_BYTES + 1
+        ));
+        assert!(!should_auto_render_markdown(
+            Path::new("main.rs"),
+            None,
+            100
+        ));
     }
 }

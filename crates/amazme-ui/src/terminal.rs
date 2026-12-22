@@ -1131,17 +1131,33 @@ impl Render for TerminalPaneView {
         let last_dims = Rc::clone(&self.last_measured_dims);
         let ime_preedit = self.ime_preedit.clone();
 
+        let paste_key = if cfg!(target_os = "macos") {
+            "⌘V"
+        } else {
+            "Ctrl+Shift+V"
+        };
         let footer_hint = if is_focused {
             if compact_footer {
                 match locale {
-                    ResolvedLocale::ZhCn => "已聚焦 · Ctrl+C · ⌘V",
-                    ResolvedLocale::EnUs => "Focused · Ctrl+C · ⌘V",
+                    ResolvedLocale::ZhCn => format!("已聚焦 · Ctrl+C · {paste_key}"),
+                    ResolvedLocale::EnUs => format!("Focused · Ctrl+C · {paste_key}"),
                 }
+            } else if cfg!(target_os = "macos") {
+                t.term_focused_hint.to_owned()
             } else {
-                t.term_focused_hint
+                match locale {
+                    ResolvedLocale::ZhCn => {
+                        format!("终端已聚焦 · 支持中文输入 · Ctrl+C 中断 · {paste_key} 粘贴")
+                    }
+                    ResolvedLocale::EnUs => {
+                        format!(
+                            "Terminal focused · IME ready · Ctrl+C interrupts · {paste_key} pastes"
+                        )
+                    }
+                }
             }
         } else {
-            t.term_unfocused_hint
+            t.term_unfocused_hint.to_owned()
         };
 
         let zoom_out_tip = match locale {

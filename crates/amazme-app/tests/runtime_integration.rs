@@ -1495,13 +1495,13 @@ async fn runtime_historical_sessions_list_resume_auto_title_rename_and_pin() {
     recv_matching(&mut handle.ui_event_rx, |e| {
         matches!(
             e,
-            UiEvent::HistoricalSessionsLoaded(entries)
+            UiEvent::HistoricalSessionsLoaded { entries, .. }
                 if entries.len() == 1 && entries[0].id == SessionId::new("hist-pi-42")
         )
     })
     .await;
 
-    // 2. ResumeHistoricalSession hydrates snapshot, selects session, and loads tree.
+    // 2. ResumeHistoricalSession hydrates snapshot, selects session, emits SessionResumed, and loads tree.
     handle
         .cmd_tx
         .send(UiCommand::ResumeHistoricalSession { entry: hist_entry })
@@ -1512,6 +1512,17 @@ async fn runtime_historical_sessions_list_resume_auto_title_rename_and_pin() {
             UiEvent::StateUpdated(state)
                 if state.active_session_id.as_ref() == Some(&SessionId::new("hist-pi-42"))
                     && state.active_session().is_some_and(|s| s.entries.len() == 1)
+        )
+    })
+    .await;
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::SessionResumed {
+                requested_id,
+                session_id
+            } if requested_id == &SessionId::new("hist-pi-42")
+                && session_id == &SessionId::new("hist-pi-42")
         )
     })
     .await;
@@ -2381,5 +2392,590 @@ async fn runtime_emits_structured_failure_events_with_original_prompt_and_reques
     }
 
     handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn clear_active_file_preview_and_stale_requests_never_resurrect_desktop_context() {
+    let root = std::env::temp_dir().join(format!("amazme-clear-preview-{}", Uuid::new_v4()));
+    let ws1 = root.join("ws1");
+    let ws2 = root.join("ws2");
+    std::fs::create_dir_all(&ws1).expect("create ws1");
+    std::fs::create_dir_all(&ws2).expect("create ws2");
+    let file_a = ws1.join("a.rs");
+    let file_b = ws1.join("b.rs");
+    std::fs::write(&file_a, "fn a() {}\n").expect("write a.rs");
+    std::fs::write(&file_b, "fn b() {}\n").expect("write b.rs");
+    let canonical_a = std::fs::canonicalize(&file_a).unwrap_or(file_a.clone());
+    let canonical_b = std::fs::canonicalize(&file_b).unwrap_or(file_b.clone());
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: PreferencesStore::with_path(root.join("prefs.json")),
+        initial_workspace: Some(ws1.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: None,
+    })
+    .await
+    .expect("start runtime");
+
+    // 1. Open file A and confirm desktop_context.active_file is populated.
+    handle
+        .cmd_tx
+        .send(UiCommand::ReadWorkspaceFile {
+            request_id: 1,
+            path: file_a.clone(),
+            line: None,
+        })
+        .expect("read file a");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::FilePreviewLoaded { request_id: 1, .. })
+    })
+    .await;
+    assert_eq!(
+        handle.desktop_context.read().active_file.as_ref(),
+        Some(&canonical_a)
+    );
+
+    // 2. ClearActiveFilePreview clears active_file on backend and emits StateUpdated with active_file = None.
+    handle
+        .cmd_tx
+        .send(UiCommand::ClearActiveFilePreview)
+        .expect("clear active file preview");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(state) if state.desktop_context.active_file.is_none()
+        )
+    })
+    .await;
+    assert!(handle.desktop_context.read().active_file.is_none());
+
+    // 3. Fire file A then immediately supersede with file B; final active_file must be B (never stale A).
+    handle
+        .cmd_tx
+        .send(UiCommand::ReadWorkspaceFile {
+            request_id: 2,
+            path: file_a.clone(),
+            line: None,
+        })
+        .expect("read file a (superseded)");
+    handle
+        .cmd_tx
+        .send(UiCommand::ReadWorkspaceFile {
+            request_id: 3,
+            path: file_b.clone(),
+            line: None,
+        })
+        .expect("read file b (latest)");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::FilePreviewLoaded {
+                request_id: 3,
+                preview
+            } if preview.path == canonical_b
+        )
+    })
+    .await;
+    assert_eq!(
+        handle.desktop_context.read().active_file.as_ref(),
+        Some(&canonical_b)
+    );
+
+    // 4. Switching workspace clears active_file cleanly.
+    handle
+        .cmd_tx
+        .send(UiCommand::SelectWorkspace { path: ws2.clone() })
+        .expect("select ws2");
+    let state_after_ws2 = match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(state)
+                if state.desktop_context.active_file.is_none()
+                    && state.workspaces.len() == 2
+        )
+    })
+    .await
+    {
+        UiEvent::StateUpdated(s) => s,
+        _ => unreachable!(),
+    };
+    assert!(handle.desktop_context.read().active_file.is_none());
+
+    // 5. Open a file in ws2, then remove INACTIVE ws1 -> ws2's active_file must remain intact!
+    let file_c = ws2.join("c.rs");
+    std::fs::write(&file_c, "fn c() {}\n").expect("write c.rs");
+    let canonical_c = std::fs::canonicalize(&file_c).unwrap_or(file_c.clone());
+    handle
+        .cmd_tx
+        .send(UiCommand::ReadWorkspaceFile {
+            request_id: 4,
+            path: file_c.clone(),
+            line: None,
+        })
+        .expect("read file c");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::FilePreviewLoaded { request_id: 4, .. })
+    })
+    .await;
+    assert_eq!(
+        handle.desktop_context.read().active_file.as_ref(),
+        Some(&canonical_c)
+    );
+
+    let ws1_id = state_after_ws2
+        .workspaces
+        .iter()
+        .find(|w| w.id != state_after_ws2.active_workspace_id.as_deref().unwrap_or(""))
+        .expect("ws1 entry")
+        .id
+        .clone();
+    let ws2_id = state_after_ws2
+        .active_workspace_id
+        .clone()
+        .expect("ws2 active id");
+    handle
+        .cmd_tx
+        .send(UiCommand::RemoveWorkspace {
+            workspace_id: ws1_id,
+        })
+        .expect("remove inactive ws1");
+    recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::StateUpdated(s) if s.workspaces.len() == 1),
+    )
+    .await;
+    assert_eq!(
+        handle.desktop_context.read().active_file.as_ref(),
+        Some(&canonical_c),
+        "removing an inactive workspace must not wipe the active workspace's open file preview"
+    );
+
+    // 6. Removing the ACTIVE workspace ws2 clears active_file cleanly.
+    handle
+        .cmd_tx
+        .send(UiCommand::RemoveWorkspace {
+            workspace_id: ws2_id,
+        })
+        .expect("remove active ws2");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(s)
+                if s.workspaces.is_empty() && s.desktop_context.active_file.is_none()
+        )
+    })
+    .await;
+    assert!(handle.desktop_context.read().active_file.is_none());
+
+    handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn load_session_tree_unsupported_and_remapped_resume_id_emit_completion_events() {
+    struct UnsupportedTreeDriver {
+        events: broadcast::Sender<HarnessEvent>,
+    }
+
+    #[async_trait]
+    impl HarnessDriver for UnsupportedTreeDriver {
+        fn kind(&self) -> HarnessKind {
+            HarnessKind::Acp
+        }
+
+        fn capabilities(&self) -> HarnessCapabilities {
+            HarnessCapabilities::default()
+        }
+
+        async fn status(&self) -> CoreResult<HarnessStatus> {
+            Ok(HarnessStatus {
+                kind: HarnessKind::Acp,
+                available: true,
+                version: Some("mock".to_owned()),
+                binary_path: None,
+                endpoint: None,
+                message: None,
+            })
+        }
+
+        async fn create_session(&self, req: CreateSessionRequest) -> CoreResult<SessionSummary> {
+            Ok(SessionSummary {
+                id: SessionId::new("acp-no-tree-1"),
+                harness: HarnessKind::Acp,
+                title: req.title.unwrap_or_else(|| "ACP Session".to_owned()),
+                workspace_path: req.workspace_path,
+                git_branch: None,
+                provider: None,
+                model_id: None,
+                thinking_level: ThinkingLevel::Medium,
+                status: SessionStatus::Idle,
+                message_count: 0,
+                pending_message_count: 0,
+                pending_approval_count: 0,
+                context_budget: None,
+                parent_session_id: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+                is_pinned: false,
+                has_unread: false,
+                approval_mode: ApprovalModePreset::Ask,
+                supported_thinking_levels: Vec::new(),
+            })
+        }
+
+        async fn list_sessions(&self, _: Option<&Path>) -> CoreResult<Vec<SessionSummary>> {
+            Ok(Vec::new())
+        }
+
+        async fn load_session(&self, session_id: &SessionId) -> CoreResult<SessionSnapshot> {
+            Err(CoreError::SessionNotFound(session_id.to_string()))
+        }
+
+        async fn resume_session(
+            &self,
+            entry: &HistoricalSessionEntry,
+        ) -> CoreResult<SessionSnapshot> {
+            let remapped = SessionId::new(format!("remapped-{}", entry.id));
+            Ok(SessionSnapshot {
+                summary: SessionSummary {
+                    id: remapped,
+                    harness: HarnessKind::Acp,
+                    title: entry.title.clone(),
+                    workspace_path: Some(entry.workspace.clone()),
+                    git_branch: None,
+                    provider: None,
+                    model_id: entry.model_id.clone(),
+                    thinking_level: ThinkingLevel::Medium,
+                    status: SessionStatus::Idle,
+                    message_count: 0,
+                    pending_message_count: 0,
+                    pending_approval_count: 0,
+                    context_budget: None,
+                    parent_session_id: None,
+                    created_at: Utc::now(),
+                    updated_at: Utc::now(),
+                    is_pinned: false,
+                    has_unread: false,
+                    approval_mode: ApprovalModePreset::Ask,
+                    supported_thinking_levels: Vec::new(),
+                },
+                entries: Vec::new(),
+                active_leaf_id: None,
+            })
+        }
+
+        async fn send_prompt(&self, _: &SessionId, _: PromptRequest) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn abort(&self, _: &SessionId) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn respond_approval(&self, _: &SessionId, _: ApprovalDecision) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn set_model(&self, _: &SessionId, _: &str, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn set_thinking_level(&self, _: &SessionId, _: ThinkingLevel) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn fork_session(&self, _: &SessionId, _: &str) -> CoreResult<SessionSummary> {
+            Err(CoreError::Unsupported {
+                harness: "acp".to_owned(),
+                operation: "fork_session".to_owned(),
+            })
+        }
+
+        async fn compact_session(&self, _: &SessionId, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn get_session_tree(&self, _: &SessionId) -> CoreResult<SessionTree> {
+            Err(CoreError::Unsupported {
+                harness: "acp".to_owned(),
+                operation: "get_session_tree".to_owned(),
+            })
+        }
+
+        fn subscribe(&self) -> broadcast::Receiver<HarnessEvent> {
+            self.events.subscribe()
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("amazme-unsupported-tree-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("create temp root");
+    let (events, _) = broadcast::channel(16);
+    let driver = Arc::new(UnsupportedTreeDriver { events });
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: PreferencesStore::with_path(root.join("prefs.json")),
+        initial_workspace: Some(root.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: None,
+    })
+    .await
+    .expect("start runtime");
+
+    handle.controller.register_driver(driver).await;
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::Acp,
+            workspace_path: Some(root.clone()),
+            title: None,
+            provider: None,
+            model_id: None,
+            thinking_level: None,
+        })
+        .expect("create acp session");
+
+    let sid = SessionId::new("acp-no-tree-1");
+    recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::StateUpdated(s) if s.session(&sid).is_some()),
+    )
+    .await;
+
+    handle
+        .cmd_tx
+        .send(UiCommand::LoadSessionTree {
+            session_id: sid.clone(),
+        })
+        .expect("load session tree");
+
+    match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::SessionTreeLoaded { .. })
+    })
+    .await
+    {
+        UiEvent::SessionTreeLoaded { session_id, tree } => {
+            assert_eq!(session_id, sid);
+            assert!(tree.roots.is_empty());
+        }
+        _ => unreachable!(),
+    }
+
+    let hist = HistoricalSessionEntry {
+        id: SessionId::new("orig-acp-7"),
+        harness: HarnessKind::Acp,
+        workspace: root.clone(),
+        title: "Remapped ACP".to_owned(),
+        updated_at: Utc::now(),
+        message_count: 1,
+        storage_path: None,
+        model_id: None,
+        is_subagent: false,
+    };
+    handle
+        .cmd_tx
+        .send(UiCommand::ResumeHistoricalSession { entry: hist })
+        .expect("resume remapped acp session");
+    match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::SessionResumed { .. })
+    })
+    .await
+    {
+        UiEvent::SessionResumed {
+            requested_id,
+            session_id,
+        } => {
+            assert_eq!(requested_id, SessionId::new("orig-acp-7"));
+            assert_eq!(session_id, SessionId::new("remapped-orig-acp-7"));
+        }
+        _ => unreachable!(),
+    }
+
+    handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn concurrent_refresh_harnesses_during_slow_create_preserves_driver_and_shuts_down_cleanly() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    struct SlowCreateDriver {
+        events: broadcast::Sender<HarnessEvent>,
+        create_started: Arc<tokio::sync::Notify>,
+        allow_finish: Arc<tokio::sync::Notify>,
+        aborted_sessions: Arc<AtomicUsize>,
+        created_flag: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl HarnessDriver for SlowCreateDriver {
+        fn kind(&self) -> HarnessKind {
+            HarnessKind::Pi
+        }
+
+        fn capabilities(&self) -> HarnessCapabilities {
+            HarnessCapabilities::default()
+        }
+
+        async fn status(&self) -> CoreResult<HarnessStatus> {
+            Ok(HarnessStatus {
+                kind: HarnessKind::Pi,
+                available: true,
+                version: Some("slow-mock".to_owned()),
+                binary_path: None,
+                endpoint: None,
+                message: None,
+            })
+        }
+
+        async fn create_session(&self, req: CreateSessionRequest) -> CoreResult<SessionSummary> {
+            self.create_started.notify_one();
+            self.allow_finish.notified().await;
+            self.created_flag.store(true, Ordering::SeqCst);
+            Ok(SessionSummary {
+                id: SessionId::new("slow-pi-session-1"),
+                harness: HarnessKind::Pi,
+                title: req.title.unwrap_or_else(|| "Slow Pi".to_owned()),
+                workspace_path: req.workspace_path,
+                git_branch: None,
+                provider: None,
+                model_id: None,
+                thinking_level: ThinkingLevel::Medium,
+                status: SessionStatus::Idle,
+                message_count: 0,
+                pending_message_count: 0,
+                pending_approval_count: 0,
+                context_budget: None,
+                parent_session_id: None,
+                created_at: Utc::now(),
+                updated_at: Utc::now(),
+                is_pinned: false,
+                has_unread: false,
+                approval_mode: ApprovalModePreset::Ask,
+                supported_thinking_levels: Vec::new(),
+            })
+        }
+
+        async fn list_sessions(
+            &self,
+            _: Option<&std::path::Path>,
+        ) -> CoreResult<Vec<SessionSummary>> {
+            Ok(Vec::new())
+        }
+
+        async fn load_session(&self, id: &SessionId) -> CoreResult<SessionSnapshot> {
+            Err(CoreError::SessionNotFound(id.to_string()))
+        }
+
+        async fn send_prompt(&self, _: &SessionId, _: PromptRequest) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn abort(&self, _: &SessionId) -> CoreResult<()> {
+            self.aborted_sessions.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn respond_approval(&self, _: &SessionId, _: ApprovalDecision) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn set_model(&self, _: &SessionId, _: &str, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn set_thinking_level(&self, _: &SessionId, _: ThinkingLevel) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn fork_session(&self, _: &SessionId, _: &str) -> CoreResult<SessionSummary> {
+            Err(CoreError::Unsupported {
+                harness: "pi".to_owned(),
+                operation: "fork_session".to_owned(),
+            })
+        }
+
+        async fn compact_session(&self, _: &SessionId, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn get_session_tree(&self, _: &SessionId) -> CoreResult<SessionTree> {
+            Ok(SessionTree::default())
+        }
+
+        fn subscribe(&self) -> broadcast::Receiver<HarnessEvent> {
+            self.events.subscribe()
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("amazme-concurrent-refresh-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).expect("create temp root");
+    let (events, _) = broadcast::channel(16);
+    let create_started = Arc::new(tokio::sync::Notify::new());
+    let allow_finish = Arc::new(tokio::sync::Notify::new());
+    let aborted_sessions = Arc::new(AtomicUsize::new(0));
+    let created_flag = Arc::new(AtomicBool::new(false));
+    let driver = Arc::new(SlowCreateDriver {
+        events,
+        create_started: Arc::clone(&create_started),
+        allow_finish: Arc::clone(&allow_finish),
+        aborted_sessions: Arc::clone(&aborted_sessions),
+        created_flag: Arc::clone(&created_flag),
+    });
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: PreferencesStore::with_path(root.join("prefs.json")),
+        initial_workspace: Some(root.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: None,
+    })
+    .await
+    .expect("start runtime");
+
+    handle.controller.register_driver(driver).await;
+
+    // 1. Start a slow create_session so `in_flight_driver_kinds[Pi] == 1`.
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::Pi,
+            workspace_path: Some(root.clone()),
+            title: Some("In-Flight Session".to_owned()),
+            provider: None,
+            model_id: None,
+            thinking_level: None,
+        })
+        .expect("send create");
+    tokio::time::timeout(Duration::from_secs(3), create_started.notified())
+        .await
+        .expect("create_session started");
+
+    // 2. Trigger RefreshHarnesses concurrently while create_session is still in flight.
+    handle
+        .cmd_tx
+        .send(UiCommand::RefreshHarnesses)
+        .expect("refresh harnesses");
+    // Give discovery a moment to run alongside the in-flight create.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // 3. Unblock create_session and verify the session registers cleanly under its owning driver.
+    allow_finish.notify_one();
+    let sid = SessionId::new("slow-pi-session-1");
+    recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::StateUpdated(s) if s.session(&sid).is_some()),
+    )
+    .await;
+    assert!(created_flag.load(Ordering::SeqCst));
+
+    // 4. Shutdown must invoke the owning driver's teardown on the created session.
+    handle.controller.shutdown().await;
+    assert!(
+        aborted_sessions.load(Ordering::SeqCst) >= 1,
+        "shutdown must cleanly close the session created across a concurrent RefreshHarnesses"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

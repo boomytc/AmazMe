@@ -415,6 +415,15 @@ pub fn harness_badge_colors(kind: &HarnessKind, palette: &CockpitPalette) -> (Hs
     }
 }
 
+/// Format a primary-modifier shortcut badge for the active OS (`⌘K` on macOS, `Ctrl+K` elsewhere).
+pub fn shortcut_mod(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘{key}")
+    } else {
+        format!("Ctrl+{key}")
+    }
+}
+
 /// Short uppercase/compact harness label for badges and pills.
 pub fn harness_short_label(kind: &HarnessKind) -> String {
     match kind {

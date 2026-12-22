@@ -249,12 +249,83 @@ pub fn fuzzy_filter_models<'a>(models: &'a [ModelOption], query: &str) -> Vec<&'
     scored.into_iter().map(|(_, _, m)| m).collect()
 }
 
+/// Compute the direct-child index inside `composer-model-list-scroll` (which interleaves
+/// section headers and model rows) for a given logical `row_index` in [`ordered_model_picker_items`].
+pub fn model_picker_child_index(
+    models: &[ModelOption],
+    favorites: &[ModelSelection],
+    recents: &[ModelSelection],
+    target_row_index: usize,
+) -> Option<usize> {
+    if models.is_empty() {
+        return None;
+    }
+    let is_fav = |prov: &str, id: &str| {
+        favorites
+            .iter()
+            .any(|f| f.provider == prov && f.model_id == id)
+    };
+    let fav_count = models
+        .iter()
+        .filter(|m| is_fav(&m.provider, &m.model_id))
+        .count();
+    let recent_count = recents
+        .iter()
+        .filter(|r| {
+            models
+                .iter()
+                .any(|m| m.provider == r.provider && m.model_id == r.model_id)
+        })
+        .take(5)
+        .count();
+    let mut by_provider: BTreeMap<String, usize> = BTreeMap::new();
+    for m in models {
+        *by_provider
+            .entry(if m.provider.is_empty() {
+                String::new()
+            } else {
+                m.provider.clone()
+            })
+            .or_default() += 1;
+    }
+
+    let mut child_idx = 0usize;
+    let mut row_idx = 0usize;
+
+    if fav_count > 0 {
+        child_idx += 1; // Favorites section header
+        if target_row_index < row_idx + fav_count {
+            return Some(child_idx + (target_row_index - row_idx));
+        }
+        child_idx += fav_count;
+        row_idx += fav_count;
+    }
+    if recent_count > 0 {
+        child_idx += 1; // Recent section header
+        if target_row_index < row_idx + recent_count {
+            return Some(child_idx + (target_row_index - row_idx));
+        }
+        child_idx += recent_count;
+        row_idx += recent_count;
+    }
+    for count in by_provider.into_values() {
+        child_idx += 1; // Provider section header
+        if target_row_index < row_idx + count {
+            return Some(child_idx + (target_row_index - row_idx));
+        }
+        child_idx += count;
+        row_idx += count;
+    }
+    None
+}
+
 /// Props rendered by [`render_composer`].
 pub struct ComposerProps<'a> {
     pub locale: ResolvedLocale,
     pub textarea: &'a Entity<TextareaState>,
     pub model_search_input: &'a Entity<InputState>,
     pub model_search_focus_handle: &'a FocusHandle,
+    pub model_list_scroll_handle: &'a ScrollHandle,
     pub model_selected_index: usize,
     pub at_mention_selected_index: usize,
     pub has_session: bool,
@@ -438,6 +509,7 @@ pub fn render_composer(
             .min(at_matches.len().saturating_sub(1))
     };
     let model_selected_idx = props.model_selected_index;
+    let model_list_scroll_handle = props.model_list_scroll_handle.clone();
 
     v_flex()
         .px_4()
@@ -1047,6 +1119,7 @@ pub fn render_composer(
                                         .content(move |_, _, _| {
                                             render_model_popover_content(
                                                 &model_search_input,
+                                                &model_list_scroll_handle,
                                                 &filtered_models,
                                                 &favorites_owned,
                                                 &recents_owned,
@@ -1442,6 +1515,7 @@ pub fn render_composer(
 #[allow(clippy::too_many_arguments)]
 fn render_model_popover_content(
     search_input: &Entity<InputState>,
+    scroll_handle: &ScrollHandle,
     models: &[ModelOption],
     favorites: &[ModelSelection],
     recents: &[ModelSelection],
@@ -1500,7 +1574,12 @@ fn render_model_popover_content(
 
     let mut row_id = 0usize;
     let mut section_count = 0usize;
-    let mut list_col = v_flex().gap_1();
+    let mut list_col = v_flex()
+        .id("composer-model-list-scroll")
+        .max_h(px(340.))
+        .gap_1()
+        .overflow_y_scroll()
+        .track_scroll(scroll_handle);
 
     if models.is_empty() {
         list_col = list_col.child(
@@ -1611,10 +1690,10 @@ fn render_model_popover_content(
         .child(Input::new(search_input).small())
         .child(
             div()
-                .id("composer-model-list-scroll")
-                .max_h(px(340.))
-                .overflow_y_scrollbar()
-                .child(list_col),
+                .relative()
+                .overflow_hidden()
+                .child(list_col)
+                .vertical_scrollbar(scroll_handle),
         )
         .into_any_element()
 }
@@ -2243,6 +2322,33 @@ mod tests {
         assert_eq!(ordered[1].model_id, "m-1");
         assert_eq!(ordered[5].model_id, "m-5");
         assert_eq!(ordered[6].model_id, "m-0");
+
+        // Direct child indices account for section headers:
+        // [0]=FavHdr, [1]=m-0, [2]=RecHdr, [3..=7]=m-1..m-5, [8]=ProvHdr, [9..=15]=m-0..m-6
+        assert_eq!(
+            super::model_picker_child_index(&models, &favorites, &recents, 0),
+            Some(1)
+        );
+        assert_eq!(
+            super::model_picker_child_index(&models, &favorites, &recents, 1),
+            Some(3)
+        );
+        assert_eq!(
+            super::model_picker_child_index(&models, &favorites, &recents, 5),
+            Some(7)
+        );
+        assert_eq!(
+            super::model_picker_child_index(&models, &favorites, &recents, 6),
+            Some(9)
+        );
+        assert_eq!(
+            super::model_picker_child_index(&models, &favorites, &recents, 12),
+            Some(15)
+        );
+        assert_eq!(
+            super::model_picker_child_index(&models, &favorites, &recents, 13),
+            None
+        );
     }
 
     #[test]

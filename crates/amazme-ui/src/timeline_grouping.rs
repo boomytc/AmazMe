@@ -510,10 +510,6 @@ fn build_concise_result_summary(tc: &ToolCallState, locale: ResolvedLocale) -> O
         }
     }
 
-    if let Some(ms) = tc.duration_ms {
-        return Some(format_duration_compact(ms));
-    }
-
     None
 }
 
@@ -633,14 +629,6 @@ fn first_meaningful_line(text: &str) -> Option<&str> {
     text.lines()
         .map(str::trim)
         .find(|line| !line.is_empty() && !matches!(*line, "{" | "}" | "[" | "]"))
-}
-
-fn format_duration_compact(ms: u64) -> String {
-    if ms >= 1000 {
-        format!("{:.1}s", ms as f64 / 1000.0)
-    } else {
-        format!("{ms}ms")
-    }
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> String {
@@ -841,7 +829,7 @@ mod tests {
         };
         let (zh_s, zh_s_sum) = humanize_tool_action(&search_tc, ResolvedLocale::ZhCn);
         assert_eq!(zh_s, "搜索 \"get_tree\"（amazme-harness/src）");
-        assert_eq!(zh_s_sum.as_deref(), Some("45ms"));
+        assert_eq!(zh_s_sum, None);
 
         let edit_tc = ToolCallState {
             call_id: "c4".to_owned(),

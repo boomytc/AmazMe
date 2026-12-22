@@ -571,7 +571,9 @@ pub fn render_command_palette(
     let on_close = Rc::new(on_close);
     let on_close_backdrop = Rc::clone(&on_close);
     let on_close_cancel = Rc::clone(&on_close);
+    let on_close_action_cancel = Rc::clone(&on_close);
     let on_close_escape = Rc::clone(&on_close);
+    let state_for_action_cancel = state.clone();
     let state_for_escape = state.clone();
 
     let empty_msg = match locale {
@@ -719,8 +721,17 @@ pub fn render_command_palette(
         .justify_center()
         .pt(px(72.))
         .px_4()
-        // Intercept bare Escape in the capture phase so Esc always closes the palette in one
-        // step even when the query input is non-empty, matching the "Esc 关闭 / Esc close" footer.
+        // Intercept `gpui_kit::base::actions::Cancel` in capture phase BEFORE `Command::on_action_cancel`
+        // so Esc always closes the palette in one step even when the query is non-empty, AND never
+        // leaks out to Cockpit's `DismissOrAbort` (which could abort a streaming session).
+        .capture_action(move |_: &gpui_kit::base::actions::Cancel, window, cx| {
+            state_for_action_cancel.update(cx, |cmd_state, cx| {
+                cmd_state.set_query("", window, cx);
+            });
+            on_close_action_cancel(window, cx);
+            cx.stop_propagation();
+        })
+        // Fallback for bare Escape when focus is outside the Command input.
         .capture_key_down(move |event: &KeyDownEvent, window, cx| {
             if is_unmodified_escape(&event.keystroke) {
                 state_for_escape.update(cx, |cmd_state, cx| {

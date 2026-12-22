@@ -21,6 +21,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     popover::Popover,
     scroll::ScrollableElement as _,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -31,7 +32,7 @@ use crate::i18n::{format_relative_time, format_show_more_sessions, strings};
 use crate::palette::fuzzy_match_score;
 use crate::theme::{
     CockpitPalette, FONT_SIZE_META, FONT_SIZE_UI, MONO_FONT_FAMILY, harness_badge_colors,
-    harness_short_label,
+    harness_short_label, shortcut_mod,
 };
 
 /// Base number of recent non-urgent sessions shown per workspace group before folding.
@@ -1178,6 +1179,7 @@ pub fn render_sidebar(
                                                                 .child(
                                                                     // Up to 2 readable lines so full historical titles remain legible
                                                                     div()
+                                                                        .id(("sidebar-hist-title", h_idx))
                                                                         .text_size(px(FONT_SIZE_UI))
                                                                         .line_height(px(18.))
                                                                         .max_h(px(36.))
@@ -1191,6 +1193,13 @@ pub fn render_sidebar(
                                                                             FontWeight::MEDIUM
                                                                         } else {
                                                                             FontWeight::NORMAL
+                                                                        })
+                                                                        .tooltip({
+                                                                            let full_title = entry.title.clone();
+                                                                            move |window, cx| {
+                                                                                Tooltip::new(full_title.clone())
+                                                                                    .build(window, cx)
+                                                                            }
                                                                         })
                                                                         .child(entry.title.clone()),
                                                                 )
@@ -1299,7 +1308,7 @@ pub fn render_sidebar(
                         .font_family(MONO_FONT_FAMILY)
                         .text_size(px(FONT_SIZE_META))
                         .text_color(p.fg_secondary)
-                        .child("⌘,"),
+                        .child(shortcut_mod(",")),
                 ),
         )
 }
@@ -1392,6 +1401,10 @@ fn render_session_row(
                                 .rounded_sm()
                                 .bg(p.primary_btn_bg)
                                 .hover(|s| s.bg(p.primary_btn_hover_bg))
+                                .tooltip({
+                                    let save_tip = strings(locale).common_save;
+                                    move |window, cx| Tooltip::new(save_tip).build(window, cx)
+                                })
                                 .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
                                     on_commit_rename(window, cx);
@@ -1407,6 +1420,7 @@ fn render_session_row(
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::Close))
+                                .tooltip(strings(locale).common_cancel)
                                 .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
                                     on_cancel_rename(window, cx);
@@ -1417,8 +1431,12 @@ fn render_session_row(
                     let on_menu_open = Rc::clone(&on_menu_change);
                     let on_menu_close_pin = Rc::clone(&on_menu_change);
                     let on_menu_close_rename = Rc::clone(&on_menu_change);
+                    let full_session_title = summary.title.clone();
+                    let actions_tip = match locale {
+                        ResolvedLocale::ZhCn => "会话操作",
+                        ResolvedLocale::EnUs => "Session actions",
+                    };
                     h_flex()
-                        .relative()
                         .items_center()
                         .gap_1p5()
                         .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(
@@ -1430,6 +1448,7 @@ fn render_session_row(
                         ))
                         .child(
                             div()
+                                .id(("sidebar-session-title", idx))
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
@@ -1440,6 +1459,9 @@ fn render_session_row(
                                     FontWeight::MEDIUM
                                 })
                                 .text_color(p.fg)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(full_session_title.clone()).build(window, cx)
+                                })
                                 .child(summary.title.clone()),
                         )
                         .when(pending > 0, |row| {
@@ -1458,21 +1480,16 @@ fn render_session_row(
                             )
                         })
                         .child(
-                            // Single generous 26x26px `…` menu trigger (prevents accidental close clicks)
+                            // Keep a stable 26x26px right flex slot at all times so opening the menu
+                            // never shifts from `absolute` into normal flow or causes title jitter.
                             div()
                                 .id(("sidebar-session-more-wrap", idx))
                                 .flex_shrink_0()
+                                .w(px(26.))
+                                .h(px(26.))
                                 .when(!is_menu_open && !is_confirming_close, |wrap| {
-                                    wrap.hidden()
-                                        .group_hover("session-row", |s| s.flex())
-                                        .absolute()
-                                        .right_0()
-                                        .rounded_md()
-                                        .bg(if is_active {
-                                            p.selected_bg
-                                        } else {
-                                            p.card_hover_bg
-                                        })
+                                    wrap.opacity(if is_active { 0.55 } else { 0.0 })
+                                        .group_hover("session-row", |s| s.opacity(1.0))
                                 })
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
@@ -1482,7 +1499,7 @@ fn render_session_row(
                                 })
                                 .child(
                                     Popover::new(("sidebar-session-menu", idx))
-                                        .anchor(Anchor::BottomRight)
+                                        .anchor(Anchor::TopRight)
                                         .offset(px(4.))
                                         .open(is_menu_open)
                                         .on_open_change(move |open: &bool, window, cx| {
@@ -1498,6 +1515,7 @@ fn render_session_row(
                                                 .small()
                                                 .w(px(26.))
                                                 .h(px(26.))
+                                                .tooltip(actions_tip)
                                                 .icon(Icon::new(IconName::Ellipsis)),
                                         )
                                         .content(move |_, _, _| {

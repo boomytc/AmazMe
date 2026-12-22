@@ -243,6 +243,7 @@ pub enum UiCommand {
         path: PathBuf,
         line: Option<u32>,
     },
+    ClearActiveFilePreview,
     ToggleTheme {
         mode: ThemeMode,
     },
@@ -311,6 +312,11 @@ pub enum UiEvent {
         request: PromptRequest,
         message: String,
     },
+    /// Resuming a persisted historical session succeeded (carries both requested and effective IDs).
+    SessionResumed {
+        requested_id: SessionId,
+        session_id: SessionId,
+    },
     /// Resuming a persisted historical session failed.
     SessionResumeFailed {
         entry_id: SessionId,
@@ -327,7 +333,10 @@ pub enum UiEvent {
     /// Sanitized provider summaries loaded for Settings > Providers & Models.
     ProvidersLoaded(Vec<ProviderSummary>),
     /// Persisted local historical sessions loaded for sidebar resumption.
-    HistoricalSessionsLoaded(Vec<HistoricalSessionEntry>),
+    HistoricalSessionsLoaded {
+        workspace_path: Option<PathBuf>,
+        entries: Vec<HistoricalSessionEntry>,
+    },
     /// Indexed workspace file list loaded for Inspector Files tab and `@file` mentions.
     WorkspaceFilesLoaded {
         workspace_path: PathBuf,

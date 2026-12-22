@@ -17,7 +17,7 @@ use crate::commands::UiBoxCallback;
 use crate::i18n::{format_files_count, format_pending_badge, strings};
 use crate::theme::{
     CockpitPalette, FONT_SIZE_META, FONT_SIZE_UI, MONO_FONT_FAMILY, harness_badge_colors,
-    harness_short_label,
+    harness_short_label, shortcut_mod,
 };
 
 /// Format the prominent active-session harness pill so it is unmistakably distinct from
@@ -276,7 +276,7 @@ pub fn render_titlebar(
                                         .font_family(MONO_FONT_FAMILY)
                                         .text_size(px(FONT_SIZE_META))
                                         .text_color(p.fg_secondary)
-                                        .child("⌘K"),
+                                        .child(shortcut_mod("K")),
                                 ),
                         )
                         .child(

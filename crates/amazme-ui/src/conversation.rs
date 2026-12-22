@@ -31,6 +31,7 @@ use crate::i18n::{
 use crate::theme::{
     CockpitPalette, FONT_SIZE_BODY, FONT_SIZE_CODE, FONT_SIZE_HEADING, FONT_SIZE_META,
     FONT_SIZE_TITLE, FONT_SIZE_UI, MONO_FONT_FAMILY, harness_badge_colors, harness_short_label,
+    shortcut_mod,
 };
 use crate::timeline_grouping::{
     TimelineGroupItem, TurnActivityGroup, format_turn_activity_summary, group_turn_activities,
@@ -42,6 +43,7 @@ const MAX_INLINE_DIFF_LINES: usize = 14;
 /// Smart one-click remediation CTA classified from a [`SessionErrorBanner`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCtaAction {
+    RestoreFailedDraft,
     OpenProviderSettings,
     OpenModelPicker,
     CompactSession,
@@ -50,6 +52,9 @@ pub enum ErrorCtaAction {
 
 /// Classify a session error banner into an actionable next-step CTA when recognizable.
 pub fn classify_error_cta(banner: &SessionErrorBanner) -> Option<ErrorCtaAction> {
+    if banner.code == "prompt_send_failed_saved" {
+        return Some(ErrorCtaAction::RestoreFailedDraft);
+    }
     let combined = format!("{} {}", banner.code, banner.message).to_ascii_lowercase();
     if combined.contains("401")
         || combined.contains("api_key")
@@ -215,34 +220,6 @@ pub struct ConversationHandlers {
     pub on_scroll_to_bottom: UiCallback,
 }
 
-/// Extract a concise, single-line argument summary from a tool call's JSON `raw_input`.
-pub fn summarize_tool_input(raw_input: &serde_json::Value) -> Option<String> {
-    let obj = raw_input.as_object()?;
-    for key in [
-        "command",
-        "cmd",
-        "path",
-        "file_path",
-        "file",
-        "pattern",
-        "query",
-        "url",
-    ] {
-        if let Some(val) = obj.get(key).and_then(|v| v.as_str()) {
-            let single = val.lines().next().unwrap_or(val).trim();
-            if !single.is_empty() {
-                return Some(truncate_chars(single, 88));
-            }
-        }
-    }
-    let compact = raw_input.to_string();
-    if compact == "{}" || compact == "null" {
-        None
-    } else {
-        Some(truncate_chars(&compact, 72))
-    }
-}
-
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut iter = text.chars();
     let collected: String = iter.by_ref().take(max_chars).collect();
@@ -358,6 +335,9 @@ pub fn render_conversation(
                             .flex_shrink_0()
                             .when_some(cta, |row, action| {
                                 let label = match action {
+                                    ErrorCtaAction::RestoreFailedDraft => {
+                                        loc(props.locale, "恢复草稿", "Restore draft")
+                                    }
                                     ErrorCtaAction::OpenProviderSettings => {
                                         t.conv_error_cta_provider
                                     }
@@ -823,17 +803,24 @@ fn render_empty_cockpit(
     let primary_harness = props.selected_new_harness.clone();
     let primary_harness_label = harness_short_label(&primary_harness);
 
-    v_flex()
+    div()
+        .id("empty-cockpit-scroll")
         .size_full()
         .bg(p.canvas_bg)
-        .items_center()
-        .justify_center()
-        .px_6()
+        .overflow_y_scrollbar()
         .child(
             v_flex()
                 .w_full()
-                .max_w(px(680.))
-                .gap_5()
+                .min_h_full()
+                .items_center()
+                .justify_center()
+                .px_6()
+                .py_6()
+                .child(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(680.))
+                        .gap_5()
                 .child(
                     v_flex()
                         .gap_1p5()
@@ -1442,22 +1429,27 @@ fn render_empty_cockpit(
                                 .font_family(MONO_FONT_FAMILY)
                                 .text_size(px(FONT_SIZE_META))
                                 .text_color(p.fg_muted)
-                                .child("⌘N")
-                                .child("⌘/")
-                                .child("⌘,")
-                                .child("⌘J"),
+                                .child(shortcut_mod("N"))
+                                .child(shortcut_mod("/"))
+                                .child(shortcut_mod(","))
+                                .child(shortcut_mod("J")),
                         )
                         .child(
                             Button::new("welcome-open-palette")
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(IconName::Search))
-                                .label(format!("{} (⌘K)", t.palette_footer_brand))
+                                .label(format!(
+                                    "{} ({})",
+                                    t.palette_footer_brand,
+                                    shortcut_mod("K")
+                                ))
                                 .on_click(move |_, window, cx| {
                                     on_open_palette(window, cx);
                                 }),
                         ),
                 ),
+            ),
         )
 }
 
@@ -2816,7 +2808,6 @@ mod tests {
     use super::{
         ErrorCtaAction, classify_error_cta, collect_user_timeline_item_indices,
         next_user_message_item_index, should_render_timeline_entry, should_show_waiting_card,
-        summarize_tool_input,
     };
     use amazme_core::{
         ApprovalModePreset, HarnessKind, PromptMode, SessionErrorBanner, SessionId, SessionState,
@@ -2975,20 +2966,13 @@ mod tests {
             classify_error_cta(&make_err("spawn_failed", "pi binary not found")),
             Some(ErrorCtaAction::OpenHarnessSettings)
         );
-    }
-
-    #[test]
-    fn summarize_tool_input_prefers_command_or_path() {
         assert_eq!(
-            summarize_tool_input(&json!({"command": "cargo test -p amazme-ui\necho ok"}))
-                .as_deref(),
-            Some("cargo test -p amazme-ui")
+            classify_error_cta(&make_err(
+                "prompt_send_failed_saved",
+                "harness disconnected (current draft preserved)"
+            )),
+            Some(ErrorCtaAction::RestoreFailedDraft)
         );
-        assert_eq!(
-            summarize_tool_input(&json!({"path": "crates/amazme-ui/src/theme.rs"})).as_deref(),
-            Some("crates/amazme-ui/src/theme.rs")
-        );
-        assert_eq!(summarize_tool_input(&json!({})), None);
     }
 
     #[test]

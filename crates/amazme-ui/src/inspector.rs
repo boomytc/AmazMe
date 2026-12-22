@@ -13,6 +13,7 @@ use amazme_core::{
     DiffFile as CoreDiffFile, DiffFileStatus, DiffLineKind, HarnessCapabilities, ResolvedApproval,
     ResolvedLocale, SessionId, SessionState, SessionTree, SessionTreeNode, WorkspaceFileItem,
 };
+use gpui_kit::base::Disableable as _;
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -21,6 +22,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     scroll::ScrollableElement as _,
     text::TextView,
+    tooltip::Tooltip,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -110,6 +112,7 @@ pub struct InspectorProps<'a> {
     pub diff_files: &'a [CoreDiffFile],
     pub selected_diff_path: Option<&'a str>,
     pub diff_state: &'a Entity<DiffState>,
+    pub active_workspace_root: Option<&'a Path>,
     pub workspace_files: &'a [WorkspaceFileItem],
     pub expanded_file_dirs: &'a HashSet<String>,
     pub file_search_input: &'a Entity<InputState>,
@@ -568,6 +571,7 @@ fn render_diff_files_tab(
                                 let selected = props.selected_diff_path == Some(file.path.as_str());
                                 let (badge, badge_fg) = diff_status_badge(file.status, p);
                                 let path_click = file.path.clone();
+                                let path_tip = file.path.clone();
                                 let on_select = Rc::clone(&handlers.on_select_diff_file);
 
                                 h_flex()
@@ -585,6 +589,9 @@ fn render_diff_files_tab(
                                         transparent_black()
                                     })
                                     .hover(|s| s.bg(p.card_hover_bg))
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(path_tip.clone()).build(window, cx)
+                                    })
                                     .on_click(move |_, window, cx| {
                                         on_select(path_click.clone(), window, cx);
                                     })
@@ -839,10 +846,12 @@ fn render_workspace_files_browser(
                                 } => {
                                     let on_open = Rc::clone(&handlers.on_open_workspace_file);
                                     let is_md = is_markdown_path(Path::new(&name));
-                                    let is_selected = active_preview_rel.is_some_and(|ap| {
-                                        ap.ends_with(Path::new(&rel_path))
-                                            || ap.to_string_lossy().ends_with(&rel_path)
-                                    });
+                                    let is_selected = is_preview_path_selected(
+                                        props.active_workspace_root,
+                                        active_preview_rel,
+                                        &rel_path,
+                                    );
+                                    let path_tip = rel_path.clone();
                                     let rel_click = rel_path;
 
                                     if is_searching {
@@ -861,6 +870,9 @@ fn render_workspace_files_browser(
                                                 transparent_black()
                                             })
                                             .hover(|s| s.bg(p.card_hover_bg))
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(path_tip.clone()).build(window, cx)
+                                            })
                                             .on_click(move |_, window, cx| {
                                                 on_open(rel_click.clone(), window, cx);
                                             })
@@ -926,6 +938,9 @@ fn render_workspace_files_browser(
                                                 transparent_black()
                                             })
                                             .hover(|s| s.bg(p.card_hover_bg))
+                                            .tooltip(move |window, cx| {
+                                                Tooltip::new(path_tip.clone()).build(window, cx)
+                                            })
                                             .on_click(move |_, window, cx| {
                                                 on_open(rel_click.clone(), window, cx);
                                             })
@@ -1482,6 +1497,7 @@ fn render_file_preview(
                         .size_full()
                         .flex()
                         .flex_col()
+                        .when(!wrap_lines, |el| el.items_start())
                         .py_2()
                         .font_family(MONO_FONT_FAMILY)
                         .text_size(px(FONT_SIZE_CODE))
@@ -1923,14 +1939,41 @@ fn budget_legend_row(
         )
 }
 
+fn is_preview_path_selected(
+    workspace_root: Option<&Path>,
+    active_preview: Option<&Path>,
+    rel_path: &str,
+) -> bool {
+    let Some(ap) = active_preview else {
+        return false;
+    };
+    let target = Path::new(rel_path);
+    if let Some(root) = workspace_root {
+        if let Ok(stripped) = ap.strip_prefix(root) {
+            return stripped == target;
+        }
+        if let (Ok(canon_ap), Ok(canon_root)) =
+            (std::fs::canonicalize(ap), std::fs::canonicalize(root))
+            && let Ok(stripped) = canon_ap.strip_prefix(&canon_root)
+        {
+            return stripped == target;
+        }
+    }
+    ap.ends_with(target)
+}
+
 fn flatten_tree_nodes<'a>(
     nodes: &'a [SessionTreeNode],
     depth: usize,
     out: &mut Vec<(usize, &'a SessionTreeNode)>,
 ) {
-    for node in nodes {
-        out.push((depth, node));
-        flatten_tree_nodes(&node.children, depth + 1, out);
+    let mut stack: Vec<(usize, &'a SessionTreeNode)> =
+        nodes.iter().rev().map(|node| (depth, node)).collect();
+    while let Some((d, node)) = stack.pop() {
+        out.push((d, node));
+        for child in node.children.iter().rev() {
+            stack.push((d + 1, child));
+        }
     }
 }
 
@@ -1998,6 +2041,7 @@ fn render_session_tree_card(
                             .ghost()
                             .small()
                             .compact()
+                            .disabled(tree_loading)
                             .icon(Icon::new(if tree_loading {
                                 IconName::LoaderCircle
                             } else {
@@ -2708,11 +2752,13 @@ fn render_approval_card(
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextAlertLevel, DiffTabSurface, context_alert_level, format_diff_surface_counter,
-        session_tree_empty_hint, synthesize_unified_patch,
+        ContextAlertLevel, DiffTabSurface, context_alert_level, flatten_tree_nodes,
+        format_diff_surface_counter, is_preview_path_selected, session_tree_empty_hint,
+        synthesize_unified_patch,
     };
     use crate::i18n::{EN_US, ZH_CN};
-    use amazme_core::{ResolvedLocale, diff_texts};
+    use amazme_core::{ResolvedLocale, SessionTreeNode, diff_texts};
+    use std::path::Path;
 
     #[test]
     fn synthesize_unified_patch_parses_into_gpui_diff_files() {
@@ -2771,5 +2817,123 @@ mod tests {
         assert_eq!(context_alert_level(0.84), ContextAlertLevel::Warning);
         assert_eq!(context_alert_level(0.85), ContextAlertLevel::Critical);
         assert_eq!(context_alert_level(0.99), ContextAlertLevel::Critical);
+    }
+
+    #[test]
+    fn flatten_tree_nodes_handles_500_level_deep_tree_and_preserves_preorder() {
+        // Build a 500-level deep linear chain iteratively to verify zero stack overflow.
+        let mut node = SessionTreeNode {
+            entry_id: "e-499".to_owned(),
+            parent_id: Some("e-498".to_owned()),
+            role: "assistant".to_owned(),
+            preview: "leaf".to_owned(),
+            label: None,
+            timestamp: chrono::Utc::now(),
+            is_active_branch: true,
+            is_leaf: true,
+            children: Vec::new(),
+        };
+        for depth in (0..499).rev() {
+            node = SessionTreeNode {
+                entry_id: format!("e-{depth}"),
+                parent_id: if depth == 0 {
+                    None
+                } else {
+                    Some(format!("e-{}", depth - 1))
+                },
+                role: if depth % 2 == 0 { "user" } else { "assistant" }.to_owned(),
+                preview: format!("turn {depth}"),
+                label: None,
+                timestamp: chrono::Utc::now(),
+                is_active_branch: true,
+                is_leaf: false,
+                children: vec![node],
+            };
+        }
+
+        let roots = vec![node];
+        let mut flat = Vec::new();
+        flatten_tree_nodes(&roots, 0, &mut flat);
+        assert_eq!(flat.len(), 500);
+        assert_eq!(flat[0].0, 0);
+        assert_eq!(flat[0].1.entry_id, "e-0");
+        assert_eq!(flat[499].0, 499);
+        assert_eq!(flat[499].1.entry_id, "e-499");
+
+        // Verify sibling pre-order preservation on a branching tree.
+        let make = |id: &str, children: Vec<SessionTreeNode>| SessionTreeNode {
+            entry_id: id.to_owned(),
+            parent_id: None,
+            role: "user".to_owned(),
+            preview: id.to_owned(),
+            label: None,
+            timestamp: chrono::Utc::now(),
+            is_active_branch: false,
+            is_leaf: children.is_empty(),
+            children,
+        };
+        let branch = vec![make(
+            "root",
+            vec![
+                make("a", vec![make("a1", vec![]), make("a2", vec![])]),
+                make("b", vec![make("b1", vec![])]),
+            ],
+        )];
+        let mut branch_flat = Vec::new();
+        flatten_tree_nodes(&branch, 0, &mut branch_flat);
+        let order: Vec<(usize, &str)> = branch_flat
+            .iter()
+            .map(|(d, n)| (*d, n.entry_id.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                (0, "root"),
+                (1, "a"),
+                (2, "a1"),
+                (2, "a2"),
+                (1, "b"),
+                (2, "b1"),
+            ]
+        );
+    }
+
+    #[test]
+    fn preview_path_selection_uses_exact_path_segments() {
+        let root = Path::new("/workspace");
+        let preview = Path::new("/workspace/src/my_main.rs");
+        assert!(!is_preview_path_selected(
+            Some(root),
+            Some(preview),
+            "main.rs"
+        ));
+        assert!(!is_preview_path_selected(
+            Some(root),
+            Some(preview),
+            "src/main.rs"
+        ));
+        // With workspace root known, root `my_main.rs` must NOT highlight when `src/my_main.rs` is open.
+        assert!(!is_preview_path_selected(
+            Some(root),
+            Some(preview),
+            "my_main.rs"
+        ));
+        assert!(is_preview_path_selected(
+            Some(root),
+            Some(preview),
+            "src/my_main.rs"
+        ));
+        // Without workspace root, still requires exact path-segment suffix (never matches `main.rs` on `my_main.rs`).
+        assert!(!is_preview_path_selected(None, Some(preview), "main.rs"));
+        assert!(is_preview_path_selected(
+            None,
+            Some(preview),
+            "src/my_main.rs"
+        ));
+        assert!(!is_preview_path_selected(
+            Some(root),
+            None,
+            "src/my_main.rs"
+        ));
     }
 }
