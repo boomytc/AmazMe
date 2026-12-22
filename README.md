@@ -1,125 +1,114 @@
 # AmazMe
 
-供个人在本机使用的桌面 AI 助手，基于 Pi packages 的行为移植到 Python。Python 管理模型与账号、会话和 SQLite、审批、文件与 shell、PTY、stdio MCP、插件及工具账本；Web/Electron 与 Python SDK 共用同一 Host。
+**Native Rust + GPUI multi-harness desktop cockpit for AI coding agents.**
 
-产品形态只有 Web/桌面客户端。终端只保留启动、诊断、配对和停服等后台管理命令；程序化调用使用 HTTP/WS 或 Python SDK。
+English | [简体中文](README.zh.md)
 
-产品仅通过仓库启动脚本运行源码，不提供分发或打包构建。启动时自动编译必要的客户端与 helper，不生成独立安装包或冻结 Python 后端，也不维护公证、发布和安装包更新流程。更新源码后先停止共享后台，再重新运行启动脚本。
+AmazMe orchestrates `Pi`, `DeepSeek Harness`, and `ACP`-compatible coding agents side by side in a single Metal-accelerated native macOS workspace. Built directly on Rust, [GPUI Kit](https://crates.io/crates/gpui-kit), and Tokio — with **zero Electron**, **zero WebView**, **zero hidden context**, and **zero gamified clutter**.
 
-会话支持分支、压缩、子任务、记忆、定时任务、工作流、搜索、项目、产物、分享及新格式导入导出。未知副作用保留原调用 ID，不自动重放；取消受理和进程退出分别核对。纯工作区工具走内联快路径；`shell`、PTY、MCP 与插件子进程默认经 OS 级沙箱执行（macOS 使用 Seatbelt `sandbox-exec`，Linux 使用 `bwrap`），默认禁写并阻断访问 profile 目录与凭据路径，仅放行授权工作区；不支持平台按沙箱模式拒绝执行或诚实降级报告 `unsupported`。
+## Why AmazMe
 
-## 从源码安装与使用
+- **Pure Native Performance**: Metal GPU rendering via GPUI Kit with native macOS borderless fused titlebar, standard macOS menu bar (`AmazMe` / `File` / `Edit` / `View`), crisp Light & Dark themes, and CJK IME-friendly multiline input.
+- **Multi-Harness First-Class Citizens**: Run `Pi RPC`, `DeepSeek Harness`, and `ACP v1` agents concurrently across workspaces without locking into a single vendor CLI.
+- **Zero Hidden Context**: AmazMe persists only explicit UI preferences and workspace paths (`0600` atomic JSON) — never personal profiles, prompt history, or invisible system prompts. Desktop context is attached to a turn **only** when you explicitly toggle it in the composer, formatted transparently in `<desktop_context>`.
+- **OS Sandbox & Approval Transparency**: Inspect OS-level sandbox enforcement (`Seatbelt` / workspace-write / read-only / blocked roots) directly on tool cards, and resolve permissions across all parallel sessions from a unified **Approval Inbox**.
+- **Bidirectional Desktop Bridge (`amazme-ctl`)**: Every harness child process and embedded PTY receives loopback bridge credentials (`$AMAZME_BRIDGE_URL`, `$AMAZME_BRIDGE_TOKEN`), and per-session `Pi` children (plus embedded PTYs restarted after a session becomes active) also receive `$AMAZME_SESSION_ID` (shared multi-session ACP/DSH children do not bind a single session ID), so scripts and agent tools can query workspace context or jump straight to files and Git diffs in the Inspector.
 
-需要 Python 3.13、uv 和 Node.js 22.19 或更新版本。除特别说明外，下面的命令都默认在仓库根目录执行，仓库目录也就是默认工作区。
+## Supported Harnesses
 
-### 一键启动（macOS/Linux）
+| Harness | Protocol | Capabilities |
+| --- | --- | --- |
+| **Pi** | `pi --mode rpc` (LF-only JSONL over stdio) | Streaming text & thinking, `steer` / `follow_up`, live model & thinking-level switching, context stats & compaction, session tree & `fork`, bidirectional `extension_ui_request` |
+| **DeepSeek Harness (DSH)** | `dsh --profile acp` (or local workspace `pnpm --dir <repo> run --silent dsh --profile acp`) | Streaming updates, thinking-level control, approvals (hydrated from active tools), OS sandbox enforcement audit metadata (`SandboxAuditInfo`) |
+| **ACP v1 Agents** (`Claude Code` via `claude-agent-acp`, `Codex` via `codex-acp`, `Gemini CLI`, `OpenCode`, custom) | JSON-RPC 2.0 ACP v1 over stdio | `initialize`, `session/new`, `session/prompt`, `session/cancel`, streaming `session/update` (including inline diffs & usage), reverse `session/request_permission` |
 
-首次使用或依赖变更后，先准备 Python 与 Node 依赖：
+## Cockpit Architecture
 
-```bash
-./start.sh --prepare
+```mermaid
+flowchart LR
+    UI["amazme-ui\nGPUI Views · 4-in-1 Inspector · PTY"] <--> APP["amazme-app\nAppRuntime · Menus · Lifecycle"]
+    APP <--> HARNESS["amazme-harness\nPi RPC · DSH · ACP · Git · Bridge"]
+    CTL["amazme-ctl\nCLI Client"] <-->|127.0.0.1:0 + 256-bit Bearer| HARNESS
+    UI --> CORE["amazme-core\nDomain · Diff · AppStateStore · Prefs"]
+    HARNESS --> CORE
+    APP --> CORE
 ```
 
-日常启动默认打开桌面：
+See [docs/architecture.md](docs/architecture.md) for the full 5-crate architecture, protocol boundaries, and zero-orphan process lifecycle guarantees.
+
+### 4-in-1 Right Inspector
+
+1. **Diff & Files**: Workspace Git diff (`Unified` / `Split`) plus syntax-labeled file preview with line highlighting.
+2. **Context & Tree**: Stacked token budget breakdown (System / History / Tool Outputs / Images / Remaining), Prompt Cache hit rate, cost, one-click `Compact`, and recursive **Session Branch Tree** with per-node `Fork`.
+3. **Approvals**: Global cross-session `ApprovalInbox` aggregating pending tool, shell, and extension requests across every running harness.
+4. **Terminal**: Embedded native PTY terminal (`portable-pty` + `alacritty_terminal`) synced to your active workspace with full ANSI color and theme support.
+
+## Bidirectional CLI (`amazme-ctl`)
+
+When AmazMe is running, it starts a loopback-only HTTP/1.1 bridge on `127.0.0.1:0` authenticated with a per-launch 256-bit random Bearer token.
 
 ```bash
-./start.sh            # 桌面
-./start.sh web        # 浏览器页面
+# Probe locally installed harnesses (works offline without a running desktop app)
+./start.sh ctl discover
+./start.sh ctl discover --json
+
+# Inside an AmazMe harness session or embedded PTY terminal (or with --url / --token):
+amazme-ctl status
+amazme-ctl context --json
+amazme-ctl sessions --json
+amazme-ctl open src/main.rs:42
+amazme-ctl open crates/amazme-app/src/runtime.rs --diff
+amazme-ctl prompt "Run cargo test and summarize failures" --mode follow-up
+amazme-ctl notify "Build Ready" "All 53 workspace tests passed" --level info
 ```
 
-准备命令只同步依赖，不打开任何界面。普通启动不重复安装；桌面源码、资源、构建配置、构建脚本或已安装依赖变化时才重新构建所需的 workspace，然后使用仓库内的 Python 后端打开 Electron。`web` 之后的参数直接传给 Python，例如 `./start.sh web --workspace /absolute/project`。两种模式都会把 `AMAZME_PYTHON_BACKEND` 解析成绝对路径（默认仓库内的后端，已有覆盖时保留覆盖），不需要手动 `export`。
+## Keyboard Shortcuts
 
-需要打开其他项目时，使用 `AMAZME_GUI_CWD=/absolute/project ./start.sh`，或用 `AMAZME_GUI_SESSION=会话ID` 指定已有会话。
-
-首次打开后，在「设置 → 模型与连接」中：
-
-1. 添加或配置供应商，完成 API Key 或 OAuth 登录。
-2. 检测连接，勾选要启用的模型。
-3. 在「新聊天默认模型」中选择默认值。输入区的模型选择器只修改当前会话，不改写新聊天的默认值。
-
-Web 和 Desktop 默认共用 `~/.amazme/agent/python-host`。Host 按需启动并在客户端退出后继续运行。关闭桌面窗口时可隐藏窗口或退出桌面；菜单和托盘的「停止后台并退出」才会停止任务并断开所有客户端。更多窗口行为见 [桌面说明](packages/gui/README.md)。
-
-### 数据目录
-
-默认产品数据根是 `~/.amazme`。账号、会话、产品设置和执行账本在 `agent/python-host`，技能和模板在 `agent`，Electron 壳数据在 `desktop`。浏览器的面板布局、输入历史和待发送草稿仍属于各窗口。
-
-`AMAZME_HOME` 改变产品根目录。`AMAZME_AGENT_DIR` 可覆盖 agent 目录，`AMAZME_PROFILE` 可单独选择业务 profile；显式 `--profile` 优先。`AMAZME_GUI_USER_DATA_DIR` 只选择桌面壳目录，不再隐式选择业务数据。
-
-桌面与 Web 都调用 Python 的本机连接入口，并发启动只产生一个 Host。更新源码后先停止后台，再重新启动。源码工具的 Node 由启动器显式传入，桌面与 Web 启动脚本均将 `@amazme/codemode` 纳入自动构建闭包。产品不读取旧目录或接受退休字段和旧环境变量，SQLite 内部 schema 演进通过前向版本迁移自动备份升级。
-
-### 浏览器页面
-
-在仓库根目录执行：
-
-```bash
-./start.sh web
-./start.sh web --workspace /absolute/project
-```
-
-启动脚本编译 Web 依赖后直接运行 Python 的 `web` 命令，在后台启动或复用 Host，并输出包含工作区身份的窗口链接、实际 profile、Host 日志路径及对应的查询和停服命令。用浏览器打开该链接即可；关闭终端或页面不停止后台任务。启动时不创建额外的空会话，页面按原有选择恢复会话。
-
-### 后台管理与 Python SDK
-
-普通桌面和 Web 使用不需要手动启动服务。后台管理也通过启动脚本执行，不依赖 npm 或前端产物，不触发构建：
-
-```bash
-./start.sh status
-./start.sh stop
-```
-
-`status` 直接调用 Python 的 `doctor`，输出健康状态 JSON，只检查已有 Host，不初始化 profile 或启动新后台；健康时退出码为 0，未就绪或不可用时为非零。`stop` 直接调用 Python 的同名命令，停止该 profile 的 Host 及所属服务，会影响所有连接它的客户端；重复停服安全。两者都可显式传入 `--profile /absolute/profile` 选择其他业务目录。桌面也可使用菜单或托盘的「停止后台并退出」。
-
-`connect --workspace /absolute/project` 返回供桌面使用的本机连接信息，其中包含私有连接令牌，不要把输出用于公开日志。`web` 输出窗口链接和后台管理提示，不包含令牌。新 profile 的 `init` 与前台 `serve`见 [Python 后端说明](backend/README.md)。
-
-Python SDK 通过 Host URL 和连接令牌访问同一业务接口：
-
-```bash
-backend/.venv/bin/amazme-backend pair --profile /absolute/profile
-```
-
-配对码属于本机凭据，不要提交到仓库或放进分享链接。SDK 用法和示例见 [后端 SDK 文档](backend/docs/sdk.md)。不维护独立 Node CLI、JSON 行输出或 stdio RPC 客户端。
-
-编译使用仓库中的模型快照，不联网刷新；需要同步上游模型数据时，显式指定 Pi 源码：
-
-```bash
-npm run sync:pi-models -- --source /absolute/pi/packages/ai/src/providers/data
-```
-
-## 客户端与工具
-
-Electron 加载 Python 提供的页面；Web、桌面与 Python SDK 共用 Host、会话、账号和副作用账本。
-SSH 使用系统 OpenSSH 和明确的主机密钥接纳，需要用户自己的账号，不以固定场景探针冒充产品实现。
-
-Python factory 注册会话插件工具和命令，Codemode 通过现有 QuickJS helper 调用这些工具。
-项目记忆、检查点、网页、定时任务等使用 Python 业务入口，不加载旧 TS Host、Chord facets 或 Durable 会话。
-OAuth 沿用 Pi 的客户端 ID、回调及请求身份；凭据由 Python 私有账号库以 Fernet 静态加密管理（持久化 profile 在 macOS 优先用 Keychain 托管密钥），不写入会话导出或工具环境。
-
-### 桌面操控（macOS）
-
-桌面操控依赖用户在 macOS 14 及以上自行安装的 KimiCU；Linux 不提供桌面操控。
-
-官方安装命令：
-
-```bash
-curl -fsSL https://cdn.kimi.com/kimi-computer-use/latest/setup_macos.sh | bash
-```
-
-应用安装到 `/Applications/KimiCU.app` 后，打开 KimiCU，按其界面授予辅助功能和屏幕录制权限。
-
-在侧栏「插件 → MCP 服务 → 添加 MCP 服务」中保存全局 stdio MCP 配置：服务器名 `kimi-cu`，`enabled` 为 `true`，`exposure` 为 `direct`，`command` 为 `/Applications/KimiCU.app/Contents/MacOS/kimi-cu`，`args` 为 `["mcp", "-s", "user"]`。
-
-## 开发与文档
-
-| 范围 | 入口 |
+| Shortcut | Action |
 | --- | --- |
-| 唯一现行契约 | [Python 本机方案](docs/python-backend-plan.md) |
-| 实施状态与证据 | [完成台账](docs/python-backend-completion.md) |
-| SDK 与 Python 插件 | [后端 SDK 文档](backend/docs/sdk.md) |
-| Electron 与本地构建 | [桌面说明](packages/gui/README.md) |
-| QuickJS helper | [Codemode](packages/codemode/README.md) |
-| 上游移植依据 | [UPSTREAM](UPSTREAM.md) |
+| `⌘K` | Open fuzzy Command Palette |
+| `⌘N` | Create new session in active workspace |
+| `⌘B` | Toggle left Sidebar |
+| `⌘I` | Toggle right 4-in-1 Inspector |
+| `⌘J` | Open & focus embedded PTY Terminal |
+| `⌘⇧T` | Toggle Light / Dark theme |
+| `⌘⏎` | Approve top pending request (when Approvals panel is focused) |
+| `⌘⌫` | Deny top pending request (when Approvals panel is focused) |
+| `Esc` | Dismiss palette/input or abort active streaming turn (passes raw `0x1b` when Terminal is focused) |
+| `Enter` / `⇧Enter` | Send prompt / Insert newline |
+| `⌘Q` | Quit AmazMe gracefully (terminates all child harnesses & bridge) |
 
-开发采用逻辑正确性优先并配以常驻核心不变量回归测试（`backend/tests`、`packages/web/tests`、`packages/gui/tests`）。改包后构建该包，按影响选择 Ruff、Pyright、TypeScript 类型、`check:workspace`（含架构与 `export_contracts.py --check` 契约校验）与回归测试，以及受影响的实际使用路径；临时验证资产完成即清理，真实模型评测仍由 `npm run eval` 显式启动。不要主动运行根目录完整构建。
-资源阈值由 `backend/tools/resource_census.py` 统一报告。产品仅供个人通过启动脚本运行源码；保留启动所需编译和类型检查，不生成安装包或冻结后端，不签名、公证、打标签或发布。
+## Quick Start
 
-AmazMe 保留 Pi 的 MIT 许可证和版权归属，见 [LICENSE](LICENSE)。
+### Prerequisites
+
+- Rust toolchain (`edition = 2024`, tested on macOS Apple Silicon / Intel)
+- Optional local harnesses on `PATH`: `pi`, `dsh`, `claude-agent-acp`, `codex-acp`, `gemini`, `opencode`, or custom paths in `preferences.json` (`custom_harness_paths`)
+
+### Build & Run
+
+```bash
+# Launch desktop cockpit (debug)
+./start.sh
+
+# Launch desktop cockpit (optimized release)
+./start.sh --release
+
+# Build release binaries for the entire workspace
+./start.sh build --release
+
+# Run quality gates (fmt + strict clippy -D warnings + all tests)
+./start.sh check
+./start.sh test
+```
+
+### Measured Release Binary Sizes (macOS arm64)
+
+| Binary | Size |
+| --- | --- |
+| `target/release/amazme` | **31.07 MiB** (`32,577,328` bytes) |
+| `target/release/amazme-ctl` | **2.24 MiB** (`2,352,112` bytes) |
+
+## License
+
+MIT — see [LICENSE](LICENSE).
