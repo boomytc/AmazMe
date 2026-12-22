@@ -1,84 +1,58 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$ROOT"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT_DIR"
 
 usage() {
-	echo "用法：./start.sh [desktop|web|status|stop] [参数...]" >&2
-	echo "      ./start.sh --prepare" >&2
+  cat <<'EOF'
+Usage: ./start.sh [command] [args...]
+
+Commands:
+  (default)        Build and launch AmazMe desktop cockpit (debug)
+  --release        Build and launch AmazMe desktop cockpit (release)
+  ctl [args...]    Run amazme-ctl (e.g. ./start.sh ctl discover --json)
+  check            Run cargo fmt --check and strict clippy (-D warnings)
+  test             Run full workspace test suite
+  build [--release] Build all workspace binaries
+  -h, --help       Show this help message
+EOF
 }
 
-MODE=desktop
-case "${1:-}" in
-	desktop|web|status|stop)
-		MODE="$1"
-		shift
-		;;
-	--prepare)
-		MODE=prepare
-		shift
-		;;
-	"") ;;
-	*)
-		usage
-		exit 2
-		;;
-esac
+cmd="${1:-run}"
 
-if [[ ( "$MODE" == desktop || "$MODE" == prepare ) && $# -gt 0 ]]; then
-	usage
-	exit 2
-fi
-
-if [[ -n "${AMAZME_PYTHON_BACKEND:-}" ]]; then
-	BACKEND="$AMAZME_PYTHON_BACKEND"
-elif [[ -x "$ROOT/backend/.venv/Scripts/amazme-backend.exe" ]]; then
-	BACKEND="backend/.venv/Scripts/amazme-backend.exe"
-else
-	BACKEND="backend/.venv/bin/amazme-backend"
-fi
-if [[ "$BACKEND" != /* ]]; then
-	BACKEND="$ROOT/$BACKEND"
-fi
-if [[ "$MODE" != prepare && ! -x "$BACKEND" ]]; then
-	echo "依赖尚未准备，请先运行 ./start.sh --prepare。" >&2
-	exit 1
-fi
-export AMAZME_PYTHON_BACKEND="$BACKEND"
-
-case "$MODE" in
-	status) exec "$BACKEND" doctor "$@" ;;
-	stop) exec "$BACKEND" stop "$@" ;;
-esac
-
-if ! command -v npm >/dev/null 2>&1; then
-	echo "未找到 npm，请先安装 Node.js 22.19 或更新版本。" >&2
-	exit 1
-fi
-
-if [[ "$MODE" == prepare ]]; then
-	if ! command -v uv >/dev/null 2>&1; then
-		echo "未找到 uv，请先安装 uv 后重试。" >&2
-		exit 1
-	fi
-	uv sync --project backend --frozen
-	npm install --ignore-scripts
-	node node_modules/electron/install.js
-	exit 0
-fi
-
-if [[ ! -d node_modules ]]; then
-	echo "依赖尚未准备，请先运行 ./start.sh --prepare。" >&2
-	exit 1
-fi
-
-case "$MODE" in
-	desktop) exec npm run dev:desktop ;;
-	web)
-		if [[ $# -gt 0 ]]; then
-			exec npm run dev:web -- "$@"
-		fi
-		exec npm run dev:web
-		;;
+case "$cmd" in
+  run)
+    exec cargo run -p amazme-app --bin amazme
+    ;;
+  --release)
+    exec cargo run --release -p amazme-app --bin amazme
+    ;;
+  ctl)
+    shift
+    exec cargo run -q -p amazme-cli --bin amazme-ctl -- "$@"
+    ;;
+  check)
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    ;;
+  test)
+    cargo test --workspace
+    ;;
+  build)
+    shift
+    if [[ "${1:-}" == "--release" ]]; then
+      cargo build --release --workspace
+    else
+      cargo build --workspace
+    fi
+    ;;
+  -h|--help)
+    usage
+    ;;
+  *)
+    echo "Unknown command: $cmd" >&2
+    usage >&2
+    exit 1
+    ;;
 esac
