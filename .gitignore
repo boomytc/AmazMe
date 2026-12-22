@@ -1,38 +1,19 @@
-node_modules
-dist/
-.artifacts/
-*.log
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# macOS
 .DS_Store
-*.tsbuildinfo
-.playwright-cli/
-# packages/*/node_modules/
-packages/*/dist/
-packages/*/dist-chrome/
-packages/*/dist-firefox/
-*.cpuprofile
+.AppleDouble
+.LSOverride
 
-# Environment
-.env
-
-# Editor files
-.vscode/
-.zed/
+# IDE / Editors
 .idea/
-.claude/
+.vscode/
 *.swp
 *.swo
-*~
 
-# Package specific
-.npm/
-.pi_config/
-.pi/settings.json
-compaction-results/
-.opencode/
-syntax.jsonl
-out.jsonl
-pi-*.html
-out.html
-todo.md
-plans/
-collect.sh
+# Local runtime & verification artifacts
+.artifacts/
+*.log
+*.sock
