@@ -12,12 +12,15 @@ use amazme_app::runtime::{
     validate_external_target_in_workspace,
 };
 use amazme_core::{
-    ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest, BridgeAction, ContextBudget,
-    CoreResult, CreateSessionRequest, DesktopContext, HarnessCapabilities, HarnessDriver,
-    HarnessEvent, HarnessEventKind, HarnessKind, HarnessStatus, Preferences, PreferencesStore,
-    PromptMode, PromptRequest, SandboxAuditInfo, SandboxEnforcement, SessionId, SessionSnapshot,
-    SessionStatus, SessionSummary, SessionTree, SessionTreeNode, TextSelectionRange,
-    ThemePreference, ThinkingLevel, ToolCallState, ToolCallStatus, ToolKind, WorkspaceEntry,
+    ApprovalDecision, ApprovalKind, ApprovalModePreset, ApprovalOutcome, ApprovalRequest,
+    BridgeAction, ContextBudget, CoreError, CoreResult, CreateSessionRequest, CustomHarnessConfig,
+    DesktopContext, HarnessCapabilities, HarnessDriver, HarnessEvent, HarnessEventKind,
+    HarnessKind, HarnessStatus, HistoricalSessionEntry, LanguagePreference, ModelCatalogEntry,
+    ModelSelection, Preferences, PreferencesStore, PromptMode, PromptRequest,
+    ProviderUpdateRequest, ResolvedLocale, SandboxAuditInfo, SandboxEnforcement, SessionId,
+    SessionSnapshot, SessionStatus, SessionSummary, SessionTree, SessionTreeNode,
+    TextSelectionRange, ThemePreference, ThinkingLevel, TimelineEntry, TimelineEntryKind,
+    ToolCallState, ToolCallStatus, ToolKind, WorkspaceEntry,
 };
 use amazme_harness::{BridgeOpenPayload, bridge_http_request};
 use amazme_ui::{ToastLevel, UiCommand, UiEvent};
@@ -38,6 +41,11 @@ struct MockDriver {
     models: Mutex<Vec<(SessionId, String, String)>>,
     thinking_levels: Mutex<Vec<(SessionId, ThinkingLevel)>>,
     compacted: Mutex<Vec<(SessionId, Option<String>)>>,
+    renamed: Mutex<Vec<(SessionId, String)>>,
+    approval_modes: Mutex<Vec<(SessionId, ApprovalModePreset)>>,
+    support_approval_mode: bool,
+    catalog: Mutex<Vec<ModelCatalogEntry>>,
+    historical: Mutex<Vec<HistoricalSessionEntry>>,
 }
 
 impl MockDriver {
@@ -52,6 +60,30 @@ impl MockDriver {
             models: Mutex::new(Vec::new()),
             thinking_levels: Mutex::new(Vec::new()),
             compacted: Mutex::new(Vec::new()),
+            renamed: Mutex::new(Vec::new()),
+            approval_modes: Mutex::new(Vec::new()),
+            support_approval_mode: true,
+            catalog: Mutex::new(Vec::new()),
+            historical: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn without_approval_mode_support(kind: HarnessKind) -> Arc<Self> {
+        let (events, _) = broadcast::channel(64);
+        Arc::new(Self {
+            kind,
+            events,
+            prompts: Mutex::new(Vec::new()),
+            approvals: Mutex::new(Vec::new()),
+            aborted: Mutex::new(Vec::new()),
+            models: Mutex::new(Vec::new()),
+            thinking_levels: Mutex::new(Vec::new()),
+            compacted: Mutex::new(Vec::new()),
+            renamed: Mutex::new(Vec::new()),
+            approval_modes: Mutex::new(Vec::new()),
+            support_approval_mode: false,
+            catalog: Mutex::new(Vec::new()),
+            historical: Mutex::new(Vec::new()),
         })
     }
 
@@ -111,7 +143,7 @@ impl HarnessDriver for MockDriver {
             harness: self.kind.clone(),
             title: request
                 .title
-                .unwrap_or_else(|| format!("{} Mock Session", self.kind.display_name())),
+                .unwrap_or_else(|| format!("{} Session", self.kind.display_name())),
             workspace_path: request.workspace_path,
             git_branch: None,
             provider: request.provider,
@@ -125,6 +157,15 @@ impl HarnessDriver for MockDriver {
             parent_session_id: request.parent_session_id,
             created_at: now,
             updated_at: now,
+            is_pinned: false,
+            has_unread: false,
+            approval_mode: ApprovalModePreset::default(),
+            supported_thinking_levels: vec![
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+            ],
         })
     }
 
@@ -148,6 +189,10 @@ impl HarnessDriver for MockDriver {
                 parent_session_id: None,
                 created_at: now,
                 updated_at: now,
+                is_pinned: false,
+                has_unread: false,
+                approval_mode: ApprovalModePreset::default(),
+                supported_thinking_levels: Vec::new(),
             },
             entries: Vec::new(),
             active_leaf_id: None,
@@ -338,6 +383,10 @@ impl HarnessDriver for MockDriver {
             parent_session_id: Some(session_id.clone()),
             created_at: now,
             updated_at: now,
+            is_pinned: false,
+            has_unread: false,
+            approval_mode: ApprovalModePreset::default(),
+            supported_thinking_levels: Vec::new(),
         })
     }
 
@@ -356,6 +405,80 @@ impl HarnessDriver for MockDriver {
                 summary: "Compacted 12 messages".to_owned(),
             },
         );
+        Ok(())
+    }
+
+    async fn list_models(&self) -> CoreResult<Vec<ModelCatalogEntry>> {
+        Ok(self.catalog.lock().clone())
+    }
+
+    async fn list_historical_sessions(
+        &self,
+        workspace: &Path,
+    ) -> CoreResult<Vec<HistoricalSessionEntry>> {
+        let all = self.historical.lock().clone();
+        if workspace.as_os_str().is_empty() {
+            return Ok(all);
+        }
+        Ok(all
+            .into_iter()
+            .filter(|e| e.workspace == workspace || e.workspace.as_os_str().is_empty())
+            .collect())
+    }
+
+    async fn resume_session(&self, entry: &HistoricalSessionEntry) -> CoreResult<SessionSnapshot> {
+        let now = Utc::now();
+        Ok(SessionSnapshot {
+            summary: SessionSummary {
+                id: entry.id.clone(),
+                harness: self.kind.clone(),
+                title: entry.title.clone(),
+                workspace_path: Some(entry.workspace.clone()),
+                git_branch: None,
+                provider: Some("anthropic".to_owned()),
+                model_id: entry.model_id.clone(),
+                thinking_level: ThinkingLevel::Medium,
+                status: SessionStatus::Idle,
+                message_count: entry.message_count.max(1),
+                pending_message_count: 0,
+                pending_approval_count: 0,
+                context_budget: None,
+                parent_session_id: None,
+                created_at: entry.updated_at,
+                updated_at: now,
+                is_pinned: false,
+                has_unread: false,
+                approval_mode: ApprovalModePreset::default(),
+                supported_thinking_levels: vec![ThinkingLevel::Low, ThinkingLevel::High],
+            },
+            entries: vec![TimelineEntry {
+                id: format!("resumed-msg-{}", entry.id),
+                session_id: entry.id.clone(),
+                parent_id: None,
+                timestamp: entry.updated_at,
+                kind: TimelineEntryKind::UserMessage {
+                    text: "Previously discussed architecture".to_owned(),
+                    mode: PromptMode::Normal,
+                    attachments: Vec::new(),
+                },
+            }],
+            active_leaf_id: Some(format!("resumed-msg-{}", entry.id)),
+        })
+    }
+
+    async fn rename_session(&self, id: &SessionId, title: &str) -> CoreResult<()> {
+        self.renamed.lock().push((id.clone(), title.to_owned()));
+        Ok(())
+    }
+
+    async fn set_approval_mode(&self, id: &SessionId, mode: ApprovalModePreset) -> CoreResult<()> {
+        if !self.support_approval_mode {
+            return Err(CoreError::Unsupported {
+                harness: self.kind.display_name().to_owned(),
+                operation: "set_approval_mode".to_owned(),
+            });
+        }
+        self.approval_modes.lock().push((id.clone(), mode));
         Ok(())
     }
 
@@ -390,11 +513,22 @@ where
 }
 
 #[test]
-fn native_menus_include_standard_macos_sections() {
-    let menus = build_app_menus();
-    let names: Vec<&str> = menus.iter().map(|m| m.name.as_ref()).collect();
-    assert_eq!(names, vec!["AmazMe", "File", "Edit", "View"]);
-    assert!(menus[2].items.len() >= 6); // Undo/Redo + separator + Cut/Copy/Paste/Select All
+fn native_menus_support_bilingual_locales_and_new_actions() {
+    let en_menus = build_app_menus(ResolvedLocale::EnUs);
+    let en_names: Vec<&str> = en_menus.iter().map(|m| m.name.as_ref()).collect();
+    assert_eq!(en_names, vec!["AmazMe", "File", "Edit", "View"]);
+    assert!(en_menus[0].items.len() >= 3); // Settings + separator + Quit
+    assert_eq!(en_menus[1].items.len(), 4); // New Session + Open Project Folder + separator + Close Session
+    assert!(en_menus[2].items.len() >= 6); // Undo/Redo + separator + Cut/Copy/Paste/Select All
+    assert!(en_menus[3].items.len() >= 9); // Palette, Switch Model, Focus Input, Cycle Mode, Sidebar, Inspector, Terminal, Theme
+
+    let zh_menus = build_app_menus(ResolvedLocale::ZhCn);
+    let zh_names: Vec<&str> = zh_menus.iter().map(|m| m.name.as_ref()).collect();
+    assert_eq!(zh_names, vec!["AmazMe", "文件", "编辑", "视图"]);
+    assert_eq!(zh_menus[0].items.len(), en_menus[0].items.len());
+    assert_eq!(zh_menus[1].items.len(), en_menus[1].items.len());
+    assert_eq!(zh_menus[2].items.len(), en_menus[2].items.len());
+    assert_eq!(zh_menus[3].items.len(), en_menus[3].items.len());
 }
 
 #[test]
@@ -510,6 +644,7 @@ async fn runtime_loads_and_persists_preferences_and_workspaces() {
         initial_workspace: None,
         auto_discover: false,
         start_bridge: false,
+        pi_agent_dir: Some(root.join("pi-agent")),
     })
     .await
     .expect("start runtime");
@@ -523,12 +658,13 @@ async fn runtime_loads_and_persists_preferences_and_workspaces() {
         Some(ws1.as_path())
     );
 
-    // H5: Persist layout width & inspector visibility updates.
+    // H5: Persist layout width, sidebar visibility & inspector visibility updates.
     handle
         .cmd_tx
         .send(UiCommand::UpdateLayout {
             sidebar_width: 315.0,
             inspector_width: 440.0,
+            sidebar_visible: false,
             inspector_visible: false,
         })
         .expect("send update layout");
@@ -536,6 +672,7 @@ async fn runtime_loads_and_persists_preferences_and_workspaces() {
     let saved_layout = store.load().expect("reload layout prefs");
     assert_eq!(saved_layout.sidebar_width, 315.0);
     assert_eq!(saved_layout.inspector_width, 440.0);
+    assert!(!saved_layout.sidebar_visible);
     assert!(!saved_layout.inspector_visible);
 
     // Toggle theme and verify atomic persistence.
@@ -599,6 +736,7 @@ async fn runtime_streams_mock_harness_events_and_routes_cross_session_approvals(
         initial_workspace: Some(root.clone()),
         auto_discover: false,
         start_bridge: false,
+        pi_agent_dir: Some(root.join("pi-agent")),
     })
     .await
     .expect("start runtime");
@@ -617,6 +755,7 @@ async fn runtime_streams_mock_harness_events_and_routes_cross_session_approvals(
             title: Some("Pi Session".to_owned()),
             provider: Some("anthropic".to_owned()),
             model_id: Some("claude-sonnet-4-5".to_owned()),
+            thinking_level: None,
         })
         .expect("create pi session");
 
@@ -639,6 +778,7 @@ async fn runtime_streams_mock_harness_events_and_routes_cross_session_approvals(
             title: Some("DSH Session".to_owned()),
             provider: None,
             model_id: None,
+            thinking_level: None,
         })
         .expect("create dsh session");
 
@@ -734,6 +874,7 @@ async fn runtime_streams_mock_harness_events_and_routes_cross_session_approvals(
             placeholder: None,
             timeout_ms: None,
             created_at: Utc::now(),
+            resolution: None,
         }),
     );
 
@@ -870,6 +1011,7 @@ async fn runtime_bridge_open_file_preview_and_graceful_shutdown() {
         initial_workspace: Some(root.clone()),
         auto_discover: false,
         start_bridge: true,
+        pi_agent_dir: Some(root.join("pi-agent")),
     })
     .await
     .expect("start runtime with bridge");
@@ -1011,6 +1153,7 @@ async fn runtime_bridge_open_file_preview_and_graceful_shutdown() {
             title: None,
             provider: None,
             model_id: None,
+            thinking_level: None,
         })
         .expect("create unavailable acp session");
     recv_matching(&mut handle.ui_event_rx, |e| {
@@ -1035,6 +1178,7 @@ async fn runtime_bridge_open_file_preview_and_graceful_shutdown() {
             title: Some("Bridge Live Session".to_owned()),
             provider: None,
             model_id: None,
+            thinking_level: None,
         })
         .expect("create session for bridge test");
     recv_matching(
@@ -1066,5 +1210,832 @@ async fn runtime_bridge_open_file_preview_and_graceful_shutdown() {
         "bridge server should stop accepting connections after shutdown"
     );
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn runtime_boot_hydrates_providers_stateless_catalog_and_updates_provider_redacted() {
+    let root = temp_dir_for_test("providers");
+    let pi_dir = root.join("pi-agent");
+    std::fs::create_dir_all(&pi_dir).expect("create pi dir");
+
+    let prefs_store = PreferencesStore::with_path(root.join("preferences.json"));
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: prefs_store,
+        initial_workspace: Some(root.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: Some(pi_dir.clone()),
+    })
+    .await
+    .expect("start runtime");
+
+    // Boot emits PreferencesUpdated, ProvidersLoaded, and ModelCatalogLoaded immediately.
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::PreferencesUpdated(_))
+    })
+    .await;
+    recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::ProvidersLoaded(list) if !list.is_empty()),
+    )
+    .await;
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::ModelCatalogLoaded(_))
+    })
+    .await;
+
+    // Update OpenAI provider with an API key + custom base_url; ensure UI never sees plaintext secret.
+    let secret = "sk-test-super-secret-token-9876";
+    handle
+        .cmd_tx
+        .send(UiCommand::UpdateProviderConfig(ProviderUpdateRequest {
+            provider_id: "openai".to_owned(),
+            api_key: Some(secret.to_owned()),
+            clear_api_key: false,
+            base_url: Some("https://api.example.test/v1".to_owned()),
+        }))
+        .expect("send update provider config");
+
+    let providers_ev = recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::ProvidersLoaded(list)
+                if list.iter().any(|p| p.id == "openai" && p.configured)
+        )
+    })
+    .await;
+    match providers_ev {
+        UiEvent::ProvidersLoaded(list) => {
+            let openai = list
+                .iter()
+                .find(|p| p.id == "openai")
+                .expect("openai found");
+            assert!(openai.configured);
+            assert_eq!(
+                openai.base_url.as_deref(),
+                Some("https://api.example.test/v1")
+            );
+            let masked = openai
+                .masked_secret
+                .as_deref()
+                .expect("masked secret present");
+            assert!(!masked.contains(secret), "plaintext secret must never leak");
+            assert!(masked.ends_with("9876"));
+        }
+        _ => unreachable!(),
+    }
+
+    // Stateless catalog should now include OpenAI's models before creating any session.
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::ModelCatalogLoaded(models)
+                if models.iter().any(|m| m.provider == "openai")
+        )
+    })
+    .await;
+
+    // ListAvailableModels merges live driver catalog with stateless catalog.
+    let mock_pi = MockDriver::new(HarnessKind::Pi);
+    mock_pi.catalog.lock().push(ModelCatalogEntry {
+        provider: "custom-corp".to_owned(),
+        model_id: "corp-coder-1".to_owned(),
+        display_name: "Corp Coder 1".to_owned(),
+        context_window: Some(256_000),
+        supports_thinking: true,
+        thinking_levels: vec![ThinkingLevel::Low, ThinkingLevel::High],
+    });
+    handle.controller.register_driver(mock_pi).await;
+
+    handle
+        .cmd_tx
+        .send(UiCommand::ListAvailableModels {
+            harness: Some(HarnessKind::Pi),
+        })
+        .expect("list available models");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::ModelCatalogLoaded(models)
+                if models.iter().any(|m| m.model_id == "corp-coder-1")
+                    && models.iter().any(|m| m.provider == "openai")
+        )
+    })
+    .await;
+
+    // RefreshProviders reloads provider summaries cleanly.
+    handle
+        .cmd_tx
+        .send(UiCommand::RefreshProviders)
+        .expect("refresh providers");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::ProvidersLoaded(list) if list.iter().any(|p| p.id == "openai" && p.configured))
+    })
+    .await;
+
+    handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn runtime_workspace_files_and_remove_workspace_persistence() {
+    let root = temp_dir_for_test("ws-files");
+    let ws1 = root.join("alpha");
+    let ws2 = root.join("beta");
+    std::fs::create_dir_all(ws1.join("src")).expect("create ws1/src");
+    std::fs::create_dir_all(&ws2).expect("create ws2");
+    std::fs::write(ws1.join("src/main.rs"), "fn main() {}\n").expect("write main.rs");
+    std::fs::write(ws1.join("README.md"), "# Alpha\n").expect("write readme");
+    std::fs::write(ws2.join("lib.rs"), "pub fn beta() {}\n").expect("write beta lib");
+
+    let prefs_store = PreferencesStore::with_path(root.join("preferences.json"));
+    prefs_store
+        .save(&Preferences {
+            workspaces: vec![
+                WorkspaceEntry::from_path(&ws1),
+                WorkspaceEntry::from_path(&ws2),
+            ],
+            ..Preferences::default()
+        })
+        .expect("seed workspaces");
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: prefs_store.clone(),
+        initial_workspace: None,
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: Some(root.join("pi-agent")),
+    })
+    .await
+    .expect("start runtime");
+
+    // Boot automatically indexes active workspace files.
+    let files_ev = recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::WorkspaceFilesLoaded { files, .. } if !files.is_empty()),
+    )
+    .await;
+    match files_ev {
+        UiEvent::WorkspaceFilesLoaded { files, .. } => {
+            assert!(files.iter().any(|f| f.rel_path.ends_with("main.rs")));
+        }
+        _ => unreachable!(),
+    }
+
+    // Explicit ListWorkspaceFiles for ws2 returns ws2's files.
+    handle
+        .cmd_tx
+        .send(UiCommand::ListWorkspaceFiles {
+            workspace_path: Some(ws2.clone()),
+        })
+        .expect("list ws2 files");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::WorkspaceFilesLoaded { workspace_path, files }
+                if workspace_path == &ws2 && files.iter().any(|f| f.rel_path == "lib.rs")
+        )
+    })
+    .await;
+
+    // Remove first workspace and confirm persistence & active workspace fallback.
+    let first_ws_id = handle.initial_state.workspaces[0].id.clone();
+    handle
+        .cmd_tx
+        .send(UiCommand::RemoveWorkspace {
+            workspace_id: first_ws_id,
+        })
+        .expect("remove ws1");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(state)
+                if state.workspaces.len() == 1 && state.workspaces[0].path == ws2
+        )
+    })
+    .await;
+
+    let reloaded = prefs_store.load().expect("reload prefs after remove");
+    assert_eq!(reloaded.workspaces.len(), 1);
+    assert_eq!(reloaded.workspaces[0].path, ws2);
+
+    handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn runtime_historical_sessions_list_resume_auto_title_rename_and_pin() {
+    let root = temp_dir_for_test("history-title-pin");
+    let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let prefs_store = PreferencesStore::with_path(root.join("preferences.json"));
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: prefs_store.clone(),
+        initial_workspace: Some(root.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: Some(root.join("pi-agent")),
+    })
+    .await
+    .expect("start runtime");
+
+    let mock_pi = MockDriver::new(HarnessKind::Pi);
+    let hist_entry = HistoricalSessionEntry {
+        id: SessionId::new("hist-pi-42"),
+        harness: HarnessKind::Pi,
+        workspace: canonical_root.clone(),
+        title: "Refactor Diff Engine".to_owned(),
+        updated_at: Utc::now(),
+        message_count: 6,
+        storage_path: Some(root.join("hist-42.jsonl")),
+        model_id: Some("claude-sonnet-4-5".to_owned()),
+    };
+    mock_pi.historical.lock().push(hist_entry.clone());
+    handle.controller.register_driver(mock_pi.clone()).await;
+
+    // 1. ListHistoricalSessions aggregates and returns entries.
+    handle
+        .cmd_tx
+        .send(UiCommand::ListHistoricalSessions {
+            workspace_path: Some(canonical_root.clone()),
+        })
+        .expect("list historical sessions");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::HistoricalSessionsLoaded(entries)
+                if entries.len() == 1 && entries[0].id == SessionId::new("hist-pi-42")
+        )
+    })
+    .await;
+
+    // 2. ResumeHistoricalSession hydrates snapshot, selects session, and loads tree.
+    handle
+        .cmd_tx
+        .send(UiCommand::ResumeHistoricalSession { entry: hist_entry })
+        .expect("resume historical session");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(state)
+                if state.active_session_id.as_ref() == Some(&SessionId::new("hist-pi-42"))
+                    && state.active_session().is_some_and(|s| s.entries.len() == 1)
+        )
+    })
+    .await;
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::SessionTreeLoaded { session_id, .. }
+                if session_id == &SessionId::new("hist-pi-42")
+        )
+    })
+    .await;
+
+    // 3. New session with generic default title auto-titles on first SendPrompt + records recent model.
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::Pi,
+            workspace_path: Some(canonical_root.clone()),
+            title: None,
+            provider: Some("anthropic".to_owned()),
+            model_id: Some("claude-sonnet-4-5".to_owned()),
+            thinking_level: None,
+        })
+        .expect("create default-titled session");
+    let new_sid = match recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::StateUpdated(s) if s.sessions.len() == 2),
+    )
+    .await
+    {
+        UiEvent::StateUpdated(s) => s.active_session_id.clone().expect("active sid"),
+        _ => unreachable!(),
+    };
+
+    handle
+        .cmd_tx
+        .send(UiCommand::SendPrompt {
+            session_id: new_sid.clone(),
+            request: PromptRequest {
+                message: "Fix PTY resize jitter on macOS".to_owned(),
+                mode: PromptMode::Normal,
+                attachments: Vec::new(),
+                desktop_context: None,
+            },
+        })
+        .expect("send first prompt");
+
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(state)
+                if state.session(&new_sid).is_some_and(|s| s.summary.title == "Fix PTY resize jitter on macOS")
+        )
+    })
+    .await;
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::PreferencesUpdated(prefs)
+                if prefs.recent_models.iter().any(|m| m.provider == "anthropic" && m.model_id == "claude-sonnet-4-5")
+        )
+    })
+    .await;
+
+    // 4. Explicit RenameSession updates AppStateStore and invokes driver.rename_session.
+    handle
+        .cmd_tx
+        .send(UiCommand::RenameSession {
+            session_id: new_sid.clone(),
+            title: "PTY Polish".to_owned(),
+        })
+        .expect("rename session");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(state)
+                if state.session(&new_sid).is_some_and(|s| s.summary.title == "PTY Polish")
+        )
+    })
+    .await;
+    assert_eq!(
+        mock_pi.renamed.lock().as_slice(),
+        &[(new_sid.clone(), "PTY Polish".to_owned())]
+    );
+
+    // 5. TogglePinSession toggles pinned state on the session summary.
+    handle
+        .cmd_tx
+        .send(UiCommand::TogglePinSession {
+            session_id: new_sid.clone(),
+        })
+        .expect("pin session");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(state)
+                if state.session(&new_sid).is_some_and(|s| s.summary.is_pinned)
+        )
+    })
+    .await;
+
+    handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn runtime_preferences_default_model_thinking_custom_harness_and_window_size() {
+    let root = temp_dir_for_test("prefs-upgrade");
+    let prefs_store = PreferencesStore::with_path(root.join("preferences.json"));
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: prefs_store.clone(),
+        initial_workspace: Some(root.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: Some(root.join("pi-agent")),
+    })
+    .await
+    .expect("start runtime");
+
+    let mock_pi = MockDriver::new(HarnessKind::Pi);
+    handle.controller.register_driver(mock_pi.clone()).await;
+
+    // UpdatePreferences with language, send_on_enter, default_models (with thinking_level), and custom_harnesses.
+    let mut updated = Preferences {
+        theme_mode: ThemePreference::System,
+        language: LanguagePreference::ZhCn,
+        send_on_enter: false,
+        approval_mode: ApprovalModePreset::AutoEdit,
+        window_size: Some((1520.0, 940.0)),
+        ..Preferences::default()
+    };
+    updated.set_default_model(
+        &HarnessKind::Pi,
+        Some(
+            ModelSelection::new("anthropic", "claude-opus-4-5")
+                .with_thinking_level(Some(ThinkingLevel::High)),
+        ),
+    );
+    updated.custom_harnesses.insert(
+        "acp".to_owned(),
+        CustomHarnessConfig {
+            command: PathBuf::from("/nonexistent/custom-acp"),
+            args: vec!["--acp".to_owned()],
+            enabled: false,
+        },
+    );
+
+    handle
+        .cmd_tx
+        .send(UiCommand::UpdatePreferences(Box::new(updated)))
+        .expect("send update preferences");
+
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::PreferencesUpdated(p)
+                if p.language == LanguagePreference::ZhCn && !p.send_on_enter
+        )
+    })
+    .await;
+
+    let saved = prefs_store.load().expect("reload updated prefs");
+    assert_eq!(saved.language, LanguagePreference::ZhCn);
+    assert!(!saved.send_on_enter);
+    assert_eq!(saved.window_size, Some((1520.0, 940.0)));
+    assert_eq!(
+        saved
+            .default_model_for(&HarnessKind::Pi)
+            .map(|m| m.model_id.as_str()),
+        Some("claude-opus-4-5")
+    );
+    assert!(saved.custom_harnesses.contains_key("acp"));
+
+    // CreateSession without explicit provider/model_id automatically applies configured default model & thinking level!
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::Pi,
+            workspace_path: Some(root.clone()),
+            title: None,
+            provider: None,
+            model_id: None,
+            thinking_level: None,
+        })
+        .expect("create session with default model");
+
+    let created_sid = match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(s)
+                if s.active_session().is_some_and(|sess| {
+                    sess.summary.provider.as_deref() == Some("anthropic")
+                        && sess.summary.model_id.as_deref() == Some("claude-opus-4-5")
+                        && sess.summary.thinking_level == ThinkingLevel::High
+                        && sess.summary.approval_mode == ApprovalModePreset::AutoEdit
+                })
+        )
+    })
+    .await
+    {
+        UiEvent::StateUpdated(s) => s.active_session_id.clone().expect("active sid"),
+        _ => unreachable!(),
+    };
+    assert!(
+        mock_pi
+            .thinking_levels
+            .lock()
+            .iter()
+            .any(|(sid, lvl)| sid == &created_sid && *lvl == ThinkingLevel::High)
+    );
+
+    // TestHarnessCommand reports failure cleanly for a missing binary.
+    handle
+        .cmd_tx
+        .send(UiCommand::TestHarnessCommand {
+            harness_slug: "acp".to_owned(),
+            command: root.join("definitely-missing-binary"),
+            args: vec!["--version".to_owned()],
+        })
+        .expect("test missing harness command");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::HarnessTestCompleted { harness_slug, ok, .. }
+                if harness_slug == "acp" && !ok
+        )
+    })
+    .await;
+
+    // RuntimeController::persist_window_size atomically updates persisted window_size.
+    handle.controller.persist_window_size(1440.0, 900.0).await;
+    assert_eq!(
+        prefs_store.load().expect("reload window size").window_size,
+        Some((1440.0, 900.0))
+    );
+
+    handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn runtime_approval_mode_supported_unsupported_and_dismiss_error() {
+    let root = temp_dir_for_test("approval-error");
+    let prefs_store = PreferencesStore::with_path(root.join("preferences.json"));
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: prefs_store,
+        initial_workspace: Some(root.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: Some(root.join("pi-agent")),
+    })
+    .await
+    .expect("start runtime");
+
+    let supported_driver = MockDriver::new(HarnessKind::DeepSeekHarness);
+    let unsupported_driver = MockDriver::without_approval_mode_support(HarnessKind::Pi);
+    handle
+        .controller
+        .register_driver(supported_driver.clone())
+        .await;
+    handle
+        .controller
+        .register_driver(unsupported_driver.clone())
+        .await;
+
+    // Create supported DSH session and switch approval mode.
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::DeepSeekHarness,
+            workspace_path: Some(root.clone()),
+            title: Some("DSH Mode Test".to_owned()),
+            provider: None,
+            model_id: None,
+            thinking_level: None,
+        })
+        .expect("create dsh session");
+    let dsh_sid = match recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::StateUpdated(s) if s.sessions.len() == 1),
+    )
+    .await
+    {
+        UiEvent::StateUpdated(s) => s.sessions[0].summary.id.clone(),
+        _ => unreachable!(),
+    };
+
+    handle
+        .cmd_tx
+        .send(UiCommand::SetApprovalMode {
+            session_id: dsh_sid.clone(),
+            mode: ApprovalModePreset::ReadOnly,
+        })
+        .expect("set dsh approval mode");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(s)
+                if s.session(&dsh_sid).is_some_and(|st| st.summary.approval_mode == ApprovalModePreset::ReadOnly)
+        )
+    })
+    .await;
+    assert_eq!(
+        supported_driver.approval_modes.lock().as_slice(),
+        &[(dsh_sid.clone(), ApprovalModePreset::ReadOnly)]
+    );
+
+    // Create unsupported Pi session: SetApprovalMode emits honest Warning toast.
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::Pi,
+            workspace_path: Some(root.clone()),
+            title: Some("Pi Unsupported Mode".to_owned()),
+            provider: None,
+            model_id: None,
+            thinking_level: None,
+        })
+        .expect("create pi session");
+    let pi_sid = match recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::StateUpdated(s) if s.sessions.len() == 2),
+    )
+    .await
+    {
+        UiEvent::StateUpdated(s) => s.active_session_id.clone().expect("pi sid"),
+        _ => unreachable!(),
+    };
+
+    handle
+        .cmd_tx
+        .send(UiCommand::SetApprovalMode {
+            session_id: pi_sid.clone(),
+            mode: ApprovalModePreset::FullAuto,
+        })
+        .expect("set unsupported approval mode");
+    recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::ToastNotification(t) if t.level == ToastLevel::Warning),
+    )
+    .await;
+    // M2: Unsupported SetApprovalMode MUST NOT optimistically mutate session approval_mode.
+    assert_eq!(
+        handle
+            .state_store
+            .read(|s| s.session(&pi_sid).map(|st| st.summary.approval_mode)),
+        Some(ApprovalModePreset::Ask)
+    );
+    // H7: Supported driver can switch back to Ask from ReadOnly cleanly.
+    handle
+        .cmd_tx
+        .send(UiCommand::SetApprovalMode {
+            session_id: dsh_sid.clone(),
+            mode: ApprovalModePreset::Ask,
+        })
+        .expect("switch dsh back to ask");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(s)
+                if s.session(&dsh_sid)
+                    .is_some_and(|st| st.summary.approval_mode == ApprovalModePreset::Ask)
+        )
+    })
+    .await;
+
+    // Emit an error event on Pi session, then verify DismissSessionError clears error_banner.
+    unsupported_driver.emit(
+        &pi_sid,
+        HarnessEventKind::Error {
+            code: "auth_failed".to_owned(),
+            message: "Invalid API key".to_owned(),
+            recoverable: true,
+        },
+    );
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::HarnessEventReceived(ev)
+                if matches!(ev.kind, HarnessEventKind::Error { .. })
+        )
+    })
+    .await;
+    assert!(handle.state_store.read(|s| {
+        s.session(&pi_sid)
+            .and_then(|st| st.error_banner.as_ref())
+            .is_some()
+    }));
+
+    handle
+        .cmd_tx
+        .send(UiCommand::DismissSessionError {
+            session_id: pi_sid.clone(),
+        })
+        .expect("dismiss error");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(s)
+                if s.session(&pi_sid).is_some_and(|st| st.error_banner.is_none())
+        )
+    })
+    .await;
+
+    handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn runtime_prevents_stale_preferences_clobber_applies_pre_session_thinking_and_localizes_toasts()
+ {
+    let root = temp_dir_for_test("h1-h5-m1");
+    let ws1 = root.join("ws-one");
+    let ws2 = root.join("ws-two");
+    std::fs::create_dir_all(&ws1).expect("create ws1");
+    std::fs::create_dir_all(&ws2).expect("create ws2");
+    let prefs_store = PreferencesStore::with_path(root.join("preferences.json"));
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: prefs_store.clone(),
+        initial_workspace: Some(ws1.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: Some(root.join("pi-agent")),
+    })
+    .await
+    .expect("start runtime");
+
+    let stale_ui_snapshot = handle.initial_preferences.clone();
+    assert_eq!(stale_ui_snapshot.workspaces.len(), 1);
+
+    // 1. Add ws2 via runtime -> emits PreferencesUpdated with 2 workspaces.
+    handle
+        .cmd_tx
+        .send(UiCommand::AddWorkspace { path: ws2.clone() })
+        .expect("add ws2");
+    recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::PreferencesUpdated(p) if p.workspaces.len() == 2),
+    )
+    .await;
+
+    // Record live window size + MRU model via SetModel on a mock driver.
+    handle.controller.update_window_size(1440.0, 900.0);
+    let pi_driver = MockDriver::new(HarnessKind::Pi);
+    handle.controller.register_driver(pi_driver.clone()).await;
+
+    // 2. H5: CreateSession with explicit pre-session thinking_level applies XHigh immediately.
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::Pi,
+            workspace_path: Some(ws2.clone()),
+            title: Some("Pre-Session Thinking".to_owned()),
+            provider: Some("anthropic".to_owned()),
+            model_id: Some("claude-sonnet-4-5".to_owned()),
+            thinking_level: Some(ThinkingLevel::XHigh),
+        })
+        .expect("create session with explicit thinking");
+    let sid = match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::StateUpdated(s)
+                if s.active_session()
+                    .is_some_and(|sess| sess.summary.thinking_level == ThinkingLevel::XHigh)
+        )
+    })
+    .await
+    {
+        UiEvent::StateUpdated(s) => s.active_session_id.clone().expect("sid"),
+        _ => unreachable!(),
+    };
+
+    handle
+        .cmd_tx
+        .send(UiCommand::SetModel {
+            session_id: sid.clone(),
+            provider: "openai".to_owned(),
+            model_id: "gpt-5".to_owned(),
+        })
+        .expect("set model");
+    recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::PreferencesUpdated(p)
+                if p.recent_models.iter().any(|m| m.model_id == "gpt-5")
+        )
+    })
+    .await;
+
+    // 3. H1: Sending a stale Preferences snapshot (with only 1 workspace, a FULL 8-entry stale
+    // recent_models list missing backend-recorded `gpt-5`, AND a stale non-None window_size
+    // `1200x800` from before a resize) to switch language to ZhCn MUST NOT wipe ws2, evict
+    // `gpt-5` past the 8-item MRU cap, or clobber live runtime window_size `1440x900`!
+    let mut stale_lang_update = stale_ui_snapshot;
+    stale_lang_update.language = LanguagePreference::ZhCn;
+    stale_lang_update.window_size = Some((1200.0, 800.0));
+    stale_lang_update.recent_models = (0..8)
+        .map(|i| ModelSelection::new("anthropic", format!("stale-model-{i}")))
+        .collect();
+    handle
+        .cmd_tx
+        .send(UiCommand::UpdatePreferences(Box::new(stale_lang_update)))
+        .expect("send stale update prefs");
+
+    let synced_prefs = match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::PreferencesUpdated(p) if p.language == LanguagePreference::ZhCn
+        )
+    })
+    .await
+    {
+        UiEvent::PreferencesUpdated(p) => *p,
+        _ => unreachable!(),
+    };
+    assert_eq!(
+        synced_prefs.workspaces.len(),
+        2,
+        "stale UpdatePreferences must not wipe workspaces"
+    );
+    assert_eq!(
+        synced_prefs
+            .recent_models
+            .first()
+            .map(|m| m.model_id.as_str()),
+        Some("gpt-5"),
+        "stale 8-entry UpdatePreferences must preserve backend MRU head without eviction"
+    );
+    assert_eq!(
+        synced_prefs.window_size,
+        Some((1440.0, 900.0)),
+        "stale non-None window_size in UpdatePreferences must never clobber live runtime window_size"
+    );
+
+    // 4. M1: With language = ZhCn, runtime toasts emit Chinese copy!
+    handle
+        .cmd_tx
+        .send(UiCommand::AddWorkspace {
+            path: root.join("nonexistent-dir"),
+        })
+        .expect("add missing dir");
+    let toast = match recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::ToastNotification(t) if t.level == ToastLevel::Warning),
+    )
+    .await
+    {
+        UiEvent::ToastNotification(t) => t,
+        _ => unreachable!(),
+    };
+    assert_eq!(toast.title, "工作区目录不存在");
+
+    handle.controller.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);
 }

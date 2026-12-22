@@ -1,5 +1,6 @@
 //! Asynchronous desktop runtime (`AppRuntime`) bridging `CockpitView`, `AppStateStore`,
-//! `PreferencesStore`, `DesktopBridgeServer`, Git/workspace helpers, and multi-harness drivers.
+//! `PreferencesStore`, `DesktopBridgeServer`, Git/workspace helpers, provider catalog, and
+//! multi-harness drivers.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -8,19 +9,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use amazme_core::{
-    AppState, AppStateStore, ApprovalDecision, BridgeAction, CoreError, CreateSessionRequest,
-    DesktopContext, DiffFile, DiscoveredHarness, HarnessDriver, HarnessEvent, HarnessEventKind,
-    HarnessKind, HarnessProtocol, Preferences, PreferencesStore, PromptRequest, SessionId,
-    SessionStatus, ThemePreference, ThinkingLevel, ToolKind, WorkspaceEntry,
+    AppState, AppStateStore, ApprovalDecision, ApprovalModePreset, BridgeAction, CoreError,
+    CreateSessionRequest, DesktopContext, DiffFile, DiscoveredHarness, HarnessDriver, HarnessEvent,
+    HarnessEventKind, HarnessKind, HarnessProtocol, HistoricalSessionEntry, ModelCatalogEntry,
+    ModelSelection, Preferences, PreferencesStore, PromptRequest, ProviderSummary,
+    ProviderUpdateRequest, ResolvedLocale, SessionId, SessionStatus, ThemePreference,
+    ThinkingLevel, ToolKind, WorkspaceEntry, WorkspaceFileItem,
 };
 use amazme_harness::{
     AcpConfig, AcpDriver, BridgeEnv, DEFAULT_MAX_FILE_BYTES, DesktopBridgeServer, DshConfig,
     DshDriver, HarnessRegistry, PiRpcConfig, PiRpcDriver, current_branch,
-    discover_harnesses_async_with_custom, format_explicit_desktop_context, read_workspace_file,
-    workspace_git_diff,
+    discover_harnesses_async_with_configs, format_explicit_desktop_context, list_workspace_files,
+    load_provider_summaries, load_stateless_model_catalog, read_workspace_file,
+    test_harness_command, update_provider_config, workspace_git_diff,
 };
 use amazme_ui::{
     FilePreview, ModelOption, ToastLevel, ToastNotification, UiCommand, UiCommandSender, UiEvent,
+    format_discovered_harnesses, format_harness_resume_unavailable, format_harness_unavailable,
+    format_provider_saved, format_session_start_failed, resolve_locale, strings,
 };
 use anyhow::{Context as _, Result};
 use chrono::Utc;
@@ -31,6 +37,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_WORKSPACE_FILES: usize = 4_000;
 
 /// Configuration for starting an [`AppRuntime`] instance.
 #[derive(Debug, Clone)]
@@ -42,6 +49,8 @@ pub struct AppRuntimeConfig {
     pub auto_discover: bool,
     /// Whether to start the local loopback [`DesktopBridgeServer`].
     pub start_bridge: bool,
+    /// Optional override for Pi's agent configuration directory (defaults to `~/.pi/agent`).
+    pub pi_agent_dir: Option<PathBuf>,
 }
 
 impl AppRuntimeConfig {
@@ -65,6 +74,7 @@ impl AppRuntimeConfig {
             initial_workspace,
             auto_discover: true,
             start_bridge: true,
+            pi_agent_dir: None,
         }
     }
 }
@@ -82,7 +92,7 @@ pub struct AppRuntimeHandle {
     pub controller: RuntimeController,
 }
 
-/// Cloneable control handle for registering custom drivers and triggering graceful shutdown.
+/// Cloneable control handle for registering custom drivers, persisting window size, and shutdown.
 #[derive(Clone)]
 pub struct RuntimeController {
     internal_tx: mpsc::UnboundedSender<InternalMessage>,
@@ -102,6 +112,31 @@ impl RuntimeController {
             .is_ok()
         {
             let _ = ack_rx.await;
+        }
+    }
+
+    /// Record the latest desktop window size in memory without blocking the UI thread.
+    pub fn update_window_size(&self, width: f32, height: f32) {
+        let _ = self.internal_tx.send(InternalMessage::UpdateWindowSize {
+            width,
+            height,
+            persist_ack: None,
+        });
+    }
+
+    /// Atomically persist the desktop window size into `PreferencesStore` and wait for completion.
+    pub async fn persist_window_size(&self, width: f32, height: f32) {
+        let (ack_tx, ack_rx) = oneshot::channel();
+        if self
+            .internal_tx
+            .send(InternalMessage::UpdateWindowSize {
+                width,
+                height,
+                persist_ack: Some(ack_tx),
+            })
+            .is_ok()
+        {
+            let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, ack_rx).await;
         }
     }
 
@@ -147,6 +182,10 @@ impl DriverCloser {
     }
 
     async fn fetch_available_models(&self, session_id: &SessionId) -> Vec<ModelOption> {
+        let rich = self.as_trait().list_models().await.unwrap_or_default();
+        if !rich.is_empty() {
+            return rich.iter().map(ModelOption::from).collect();
+        }
         let raw = match self {
             Self::Pi(d) => d.get_available_models(session_id).await.unwrap_or_default(),
             Self::Dsh(d) => d.available_models(session_id).await,
@@ -227,9 +266,29 @@ enum InternalMessage {
         branch: Option<String>,
         files: Vec<DiffFile>,
     },
+    WorkspaceFilesReady {
+        workspace_path: PathBuf,
+        files: Vec<WorkspaceFileItem>,
+    },
+    HistoricalSessionsReady(Vec<HistoricalSessionEntry>),
+    ProvidersAndCatalogReady {
+        providers: Vec<ProviderSummary>,
+        catalog: Vec<ModelCatalogEntry>,
+        toast: Option<(ToastLevel, String, Option<String>)>,
+    },
+    ModelsReady {
+        harness_slug: String,
+        session_id: Option<SessionId>,
+        catalog: Vec<ModelCatalogEntry>,
+    },
     RegisterDriver {
         driver: Arc<dyn HarnessDriver>,
         ack: oneshot::Sender<()>,
+    },
+    UpdateWindowSize {
+        width: f32,
+        height: f32,
+        persist_ack: Option<oneshot::Sender<()>>,
     },
     Shutdown(oneshot::Sender<()>),
 }
@@ -243,6 +302,8 @@ struct RegisteredDriver {
 pub struct AppRuntime {
     prefs_store: PreferencesStore,
     prefs: Preferences,
+    pi_agent_dir: Option<PathBuf>,
+    runtime_window_size: Option<(f32, f32)>,
     state_store: AppStateStore,
     desktop_context: Arc<RwLock<DesktopContext>>,
     bridge_server: Option<DesktopBridgeServer>,
@@ -273,6 +334,21 @@ impl AppRuntime {
         }
 
         let state_store = AppStateStore::from_preferences(&prefs);
+
+        // Immediately hydrate sanitized provider summaries and stateless model catalog
+        // so the composer model selector works even before any session is created.
+        let pi_dir_for_boot = config.pi_agent_dir.clone();
+        let (providers, catalog) = tokio::task::spawn_blocking(move || {
+            let providers = load_provider_summaries(pi_dir_for_boot.as_deref());
+            let catalog = load_stateless_model_catalog(pi_dir_for_boot.as_deref());
+            (providers, catalog)
+        })
+        .await
+        .unwrap_or_else(|_| (Vec::new(), Vec::new()));
+
+        state_store.set_providers(providers.clone());
+        state_store.set_harness_models("default", catalog.clone());
+
         let initial_desktop_context = state_store.read(|s| s.desktop_context.clone());
         let desktop_context = Arc::new(RwLock::new(initial_desktop_context));
 
@@ -302,9 +378,16 @@ impl AppRuntime {
         let initial_preferences = prefs.clone();
         let active_workspace_on_boot = initial_state.active_workspace().map(|w| w.path.clone());
 
+        // Emit authoritative boot preferences, sanitized providers, and stateless model catalog.
+        let _ = ui_event_tx.send(UiEvent::PreferencesUpdated(Box::new(prefs.clone())));
+        let _ = ui_event_tx.send(UiEvent::ProvidersLoaded(providers));
+        let _ = ui_event_tx.send(UiEvent::ModelCatalogLoaded(catalog));
+
         let mut runtime = Self {
             prefs_store: config.preferences_store,
             prefs,
+            pi_agent_dir: config.pi_agent_dir,
+            runtime_window_size: None,
             state_store: state_store.clone(),
             desktop_context: Arc::clone(&desktop_context),
             bridge_server,
@@ -324,7 +407,9 @@ impl AppRuntime {
             runtime.spawn_harness_discovery(false);
         }
         if let Some(ws_path) = active_workspace_on_boot {
-            runtime.spawn_git_diff_refresh(ws_path);
+            runtime.spawn_git_diff_refresh(ws_path.clone());
+            runtime.spawn_workspace_files_refresh(ws_path.clone());
+            runtime.spawn_historical_sessions_refresh(Some(ws_path));
         }
 
         let join_handle = tokio::spawn(async move {
@@ -389,9 +474,43 @@ impl AppRuntime {
                         Some(InternalMessage::GitDiffReady { workspace_path, branch, files }) => {
                             self.apply_git_diff_result(workspace_path, branch, files);
                         }
+                        Some(InternalMessage::WorkspaceFilesReady { workspace_path, files }) => {
+                            self.apply_workspace_files_result(workspace_path, files);
+                        }
+                        Some(InternalMessage::HistoricalSessionsReady(entries)) => {
+                            self.state_store.set_historical_sessions(entries.clone());
+                            self.emit_ui(UiEvent::HistoricalSessionsLoaded(entries));
+                        }
+                        Some(InternalMessage::ProvidersAndCatalogReady { providers, catalog, toast }) => {
+                            self.state_store.set_providers(providers.clone());
+                            self.state_store.set_harness_models("default", catalog.clone());
+                            self.emit_ui(UiEvent::ProvidersLoaded(providers));
+                            self.emit_ui(UiEvent::ModelCatalogLoaded(catalog));
+                            if let Some((level, title, body)) = toast {
+                                self.emit_toast(level, title, body);
+                            }
+                        }
+                        Some(InternalMessage::ModelsReady { harness_slug, session_id, catalog }) => {
+                            self.state_store.set_harness_models(harness_slug, catalog.clone());
+                            let options: Vec<ModelOption> = catalog.iter().map(ModelOption::from).collect();
+                            self.emit_ui(UiEvent::ModelCatalogLoaded(catalog));
+                            self.emit_ui(UiEvent::AvailableModelsLoaded {
+                                session_id,
+                                models: options,
+                            });
+                        }
                         Some(InternalMessage::RegisterDriver { driver, ack }) => {
                             self.register_custom_driver(driver);
                             let _ = ack.send(());
+                        }
+                        Some(InternalMessage::UpdateWindowSize { width, height, persist_ack }) => {
+                            self.runtime_window_size = Some((width, height));
+                            self.prefs.window_size = Some((width, height));
+                            self.prefs = self.prefs.clone().sanitized();
+                            if let Some(ack) = persist_ack {
+                                self.save_preferences();
+                                let _ = ack.send(());
+                            }
                         }
                         Some(InternalMessage::Shutdown(ack)) => {
                             shutdown_ack = Some(ack);
@@ -426,6 +545,14 @@ impl AppRuntime {
         }));
     }
 
+    fn current_locale(&self) -> ResolvedLocale {
+        resolve_locale(self.prefs.language)
+    }
+
+    fn emit_preferences_updated(&self) {
+        self.emit_ui(UiEvent::PreferencesUpdated(Box::new(self.prefs.clone())));
+    }
+
     fn sync_bridge_context(&self) {
         let latest = self.state_store.read(|s| s.desktop_context.clone());
         *self.desktop_context.write() = latest;
@@ -442,7 +569,6 @@ impl AppRuntime {
     }
 
     fn push_background_task(&mut self, handle: JoinHandle<()>) {
-        // M1: Prune finished background task handles so the Vec stays bounded.
         self.background_tasks.retain(|h| !h.is_finished());
         self.background_tasks.push(handle);
     }
@@ -451,6 +577,14 @@ impl AppRuntime {
         let id = self.next_driver_id;
         self.next_driver_id = self.next_driver_id.saturating_add(1);
         id
+    }
+
+    fn rebuild_registry(&mut self) {
+        let mut next = HarnessRegistry::new();
+        for reg in self.typed_drivers.values() {
+            next.register(reg.closer.as_trait());
+        }
+        self.registry = next;
     }
 
     fn ensure_driver_subscribed(&mut self, driver_id: u64, driver: &Arc<dyn HarnessDriver>) {
@@ -494,9 +628,9 @@ impl AppRuntime {
 
     fn spawn_harness_discovery(&mut self, notify_toast: bool) {
         let tx = self.internal_tx.clone();
-        let custom_paths = self.prefs.custom_harness_paths.clone();
+        let custom_configs = self.prefs.effective_custom_harnesses();
         let task = tokio::spawn(async move {
-            let discovered = discover_harnesses_async_with_custom(&custom_paths).await;
+            let discovered = discover_harnesses_async_with_configs(&custom_configs).await;
             let _ = tx.send(InternalMessage::HarnessesDiscovered {
                 discovered,
                 notify_toast,
@@ -519,8 +653,12 @@ impl AppRuntime {
 
         let available_count = discovered.iter().filter(|h| h.available).count();
 
-        // M1: Instantiate each discovered driver ONCE (no duplicate HarnessRegistry::from_discovered),
-        // preserving drivers hosting live sessions or registered custom drivers.
+        // Remove stale non-active, non-custom drivers so disabled or edited custom harnesses take effect cleanly.
+        self.typed_drivers.retain(|kind, reg| {
+            active_kinds.contains(kind) || matches!(reg.closer, DriverCloser::Custom(_))
+        });
+
+        // Instantiate each discovered driver ONCE, preserving drivers hosting live sessions or custom mocks.
         for item in &discovered {
             if !item.available || item.protocol == HarnessProtocol::Unknown {
                 continue;
@@ -541,9 +679,16 @@ impl AppRuntime {
 
             let closer = match item.protocol {
                 HarnessProtocol::PiRpc => {
+                    let extra_args = if item.args == ["--mode", "rpc"] {
+                        Vec::new()
+                    } else {
+                        item.args.clone()
+                    };
                     DriverCloser::Pi(Arc::new(PiRpcDriver::new(PiRpcConfig {
                         binary_path: command,
+                        extra_args,
                         bridge_env: bridge_env.clone(),
+                        pi_agent_dir: self.pi_agent_dir.clone(),
                         ..PiRpcConfig::default()
                     })))
                 }
@@ -567,7 +712,6 @@ impl AppRuntime {
             let driver_arc = closer.as_trait();
             let driver_id = self.alloc_driver_id();
             self.ensure_driver_subscribed(driver_id, &driver_arc);
-            self.registry.register(driver_arc);
             self.typed_drivers.insert(
                 item.kind.clone(),
                 RegisteredDriver {
@@ -577,13 +721,21 @@ impl AppRuntime {
             );
         }
 
+        self.rebuild_registry();
         self.state_store.set_discovered_harnesses(discovered);
         self.emit_state_snapshot();
 
+        // Populate historical sessions once drivers become available.
+        let active_ws = self
+            .state_store
+            .read(|s| s.active_workspace().map(|w| w.path.clone()));
+        self.spawn_historical_sessions_refresh(active_ws);
+
         if notify_toast {
+            let locale = self.current_locale();
             self.emit_toast(
                 ToastLevel::Info,
-                format!("Discovered {available_count} available harness(es)"),
+                format_discovered_harnesses(available_count, locale),
                 None,
             );
         }
@@ -632,6 +784,234 @@ impl AppRuntime {
         self.emit_state_snapshot();
     }
 
+    fn spawn_workspace_files_refresh(&mut self, workspace_path: PathBuf) {
+        let tx = self.internal_tx.clone();
+        let task = tokio::spawn(async move {
+            let files = list_workspace_files(&workspace_path, MAX_WORKSPACE_FILES)
+                .await
+                .unwrap_or_default();
+            let _ = tx.send(InternalMessage::WorkspaceFilesReady {
+                workspace_path,
+                files,
+            });
+        });
+        self.push_background_task(task);
+    }
+
+    fn apply_workspace_files_result(
+        &mut self,
+        workspace_path: PathBuf,
+        files: Vec<WorkspaceFileItem>,
+    ) {
+        let is_current = self.state_store.read(|s| {
+            s.active_workspace()
+                .is_none_or(|w| w.path == workspace_path)
+        });
+        if is_current {
+            self.state_store.set_workspace_files(files.clone());
+        }
+        self.emit_ui(UiEvent::WorkspaceFilesLoaded {
+            workspace_path,
+            files,
+        });
+    }
+
+    fn spawn_historical_sessions_refresh(&mut self, workspace_path: Option<PathBuf>) {
+        let filter_path = workspace_path
+            .or_else(|| {
+                self.state_store
+                    .read(|s| s.active_workspace().map(|w| w.path.clone()))
+            })
+            .unwrap_or_default();
+        let drivers: Vec<Arc<dyn HarnessDriver>> = self
+            .typed_drivers
+            .values()
+            .map(|r| r.closer.as_trait())
+            .collect();
+        let tx = self.internal_tx.clone();
+        let task = tokio::spawn(async move {
+            let futs = drivers.into_iter().map(|driver| {
+                let path = filter_path.clone();
+                async move {
+                    driver
+                        .list_historical_sessions(&path)
+                        .await
+                        .unwrap_or_default()
+                }
+            });
+            let nested = futures::future::join_all(futs).await;
+            let mut merged = Vec::new();
+            let mut seen: HashSet<(String, String)> = HashSet::new();
+            for list in nested {
+                for entry in list {
+                    let key = (
+                        entry.harness.slug().to_owned(),
+                        entry.id.as_str().to_owned(),
+                    );
+                    if seen.insert(key) {
+                        merged.push(entry);
+                    }
+                }
+            }
+            merged.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+            let _ = tx.send(InternalMessage::HistoricalSessionsReady(merged));
+        });
+        self.push_background_task(task);
+    }
+
+    fn spawn_providers_refresh(&mut self) {
+        let tx = self.internal_tx.clone();
+        let pi_dir = self.pi_agent_dir.clone();
+        let task = tokio::spawn(async move {
+            let (providers, catalog) = tokio::task::spawn_blocking(move || {
+                let providers = load_provider_summaries(pi_dir.as_deref());
+                let catalog = load_stateless_model_catalog(pi_dir.as_deref());
+                (providers, catalog)
+            })
+            .await
+            .unwrap_or_else(|_| (Vec::new(), Vec::new()));
+            let _ = tx.send(InternalMessage::ProvidersAndCatalogReady {
+                providers,
+                catalog,
+                toast: None,
+            });
+        });
+        self.push_background_task(task);
+    }
+
+    fn spawn_update_provider_config(&mut self, req: ProviderUpdateRequest) {
+        let tx = self.internal_tx.clone();
+        let ui_tx = self.ui_event_tx.clone();
+        let pi_dir = self.pi_agent_dir.clone();
+        let locale = self.current_locale();
+        let task = tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(move || {
+                let updated = update_provider_config(pi_dir.as_deref(), &req)?;
+                let providers = load_provider_summaries(pi_dir.as_deref());
+                let catalog = load_stateless_model_catalog(pi_dir.as_deref());
+                Ok::<_, CoreError>((updated, providers, catalog))
+            })
+            .await;
+
+            let t = strings(locale);
+            match result {
+                Ok(Ok((updated, providers, catalog))) => {
+                    let msg =
+                        format_provider_saved(&updated.display_name, updated.configured, locale);
+                    let _ = tx.send(InternalMessage::ProvidersAndCatalogReady {
+                        providers,
+                        catalog,
+                        toast: Some((ToastLevel::Success, msg, None)),
+                    });
+                }
+                Ok(Err(err)) => {
+                    let _ = ui_tx.send(UiEvent::ToastNotification(ToastNotification {
+                        id: Uuid::new_v4().to_string(),
+                        level: ToastLevel::Error,
+                        title: t.toast_provider_update_failed.to_owned(),
+                        body: Some(err.to_string()),
+                    }));
+                }
+                Err(err) => {
+                    let _ = ui_tx.send(UiEvent::ToastNotification(ToastNotification {
+                        id: Uuid::new_v4().to_string(),
+                        level: ToastLevel::Error,
+                        title: t.toast_provider_task_failed.to_owned(),
+                        body: Some(err.to_string()),
+                    }));
+                }
+            }
+        });
+        self.push_background_task(task);
+    }
+
+    fn spawn_test_harness_command(
+        &mut self,
+        harness_slug: String,
+        command: PathBuf,
+        args: Vec<String>,
+    ) {
+        let ui_tx = self.ui_event_tx.clone();
+        let expanded = expand_tilde(&command);
+        let task = tokio::spawn(async move {
+            match test_harness_command(&expanded, &args).await {
+                Ok(message) => {
+                    let _ = ui_tx.send(UiEvent::HarnessTestCompleted {
+                        harness_slug,
+                        ok: true,
+                        message,
+                    });
+                }
+                Err(err) => {
+                    let _ = ui_tx.send(UiEvent::HarnessTestCompleted {
+                        harness_slug,
+                        ok: false,
+                        message: err.to_string(),
+                    });
+                }
+            }
+        });
+        self.push_background_task(task);
+    }
+
+    fn spawn_list_available_models(&mut self, harness: Option<HarnessKind>) {
+        let tx = self.internal_tx.clone();
+        let pi_dir = self.pi_agent_dir.clone();
+        let active_session_id = self.state_store.read(|s| s.active_session_id.clone());
+
+        let (harness_slug, drivers): (String, Vec<Arc<dyn HarnessDriver>>) = match harness {
+            Some(ref kind) => {
+                let resolved = self
+                    .resolve_driver_for_kind(kind)
+                    .map(|(_, d)| vec![d])
+                    .unwrap_or_default();
+                (kind.slug().to_owned(), resolved)
+            }
+            None => {
+                let all = self
+                    .typed_drivers
+                    .values()
+                    .map(|r| r.closer.as_trait())
+                    .collect();
+                ("default".to_owned(), all)
+            }
+        };
+
+        let task = tokio::spawn(async move {
+            let mut merged: Vec<ModelCatalogEntry> = Vec::new();
+            let mut seen: HashSet<(String, String)> = HashSet::new();
+
+            let futs = drivers
+                .into_iter()
+                .map(|driver| async move { driver.list_models().await.unwrap_or_default() });
+            for list in futures::future::join_all(futs).await {
+                for entry in list {
+                    if seen.insert((entry.provider.clone(), entry.model_id.clone())) {
+                        merged.push(entry);
+                    }
+                }
+            }
+
+            let stateless = tokio::task::spawn_blocking(move || {
+                load_stateless_model_catalog(pi_dir.as_deref())
+            })
+            .await
+            .unwrap_or_default();
+            for entry in stateless {
+                if seen.insert((entry.provider.clone(), entry.model_id.clone())) {
+                    merged.push(entry);
+                }
+            }
+
+            let _ = tx.send(InternalMessage::ModelsReady {
+                harness_slug,
+                session_id: active_session_id,
+                catalog: merged,
+            });
+        });
+        self.push_background_task(task);
+    }
+
     fn handle_harness_event(&mut self, event: HarnessEvent) {
         let prev_status = self
             .state_store
@@ -662,7 +1042,7 @@ impl AppRuntime {
         self.sync_bridge_context();
         self.emit_ui(UiEvent::HarnessEventReceived(Box::new(event)));
 
-        // M10: Automatically refresh Git diff after file-mutating tools or turn completion.
+        // Automatically refresh Git diff after file-mutating tools or turn completion.
         if let Some(ws) = session_workspace
             && ws.is_dir()
         {
@@ -685,9 +1065,17 @@ impl AppRuntime {
                 title,
                 provider,
                 model_id,
+                thinking_level,
             } => {
-                self.handle_create_session(harness, workspace_path, title, provider, model_id)
-                    .await;
+                self.handle_create_session(
+                    harness,
+                    workspace_path,
+                    title,
+                    provider,
+                    model_id,
+                    thinking_level,
+                )
+                .await;
             }
             UiCommand::SelectSession { session_id } => {
                 self.state_store.select_session(&session_id);
@@ -697,6 +1085,19 @@ impl AppRuntime {
             UiCommand::CloseSession { session_id } => {
                 self.handle_close_session(&session_id).await;
             }
+            UiCommand::RenameSession { session_id, title } => {
+                self.handle_rename_session(session_id, title).await;
+            }
+            UiCommand::TogglePinSession { session_id } => {
+                self.state_store.toggle_pin_session(&session_id);
+                self.emit_state_snapshot();
+            }
+            UiCommand::ResumeHistoricalSession { entry } => {
+                self.handle_resume_historical_session(entry).await;
+            }
+            UiCommand::ListHistoricalSessions { workspace_path } => {
+                self.spawn_historical_sessions_refresh(workspace_path);
+            }
             UiCommand::SendPrompt {
                 session_id,
                 request,
@@ -705,6 +1106,10 @@ impl AppRuntime {
             }
             UiCommand::AbortSession { session_id } => {
                 self.handle_abort_session(&session_id).await;
+            }
+            UiCommand::DismissSessionError { session_id } => {
+                self.state_store.dismiss_error(&session_id);
+                self.emit_state_snapshot();
             }
             UiCommand::ResolveApproval {
                 session_id,
@@ -721,6 +1126,9 @@ impl AppRuntime {
             }
             UiCommand::SetThinkingLevel { session_id, level } => {
                 self.handle_set_thinking_level(session_id, level).await;
+            }
+            UiCommand::SetApprovalMode { session_id, mode } => {
+                self.handle_set_approval_mode(session_id, mode).await;
             }
             UiCommand::CompactSession {
                 session_id,
@@ -740,8 +1148,28 @@ impl AppRuntime {
             UiCommand::AddWorkspace { path } => {
                 self.handle_add_workspace(path);
             }
+            UiCommand::RemoveWorkspace { workspace_id } => {
+                self.handle_remove_workspace(&workspace_id);
+            }
             UiCommand::SelectWorkspace { path } => {
                 self.handle_select_workspace(path);
+            }
+            UiCommand::ListWorkspaceFiles { workspace_path } => {
+                let target = workspace_path.or_else(|| {
+                    self.state_store
+                        .read(|s| s.active_workspace().map(|w| w.path.clone()))
+                });
+                if let Some(dir) = target
+                    && dir.is_dir()
+                {
+                    self.spawn_workspace_files_refresh(dir);
+                } else {
+                    self.state_store.set_workspace_files(Vec::new());
+                    self.emit_ui(UiEvent::WorkspaceFilesLoaded {
+                        workspace_path: PathBuf::new(),
+                        files: Vec::new(),
+                    });
+                }
             }
             UiCommand::RefreshGitDiff { workspace_path } => {
                 let target = workspace_path.or_else(|| {
@@ -753,11 +1181,8 @@ impl AppRuntime {
                 {
                     self.spawn_git_diff_refresh(dir);
                 } else {
-                    self.emit_toast(
-                        ToastLevel::Warning,
-                        "No active workspace to inspect Git diff",
-                        None,
-                    );
+                    let t = strings(self.current_locale());
+                    self.emit_toast(ToastLevel::Warning, t.toast_no_workspace_diff, None);
                 }
             }
             UiCommand::ReadWorkspaceFile { path, line } => {
@@ -766,21 +1191,28 @@ impl AppRuntime {
             UiCommand::ToggleTheme { mode } => {
                 self.prefs.theme_mode = theme_mode_to_preference(mode);
                 self.save_preferences();
+                self.emit_preferences_updated();
                 self.emit_ui(UiEvent::ThemeChanged(mode));
             }
             UiCommand::UpdateLayout {
                 sidebar_width,
                 inspector_width,
+                sidebar_visible,
                 inspector_visible,
             } => {
                 self.prefs.sidebar_width = sidebar_width;
                 self.prefs.inspector_width = inspector_width;
+                self.prefs.sidebar_visible = sidebar_visible;
                 self.prefs.inspector_visible = inspector_visible;
                 self.prefs = self.prefs.clone().sanitized();
                 self.save_preferences();
+                self.emit_preferences_updated();
+            }
+            UiCommand::UpdatePreferences(new_prefs) => {
+                self.handle_update_preferences(*new_prefs);
             }
             UiCommand::UpdateDesktopContext(mut ctx) => {
-                // H4: Preserve/merge tracked `open_files` so incremental UI updates never clobber it.
+                // Preserve/merge tracked `open_files` so incremental UI updates never clobber it.
                 self.state_store.write(|state| {
                     let mut merged = state.desktop_context.open_files.clone();
                     for path in ctx.open_files {
@@ -799,6 +1231,22 @@ impl AppRuntime {
             UiCommand::RefreshHarnesses => {
                 self.spawn_harness_discovery(true);
             }
+            UiCommand::RefreshProviders => {
+                self.spawn_providers_refresh();
+            }
+            UiCommand::UpdateProviderConfig(req) => {
+                self.spawn_update_provider_config(req);
+            }
+            UiCommand::TestHarnessCommand {
+                harness_slug,
+                command,
+                args,
+            } => {
+                self.spawn_test_harness_command(harness_slug, command, args);
+            }
+            UiCommand::ListAvailableModels { harness } => {
+                self.spawn_list_available_models(harness);
+            }
         }
     }
 
@@ -809,7 +1257,7 @@ impl AppRuntime {
         if let Some(driver) = self.registry.get(requested) {
             return Some((requested.clone(), driver));
         }
-        // H11: If generic `HarnessKind::Acp` is requested, resolve to the first available ACP-protocol harness.
+        // If generic `HarnessKind::Acp` is requested, resolve to the first available ACP-protocol harness.
         if *requested == HarnessKind::Acp {
             let discovered = self.state_store.read(|s| s.discovered_harnesses.clone());
             for item in discovered {
@@ -829,14 +1277,17 @@ impl AppRuntime {
         harness: HarnessKind,
         workspace_path: Option<PathBuf>,
         title: Option<String>,
-        provider: Option<String>,
-        model_id: Option<String>,
+        mut provider: Option<String>,
+        mut model_id: Option<String>,
+        explicit_thinking: Option<ThinkingLevel>,
     ) {
+        let locale = self.current_locale();
+        let t = strings(locale);
         let Some((resolved_kind, driver)) = self.resolve_driver_for_kind(&harness) else {
             let hint = if harness == HarnessKind::Acp {
-                "Install an ACP agent (e.g., gemini, opencode, claude-agent-acp, codex-acp) or set `custom_harness_paths.acp` in preferences.json."
+                t.toast_acp_install_hint
             } else {
-                "Install the CLI binary and click Refresh in the sidebar."
+                t.toast_harness_install_hint
             };
             self.emit_ui(UiEvent::SessionCreationFailed {
                 harness: harness.clone(),
@@ -844,7 +1295,7 @@ impl AppRuntime {
             });
             self.emit_toast(
                 ToastLevel::Warning,
-                format!("{} is not installed or unavailable", harness.display_name()),
+                format_harness_unavailable(harness.display_name(), locale),
                 Some(hint.to_owned()),
             );
             return;
@@ -853,6 +1304,30 @@ impl AppRuntime {
         if let Some(reg) = self.typed_drivers.get(&resolved_kind) {
             let id = reg.id;
             self.ensure_driver_subscribed(id, &driver);
+        }
+
+        // Automatically apply configured per-harness default model and thinking level when omitted,
+        // while honoring an explicit pre-session thinking level chosen in the composer.
+        let configured_default = self
+            .prefs
+            .default_model_for(&resolved_kind)
+            .or_else(|| self.prefs.default_model_for(&harness))
+            .cloned();
+        let mut target_thinking: Option<ThinkingLevel> = explicit_thinking;
+        if provider.is_none() && model_id.is_none() {
+            if let Some(def) = &configured_default {
+                provider = Some(def.provider.clone());
+                model_id = Some(def.model_id.clone());
+                if target_thinking.is_none() {
+                    target_thinking = def.thinking_level;
+                }
+            }
+        } else if target_thinking.is_none()
+            && let Some(def) = &configured_default
+            && provider.as_deref() == Some(def.provider.as_str())
+            && model_id.as_deref() == Some(def.model_id.as_str())
+        {
+            target_thinking = def.thinking_level;
         }
 
         let resolved_workspace = workspace_path.or_else(|| {
@@ -865,6 +1340,7 @@ impl AppRuntime {
             parent_session_id: None,
             provider,
             model_id,
+            thinking_level: target_thinking,
             title,
         };
 
@@ -879,6 +1355,26 @@ impl AppRuntime {
                         .read(|s| s.desktop_context.git_branch.clone());
                 }
                 let session_id = summary.id.clone();
+
+                // Apply default thinking level if configured for this harness's default model.
+                if let Some(level) = target_thinking
+                    && summary.thinking_level != level
+                    && driver.set_thinking_level(&session_id, level).await.is_ok()
+                {
+                    summary.thinking_level = level;
+                }
+
+                // Best-effort propagate non-default approval policy preset when supported by driver.
+                let pref_approval_mode = self.prefs.approval_mode;
+                if pref_approval_mode != ApprovalModePreset::Ask
+                    && driver
+                        .set_approval_mode(&session_id, pref_approval_mode)
+                        .await
+                        .is_ok()
+                {
+                    summary.approval_mode = pref_approval_mode;
+                }
+
                 let caps = driver.capabilities();
                 self.session_drivers.insert(
                     session_id.clone(),
@@ -909,11 +1405,12 @@ impl AppRuntime {
                 }
                 if prefs_dirty {
                     self.save_preferences();
+                    self.emit_preferences_updated();
                 }
 
                 self.emit_state_snapshot();
 
-                // H8 & M10 & L2: Hydrate available models, session tree, and initial Pi stats.
+                // Hydrate available models, session tree, and initial Pi stats.
                 if let Some(reg) = self.typed_drivers.get(&resolved_kind) {
                     let models = reg.closer.fetch_available_models(&session_id).await;
                     if !models.is_empty() {
@@ -940,7 +1437,7 @@ impl AppRuntime {
                 });
                 self.emit_toast(
                     ToastLevel::Error,
-                    format!("Failed to start {} session", resolved_kind.display_name()),
+                    format_session_start_failed(resolved_kind.display_name(), locale),
                     Some(err_msg),
                 );
             }
@@ -960,25 +1457,163 @@ impl AppRuntime {
         self.emit_state_snapshot();
     }
 
+    async fn handle_rename_session(&mut self, session_id: SessionId, title: String) {
+        let trimmed = title.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.state_store.rename_session(&session_id, &trimmed);
+        if let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() {
+            match driver.rename_session(&session_id, &trimmed).await {
+                Ok(()) => {}
+                Err(CoreError::Unsupported { .. }) => {
+                    tracing::debug!(%session_id, "driver does not support remote session rename");
+                }
+                Err(err) => {
+                    tracing::warn!(?err, %session_id, "rename_session failed");
+                    let t = strings(self.current_locale());
+                    self.emit_toast(
+                        ToastLevel::Warning,
+                        t.toast_rename_sync_failed,
+                        Some(err.to_string()),
+                    );
+                }
+            }
+        }
+        self.sync_bridge_context();
+        self.emit_state_snapshot();
+    }
+
+    async fn handle_resume_historical_session(&mut self, entry: HistoricalSessionEntry) {
+        let locale = self.current_locale();
+        let t = strings(locale);
+        let Some((resolved_kind, driver)) = self.resolve_driver_for_kind(&entry.harness) else {
+            self.emit_toast(
+                ToastLevel::Warning,
+                format_harness_resume_unavailable(entry.harness.display_name(), locale),
+                None,
+            );
+            return;
+        };
+
+        if let Some(reg) = self.typed_drivers.get(&resolved_kind) {
+            let id = reg.id;
+            self.ensure_driver_subscribed(id, &driver);
+        }
+
+        match driver.resume_session(&entry).await {
+            Ok(mut snapshot) => {
+                if snapshot.summary.workspace_path.is_none()
+                    && !entry.workspace.as_os_str().is_empty()
+                {
+                    snapshot.summary.workspace_path = Some(entry.workspace.clone());
+                }
+                if snapshot.summary.title.trim().is_empty() && !entry.title.trim().is_empty() {
+                    snapshot.summary.title = entry.title.clone();
+                }
+                if snapshot.summary.git_branch.is_none() {
+                    let target_ws = snapshot
+                        .summary
+                        .workspace_path
+                        .as_deref()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .or_else(|| {
+                            (!entry.workspace.as_os_str().is_empty())
+                                .then_some(entry.workspace.as_path())
+                        });
+                    if let Some(ws) = target_ws {
+                        snapshot.summary.git_branch = current_branch(ws).await.ok().flatten();
+                    }
+                }
+                let session_id = snapshot.summary.id.clone();
+                let caps = driver.capabilities();
+
+                self.session_drivers.insert(
+                    session_id.clone(),
+                    (resolved_kind.clone(), Arc::clone(&driver)),
+                );
+                self.state_store.hydrate_session(snapshot);
+                self.state_store.select_session(&session_id);
+                self.sync_bridge_context();
+                self.emit_state_snapshot();
+
+                if let Some(reg) = self.typed_drivers.get(&resolved_kind) {
+                    let models = reg.closer.fetch_available_models(&session_id).await;
+                    if !models.is_empty() {
+                        self.emit_ui(UiEvent::AvailableModelsLoaded {
+                            session_id: Some(session_id.clone()),
+                            models,
+                        });
+                    }
+                    reg.closer.refresh_initial_stats(&session_id).await;
+                }
+                if caps.supports_tree
+                    && let Ok(tree) = driver.get_session_tree(&session_id).await
+                {
+                    self.state_store.set_session_tree(&session_id, tree.clone());
+                    self.emit_ui(UiEvent::SessionTreeLoaded { session_id, tree });
+                }
+            }
+            Err(err) => {
+                tracing::warn!(?err, session_id = %entry.id, "failed to resume historical session");
+                self.emit_toast(
+                    ToastLevel::Warning,
+                    t.toast_resume_failed,
+                    Some(err.to_string()),
+                );
+            }
+        }
+    }
+
     fn handle_send_prompt(&mut self, session_id: SessionId, request: PromptRequest) {
+        let locale = self.current_locale();
+        let t = strings(locale);
         let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() else {
             self.emit_toast(
                 ToastLevel::Error,
-                "Session is not connected to an active harness",
+                t.toast_session_disconnected,
                 Some(session_id.to_string()),
             );
             return;
         };
+
+        // Automatically replace generic session titles (e.g. "Pi Session") from the first prompt.
+        let raw_prompt = request.message.clone();
+        if self
+            .state_store
+            .auto_title_from_prompt(&session_id, &raw_prompt)
+        {
+            self.sync_bridge_context();
+            self.emit_state_snapshot();
+        }
+
+        // Record the active model in MRU recent_models preferences.
+        if let Some((provider, model_id, thinking)) = self.state_store.read(|s| {
+            s.session(&session_id).and_then(|st| {
+                let model_id = st.summary.model_id.clone()?;
+                let provider = st.summary.provider.clone().unwrap_or_default();
+                Some((provider, model_id, st.summary.thinking_level))
+            })
+        }) {
+            let sel = ModelSelection::new(provider, model_id).with_thinking_level(Some(thinking));
+            let prev = self.prefs.recent_models.clone();
+            self.prefs.record_recent_model(sel);
+            if self.prefs.recent_models != prev {
+                self.save_preferences();
+                self.emit_ui(UiEvent::PreferencesUpdated(Box::new(self.prefs.clone())));
+            }
+        }
 
         let prepared = prepare_prompt_request(request);
         let ui_tx = self.ui_event_tx.clone();
         let task = tokio::spawn(async move {
             if let Err(err) = driver.send_prompt(&session_id, prepared).await {
                 tracing::warn!(?err, %session_id, "send_prompt failed");
+                let t = strings(locale);
                 let _ = ui_tx.send(UiEvent::ToastNotification(ToastNotification {
                     id: Uuid::new_v4().to_string(),
                     level: ToastLevel::Error,
-                    title: "Prompt dispatch failed".to_owned(),
+                    title: t.toast_prompt_failed.to_owned(),
                     body: Some(err.to_string()),
                 }));
             }
@@ -992,9 +1627,10 @@ impl AppRuntime {
         };
         if let Err(err) = driver.abort(session_id).await {
             tracing::warn!(?err, %session_id, "abort_session failed");
+            let t = strings(self.current_locale());
             self.emit_toast(
                 ToastLevel::Warning,
-                "Failed to abort active turn",
+                t.toast_abort_failed,
                 Some(err.to_string()),
             );
         }
@@ -1005,6 +1641,7 @@ impl AppRuntime {
         fallback_session_id: SessionId,
         decision: ApprovalDecision,
     ) {
+        let t = strings(self.current_locale());
         // Resolve by `approval_id` in the authoritative `ApprovalInbox` so cross-session
         // approvals always route back to their true source session driver.
         let (target_session_id, resolved_decision) = self
@@ -1016,7 +1653,7 @@ impl AppRuntime {
             self.emit_state_snapshot();
             self.emit_toast(
                 ToastLevel::Warning,
-                "Source session for approval is no longer active",
+                t.toast_approval_session_inactive,
                 Some(target_session_id.to_string()),
             );
             return;
@@ -1029,7 +1666,7 @@ impl AppRuntime {
             tracing::warn!(?err, %target_session_id, "respond_approval failed");
             self.emit_toast(
                 ToastLevel::Error,
-                "Failed to deliver approval decision",
+                t.toast_approval_deliver_failed,
                 Some(err.to_string()),
             );
         }
@@ -1047,19 +1684,30 @@ impl AppRuntime {
         };
         match driver.set_model(&session_id, &provider, &model_id).await {
             Ok(()) => {
+                let mut thinking = None;
                 self.state_store.write(|state| {
                     if let Some(session) = state.session_mut(&session_id) {
                         session.summary.provider = Some(provider.clone());
                         session.summary.model_id = Some(model_id.clone());
+                        thinking = Some(session.summary.thinking_level);
                     }
                 });
+                let prev = self.prefs.recent_models.clone();
+                self.prefs.record_recent_model(
+                    ModelSelection::new(provider, model_id).with_thinking_level(thinking),
+                );
+                if self.prefs.recent_models != prev {
+                    self.save_preferences();
+                    self.emit_preferences_updated();
+                }
                 self.emit_state_snapshot();
             }
             Err(err) => {
                 tracing::debug!(?err, %session_id, "set_model unsupported or failed");
+                let t = strings(self.current_locale());
                 self.emit_toast(
                     ToastLevel::Warning,
-                    "Model switch rejected by harness",
+                    t.toast_model_switch_rejected,
                     Some(err.to_string()),
                 );
                 self.emit_state_snapshot();
@@ -1082,9 +1730,10 @@ impl AppRuntime {
             }
             Err(err) => {
                 tracing::debug!(?err, %session_id, "set_thinking_level unsupported or failed");
+                let t = strings(self.current_locale());
                 self.emit_toast(
                     ToastLevel::Warning,
-                    "Thinking level change unsupported by harness",
+                    t.toast_thinking_unsupported,
                     Some(err.to_string()),
                 );
                 self.emit_state_snapshot();
@@ -1092,20 +1741,52 @@ impl AppRuntime {
         }
     }
 
+    async fn handle_set_approval_mode(&mut self, session_id: SessionId, mode: ApprovalModePreset) {
+        let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() else {
+            self.emit_state_snapshot();
+            return;
+        };
+        let t = strings(self.current_locale());
+        match driver.set_approval_mode(&session_id, mode).await {
+            Ok(()) => {
+                self.state_store
+                    .set_session_approval_mode(&session_id, mode);
+            }
+            Err(CoreError::Unsupported { operation, .. }) => {
+                self.emit_toast(
+                    ToastLevel::Warning,
+                    t.toast_approval_mode_unsupported,
+                    Some(operation),
+                );
+            }
+            Err(err) => {
+                tracing::debug!(?err, %session_id, "set_approval_mode failed");
+                self.emit_toast(
+                    ToastLevel::Warning,
+                    t.toast_approval_mode_failed,
+                    Some(err.to_string()),
+                );
+            }
+        }
+        self.emit_state_snapshot();
+    }
+
     fn handle_compact_session(&mut self, session_id: SessionId, instructions: Option<String>) {
         let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() else {
             return;
         };
         let ui_tx = self.ui_event_tx.clone();
+        let locale = self.current_locale();
         let task = tokio::spawn(async move {
             if let Err(err) = driver
                 .compact_session(&session_id, instructions.as_deref())
                 .await
             {
+                let t = strings(locale);
                 let _ = ui_tx.send(UiEvent::ToastNotification(ToastNotification {
                     id: Uuid::new_v4().to_string(),
                     level: ToastLevel::Warning,
-                    title: "Context compaction failed".to_owned(),
+                    title: t.toast_compact_failed.to_owned(),
                     body: Some(err.to_string()),
                 }));
             }
@@ -1117,6 +1798,7 @@ impl AppRuntime {
         let Some((kind, driver)) = self.session_drivers.get(&session_id).cloned() else {
             return;
         };
+        let t = strings(self.current_locale());
         match driver.fork_session(&session_id, &entry_id).await {
             Ok(forked_summary) => {
                 let forked_id = forked_summary.id.clone();
@@ -1125,7 +1807,7 @@ impl AppRuntime {
                 self.state_store.upsert_session(forked_summary);
                 self.state_store.select_session(&forked_id);
 
-                // H7: Reload messages & session tree after fork so UI hydrates the forked branch cleanly.
+                // Reload messages & session tree after fork so UI hydrates the forked branch cleanly.
                 if let Ok(snapshot) = driver.load_session(&forked_id).await {
                     self.state_store.hydrate_session(snapshot);
                 }
@@ -1141,12 +1823,12 @@ impl AppRuntime {
 
                 self.sync_bridge_context();
                 self.emit_state_snapshot();
-                self.emit_toast(ToastLevel::Success, "Forked session branch", None);
+                self.emit_toast(ToastLevel::Success, t.toast_fork_succeeded, None);
             }
             Err(err) => {
                 self.emit_toast(
                     ToastLevel::Warning,
-                    "Session fork unavailable",
+                    t.toast_fork_failed,
                     Some(err.to_string()),
                 );
             }
@@ -1167,9 +1849,10 @@ impl AppRuntime {
             }
             Err(err) => {
                 tracing::debug!(?err, %session_id, "failed to load session tree");
+                let t = strings(self.current_locale());
                 self.emit_toast(
                     ToastLevel::Warning,
-                    "Failed to load session tree",
+                    t.toast_tree_load_failed,
                     Some(err.to_string()),
                 );
             }
@@ -1179,9 +1862,10 @@ impl AppRuntime {
     fn handle_add_workspace(&mut self, raw_path: PathBuf) {
         let expanded = expand_tilde(&raw_path);
         if !expanded.is_dir() {
+            let t = strings(self.current_locale());
             self.emit_toast(
                 ToastLevel::Warning,
-                "Workspace directory does not exist",
+                t.toast_workspace_missing,
                 Some(expanded.display().to_string()),
             );
             // Push authoritative state to revert any optimistic UI insertion.
@@ -1205,9 +1889,43 @@ impl AppRuntime {
 
         self.prefs.workspaces = self.state_store.read(|s| s.workspaces.clone());
         self.save_preferences();
+        self.emit_preferences_updated();
         self.sync_bridge_context();
         self.emit_state_snapshot();
-        self.spawn_git_diff_refresh(canonical);
+        self.spawn_git_diff_refresh(canonical.clone());
+        self.spawn_workspace_files_refresh(canonical.clone());
+        self.spawn_historical_sessions_refresh(Some(canonical));
+    }
+
+    fn handle_remove_workspace(&mut self, workspace_id: &str) {
+        let removed = self.state_store.remove_workspace(workspace_id);
+        if !removed {
+            return;
+        }
+        self.prefs.workspaces = self.state_store.read(|s| s.workspaces.clone());
+        self.save_preferences();
+        self.emit_preferences_updated();
+        self.sync_bridge_context();
+        self.emit_state_snapshot();
+
+        let next_ws = self
+            .state_store
+            .read(|s| s.active_workspace().map(|w| w.path.clone()));
+        if let Some(ws_path) = next_ws {
+            self.spawn_git_diff_refresh(ws_path.clone());
+            self.spawn_workspace_files_refresh(ws_path.clone());
+            self.spawn_historical_sessions_refresh(Some(ws_path));
+        } else {
+            self.emit_ui(UiEvent::GitDiffLoaded {
+                workspace_path: PathBuf::new(),
+                files: Vec::new(),
+            });
+            self.emit_ui(UiEvent::WorkspaceFilesLoaded {
+                workspace_path: PathBuf::new(),
+                files: Vec::new(),
+            });
+            self.spawn_historical_sessions_refresh(None);
+        }
     }
 
     fn handle_select_workspace(&mut self, path: PathBuf) {
@@ -1239,18 +1957,76 @@ impl AppRuntime {
         if let Some(ws_path) = selected_path {
             self.prefs.workspaces = self.state_store.read(|s| s.workspaces.clone());
             self.save_preferences();
+            self.emit_preferences_updated();
             self.sync_bridge_context();
             self.emit_state_snapshot();
-            self.spawn_git_diff_refresh(ws_path);
+            self.spawn_git_diff_refresh(ws_path.clone());
+            self.spawn_workspace_files_refresh(ws_path.clone());
+            self.spawn_historical_sessions_refresh(Some(ws_path));
+        }
+    }
+
+    fn handle_update_preferences(&mut self, incoming: Preferences) {
+        let old_custom = self.prefs.effective_custom_harnesses();
+        let prev_window_size = self.prefs.window_size;
+        let prev_recent = self.prefs.recent_models.clone();
+        let prev_default_harness = self.prefs.default_harness.clone();
+        let mut next = incoming.sanitized();
+
+        // Always preserve authoritative workspaces from AppStateStore so stale UI snapshots
+        // from Settings or popovers can never wipe added/selected or resurrect removed workspaces.
+        next.workspaces = self.state_store.read(|s| s.workspaces.clone());
+
+        // Merge MRU `recent_models` cleanly so stale UI snapshots never discard or demote
+        // backend-recorded models past the MRU cap, while preserving intentional UI selections.
+        let backend_head_missing = prev_recent
+            .first()
+            .is_some_and(|head| !next.recent_models.iter().any(|m| m.same_model(head)));
+        if backend_head_missing {
+            let mut merged = prev_recent;
+            for sel in next.recent_models {
+                if !merged.iter().any(|m| m.same_model(&sel)) {
+                    merged.push(sel);
+                }
+            }
+            next.recent_models = merged;
+        } else {
+            for prev_sel in prev_recent {
+                if !next.recent_models.iter().any(|m| m.same_model(&prev_sel)) {
+                    next.recent_models.push(prev_sel);
+                }
+            }
+        }
+
+        if next.default_harness.is_none() {
+            next.default_harness = prev_default_harness;
+        }
+
+        // Preserve authoritative live runtime-observed window_size whenever present (no Settings
+        // form edits window_size, so any differing incoming value is a stale UI snapshot).
+        if let Some(live_sz) = self.runtime_window_size {
+            next.window_size = Some(live_sz);
+        } else if next.window_size.is_none() {
+            next.window_size = prev_window_size;
+        }
+
+        self.prefs = next.sanitized();
+        self.save_preferences();
+        self.emit_preferences_updated();
+
+        let new_custom = self.prefs.effective_custom_harnesses();
+        if old_custom != new_custom {
+            self.spawn_harness_discovery(false);
         }
     }
 
     async fn handle_read_workspace_file(&mut self, path: PathBuf, line: Option<u32>) {
         let workspace_root = self.resolve_workspace_root_for_path(&path);
+        let t = strings(self.current_locale());
         let Some(root) = workspace_root else {
             self.emit_toast(
                 ToastLevel::Warning,
-                "Cannot open file without an active workspace",
+                t.toast_file_no_workspace,
                 Some(path.display().to_string()),
             );
             return;
@@ -1278,7 +2054,7 @@ impl AppRuntime {
             Err(err) => {
                 self.emit_toast(
                     ToastLevel::Warning,
-                    "Unable to preview file",
+                    t.toast_file_preview_failed,
                     Some(err.to_string()),
                 );
             }
@@ -1305,6 +2081,7 @@ impl AppRuntime {
     }
 
     fn handle_open_external(&self, target: &str) {
+        let t = strings(self.current_locale());
         let (active_ws, workspaces) = self.state_store.read(|s| {
             (
                 s.active_workspace().map(|w| w.path.clone()),
@@ -1316,17 +2093,13 @@ impl AppRuntime {
                 if let Err(err) = spawn_os_open(&validated) {
                     self.emit_toast(
                         ToastLevel::Error,
-                        "Failed to open external target",
+                        t.toast_external_open_failed,
                         Some(err.to_string()),
                     );
                 }
             }
             Err(reason) => {
-                self.emit_toast(
-                    ToastLevel::Warning,
-                    "Blocked unsafe external target",
-                    Some(reason),
-                );
+                self.emit_toast(ToastLevel::Warning, t.toast_external_blocked, Some(reason));
             }
         }
     }
@@ -1343,7 +2116,7 @@ impl AppRuntime {
         }
 
         // Group active sessions by harness kind and shut down all drivers CONCURRENTLY
-        // within SHUTDOWN_TIMEOUT (M1).
+        // within SHUTDOWN_TIMEOUT.
         let mut sessions_by_kind: HashMap<HarnessKind, Vec<SessionId>> = HashMap::new();
         for (sid, (kind, _)) in self.session_drivers.drain() {
             sessions_by_kind.entry(kind).or_default().push(sid);
@@ -1507,7 +2280,7 @@ fn spawn_os_open(target: &ExternalTarget) -> std::io::Result<()> {
 
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        // M8: Never invoke `cmd /C start` (shell metacharacter injection risk).
+        // Never invoke `cmd /C start` (shell metacharacter injection risk).
         match target {
             ExternalTarget::Url(url) => {
                 let mut c = std::process::Command::new("rundll32.exe");
