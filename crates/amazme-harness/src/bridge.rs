@@ -740,6 +740,10 @@ mod tests {
             parent_session_id: None,
             created_at: chrono::Utc::now(),
             updated_at: chrono::Utc::now(),
+            is_pinned: false,
+            has_unread: false,
+            approval_mode: amazme_core::ApprovalModePreset::default(),
+            supported_thinking_levels: Vec::new(),
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut server = DesktopBridgeServer::start(Arc::clone(&ctx), store, tx)

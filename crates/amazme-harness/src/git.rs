@@ -1,10 +1,12 @@
 //! Workspace Git status/diff inspection, safe file reading, and lightweight file tree scanning.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use amazme_core::diff::{diff_texts, parse_unified_diff};
-use amazme_core::{CoreError, CoreResult, DiffFile, DiffFileStatus};
+use amazme_core::{CoreError, CoreResult, DiffFile, DiffFileStatus, WorkspaceFileItem};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
@@ -218,6 +220,216 @@ pub async fn read_workspace_file(
         truncated,
         byte_len,
     })
+}
+
+/// List workspace files suitable for file browsing and `@file` mentions.
+///
+/// Prefers `git ls-files --cached --others --exclude-standard -z` so `.gitignore` rules are
+/// respected. Falls back to [`scan_workspace_tree`] inside `spawn_blocking` for non-Git
+/// directories or when `git` is unavailable.
+pub async fn list_workspace_files(
+    workspace_root: &Path,
+    max_entries: usize,
+) -> CoreResult<Vec<WorkspaceFileItem>> {
+    let canonical_root = tokio::fs::canonicalize(workspace_root).await.map_err(|e| {
+        CoreError::InvalidArgument(format!(
+            "workspace root `{}` is not accessible: {e}",
+            workspace_root.display()
+        ))
+    })?;
+    if !tokio::fs::metadata(&canonical_root).await?.is_dir() {
+        return Err(CoreError::InvalidArgument(format!(
+            "workspace root `{}` is not a directory",
+            canonical_root.display()
+        )));
+    }
+    if max_entries == 0 {
+        return Ok(Vec::new());
+    }
+
+    let git_output = Command::new("git")
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ])
+        .current_dir(&canonical_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await;
+
+    if let Ok(output) = git_output
+        && output.status.success()
+    {
+        let stdout = output.stdout;
+        let root_for_stat = canonical_root.clone();
+        return tokio::task::spawn_blocking(move || {
+            let mut seen = HashSet::new();
+            let mut items = Vec::new();
+            for raw in stdout.split(|b| *b == 0) {
+                if raw.is_empty() {
+                    continue;
+                }
+                let rel_path = String::from_utf8_lossy(raw).replace('\\', "/");
+                if rel_path.is_empty() || !seen.insert(rel_path.clone()) {
+                    continue;
+                }
+                let full_path = root_for_stat.join(&rel_path);
+                let Ok(meta) = std::fs::symlink_metadata(&full_path) else {
+                    // Skip files still in git index that have been deleted from the working tree.
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                items.push(WorkspaceFileItem {
+                    rel_path,
+                    is_dir: meta.is_dir(),
+                    size_bytes: if meta.is_file() { meta.len() } else { 0 },
+                });
+                if items.len() >= max_entries {
+                    break;
+                }
+            }
+            items.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+            Ok(items)
+        })
+        .await
+        .map_err(|e| CoreError::Transport(format!("workspace file listing task failed: {e}")))?;
+    }
+
+    // Non-Git fallback executed on the blocking pool.
+    let root_for_scan = canonical_root;
+    tokio::task::spawn_blocking(move || {
+        let tree = scan_workspace_tree(&root_for_scan, 12, max_entries)?;
+        let mut items = Vec::with_capacity(tree.len());
+        for entry in tree {
+            let size_bytes = if entry.is_dir {
+                0
+            } else {
+                std::fs::symlink_metadata(root_for_scan.join(&entry.relative_path))
+                    .map(|m| m.len())
+                    .unwrap_or(0)
+            };
+            items.push(WorkspaceFileItem {
+                rel_path: entry.relative_path,
+                is_dir: entry.is_dir,
+                size_bytes,
+            });
+        }
+        items.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+        Ok(items)
+    })
+    .await
+    .map_err(|e| CoreError::Transport(format!("workspace fallback scan task failed: {e}")))?
+}
+
+/// Fuzzy-filter workspace files for `@file` mentions and quick open, returning at most `limit`
+/// entries ranked by match quality.
+pub fn filter_workspace_files(
+    files: &[WorkspaceFileItem],
+    query: &str,
+    limit: usize,
+) -> Vec<WorkspaceFileItem> {
+    if limit == 0 || files.is_empty() {
+        return Vec::new();
+    }
+
+    let normalized = query.trim().trim_start_matches('@').trim();
+    if normalized.is_empty() {
+        let mut ranked: Vec<&WorkspaceFileItem> = files.iter().collect();
+        ranked.sort_by(|a, b| {
+            a.is_dir
+                .cmp(&b.is_dir)
+                .then_with(|| a.rel_path.cmp(&b.rel_path))
+        });
+        return ranked.into_iter().take(limit).cloned().collect();
+    }
+
+    let query_lower: Vec<char> = normalized.to_ascii_lowercase().chars().collect();
+    let mut scored: Vec<(i64, &WorkspaceFileItem)> = files
+        .iter()
+        .filter_map(|item| {
+            score_workspace_file_match(item, &query_lower).map(|score| (score, item))
+        })
+        .collect();
+
+    scored.sort_by(|(score_a, a), (score_b, b)| {
+        Reverse(*score_a)
+            .cmp(&Reverse(*score_b))
+            .then_with(|| a.rel_path.len().cmp(&b.rel_path.len()))
+            .then_with(|| a.rel_path.cmp(&b.rel_path))
+    });
+
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, item)| item.clone())
+        .collect()
+}
+
+fn score_workspace_file_match(item: &WorkspaceFileItem, query_lower: &[char]) -> Option<i64> {
+    let path_lower = item.rel_path.to_ascii_lowercase();
+    let file_name = path_lower.rsplit('/').next().unwrap_or(&path_lower);
+    let query_str: String = query_lower.iter().collect();
+
+    let mut score: i64 = if !item.is_dir { 20 } else { 0 };
+
+    if file_name == query_str {
+        return Some(score + 1_200);
+    }
+    if path_lower == query_str {
+        return Some(score + 1_100);
+    }
+    if file_name.starts_with(&query_str) {
+        score += 800;
+    } else if path_lower.starts_with(&query_str) {
+        score += 700;
+    } else if file_name.contains(&query_str) {
+        score += 550;
+    } else if path_lower.contains(&query_str) {
+        score += 400;
+    }
+
+    // Subsequence scoring (mandatory so every query character matches in order).
+    let path_chars: Vec<char> = path_lower.chars().collect();
+    let mut qi = 0usize;
+    let mut consecutive = 0i64;
+    let mut last_match_idx: Option<usize> = None;
+    let mut subseq_score = 0i64;
+
+    for (idx, &ch) in path_chars.iter().enumerate() {
+        if qi < query_lower.len() && ch == query_lower[qi] {
+            let is_boundary =
+                idx == 0 || matches!(path_chars[idx - 1], '/' | '_' | '-' | '.' | ' ');
+            if is_boundary {
+                subseq_score += 25;
+            }
+            if last_match_idx == Some(idx.saturating_sub(1)) {
+                consecutive += 1;
+                subseq_score += 15 * consecutive;
+            } else {
+                consecutive = 0;
+                if let Some(prev) = last_match_idx {
+                    let gap = (idx - prev - 1) as i64;
+                    subseq_score -= gap.min(12);
+                }
+            }
+            last_match_idx = Some(idx);
+            qi += 1;
+        }
+    }
+
+    if qi != query_lower.len() {
+        return None;
+    }
+
+    Some(score + subseq_score - (path_chars.len() as i64 / 4))
 }
 
 /// Scan a lightweight directory tree under `workspace_root`, skipping build/VCS artifacts
@@ -543,5 +755,93 @@ mod tests {
         assert_eq!(res.byte_len, 2000);
         assert_eq!(res.content.len(), 64);
         assert_eq!(res.content, &big[..64]);
+    }
+
+    #[tokio::test]
+    async fn list_workspace_files_respects_gitignore_and_falls_back_without_git() {
+        // 1. Git repository respects `.gitignore`.
+        let git_dir = TempDirGuard::new("amazme-ls-git");
+        git(git_dir.path(), &["init", "-b", "main"]).await;
+        std::fs::write(git_dir.path().join(".gitignore"), "ignored.log\nbuild/\n").unwrap();
+        std::fs::create_dir_all(git_dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(git_dir.path().join("build")).unwrap();
+        std::fs::write(git_dir.path().join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(git_dir.path().join("src/lib.rs"), "pub fn hi() {}").unwrap();
+        std::fs::write(git_dir.path().join("ignored.log"), "secret").unwrap();
+        std::fs::write(git_dir.path().join("build/out.bin"), "bin").unwrap();
+
+        let git_files = list_workspace_files(git_dir.path(), 100)
+            .await
+            .expect("git ls-files succeeds");
+        let git_paths: Vec<&str> = git_files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert!(git_paths.contains(&"src/main.rs"));
+        assert!(git_paths.contains(&"src/lib.rs"));
+        assert!(!git_paths.contains(&"ignored.log"));
+        assert!(!git_paths.iter().any(|p| p.starts_with("build/")));
+        let main_item = git_files
+            .iter()
+            .find(|f| f.rel_path == "src/main.rs")
+            .unwrap();
+        assert!(!main_item.is_dir);
+        assert_eq!(main_item.size_bytes, "fn main() {}".len() as u64);
+
+        // 2. Non-Git directory falls back cleanly to `scan_workspace_tree`.
+        let plain_dir = TempDirGuard::new("amazme-ls-plain");
+        std::fs::create_dir_all(plain_dir.path().join("src")).unwrap();
+        std::fs::create_dir_all(plain_dir.path().join("target/debug")).unwrap();
+        std::fs::write(plain_dir.path().join("src/app.rs"), "fn app() {}").unwrap();
+        std::fs::write(plain_dir.path().join("target/debug/bin"), "x").unwrap();
+
+        let plain_files = list_workspace_files(plain_dir.path(), 100)
+            .await
+            .expect("fallback scan succeeds");
+        let plain_paths: Vec<&str> = plain_files.iter().map(|f| f.rel_path.as_str()).collect();
+        assert!(plain_paths.contains(&"src/app.rs"));
+        assert!(!plain_paths.iter().any(|p| p.contains("target")));
+    }
+
+    #[test]
+    fn filter_workspace_files_ranks_exact_prefix_and_subsequence_matches() {
+        let files = vec![
+            WorkspaceFileItem {
+                rel_path: "crates/amazme-harness/src/providers.rs".to_owned(),
+                is_dir: false,
+                size_bytes: 1200,
+            },
+            WorkspaceFileItem {
+                rel_path: "crates/amazme-ui/src/main_view.rs".to_owned(),
+                is_dir: false,
+                size_bytes: 2400,
+            },
+            WorkspaceFileItem {
+                rel_path: "crates/amazme-cli/src/main.rs".to_owned(),
+                is_dir: false,
+                size_bytes: 800,
+            },
+            WorkspaceFileItem {
+                rel_path: "src".to_owned(),
+                is_dir: true,
+                size_bytes: 0,
+            },
+        ];
+
+        // Exact filename match ranks above subsequence match (`main_view.rs`).
+        let main_hits = filter_workspace_files(&files, "@main.rs", 5);
+        assert_eq!(main_hits.len(), 2);
+        assert_eq!(main_hits[0].rel_path, "crates/amazme-cli/src/main.rs");
+        assert_eq!(main_hits[1].rel_path, "crates/amazme-ui/src/main_view.rs");
+
+        // Subsequence fuzzy match (`ahprv` -> amazme-harness/.../providers.rs).
+        let fuzzy_hits = filter_workspace_files(&files, "ahprv", 5);
+        assert_eq!(fuzzy_hits.len(), 1);
+        assert_eq!(
+            fuzzy_hits[0].rel_path,
+            "crates/amazme-harness/src/providers.rs"
+        );
+
+        // Empty query returns files first and respects limit.
+        let empty_hits = filter_workspace_files(&files, "  ", 2);
+        assert_eq!(empty_hits.len(), 2);
+        assert!(empty_hits.iter().all(|item| !item.is_dir));
     }
 }

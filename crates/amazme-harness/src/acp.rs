@@ -9,7 +9,7 @@
 //! - Reverse Server -> Client `session/request_permission` bridged to AmazMe `ApprovalRequest`
 //! - Independent stderr drain and reliable child process teardown on Drop/shutdown.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -18,15 +18,16 @@ use std::time::Duration;
 
 use amazme_core::diff::diff_texts;
 use amazme_core::{
-    ApprovalDecision, ApprovalKind, ApprovalOutcome, ApprovalRequest, ContextBudget, CoreError,
-    CoreResult, CreateSessionRequest, DiffFile, HarnessCapabilities, HarnessDriver, HarnessEvent,
-    HarnessEventKind, HarnessKind, HarnessStatus, NoticeLevel, PromptAttachment, PromptRequest,
+    ApprovalDecision, ApprovalKind, ApprovalModePreset, ApprovalOutcome, ApprovalRequest,
+    ContextBudget, CoreError, CoreResult, CreateSessionRequest, DiffFile, HarnessCapabilities,
+    HarnessDriver, HarnessEvent, HarnessEventKind, HarnessKind, HarnessStatus,
+    HistoricalSessionEntry, ModelCatalogEntry, NoticeLevel, PromptAttachment, PromptRequest,
     SandboxAuditInfo, SandboxEnforcement, SessionId, SessionSnapshot, SessionStatus,
     SessionSummary, SessionTree, ThinkingLevel, TimelineEntry, TimelineEntryKind, ToolCallState,
     ToolCallStatus, ToolKind,
 };
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -41,6 +42,7 @@ use crate::git::current_branch;
 use crate::pi_rpc::{
     build_tool_title, infer_tool_kind, pi_to_thinking_level, thinking_level_to_pi, truncate_preview,
 };
+use crate::providers::parse_thinking_level_strict;
 
 const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 const EVENT_CHANNEL_CAPACITY: usize = 512;
@@ -98,12 +100,19 @@ struct PendingPermission {
 }
 
 #[derive(Debug, Clone)]
+struct AcpModeOption {
+    id: String,
+    name: String,
+}
+
+#[derive(Debug, Clone)]
 struct AcpSessionRecord {
     summary: SessionSummary,
     timeline: Vec<TimelineEntry>,
     active_tools: HashMap<String, ToolCallState>,
     active_assistant_entry: Option<String>,
     config_options: Vec<Value>,
+    available_modes: Vec<AcpModeOption>,
 }
 
 struct AcpConnection {
@@ -115,6 +124,9 @@ struct AcpConnection {
     sessions: RwLock<HashMap<SessionId, AcpSessionRecord>>,
     supports_image_prompts: AtomicBool,
     supports_session_close: AtomicBool,
+    supports_session_list: AtomicBool,
+    supports_session_resume: AtomicBool,
+    supports_session_load: AtomicBool,
     agent_version: RwLock<Option<String>>,
     next_req_id: AtomicU64,
     closed: AtomicBool,
@@ -377,6 +389,9 @@ impl AcpDriver {
             sessions: RwLock::new(HashMap::new()),
             supports_image_prompts: AtomicBool::new(false),
             supports_session_close: AtomicBool::new(false),
+            supports_session_list: AtomicBool::new(false),
+            supports_session_resume: AtomicBool::new(false),
+            supports_session_load: AtomicBool::new(false),
             agent_version: RwLock::new(None),
             next_req_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
@@ -452,6 +467,25 @@ impl AcpDriver {
                 .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
             conn.supports_session_close
                 .store(close_ok, Ordering::Relaxed);
+
+            let list_ok = caps
+                .get("sessionCapabilities")
+                .and_then(|s| s.get("list"))
+                .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
+            conn.supports_session_list.store(list_ok, Ordering::Relaxed);
+
+            let resume_ok = caps
+                .get("sessionCapabilities")
+                .and_then(|s| s.get("resume"))
+                .is_some_and(|v| !v.is_null() && v.as_bool() != Some(false));
+            conn.supports_session_resume
+                .store(resume_ok, Ordering::Relaxed);
+
+            let load_ok = caps
+                .get("loadSession")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            conn.supports_session_load.store(load_ok, Ordering::Relaxed);
         }
 
         *guard = Some(Arc::clone(&conn));
@@ -567,6 +601,15 @@ impl HarnessDriver for AcpDriver {
 
         let (detected_provider, detected_model, detected_thinking) =
             extract_config_option_state(&config_options);
+        let supported_thinking_levels = extract_supported_thinking_levels(&config_options);
+        let (available_modes, current_mode_id) = extract_acp_modes(&result);
+        let detected_approval_mode = extract_approval_mode_from_options(&config_options)
+            .or_else(|| {
+                current_mode_id
+                    .as_deref()
+                    .and_then(parse_approval_mode_preset)
+            })
+            .unwrap_or_default();
         let git_branch = current_branch(&abs_cwd).await.unwrap_or(None);
         let now = Utc::now();
         let summary = SessionSummary {
@@ -589,6 +632,10 @@ impl HarnessDriver for AcpDriver {
             parent_session_id: request.parent_session_id,
             created_at: now,
             updated_at: now,
+            is_pinned: false,
+            has_unread: false,
+            approval_mode: detected_approval_mode,
+            supported_thinking_levels,
         };
 
         conn.sessions.write().insert(
@@ -599,6 +646,7 @@ impl HarnessDriver for AcpDriver {
                 active_tools: HashMap::new(),
                 active_assistant_entry: None,
                 config_options,
+                available_modes,
             },
         );
 
@@ -611,6 +659,9 @@ impl HarnessDriver for AcpDriver {
 
         if let (Some(provider), Some(model_id)) = (&request.provider, &request.model_id) {
             let _ = self.set_model(&session_id, provider, model_id).await;
+        }
+        if let Some(level) = request.thinking_level {
+            let _ = self.set_thinking_level(&session_id, level).await;
         }
 
         Ok(conn
@@ -665,7 +716,7 @@ impl HarnessDriver for AcpDriver {
                     prompt_blocks.push(json!({
                         "type": "resource_link",
                         "name": name,
-                        "uri": format!("file://{}", path.display()),
+                        "uri": path_to_file_uri(path),
                     }));
                 }
                 PromptAttachment::ImageBase64 { mime_type, data } => {
@@ -927,6 +978,8 @@ impl HarnessDriver for AcpDriver {
             sessions.get_mut(session_id).map(|rec| {
                 if let Some(opts) = res.get("configOptions").and_then(Value::as_array) {
                     rec.config_options = opts.clone();
+                    rec.summary.supported_thinking_levels =
+                        extract_supported_thinking_levels(&rec.config_options);
                 }
                 rec.summary.provider = Some(provider.to_owned());
                 rec.summary.model_id = Some(model_id.to_owned());
@@ -979,6 +1032,8 @@ impl HarnessDriver for AcpDriver {
             sessions.get_mut(session_id).map(|rec| {
                 if let Some(opts) = res.get("configOptions").and_then(Value::as_array) {
                     rec.config_options = opts.clone();
+                    rec.summary.supported_thinking_levels =
+                        extract_supported_thinking_levels(&rec.config_options);
                 }
                 rec.summary.thinking_level = level;
                 rec.summary.updated_at = Utc::now();
@@ -1023,6 +1078,311 @@ impl HarnessDriver for AcpDriver {
             harness: self.config.read().name.clone(),
             operation: "compact_session".to_owned(),
         })
+    }
+
+    async fn list_models(&self) -> CoreResult<Vec<ModelCatalogEntry>> {
+        let Some(conn) = self.connection.lock().await.clone() else {
+            return Ok(Vec::new());
+        };
+        let default_supports_thinking = self.config.read().capabilities.supports_thinking_level;
+        let sessions = conn.sessions.read();
+
+        let mut catalog = Vec::new();
+        let mut seen: HashSet<(String, String)> = HashSet::new();
+        for rec in sessions.values() {
+            let levels = rec.summary.supported_thinking_levels.clone();
+            let supports_thinking = !levels.is_empty() || default_supports_thinking;
+            for (provider, model_id, display_name) in extract_available_models(&rec.config_options)
+            {
+                if seen.insert((provider.clone(), model_id.clone())) {
+                    catalog.push(ModelCatalogEntry {
+                        provider,
+                        model_id,
+                        display_name,
+                        context_window: None,
+                        supports_thinking,
+                        thinking_levels: levels.clone(),
+                    });
+                }
+            }
+        }
+        Ok(catalog)
+    }
+
+    async fn list_historical_sessions(
+        &self,
+        workspace: &Path,
+    ) -> CoreResult<Vec<HistoricalSessionEntry>> {
+        let Some(conn) = self.connection.lock().await.clone() else {
+            return Ok(Vec::new());
+        };
+        if conn.closed.load(Ordering::Relaxed)
+            || !conn.supports_session_list.load(Ordering::Relaxed)
+        {
+            return Ok(Vec::new());
+        }
+
+        let timeout = self.config.read().rpc_timeout;
+        let params = if workspace.as_os_str().is_empty() {
+            json!({})
+        } else {
+            let abs = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+            json!({ "cwd": abs.display().to_string() })
+        };
+
+        let Ok(result) = conn.call_rpc("session/list", params, timeout).await else {
+            return Ok(Vec::new());
+        };
+
+        let mut entries: Vec<HistoricalSessionEntry> = result
+            .get("sessions")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| parse_acp_historical_session(&conn.harness_kind, item))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        entries.sort_by_key(|e| std::cmp::Reverse(e.updated_at));
+        Ok(entries)
+    }
+
+    async fn resume_session(&self, entry: &HistoricalSessionEntry) -> CoreResult<SessionSnapshot> {
+        let cfg = self.config.read().clone();
+        let raw_cwd = if entry.workspace.as_os_str().is_empty() {
+            cfg.working_dir
+                .clone()
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir()))
+        } else {
+            entry.workspace.clone()
+        };
+        let abs_cwd = std::fs::canonicalize(&raw_cwd).unwrap_or(raw_cwd);
+        let conn = self.ensure_connection(Some(&abs_cwd)).await?;
+
+        let can_resume = conn.supports_session_resume.load(Ordering::Relaxed);
+        let can_load = conn.supports_session_load.load(Ordering::Relaxed);
+        if !can_resume && !can_load {
+            return Err(CoreError::Unsupported {
+                harness: cfg.name,
+                operation: "resume_session".to_owned(),
+            });
+        }
+
+        let session_id = entry.id.clone();
+        let git_branch = current_branch(&abs_cwd).await.unwrap_or(None);
+        let now = Utc::now();
+
+        // Pre-insert session record so any `session/update` replay notifications sent during
+        // `session/load` or `session/resume` are captured cleanly into `rec.timeline`.
+        conn.sessions
+            .write()
+            .entry(session_id.clone())
+            .or_insert_with(|| AcpSessionRecord {
+                summary: SessionSummary {
+                    id: session_id.clone(),
+                    harness: cfg.kind.clone(),
+                    title: if entry.title.trim().is_empty() {
+                        format!("{} Session", cfg.name)
+                    } else {
+                        entry.title.clone()
+                    },
+                    workspace_path: Some(abs_cwd.clone()),
+                    git_branch,
+                    provider: None,
+                    model_id: entry.model_id.clone(),
+                    thinking_level: ThinkingLevel::Medium,
+                    status: SessionStatus::Idle,
+                    message_count: entry.message_count,
+                    pending_message_count: 0,
+                    pending_approval_count: 0,
+                    context_budget: None,
+                    parent_session_id: None,
+                    created_at: entry.updated_at,
+                    updated_at: now,
+                    is_pinned: false,
+                    has_unread: false,
+                    approval_mode: ApprovalModePreset::default(),
+                    supported_thinking_levels: Vec::new(),
+                },
+                timeline: Vec::new(),
+                active_tools: HashMap::new(),
+                active_assistant_entry: None,
+                config_options: Vec::new(),
+                available_modes: Vec::new(),
+            });
+
+        let method = if can_resume {
+            "session/resume"
+        } else {
+            "session/load"
+        };
+        let rpc_res = conn
+            .call_rpc(
+                method,
+                json!({
+                    "sessionId": session_id.as_str(),
+                    "cwd": abs_cwd.display().to_string(),
+                    "mcpServers": [],
+                }),
+                cfg.rpc_timeout,
+            )
+            .await;
+
+        let result = match rpc_res {
+            Ok(res) => res,
+            Err(err) => {
+                conn.sessions.write().remove(&session_id);
+                return Err(err);
+            }
+        };
+
+        let config_options = result
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let (detected_provider, detected_model, detected_thinking) =
+            extract_config_option_state(&config_options);
+        let supported_thinking_levels = extract_supported_thinking_levels(&config_options);
+        let (available_modes, current_mode_id) = extract_acp_modes(&result);
+        let detected_approval_mode =
+            extract_approval_mode_from_options(&config_options).or_else(|| {
+                current_mode_id
+                    .as_deref()
+                    .and_then(parse_approval_mode_preset)
+            });
+
+        let snapshot = {
+            let mut sessions = conn.sessions.write();
+            let rec = sessions
+                .get_mut(&session_id)
+                .ok_or_else(|| CoreError::SessionNotFound(session_id.to_string()))?;
+            if !config_options.is_empty() {
+                rec.config_options = config_options;
+            }
+            if !available_modes.is_empty() {
+                rec.available_modes = available_modes;
+            }
+            if detected_provider.is_some() {
+                rec.summary.provider = detected_provider;
+            }
+            if detected_model.is_some() {
+                rec.summary.model_id = detected_model;
+            }
+            if let Some(level) = detected_thinking {
+                rec.summary.thinking_level = level;
+            }
+            if !supported_thinking_levels.is_empty() {
+                rec.summary.supported_thinking_levels = supported_thinking_levels;
+            }
+            if let Some(mode) = detected_approval_mode {
+                rec.summary.approval_mode = mode;
+            }
+            if !rec.timeline.is_empty() {
+                rec.summary.message_count = rec.timeline.len();
+            }
+            rec.summary.updated_at = Utc::now();
+            SessionSnapshot {
+                summary: rec.summary.clone(),
+                entries: rec.timeline.clone(),
+                active_leaf_id: None,
+            }
+        };
+
+        let _ = self.events.send(HarnessEvent {
+            session_id,
+            harness: conn.harness_kind.clone(),
+            timestamp: Utc::now(),
+            kind: HarnessEventKind::SessionStateChanged(snapshot.summary.clone()),
+        });
+
+        Ok(snapshot)
+    }
+
+    async fn set_approval_mode(
+        &self,
+        session_id: &SessionId,
+        mode: ApprovalModePreset,
+    ) -> CoreResult<()> {
+        let conn = self.require_connection().await?;
+        let timeout = self.config.read().rpc_timeout;
+
+        let target = {
+            let sessions = conn.sessions.read();
+            let rec = sessions
+                .get(session_id)
+                .ok_or_else(|| CoreError::SessionNotFound(session_id.to_string()))?;
+
+            if let Some((config_id, value)) = find_approval_config_option(&rec.config_options, mode)
+            {
+                Some(ApprovalModeDispatch::ConfigOption { config_id, value })
+            } else {
+                find_matching_acp_mode(&rec.available_modes, mode)
+                    .map(|mode_id| ApprovalModeDispatch::SessionMode { mode_id })
+            }
+        };
+
+        let Some(dispatch) = target else {
+            return Err(CoreError::Unsupported {
+                harness: self.config.read().name.clone(),
+                operation: format!("set_approval_mode ({mode:?})"),
+            });
+        };
+
+        let updated = match dispatch {
+            ApprovalModeDispatch::ConfigOption { config_id, value } => {
+                let res = conn
+                    .call_rpc(
+                        "session/set_config_option",
+                        json!({
+                            "sessionId": session_id.as_str(),
+                            "configId": config_id,
+                            "value": value,
+                        }),
+                        timeout,
+                    )
+                    .await?;
+                let mut sessions = conn.sessions.write();
+                sessions.get_mut(session_id).map(|rec| {
+                    if let Some(opts) = res.get("configOptions").and_then(Value::as_array) {
+                        rec.config_options = opts.clone();
+                        rec.summary.supported_thinking_levels =
+                            extract_supported_thinking_levels(&rec.config_options);
+                    }
+                    rec.summary.approval_mode = mode;
+                    rec.summary.updated_at = Utc::now();
+                    rec.summary.clone()
+                })
+            }
+            ApprovalModeDispatch::SessionMode { mode_id } => {
+                conn.call_rpc(
+                    "session/set_mode",
+                    json!({
+                        "sessionId": session_id.as_str(),
+                        "modeId": mode_id,
+                    }),
+                    timeout,
+                )
+                .await?;
+                let mut sessions = conn.sessions.write();
+                sessions.get_mut(session_id).map(|rec| {
+                    rec.summary.approval_mode = mode;
+                    rec.summary.updated_at = Utc::now();
+                    rec.summary.clone()
+                })
+            }
+        };
+
+        if let Some(summary) = updated {
+            let _ = self.events.send(HarnessEvent {
+                session_id: session_id.clone(),
+                harness: conn.harness_kind.clone(),
+                timestamp: Utc::now(),
+                kind: HarnessEventKind::SessionStateChanged(summary),
+            });
+        }
+        Ok(())
     }
 
     fn subscribe(&self) -> broadcast::Receiver<HarnessEvent> {
@@ -1271,6 +1631,7 @@ fn handle_acp_request_permission(
         placeholder: None,
         timeout_ms: None,
         created_at: Utc::now(),
+        resolution: None,
     };
 
     let updated = {
@@ -1579,6 +1940,8 @@ fn handle_acp_session_update(
         "config_option_update" => {
             if let Some(opts) = update.get("configOptions").and_then(Value::as_array) {
                 let (provider, model_id, thinking) = extract_config_option_state(opts);
+                let supported_levels = extract_supported_thinking_levels(opts);
+                let approval_mode = extract_approval_mode_from_options(opts);
                 let updated = {
                     let mut sessions = conn.sessions.write();
                     sessions.get_mut(&session_id).map(|rec| {
@@ -1592,6 +1955,35 @@ fn handle_acp_session_update(
                         if let Some(level) = thinking {
                             rec.summary.thinking_level = level;
                         }
+                        rec.summary.supported_thinking_levels = supported_levels;
+                        if let Some(mode) = approval_mode {
+                            rec.summary.approval_mode = mode;
+                        }
+                        rec.summary.updated_at = Utc::now();
+                        rec.summary.clone()
+                    })
+                };
+                if let Some(summary) = updated {
+                    let _ = events.send(HarnessEvent {
+                        session_id,
+                        harness: conn.harness_kind.clone(),
+                        timestamp: Utc::now(),
+                        kind: HarnessEventKind::SessionStateChanged(summary),
+                    });
+                }
+            }
+        }
+        "current_mode_update" => {
+            if let Some(mode_id) = update
+                .get("currentModeId")
+                .or_else(|| update.get("modeId"))
+                .and_then(Value::as_str)
+                && let Some(preset) = parse_approval_mode_preset(mode_id)
+            {
+                let updated = {
+                    let mut sessions = conn.sessions.write();
+                    sessions.get_mut(&session_id).map(|rec| {
+                        rec.summary.approval_mode = preset;
                         rec.summary.updated_at = Utc::now();
                         rec.summary.clone()
                     })
@@ -2069,11 +2461,285 @@ fn find_reasoning_config_id(options: &[Value]) -> Option<String> {
     for opt in options {
         let id = opt.get("id").and_then(Value::as_str)?;
         let category = opt.get("category").and_then(Value::as_str).unwrap_or("");
-        if id == "reasoning_effort" || category == "thought_level" {
+        if id == "reasoning_effort" || id == "thinking_level" || category == "thought_level" {
             return Some(id.to_owned());
         }
     }
     None
+}
+
+fn extract_supported_thinking_levels(options: &[Value]) -> Vec<ThinkingLevel> {
+    let mut levels = Vec::new();
+    let push_entry = |entry: &Value, out: &mut Vec<ThinkingLevel>| {
+        if let Some(val) = entry.get("value").and_then(Value::as_str)
+            && let Some(level) = parse_thinking_level_strict(val)
+            && !out.contains(&level)
+        {
+            out.push(level);
+        }
+    };
+
+    for opt in options {
+        let id = opt.get("id").and_then(Value::as_str).unwrap_or("");
+        let category = opt.get("category").and_then(Value::as_str).unwrap_or("");
+        if id != "reasoning_effort" && id != "thinking_level" && category != "thought_level" {
+            continue;
+        }
+        if let Some(entries) = opt.get("options").and_then(Value::as_array) {
+            for entry in entries {
+                if let Some(group_opts) = entry.get("options").and_then(Value::as_array) {
+                    for item in group_opts {
+                        push_entry(item, &mut levels);
+                    }
+                } else {
+                    push_entry(entry, &mut levels);
+                }
+            }
+        }
+    }
+    levels
+}
+
+enum ApprovalModeDispatch {
+    ConfigOption { config_id: String, value: String },
+    SessionMode { mode_id: String },
+}
+
+fn extract_acp_modes(result: &Value) -> (Vec<AcpModeOption>, Option<String>) {
+    let Some(modes) = result.get("modes") else {
+        return (Vec::new(), None);
+    };
+    let current = modes
+        .get("currentModeId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let available = modes
+        .get("availableModes")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let id = item.get("id")?.as_str()?.to_owned();
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&id)
+                        .to_owned();
+                    Some(AcpModeOption { id, name })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    (available, current)
+}
+
+fn is_approval_config_option(opt: &Value) -> bool {
+    let id = opt
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let category = opt
+        .get("category")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    category == "mode"
+        || matches!(
+            id.as_str(),
+            "mode" | "approval_mode" | "approval" | "permission_mode" | "permissions"
+        )
+}
+
+fn approval_mode_aliases(preset: ApprovalModePreset) -> &'static [&'static str] {
+    match preset {
+        ApprovalModePreset::Ask => &[
+            "ask",
+            "default",
+            "prompt",
+            "confirm",
+            "normal",
+            "on-request",
+        ],
+        ApprovalModePreset::AutoEdit => &[
+            "auto_edit",
+            "auto-edit",
+            "autoedit",
+            "acceptedits",
+            "accept_edits",
+            "accept-edits",
+            "edit",
+        ],
+        ApprovalModePreset::ReadOnly => &["read_only", "read-only", "readonly", "plan"],
+        ApprovalModePreset::FullAuto => &[
+            "full_auto",
+            "full-auto",
+            "fullauto",
+            "yolo",
+            "bypasspermissions",
+            "bypass_permissions",
+            "bypass",
+            "auto",
+            "never",
+        ],
+    }
+}
+
+fn parse_approval_mode_preset(raw: &str) -> Option<ApprovalModePreset> {
+    let normalized = raw.trim().to_ascii_lowercase();
+    [
+        ApprovalModePreset::Ask,
+        ApprovalModePreset::AutoEdit,
+        ApprovalModePreset::ReadOnly,
+        ApprovalModePreset::FullAuto,
+    ]
+    .into_iter()
+    .find(|&preset| approval_mode_aliases(preset).contains(&normalized.as_str()))
+}
+
+fn extract_approval_mode_from_options(options: &[Value]) -> Option<ApprovalModePreset> {
+    for opt in options {
+        if !is_approval_config_option(opt) {
+            continue;
+        }
+        if let Some(current) = opt.get("currentValue").and_then(Value::as_str)
+            && let Some(preset) = parse_approval_mode_preset(current)
+        {
+            return Some(preset);
+        }
+    }
+    None
+}
+
+fn find_approval_config_option(
+    options: &[Value],
+    preset: ApprovalModePreset,
+) -> Option<(String, String)> {
+    let aliases = approval_mode_aliases(preset);
+    for opt in options {
+        if !is_approval_config_option(opt) {
+            continue;
+        }
+        let config_id = opt.get("id").and_then(Value::as_str)?;
+        let Some(entries) = opt.get("options").and_then(Value::as_array) else {
+            continue;
+        };
+        for entry in entries {
+            let items: Vec<&Value> =
+                if let Some(group) = entry.get("options").and_then(Value::as_array) {
+                    group.iter().collect()
+                } else {
+                    vec![entry]
+                };
+            for item in items {
+                let Some(val) = item.get("value").and_then(Value::as_str) else {
+                    continue;
+                };
+                let val_lower = val.trim().to_ascii_lowercase();
+                let name_lower = item
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if aliases.contains(&val_lower.as_str()) || aliases.contains(&name_lower.as_str()) {
+                    return Some((config_id.to_owned(), val.to_owned()));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_matching_acp_mode(modes: &[AcpModeOption], preset: ApprovalModePreset) -> Option<String> {
+    let aliases = approval_mode_aliases(preset);
+    for opt in modes {
+        let id_lower = opt.id.trim().to_ascii_lowercase();
+        let name_lower = opt.name.trim().to_ascii_lowercase();
+        if aliases.contains(&id_lower.as_str()) || aliases.contains(&name_lower.as_str()) {
+            return Some(opt.id.clone());
+        }
+    }
+    None
+}
+
+fn parse_acp_historical_session(
+    harness: &HarnessKind,
+    item: &Value,
+) -> Option<HistoricalSessionEntry> {
+    let id = item
+        .get("sessionId")
+        .or_else(|| item.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let workspace = item
+        .get("cwd")
+        .or_else(|| item.get("workspace"))
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let title = item
+        .get("title")
+        .or_else(|| item.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id)
+        .to_owned();
+    let updated_at = item
+        .get("updatedAt")
+        .or_else(|| item.get("updated_at"))
+        .and_then(Value::as_str)
+        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.with_timezone(&Utc))
+        .unwrap_or_else(Utc::now);
+    let message_count = item
+        .get("messageCount")
+        .or_else(|| item.get("message_count"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let model_id = item
+        .get("modelId")
+        .or_else(|| item.get("model"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    Some(HistoricalSessionEntry {
+        id: SessionId::new(id),
+        harness: harness.clone(),
+        workspace,
+        title,
+        updated_at,
+        message_count,
+        storage_path: None,
+        model_id,
+    })
+}
+
+/// Convert a local filesystem path into a properly percent-encoded RFC 8089 `file://` URI.
+fn path_to_file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut uri = String::from("file://");
+    if !raw.starts_with('/') {
+        uri.push('/');
+    }
+    let bytes = raw.as_bytes();
+    let is_windows_drive = bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
+    for (idx, &b) in bytes.iter().enumerate() {
+        let keep_unencoded = b.is_ascii_alphanumeric()
+            || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/')
+            || (is_windows_drive && idx == 1 && b == b':');
+        if keep_unencoded {
+            uri.push(b as char);
+        } else {
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            uri.push('%');
+            uri.push(HEX[(b >> 4) as usize] as char);
+            uri.push(HEX[(b & 0x0F) as usize] as char);
+        }
+    }
+    uri
 }
 
 #[cfg(test)]
@@ -2578,5 +3244,209 @@ for raw in sys.stdin:
 
         driver.shutdown().await;
         let _ = std::fs::remove_file(script_path);
+    }
+
+    #[tokio::test]
+    async fn acp_driver_preserves_thinking_levels_sets_approval_mode_and_supports_history() {
+        let script_path =
+            std::env::temp_dir().join(format!("mock-acp-ux-caps-{}.py", Uuid::new_v4()));
+        let script = r#"import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    m = msg.get("method")
+    rid = msg.get("id")
+    params = msg.get("params") or {}
+    if m == "initialize":
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "protocolVersion": 1,
+            "agentInfo": {"name": "mock-acp-caps", "version": "2.0.0"},
+            "agentCapabilities": {
+                "loadSession": True,
+                "sessionCapabilities": {"close": {}, "list": {}, "resume": {}}
+            }
+        }})
+    elif m == "session/new":
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "sessionId": "caps-1",
+            "modes": {
+                "currentModeId": "default",
+                "availableModes": [
+                    {"id": "default", "name": "Ask"},
+                    {"id": "acceptEdits", "name": "Auto Edit"},
+                    {"id": "plan", "name": "Read Only"}
+                ]
+            },
+            "configOptions": [
+                {
+                    "id": "model",
+                    "category": "model",
+                    "currentValue": "[\"deepseek\",\"deepseek-reasoner\"]",
+                    "options": [
+                        {"value": "[\"deepseek\",\"deepseek-reasoner\"]", "name": "DeepSeek Reasoner"},
+                        {"value": "[\"deepseek\",\"deepseek-chat\"]", "name": "DeepSeek Chat"}
+                    ]
+                },
+                {
+                    "id": "reasoning_effort",
+                    "category": "thought_level",
+                    "currentValue": "medium",
+                    "options": [
+                        {"value": "low", "name": "Low"},
+                        {"value": "medium", "name": "Medium"},
+                        {"value": "high", "name": "High"}
+                    ]
+                }
+            ]
+        }})
+    elif m == "session/set_mode":
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+    elif m == "session/list":
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "sessions": [
+                {
+                    "sessionId": "hist-acp-1",
+                    "cwd": params.get("cwd", "/tmp"),
+                    "title": "Previous ACP Task",
+                    "updatedAt": "2026-02-01T12:00:00Z",
+                    "messageCount": 6,
+                    "modelId": "deepseek-reasoner"
+                }
+            ]
+        }})
+    elif m == "session/resume":
+        sid = params.get("sessionId")
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Replayed reply"}}
+            }
+        })
+        send({"jsonrpc": "2.0", "id": rid, "result": {
+            "configOptions": [
+                {
+                    "id": "reasoning_effort",
+                    "category": "thought_level",
+                    "currentValue": "high",
+                    "options": [{"value": "low"}, {"value": "high"}]
+                }
+            ]
+        }})
+    elif m == "session/close":
+        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        let python = which::which("python3").expect("python3 available");
+        let driver = AcpDriver::new(AcpConfig::new(
+            "Caps ACP",
+            python,
+            vec![script_path.display().to_string()],
+        ));
+
+        // Disconnected driver returns empty lists cleanly without error.
+        assert!(driver.list_models().await.unwrap().is_empty());
+        assert!(
+            driver
+                .list_historical_sessions(Path::new("/tmp"))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let summary = driver
+            .create_session(CreateSessionRequest {
+                workspace_path: Some(std::env::temp_dir()),
+                ..CreateSessionRequest::default()
+            })
+            .await
+            .expect("create session");
+        assert_eq!(
+            summary.supported_thinking_levels,
+            vec![
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High
+            ]
+        );
+        assert_eq!(summary.approval_mode, ApprovalModePreset::Ask);
+
+        // Supported approval mode dispatches `session/set_mode`.
+        driver
+            .set_approval_mode(&summary.id, ApprovalModePreset::AutoEdit)
+            .await
+            .expect("set_approval_mode AutoEdit");
+        let sessions = driver.list_sessions(None).await.unwrap();
+        assert_eq!(sessions[0].approval_mode, ApprovalModePreset::AutoEdit);
+
+        // Unadvertised approval mode (`FullAuto`) honestly returns Unsupported.
+        let unsupported = driver
+            .set_approval_mode(&summary.id, ApprovalModePreset::FullAuto)
+            .await;
+        assert!(matches!(unsupported, Err(CoreError::Unsupported { .. })));
+
+        // list_models exposes models with real supported thinking levels.
+        let models = driver.list_models().await.expect("list_models");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].provider, "deepseek");
+        assert_eq!(models[0].model_id, "deepseek-reasoner");
+        assert_eq!(
+            models[0].thinking_levels,
+            vec![
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High
+            ]
+        );
+
+        // Historical listing and resume work via negotiated capabilities.
+        let history = driver
+            .list_historical_sessions(&std::env::temp_dir())
+            .await
+            .expect("list historical sessions");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].id.as_str(), "hist-acp-1");
+        assert_eq!(history[0].title, "Previous ACP Task");
+
+        let resumed = driver
+            .resume_session(&history[0])
+            .await
+            .expect("resume historical ACP session");
+        assert_eq!(resumed.summary.id.as_str(), "hist-acp-1");
+        assert_eq!(resumed.summary.thinking_level, ThinkingLevel::High);
+        assert_eq!(
+            resumed.summary.supported_thinking_levels,
+            vec![ThinkingLevel::Low, ThinkingLevel::High]
+        );
+        assert!(resumed.entries.iter().any(|e| matches!(
+            &e.kind,
+            TimelineEntryKind::AssistantMessage { text, .. } if text == "Replayed reply"
+        )));
+
+        driver.shutdown().await;
+        let _ = std::fs::remove_file(script_path);
+    }
+
+    #[test]
+    fn path_to_file_uri_percent_encodes_spaces_and_special_chars() {
+        let uri = path_to_file_uri(Path::new("/tmp/my repo/file #1?a=1&b=100%.rs"));
+        assert_eq!(
+            uri,
+            "file:///tmp/my%20repo/file%20%231%3Fa%3D1%26b%3D100%25.rs"
+        );
+
+        let unicode_uri = path_to_file_uri(Path::new("/tmp/文档/测试.md"));
+        assert_eq!(
+            unicode_uri,
+            "file:///tmp/%E6%96%87%E6%A1%A3/%E6%B5%8B%E8%AF%95.md"
+        );
     }
 }

@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use amazme_core::{
-    ApprovalDecision, CoreResult, CreateSessionRequest, HarnessCapabilities, HarnessDriver,
-    HarnessEvent, HarnessKind, HarnessStatus, PromptRequest, SessionId, SessionSnapshot,
-    SessionSummary, SessionTree, ThinkingLevel,
+    ApprovalDecision, ApprovalModePreset, CoreResult, CreateSessionRequest, HarnessCapabilities,
+    HarnessDriver, HarnessEvent, HarnessKind, HarnessStatus, HistoricalSessionEntry,
+    ModelCatalogEntry, PromptRequest, SessionId, SessionSnapshot, SessionSummary, SessionTree,
+    ThinkingLevel,
 };
 use async_trait::async_trait;
 use tokio::sync::broadcast;
@@ -161,6 +162,29 @@ impl HarnessDriver for DshDriver {
         instructions: Option<&str>,
     ) -> CoreResult<()> {
         self.acp.compact_session(session_id, instructions).await
+    }
+
+    async fn list_models(&self) -> CoreResult<Vec<ModelCatalogEntry>> {
+        self.acp.list_models().await
+    }
+
+    async fn list_historical_sessions(
+        &self,
+        workspace: &Path,
+    ) -> CoreResult<Vec<HistoricalSessionEntry>> {
+        self.acp.list_historical_sessions(workspace).await
+    }
+
+    async fn resume_session(&self, entry: &HistoricalSessionEntry) -> CoreResult<SessionSnapshot> {
+        self.acp.resume_session(entry).await
+    }
+
+    async fn rename_session(&self, id: &SessionId, title: &str) -> CoreResult<()> {
+        self.acp.rename_session(id, title).await
+    }
+
+    async fn set_approval_mode(&self, id: &SessionId, mode: ApprovalModePreset) -> CoreResult<()> {
+        self.acp.set_approval_mode(id, mode).await
     }
 
     fn subscribe(&self) -> broadcast::Receiver<HarnessEvent> {

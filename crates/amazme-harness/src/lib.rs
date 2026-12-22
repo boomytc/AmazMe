@@ -6,6 +6,7 @@ pub mod discovery;
 pub mod dsh;
 pub mod git;
 pub mod pi_rpc;
+pub mod providers;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -19,15 +20,20 @@ pub use bridge::{
     format_explicit_desktop_context,
 };
 pub use discovery::{
-    discover_harnesses, discover_harnesses_async, discover_harnesses_async_with_custom,
-    discover_harnesses_with_custom,
+    discover_harnesses, discover_harnesses_async_with_configs, discover_harnesses_with_configs,
+    test_harness_command,
 };
 pub use dsh::{DshConfig, DshDriver};
 pub use git::{
     DEFAULT_MAX_FILE_BYTES, WorkspaceFileContent, WorkspaceTreeEntry, current_branch,
-    git_dirty_count, read_workspace_file, scan_workspace_tree, workspace_git_diff,
+    filter_workspace_files, git_dirty_count, list_workspace_files, read_workspace_file,
+    scan_workspace_tree, workspace_git_diff,
 };
 pub use pi_rpc::{PiForkMessage, PiRpcConfig, PiRpcDriver, PiRpcState};
+pub use providers::{
+    default_pi_agent_dir, load_provider_summaries, load_stateless_model_catalog, mask_secret,
+    update_provider_config,
+};
 
 /// Central registry holding active harness drivers keyed by [`HarnessKind`].
 #[derive(Default)]
@@ -55,8 +61,14 @@ impl HarnessRegistry {
             };
             match item.protocol {
                 HarnessProtocol::PiRpc => {
+                    let extra_args = if item.args == ["--mode", "rpc"] {
+                        Vec::new()
+                    } else {
+                        item.args.clone()
+                    };
                     let driver = PiRpcDriver::new(PiRpcConfig {
                         binary_path: command,
+                        extra_args,
                         bridge_env: bridge_env.clone(),
                         ..PiRpcConfig::default()
                     });
