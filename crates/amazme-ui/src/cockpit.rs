@@ -12,8 +12,8 @@ use amazme_core::{
     HarnessEventKind, HarnessKind, HistoricalSessionEntry, MAX_INSPECTOR_WIDTH, MAX_SIDEBAR_WIDTH,
     MIN_INSPECTOR_WIDTH, MIN_SIDEBAR_WIDTH, ModelCatalogEntry, ModelSelection, NoticeLevel,
     Preferences, PromptAttachment, PromptMode, PromptRequest, ResolvedLocale, SessionErrorBanner,
-    SessionId, SessionStatus, ThinkingLevel, TimelineEntry, TimelineEntryKind, WorkspaceEntry,
-    parse_unified_diff,
+    SessionId, SessionStatus, SessionSummary, ThinkingLevel, TimelineEntry, TimelineEntryKind,
+    WorkspaceEntry, parse_unified_diff,
 };
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState};
 use gpui_kit::component::{
@@ -148,24 +148,41 @@ fn push_toast_notification(toast: &ToastNotification, window: &mut Window, cx: &
     window.push_notification(notif, cx);
 }
 
-/// Custom resizable pane divider appearance with a subtle discoverable center micro-grip at rest
-/// and a clear `splitter_hover_bg` / accent pill highlight on hover and drag.
+/// Interactive splitter band width (sits centered inside gpui-base's 9px straddling hitbox).
+const SPLITTER_HIT_BAND_PX: f32 = 8.0;
+
+/// Custom resizable pane divider appearance with an always-visible soft center capsule grip at rest,
+/// an 8px centered interactive highlight zone, and accent highlight + widening on hover/drag.
 fn cockpit_splitter_appearance(p: CockpitPalette) -> ResizeHandleRenderer {
     Rc::new(move |handle: &ResizeHandleContext, _window, _cx| {
         let state = handle.state();
         let axis = handle.axis();
         let is_engaged = !matches!(state, ResizeHandleState::Idle);
         let (grip_thickness, grip_len, grip_color, grip_opacity) = match state {
-            ResizeHandleState::Idle => (px(3.), px(24.), p.splitter_handle, 0.55),
-            ResizeHandleState::Hovered => (px(4.), px(38.), p.accent, 0.8),
-            ResizeHandleState::Pressed => (px(4.), px(46.), p.accent, 0.92),
-            ResizeHandleState::Dragging => (px(5.), px(56.), p.accent, 1.0),
+            ResizeHandleState::Idle => (px(3.), px(32.), p.splitter_handle, 1.0),
+            ResizeHandleState::Hovered => (px(4.), px(44.), p.accent, 0.92),
+            ResizeHandleState::Pressed => (px(4.), px(50.), p.accent, 0.96),
+            ResizeHandleState::Dragging => (px(5.), px(58.), p.accent, 1.0),
         };
+        let line_thickness = if is_engaged { px(2.) } else { px(1.) };
         let line_color = if is_engaged {
-            p.splitter_hover_bg
+            p.accent
         } else {
-            p.splitter_bg
+            p.border_strong
         };
+        let line_opacity = if is_engaged { 0.65 } else { 0.85 };
+        let band_size = px(SPLITTER_HIT_BAND_PX);
+        let band_offset = (band_size - px(1.)) * -0.5;
+        let line_offset = (band_size - line_thickness) * 0.5;
+
+        let seam = div()
+            .absolute()
+            .bg(line_color)
+            .opacity(line_opacity)
+            .map(|el| match axis {
+                Axis::Horizontal => el.top_0().bottom_0().left(line_offset).w(line_thickness),
+                Axis::Vertical => el.left_0().right_0().top(line_offset).h(line_thickness),
+            });
 
         let grip = div()
             .flex_none()
@@ -173,24 +190,30 @@ fn cockpit_splitter_appearance(p: CockpitPalette) -> ResizeHandleRenderer {
             .bg(grip_color)
             .opacity(grip_opacity)
             .map(|el| match axis {
-                Axis::Horizontal => el
-                    .w(grip_thickness)
-                    .h(grip_len)
-                    .ml((grip_thickness - px(1.)) * -0.5),
-                Axis::Vertical => el
-                    .h(grip_thickness)
-                    .w(grip_len)
-                    .mt((grip_thickness - px(1.)) * -0.5),
+                Axis::Horizontal => el.w(grip_thickness).h(grip_len),
+                Axis::Vertical => el.h(grip_thickness).w(grip_len),
             });
 
         let divider = div()
             .flex_none()
+            .relative()
             .flex()
-            .bg(line_color)
-            .map(|line| match axis {
-                Axis::Horizontal => line.w(px(1.)).h_full().items_center(),
-                Axis::Vertical => line.h(px(1.)).w_full().items_start().justify_center(),
+            .items_center()
+            .justify_center()
+            .map(|band| match axis {
+                Axis::Horizontal => band.w(band_size).h_full().ml(band_offset),
+                Axis::Vertical => band.h(band_size).w_full().mt(band_offset),
             })
+            .when(is_engaged, |band| {
+                band.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .bg(p.splitter_hover_bg)
+                        .opacity(0.5),
+                )
+            })
+            .child(seam)
             .child(match handle.edge() {
                 Some(_) => deferred(grip).into_any_element(),
                 None => grip.into_any_element(),
@@ -198,6 +221,170 @@ fn cockpit_splitter_appearance(p: CockpitPalette) -> ResizeHandleRenderer {
 
         Some(divider.into_any_element())
     })
+}
+
+fn harness_matches_creating(creating: &HarnessKind, actual: &HarnessKind) -> bool {
+    creating == actual
+        || (*creating == HarnessKind::Acp
+            && matches!(actual, HarnessKind::Acp | HarnessKind::Custom(_)))
+}
+
+fn compute_has_inspector_activity(
+    has_workspace_diffs: bool,
+    has_file_preview_or_loading: bool,
+    has_pending_approvals: bool,
+) -> bool {
+    has_workspace_diffs || has_file_preview_or_loading || has_pending_approvals
+}
+
+/// Session creation/resumption lifecycle state machine (anti-reentrancy + resilient unlock).
+#[derive(Debug, Default)]
+struct SessionLifecycleState {
+    creating_session_harness: Option<HarnessKind>,
+    creation_error: Option<(HarnessKind, String)>,
+    resuming_session_id: Option<SessionId>,
+    resuming_session_title: Option<String>,
+    resuming_entry: Option<HistoricalSessionEntry>,
+    resume_error: Option<(HistoricalSessionEntry, String)>,
+}
+
+impl SessionLifecycleState {
+    fn is_busy(&self) -> bool {
+        self.creating_session_harness.is_some() || self.resuming_session_id.is_some()
+    }
+
+    fn busy_toast_message(&self, locale: ResolvedLocale) -> Option<String> {
+        if let Some(ref creating) = self.creating_session_harness {
+            let name = creating.display_name();
+            return Some(match locale {
+                ResolvedLocale::ZhCn => format!("正在启动 {name} 会话，请稍候…"),
+                ResolvedLocale::EnUs => format!("Starting {name} session, please wait…"),
+            });
+        }
+        if self.resuming_session_id.is_some() {
+            let title = self
+                .resuming_session_title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty());
+            return Some(match (locale, title) {
+                (ResolvedLocale::ZhCn, Some(t)) => format!("正在恢复会话「{t}」，请稍候…"),
+                (ResolvedLocale::ZhCn, None) => "正在恢复历史会话，请稍候…".to_owned(),
+                (ResolvedLocale::EnUs, Some(t)) => {
+                    format!("Resuming session \"{t}\", please wait…")
+                }
+                (ResolvedLocale::EnUs, None) => {
+                    "Resuming historical session, please wait…".to_owned()
+                }
+            });
+        }
+        None
+    }
+
+    fn begin_create(&mut self, harness: HarnessKind) -> bool {
+        if self.is_busy() {
+            return false;
+        }
+        self.creating_session_harness = Some(harness);
+        self.creation_error = None;
+        true
+    }
+
+    fn begin_resume(&mut self, entry: &HistoricalSessionEntry) -> bool {
+        if self.is_busy() {
+            return false;
+        }
+        self.resuming_session_id = Some(entry.id.clone());
+        self.resuming_session_title = Some(entry.title.clone());
+        self.resuming_entry = Some(entry.clone());
+        self.resume_error = None;
+        true
+    }
+
+    /// Fallback unlock when a driver (such as `PiRpcDriver`) emits `SessionStateChanged` for a
+    /// brand-new session before `create_session` returns and `StateUpdated` arrives.
+    fn on_early_harness_session_state(
+        &mut self,
+        summary: &SessionSummary,
+        session_existed_before: bool,
+    ) {
+        if !session_existed_before
+            && self
+                .creating_session_harness
+                .as_ref()
+                .is_some_and(|creating| harness_matches_creating(creating, &summary.harness))
+        {
+            self.creating_session_harness = None;
+            self.creation_error = None;
+        }
+    }
+
+    fn on_state_updated(&mut self, state: &AppState, prev_session_ids: &HashSet<SessionId>) {
+        let newly_added_session = state
+            .sessions
+            .iter()
+            .any(|s| !prev_session_ids.contains(&s.summary.id));
+        if newly_added_session {
+            self.creating_session_harness = None;
+            self.creation_error = None;
+        }
+        if let Some(ref resuming_id) = self.resuming_session_id
+            && state.session(resuming_id).is_some()
+        {
+            self.resuming_session_id = None;
+            self.resuming_session_title = None;
+            self.resuming_entry = None;
+            self.resume_error = None;
+        }
+    }
+
+    /// Authoritative completion event from `AppRuntime`: unconditionally clears creation lock.
+    fn on_session_created(&mut self) {
+        self.creating_session_harness = None;
+        self.creation_error = None;
+    }
+
+    fn on_session_creation_failed(&mut self, harness: HarnessKind, message: String) {
+        self.creating_session_harness = None;
+        self.creation_error = Some((harness, message));
+    }
+
+    fn on_session_resumed(&mut self, requested_id: &SessionId, session_id: &SessionId) {
+        if self.resuming_session_id.as_ref() == Some(requested_id)
+            || self.resuming_session_id.as_ref() == Some(session_id)
+        {
+            self.resuming_session_id = None;
+            self.resuming_session_title = None;
+            self.resuming_entry = None;
+            self.resume_error = None;
+        }
+    }
+
+    fn on_session_resume_failed(
+        &mut self,
+        entry_id: SessionId,
+        title: String,
+        message: String,
+        fallback_harness: HarnessKind,
+        fallback_workspace: PathBuf,
+    ) {
+        self.resuming_session_id = None;
+        self.resuming_session_title = None;
+        let entry = self
+            .resuming_entry
+            .take()
+            .unwrap_or_else(|| HistoricalSessionEntry {
+                id: entry_id,
+                harness: fallback_harness,
+                workspace: fallback_workspace,
+                title,
+                updated_at: chrono::Utc::now(),
+                message_count: 0,
+                storage_path: None,
+                model_id: None,
+                is_subagent: false,
+            });
+        self.resume_error = Some((entry, message));
+    }
 }
 
 /// Maximum Markdown payload size (bytes) auto-rendered on open; larger files default to source
@@ -516,12 +703,7 @@ pub struct CockpitView {
     session_models: HashMap<SessionId, Vec<ModelOption>>,
 
     // Session lifecycle progress & error state (anti-reentrancy + inline feedback)
-    creating_session_harness: Option<HarnessKind>,
-    creation_error: Option<(HarnessKind, String)>,
-    resuming_session_id: Option<SessionId>,
-    resuming_session_title: Option<String>,
-    resuming_entry: Option<HistoricalSessionEntry>,
-    resume_error: Option<(HistoricalSessionEntry, String)>,
+    lifecycle: SessionLifecycleState,
 
     // Sidebar session management local state
     expanded_session_groups: HashSet<String>,
@@ -761,8 +943,7 @@ impl CockpitView {
 
         let initial_expanded_file_dirs = default_expanded_dirs(&initial_state.workspace_files);
         let initial_expanded_dirs_ws = initial_state.active_workspace().map(|w| w.path.clone());
-        let initial_inspector_visible =
-            !initial_state.sessions.is_empty() || !initial_state.approval_inbox.items().is_empty();
+        let initial_inspector_visible = !initial_state.approval_inbox.items().is_empty();
         let mut view = Self {
             focus_handle,
             approvals_focus_handle,
@@ -821,12 +1002,7 @@ impl CockpitView {
             attach_desktop_context: false,
             attached_files: Vec::new(),
             session_models: HashMap::new(),
-            creating_session_harness: None,
-            creation_error: None,
-            resuming_session_id: None,
-            resuming_session_title: None,
-            resuming_entry: None,
-            resume_error: None,
+            lifecycle: SessionLifecycleState::default(),
             expanded_session_groups: HashSet::new(),
             renaming_session_id: None,
             confirm_close_session_id: None,
@@ -873,21 +1049,27 @@ impl CockpitView {
     }
 
     pub fn creating_session_harness(&self) -> Option<&HarnessKind> {
-        self.creating_session_harness.as_ref()
+        self.lifecycle.creating_session_harness.as_ref()
     }
 
     pub fn creation_error(&self) -> Option<&(HarnessKind, String)> {
-        self.creation_error.as_ref()
+        self.lifecycle.creation_error.as_ref()
     }
 
     pub fn resuming_session(&self) -> Option<(&SessionId, &str)> {
-        self.resuming_session_id
-            .as_ref()
-            .map(|id| (id, self.resuming_session_title.as_deref().unwrap_or("")))
+        self.lifecycle.resuming_session_id.as_ref().map(|id| {
+            (
+                id,
+                self.lifecycle
+                    .resuming_session_title
+                    .as_deref()
+                    .unwrap_or(""),
+            )
+        })
     }
 
     pub fn resume_error(&self) -> Option<&(HistoricalSessionEntry, String)> {
-        self.resume_error.as_ref()
+        self.lifecycle.resume_error.as_ref()
     }
 
     pub fn loading_file_path(&self) -> Option<&Path> {
@@ -915,10 +1097,11 @@ impl CockpitView {
     }
 
     fn has_inspector_activity(&self) -> bool {
-        self.state.active_session().is_some()
-            || !self.workspace_diffs.is_empty()
-            || self.file_preview.is_some()
-            || !self.state.approval_inbox.items().is_empty()
+        compute_has_inspector_activity(
+            !self.workspace_diffs.is_empty(),
+            self.file_preview.is_some() || self.loading_file_path.is_some(),
+            !self.state.approval_inbox.items().is_empty(),
+        )
     }
 
     /// Apply persisted layout, locale, theme, and harness preferences onto the cockpit view.
@@ -1492,15 +1675,20 @@ impl CockpitView {
         self.send_cmd(UiCommand::LoadSessionTree { session_id });
     }
 
-    fn resume_historical_session(&mut self, entry: HistoricalSessionEntry, cx: &mut Context<Self>) {
-        if self.resuming_session_id.is_some() || self.creating_session_harness.is_some() {
+    fn resume_historical_session(
+        &mut self,
+        entry: HistoricalSessionEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.lifecycle.begin_resume(&entry) {
+            if let Some(msg) = self.lifecycle.busy_toast_message(self.locale) {
+                window.push_notification(Notification::info(msg), cx);
+            }
+            cx.notify();
             return;
         }
         self.pending_selected_session = None;
-        self.resuming_session_id = Some(entry.id.clone());
-        self.resuming_session_title = Some(entry.title.clone());
-        self.resuming_entry = Some(entry.clone());
-        self.resume_error = None;
         self.send_cmd(UiCommand::ResumeHistoricalSession { entry });
         cx.notify();
     }
@@ -1745,25 +1933,8 @@ impl CockpitView {
                         self.state.active_workspace().map(|w| w.path.clone());
                 }
 
-                let newly_added_session = self
-                    .state
-                    .sessions
-                    .iter()
-                    .any(|s| !prev_session_ids.contains(&s.summary.id));
-                if newly_added_session {
-                    self.creating_session_harness = None;
-                    self.creation_error = None;
-                    self.maybe_auto_open_inspector(cx);
-                }
-                if let Some(ref resuming_id) = self.resuming_session_id
-                    && self.state.session(resuming_id).is_some()
-                {
-                    self.resuming_session_id = None;
-                    self.resuming_session_title = None;
-                    self.resuming_entry = None;
-                    self.resume_error = None;
-                    self.maybe_auto_open_inspector(cx);
-                }
+                self.lifecycle
+                    .on_state_updated(&self.state, &prev_session_ids);
 
                 if !self.state.discovered_harnesses.is_empty()
                     && !self
@@ -1873,6 +2044,7 @@ impl CockpitView {
                 let stick = affects_timeline && self.is_timeline_near_bottom();
                 let ev_sid = ev.session_id.clone();
                 let is_active = self.state.active_session_id.as_ref() == Some(&ev_sid);
+                let session_existed_before = self.state.session(&ev_sid).is_some();
 
                 // 当收到匹配的真实 UserMessage 时按 FIFO 队列移除对应本地乐观条目；会话结束时清理在途标记。
                 match &ev.kind {
@@ -1888,16 +2060,18 @@ impl CockpitView {
                             }
                         }
                     }
-                    HarnessEventKind::SessionStateChanged(summary)
+                    HarnessEventKind::SessionStateChanged(summary) => {
+                        self.lifecycle
+                            .on_early_harness_session_state(summary, session_existed_before);
                         if matches!(
                             summary.status,
                             SessionStatus::Idle
                                 | SessionStatus::Error
                                 | SessionStatus::Disconnected
-                        ) =>
-                    {
-                        self.in_flight_prompts.remove(&ev_sid);
-                        self.in_flight_prev_status.remove(&ev_sid);
+                        ) {
+                            self.in_flight_prompts.remove(&ev_sid);
+                            self.in_flight_prev_status.remove(&ev_sid);
+                        }
                     }
                     _ => {}
                 }
@@ -2092,42 +2266,26 @@ impl CockpitView {
                 requested_id,
                 session_id,
             } => {
-                if self.resuming_session_id.as_ref() == Some(&requested_id)
-                    || self.resuming_session_id.as_ref() == Some(&session_id)
-                {
-                    self.resuming_session_id = None;
-                    self.resuming_session_title = None;
-                    self.resuming_entry = None;
-                    self.resume_error = None;
-                    self.maybe_auto_open_inspector(cx);
-                }
+                self.lifecycle
+                    .on_session_resumed(&requested_id, &session_id);
             }
             UiEvent::SessionResumeFailed {
                 entry_id,
                 title,
                 message,
             } => {
-                self.resuming_session_id = None;
-                self.resuming_session_title = None;
-                let entry = self
-                    .resuming_entry
-                    .take()
-                    .unwrap_or_else(|| HistoricalSessionEntry {
-                        id: entry_id,
-                        harness: self.selected_new_harness.clone(),
-                        workspace: self
-                            .state
-                            .active_workspace()
-                            .map(|w| w.path.clone())
-                            .unwrap_or_default(),
-                        title,
-                        updated_at: chrono::Utc::now(),
-                        message_count: 0,
-                        storage_path: None,
-                        model_id: None,
-                        is_subagent: false,
-                    });
-                self.resume_error = Some((entry, message));
+                let fallback_workspace = self
+                    .state
+                    .active_workspace()
+                    .map(|w| w.path.clone())
+                    .unwrap_or_default();
+                self.lifecycle.on_session_resume_failed(
+                    entry_id,
+                    title,
+                    message,
+                    self.selected_new_harness.clone(),
+                    fallback_workspace,
+                );
                 if let Some(queued) = self.pending_initial_prompt.take() {
                     self.restore_queued_prompt(queued, window, cx);
                 }
@@ -2194,11 +2352,23 @@ impl CockpitView {
                     sv.record_harness_test_result(harness_slug, ok, message, cx);
                 });
             }
+            UiEvent::SessionCreated { session_id, .. } => {
+                self.lifecycle.on_session_created();
+                let target_sid = if self.state.session(&session_id).is_some() {
+                    Some(session_id)
+                } else {
+                    self.state.active_session_id.clone()
+                };
+                if let Some(sid) = target_sid
+                    && let Some(queued_prompt) = self.pending_initial_prompt.take()
+                {
+                    self.dispatch_prompt_optimistic(sid, queued_prompt);
+                }
+            }
             UiEvent::SessionCreationFailed { harness, message } => {
                 // Runtime already emits the single localized ToastNotification for session creation failure.
                 // Restore the queued prompt text, file attachments, and desktop context cleanly.
-                self.creating_session_harness = None;
-                self.creation_error = Some((harness, message));
+                self.lifecycle.on_session_creation_failed(harness, message);
                 if let Some(queued) = self.pending_initial_prompt.take() {
                     self.restore_queued_prompt(queued, window, cx);
                 }
@@ -2357,15 +2527,22 @@ impl CockpitView {
         }
     }
 
-    fn create_session(&mut self, harness: HarnessKind, cx: &mut Context<Self>) {
-        // 防重入：创建或恢复进行中屏蔽重复点击与重复 ⌘N。
-        if self.creating_session_harness.is_some() || self.resuming_session_id.is_some() {
-            return;
+    fn create_session(
+        &mut self,
+        harness: HarnessKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        // 防重入：创建或恢复进行中给出清晰提示而非静默无响应。
+        if !self.lifecycle.begin_create(harness.clone()) {
+            if let Some(msg) = self.lifecycle.busy_toast_message(self.locale) {
+                window.push_notification(Notification::info(msg), cx);
+            }
+            cx.notify();
+            return false;
         }
         self.pending_selected_session = None;
         self.selected_new_harness = harness.clone();
-        self.creating_session_harness = Some(harness.clone());
-        self.creation_error = None;
         let workspace_path = self
             .state
             .active_workspace()
@@ -2386,6 +2563,7 @@ impl CockpitView {
             thinking_level,
         });
         cx.notify();
+        true
     }
 
     fn request_close_session(&mut self, session_id: SessionId, cx: &mut Context<Self>) {
@@ -2606,9 +2784,10 @@ impl CockpitView {
                 attachments,
                 desktop_context,
             });
-            self.create_session(self.selected_new_harness.clone(), cx);
-            let t = strings(self.locale);
-            window.push_notification(Notification::info(t.composer_starting_session), cx);
+            if self.create_session(self.selected_new_harness.clone(), window, cx) {
+                let t = strings(self.locale);
+                window.push_notification(Notification::info(t.composer_starting_session), cx);
+            }
             cx.notify();
             return;
         };
@@ -2652,7 +2831,9 @@ impl CockpitView {
     ) {
         self.palette_open = false;
         match action {
-            PaletteAction::CreateSession(kind) => self.create_session(kind, cx),
+            PaletteAction::CreateSession(kind) => {
+                self.create_session(kind, window, cx);
+            }
             PaletteAction::SelectSession(session_id) => {
                 self.select_session_local(session_id, cx);
             }
@@ -3053,8 +3234,8 @@ impl Render for CockpitView {
                     workspaces: &self.state.workspaces,
                     active_workspace_id: self.state.active_workspace_id.as_deref(),
                     selected_new_harness: &self.selected_new_harness,
-                    creating_session_harness: self.creating_session_harness.as_ref(),
-                    creation_error: self.creation_error.as_ref(),
+                    creating_session_harness: self.lifecycle.creating_session_harness.as_ref(),
+                    creation_error: self.lifecycle.creation_error.as_ref(),
                     sessions: &self.state.sessions,
                     active_session_id: self.state.active_session_id.as_ref(),
                     discovered_harnesses: &self.state.discovered_harnesses,
@@ -3063,8 +3244,8 @@ impl Render for CockpitView {
                     history_search_input: &self.history_search_input,
                     history_search_query: &history_search_query,
                     history_show_subagents: self.history_show_subagents,
-                    resuming_session_id: self.resuming_session_id.as_ref(),
-                    resume_error: self.resume_error.as_ref(),
+                    resuming_session_id: self.lifecycle.resuming_session_id.as_ref(),
+                    resume_error: self.lifecycle.resume_error.as_ref(),
                     expanded_session_groups: &self.expanded_session_groups,
                     renaming_session_id: self.renaming_session_id.as_ref(),
                     rename_input: &self.rename_input,
@@ -3135,15 +3316,17 @@ impl Render for CockpitView {
                     },
                     on_create_session: {
                         let e = entity.clone();
-                        Rc::new(move |kind, _, cx| {
-                            e.update(cx, |this, cx| this.create_session(kind, cx));
+                        Rc::new(move |kind, window, cx| {
+                            e.update(cx, |this, cx| {
+                                this.create_session(kind, window, cx);
+                            });
                         })
                     },
                     on_dismiss_creation_error: {
                         let e = entity.clone();
                         Rc::new(move |_, cx| {
                             e.update(cx, |this, cx| {
-                                this.creation_error = None;
+                                this.lifecycle.creation_error = None;
                                 cx.notify();
                             });
                         })
@@ -3245,9 +3428,9 @@ impl Render for CockpitView {
                     },
                     on_resume_historical: {
                         let e = entity.clone();
-                        Rc::new(move |entry, _, cx| {
+                        Rc::new(move |entry, window, cx| {
                             e.update(cx, |this, cx| {
-                                this.resume_historical_session(entry, cx);
+                                this.resume_historical_session(entry, window, cx);
                             });
                         })
                     },
@@ -3255,7 +3438,7 @@ impl Render for CockpitView {
                         let e = entity.clone();
                         Rc::new(move |_, cx| {
                             e.update(cx, |this, cx| {
-                                this.resume_error = None;
+                                this.lifecycle.resume_error = None;
                                 cx.notify();
                             });
                         })
@@ -3283,10 +3466,10 @@ impl Render for CockpitView {
                 selected_new_harness: &self.selected_new_harness,
                 discovered_harnesses: &self.state.discovered_harnesses,
                 providers: &self.state.providers,
-                creating_session_harness: self.creating_session_harness.as_ref(),
-                creation_error: self.creation_error.as_ref(),
+                creating_session_harness: self.lifecycle.creating_session_harness.as_ref(),
+                creation_error: self.lifecycle.creation_error.as_ref(),
                 resuming_session: self.resuming_session(),
-                resume_error: self.resume_error.as_ref(),
+                resume_error: self.lifecycle.resume_error.as_ref(),
                 is_near_bottom: self.is_timeline_near_bottom(),
                 scroll_handle: &active_timeline_scroll_handle,
                 expanded_tools: &self.expanded_tools,
@@ -3298,8 +3481,10 @@ impl Render for CockpitView {
             ConversationHandlers {
                 on_create_session: {
                     let e = entity.clone();
-                    Rc::new(move |kind, _, cx| {
-                        e.update(cx, |this, cx| this.create_session(kind, cx));
+                    Rc::new(move |kind, window, cx| {
+                        e.update(cx, |this, cx| {
+                            this.create_session(kind, window, cx);
+                        });
                     })
                 },
                 on_pick_workspace_folder: {
@@ -3504,9 +3689,9 @@ impl Render for CockpitView {
                 },
                 on_retry_resume_session: {
                     let e = entity.clone();
-                    Rc::new(move |entry, _, cx| {
+                    Rc::new(move |entry, window, cx| {
                         e.update(cx, |this, cx| {
-                            this.resume_historical_session(entry, cx);
+                            this.resume_historical_session(entry, window, cx);
                         });
                     })
                 },
@@ -3514,8 +3699,8 @@ impl Render for CockpitView {
                     let e = entity.clone();
                     Rc::new(move |_, cx| {
                         e.update(cx, |this, cx| {
-                            this.creation_error = None;
-                            this.resume_error = None;
+                            this.lifecycle.creation_error = None;
+                            this.lifecycle.resume_error = None;
                             cx.notify();
                         });
                     })
@@ -4351,8 +4536,8 @@ impl Render for CockpitView {
                 this.open_inspector_tab(InspectorTab::Terminal, window, cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &NewSession, _, cx| {
-                this.create_session(this.selected_new_harness.clone(), cx);
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
+                this.create_session(this.selected_new_harness.clone(), window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenWorkspacePicker, window, cx| {
                 this.pick_workspace_folder(window, cx);
@@ -4432,10 +4617,16 @@ impl Render for CockpitView {
 #[cfg(test)]
 mod tests {
     use super::{
-        InFlightPrompt, MAX_AUTO_RENDER_MARKDOWN_BYTES, compute_cockpit_pane_layout,
+        InFlightPrompt, MAX_AUTO_RENDER_MARKDOWN_BYTES, SessionLifecycleState,
+        compute_cockpit_pane_layout, compute_has_inspector_activity,
         confirm_in_flight_on_user_message, reconcile_in_flight_queue, should_auto_render_markdown,
     };
-    use amazme_core::{PromptMode, PromptRequest, SessionId, TimelineEntry, TimelineEntryKind};
+    use amazme_core::{
+        AppState, ApprovalModePreset, HarnessEvent, HarnessEventKind, HarnessKind, PromptMode,
+        PromptRequest, ResolvedLocale, SessionId, SessionStatus, SessionSummary, ThinkingLevel,
+        TimelineEntry, TimelineEntryKind,
+    };
+    use std::collections::HashSet;
     use std::path::Path;
 
     fn make_user_entry(id: &str, text: &str) -> TimelineEntry {
@@ -4587,5 +4778,106 @@ mod tests {
             None,
             100
         ));
+    }
+
+    fn make_session_summary(id: &str, harness: HarnessKind) -> SessionSummary {
+        let now = chrono::Utc::now();
+        SessionSummary {
+            id: SessionId::new(id),
+            harness,
+            title: "Session".to_owned(),
+            workspace_path: None,
+            git_branch: None,
+            provider: None,
+            model_id: None,
+            thinking_level: ThinkingLevel::Medium,
+            status: SessionStatus::Idle,
+            message_count: 0,
+            pending_message_count: 0,
+            pending_approval_count: 0,
+            context_budget: None,
+            parent_session_id: None,
+            created_at: now,
+            updated_at: now,
+            is_pinned: false,
+            has_unread: false,
+            approval_mode: ApprovalModePreset::Ask,
+            supported_thinking_levels: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn early_harness_session_state_then_state_updated_and_session_created_never_locks_creation() {
+        // Scenario A: Real PiRpcDriver ordering — HarnessEventReceived(SessionStateChanged)
+        // inserts the session BEFORE StateUpdated + SessionCreated arrive.
+        let mut state = AppState::default();
+        let mut lifecycle = SessionLifecycleState::default();
+
+        assert!(lifecycle.begin_create(HarnessKind::Pi));
+        assert_eq!(lifecycle.creating_session_harness, Some(HarnessKind::Pi));
+
+        // While creating, duplicate create returns false with a clear user-facing busy message.
+        assert!(!lifecycle.begin_create(HarnessKind::DeepSeekHarness));
+        assert!(
+            lifecycle
+                .busy_toast_message(ResolvedLocale::ZhCn)
+                .is_some_and(|m| m.contains("Pi"))
+        );
+        assert!(
+            lifecycle
+                .busy_toast_message(ResolvedLocale::EnUs)
+                .is_some_and(|m| m.contains("Pi"))
+        );
+
+        let pi_summary = make_session_summary("pi-early-1", HarnessKind::Pi);
+        let existed_before = state.session(&pi_summary.id).is_some();
+        assert!(!existed_before);
+        lifecycle.on_early_harness_session_state(&pi_summary, existed_before);
+        state.apply_harness_event(HarnessEvent {
+            session_id: pi_summary.id.clone(),
+            harness: HarnessKind::Pi,
+            timestamp: chrono::Utc::now(),
+            kind: HarnessEventKind::SessionStateChanged(pi_summary.clone()),
+        });
+        // Double-insurance fallback already cleared the lock on early SessionStateChanged.
+        assert_eq!(lifecycle.creating_session_harness, None);
+
+        // Scenario B: Even if early SessionStateChanged did NOT clear creating_session_harness
+        // (simulating the exact pre-fix stuck state where prev_session_ids already contains the ID
+        // so StateUpdated sees newly_added_session == false), UiEvent::SessionCreated MUST
+        // unconditionally clear creating_session_harness so a subsequent DSH session can be created.
+        lifecycle.creating_session_harness = Some(HarnessKind::Pi);
+        let prev_ids: HashSet<SessionId> = state
+            .sessions
+            .iter()
+            .map(|s| s.summary.id.clone())
+            .collect();
+        assert!(prev_ids.contains(&pi_summary.id));
+        lifecycle.on_state_updated(&state, &prev_ids);
+        // StateUpdated alone could not see a newly added ID because it was already in prev_ids.
+        assert_eq!(lifecycle.creating_session_harness, Some(HarnessKind::Pi));
+
+        // Explicit UiEvent::SessionCreated unconditionally unlocks creation!
+        lifecycle.on_session_created();
+        assert_eq!(lifecycle.creating_session_harness, None);
+        assert_eq!(lifecycle.creation_error, None);
+
+        // Immediately creating a DSH session afterwards succeeds cleanly.
+        assert!(lifecycle.begin_create(HarnessKind::DeepSeekHarness));
+        assert_eq!(
+            lifecycle.creating_session_harness,
+            Some(HarnessKind::DeepSeekHarness)
+        );
+    }
+
+    #[test]
+    fn inspector_activity_keeps_right_pane_collapsed_for_clean_session() {
+        // Brand-new clean session with 0 diffs, no preview/loading, and 0 pending approvals.
+        assert!(!compute_has_inspector_activity(false, false, false));
+
+        // Real right-pane content activates inspector activity.
+        assert!(compute_has_inspector_activity(true, false, false));
+        assert!(compute_has_inspector_activity(false, true, false));
+        assert!(compute_has_inspector_activity(false, false, true));
     }
 }

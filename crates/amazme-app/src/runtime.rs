@@ -1810,6 +1810,10 @@ impl AppRuntime {
         }
 
         self.emit_state_snapshot();
+        self.emit_ui(UiEvent::SessionCreated {
+            harness: resolved_kind,
+            session_id: session_id.clone(),
+        });
         self.spawn_session_post_hydration(session_id, driver, closer);
     }
 

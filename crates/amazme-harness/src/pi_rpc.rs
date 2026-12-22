@@ -122,6 +122,10 @@ struct PendingApprovalMeta {
 
 struct PiSessionHandle {
     session_id: SessionId,
+    /// Pi's native `sessionId` reported by `get_state` (may differ from our provisional map key).
+    pi_session_id: RwLock<Option<String>>,
+    /// Backing JSONL file path reported by `get_state` (`sessionFile`) or `--session`.
+    session_file: RwLock<Option<PathBuf>>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
     pending_rpc: Mutex<HashMap<String, oneshot::Sender<RpcResponseEnvelope>>>,
@@ -523,6 +527,8 @@ impl PiRpcDriver {
 
         let handle = Arc::new(PiSessionHandle {
             session_id: session_id.clone(),
+            pi_session_id: RwLock::new(None),
+            session_file: RwLock::new(resume_storage_path.map(Path::to_path_buf)),
             stdin: tokio::sync::Mutex::new(Some(stdin)),
             child: Mutex::new(Some(child)),
             pending_rpc: Mutex::new(HashMap::new()),
@@ -605,6 +611,15 @@ impl PiRpcDriver {
     }
 
     fn apply_state_to_summary(&self, handle: &PiSessionHandle, state: &PiRpcState) {
+        if !state.session_id.trim().is_empty() {
+            *handle.pi_session_id.write() = Some(state.session_id.clone());
+        }
+        if let Some(ref file) = state.session_file
+            && !file.trim().is_empty()
+        {
+            *handle.session_file.write() = Some(PathBuf::from(file));
+        }
+
         let updated = {
             let mut summary = handle.summary.write();
             if let Some(name) = &state.session_name
@@ -640,6 +655,58 @@ impl PiRpcDriver {
             timestamp: Utc::now(),
             kind: HarnessEventKind::SessionStateChanged(updated),
         });
+    }
+    fn active_history_exclusions(&self) -> (HashSet<String>, HashSet<PathBuf>) {
+        let mut active_ids = HashSet::new();
+        let mut active_files = HashSet::new();
+        for handle in self.sessions.read().values() {
+            active_ids.insert(handle.session_id.as_str().to_owned());
+            if let Some(ref pi_id) = *handle.pi_session_id.read()
+                && !pi_id.trim().is_empty()
+            {
+                active_ids.insert(pi_id.clone());
+            }
+            if let Some(ref file) = *handle.session_file.read() {
+                active_files.insert(file.clone());
+                if let Ok(canonical) = std::fs::canonicalize(file) {
+                    active_files.insert(canonical);
+                }
+            }
+        }
+        (active_ids, active_files)
+    }
+
+    fn find_active_session_for_history_entry(
+        &self,
+        entry: &HistoricalSessionEntry,
+    ) -> Option<SessionId> {
+        let sessions = self.sessions.read();
+        if sessions.contains_key(&entry.id) {
+            return Some(entry.id.clone());
+        }
+        let canonical_entry_path = entry
+            .storage_path
+            .as_deref()
+            .and_then(|p| std::fs::canonicalize(p).ok());
+        for handle in sessions.values() {
+            if handle.pi_session_id.read().as_deref() == Some(entry.id.as_str()) {
+                return Some(handle.session_id.clone());
+            }
+            if let Some(ref entry_path) = entry.storage_path
+                && let Some(ref active_path) = *handle.session_file.read()
+            {
+                if active_path == entry_path {
+                    return Some(handle.session_id.clone());
+                }
+                if let Some(ref canon_entry) = canonical_entry_path
+                    && std::fs::canonicalize(active_path)
+                        .is_ok_and(|canon_active| &canon_active == canon_entry)
+                {
+                    return Some(handle.session_id.clone());
+                }
+            }
+        }
+        None
     }
 }
 
@@ -1173,17 +1240,23 @@ impl HarnessDriver for PiRpcDriver {
             return Ok(Vec::new());
         };
         let workspace_filter = workspace.to_path_buf();
+        let (excluded_ids, excluded_files) = self.active_history_exclusions();
 
         tokio::task::spawn_blocking(move || {
-            scan_pi_historical_sessions(&sessions_dir, &workspace_filter)
+            scan_pi_historical_sessions_excluding(
+                &sessions_dir,
+                &workspace_filter,
+                &excluded_ids,
+                &excluded_files,
+            )
         })
         .await
         .map_err(|e| CoreError::Transport(format!("pi historical session scan failed: {e}")))?
     }
 
     async fn resume_session(&self, entry: &HistoricalSessionEntry) -> CoreResult<SessionSnapshot> {
-        if self.sessions.read().contains_key(&entry.id) {
-            return self.load_session(&entry.id).await;
+        if let Some(existing_id) = self.find_active_session_for_history_entry(entry) {
+            return self.load_session(&existing_id).await;
         }
 
         let storage_path = entry.storage_path.as_ref().ok_or_else(|| {
@@ -3066,9 +3139,24 @@ fn resolve_pi_sessions_dir(configured_agent_dir: Option<&Path>) -> Option<PathBu
     Some(agent_dir.join("sessions"))
 }
 
+#[cfg(test)]
 fn scan_pi_historical_sessions(
     sessions_dir: &Path,
     workspace_filter: &Path,
+) -> CoreResult<Vec<HistoricalSessionEntry>> {
+    scan_pi_historical_sessions_excluding(
+        sessions_dir,
+        workspace_filter,
+        &HashSet::new(),
+        &HashSet::new(),
+    )
+}
+
+fn scan_pi_historical_sessions_excluding(
+    sessions_dir: &Path,
+    workspace_filter: &Path,
+    excluded_ids: &HashSet<String>,
+    excluded_files: &HashSet<PathBuf>,
 ) -> CoreResult<Vec<HistoricalSessionEntry>> {
     if !sessions_dir.is_dir() {
         return Ok(Vec::new());
@@ -3088,11 +3176,21 @@ fn scan_pi_historical_sessions(
 
     let mut entries = Vec::new();
     for path in jsonl_files {
+        if !excluded_files.is_empty() {
+            let file_is_active = excluded_files.contains(&path)
+                || std::fs::canonicalize(&path).is_ok_and(|canon| excluded_files.contains(&canon));
+            if file_is_active {
+                continue;
+            }
+        }
         let Some(entry) =
             parse_pi_historical_session_file(sessions_dir, &path, canonical_filter.as_deref())
         else {
             continue;
         };
+        if excluded_ids.contains(entry.id.as_str()) {
+            continue;
+        }
         entries.push(entry);
     }
 
@@ -4929,5 +5027,108 @@ for raw in sys.stdin:
         assert!(driver.get_state(&s2.id).await.is_err());
 
         let _ = std::fs::remove_file(script_path);
+    }
+
+    #[tokio::test]
+    async fn pi_rpc_driver_excludes_active_session_file_and_id_from_historical_sessions() {
+        let base_dir = std::env::temp_dir().join(format!("amazme-pi-dedup-{}", Uuid::new_v4()));
+        let ws = base_dir.join("workspace");
+        let agent_dir = base_dir.join("pi-agent");
+        let sessions_dir = agent_dir.join("sessions").join("--workspace--");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+
+        let active_file = sessions_dir.join("2026-01-02_active.jsonl");
+        let older_file = sessions_dir.join("2026-01-01_older.jsonl");
+        std::fs::write(
+            &active_file,
+            format!(
+                "{}\n{}\n",
+                json!({"type": "session", "id": "pi-real-active-id", "timestamp": "2026-01-02T10:00:00Z", "cwd": ws}),
+                json!({"type": "message", "timestamp": "2026-01-02T10:01:00Z", "message": {"role": "user", "content": "Active session turn"}}),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &older_file,
+            format!(
+                "{}\n{}\n",
+                json!({"type": "session", "id": "pi-older-id", "timestamp": "2026-01-01T10:00:00Z", "cwd": ws}),
+                json!({"type": "message", "timestamp": "2026-01-01T10:01:00Z", "message": {"role": "user", "content": "Older session turn"}}),
+            ),
+        )
+        .unwrap();
+
+        let script_path = base_dir.join("mock-pi-dedup.py");
+        let script = format!(
+            r#"import json, sys
+
+SESSION_FILE = {session_file:?}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if msg.get("type") == "get_state":
+        send({{
+            "id": msg.get("id"), "type": "response", "command": "get_state", "success": True,
+            "data": {{
+                "model": {{"provider": "anthropic", "id": "claude-sonnet-4", "contextWindow": 200000}},
+                "thinkingLevel": "medium", "isStreaming": False, "isCompacting": False,
+                "sessionId": "pi-real-active-id", "sessionFile": SESSION_FILE,
+                "sessionName": "Active Pi", "messageCount": 1, "pendingMessageCount": 0
+            }}
+        }})
+"#,
+            session_file = active_file.display().to_string(),
+        );
+        std::fs::write(&script_path, script).unwrap();
+
+        let python = which::which("python3").expect("python3 available");
+        let driver = PiRpcDriver::new(PiRpcConfig {
+            binary_path: python,
+            extra_args: vec![script_path.display().to_string()],
+            working_dir: Some(ws.clone()),
+            bridge_env: None,
+            rpc_timeout: Duration::from_secs(5),
+            pi_agent_dir: Some(agent_dir),
+        });
+
+        // Create active Pi session (driver assigns a local provisional UUID distinct from pi-real-active-id).
+        let summary = driver
+            .create_session(CreateSessionRequest {
+                workspace_path: Some(ws.clone()),
+                ..CreateSessionRequest::default()
+            })
+            .await
+            .expect("create active pi session");
+        assert_ne!(summary.id.as_str(), "pi-real-active-id");
+
+        // Active session's JSONL file & native sessionId must be excluded from historical list.
+        let during_active = driver
+            .list_historical_sessions(&ws)
+            .await
+            .expect("list historical during active");
+        let ids_during: Vec<&str> = during_active.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids_during, vec!["pi-older-id"]);
+
+        // Closing the active session restores it to the resumable historical list.
+        driver
+            .close_session(&summary.id)
+            .await
+            .expect("close active pi session");
+        let after_close = driver
+            .list_historical_sessions(&ws)
+            .await
+            .expect("list historical after close");
+        let ids_after: Vec<&str> = after_close.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids_after, vec!["pi-real-active-id", "pi-older-id"]);
+
+        let _ = std::fs::remove_dir_all(base_dir);
     }
 }

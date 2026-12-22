@@ -2979,3 +2979,227 @@ async fn concurrent_refresh_harnesses_during_slow_create_preserves_driver_and_sh
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn create_session_that_emits_early_session_state_still_emits_session_created() {
+    struct EarlyStatePiDriver {
+        events: broadcast::Sender<HarnessEvent>,
+    }
+
+    #[async_trait]
+    impl HarnessDriver for EarlyStatePiDriver {
+        fn kind(&self) -> HarnessKind {
+            HarnessKind::Pi
+        }
+
+        fn capabilities(&self) -> HarnessCapabilities {
+            HarnessCapabilities::default()
+        }
+
+        async fn status(&self) -> CoreResult<HarnessStatus> {
+            Ok(HarnessStatus {
+                kind: HarnessKind::Pi,
+                available: true,
+                version: Some("early-pi".to_owned()),
+                binary_path: None,
+                endpoint: None,
+                message: None,
+            })
+        }
+
+        async fn create_session(&self, req: CreateSessionRequest) -> CoreResult<SessionSummary> {
+            let now = Utc::now();
+            let summary = SessionSummary {
+                id: SessionId::new("pi-early-state-1"),
+                harness: HarnessKind::Pi,
+                title: req.title.unwrap_or_else(|| "Pi Early".to_owned()),
+                workspace_path: req.workspace_path,
+                git_branch: None,
+                provider: req.provider,
+                model_id: req.model_id,
+                thinking_level: req.thinking_level.unwrap_or(ThinkingLevel::Medium),
+                status: SessionStatus::Idle,
+                message_count: 0,
+                pending_message_count: 0,
+                pending_approval_count: 0,
+                context_budget: None,
+                parent_session_id: req.parent_session_id,
+                created_at: now,
+                updated_at: now,
+                is_pinned: false,
+                has_unread: false,
+                approval_mode: ApprovalModePreset::Ask,
+                supported_thinking_levels: Vec::new(),
+            };
+
+            // Reproduce real `PiRpcDriver::spawn_pi_session` ordering: broadcast
+            // `SessionStateChanged` BEFORE `create_session` returns `Ok(summary)`.
+            let _ = self.events.send(HarnessEvent {
+                session_id: summary.id.clone(),
+                harness: HarnessKind::Pi,
+                timestamp: now,
+                kind: HarnessEventKind::SessionStateChanged(summary.clone()),
+            });
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            Ok(summary)
+        }
+
+        async fn list_sessions(&self, _: Option<&Path>) -> CoreResult<Vec<SessionSummary>> {
+            Ok(Vec::new())
+        }
+
+        async fn load_session(&self, id: &SessionId) -> CoreResult<SessionSnapshot> {
+            Err(CoreError::SessionNotFound(id.to_string()))
+        }
+
+        async fn send_prompt(&self, _: &SessionId, _: PromptRequest) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn abort(&self, _: &SessionId) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn respond_approval(&self, _: &SessionId, _: ApprovalDecision) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn set_model(&self, _: &SessionId, _: &str, _: &str) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn set_thinking_level(&self, _: &SessionId, _: ThinkingLevel) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn fork_session(&self, _: &SessionId, _: &str) -> CoreResult<SessionSummary> {
+            Err(CoreError::Unsupported {
+                harness: "pi".to_owned(),
+                operation: "fork_session".to_owned(),
+            })
+        }
+
+        async fn compact_session(&self, _: &SessionId, _: Option<&str>) -> CoreResult<()> {
+            Ok(())
+        }
+
+        async fn get_session_tree(&self, _: &SessionId) -> CoreResult<SessionTree> {
+            Ok(SessionTree::default())
+        }
+
+        fn subscribe(&self) -> broadcast::Receiver<HarnessEvent> {
+            self.events.subscribe()
+        }
+    }
+
+    let root = temp_dir_for_test("early-session-state");
+    let (events, _) = broadcast::channel(16);
+    let early_pi = Arc::new(EarlyStatePiDriver { events });
+    let dsh = MockDriver::new(HarnessKind::DeepSeekHarness);
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: PreferencesStore::with_path(root.join("prefs.json")),
+        initial_workspace: Some(root.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: Some(root.join("pi-agent")),
+    })
+    .await
+    .expect("start runtime");
+
+    handle.controller.register_driver(early_pi).await;
+    handle.controller.register_driver(dsh).await;
+
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::Pi,
+            workspace_path: Some(root.clone()),
+            title: Some("Pi Early".to_owned()),
+            provider: None,
+            model_id: None,
+            thinking_level: None,
+        })
+        .expect("send create pi");
+
+    let expected_pi_sid = SessionId::new("pi-early-state-1");
+    let mut saw_early_harness_event = false;
+    let mut saw_state_updated = false;
+    let mut saw_session_created = false;
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(ev) = handle.ui_event_rx.recv().await {
+            match ev {
+                UiEvent::HarnessEventReceived(he)
+                    if he.session_id == expected_pi_sid
+                        && matches!(he.kind, HarnessEventKind::SessionStateChanged(_)) =>
+                {
+                    saw_early_harness_event = true;
+                }
+                UiEvent::StateUpdated(state) if state.session(&expected_pi_sid).is_some() => {
+                    saw_state_updated = true;
+                }
+                UiEvent::SessionCreated {
+                    harness,
+                    session_id,
+                } if harness == HarnessKind::Pi && session_id == expected_pi_sid => {
+                    saw_session_created = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for UiEvent::SessionCreated");
+
+    assert!(
+        saw_early_harness_event,
+        "expected early HarnessEventReceived(SessionStateChanged) before SessionCreated"
+    );
+    assert!(
+        saw_state_updated,
+        "expected StateUpdated for new Pi session"
+    );
+    assert!(
+        saw_session_created,
+        "expected explicit UiEvent::SessionCreated even after early SessionStateChanged"
+    );
+
+    // Creating a second session (DSH) right after also emits explicit UiEvent::SessionCreated.
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::DeepSeekHarness,
+            workspace_path: Some(root.clone()),
+            title: Some("DSH Next".to_owned()),
+            provider: None,
+            model_id: None,
+            thinking_level: None,
+        })
+        .expect("send create dsh");
+
+    match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(
+            e,
+            UiEvent::SessionCreated {
+                harness: HarnessKind::DeepSeekHarness,
+                ..
+            }
+        )
+    })
+    .await
+    {
+        UiEvent::SessionCreated {
+            harness,
+            session_id,
+        } => {
+            assert_eq!(harness, HarnessKind::DeepSeekHarness);
+            assert!(session_id.as_str().starts_with("deepseek-harness-"));
+        }
+        _ => unreachable!(),
+    }
+
+    handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -350,6 +350,12 @@ pub enum UiEvent {
         ok: bool,
         message: String,
     },
+    /// Session creation succeeded (explicitly clears UI starting state even when early harness
+    /// events already inserted the session into local state).
+    SessionCreated {
+        harness: HarnessKind,
+        session_id: SessionId,
+    },
     /// Session creation failed (allows UI to restore queued "Start & Send" drafts safely).
     SessionCreationFailed {
         harness: HarnessKind,
