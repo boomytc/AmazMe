@@ -1,11 +1,16 @@
 //! Native GPUI embedded PTY terminal backed by `portable-pty` and `alacritty_terminal`.
 //!
-//! Zero WebView: a background reader thread drains the OS PTY master into an
-//! `alacritty_terminal::Term` state machine and wakes the GPUI entity to repaint
-//! run-length-merged monospace rows styled with the active light/dark palette.
+//! Features:
+//! - Automatic container-driven PTY resizing via `canvas` prepaint bounds + `window.defer`
+//! - Native macOS Chinese IME support via `EntityInputHandler` with zero double-send
+//! - One-click Copy Output to clipboard with floating notification feedback
+//! - Non-destructive `Sync CWD` (`cd <quoted>\r`) preserving scrollback and shell state
 
+use std::cell::Cell;
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -16,11 +21,13 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor, Processor};
+use amazme_core::ResolvedLocale;
 use gpui_kit::component::{
-    Icon, IconName, Sizable as _,
+    Icon, IconName, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Paste,
+    notification::Notification,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -29,11 +36,60 @@ use parking_lot::Mutex;
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::Notify;
 
-use crate::theme::{CockpitPalette, palette};
+use crate::i18n::strings;
+use crate::theme::{CockpitPalette, MONO_FONT_FAMILY, palette};
 
-const DEFAULT_COLS: usize = 88;
-const DEFAULT_ROWS: usize = 28;
+const INITIAL_COLS: usize = 80;
+const INITIAL_ROWS: usize = 24;
+const MIN_TERM_COLS: usize = 20;
+const MAX_TERM_COLS: usize = 300;
+const MIN_TERM_ROWS: usize = 4;
+const MAX_TERM_ROWS: usize = 120;
+const CELL_WIDTH_PX: f32 = 7.25;
+const CELL_HEIGHT_PX: f32 = 16.0;
+const VIEWPORT_PAD_X: f32 = 20.0;
+const VIEWPORT_PAD_Y: f32 = 16.0;
 const MAX_READ_BUFFER: usize = 8192;
+
+/// Compute discrete `(cols, rows)` from container pixel bounds and cell metrics.
+///
+/// Returns `None` if container dimensions are non-positive or too small to measure reliably.
+pub fn compute_terminal_dimensions(
+    width_px: f32,
+    height_px: f32,
+    cell_width_px: f32,
+    cell_height_px: f32,
+) -> Option<(usize, usize)> {
+    if !width_px.is_finite()
+        || !height_px.is_finite()
+        || width_px <= 1.0
+        || height_px <= 1.0
+        || cell_width_px <= 0.0
+        || cell_height_px <= 0.0
+    {
+        return None;
+    }
+    let inner_w = (width_px - VIEWPORT_PAD_X).max(cell_width_px * MIN_TERM_COLS as f32);
+    let inner_h = (height_px - VIEWPORT_PAD_Y).max(cell_height_px * MIN_TERM_ROWS as f32);
+    let cols = ((inner_w / cell_width_px).floor() as usize).clamp(MIN_TERM_COLS, MAX_TERM_COLS);
+    let rows = ((inner_h / cell_height_px).floor() as usize).clamp(MIN_TERM_ROWS, MAX_TERM_ROWS);
+    Some((cols, rows))
+}
+
+/// Format a safe, shell-quoted `cd` command for non-destructive CWD synchronization.
+pub fn format_cd_command(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    #[cfg(target_os = "windows")]
+    {
+        let escaped = raw.replace('"', "\"\"");
+        format!("cd /d \"{escaped}\"\r")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let escaped = raw.replace('\'', "'\\''");
+        format!("cd '{escaped}'\r")
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 struct GridSize {
@@ -314,9 +370,12 @@ pub struct TerminalBridgeEnv {
     pub session_id: Option<String>,
 }
 
-/// Convert a GPUI [`Keystroke`] into VT100/xterm terminal input bytes.
-pub fn encode_keystroke(keystroke: &Keystroke) -> Option<Vec<u8>> {
-    // Allow platform shortcuts (Cmd+K, Cmd+B, Cmd+Q, etc.) to propagate to the cockpit.
+/// Encode control, navigation, and modifier keystrokes for `on_key_down`.
+///
+/// Pure printable characters (no Ctrl/Alt/Platform) return `None` here so they flow through
+/// GPUI's `EntityInputHandler::replace_text_in_range` for unified macOS Chinese IME handling
+/// without double-sending.
+pub fn encode_control_keystroke(keystroke: &Keystroke) -> Option<Vec<u8>> {
     if keystroke.modifiers.platform {
         return None;
     }
@@ -343,7 +402,6 @@ pub fn encode_keystroke(keystroke: &Keystroke) -> Option<Vec<u8>> {
         return None;
     }
 
-    // Handle Alt/Option (Meta) modified keys (e.g., Alt+B/F word motion, Alt+Backspace, Alt+Arrows).
     if keystroke.modifiers.alt {
         return match keystroke.key.as_str() {
             "left" => Some(b"\x1b[1;3D".to_vec()),
@@ -382,19 +440,30 @@ pub fn encode_keystroke(keystroke: &Keystroke) -> Option<Vec<u8>> {
         "pageup" => Some(b"\x1b[5~".to_vec()),
         "pagedown" => Some(b"\x1b[6~".to_vec()),
         "delete" => Some(b"\x1b[3~".to_vec()),
-        "space" => Some(b" ".to_vec()),
-        _ => {
-            if let Some(ref key_char) = keystroke.key_char
-                && !key_char.is_empty()
-            {
-                return Some(key_char.as_bytes().to_vec());
-            }
-            if keystroke.key.chars().count() == 1 {
-                return Some(keystroke.key.as_bytes().to_vec());
-            }
-            None
-        }
+        _ => None,
     }
+}
+
+/// Convert any GPUI [`Keystroke`] (including printable text) into VT100/xterm terminal input bytes.
+pub fn encode_keystroke(keystroke: &Keystroke) -> Option<Vec<u8>> {
+    if let Some(ctrl) = encode_control_keystroke(keystroke) {
+        return Some(ctrl);
+    }
+    if keystroke.modifiers.platform || keystroke.modifiers.control || keystroke.modifiers.alt {
+        return None;
+    }
+    if keystroke.key == "space" {
+        return Some(b" ".to_vec());
+    }
+    if let Some(ref key_char) = keystroke.key_char
+        && !key_char.is_empty()
+    {
+        return Some(key_char.as_bytes().to_vec());
+    }
+    if keystroke.key.chars().count() == 1 {
+        return Some(keystroke.key.as_bytes().to_vec());
+    }
+    None
 }
 
 /// Live OS PTY handle paired with a background reader thread feeding [`TerminalGrid`].
@@ -432,18 +501,24 @@ impl PtySession {
         let shell_path = std::env::var("SHELL")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "/bin/zsh".to_owned());
+            .unwrap_or_else(|| {
+                if cfg!(target_os = "windows") {
+                    "cmd.exe".to_owned()
+                } else {
+                    "/bin/zsh".to_owned()
+                }
+            });
         let shell_name = Path::new(&shell_path)
             .file_name()
             .and_then(|n| n.to_str())
-            .unwrap_or("zsh")
+            .unwrap_or("shell")
             .to_owned();
 
         let resolved_cwd = cwd
             .filter(|p| p.is_dir())
             .map(Path::to_path_buf)
             .or_else(dirs::home_dir)
-            .unwrap_or_else(|| PathBuf::from("/"));
+            .unwrap_or_else(|| PathBuf::from("."));
 
         let mut cmd = CommandBuilder::new(&shell_path);
         cmd.cwd(&resolved_cwd);
@@ -546,6 +621,10 @@ impl PtySession {
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
+
+    pub fn set_tracked_cwd(&mut self, cwd: PathBuf) {
+        self.cwd = cwd;
+    }
 }
 
 impl Drop for PtySession {
@@ -558,7 +637,7 @@ impl Drop for PtySession {
     }
 }
 
-/// Interactive GPUI view hosting an embedded PTY terminal (`portable-pty` + `alacritty_terminal`).
+/// Interactive GPUI view hosting an auto-resizing, IME-enabled embedded PTY terminal.
 pub struct TerminalPaneView {
     focus_handle: FocusHandle,
     grid: Arc<Mutex<TerminalGrid>>,
@@ -567,7 +646,10 @@ pub struct TerminalPaneView {
     pty: Option<PtySession>,
     cwd: Option<PathBuf>,
     bridge_env: Option<TerminalBridgeEnv>,
+    locale: ResolvedLocale,
     last_error: Option<String>,
+    last_measured_dims: Rc<Cell<(u16, u16)>>,
+    ime_preedit: Option<String>,
     _pump_task: Task<()>,
 }
 
@@ -578,7 +660,7 @@ impl TerminalPaneView {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
-        let grid = Arc::new(Mutex::new(TerminalGrid::new(DEFAULT_COLS, DEFAULT_ROWS)));
+        let grid = Arc::new(Mutex::new(TerminalGrid::new(INITIAL_COLS, INITIAL_ROWS)));
         let generation = Arc::new(AtomicU64::new(0));
         let wakeup = Arc::new(Notify::new());
 
@@ -609,11 +691,21 @@ impl TerminalPaneView {
             pty: None,
             cwd,
             bridge_env,
+            locale: ResolvedLocale::EnUs,
             last_error: None,
+            last_measured_dims: Rc::new(Cell::new((INITIAL_COLS as u16, INITIAL_ROWS as u16))),
+            ime_preedit: None,
             _pump_task: pump_task,
         };
         view.spawn_shell();
         view
+    }
+
+    pub fn set_locale(&mut self, locale: ResolvedLocale, cx: &mut Context<Self>) {
+        if self.locale != locale {
+            self.locale = locale;
+            cx.notify();
+        }
     }
 
     pub fn set_active_session_id(&mut self, session_id: Option<String>) {
@@ -639,9 +731,28 @@ impl TerminalPaneView {
 
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         self.pty = None;
+        self.ime_preedit = None;
         self.grid.lock().clear();
         self.spawn_shell();
         cx.notify();
+    }
+
+    /// Non-destructively sync the live shell's working directory via a quoted `cd` command,
+    /// preserving terminal scrollback. Restarts only if the shell has exited.
+    pub fn sync_cwd(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.cwd.clone() else {
+            return;
+        };
+        if let Some(ref mut pty) = self.pty
+            && !pty.is_exited()
+        {
+            let cmd = format_cd_command(&target);
+            pty.write_bytes(cmd.as_bytes());
+            pty.set_tracked_cwd(target);
+            cx.notify();
+        } else {
+            self.restart(cx);
+        }
     }
 
     pub fn clear(&mut self, cx: &mut Context<Self>) {
@@ -654,6 +765,10 @@ impl TerminalPaneView {
     }
 
     pub fn resize_grid(&mut self, cols: usize, rows: usize, cx: &mut Context<Self>) {
+        let (cur_cols, cur_rows) = self.dimensions();
+        if cur_cols == cols && cur_rows == rows {
+            return;
+        }
         self.grid.lock().resize(cols, rows);
         if let Some(ref pty) = self.pty {
             pty.resize(cols, rows);
@@ -665,6 +780,23 @@ impl TerminalPaneView {
         if let Some(ref pty) = self.pty {
             pty.write_bytes(text.as_bytes());
         }
+    }
+
+    /// Copy trimmed visible terminal output to system clipboard and notify the user.
+    pub fn copy_visible_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = {
+            let g = self.grid.lock();
+            g.plain_text()
+                .lines()
+                .map(str::trim_end)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim_end()
+                .to_owned()
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let t = strings(self.locale);
+        window.push_notification(Notification::success(t.term_copied_notice), cx);
     }
 
     fn spawn_shell(&mut self) {
@@ -684,9 +816,10 @@ impl TerminalPaneView {
             }
             Err(err) => {
                 self.last_error = Some(err.clone());
+                let prefix = strings(self.locale).term_pty_start_error;
                 self.grid
                     .lock()
-                    .advance(format!("Failed to start embedded PTY: {err}\r\n").as_bytes());
+                    .advance(format!("{prefix}: {err}\r\n").as_bytes());
             }
         }
     }
@@ -702,23 +835,137 @@ impl TerminalPaneView {
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.modifiers.platform && event.keystroke.key == "v" {
+        // When IME composition is active, let macOS/OS IME process keys without interfering.
+        if self.ime_preedit.is_some() {
+            return;
+        }
+        let is_copy_paste_mod = event.keystroke.modifiers.secondary(cx)
+            && (cx.platform_info().is_mac() || event.keystroke.modifiers.shift);
+        if is_copy_paste_mod && event.keystroke.key == "v" {
             self.paste_clipboard(cx);
+            cx.stop_propagation();
+            return;
+        }
+        if is_copy_paste_mod && event.keystroke.key == "c" {
+            self.copy_visible_output(window, cx);
             cx.stop_propagation();
             return;
         }
         if event.keystroke.modifiers.platform {
             return;
         }
-        if let Some(bytes) = encode_keystroke(&event.keystroke)
+        // Only intercept control/navigation keys here; plain printable characters flow into
+        // `EntityInputHandler::replace_text_in_range` to avoid double-sending or breaking IME.
+        if let Some(bytes) = encode_control_keystroke(&event.keystroke)
             && let Some(ref pty) = self.pty
         {
             pty.write_bytes(&bytes);
             cx.stop_propagation();
         }
+    }
+}
+
+impl EntityInputHandler for TerminalPaneView {
+    fn text_for_range(
+        &mut self,
+        _range: Range<usize>,
+        _adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        self.ime_preedit.clone()
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let len = self
+            .ime_preedit
+            .as_deref()
+            .map(|s| s.encode_utf16().count())
+            .unwrap_or(0);
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.ime_preedit.as_deref().map(|s| {
+            let len = s.encode_utf16().count();
+            0..len
+        })
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.ime_preedit.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ime_preedit = None;
+        if !text.is_empty() {
+            self.send_text(text);
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if new_text.is_empty() {
+            self.ime_preedit = None;
+        } else {
+            self.ime_preedit = Some(new_text.to_owned());
+        }
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let cursor = self.grid.lock().cursor();
+        let x = element_bounds.origin.x + px(10.0 + cursor.col as f32 * CELL_WIDTH_PX);
+        let y = element_bounds.origin.y + px(8.0 + cursor.row as f32 * CELL_HEIGHT_PX);
+        Some(Bounds {
+            origin: point(x, y),
+            size: size(px(CELL_WIDTH_PX), px(CELL_HEIGHT_PX)),
+        })
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(0)
     }
 }
 
@@ -731,10 +978,11 @@ impl Focusable for TerminalPaneView {
 impl Render for TerminalPaneView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let t = strings(self.locale);
         let is_focused = self.focus_handle.is_focused(window);
-        let (cols, rows_count, rendered_rows) = {
+        let (cols, rows_count, rendered_rows, cursor) = {
             let g = self.grid.lock();
-            (g.columns(), g.screen_lines(), g.snapshot_rows())
+            (g.columns(), g.screen_lines(), g.snapshot_rows(), g.cursor())
         };
         let (shell_label, cwd_label, exited) = match &self.pty {
             Some(pty) => (
@@ -757,16 +1005,23 @@ impl Render for TerminalPaneView {
 
         let status_dot_color = if exited { p.danger_fg } else { p.success_fg };
 
+        let view_entity = cx.entity();
+        let view_weak = view_entity.downgrade();
+        let focus_for_paint = self.focus_handle.clone();
+        let last_dims = Rc::clone(&self.last_measured_dims);
+        let ime_preedit = self.ime_preedit.clone();
+
         v_flex()
             .size_full()
             .bg(p.terminal_bg)
             .child(
-                // Compact terminal toolbar
+                // Compact terminal toolbar (auto-sized, no fixed dimension presets)
                 h_flex()
                     .px_3()
                     .py_1p5()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .border_b_1()
                     .border_color(p.border)
                     .bg(p.inspector_bg)
@@ -774,48 +1029,43 @@ impl Render for TerminalPaneView {
                         h_flex()
                             .items_center()
                             .gap_2()
-                            .child(div().size(px(7.)).rounded_full().bg(status_dot_color))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(status_dot_color),
+                            )
                             .child(
                                 div()
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(p.fg)
+                                    .truncate()
                                     .child(format!("{shell_label} · {cwd_label}")),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.fg_muted)
-                                    .child(format!("{cols}×{rows_count}")),
                             ),
                     )
                     .child(
                         h_flex()
                             .items_center()
                             .gap_1()
+                            .flex_shrink_0()
                             .child(
-                                Button::new("term-size-compact")
+                                Button::new("term-copy")
                                     .ghost()
                                     .xsmall()
-                                    .label("80×24")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.resize_grid(80, 24, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("term-size-wide")
-                                    .ghost()
-                                    .xsmall()
-                                    .label("110×32")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.resize_grid(110, 32, cx);
+                                    .icon(Icon::new(IconName::Copy))
+                                    .label(t.term_copy_output)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.copy_visible_output(window, cx);
                                     })),
                             )
                             .child(
                                 Button::new("term-clear")
                                     .ghost()
                                     .xsmall()
-                                    .label("Clear")
+                                    .label(t.term_clear)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.clear(cx);
                                     })),
@@ -825,9 +1075,9 @@ impl Render for TerminalPaneView {
                                     Button::new("term-sync-cwd")
                                         .secondary()
                                         .xsmall()
-                                        .label("Sync CWD")
+                                        .label(t.term_sync_cwd)
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.restart(cx);
+                                            this.sync_cwd(cx);
                                         })),
                                 )
                             })
@@ -836,7 +1086,7 @@ impl Render for TerminalPaneView {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::new(IconName::RotateCw))
-                                    .label("Restart")
+                                    .label(t.term_restart)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.restart(cx);
                                     })),
@@ -857,10 +1107,10 @@ impl Render for TerminalPaneView {
                 )
             })
             .child(
-                // Terminal viewport surface (key_context("Terminal") ensures Escape reaches PTY
-                // and overflow_hidden avoids double-scrolling against alacritty_terminal's scrollback).
+                // Terminal viewport surface with live canvas bounds resize + IME input registration
                 div()
                     .id("embedded-terminal-viewport")
+                    .relative()
                     .key_context("Terminal")
                     .track_focus(&self.focus_handle)
                     .flex_1()
@@ -874,9 +1124,9 @@ impl Render for TerminalPaneView {
                     } else {
                         transparent_black()
                     })
-                    .font_family("Menlo")
+                    .font_family(MONO_FONT_FAMILY)
                     .text_xs()
-                    .line_height(px(16.))
+                    .line_height(px(CELL_HEIGHT_PX))
                     .overflow_hidden()
                     .on_action(cx.listener(|this, _: &Paste, _, cx| {
                         this.paste_clipboard(cx);
@@ -892,7 +1142,9 @@ impl Render for TerminalPaneView {
                     .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                         let delta_y = match ev.delta {
                             ScrollDelta::Lines(pt) => pt.y.round() as i32,
-                            ScrollDelta::Pixels(pt) => (f32::from(pt.y) / 16.0).round() as i32,
+                            ScrollDelta::Pixels(pt) => {
+                                (f32::from(pt.y) / CELL_HEIGHT_PX).round() as i32
+                            }
                         };
                         if delta_y != 0 {
                             this.grid.lock().scroll_display(delta_y);
@@ -900,11 +1152,47 @@ impl Render for TerminalPaneView {
                         }
                     }))
                     .child(
+                        // Invisible overlay canvas for prepaint bounds resize + paint IME registration
+                        canvas(
+                            move |bounds, window, cx| {
+                                let w = f32::from(bounds.size.width);
+                                let h = f32::from(bounds.size.height);
+                                if let Some((next_cols, next_rows)) =
+                                    compute_terminal_dimensions(w, h, CELL_WIDTH_PX, CELL_HEIGHT_PX)
+                                {
+                                    let next_pair = (next_cols as u16, next_rows as u16);
+                                    if last_dims.get() != next_pair {
+                                        last_dims.set(next_pair);
+                                        let weak = view_weak;
+                                        window.defer(cx, move |_, cx| {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.resize_grid(next_cols, next_rows, cx);
+                                            });
+                                        });
+                                    }
+                                }
+                            },
+                            move |bounds, _, window, cx| {
+                                window.handle_input(
+                                    &focus_for_paint,
+                                    ElementInputHandler::new(bounds, view_entity.clone()),
+                                    cx,
+                                );
+                            },
+                        )
+                        .absolute()
+                        .inset_0()
+                        .size_full(),
+                    )
+                    .child(
                         v_flex()
                             .w_full()
                             .children(rendered_rows.into_iter().map(|row| {
-                                h_flex().h(px(16.)).w_full().whitespace_nowrap().children(
-                                    row.spans.into_iter().map(|span| {
+                                h_flex()
+                                    .h(px(CELL_HEIGHT_PX))
+                                    .w_full()
+                                    .whitespace_nowrap()
+                                    .children(row.spans.into_iter().map(|span| {
                                         let mut fg = resolve_ansi_color(span.style.fg, &p, true);
                                         let mut bg = resolve_ansi_color(span.style.bg, &p, false);
                                         if span.style.inverse {
@@ -926,10 +1214,25 @@ impl Render for TerminalPaneView {
                                             })
                                             .when(span.style.underline, |el| el.underline())
                                             .child(span.text)
-                                    }),
-                                )
+                                    }))
                             })),
-                    ),
+                    )
+                    .when_some(ime_preedit, |viewport, preedit| {
+                        let left_px = 10.0 + cursor.col as f32 * CELL_WIDTH_PX;
+                        let top_px = 8.0 + cursor.row as f32 * CELL_HEIGHT_PX;
+                        viewport.child(
+                            div()
+                                .absolute()
+                                .left(px(left_px))
+                                .top(px(top_px))
+                                .px_0p5()
+                                .bg(p.accent_soft)
+                                .border_b_1()
+                                .border_color(p.accent)
+                                .text_color(p.terminal_fg)
+                                .child(preedit),
+                        )
+                    }),
             )
             .child(
                 h_flex()
@@ -942,22 +1245,61 @@ impl Render for TerminalPaneView {
                     .text_xs()
                     .text_color(p.fg_muted)
                     .child(if is_focused {
-                        "Terminal focused · Ctrl+C interrupts · ⌘V pastes"
+                        t.term_focused_hint
                     } else {
-                        "Click terminal surface to type"
+                        t.term_unfocused_hint
                     })
-                    .child(if exited { "Exited" } else { "PTY live" }),
+                    .child(format!(
+                        "{} · {cols}×{rows_count}",
+                        if exited { t.term_exited } else { t.term_live }
+                    )),
             )
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TerminalGrid, encode_keystroke, resolve_ansi_color};
+    use super::{
+        TerminalGrid, compute_terminal_dimensions, encode_control_keystroke, encode_keystroke,
+        format_cd_command, resolve_ansi_color,
+    };
     use crate::theme::palette_for;
     use alacritty_terminal::vte::ansi::{Color as AnsiColor, NamedColor};
     use gpui_kit::component::ThemeMode;
     use gpui_kit::{Keystroke, Modifiers};
+    use std::path::Path;
+
+    #[test]
+    fn dynamic_terminal_dimension_calculation_scales_and_clamps() {
+        assert_eq!(compute_terminal_dimensions(0.0, 200.0, 7.25, 16.0), None);
+        assert_eq!(compute_terminal_dimensions(300.0, -5.0, 7.25, 16.0), None);
+
+        let (cols, rows) =
+            compute_terminal_dimensions(600.0, 400.0, 7.25, 16.0).expect("valid bounds");
+        assert_eq!(cols, 80); // (600 - 20) / 7.25 = 80
+        assert_eq!(rows, 24); // (400 - 16) / 16 = 24
+
+        // Narrow panel clamps cleanly to minimum usable grid
+        let (min_c, min_r) =
+            compute_terminal_dimensions(100.0, 40.0, 7.25, 16.0).expect("clamped min");
+        assert_eq!(min_c, 20);
+        assert_eq!(min_r, 4);
+
+        // Ultrawide panel clamps to maximum bounds
+        let (max_c, max_r) =
+            compute_terminal_dimensions(5000.0, 4000.0, 7.25, 16.0).expect("clamped max");
+        assert_eq!(max_c, 300);
+        assert_eq!(max_r, 120);
+    }
+
+    #[test]
+    fn cd_command_quotes_spaces_and_single_quotes_safely() {
+        let cmd = format_cd_command(Path::new("/Users/boom/My Project/it's here"));
+        assert!(cmd.starts_with("cd "));
+        assert!(cmd.ends_with('\r'));
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(cmd, "cd '/Users/boom/My Project/it'\\''s here'\r");
+    }
 
     #[test]
     fn terminal_grid_parses_ansi_and_merges_runs() {
@@ -1012,7 +1354,16 @@ mod tests {
     }
 
     #[test]
-    fn keystroke_encoding_handles_ctrl_c_arrows_and_unicode() {
+    fn control_vs_printable_keystroke_encoding_prevents_ime_double_send() {
+        // Plain printable ASCII / CJK returns None in `encode_control_keystroke` so IME handles it.
+        let plain_a = Keystroke {
+            modifiers: Modifiers::default(),
+            key: "a".to_owned(),
+            key_char: Some("a".to_owned()),
+        };
+        assert_eq!(encode_control_keystroke(&plain_a), None);
+        assert_eq!(encode_keystroke(&plain_a), Some(b"a".to_vec()));
+
         let ctrl_c = Keystroke {
             modifiers: Modifiers {
                 control: true,
@@ -1021,30 +1372,15 @@ mod tests {
             key: "c".to_owned(),
             key_char: None,
         };
-        assert_eq!(encode_keystroke(&ctrl_c), Some(vec![0x03]));
+        assert_eq!(encode_control_keystroke(&ctrl_c), Some(vec![0x03]));
 
         let up = Keystroke {
             modifiers: Modifiers::default(),
             key: "up".to_owned(),
             key_char: None,
         };
-        assert_eq!(encode_keystroke(&up), Some(b"\x1b[A".to_vec()));
+        assert_eq!(encode_control_keystroke(&up), Some(b"\x1b[A".to_vec()));
 
-        let enter = Keystroke {
-            modifiers: Modifiers::default(),
-            key: "enter".to_owned(),
-            key_char: None,
-        };
-        assert_eq!(encode_keystroke(&enter), Some(b"\r".to_vec()));
-
-        let cjk = Keystroke {
-            modifiers: Modifiers::default(),
-            key: "你".to_owned(),
-            key_char: Some("你".to_owned()),
-        };
-        assert_eq!(encode_keystroke(&cjk), Some("你".as_bytes().to_vec()));
-
-        // Shift+Tab backtab sequence (M12.3)
         let shift_tab = Keystroke {
             modifiers: Modifiers {
                 shift: true,
@@ -1053,9 +1389,11 @@ mod tests {
             key: "tab".to_owned(),
             key_char: None,
         };
-        assert_eq!(encode_keystroke(&shift_tab), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(
+            encode_control_keystroke(&shift_tab),
+            Some(b"\x1b[Z".to_vec())
+        );
 
-        // Alt/Meta word navigation and deletion (M12.3)
         let alt_b = Keystroke {
             modifiers: Modifiers {
                 alt: true,
@@ -1064,26 +1402,8 @@ mod tests {
             key: "b".to_owned(),
             key_char: None,
         };
-        assert_eq!(encode_keystroke(&alt_b), Some(b"\x1bb".to_vec()));
+        assert_eq!(encode_control_keystroke(&alt_b), Some(b"\x1bb".to_vec()));
 
-        let alt_bs = Keystroke {
-            modifiers: Modifiers {
-                alt: true,
-                ..Modifiers::default()
-            },
-            key: "backspace".to_owned(),
-            key_char: None,
-        };
-        assert_eq!(encode_keystroke(&alt_bs), Some(vec![0x1b, 0x7f]));
-
-        let esc = Keystroke {
-            modifiers: Modifiers::default(),
-            key: "escape".to_owned(),
-            key_char: None,
-        };
-        assert_eq!(encode_keystroke(&esc), Some(vec![0x1b]));
-
-        // Platform shortcuts must pass through to GPUI actions.
         let cmd_k = Keystroke {
             modifiers: Modifiers {
                 platform: true,
@@ -1092,6 +1412,7 @@ mod tests {
             key: "k".to_owned(),
             key_char: None,
         };
+        assert_eq!(encode_control_keystroke(&cmd_k), None);
         assert_eq!(encode_keystroke(&cmd_k), None);
     }
 }

@@ -1,10 +1,10 @@
 //! macOS unified frameless titlebar built on `gpui_kit::component::TitleBar`.
 //!
 //! Keeps clear of macOS traffic lights, surfaces the active workspace/session & harness badge,
-//! provides a high-signal global Approval Inbox pill, `⌘K` Command Palette trigger, theme switch,
+//! changed-file count pill, global Approval Inbox pill, `⌘K` Command Palette trigger, theme switch,
 //! and Sidebar/Inspector panel toggles.
 
-use amazme_core::{HarnessKind, SessionStatus};
+use amazme_core::{HarnessKind, ResolvedLocale, SessionStatus};
 use gpui_kit::component::{
     Icon, IconName, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
@@ -14,12 +14,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::commands::UiBoxCallback;
+use crate::i18n::{format_files_count, format_pending_badge, strings};
 use crate::theme::{CockpitPalette, harness_badge_colors, harness_short_label};
 
 /// Callbacks wired from `CockpitView` into [`render_titlebar`].
 pub struct TitlebarHandlers {
     pub on_toggle_sidebar: UiBoxCallback,
     pub on_toggle_inspector: UiBoxCallback,
+    pub on_open_diff: UiBoxCallback,
     pub on_open_approvals: UiBoxCallback,
     pub on_open_palette: UiBoxCallback,
     pub on_toggle_theme: UiBoxCallback,
@@ -31,10 +33,12 @@ pub struct TitlebarProps<'a> {
     pub session_title: Option<&'a str>,
     pub harness: Option<&'a HarnessKind>,
     pub session_status: Option<SessionStatus>,
+    pub dirty_files_count: usize,
     pub pending_approvals: usize,
     pub sidebar_visible: bool,
     pub inspector_visible: bool,
     pub is_dark: bool,
+    pub locale: ResolvedLocale,
 }
 
 /// Render the native macOS unified cockpit titlebar.
@@ -43,8 +47,10 @@ pub fn render_titlebar(
     p: &CockpitPalette,
     handlers: TitlebarHandlers,
 ) -> impl IntoElement {
+    let t = strings(props.locale);
     let on_toggle_sidebar = handlers.on_toggle_sidebar;
     let on_toggle_inspector = handlers.on_toggle_inspector;
+    let on_open_diff = handlers.on_open_diff;
     let on_open_approvals = handlers.on_open_approvals;
     let on_open_palette = handlers.on_open_palette;
     let on_toggle_theme = handlers.on_toggle_theme;
@@ -112,6 +118,8 @@ pub fn render_titlebar(
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.fg)
+                                .truncate()
+                                .max_w(px(180.))
                                 .child(props.workspace_name.to_owned()),
                         )
                         .when_some(props.session_title, |this, title| {
@@ -121,7 +129,7 @@ pub fn render_titlebar(
                                         .text_xs()
                                         .text_color(p.fg_secondary)
                                         .truncate()
-                                        .max_w(px(260.))
+                                        .max_w(px(240.))
                                         .child(title.to_owned()),
                                 )
                         })
@@ -153,10 +161,39 @@ pub fn render_titlebar(
                         }),
                 )
                 .child(
-                    // Right cluster: Global Approval Inbox pill + ⌘K Palette + Theme + Inspector
+                    // Right cluster: Dirty Diff badge + Approval Inbox + ⌘K Palette + Theme + Inspector
                     h_flex()
                         .items_center()
                         .gap_1p5()
+                        .flex_shrink_0()
+                        .when(props.dirty_files_count > 0, |cluster| {
+                            cluster.child(
+                                h_flex()
+                                    .id("titlebar-diff-badge")
+                                    .cursor_pointer()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py(px(3.))
+                                    .rounded_full()
+                                    .bg(p.card_bg)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .hover(|s| s.bg(p.card_hover_bg))
+                                    .text_xs()
+                                    .text_color(p.fg_secondary)
+                                    .on_click(move |_, window, cx| {
+                                        on_open_diff(window, cx);
+                                    })
+                                    .child(
+                                        Icon::new(IconName::FileText).xsmall().text_color(p.accent),
+                                    )
+                                    .child(format_files_count(
+                                        props.dirty_files_count,
+                                        props.locale,
+                                    )),
+                            )
+                        })
                         .child(
                             h_flex()
                                 .id("titlebar-approval-inbox")
@@ -184,9 +221,9 @@ pub fn render_titlebar(
                                 })
                                 .child(Icon::new(IconName::Inbox).xsmall().text_color(approval_fg))
                                 .child(if has_approvals {
-                                    format!("{} Pending", props.pending_approvals)
+                                    format_pending_badge(props.pending_approvals, props.locale)
                                 } else {
-                                    "Inbox".to_owned()
+                                    t.titlebar_inbox.to_owned()
                                 }),
                         )
                         .child(
@@ -208,7 +245,7 @@ pub fn render_titlebar(
                                     on_open_palette(window, cx);
                                 })
                                 .child(Icon::new(IconName::Search).xsmall().text_color(p.fg_muted))
-                                .child("Command")
+                                .child(t.titlebar_command)
                                 .child(
                                     div()
                                         .px_1()

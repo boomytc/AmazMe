@@ -4,12 +4,16 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use amazme_core::{
-    AppState, ApprovalDecision, BridgeAction, DesktopContext, DiffFile, HarnessEvent, HarnessKind,
-    PromptRequest, SessionId, SessionTree, ThinkingLevel,
+    AppState, ApprovalDecision, ApprovalModePreset, BridgeAction, DesktopContext, DiffFile,
+    HarnessEvent, HarnessKind, HistoricalSessionEntry, ModelCatalogEntry, Preferences,
+    PromptRequest, ProviderSummary, ProviderUpdateRequest, SessionId, SessionTree, ThinkingLevel,
+    WorkspaceFileItem,
 };
 use gpui_kit::component::ThemeMode;
 use gpui_kit::{App, Window};
 use tokio::sync::mpsc::UnboundedSender;
+
+use crate::i18n::LocaleTable;
 
 /// Channel handle through which `CockpitView` dispatches user intents to `amazme-app`.
 pub type UiCommandSender = UnboundedSender<UiCommand>;
@@ -43,12 +47,40 @@ impl InspectorTab {
         Self::Terminal,
     ];
 
-    pub fn label(self) -> &'static str {
+    pub fn label_localized(self, t: &LocaleTable) -> &'static str {
         match self {
-            Self::DiffFiles => "Diff & Files",
-            Self::ContextTree => "Context",
-            Self::Approvals => "Approvals",
-            Self::Terminal => "Terminal",
+            Self::DiffFiles => t.inspector_tab_diff,
+            Self::ContextTree => t.inspector_tab_context,
+            Self::Approvals => t.inspector_tab_approvals,
+            Self::Terminal => t.inspector_tab_terminal,
+        }
+    }
+}
+
+/// Top-level section tabs in the centered 2-column Settings modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    ProvidersModels,
+    Harnesses,
+    BridgeShortcuts,
+}
+
+impl SettingsTab {
+    pub const ALL: &'static [Self] = &[
+        Self::General,
+        Self::ProvidersModels,
+        Self::Harnesses,
+        Self::BridgeShortcuts,
+    ];
+
+    pub fn label(self, t: &LocaleTable) -> &'static str {
+        match self {
+            Self::General => t.settings_tab_general,
+            Self::ProvidersModels => t.settings_tab_providers,
+            Self::Harnesses => t.settings_tab_harnesses,
+            Self::BridgeShortcuts => t.settings_tab_bridge,
         }
     }
 }
@@ -59,6 +91,9 @@ pub struct ModelOption {
     pub provider: String,
     pub model_id: String,
     pub display_name: String,
+    pub context_window: Option<u64>,
+    pub supports_thinking: bool,
+    pub thinking_levels: Vec<ThinkingLevel>,
 }
 
 impl ModelOption {
@@ -71,6 +106,22 @@ impl ModelOption {
             provider: provider.into(),
             model_id: model_id.into(),
             display_name: display_name.into(),
+            context_window: None,
+            supports_thinking: false,
+            thinking_levels: Vec::new(),
+        }
+    }
+}
+
+impl From<&ModelCatalogEntry> for ModelOption {
+    fn from(entry: &ModelCatalogEntry) -> Self {
+        Self {
+            provider: entry.provider.clone(),
+            model_id: entry.model_id.clone(),
+            display_name: entry.display_name.clone(),
+            context_window: entry.context_window,
+            supports_thinking: entry.supports_thinking,
+            thinking_levels: entry.thinking_levels.clone(),
         }
     }
 }
@@ -85,7 +136,7 @@ pub struct FilePreview {
     pub truncated: bool,
 }
 
-/// Visual severity for transient cockpit toast notifications.
+/// Visual severity for transient cockpit notifications.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ToastLevel {
     #[default]
@@ -95,7 +146,7 @@ pub enum ToastLevel {
     Error,
 }
 
-/// Transient toast notification displayed in the cockpit status bar.
+/// Transient notification delivered via GPUI floating notification stack.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToastNotification {
     pub id: String,
@@ -113,6 +164,7 @@ pub enum UiCommand {
         title: Option<String>,
         provider: Option<String>,
         model_id: Option<String>,
+        thinking_level: Option<ThinkingLevel>,
     },
     SelectSession {
         session_id: SessionId,
@@ -120,11 +172,27 @@ pub enum UiCommand {
     CloseSession {
         session_id: SessionId,
     },
+    RenameSession {
+        session_id: SessionId,
+        title: String,
+    },
+    TogglePinSession {
+        session_id: SessionId,
+    },
+    ResumeHistoricalSession {
+        entry: HistoricalSessionEntry,
+    },
+    ListHistoricalSessions {
+        workspace_path: Option<PathBuf>,
+    },
     SendPrompt {
         session_id: SessionId,
         request: PromptRequest,
     },
     AbortSession {
+        session_id: SessionId,
+    },
+    DismissSessionError {
         session_id: SessionId,
     },
     ResolveApproval {
@@ -140,6 +208,10 @@ pub enum UiCommand {
         session_id: SessionId,
         level: ThinkingLevel,
     },
+    SetApprovalMode {
+        session_id: SessionId,
+        mode: ApprovalModePreset,
+    },
     CompactSession {
         session_id: SessionId,
         instructions: Option<String>,
@@ -154,8 +226,14 @@ pub enum UiCommand {
     AddWorkspace {
         path: PathBuf,
     },
+    RemoveWorkspace {
+        workspace_id: String,
+    },
     SelectWorkspace {
         path: PathBuf,
+    },
+    ListWorkspaceFiles {
+        workspace_path: Option<PathBuf>,
     },
     RefreshGitDiff {
         workspace_path: Option<PathBuf>,
@@ -170,13 +248,25 @@ pub enum UiCommand {
     UpdateLayout {
         sidebar_width: f32,
         inspector_width: f32,
+        sidebar_visible: bool,
         inspector_visible: bool,
     },
+    UpdatePreferences(Box<Preferences>),
     UpdateDesktopContext(DesktopContext),
     OpenExternal {
         target: String,
     },
     RefreshHarnesses,
+    RefreshProviders,
+    UpdateProviderConfig(ProviderUpdateRequest),
+    TestHarnessCommand {
+        harness_slug: String,
+        command: PathBuf,
+        args: Vec<String>,
+    },
+    ListAvailableModels {
+        harness: Option<HarnessKind>,
+    },
 }
 
 /// Events pushed from `amazme-app` into `CockpitView::apply_ui_event`.
@@ -205,12 +295,31 @@ pub enum UiEvent {
         session_id: Option<SessionId>,
         models: Vec<ModelOption>,
     },
+    /// Stateless global model catalog loaded prior to or alongside sessions.
+    ModelCatalogLoaded(Vec<ModelCatalogEntry>),
+    /// Sanitized provider summaries loaded for Settings > Providers & Models.
+    ProvidersLoaded(Vec<ProviderSummary>),
+    /// Persisted local historical sessions loaded for sidebar resumption.
+    HistoricalSessionsLoaded(Vec<HistoricalSessionEntry>),
+    /// Indexed workspace file list loaded for Inspector Files tab and `@file` mentions.
+    WorkspaceFilesLoaded {
+        workspace_path: PathBuf,
+        files: Vec<WorkspaceFileItem>,
+    },
+    /// Authoritative preferences synchronized back from runtime.
+    PreferencesUpdated(Box<Preferences>),
+    /// Result of testing a custom harness executable from Settings > Harnesses.
+    HarnessTestCompleted {
+        harness_slug: String,
+        ok: bool,
+        message: String,
+    },
     /// Session creation failed (allows UI to restore queued "Start & Send" drafts safely).
     SessionCreationFailed {
         harness: HarnessKind,
         message: String,
     },
-    /// Transient user-facing status toast.
+    /// Transient user-facing floating notification.
     ToastNotification(ToastNotification),
     /// Synchronize theme mode from persisted preferences or external trigger.
     ThemeChanged(ThemeMode),

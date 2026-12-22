@@ -1,15 +1,17 @@
 //! Collapsible 4-in-1 right Inspector panel:
-//! 1. Diff & Files (`gpui_kit::component::diff::Diff` + source preview with line highlight)
-//! 2. Context & Tree (Zero Hidden Context stacked budget bar + branching fork tree)
-//! 3. Approvals (Global cross-session Approval Inbox with quick approve/deny/reply)
-//! 4. Terminal (Native embedded PTY via `TerminalPaneView`)
+//! 1. Diff & Files (`Diff` | `Files` | `Preview` with searchable workspace file browser & Attach to Chat)
+//! 2. Context & Tree (honest non-zero context metrics + capability-gated Compact/Tree/Fork)
+//! 3. Approvals (Global cross-session Approval Inbox with per-request inputs & diff preview)
+//! 4. Terminal (Auto-resizing, Chinese IME-ready embedded PTY via `TerminalPaneView`)
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use amazme_core::{
     ApprovalDecision, ApprovalInboxItem, ApprovalKind, ApprovalOutcome, ContextBudget,
     DiffFile as CoreDiffFile, DiffFileStatus, DiffLineKind, HarnessCapabilities, ResolvedApproval,
-    SessionId, SessionState, SessionTree, SessionTreeNode,
+    ResolvedLocale, SessionId, SessionState, SessionTree, SessionTreeNode, WorkspaceFileItem,
 };
 use gpui_kit::component::{
     Icon, IconName, Sizable as _,
@@ -26,33 +28,39 @@ use gpui_kit::*;
 use crate::commands::{
     FilePreview, InspectorTab, UiArg2Callback, UiArg3Callback, UiArgCallback, UiCallback,
 };
-use crate::composer::format_tokens_compact;
+use crate::composer::{format_tokens_compact, fuzzy_filter_workspace_files};
+use crate::i18n::{LocaleTable, format_files_count, format_line_badge, strings};
 use crate::terminal::TerminalPaneView;
-use crate::theme::{CockpitPalette, harness_badge_colors, harness_short_label};
+use crate::theme::{CockpitPalette, MONO_FONT_FAMILY, harness_badge_colors, harness_short_label};
 
-/// Display mode inside Inspector Tab 1 (GPU Diff vs. numbered File Preview).
+/// Display surface inside Inspector Tab 1 (`Diff` | `Files` | `Preview`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffTabSurface {
     #[default]
     DiffView,
+    FilesBrowser,
     FilePreview,
 }
 
 /// Props rendered by [`render_inspector`].
 pub struct InspectorProps<'a> {
+    pub locale: ResolvedLocale,
     pub active_tab: InspectorTab,
     pub diff_surface: DiffTabSurface,
     pub diff_mode: DiffMode,
     pub diff_files: &'a [CoreDiffFile],
     pub selected_diff_path: Option<&'a str>,
     pub diff_state: &'a Entity<DiffState>,
+    pub workspace_files: &'a [WorkspaceFileItem],
+    pub file_search_input: &'a Entity<InputState>,
+    pub file_search_query: &'a str,
     pub file_preview: Option<&'a FilePreview>,
     pub preview_scroll_handle: &'a ScrollHandle,
     pub active_session: Option<&'a SessionState>,
     pub active_capabilities: HarnessCapabilities,
     pub pending_approvals: &'a [ApprovalInboxItem],
     pub resolved_approvals: &'a [ResolvedApproval],
-    pub approval_reply_input: &'a Entity<InputState>,
+    pub approval_inputs: &'a HashMap<String, Entity<InputState>>,
     pub approvals_focus_handle: &'a FocusHandle,
     pub terminal_view: &'a Entity<TerminalPaneView>,
 }
@@ -63,7 +71,10 @@ pub struct InspectorHandlers {
     pub on_set_diff_surface: UiArgCallback<DiffTabSurface>,
     pub on_toggle_diff_mode: UiCallback,
     pub on_refresh_git_diff: UiCallback,
+    pub on_refresh_workspace_files: UiCallback,
     pub on_select_diff_file: UiArgCallback<String>,
+    pub on_open_workspace_file: UiArgCallback<String>,
+    pub on_attach_preview_file: UiArgCallback<PathBuf>,
     pub on_compact_session: UiArgCallback<SessionId>,
     pub on_refresh_session_tree: UiArgCallback<SessionId>,
     pub on_fork_session: UiArg2Callback<SessionId, String>,
@@ -144,6 +155,7 @@ pub fn render_inspector(
     p: &CockpitPalette,
     handlers: InspectorHandlers,
 ) -> impl IntoElement {
+    let t = strings(props.locale);
     let pending_count = props.pending_approvals.len();
 
     v_flex()
@@ -170,20 +182,22 @@ pub fn render_inspector(
                             let on_select = Rc::clone(&handlers.on_select_tab);
                             let show_approval_dot =
                                 tab == InspectorTab::Approvals && pending_count > 0;
+                            let base_label = tab.label_localized(t);
                             let label = if tab == InspectorTab::Approvals && pending_count > 0 {
-                                format!("Approvals ({pending_count})")
+                                format!("{base_label} ({pending_count})")
                             } else {
-                                tab.label().to_owned()
+                                base_label.to_owned()
                             };
 
                             h_flex()
                                 .id(("inspector-tab", idx))
                                 .cursor_pointer()
                                 .flex_1()
+                                .min_w_0()
                                 .items_center()
                                 .justify_center()
                                 .gap_1()
-                                .px_1p5()
+                                .px_1()
                                 .py_1()
                                 .rounded_md()
                                 .bg(if active {
@@ -215,9 +229,15 @@ pub fn render_inspector(
                                     on_select(tab, window, cx);
                                 })
                                 .when(show_approval_dot, |el| {
-                                    el.child(div().size(px(6.)).rounded_full().bg(p.approval_fg))
+                                    el.child(
+                                        div()
+                                            .size(px(6.))
+                                            .rounded_full()
+                                            .flex_shrink_0()
+                                            .bg(p.approval_fg),
+                                    )
                                 })
-                                .child(label)
+                                .child(div().truncate().child(label))
                         }),
                 ),
         )
@@ -240,52 +260,66 @@ fn render_diff_files_tab(
     p: &CockpitPalette,
     handlers: &InspectorHandlers,
 ) -> impl IntoElement {
+    let t = strings(props.locale);
     let total_add: usize = props.diff_files.iter().map(|f| f.additions).sum();
     let total_del: usize = props.diff_files.iter().map(|f| f.deletions).sum();
 
     let on_toggle_mode = Rc::clone(&handlers.on_toggle_diff_mode);
-    let on_refresh = Rc::clone(&handlers.on_refresh_git_diff);
+    let on_refresh_diff = Rc::clone(&handlers.on_refresh_git_diff);
+    let on_refresh_files = Rc::clone(&handlers.on_refresh_workspace_files);
     let on_surface_diff = Rc::clone(&handlers.on_set_diff_surface);
+    let on_surface_files = Rc::clone(&handlers.on_set_diff_surface);
     let on_surface_preview = Rc::clone(&handlers.on_set_diff_surface);
 
+    let is_files_browser = props.diff_surface == DiffTabSurface::FilesBrowser;
     let mode_label = match props.diff_mode {
-        DiffMode::Split => "Split",
-        DiffMode::Unified => "Unified",
-        _ => "Unified",
+        DiffMode::Split => t.inspector_diff_split,
+        DiffMode::Unified => t.inspector_diff_unified,
+        _ => t.inspector_diff_unified,
     };
 
     v_flex()
         .size_full()
         .child(
-            // Diff toolbar
+            // Diff / Files / Preview toolbar (hides Split/Unified when not in DiffView)
             h_flex()
                 .px_3()
                 .py_1p5()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .border_b_1()
                 .border_color(p.border_subtle)
                 .child(
                     h_flex()
                         .items_center()
-                        .gap_2()
+                        .gap_1p5()
                         .text_xs()
                         .child(
                             div()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.fg)
-                                .child(format!("{} files", props.diff_files.len())),
+                                .child(format_files_count(
+                                    if props.diff_surface == DiffTabSurface::FilesBrowser {
+                                        props.workspace_files.len()
+                                    } else {
+                                        props.diff_files.len()
+                                    },
+                                    props.locale,
+                                )),
                         )
-                        .child(
-                            div()
-                                .text_color(p.diff_add_fg)
-                                .child(format!("+{total_add}")),
-                        )
-                        .child(
-                            div()
-                                .text_color(p.diff_del_fg)
-                                .child(format!("-{total_del}")),
-                        ),
+                        .when(props.diff_surface == DiffTabSurface::DiffView, |meta| {
+                            meta.child(
+                                div()
+                                    .text_color(p.diff_add_fg)
+                                    .child(format!("+{total_add}")),
+                            )
+                            .child(
+                                div()
+                                    .text_color(p.diff_del_fg)
+                                    .child(format!("-{total_del}")),
+                            )
+                        }),
                 )
                 .child(
                     h_flex()
@@ -294,7 +328,7 @@ fn render_diff_files_tab(
                         .child({
                             let btn = Button::new("inspector-surface-diff")
                                 .xsmall()
-                                .label("Diff")
+                                .label(t.inspector_surface_diff)
                                 .on_click(move |_, window, cx| {
                                     on_surface_diff(DiffTabSurface::DiffView, window, cx);
                                 });
@@ -305,9 +339,22 @@ fn render_diff_files_tab(
                             }
                         })
                         .child({
+                            let btn = Button::new("inspector-surface-files")
+                                .xsmall()
+                                .label(t.inspector_surface_files)
+                                .on_click(move |_, window, cx| {
+                                    on_surface_files(DiffTabSurface::FilesBrowser, window, cx);
+                                });
+                            if props.diff_surface == DiffTabSurface::FilesBrowser {
+                                btn.secondary()
+                            } else {
+                                btn.ghost()
+                            }
+                        })
+                        .child({
                             let btn = Button::new("inspector-surface-preview")
                                 .xsmall()
-                                .label("Preview")
+                                .label(t.inspector_surface_preview)
                                 .on_click(move |_, window, cx| {
                                     on_surface_preview(DiffTabSurface::FilePreview, window, cx);
                                 });
@@ -317,112 +364,121 @@ fn render_diff_files_tab(
                                 btn.ghost()
                             }
                         })
-                        .child(
-                            Button::new("inspector-diff-mode")
-                                .ghost()
-                                .xsmall()
-                                .label(mode_label)
-                                .on_click(move |_, window, cx| {
-                                    on_toggle_mode(window, cx);
-                                }),
-                        )
+                        .when(props.diff_surface == DiffTabSurface::DiffView, |bar| {
+                            bar.child(
+                                Button::new("inspector-diff-mode")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(mode_label)
+                                    .on_click(move |_, window, cx| {
+                                        on_toggle_mode(window, cx);
+                                    }),
+                            )
+                        })
                         .child(
                             Button::new("inspector-diff-refresh")
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::RefreshCw))
                                 .on_click(move |_, window, cx| {
-                                    on_refresh(window, cx);
+                                    if is_files_browser {
+                                        on_refresh_files(window, cx);
+                                    } else {
+                                        on_refresh_diff(window, cx);
+                                    }
                                 }),
                         ),
                 ),
         )
-        .when(!props.diff_files.is_empty(), |this| {
-            this.child(
-                // Compact changed-files selector strip
-                div()
-                    .id("inspector-diff-file-list")
-                    .max_h(px(148.))
-                    .border_b_1()
-                    .border_color(p.border)
-                    .overflow_y_scrollbar()
-                    .child(v_flex().p_1p5().gap_0p5().children(
-                        props.diff_files.iter().enumerate().map(|(idx, file)| {
-                            let selected = props.selected_diff_path == Some(file.path.as_str());
-                            let (badge, badge_fg) = diff_status_badge(file.status, p);
-                            let path_click = file.path.clone();
-                            let on_select = Rc::clone(&handlers.on_select_diff_file);
+        .when(
+            props.diff_surface == DiffTabSurface::DiffView && !props.diff_files.is_empty(),
+            |this| {
+                this.child(
+                    // Compact changed-files selector strip
+                    div()
+                        .id("inspector-diff-file-list")
+                        .max_h(px(164.))
+                        .border_b_1()
+                        .border_color(p.border)
+                        .overflow_y_scrollbar()
+                        .child(v_flex().p_1p5().gap_0p5().children(
+                            props.diff_files.iter().enumerate().map(|(idx, file)| {
+                                let selected = props.selected_diff_path == Some(file.path.as_str());
+                                let (badge, badge_fg) = diff_status_badge(file.status, p);
+                                let path_click = file.path.clone();
+                                let on_select = Rc::clone(&handlers.on_select_diff_file);
 
-                            h_flex()
-                                .id(("inspector-diff-file-row", idx))
-                                .cursor_pointer()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .px_2()
-                                .py_1()
-                                .rounded_sm()
-                                .bg(if selected {
-                                    p.selected_bg
-                                } else {
-                                    transparent_black()
-                                })
-                                .hover(|s| s.bg(p.card_hover_bg))
-                                .on_click(move |_, window, cx| {
-                                    on_select(path_click.clone(), window, cx);
-                                })
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_1p5()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .child(
-                                            div()
-                                                .w(px(14.))
-                                                .text_center()
-                                                .font_family("Menlo")
-                                                .text_xs()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(badge_fg)
-                                                .child(badge),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .truncate()
-                                                .font_family("Menlo")
-                                                .text_xs()
-                                                .text_color(if selected {
-                                                    p.fg
-                                                } else {
-                                                    p.fg_secondary
-                                                })
-                                                .child(file.path.clone()),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .font_family("Menlo")
-                                        .text_xs()
-                                        .child(
-                                            div()
-                                                .text_color(p.diff_add_fg)
-                                                .child(format!("+{}", file.additions)),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_color(p.diff_del_fg)
-                                                .child(format!("-{}", file.deletions)),
-                                        ),
-                                )
-                        }),
-                    )),
-            )
-        })
+                                h_flex()
+                                    .id(("inspector-diff-file-row", idx))
+                                    .cursor_pointer()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .bg(if selected {
+                                        p.selected_bg
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .hover(|s| s.bg(p.card_hover_bg))
+                                    .on_click(move |_, window, cx| {
+                                        on_select(path_click.clone(), window, cx);
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                div()
+                                                    .w(px(14.))
+                                                    .text_center()
+                                                    .font_family(MONO_FONT_FAMILY)
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(badge_fg)
+                                                    .child(badge),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .font_family(MONO_FONT_FAMILY)
+                                                    .text_xs()
+                                                    .text_color(if selected {
+                                                        p.fg
+                                                    } else {
+                                                        p.fg_secondary
+                                                    })
+                                                    .child(file.path.clone()),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .font_family(MONO_FONT_FAMILY)
+                                            .text_xs()
+                                            .child(
+                                                div()
+                                                    .text_color(p.diff_add_fg)
+                                                    .child(format!("+{}", file.additions)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_color(p.diff_del_fg)
+                                                    .child(format!("-{}", file.deletions)),
+                                            ),
+                                    )
+                            }),
+                        )),
+                )
+            },
+        )
         .child(
             div().flex_1().min_h_0().child(match props.diff_surface {
                 DiffTabSurface::DiffView => {
@@ -438,13 +494,13 @@ fn render_diff_files_tab(
                                 div()
                                     .text_xs()
                                     .text_color(p.fg_secondary)
-                                    .child("Working tree clean"),
+                                    .child(t.inspector_clean_tree),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(p.fg_muted)
-                                    .child("Modified files and tool patches will appear here."),
+                                    .child(t.inspector_clean_tree_desc),
                             )
                             .into_any_element()
                     } else {
@@ -454,19 +510,105 @@ fn render_diff_files_tab(
                             .into_any_element()
                     }
                 }
-                DiffTabSurface::FilePreview => {
-                    render_file_preview(props.file_preview, props.preview_scroll_handle, p)
-                        .into_any_element()
+                DiffTabSurface::FilesBrowser => {
+                    render_workspace_files_browser(props, p, handlers).into_any_element()
                 }
+                DiffTabSurface::FilePreview => render_file_preview(
+                    props.file_preview,
+                    props.preview_scroll_handle,
+                    props.locale,
+                    p,
+                    &handlers.on_attach_preview_file,
+                )
+                .into_any_element(),
             }),
+        )
+}
+
+fn render_workspace_files_browser(
+    props: &InspectorProps<'_>,
+    p: &CockpitPalette,
+    handlers: &InspectorHandlers,
+) -> impl IntoElement {
+    let t = strings(props.locale);
+    let matches = fuzzy_filter_workspace_files(props.workspace_files, props.file_search_query, 150);
+
+    v_flex()
+        .size_full()
+        .child(
+            div()
+                .px_2p5()
+                .py_2()
+                .border_b_1()
+                .border_color(p.border_subtle)
+                .child(Input::new(props.file_search_input).xsmall()),
+        )
+        .child(
+            div()
+                .id("inspector-ws-files-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(if matches.is_empty() {
+                    v_flex()
+                        .py_8()
+                        .px_4()
+                        .items_center()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.fg_muted)
+                                .child(t.inspector_files_empty),
+                        )
+                        .into_any_element()
+                } else {
+                    v_flex()
+                        .p_1p5()
+                        .gap_0p5()
+                        .children(matches.into_iter().enumerate().map(|(idx, item)| {
+                            let rel = item.rel_path.clone();
+                            let on_open = Rc::clone(&handlers.on_open_workspace_file);
+                            h_flex()
+                                .id(("inspector-ws-file-row", idx))
+                                .cursor_pointer()
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .items_center()
+                                .gap_1p5()
+                                .hover(|s| s.bg(p.card_hover_bg))
+                                .on_click(move |_, window, cx| {
+                                    on_open(rel.clone(), window, cx);
+                                })
+                                .child(
+                                    Icon::new(IconName::FileText)
+                                        .xsmall()
+                                        .text_color(p.fg_muted),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_family(MONO_FONT_FAMILY)
+                                        .text_xs()
+                                        .text_color(p.fg_secondary)
+                                        .child(item.rel_path.clone()),
+                                )
+                        }))
+                        .into_any_element()
+                }),
         )
 }
 
 fn render_file_preview(
     preview: Option<&FilePreview>,
     scroll_handle: &ScrollHandle,
+    locale: ResolvedLocale,
     p: &CockpitPalette,
+    on_attach_file: &UiArgCallback<PathBuf>,
 ) -> impl IntoElement {
+    let t = strings(locale);
     let Some(preview) = preview else {
         return v_flex()
             .size_full()
@@ -478,19 +620,21 @@ fn render_file_preview(
                 div()
                     .text_xs()
                     .text_color(p.fg_secondary)
-                    .child("No file preview loaded"),
+                    .child(t.inspector_preview_empty),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(p.fg_muted)
-                    .child("Click a changed file or run `amazme-ctl open <path>:<line>`."),
+                    .child(t.inspector_preview_empty_desc),
             )
             .into_any_element();
     };
 
     let target_line = preview.line;
     let path_label = preview.path.display().to_string();
+    let attach_path = preview.path.clone();
+    let on_attach = Rc::clone(on_attach_file);
 
     v_flex()
         .size_full()
@@ -499,35 +643,66 @@ fn render_file_preview(
             h_flex()
                 .px_3()
                 .py_1p5()
+                .gap_2()
                 .items_center()
                 .justify_between()
                 .border_b_1()
                 .border_color(p.border_subtle)
                 .bg(p.inspector_bg)
                 .child(
-                    div()
-                        .font_family("Menlo")
-                        .text_xs()
-                        .text_color(p.fg)
-                        .truncate()
-                        .child(path_label),
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .font_family(MONO_FONT_FAMILY)
+                                .text_xs()
+                                .text_color(p.fg)
+                                .truncate()
+                                .child(path_label),
+                        )
+                        .when_some(preview.language.clone(), |bar, lang| {
+                            bar.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .bg(p.selected_bg)
+                                    .text_xs()
+                                    .text_color(p.fg_muted)
+                                    .child(lang),
+                            )
+                        })
+                        .when_some(target_line, |bar, ln| {
+                            bar.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .bg(p.accent_soft)
+                                    .text_xs()
+                                    .text_color(p.accent)
+                                    .child(format_line_badge(ln, locale)),
+                            )
+                        }),
                 )
-                .when_some(target_line, |bar, ln| {
-                    bar.child(
-                        div()
-                            .px_1p5()
-                            .py(px(1.))
-                            .rounded_sm()
-                            .bg(p.accent_soft)
-                            .text_xs()
-                            .text_color(p.accent)
-                            .child(format!("Line {ln}")),
-                    )
-                }),
+                .child(
+                    Button::new("inspector-preview-attach")
+                        .secondary()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Plus))
+                        .label(t.inspector_preview_attach)
+                        .on_click(move |_, window, cx| {
+                            on_attach(attach_path.clone(), window, cx);
+                        }),
+                ),
         )
         .child(
-            // Keep individual line rows as direct children of the scroll container so
-            // `ScrollHandle::scroll_to_top_of_item` resolves exact prepainted line bounds.
+            // Direct child line rows with horizontal + vertical scroll so long lines never clip
             div()
                 .id("inspector-file-preview-scroll")
                 .relative()
@@ -536,15 +711,15 @@ fn render_file_preview(
                 .flex_1()
                 .min_h_0()
                 .py_1p5()
-                .font_family("Menlo")
+                .font_family(MONO_FONT_FAMILY)
                 .text_xs()
-                .overflow_y_scroll()
+                .overflow_scroll()
                 .track_scroll(scroll_handle)
                 .children(preview.content.lines().enumerate().map(|(i, line_text)| {
                     let line_no = (i + 1) as u32;
                     let highlighted = target_line == Some(line_no);
                     h_flex()
-                        .w_full()
+                        .min_w_full()
                         .flex_shrink_0()
                         .px_2()
                         .py(px(1.))
@@ -564,8 +739,7 @@ fn render_file_preview(
                         )
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .whitespace_nowrap()
                                 .text_color(if highlighted { p.fg } else { p.fg_secondary })
                                 .child(line_text.to_owned()),
                         )
@@ -578,7 +752,7 @@ fn render_file_preview(
                             .py_2()
                             .text_xs()
                             .text_color(p.fg_muted)
-                            .child("Preview truncated for display."),
+                            .child(t.inspector_preview_truncated),
                     )
                 })
                 .vertical_scrollbar(scroll_handle),
@@ -591,15 +765,19 @@ fn render_context_tree_tab(
     p: &CockpitPalette,
     handlers: &InspectorHandlers,
 ) -> impl IntoElement {
+    let t = strings(props.locale);
     let Some(session) = props.active_session else {
         return v_flex()
             .size_full()
             .items_center()
             .justify_center()
             .p_6()
-            .child(div().text_xs().text_color(p.fg_muted).child(
-                "Select or start a session to inspect its live context budget and branch tree.",
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(p.fg_muted)
+                    .child(t.inspector_context_empty),
+            )
             .into_any_element();
     };
 
@@ -622,6 +800,7 @@ fn render_context_tree_tab(
                     sid_compact,
                     props.active_capabilities.supports_compaction,
                     on_compact,
+                    props.locale,
                     p,
                 ))
                 .child(render_session_tree_card(
@@ -631,6 +810,7 @@ fn render_context_tree_tab(
                     props.active_capabilities,
                     on_refresh_tree,
                     &handlers.on_fork_session,
+                    props.locale,
                     p,
                 )),
         )
@@ -642,15 +822,16 @@ fn render_context_budget_card(
     session_id: SessionId,
     supports_compaction: bool,
     on_compact: UiArgCallback<SessionId>,
+    locale: ResolvedLocale,
     p: &CockpitPalette,
 ) -> impl IntoElement {
+    let t = strings(locale);
     let window = budget.effective_window_tokens();
     let total = budget.total_tokens();
     let remaining = budget.remaining_tokens();
     let usage_pct = (budget.usage_ratio() * 100.0).round() as u32;
     let cache_pct = (budget.cache_hit_ratio() * 100.0).round() as u32;
 
-    // Stacked segment ratios relative to window (fallback to total when window is unknown).
     let denom = window.max(total).max(1) as f32;
     let breakdown = budget.breakdown_tokens();
     let (sys_w, hist_w, tools_w, img_w) = if breakdown > 0 {
@@ -664,16 +845,39 @@ fn render_context_budget_card(
         (0.0, (total as f32 / denom).clamp(0.0, 1.0), 0.0, 0.0)
     };
 
-    let total_ratio = (sys_w + hist_w + tools_w + img_w).min(1.0);
-    let scale = if total_ratio > 0.0 && (sys_w + hist_w + tools_w + img_w) > 1.0 {
-        1.0 / (sys_w + hist_w + tools_w + img_w)
-    } else {
-        1.0
-    };
+    let sum_w = sys_w + hist_w + tools_w + img_w;
+    let scale = if sum_w > 1.0 { 1.0 / sum_w } else { 1.0 };
     let sys_pct = sys_w * scale;
     let hist_pct = hist_w * scale;
     let tools_pct = tools_w * scale;
     let img_pct = img_w * scale;
+
+    // Honest non-zero legend rows (never pad fake 0-token rows)
+    let mut legend_rows: Vec<(&'static str, u64, Hsla)> = Vec::new();
+    if budget.system_tokens > 0 {
+        legend_rows.push((t.inspector_ctx_system, budget.system_tokens, p.ctx_system));
+    }
+    let hist_val = if breakdown > 0 {
+        budget.history_tokens
+    } else {
+        total
+    };
+    if hist_val > 0 || breakdown == 0 {
+        legend_rows.push((t.inspector_ctx_history, hist_val, p.ctx_history));
+    }
+    if budget.tool_output_tokens > 0 {
+        legend_rows.push((
+            t.inspector_ctx_tools,
+            budget.tool_output_tokens,
+            p.ctx_tools,
+        ));
+    }
+    if budget.image_tokens > 0 {
+        legend_rows.push((t.inspector_ctx_images, budget.image_tokens, p.ctx_images));
+    }
+    if window > 0 {
+        legend_rows.push((t.inspector_ctx_remaining, remaining, p.ctx_track));
+    }
 
     v_flex()
         .p_3()
@@ -693,16 +897,20 @@ fn render_context_budget_card(
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.fg)
-                                .child("Context Window · Zero Hidden Context"),
+                                .child(t.inspector_context_title),
                         )
                         .child(div().text_xs().text_color(p.fg_muted).child(if window > 0 {
                             format!(
-                                "{} / {} tokens ({usage_pct}%)",
+                                "{} / {} ({usage_pct}%)",
                                 format_tokens_compact(total),
                                 format_tokens_compact(window)
                             )
                         } else {
-                            format!("{} tokens used", format_tokens_compact(total))
+                            format!(
+                                "{} {}",
+                                format_tokens_compact(total),
+                                t.inspector_tokens_suffix
+                            )
                         })),
                 )
                 .when(supports_compaction, |row| {
@@ -711,7 +919,7 @@ fn render_context_budget_card(
                             .secondary()
                             .xsmall()
                             .icon(Icon::new(IconName::MemoryStick))
-                            .label("Compact")
+                            .label(t.inspector_compact_btn)
                             .on_click(move |_, window, cx| {
                                 on_compact(session_id.clone(), window, cx);
                             }),
@@ -719,7 +927,6 @@ fn render_context_budget_card(
                 }),
         )
         .child(
-            // Responsive stacked proportional bar (scales cleanly at any Inspector width >= 260px)
             h_flex()
                 .w_full()
                 .h(px(10.))
@@ -740,65 +947,37 @@ fn render_context_budget_card(
                 }),
         )
         .child(
-            // Category legend
-            v_flex()
-                .gap_1()
-                .child(budget_legend_row(
-                    "System Prompt",
-                    budget.system_tokens,
-                    p.ctx_system,
-                    p,
-                ))
-                .child(budget_legend_row(
-                    "Conversation History",
-                    if breakdown > 0 {
-                        budget.history_tokens
-                    } else {
-                        total
-                    },
-                    p.ctx_history,
-                    p,
-                ))
-                .child(budget_legend_row(
-                    "Tool Outputs",
-                    budget.tool_output_tokens,
-                    p.ctx_tools,
-                    p,
-                ))
-                .child(budget_legend_row(
-                    "Images",
-                    budget.image_tokens,
-                    p.ctx_images,
-                    p,
-                ))
-                .child(budget_legend_row(
-                    "Remaining Window",
-                    remaining,
-                    p.ctx_track,
-                    p,
-                )),
+            v_flex().gap_1().children(
+                legend_rows
+                    .into_iter()
+                    .map(|(label, tokens, swatch)| budget_legend_row(label, tokens, swatch, p)),
+            ),
         )
-        .child(
-            h_flex()
-                .pt_2()
-                .border_t_1()
-                .border_color(p.border_subtle)
-                .justify_between()
-                .text_xs()
-                .child(
-                    div()
-                        .text_color(p.fg_secondary)
-                        .child(format!("Prompt Cache Hit: {cache_pct}%")),
-                )
-                .when_some(budget.cost_usd, |row, cost| {
-                    row.child(
-                        div()
-                            .font_family("Menlo")
-                            .text_color(p.fg_secondary)
-                            .child(format!("${cost:.4}")),
-                    )
-                }),
-        )
+        .when(cache_pct > 0 || budget.cost_usd.is_some(), |card| {
+            card.child(
+                h_flex()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(p.border_subtle)
+                    .justify_between()
+                    .text_xs()
+                    .when(cache_pct > 0, |row| {
+                        row.child(
+                            div()
+                                .text_color(p.fg_secondary)
+                                .child(format!("{}: {cache_pct}%", t.inspector_ctx_cache_hit)),
+                        )
+                    })
+                    .when_some(budget.cost_usd, |row, cost| {
+                        row.child(
+                            div()
+                                .font_family(MONO_FONT_FAMILY)
+                                .text_color(p.fg_secondary)
+                                .child(format!("${cost:.4}")),
+                        )
+                    }),
+            )
+        })
 }
 
 fn budget_legend_row(
@@ -820,7 +999,7 @@ fn budget_legend_row(
         )
         .child(
             div()
-                .font_family("Menlo")
+                .font_family(MONO_FONT_FAMILY)
                 .text_color(p.fg)
                 .child(format_tokens_compact(tokens)),
         )
@@ -837,14 +1016,15 @@ fn flatten_tree_nodes<'a>(
     }
 }
 
-fn session_tree_empty_hint(supports_tree: bool) -> &'static str {
+fn session_tree_empty_hint(supports_tree: bool, t: &LocaleTable) -> &'static str {
     if supports_tree {
-        "No branch nodes loaded yet. Click Load Tree to inspect this session's branches."
+        t.inspector_tree_empty_supported
     } else {
-        "Session branch tree is not supported by this harness (available on Pi sessions)."
+        t.inspector_tree_empty_unsupported
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_session_tree_card(
     session_id: &SessionId,
     tree: Option<&SessionTree>,
@@ -852,8 +1032,10 @@ fn render_session_tree_card(
     capabilities: HarnessCapabilities,
     on_refresh_tree: UiArgCallback<SessionId>,
     on_fork_session: &UiArg2Callback<SessionId, String>,
+    locale: ResolvedLocale,
     p: &CockpitPalette,
 ) -> impl IntoElement {
+    let t = strings(locale);
     let supports_tree = capabilities.supports_tree;
     let supports_fork = capabilities.supports_fork;
     let mut flat = Vec::new();
@@ -877,7 +1059,7 @@ fn render_session_tree_card(
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.fg)
-                        .child("Session Branch Tree"),
+                        .child(t.inspector_tree_title),
                 )
                 .when(supports_tree, |row| {
                     row.child(
@@ -885,7 +1067,7 @@ fn render_session_tree_card(
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::RefreshCw))
-                            .label("Load Tree")
+                            .label(t.inspector_tree_load)
                             .on_click(move |_, window, cx| {
                                 on_refresh_tree(sid_refresh.clone(), window, cx);
                             }),
@@ -897,7 +1079,7 @@ fn render_session_tree_card(
                 .py_2()
                 .text_xs()
                 .text_color(p.fg_muted)
-                .child(session_tree_empty_hint(supports_tree))
+                .child(session_tree_empty_hint(supports_tree, t))
                 .into_any_element()
         } else {
             v_flex()
@@ -966,7 +1148,7 @@ fn render_session_tree_card(
                                 Button::new(("tree-fork-btn", idx))
                                     .ghost()
                                     .xsmall()
-                                    .label("Fork")
+                                    .label(t.conv_fork)
                                     .on_click(move |_, window, cx| {
                                         on_fork(sid.clone(), entry_id.clone(), window, cx);
                                     }),
@@ -977,14 +1159,14 @@ fn render_session_tree_card(
         })
 }
 
-fn approval_kind_label(kind: ApprovalKind) -> &'static str {
+fn approval_kind_label(kind: ApprovalKind, t: &LocaleTable) -> &'static str {
     match kind {
-        ApprovalKind::ToolExecution => "Tool Execution",
-        ApprovalKind::FileWrite => "File Write",
-        ApprovalKind::ShellCommand => "Shell Command",
-        ApprovalKind::ExtensionConfirm => "Confirm",
-        ApprovalKind::ExtensionSelect => "Select Option",
-        ApprovalKind::ExtensionInput => "Input Required",
+        ApprovalKind::ToolExecution => t.approval_kind_tool,
+        ApprovalKind::FileWrite => t.approval_kind_file,
+        ApprovalKind::ShellCommand => t.approval_kind_shell,
+        ApprovalKind::ExtensionConfirm => t.approval_kind_confirm,
+        ApprovalKind::ExtensionSelect => t.approval_kind_select,
+        ApprovalKind::ExtensionInput => t.approval_kind_input,
     }
 }
 
@@ -993,6 +1175,7 @@ fn render_approvals_tab(
     p: &CockpitPalette,
     handlers: &InspectorHandlers,
 ) -> impl IntoElement {
+    let t = strings(props.locale);
     let focus_handle = props.approvals_focus_handle.clone();
     v_flex()
         .id("inspector-approvals-root")
@@ -1016,7 +1199,8 @@ fn render_approvals_tab(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.fg)
                         .child(format!(
-                            "Global Approval Inbox ({})",
+                            "{} ({})",
+                            t.approval_inbox_title,
                             props.pending_approvals.len()
                         )),
                 )
@@ -1024,7 +1208,7 @@ fn render_approvals_tab(
                     div()
                         .text_xs()
                         .text_color(p.fg_muted)
-                        .child("⌘⏎ Approve · ⌘⌫ Deny"),
+                        .child(t.approval_shortcuts_hint),
                 ),
         )
         .child(
@@ -1052,11 +1236,14 @@ fn render_approvals_tab(
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.fg)
-                                        .child("All caught up"),
+                                        .child(t.approval_all_caught_up),
                                 )
-                                .child(div().text_xs().text_color(p.fg_muted).child(
-                                    "Pending permissions across all parallel sessions appear here.",
-                                ))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.fg_muted)
+                                        .child(t.approval_empty_desc),
+                                )
                                 .into_any_element()
                         } else {
                             v_flex()
@@ -1066,7 +1253,8 @@ fn render_approvals_tab(
                                         render_approval_card(
                                             idx,
                                             item,
-                                            props.approval_reply_input,
+                                            props.approval_inputs.get(&item.request.id),
+                                            props.locale,
                                             p,
                                             handlers,
                                         )
@@ -1086,19 +1274,27 @@ fn render_approvals_tab(
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.fg_muted)
-                                            .child("RECENT DECISIONS"),
+                                            .child(t.approval_recent_decisions),
                                     )
                                     .children(props.resolved_approvals.iter().rev().take(8).map(
                                         |rec| {
                                             let outcome_label = match &rec.outcome {
-                                                ApprovalOutcome::ApproveOnce => "Approved",
-                                                ApprovalOutcome::ApproveSession => {
-                                                    "Approved Always"
+                                                ApprovalOutcome::ApproveOnce => {
+                                                    t.approval_resolved_approved
                                                 }
-                                                ApprovalOutcome::Deny { .. } => "Denied",
+                                                ApprovalOutcome::ApproveSession => {
+                                                    t.approval_resolved_approved_always
+                                                }
+                                                ApprovalOutcome::Deny { .. } => {
+                                                    t.approval_resolved_denied
+                                                }
                                                 ApprovalOutcome::Select { value } => value.as_str(),
-                                                ApprovalOutcome::Input { .. } => "Replied",
-                                                ApprovalOutcome::Cancel => "Cancelled",
+                                                ApprovalOutcome::Input { .. } => {
+                                                    t.approval_resolved_replied
+                                                }
+                                                ApprovalOutcome::Cancel => {
+                                                    t.approval_resolved_cancelled
+                                                }
                                             };
                                             h_flex()
                                                 .items_center()
@@ -1127,10 +1323,12 @@ fn render_approvals_tab(
 fn render_approval_card(
     idx: usize,
     item: &ApprovalInboxItem,
-    reply_input: &Entity<InputState>,
+    reply_input: Option<&Entity<InputState>>,
+    locale: ResolvedLocale,
     p: &CockpitPalette,
     handlers: &InspectorHandlers,
 ) -> impl IntoElement {
+    let t = strings(locale);
     let req = &item.request;
     let (h_bg, h_fg, h_border) = harness_badge_colors(&item.harness, p);
     let sid_focus = req.session_id.clone();
@@ -1155,7 +1353,6 @@ fn render_approval_card(
 
     let is_select = req.kind == ApprovalKind::ExtensionSelect;
     let is_input = req.kind == ApprovalKind::ExtensionInput;
-    let show_reply_input = idx == 0 && !is_select;
 
     v_flex()
         .p_3()
@@ -1165,7 +1362,7 @@ fn render_approval_card(
         .border_1()
         .border_color(p.approval_border)
         .child(
-            // Session + kind header
+            // Session + kind + timeout header
             h_flex()
                 .items_center()
                 .justify_between()
@@ -1196,15 +1393,28 @@ fn render_approval_card(
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.fg)
                                 .truncate()
-                                .max_w(px(160.))
+                                .max_w(px(150.))
                                 .child(item.session_title.clone()),
                         ),
                 )
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(p.approval_fg)
-                        .child(approval_kind_label(req.kind)),
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(p.approval_fg)
+                                .child(approval_kind_label(req.kind, t)),
+                        )
+                        .when_some(req.timeout_ms, |row, ms| {
+                            row.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.fg_muted)
+                                    .child(format!("{}s", ms / 1000)),
+                            )
+                        }),
                 ),
         )
         .child(
@@ -1234,10 +1444,44 @@ fn render_approval_card(
                             .bg(p.code_bg)
                             .border_1()
                             .border_color(p.border_subtle)
-                            .font_family("Menlo")
+                            .font_family(MONO_FONT_FAMILY)
                             .text_xs()
                             .text_color(p.fg)
                             .child(cmd),
+                    )
+                })
+                .when_some(req.diff_preview.as_ref(), |col, diff| {
+                    let preview_lines: Vec<(DiffLineKind, String)> = diff
+                        .hunks
+                        .iter()
+                        .flat_map(|h| h.lines.iter())
+                        .take(8)
+                        .map(|l| (l.kind, l.content.clone()))
+                        .collect();
+                    col.child(
+                        v_flex()
+                            .rounded_md()
+                            .bg(p.code_bg)
+                            .border_1()
+                            .border_color(p.border_subtle)
+                            .py_1()
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_xs()
+                            .children(preview_lines.into_iter().map(|(kind, content)| {
+                                let (bg, fg, prefix) = match kind {
+                                    DiffLineKind::Added => (p.diff_add_bg, p.diff_add_fg, "+"),
+                                    DiffLineKind::Removed => (p.diff_del_bg, p.diff_del_fg, "-"),
+                                    DiffLineKind::Context => {
+                                        (transparent_black(), p.fg_secondary, " ")
+                                    }
+                                };
+                                div()
+                                    .px_2()
+                                    .bg(bg)
+                                    .text_color(fg)
+                                    .truncate()
+                                    .child(format!("{prefix} {content}"))
+                            })),
                     )
                 }),
         )
@@ -1269,18 +1513,27 @@ fn render_approval_card(
                     })),
             )
         })
-        .when(show_reply_input, |card| {
-            // Inline custom reply / deny-reason input for the focused top approval
+        .when_some(reply_input.filter(|_| !is_select), |card, input_ent| {
+            // Dedicated per-request input (supports multiple concurrent ExtensionInput cards + Enter submit)
             card.child(
                 h_flex()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_1().child(Input::new(reply_input).xsmall()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(input_ent).xsmall()),
+                    )
                     .child(
                         Button::new(("approval-reply-send", idx))
                             .secondary()
                             .xsmall()
-                            .label(if is_input { "Reply" } else { "Deny w/ Note" })
+                            .label(if is_input {
+                                t.approval_reply
+                            } else {
+                                t.approval_deny_with_note
+                            })
                             .on_click(move |_, window, cx| {
                                 on_reply(
                                     sid_reply.clone(),
@@ -1294,7 +1547,6 @@ fn render_approval_card(
             )
         })
         .child(if is_select || is_input {
-            // ExtensionSelect / ExtensionInput: only render option buttons / reply input + Cancel.
             h_flex()
                 .items_center()
                 .gap_1p5()
@@ -1302,7 +1554,7 @@ fn render_approval_card(
                     Button::new(("approval-cancel", idx))
                         .danger()
                         .xsmall()
-                        .label("Cancel")
+                        .label(t.approval_cancel)
                         .on_click(move |_, window, cx| {
                             on_deny(
                                 sid_deny.clone(),
@@ -1325,7 +1577,7 @@ fn render_approval_card(
                         .primary()
                         .xsmall()
                         .icon(Icon::new(IconName::Check))
-                        .label("Approve")
+                        .label(t.approval_approve)
                         .on_click(move |_, window, cx| {
                             on_once(
                                 sid_once.clone(),
@@ -1343,7 +1595,7 @@ fn render_approval_card(
                         Button::new(("approval-approve-always", idx))
                             .secondary()
                             .xsmall()
-                            .label("Approve Always")
+                            .label(t.approval_approve_always)
                             .on_click(move |_, window, cx| {
                                 on_always(
                                     sid_always.clone(),
@@ -1361,7 +1613,7 @@ fn render_approval_card(
                     Button::new(("approval-deny", idx))
                         .danger()
                         .xsmall()
-                        .label("Deny")
+                        .label(t.approval_deny)
                         .on_click(move |_, window, cx| {
                             on_deny(
                                 sid_deny.clone(),
@@ -1381,6 +1633,7 @@ fn render_approval_card(
 #[cfg(test)]
 mod tests {
     use super::{session_tree_empty_hint, synthesize_unified_patch};
+    use crate::i18n::{EN_US, ZH_CN};
     use amazme_core::diff_texts;
 
     #[test]
@@ -1397,10 +1650,10 @@ mod tests {
     }
 
     #[test]
-    fn session_tree_empty_hint_reflects_harness_capability() {
-        assert!(session_tree_empty_hint(true).contains("Load Tree"));
-        let unsupported = session_tree_empty_hint(false);
-        assert!(unsupported.contains("not supported"));
-        assert!(!unsupported.contains("DSH"));
+    fn session_tree_empty_hint_reflects_harness_capability_in_both_locales() {
+        assert!(session_tree_empty_hint(true, &EN_US).contains("Load Tree"));
+        assert!(session_tree_empty_hint(false, &EN_US).contains("not supported"));
+        assert!(session_tree_empty_hint(true, &ZH_CN).contains("加载分支"));
+        assert!(session_tree_empty_hint(false, &ZH_CN).contains("不支持"));
     }
 }

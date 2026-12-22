@@ -1,13 +1,22 @@
 //! Refined dual-theme (Light / Dark) design tokens and semantic color helpers for AmazMe.
 //!
 //! Follows a restrained Linear / Zed / Raycast aesthetic: crisp greyscale surface elevation,
-//! 1px hairline borders, high-contrast typography, and deliberate semantic accents.
+//! 1px hairline borders, WCAG AA verified typography, cross-platform monospace font tokens,
+//! and deliberate semantic accents.
 
-use amazme_core::HarnessKind;
+use amazme_core::{HarnessKind, ThemePreference};
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeMode};
-use gpui_kit::{App, Hsla, Rgba, rgb, rgba};
+use gpui_kit::{App, Hsla, Rgba, Window, rgb, rgba};
 
-/// Initialize AmazMe theme defaults and synchronize with macOS light/dark appearance.
+/// Cross-platform monospace font family token used across code, diffs, paths, and PTY terminal.
+#[cfg(target_os = "macos")]
+pub const MONO_FONT_FAMILY: &str = "Menlo";
+#[cfg(target_os = "windows")]
+pub const MONO_FONT_FAMILY: &str = "Consolas";
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const MONO_FONT_FAMILY: &str = "monospace";
+
+/// Initialize AmazMe theme defaults and synchronize with OS light/dark appearance.
 pub fn init_theme(cx: &mut App) {
     Theme::sync_system_appearance(None, cx);
 }
@@ -15,6 +24,24 @@ pub fn init_theme(cx: &mut App) {
 /// Explicitly switch between light and dark theme modes.
 pub fn set_theme_mode(mode: ThemeMode, cx: &mut App) {
     Theme::change(mode, None, cx);
+}
+
+/// Apply a persisted [`ThemePreference`], including restoring live OS appearance tracking for [`ThemePreference::System`].
+pub fn set_theme_preference(pref: ThemePreference, cx: &mut App) {
+    match pref {
+        ThemePreference::System => Theme::sync_system_appearance(None, cx),
+        ThemePreference::Light => Theme::change(ThemeMode::Light, None, cx),
+        ThemePreference::Dark => Theme::change(ThemeMode::Dark, None, cx),
+    }
+}
+
+/// Apply a persisted [`ThemePreference`] using the active [`Window`] appearance when available.
+pub fn set_theme_preference_in_window(pref: ThemePreference, window: &mut Window, cx: &mut App) {
+    match pref {
+        ThemePreference::System => Theme::sync_system_appearance(Some(window), cx),
+        ThemePreference::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+        ThemePreference::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+    }
 }
 
 /// Toggle between dark and light mode, returning the newly activated [`ThemeMode`].
@@ -130,8 +157,9 @@ pub fn palette_for(mode: ThemeMode) -> CockpitPalette {
             border_strong: rgba(0xFFFFFF2A).into(),
 
             fg: rgb(0xEDF0F5).into(),
-            fg_secondary: rgb(0xA4ACB9).into(),
-            fg_muted: rgb(0x6E7685).into(),
+            fg_secondary: rgb(0xB4BCCB).into(),
+            // WCAG AA >= 4.5:1 against canvas_bg, sidebar_bg, and card_bg (#171A21).
+            fg_muted: rgb(0x8B94A5).into(),
 
             accent: rgb(0x6C8EFF).into(),
             accent_soft: rgba(0x6C8EFF22).into(),
@@ -209,7 +237,8 @@ pub fn palette_for(mode: ThemeMode) -> CockpitPalette {
 
             fg: rgb(0x111827).into(),
             fg_secondary: rgb(0x4B5563).into(),
-            fg_muted: rgb(0x6B7280).into(),
+            // WCAG AA >= 4.5:1 against canvas_bg, sidebar_bg, and card_bg.
+            fg_muted: rgb(0x5B6370).into(),
 
             accent: rgb(0x2563EB).into(),
             accent_soft: rgba(0x2563EB16).into(),
@@ -399,6 +428,21 @@ mod tests {
             assert!(
                 contrast_ratio(p.fg_secondary, p.canvas_bg) >= 4.5,
                 "secondary text must meet WCAG AA in {mode:?}"
+            );
+            assert!(
+                contrast_ratio(p.fg_muted, p.canvas_bg) >= 4.5,
+                "muted text must meet WCAG AA against canvas in {mode:?} (got {:.2})",
+                contrast_ratio(p.fg_muted, p.canvas_bg)
+            );
+            assert!(
+                contrast_ratio(p.fg_muted, p.card_bg) >= 4.5,
+                "muted text must meet WCAG AA against card_bg in {mode:?} (got {:.2})",
+                contrast_ratio(p.fg_muted, p.card_bg)
+            );
+            assert!(
+                contrast_ratio(p.fg_muted, p.sidebar_bg) >= 4.5,
+                "muted text must meet WCAG AA against sidebar_bg in {mode:?} (got {:.2})",
+                contrast_ratio(p.fg_muted, p.sidebar_bg)
             );
             assert!(
                 contrast_ratio(p.terminal_fg, p.terminal_bg) >= 10.0,
