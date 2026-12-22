@@ -818,6 +818,113 @@ class RuntimeInvariantsTest(unittest.IsolatedAsyncioTestCase):
         finally:
             await restarted.close()
 
+    async def test_worker_resolve_refreshes_inline_proof_and_waits_past_park_race(self) -> None:
+        from amazme_backend.contracts.execution import EffectResolution
+        from amazme_backend.contracts.ipc.worker import ResolutionEnvelope
+        from amazme_backend.execution.inline import InlineCleanupPendingError
+
+        db_path = self.root / "session-inline-resolve.sqlite"
+        session_id = "9" * 32
+        store = SessionStore(db_path, session_id, approval_policy="auto", instance="w-1")
+        try:
+            await store.initialize()
+            await store.fence(HostFence(host_epoch=1))
+            await store.accept(Submit(request_id="req-res-1", text="glob"), HostFence(host_epoch=1))
+            inv = await _advance_to_model_invocation(store)
+            glob_call = ToolCall(id="c-res-1", name="glob", arguments='{"path":".","pattern":"*.py"}')
+            await store.advance(
+                ModelReturned(
+                    inv,
+                    Completion(message=Message(role="assistant", content="", tool_calls=[glob_call]), response_id="r-res-1"),
+                )
+            )
+            action = await store.advance()
+            while isinstance(action, Continue):
+                action = await store.advance()
+            self.assertIsInstance(action, ToolInvocation)
+            assert isinstance(action, ToolInvocation)
+
+            worker = _make_worker(store)
+            worker.state = "ready"
+            worker.context = WorkerContext(
+                **{
+                    **worker.context.__dict__,
+                    "primary_workspace": lambda: self.root,
+                }
+            )
+            done_event = asyncio.Event()
+            with mock.patch(
+                "amazme_backend.agent.driver.run_inline_tool",
+                side_effect=InlineCleanupPendingError(finished=done_event),
+            ):
+                obs = await worker.perform(action)
+            await store.advance(obs)
+            while isinstance(await store.advance(), Continue):
+                pass
+
+            # 1. 后台线程未退出前，resolve() 必须 fail-closed 拒绝核销
+            pending_env = ResolutionEnvelope(
+                host_epoch=1,
+                value=EffectResolution(
+                    resolution_id="res-pending-1",
+                    call_id=action.step_id,
+                    outcome="not_applied",
+                    evidence="premature",
+                ),
+            )
+            with self.assertRaises(BackendError) as pending_err:
+                await worker.resolve(pending_env)
+            self.assertEqual(pending_err.exception.code, "execution_cleanup_pending")
+
+            # 2. 暂停 loop() 在 Park 内务检查期间，模拟 done_event.set() 后立即并发调用 resolve()：
+            #    resolve() 必须立即刷新 inline proof 且不能被陈旧 Park 提前唤醒，返回时 reconciled 必为 True
+            in_park_activity = asyncio.Event()
+            resume_park_activity = asyncio.Event()
+            orig_activity = store.activity
+            park_hits = 0
+
+            async def hooked_activity():
+                nonlocal park_hits
+                park_hits += 1
+                if park_hits == 1:
+                    in_park_activity.set()
+                    await resume_park_activity.wait()
+                return await orig_activity()
+
+            with mock.patch.object(store, "activity", side_effect=hooked_activity):
+                worker.loop_task = asyncio.create_task(worker.loop())
+                try:
+                    await in_park_activity.wait()
+                    done_event.set()
+                    started = time.monotonic()
+                    resolve_env = ResolutionEnvelope(
+                        host_epoch=1,
+                        value=EffectResolution(
+                            resolution_id="res-ok-1",
+                            call_id=action.step_id,
+                            outcome="not_applied",
+                            evidence="verified clean",
+                        ),
+                    )
+                    resolve_task = asyncio.create_task(worker.resolve(resolve_env))
+                    await asyncio.sleep(0.02)
+                    resume_park_activity.set()
+                    receipt = await asyncio.wait_for(resolve_task, timeout=2.0)
+                    elapsed_s = time.monotonic() - started
+                finally:
+                    worker.stop.set()
+                    worker.wake.set()
+                    await worker.loop_task
+
+            self.assertEqual(receipt.request_id, "req-res-1")
+            self.assertLess(elapsed_s, 0.5, f"resolve() 不应落入 1 秒 Park 轮询等待: {elapsed_s:.3f}s")
+            snap = await store.snapshot()
+            self.assertEqual(len(snap.effects), 1)
+            self.assertTrue(snap.effects[0].resource_clean)
+            self.assertTrue(snap.effects[0].reconciled, "resolve() 返回时必须已完成 ReconcileEffect 提交")
+        finally:
+            await store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

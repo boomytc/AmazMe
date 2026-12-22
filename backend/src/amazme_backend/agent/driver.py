@@ -1008,9 +1008,11 @@ class Worker:
                     activity = await self.store.activity()
                     await self._prune_overflow_compacted()
                     self.state = activity.state
-                    self.quiescent.set()
                     if self.state == "blocked":
                         self.stop.set()
+                    if self.wake.is_set() and not self.stop.is_set():
+                        continue
+                    self.quiescent.set()
                     if self.stop.is_set():
                         return
                     # Host activity polling never counts as interactive demand. Pending work stays

@@ -261,6 +261,33 @@ class ServiceRunnerAndCensusTest(unittest.IsolatedAsyncioTestCase):
                 ],
                 "cwd": "/Users/demo",
             },
+            {
+                "pid": 1007,
+                "ppid": 1,
+                "argv": [
+                    "/usr/bin/bwrap",
+                    "--die-with-parent",
+                    "--",
+                    "/usr/bin/python3",
+                    "-m",
+                    "amazme_backend.execution.plugins.gate",
+                    "--sandboxed-fd",
+                    "8",
+                ],
+                "cwd": "/tmp",
+            },
+            {
+                "pid": 1008,
+                "ppid": 500,
+                "argv": ["rg", "amazme_backend.execution.plugins.gate", "backend/"],
+                "cwd": "/tmp",
+            },
+            {
+                "pid": 1009,
+                "ppid": 500,
+                "argv": ["python", "-m", "unittest", "amazme_backend.execution.plugins.gate"],
+                "cwd": "/tmp",
+            },
         ])
         by_pid = {int(row["pid"]): row for row in rows}
         self.assertEqual(by_pid[1001]["disposition"], "leak")
@@ -276,6 +303,11 @@ class ServiceRunnerAndCensusTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(by_pid[1006]["role"], "plugin-gate")
         self.assertEqual(by_pid[1006]["disposition"], "observed")
         self.assertEqual(by_pid[1006]["via"], "1002")
+        self.assertEqual(by_pid[1007]["role"], "plugin-gate")
+        self.assertEqual(by_pid[1007]["disposition"], "leak")
+        self.assertEqual(by_pid[1007]["via"], "orphan")
+        self.assertNotIn(1008, by_pid)
+        self.assertNotIn(1009, by_pid)
 
         # 3. 真实命令行运行 resource_census.py，干净环境退出码为 0 且输出 JSON 合法无 VM 化石
         proc = subprocess.run(

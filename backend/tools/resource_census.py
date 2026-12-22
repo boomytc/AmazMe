@@ -153,8 +153,11 @@ def _backend(argv: list[str]) -> bool:
 
 
 def gate_role(argv: list[str]) -> str | None:
-    if "amazme_backend.execution.plugins.gate" in argv:
-        return "plugin-gate"
+    for index, token in enumerate(argv):
+        if token == "-mamazme_backend.execution.plugins.gate" or (
+            token == "amazme_backend.execution.plugins.gate" and index > 0 and argv[index - 1] == "-m"
+        ):
+            return "plugin-gate"
     if not _backend(argv):
         return None
     for token in argv:
