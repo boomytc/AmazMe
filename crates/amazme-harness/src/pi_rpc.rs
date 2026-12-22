@@ -106,6 +106,14 @@ struct RpcResponseEnvelope {
     error: Option<String>,
 }
 
+impl Drop for RpcResponseEnvelope {
+    fn drop(&mut self) {
+        if let Some(data) = self.data.take() {
+            drop_json_value_iteratively(data);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PendingApprovalMeta {
     kind: ApprovalKind,
@@ -170,7 +178,7 @@ impl PiSessionHandle {
             return Err(err);
         }
 
-        let response = tokio::time::timeout(timeout, rx)
+        let mut response = tokio::time::timeout(timeout, rx)
             .await
             .map_err(|_| {
                 self.pending_rpc.lock().remove(&req_id);
@@ -190,6 +198,7 @@ impl PiSessionHandle {
         if !response.success {
             let msg = response
                 .error
+                .take()
                 .unwrap_or_else(|| format!("pi rpc command `{}` failed", response.command));
             return Err(CoreError::Protocol(msg));
         }
@@ -279,8 +288,9 @@ impl PiRpcDriver {
             .await?;
         let data = resp
             .data
+            .as_ref()
             .ok_or_else(|| CoreError::Protocol("pi get_state returned empty data".to_owned()))?;
-        let state = parse_rpc_state(&data)?;
+        let state = parse_rpc_state(data)?;
         if state.context_window > 0 {
             handle
                 .context_window_tokens
@@ -297,11 +307,11 @@ impl PiRpcDriver {
         let resp = handle
             .call_rpc(json!({ "type": "get_session_stats" }), timeout)
             .await?;
-        let data = resp.data.ok_or_else(|| {
+        let data = resp.data.as_ref().ok_or_else(|| {
             CoreError::Protocol("pi get_session_stats returned empty data".to_owned())
         })?;
         let fallback_window = handle.context_window_tokens.load(Ordering::Relaxed);
-        let budget = parse_session_stats_budget(&data, fallback_window);
+        let budget = parse_session_stats_budget(data, fallback_window);
 
         {
             let mut summary = handle.summary.write();
@@ -551,10 +561,10 @@ impl PiRpcDriver {
             .await
         {
             Ok(resp) => {
-                let data = resp.data.ok_or_else(|| {
+                let data = resp.data.as_ref().ok_or_else(|| {
                     CoreError::Protocol("pi get_state returned empty data".to_owned())
                 })?;
-                parse_rpc_state(&data)?
+                parse_rpc_state(data)?
             }
             Err(err) => {
                 self.sessions.write().remove(&session_id);
@@ -995,13 +1005,16 @@ impl HarnessDriver for PiRpcDriver {
     async fn get_session_tree(&self, session_id: &SessionId) -> CoreResult<SessionTree> {
         let handle = self.require_session(session_id)?;
         let timeout = self.config.read().rpc_timeout;
-        let resp = handle
+        let mut resp = handle
             .call_rpc(json!({ "type": "get_tree" }), timeout)
             .await?;
         let data = resp
             .data
+            .take()
             .ok_or_else(|| CoreError::Protocol("pi get_tree returned empty data".to_owned()))?;
-        Ok(parse_pi_session_tree(&data))
+        let tree = parse_pi_session_tree(&data);
+        drop_json_value_iteratively(data);
+        Ok(tree)
     }
 
     async fn fork_session(
@@ -1304,12 +1317,19 @@ async fn run_pi_stdout_loop(
                     tracing::warn!(session = %handle.session_id, "ignoring non-UTF-8 pi stdout line");
                     continue;
                 };
-                match serde_json::from_str::<Value>(line_str) {
-                    Ok(msg) => dispatch_pi_message(&handle, &events, msg),
+                match parse_pi_stdout_json(line_str) {
+                    Ok(mut msg) => {
+                        dispatch_pi_message(&handle, &events, &mut msg);
+                        drop_json_value_iteratively(msg);
+                    }
                     Err(err) => {
-                        tracing::debug!(
+                        let preview = prefix_slice(line_str, 200);
+                        tracing::warn!(
                             session = %handle.session_id,
-                            "ignoring non-JSON pi stdout line ({err}): {line_str}"
+                            line_len = line_str.len(),
+                            error = %err,
+                            preview = %preview,
+                            "解析 Pi stdout JSON 失败，已忽略该行"
                         );
                     }
                 }
@@ -1345,31 +1365,37 @@ async fn run_pi_stdout_loop(
 fn dispatch_pi_message(
     handle: &PiSessionHandle,
     events: &broadcast::Sender<HarnessEvent>,
-    msg: Value,
+    msg: &mut Value,
 ) {
-    let Some(msg_type) = msg.get("type").and_then(Value::as_str) else {
+    let Some(msg_type) = msg.get("type").and_then(Value::as_str).map(str::to_owned) else {
         return;
     };
 
-    match msg_type {
+    match msg_type.as_str() {
         "response" => {
+            let id = msg.get("id").and_then(Value::as_str).map(str::to_owned);
+            let command = msg
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned();
+            let success = msg.get("success").and_then(Value::as_bool).unwrap_or(false);
+            let error = msg.get("error").and_then(Value::as_str).map(str::to_owned);
+            // 直接移出 data 避免对深嵌套树响应执行递归 clone。
+            let data = msg.as_object_mut().and_then(|obj| obj.remove("data"));
             let envelope = RpcResponseEnvelope {
-                command: msg
-                    .get("command")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_owned(),
-                success: msg.get("success").and_then(Value::as_bool).unwrap_or(false),
-                data: msg.get("data").cloned(),
-                error: msg.get("error").and_then(Value::as_str).map(str::to_owned),
+                command,
+                success,
+                data,
+                error,
             };
-            if let Some(id) = msg.get("id").and_then(Value::as_str)
-                && let Some(tx) = handle.pending_rpc.lock().remove(id)
+            if let Some(id) = id
+                && let Some(tx) = handle.pending_rpc.lock().remove(&id)
             {
                 let _ = tx.send(envelope);
             }
         }
-        "extension_ui_request" => handle_pi_extension_ui_request(handle, events, &msg),
+        "extension_ui_request" => handle_pi_extension_ui_request(handle, events, msg),
         "agent_start" => {
             update_session_status(handle, events, SessionStatus::Streaming);
         }
@@ -2195,28 +2221,318 @@ fn parse_usage_budget(usage: &Value, fallback_window: u64) -> Option<ContextBudg
     })
 }
 
+/// 迭代释放任意深度的 `serde_json::Value`，避免默认递归 `Drop` 在深嵌套树上爆栈。
+fn drop_json_value_iteratively(root: Value) {
+    let mut stack = vec![root];
+    while let Some(val) = stack.pop() {
+        match val {
+            Value::Array(arr) => stack.extend(arr),
+            Value::Object(map) => stack.extend(map.into_values()),
+            _ => {}
+        }
+    }
+}
+
+/// 解析 Pi stdout 单行 JSON。
+///
+/// 常规行直接走 `serde_json::from_str` 保持高性能；当触发 `serde_json` 默认 128 层递归上限
+/// （如长会话 `get_tree` 深嵌套树响应）时，回退至显式堆栈迭代解析器，既解除 128 层限制，
+/// 又避免递归反序列化在深树上导致栈溢出。
+fn parse_pi_stdout_json(line_str: &str) -> Result<Value, String> {
+    match serde_json::from_str::<Value>(line_str) {
+        Ok(value) => Ok(value),
+        Err(err) => {
+            let err_msg = err.to_string();
+            if err_msg.contains("recursion limit") {
+                parse_json_value_iterative(line_str)
+            } else {
+                Err(err_msg)
+            }
+        }
+    }
+}
+
+fn parse_json_value_iterative(input: &str) -> Result<Value, String> {
+    enum JsonFrame {
+        Array(Vec<Value>),
+        Object {
+            map: serde_json::Map<String, Value>,
+            key: Option<String>,
+        },
+    }
+
+    struct FrameStack(Vec<JsonFrame>);
+
+    impl Drop for FrameStack {
+        fn drop(&mut self) {
+            if self.0.is_empty() {
+                return;
+            }
+            let mut drop_stack = Vec::new();
+            for frame in self.0.drain(..) {
+                match frame {
+                    JsonFrame::Array(arr) => drop_stack.extend(arr),
+                    JsonFrame::Object { map, .. } => drop_stack.extend(map.into_values()),
+                }
+            }
+            while let Some(val) = drop_stack.pop() {
+                match val {
+                    Value::Array(arr) => drop_stack.extend(arr),
+                    Value::Object(map) => drop_stack.extend(map.into_values()),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    struct RootSlot(Option<Value>);
+
+    impl Drop for RootSlot {
+        fn drop(&mut self) {
+            if let Some(val) = self.0.take() {
+                drop_json_value_iteratively(val);
+            }
+        }
+    }
+
+    enum JsonExpect {
+        Value,
+        ArrayValueOrEnd,
+        ObjectKeyOrEnd,
+        ObjectKey,
+        ObjectColon,
+        AfterValue,
+    }
+
+    fn skip_ws(bytes: &[u8], pos: &mut usize) {
+        while *pos < bytes.len() && matches!(bytes[*pos], b' ' | b'\t' | b'\r' | b'\n') {
+            *pos += 1;
+        }
+    }
+
+    fn scan_json_string(input: &str, pos: &mut usize) -> Result<String, String> {
+        let bytes = input.as_bytes();
+        if bytes.get(*pos) != Some(&b'"') {
+            return Err(format!("位置 {} 处期望 JSON 字符串起始引号", *pos));
+        }
+        let start = *pos;
+        *pos += 1;
+        while *pos < bytes.len() {
+            match bytes[*pos] {
+                b'\\' => {
+                    *pos += 2;
+                    if *pos > bytes.len() {
+                        return Err("JSON 字符串转义序列未闭合".to_owned());
+                    }
+                }
+                b'"' => {
+                    *pos += 1;
+                    return serde_json::from_str::<String>(&input[start..*pos])
+                        .map_err(|e| format!("无效的 JSON 字符串: {e}"));
+                }
+                _ => {
+                    *pos += 1;
+                }
+            }
+        }
+        Err("JSON 字符串缺少结束引号".to_owned())
+    }
+
+    fn scan_json_number(input: &str, pos: &mut usize) -> Result<Value, String> {
+        let bytes = input.as_bytes();
+        let start = *pos;
+        while *pos < bytes.len()
+            && matches!(bytes[*pos], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+        {
+            *pos += 1;
+        }
+        serde_json::from_str::<serde_json::Number>(&input[start..*pos])
+            .map(Value::Number)
+            .map_err(|e| format!("无效的 JSON 数字: {e}"))
+    }
+
+    fn attach_value(
+        frames: &mut FrameStack,
+        root: &mut RootSlot,
+        value: Value,
+    ) -> Result<(), String> {
+        match frames.0.last_mut() {
+            Some(JsonFrame::Array(arr)) => {
+                arr.push(value);
+                Ok(())
+            }
+            Some(JsonFrame::Object { map, key }) => {
+                let Some(field_key) = key.take() else {
+                    drop_json_value_iteratively(value);
+                    return Err("JSON 对象值缺少对应的键名".to_owned());
+                };
+                map.insert(field_key, value);
+                Ok(())
+            }
+            None => {
+                if let Some(prev) = root.0.replace(value) {
+                    drop_json_value_iteratively(prev);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    let bytes = input.as_bytes();
+    let mut pos = 0usize;
+    let mut frames = FrameStack(Vec::new());
+    let mut root = RootSlot(None);
+    let mut expect = JsonExpect::Value;
+
+    loop {
+        skip_ws(bytes, &mut pos);
+        match expect {
+            JsonExpect::AfterValue => {
+                if frames.0.is_empty() {
+                    if pos == bytes.len() {
+                        return root.0.take().ok_or_else(|| "JSON 输入为空".to_owned());
+                    }
+                    return Err(format!("位置 {pos} 处存在多余尾部字符"));
+                }
+                let Some(&byte) = bytes.get(pos) else {
+                    return Err("JSON 容器未闭合即到达输入末尾".to_owned());
+                };
+                match frames.0.last() {
+                    Some(JsonFrame::Array(_)) => match byte {
+                        b',' => {
+                            pos += 1;
+                            expect = JsonExpect::Value;
+                        }
+                        b']' => {
+                            pos += 1;
+                            if let Some(JsonFrame::Array(arr)) = frames.0.pop() {
+                                attach_value(&mut frames, &mut root, Value::Array(arr))?;
+                            }
+                            expect = JsonExpect::AfterValue;
+                        }
+                        _ => return Err(format!("位置 {pos} 处期望 `,` 或 `]`")),
+                    },
+                    Some(JsonFrame::Object { .. }) => match byte {
+                        b',' => {
+                            pos += 1;
+                            expect = JsonExpect::ObjectKey;
+                        }
+                        b'}' => {
+                            pos += 1;
+                            if let Some(JsonFrame::Object { map, .. }) = frames.0.pop() {
+                                attach_value(&mut frames, &mut root, Value::Object(map))?;
+                            }
+                            expect = JsonExpect::AfterValue;
+                        }
+                        _ => return Err(format!("位置 {pos} 处期望 `,` 或 `}}`")),
+                    },
+                    None => unreachable!(),
+                }
+            }
+            JsonExpect::ArrayValueOrEnd => {
+                if bytes.get(pos) == Some(&b']') {
+                    pos += 1;
+                    if let Some(JsonFrame::Array(arr)) = frames.0.pop() {
+                        attach_value(&mut frames, &mut root, Value::Array(arr))?;
+                    }
+                    expect = JsonExpect::AfterValue;
+                } else {
+                    expect = JsonExpect::Value;
+                }
+            }
+            JsonExpect::ObjectKeyOrEnd => {
+                if bytes.get(pos) == Some(&b'}') {
+                    pos += 1;
+                    if let Some(JsonFrame::Object { map, .. }) = frames.0.pop() {
+                        attach_value(&mut frames, &mut root, Value::Object(map))?;
+                    }
+                    expect = JsonExpect::AfterValue;
+                } else {
+                    expect = JsonExpect::ObjectKey;
+                }
+            }
+            JsonExpect::ObjectKey => {
+                let parsed_key = scan_json_string(input, &mut pos)?;
+                let Some(JsonFrame::Object { key, .. }) = frames.0.last_mut() else {
+                    return Err("JSON 解析栈状态异常：期望对象帧".to_owned());
+                };
+                *key = Some(parsed_key);
+                expect = JsonExpect::ObjectColon;
+            }
+            JsonExpect::ObjectColon => {
+                if bytes.get(pos) == Some(&b':') {
+                    pos += 1;
+                    expect = JsonExpect::Value;
+                } else {
+                    return Err(format!("位置 {pos} 处期望 `:`"));
+                }
+            }
+            JsonExpect::Value => match bytes.get(pos) {
+                Some(b'{') => {
+                    pos += 1;
+                    frames.0.push(JsonFrame::Object {
+                        map: serde_json::Map::new(),
+                        key: None,
+                    });
+                    expect = JsonExpect::ObjectKeyOrEnd;
+                }
+                Some(b'[') => {
+                    pos += 1;
+                    frames.0.push(JsonFrame::Array(Vec::new()));
+                    expect = JsonExpect::ArrayValueOrEnd;
+                }
+                Some(b'"') => {
+                    let text = scan_json_string(input, &mut pos)?;
+                    attach_value(&mut frames, &mut root, Value::String(text))?;
+                    expect = JsonExpect::AfterValue;
+                }
+                Some(b't') if input[pos..].starts_with("true") => {
+                    pos += 4;
+                    attach_value(&mut frames, &mut root, Value::Bool(true))?;
+                    expect = JsonExpect::AfterValue;
+                }
+                Some(b'f') if input[pos..].starts_with("false") => {
+                    pos += 5;
+                    attach_value(&mut frames, &mut root, Value::Bool(false))?;
+                    expect = JsonExpect::AfterValue;
+                }
+                Some(b'n') if input[pos..].starts_with("null") => {
+                    pos += 4;
+                    attach_value(&mut frames, &mut root, Value::Null)?;
+                    expect = JsonExpect::AfterValue;
+                }
+                Some(b'-' | b'0'..=b'9') => {
+                    let num = scan_json_number(input, &mut pos)?;
+                    attach_value(&mut frames, &mut root, num)?;
+                    expect = JsonExpect::AfterValue;
+                }
+                Some(_) => return Err(format!("位置 {pos} 处遇到非法 JSON 字符")),
+                None => return Err("期望 JSON 值时意外到达输入末尾".to_owned()),
+            },
+        }
+    }
+}
+
 fn parse_pi_session_tree(data: &Value) -> SessionTree {
     let active_leaf_id = data
         .get("leafId")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let raw_roots = data
+    let raw_roots: &[Value] = data
         .get("tree")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
 
-    let mut active_branch_ids = HashSet::new();
-    if let Some(leaf) = &active_leaf_id {
-        for root in &raw_roots {
-            collect_active_branch_ids(root, leaf, &mut active_branch_ids);
-        }
-    }
+    let active_branch_ids = match active_leaf_id.as_deref() {
+        Some(leaf) => collect_active_branch_ids_iterative(raw_roots, leaf),
+        None => HashSet::new(),
+    };
 
     let roots = raw_roots
         .iter()
         .filter_map(|node| {
-            convert_pi_tree_node(node, &active_branch_ids, active_leaf_id.as_deref())
+            convert_pi_tree_node_iterative(node, &active_branch_ids, active_leaf_id.as_deref())
         })
         .collect();
 
@@ -2226,33 +2542,70 @@ fn parse_pi_session_tree(data: &Value) -> SessionTree {
     }
 }
 
-fn collect_active_branch_ids(node: &Value, leaf_id: &str, out: &mut HashSet<String>) -> bool {
-    let id = node
-        .get("entry")
-        .and_then(|e| e.get("id"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    if id == leaf_id {
-        out.insert(id.to_owned());
-        return true;
+fn collect_active_branch_ids_iterative(raw_roots: &[Value], leaf_id: &str) -> HashSet<String> {
+    struct PathFrame<'a> {
+        id: &'a str,
+        children: &'a [Value],
+        next_child: usize,
     }
-    if let Some(children) = node.get("children").and_then(Value::as_array) {
-        for child in children {
-            if collect_active_branch_ids(child, leaf_id, out) {
-                if !id.is_empty() {
-                    out.insert(id.to_owned());
+
+    let mut active = HashSet::new();
+    for root in raw_roots {
+        let root_id = root
+            .get("entry")
+            .and_then(|e| e.get("id"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let root_children = root
+            .get("children")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        let mut stack = vec![PathFrame {
+            id: root_id,
+            children: root_children,
+            next_child: 0,
+        }];
+
+        while let Some(top) = stack.last_mut() {
+            if top.next_child == 0 && top.id == leaf_id {
+                for frame in &stack {
+                    if !frame.id.is_empty() {
+                        active.insert(frame.id.to_owned());
+                    }
                 }
-                return true;
+                return active;
+            }
+            if top.next_child < top.children.len() {
+                let child = &top.children[top.next_child];
+                top.next_child += 1;
+                let child_id = child
+                    .get("entry")
+                    .and_then(|e| e.get("id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let child_children = child
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                stack.push(PathFrame {
+                    id: child_id,
+                    children: child_children,
+                    next_child: 0,
+                });
+            } else {
+                stack.pop();
             }
         }
     }
-    false
+    active
 }
 
-fn convert_pi_tree_node(
+fn build_pi_tree_node_shell(
     node: &Value,
     active_branch_ids: &HashSet<String>,
-    active_leaf_id: Option<&str>,
 ) -> Option<SessionTreeNode> {
     let entry = node.get("entry")?;
     let entry_id = entry.get("id")?.as_str()?.to_owned();
@@ -2260,12 +2613,7 @@ fn convert_pi_tree_node(
         .get("parentId")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    let timestamp = entry
-        .get("timestamp")
-        .and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(Utc::now);
+    let timestamp = parse_pi_timestamp(entry.get("timestamp"));
     let entry_type = entry.get("type").and_then(Value::as_str).unwrap_or("entry");
     let role = if entry_type == "message" {
         entry
@@ -2294,18 +2642,6 @@ fn convert_pi_tree_node(
         entry_type.to_owned()
     };
     let label = node.get("label").and_then(Value::as_str).map(str::to_owned);
-
-    let children: Vec<SessionTreeNode> = node
-        .get("children")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|child| convert_pi_tree_node(child, active_branch_ids, active_leaf_id))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let is_leaf = children.is_empty() || active_leaf_id == Some(entry_id.as_str());
     let is_active_branch = active_branch_ids.contains(&entry_id);
 
     Some(SessionTreeNode {
@@ -2316,9 +2652,64 @@ fn convert_pi_tree_node(
         preview,
         timestamp,
         is_active_branch,
-        is_leaf,
-        children,
+        is_leaf: false,
+        children: Vec::new(),
     })
+}
+
+fn convert_pi_tree_node_iterative(
+    root: &Value,
+    active_branch_ids: &HashSet<String>,
+    active_leaf_id: Option<&str>,
+) -> Option<SessionTreeNode> {
+    struct BuildFrame<'a> {
+        node: SessionTreeNode,
+        raw_children: &'a [Value],
+        next_child: usize,
+    }
+
+    let root_shell = build_pi_tree_node_shell(root, active_branch_ids)?;
+    let root_children = root
+        .get("children")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+
+    let mut stack = vec![BuildFrame {
+        node: root_shell,
+        raw_children: root_children,
+        next_child: 0,
+    }];
+
+    while let Some(top) = stack.last_mut() {
+        if top.next_child < top.raw_children.len() {
+            let raw_child = &top.raw_children[top.next_child];
+            top.next_child += 1;
+            if let Some(child_shell) = build_pi_tree_node_shell(raw_child, active_branch_ids) {
+                let child_children = raw_child
+                    .get("children")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                stack.push(BuildFrame {
+                    node: child_shell,
+                    raw_children: child_children,
+                    next_child: 0,
+                });
+            }
+        } else {
+            let mut finished = stack.pop().expect("build stack is non-empty");
+            finished.node.is_leaf = finished.node.children.is_empty()
+                || active_leaf_id == Some(finished.node.entry_id.as_str());
+            if let Some(parent) = stack.last_mut() {
+                parent.node.children.push(finished.node);
+            } else {
+                return Some(finished.node);
+            }
+        }
+    }
+
+    None
 }
 
 fn parse_pi_timestamp(val: Option<&Value>) -> DateTime<Utc> {
@@ -2797,6 +3188,111 @@ fn update_latest_ts(latest_ts: &mut Option<DateTime<Utc>>, ts_str: &str) {
     }
 }
 
+fn header_indicates_subagent(obj: &Value) -> bool {
+    let has_non_empty_str = |v: Option<&Value>| {
+        v.and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    if has_non_empty_str(obj.get("parentSession"))
+        || has_non_empty_str(obj.get("parentSessionId"))
+        || has_non_empty_str(obj.get("parent_session_id"))
+        || has_non_empty_str(obj.get("parent_session"))
+    {
+        return true;
+    }
+    if obj
+        .get("isSubagent")
+        .or_else(|| obj.get("is_subagent"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
+    let role_is_subagent = |v: Option<&Value>| {
+        v.and_then(Value::as_str).is_some_and(|role| {
+            let lower = role.trim().to_ascii_lowercase();
+            lower == "subagent" || lower.contains("subagent")
+        })
+    };
+    if role_is_subagent(obj.get("role")) || role_is_subagent(obj.get("sessionRole")) {
+        return true;
+    }
+    if let Some(meta) = obj.get("metadata").and_then(Value::as_object) {
+        if meta
+            .get("isSubagent")
+            .or_else(|| meta.get("is_subagent"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            return true;
+        }
+        if has_non_empty_str(meta.get("parentSession"))
+            || has_non_empty_str(meta.get("parentSessionId"))
+            || has_non_empty_str(meta.get("parent_session_id"))
+        {
+            return true;
+        }
+        if role_is_subagent(meta.get("role")) {
+            return true;
+        }
+    }
+    false
+}
+
+fn path_indicates_subagent(path: &Path) -> bool {
+    if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        && stem.to_ascii_lowercase().contains("subagent")
+    {
+        return true;
+    }
+    // Pi 子代理落盘目录常见形态：`.../<parent>/<subagent-id>/run-<N>/session.jsonl`
+    if path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("session.jsonl"))
+        && let Some(parent_name) = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|s| s.to_str())
+        && let Some(run_suffix) = parent_name.strip_prefix("run-")
+        && !run_suffix.is_empty()
+        && run_suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+        return true;
+    }
+    false
+}
+
+fn title_indicates_subagent(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    lower.starts_with("subagent-delegate")
+        || lower.starts_with("subagent-reviewer")
+        || lower.starts_with("subagent-")
+        || lower.starts_with("subagent_")
+        || lower.starts_with("subagent:")
+        || lower.starts_with("[subagent]")
+        || lower.starts_with("[subagent:")
+        || lower == "subagent"
+}
+
+fn prompt_indicates_subagent(prompt: &str) -> bool {
+    let trimmed = prompt.trim_start();
+    let lower = prefix_slice(trimmed, 200).to_ascii_lowercase();
+    lower.starts_with("[subagent")
+        || lower.starts_with("<subagent")
+        || lower.starts_with("subagent:")
+        || lower.starts_with("subagent task:")
+        || lower.starts_with("subagent-delegate")
+        || lower.starts_with("subagent-reviewer")
+        || lower.starts_with("you are a subagent")
+        || lower.starts_with("you are an isolated subagent")
+        || lower.starts_with("you are a delegated subagent")
+        || lower.starts_with("task: read-only review.")
+        || trimmed.starts_with("你是一个子代理")
+        || trimmed.starts_with("你是子代理")
+        || trimmed.starts_with("作为子代理")
+}
+
 fn parse_pi_historical_session_file(
     path: &Path,
     canonical_filter: Option<&Path>,
@@ -2816,6 +3312,7 @@ fn parse_pi_historical_session_file(
     let mut latest_ts: Option<DateTime<Utc>> = None;
     let mut model_id: Option<String> = None;
     let mut message_count: usize = 0;
+    let mut is_subagent = path_indicates_subagent(path);
     let mut saw_valid_json = false;
     let mut line_buf = String::with_capacity(4096);
 
@@ -2876,6 +3373,9 @@ fn parse_pi_historical_session_file(
                     {
                         return None;
                     }
+                    if !is_subagent && header_indicates_subagent(&obj) {
+                        is_subagent = true;
+                    }
                 }
                 "session_info" => {
                     if let Some(name) = obj
@@ -2884,6 +3384,9 @@ fn parse_pi_historical_session_file(
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                     {
+                        if !is_subagent && title_indicates_subagent(name) {
+                            is_subagent = true;
+                        }
                         explicit_title = Some(name.to_owned());
                     }
                 }
@@ -2906,6 +3409,9 @@ fn parse_pi_historical_session_file(
                         }
                         if role == "user" && first_user_preview.is_none() {
                             let raw_text = extract_content_text(msg.get("content"));
+                            if !is_subagent && prompt_indicates_subagent(&raw_text) {
+                                is_subagent = true;
+                            }
                             let collapsed: String =
                                 raw_text.split_whitespace().collect::<Vec<_>>().join(" ");
                             if !collapsed.is_empty() {
@@ -2955,6 +3461,9 @@ fn parse_pi_historical_session_file(
                         && let Some(text) = extract_json_str_field(head, "text")
                             .or_else(|| extract_json_str_field(head, "content"))
                     {
+                        if !is_subagent && prompt_indicates_subagent(text) {
+                            is_subagent = true;
+                        }
                         let collapsed: String =
                             text.split_whitespace().collect::<Vec<_>>().join(" ");
                         if !collapsed.is_empty() {
@@ -3000,6 +3509,7 @@ fn parse_pi_historical_session_file(
         message_count,
         storage_path: Some(path.to_path_buf()),
         model_id,
+        is_subagent,
     })
 }
 
@@ -4017,5 +4527,315 @@ for raw in sys.stdin:
             elapsed < Duration::from_secs(2),
             "workspace-filtered Pi historical scan took too long: {elapsed:?}"
         );
+    }
+
+    fn build_deep_get_tree_response_json(depth: usize) -> String {
+        assert!(depth >= 20, "depth must be >= 20 for branch test");
+        let leaf_id = format!("e-{}", depth - 1);
+        let mut out = String::with_capacity(depth * 220);
+        out.push_str(r#"{"id":"req-deep","type":"response","command":"get_tree","success":true,"data":{"leafId":""#);
+        out.push_str(&leaf_id);
+        out.push_str(r#"","tree":["#);
+
+        for idx in 0..depth {
+            let role = if idx % 2 == 0 { "user" } else { "assistant" };
+            let parent_json = if idx == 0 {
+                "null".to_owned()
+            } else {
+                format!(r#""e-{}""#, idx - 1)
+            };
+            out.push_str(&format!(
+                r#"{{"entry":{{"type":"message","id":"e-{idx}","parentId":{parent_json},"timestamp":"2026-01-01T00:00:00Z","message":{{"role":"{role}","content":"turn {idx} with \"quotes\" and \\\\ slash"}}}},"children":["#
+            ));
+        }
+
+        // 闭合内层 children 与节点；在第 10 层附带一条非激活侧分支以验证 is_active_branch 判定。
+        for idx in (0..depth).rev() {
+            if idx == 10 {
+                out.push_str(
+                    r#",{"entry":{"type":"message","id":"side-branch-leaf","parentId":"e-10","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":"side"}},"children":[]}"#,
+                );
+            }
+            out.push_str("]}");
+        }
+
+        out.push_str("]}}");
+        out
+    }
+
+    #[test]
+    fn pi_stdout_and_tree_parser_handles_300_level_deep_tree_without_overflow() {
+        let depth = 300usize;
+        let raw_line = build_deep_get_tree_response_json(depth);
+
+        // 先证实默认 serde_json::from_str 确实会触发 128 层递归上限。
+        let default_err = serde_json::from_str::<Value>(&raw_line)
+            .expect_err("default serde_json must reject 300-level deep tree");
+        assert!(
+            default_err.to_string().contains("recursion limit"),
+            "unexpected error: {default_err}"
+        );
+
+        // 使用 parse_pi_stdout_json 成功解析，不触发递归限制也不爆栈。
+        let mut parsed =
+            parse_pi_stdout_json(&raw_line).expect("parse_pi_stdout_json parses 300-level tree");
+        assert_eq!(parsed.get("type").and_then(Value::as_str), Some("response"));
+        assert_eq!(
+            parsed.get("command").and_then(Value::as_str),
+            Some("get_tree")
+        );
+        let data = parsed
+            .as_object_mut()
+            .and_then(|o| o.remove("data"))
+            .expect("data object exists");
+        drop_json_value_iteratively(parsed);
+
+        let tree = parse_pi_session_tree(&data);
+        drop_json_value_iteratively(data);
+
+        assert_eq!(tree.active_leaf_id.as_deref(), Some("e-299"));
+        assert_eq!(tree.roots.len(), 1);
+
+        let mut cursor = &tree.roots[0];
+        let mut saw_side_branch = false;
+        for idx in 0..depth {
+            assert_eq!(cursor.entry_id, format!("e-{idx}"));
+            assert!(cursor.is_active_branch, "node e-{idx} should be active");
+            assert_eq!(cursor.is_leaf, idx + 1 == depth);
+
+            if idx == 10 {
+                assert_eq!(cursor.children.len(), 2);
+                let side = &cursor.children[1];
+                assert_eq!(side.entry_id, "side-branch-leaf");
+                assert!(!side.is_active_branch);
+                assert!(side.is_leaf);
+                saw_side_branch = true;
+            }
+            if idx + 1 < depth {
+                cursor = &cursor.children[0];
+            }
+        }
+        assert!(saw_side_branch);
+        drop(tree);
+    }
+
+    #[tokio::test]
+    async fn pi_rpc_driver_get_session_tree_succeeds_for_300_level_deep_response() {
+        let script_path =
+            std::env::temp_dir().join(format!("mock-pi-deep-tree-{}.py", Uuid::new_v4()));
+        let script = r#"import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def build_deep_tree_json(rid, depth):
+    parts = [f'{{"id":"{rid}","type":"response","command":"get_tree","success":true,"data":{{"leafId":"e-{depth - 1}","tree":[']
+    for i in range(depth):
+        role = "user" if i % 2 == 0 else "assistant"
+        parent = "null" if i == 0 else f'"e-{i - 1}"'
+        parts.append(f'{{"entry":{{"type":"message","id":"e-{i}","parentId":{parent},"timestamp":"2026-01-01T00:00:00Z","message":{{"role":"{role}","content":"turn {i}"}}}},"children":[')
+    parts.append("]}" * depth)
+    parts.append("]}}")
+    return "".join(parts)
+
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    t = msg.get("type")
+    rid = msg.get("id")
+    if t == "get_state":
+        send({
+            "id": rid, "type": "response", "command": "get_state", "success": True,
+            "data": {
+                "model": {"provider": "anthropic", "id": "claude-sonnet-4", "contextWindow": 200000},
+                "thinkingLevel": "medium", "isStreaming": False, "isCompacting": False,
+                "sessionId": "pi-deep-1", "sessionName": "Deep Tree", "messageCount": 300, "pendingMessageCount": 0
+            }
+        })
+    elif t == "get_tree":
+        sys.stdout.write(build_deep_tree_json(rid, 300) + "\n")
+        sys.stdout.flush()
+"#;
+        std::fs::write(&script_path, script).expect("write deep tree mock pi script");
+        let python = which::which("python3").expect("python3 available");
+        let driver = PiRpcDriver::new(PiRpcConfig {
+            binary_path: python,
+            extra_args: vec![script_path.display().to_string()],
+            working_dir: None,
+            bridge_env: None,
+            rpc_timeout: Duration::from_secs(5),
+            pi_agent_dir: None,
+        });
+
+        let summary = driver
+            .create_session(CreateSessionRequest::default())
+            .await
+            .expect("create deep tree session");
+        let tree = driver
+            .get_session_tree(&summary.id)
+            .await
+            .expect("300-level deep get_tree must resolve without timeout");
+        assert_eq!(tree.active_leaf_id.as_deref(), Some("e-299"));
+        assert_eq!(tree.roots.len(), 1);
+        assert_eq!(tree.roots[0].entry_id, "e-0");
+        assert!(tree.roots[0].is_active_branch);
+
+        let mut depth_count = 0usize;
+        let mut cursor = &tree.roots[0];
+        loop {
+            depth_count += 1;
+            if cursor.children.is_empty() {
+                assert_eq!(cursor.entry_id, "e-299");
+                assert!(cursor.is_leaf);
+                break;
+            }
+            cursor = &cursor.children[0];
+        }
+        assert_eq!(depth_count, 300);
+
+        driver
+            .close_session(&summary.id)
+            .await
+            .expect("close deep tree session");
+        let _ = std::fs::remove_file(script_path);
+    }
+
+    #[test]
+    fn pi_historical_scan_identifies_main_vs_subagent_sessions() {
+        let base_dir = std::env::temp_dir().join(format!("amazme-pi-subagent-{}", Uuid::new_v4()));
+        let ws_target = base_dir.join("target-ws");
+        let ws_other = base_dir.join("other-ws");
+        let sessions_dir = base_dir.join("sessions").join("--target-ws--");
+        let nested_run_dir = sessions_dir
+            .join("parent-dir")
+            .join("child-uuid")
+            .join("run-0");
+        std::fs::create_dir_all(&ws_target).unwrap();
+        std::fs::create_dir_all(&ws_other).unwrap();
+        std::fs::create_dir_all(&nested_run_dir).unwrap();
+
+        // 1. 普通主会话
+        std::fs::write(
+            sessions_dir.join("2026-01-01_main.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type": "session", "id": "main-1", "timestamp": "2026-01-01T10:00:00Z", "cwd": ws_target}),
+                json!({"type": "message", "timestamp": "2026-01-01T10:01:00Z", "message": {"role": "user", "content": "帮我重构 diff 引擎"}}),
+            ),
+        )
+        .unwrap();
+
+        // 2. Header 包含 parentSession
+        std::fs::write(
+            sessions_dir.join("2026-01-01_parent_session.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type": "session", "id": "sub-parent-session", "timestamp": "2026-01-01T10:02:00Z", "cwd": ws_target, "parentSession": "/tmp/parent.jsonl"}),
+                json!({"type": "message", "timestamp": "2026-01-01T10:02:01Z", "message": {"role": "user", "content": "Inspect module"}}),
+            ),
+        )
+        .unwrap();
+
+        // 3. Header 包含 parentSessionId / isSubagent / metadata.role
+        std::fs::write(
+            sessions_dir.join("2026-01-01_parent_id.jsonl"),
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "sub-parent-id", "timestamp": "2026-01-01T10:03:00Z", "cwd": ws_target, "parentSessionId": "main-1"}),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            sessions_dir.join("2026-01-01_flag.jsonl"),
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "sub-flag", "timestamp": "2026-01-01T10:04:00Z", "cwd": ws_target, "isSubagent": true}),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            sessions_dir.join("2026-01-01_meta_role.jsonl"),
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "sub-meta-role", "timestamp": "2026-01-01T10:05:00Z", "cwd": ws_target, "metadata": {"role": "subagent"}}),
+            ),
+        )
+        .unwrap();
+
+        // 4. 文件名含 subagent 前缀
+        std::fs::write(
+            sessions_dir.join("subagent-delegate-123.jsonl"),
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "sub-filename", "timestamp": "2026-01-01T10:06:00Z", "cwd": ws_target}),
+            ),
+        )
+        .unwrap();
+
+        // 5. 标题（session_info.name）为 subagent-reviewer-*
+        std::fs::write(
+            sessions_dir.join("2026-01-01_title.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type": "session", "id": "sub-title", "timestamp": "2026-01-01T10:07:00Z", "cwd": ws_target}),
+                json!({"type": "session_info", "timestamp": "2026-01-01T10:07:01Z", "name": "subagent-reviewer-abc"}),
+            ),
+        )
+        .unwrap();
+
+        // 6. 首条用户消息为子代理提示模板
+        std::fs::write(
+            sessions_dir.join("2026-01-01_prompt.jsonl"),
+            format!(
+                "{}\n{}\n",
+                json!({"type": "session", "id": "sub-prompt", "timestamp": "2026-01-01T10:08:00Z", "cwd": ws_target}),
+                json!({"type": "message", "timestamp": "2026-01-01T10:08:01Z", "message": {"role": "user", "content": [{"type": "text", "text": "Task: Read-only review. Do not edit or write any file."}]}}),
+            ),
+        )
+        .unwrap();
+
+        // 7. 嵌套 run-0/session.jsonl 形态
+        std::fs::write(
+            nested_run_dir.join("session.jsonl"),
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "sub-run-dir", "timestamp": "2026-01-01T10:09:00Z", "cwd": ws_target}),
+            ),
+        )
+        .unwrap();
+
+        // 8. 其他工作区的子代理会话应因 cwd 早退被排除
+        std::fs::write(
+            sessions_dir.join("2026-01-01_other_ws.jsonl"),
+            format!(
+                "{}\n",
+                json!({"type": "session", "id": "other-sub", "timestamp": "2026-01-01T10:10:00Z", "cwd": ws_other, "isSubagent": true}),
+            ),
+        )
+        .unwrap();
+
+        let results =
+            scan_pi_historical_sessions(&base_dir.join("sessions"), &ws_target).expect("scan");
+        let by_id: HashMap<&str, bool> = results
+            .iter()
+            .map(|e| (e.id.as_str(), e.is_subagent))
+            .collect();
+
+        assert_eq!(by_id.len(), 9);
+        assert_eq!(by_id.get("main-1"), Some(&false));
+        assert_eq!(by_id.get("sub-parent-session"), Some(&true));
+        assert_eq!(by_id.get("sub-parent-id"), Some(&true));
+        assert_eq!(by_id.get("sub-flag"), Some(&true));
+        assert_eq!(by_id.get("sub-meta-role"), Some(&true));
+        assert_eq!(by_id.get("sub-filename"), Some(&true));
+        assert_eq!(by_id.get("sub-title"), Some(&true));
+        assert_eq!(by_id.get("sub-prompt"), Some(&true));
+        assert_eq!(by_id.get("sub-run-dir"), Some(&true));
+        assert!(!by_id.contains_key("other-sub"));
+
+        let _ = std::fs::remove_dir_all(base_dir);
     }
 }

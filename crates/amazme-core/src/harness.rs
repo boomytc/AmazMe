@@ -550,6 +550,7 @@ mod tests {
             message_count: 4,
             storage_path: None,
             model_id: Some("claude-sonnet".to_owned()),
+            is_subagent: false,
         };
         assert!(matches!(
             driver.resume_session(&hist).await,

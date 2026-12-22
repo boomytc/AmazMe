@@ -2704,6 +2704,17 @@ fn parse_acp_historical_session(
         .or_else(|| item.get("model"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let is_subagent = item
+        .get("isSubagent")
+        .or_else(|| item.get("is_subagent"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || item
+            .get("parentSessionId")
+            .or_else(|| item.get("parent_session_id"))
+            .or_else(|| item.get("parentSession"))
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
 
     Some(HistoricalSessionEntry {
         id: SessionId::new(id),
@@ -2714,6 +2725,7 @@ fn parse_acp_historical_session(
         message_count,
         storage_path: None,
         model_id,
+        is_subagent,
     })
 }
 

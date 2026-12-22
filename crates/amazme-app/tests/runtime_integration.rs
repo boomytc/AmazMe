@@ -1450,6 +1450,7 @@ async fn runtime_historical_sessions_list_resume_auto_title_rename_and_pin() {
         message_count: 6,
         storage_path: Some(root.join("hist-42.jsonl")),
         model_id: Some("claude-sonnet-4-5".to_owned()),
+        is_subagent: false,
     };
     mock_pi.historical.lock().push(hist_entry.clone());
     handle.controller.register_driver(mock_pi.clone()).await;

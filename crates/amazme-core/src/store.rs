@@ -2353,6 +2353,7 @@ mod tests {
             message_count: 1,
             storage_path: None,
             model_id: None,
+            is_subagent: false,
         }]);
         assert!(!store.rename_session(&sid_dsh, "   "));
         assert!(store.rename_session(&sid_dsh, "  Custom Session Name  "));

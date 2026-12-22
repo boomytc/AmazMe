@@ -198,6 +198,8 @@ pub struct HistoricalSessionEntry {
     pub storage_path: Option<PathBuf>,
     #[serde(default)]
     pub model_id: Option<String>,
+    #[serde(default)]
+    pub is_subagent: bool,
 }
 
 /// Hydrated session state returned when opening or attaching to a session.
@@ -209,7 +211,7 @@ pub struct SessionSnapshot {
 }
 
 /// Single node in a branching session history (Pi JSONL tree / DSH branches).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Eq, Serialize, Deserialize)]
 pub struct SessionTreeNode {
     pub entry_id: String,
     pub parent_id: Option<String>,
@@ -220,6 +222,96 @@ pub struct SessionTreeNode {
     pub is_active_branch: bool,
     pub is_leaf: bool,
     pub children: Vec<SessionTreeNode>,
+}
+
+impl SessionTreeNode {
+    fn clone_shallow(&self) -> Self {
+        Self {
+            entry_id: self.entry_id.clone(),
+            parent_id: self.parent_id.clone(),
+            role: self.role.clone(),
+            label: self.label.clone(),
+            preview: self.preview.clone(),
+            timestamp: self.timestamp,
+            is_active_branch: self.is_active_branch,
+            is_leaf: self.is_leaf,
+            children: Vec::with_capacity(self.children.len()),
+        }
+    }
+}
+
+// 使用显式堆栈实现 Clone / PartialEq / Drop，避免 300+ 层深线性会话树触发栈溢出。
+impl Clone for SessionTreeNode {
+    fn clone(&self) -> Self {
+        struct CloneFrame<'a> {
+            src_children: &'a [SessionTreeNode],
+            next_child: usize,
+            dst: SessionTreeNode,
+        }
+
+        let mut stack = vec![CloneFrame {
+            src_children: &self.children,
+            next_child: 0,
+            dst: self.clone_shallow(),
+        }];
+
+        while let Some(top) = stack.last_mut() {
+            if top.next_child < top.src_children.len() {
+                let child = &top.src_children[top.next_child];
+                top.next_child += 1;
+                stack.push(CloneFrame {
+                    src_children: &child.children,
+                    next_child: 0,
+                    dst: child.clone_shallow(),
+                });
+            } else {
+                let finished = stack.pop().expect("clone stack is non-empty");
+                if let Some(parent) = stack.last_mut() {
+                    parent.dst.children.push(finished.dst);
+                } else {
+                    return finished.dst;
+                }
+            }
+        }
+
+        self.clone_shallow()
+    }
+}
+
+impl PartialEq for SessionTreeNode {
+    fn eq(&self, other: &Self) -> bool {
+        let mut stack = vec![(self, other)];
+        while let Some((a, b)) = stack.pop() {
+            if a.entry_id != b.entry_id
+                || a.parent_id != b.parent_id
+                || a.role != b.role
+                || a.label != b.label
+                || a.preview != b.preview
+                || a.timestamp != b.timestamp
+                || a.is_active_branch != b.is_active_branch
+                || a.is_leaf != b.is_leaf
+                || a.children.len() != b.children.len()
+            {
+                return false;
+            }
+            for (ca, cb) in a.children.iter().zip(b.children.iter()) {
+                stack.push((ca, cb));
+            }
+        }
+        true
+    }
+}
+
+impl Drop for SessionTreeNode {
+    fn drop(&mut self) {
+        if self.children.is_empty() {
+            return;
+        }
+        let mut stack = std::mem::take(&mut self.children);
+        while let Some(mut node) = stack.pop() {
+            stack.extend(std::mem::take(&mut node.children));
+        }
+    }
 }
 
 /// Full branching history tree for a session.
@@ -295,5 +387,69 @@ mod tests {
         assert!(!summary.has_unread);
         assert_eq!(summary.approval_mode, ApprovalModePreset::Ask);
         assert!(summary.supported_thinking_levels.is_empty());
+    }
+
+    #[test]
+    fn historical_session_entry_defaults_is_subagent_to_false() {
+        let legacy_json = serde_json::json!({
+            "id": "hist-legacy",
+            "harness": { "kind": "pi" },
+            "workspace": "/tmp/repo",
+            "title": "Legacy Historical Session",
+            "updated_at": "2026-01-01T00:01:00Z",
+            "message_count": 5,
+            "storage_path": "/tmp/repo/session.jsonl",
+            "model_id": "claude-sonnet-4"
+        });
+        let entry: HistoricalSessionEntry =
+            serde_json::from_value(legacy_json).expect("legacy historical entry deserializes");
+        assert!(!entry.is_subagent);
+
+        let subagent_json = serde_json::json!({
+            "id": "hist-sub",
+            "harness": { "kind": "pi" },
+            "workspace": "/tmp/repo",
+            "title": "subagent-reviewer-1",
+            "updated_at": "2026-01-01T00:02:00Z",
+            "is_subagent": true
+        });
+        let sub_entry: HistoricalSessionEntry =
+            serde_json::from_value(subagent_json).expect("subagent historical entry deserializes");
+        assert!(sub_entry.is_subagent);
+    }
+
+    #[test]
+    fn session_tree_node_deep_clone_eq_and_drop_do_not_overflow_stack() {
+        let now = Utc::now();
+        let depth = 500usize;
+        let mut node = SessionTreeNode {
+            entry_id: format!("e-{depth}"),
+            parent_id: Some(format!("e-{}", depth - 1)),
+            role: "assistant".to_owned(),
+            label: None,
+            preview: "leaf".to_owned(),
+            timestamp: now,
+            is_active_branch: true,
+            is_leaf: true,
+            children: Vec::new(),
+        };
+        for idx in (0..depth).rev() {
+            node = SessionTreeNode {
+                entry_id: format!("e-{idx}"),
+                parent_id: (idx > 0).then(|| format!("e-{}", idx - 1)),
+                role: if idx % 2 == 0 { "user" } else { "assistant" }.to_owned(),
+                label: None,
+                preview: format!("turn-{idx}"),
+                timestamp: now,
+                is_active_branch: true,
+                is_leaf: false,
+                children: vec![node],
+            };
+        }
+
+        let cloned = node.clone();
+        assert_eq!(node, cloned);
+        drop(cloned);
+        drop(node);
     }
 }
