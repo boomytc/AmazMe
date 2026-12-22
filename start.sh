@@ -31,7 +31,13 @@ if [[ ( "$MODE" == desktop || "$MODE" == prepare ) && $# -gt 0 ]]; then
 	exit 2
 fi
 
-BACKEND="${AMAZME_PYTHON_BACKEND:-backend/.venv/bin/amazme-backend}"
+if [[ -n "${AMAZME_PYTHON_BACKEND:-}" ]]; then
+	BACKEND="$AMAZME_PYTHON_BACKEND"
+elif [[ -x "$ROOT/backend/.venv/Scripts/amazme-backend.exe" ]]; then
+	BACKEND="backend/.venv/Scripts/amazme-backend.exe"
+else
+	BACKEND="backend/.venv/bin/amazme-backend"
+fi
 if [[ "$BACKEND" != /* ]]; then
 	BACKEND="$ROOT/$BACKEND"
 fi

@@ -12,9 +12,12 @@
 		"dev:desktop": "node scripts/dev-desktop.mjs",
 		"typecheck": "tsc -b tsconfig.json --pretty false",
 		"check:workspace": "node scripts/check-workspace.mjs",
+		"test:backend": "node scripts/python.mjs -m unittest discover -s backend/tests -v",
+		"test:web": "node --test \"packages/web/tests/*.test.mjs\"",
+		"test:gui": "node --test \"packages/gui/tests/*.test.mjs\"",
 		"eval": "npm run eval --workspace=@amazme/evals --",
-		"sync:pi-models": "backend/.venv/bin/python backend/tools/sync_pi_models.py",
-		"sync:command-code-models": "backend/.venv/bin/python backend/tools/sync_command_code_models.py"
+		"sync:pi-models": "node scripts/python.mjs backend/tools/sync_pi_models.py",
+		"sync:command-code-models": "node scripts/python.mjs backend/tools/sync_command_code_models.py"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.3.5",

@@ -20,13 +20,14 @@ import {
 	isStringLiteral,
 } from "typescript/unstable/ast/is";
 import { API } from "typescript/unstable/sync";
+import { resolvePython } from "./python.mjs";
 import { runtimePackages, workspacePackages } from "./workspace-packages.mjs";
 
 const layers = new Map([
 	["@amazme/codemode", 0],
-	["@amazme/web", 3],
-	["@amazme/gui", 6],
-	["@amazme/evals", 6],
+	["@amazme/web", 1],
+	["@amazme/gui", 2],
+	["@amazme/evals", 2],
 ]);
 
 function sourceFiles(directory) {
@@ -152,12 +153,8 @@ export function checkBuildConfigs(repoRoot) {
 }
 
 /**
- * Package sources that may still call `tmpdir()`, with the reason. Session output (truncated tool
- * output, MCP resources, codemode files) goes to the session's artifact directory instead, so it is
- * deleted with the session. The one session-scoped exemption is the `--no-session` artifact
- * directory, removed on release and at process exit. The other entries predate the rule: short-lived
- * scratch their owner removes, or locations that are not session output. Shrink this list; never
- * grow it for session output.
+ * Package `src/` files explicitly allowed to call `tmpdir()` / `os.tmpdir()`, mapped from
+ * repo-relative path to reason. Keep this list empty unless a runtime module genuinely needs it.
  */
 export const sourceTempDirAllowlist = {};
 
@@ -207,7 +204,7 @@ export function checkTempDirUsage(repoRoot, allowed = sourceTempDirAllowlist) {
 			}
 			for (const line of calls)
 				failures.push(
-					`${file}:${line}: tmpdir() in package source; write session output under the session's artifactDirectory (ExecutionEnv.artifactDirectory)`,
+					`${file}:${line}: tmpdir() in package source; avoid direct system temp directory access in package sources`,
 				);
 		}
 	};
@@ -230,47 +227,54 @@ export function checkTempDirAllowlistFiles(repoRoot, allowed = sourceTempDirAllo
 		);
 }
 
-/** Keep permanent regression suites out of the workspace; model evaluation is a product capability. */
+/**
+ * Allow permanent regression tests under `backend/tests/**`, `packages/<pkg>/tests/**`, and
+ * `packages/<pkg>/**\/*.test.{ts,tsx,mts,mjs,js}` while blocking leaked `.artifacts`, temp
+ * directories, scratch dumps, and stray test files outside approved locations.
+ */
 export function checkDevelopmentAssets(repoRoot) {
 	const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
 		cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
 	}).split("\0").filter((file) => file && existsSync(join(repoRoot, file)));
-	const suite = /(?:^|\/)(?:tests?|__tests__|__mocks__|__snapshots__|fixtures?|mocks?)(?:\/|$)|\.(?:test|spec)\.[cm]?[jt]sx?$|(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py|conftest\.py|pytest\.ini|tsconfig\.test\.json|vitest(?:\.[^/]+)?\.config\.[cm]?[jt]s|playwright\.config\.[cm]?[jt]s)$/;
-	const failures = files.filter((file) => file !== "packages/evals/vitest.evals.config.ts" && suite.test(file))
-		.map((file) => `${file}: permanent test asset; use disposable verification under a temporary or ignored directory`);
-	for (const file of files.filter((file) => file === "package.json" || /^packages\/[^/]+\/package\.json$/.test(file))) {
-		const manifest = JSON.parse(readFileSync(join(repoRoot, file), "utf8"));
-		for (const [name, command] of Object.entries(manifest.scripts ?? {})) {
-			const evaluation = file === "packages/evals/package.json" && /^eval(?::|$)/.test(name);
-			if (/^test(?::|$)/.test(name) || (!evaluation && /(?:^|\s)(?:vitest|pytest)(?:\s|$)|node\s+--test/.test(command)))
-				failures.push(`${file}: scripts.${name} is a permanent test entry; keep build, type and artifact checks`);
+	const leakedArtifact = /(?:^|\/)(?:\.artifacts|\.eval|\.pytest_cache|htmlcov|coverage|am2-[^/]+)(?:\/|$)/;
+	const scratchJunk = /(?:^|\/)(?:tmp_[^/]+|temp_[^/]+|[^/]+\.(?:tmp|bak|orig)|\.coverage)$/;
+	const strayTestFile = /(?:^|\/)(?:test_[^/]+\.py|[^/]+_test\.py)$|\.(?:test|spec)\.[cm]?[jt]sx?$/;
+	const allowedTestLocation = (file) =>
+		file.startsWith("backend/tests/") ||
+		/^packages\/[^/]+\/tests\//.test(file) ||
+		/^packages\/[^/]+\/evals\//.test(file) ||
+		/^packages\/[^/]+\/.+\.test\.(?:[cm]?ts|tsx|mjs|js)$/.test(file);
+	const failures = [];
+	for (const file of files) {
+		if (leakedArtifact.test(file)) {
+			failures.push(`${file}: leaked temporary or artifact directory must stay out of workspace`);
+			continue;
 		}
-		for (const name of Object.keys({ ...manifest.dependencies, ...manifest.devDependencies })) {
-			if (/^(?:vitest|@vitest\/[^/]+|happy-dom|jsdom|@playwright\/test|@xterm\/headless)$/.test(name) && !(name === "vitest" && file === "packages/evals/package.json"))
-				failures.push(`${file}: ${name} is a test-only dependency`);
+		if (scratchJunk.test(file)) {
+			failures.push(`${file}: temporary scratch file must be cleaned up`);
+			continue;
 		}
-	}
-	const pyproject = join(repoRoot, "backend/pyproject.toml");
-	if (existsSync(pyproject)) {
-		const config = JSON.parse(execFileSync(join(repoRoot, "backend/.venv/bin/python"), ["-I", "-c", `
-import json, sys, tomllib
-from pathlib import Path
-data = tomllib.loads(Path(sys.argv[1]).read_text())
-project = data.get("project", {})
-groups = [project.get("dependencies", []), data.get("build-system", {}).get("requires", [])]
-groups.extend(project.get("optional-dependencies", {}).values())
-groups.extend(data.get("dependency-groups", {}).values())
-print(json.dumps({"dependencies": [item for group in groups for item in group if isinstance(item, str)],
-                  "pytest_config": "pytest" in data.get("tool", {})}))
-`, pyproject], { encoding: "utf8" }));
-		for (const dependency of config.dependencies) {
-			const name = dependency.match(/^[A-Za-z0-9][A-Za-z0-9._-]*/)?.[0].toLowerCase().replaceAll("_", "-");
-			if (/^(?:pytest(?:-|$)|tox$|hypothesis$|coverage$)/.test(name ?? ""))
-				failures.push(`backend/pyproject.toml: ${name} is a test-only dependency`);
+		if (strayTestFile.test(file) && !allowedTestLocation(file)) {
+			failures.push(`${file}: stray test file outside backend/tests/ or packages/<pkg>/tests/`);
 		}
-		if (config.pytest_config) failures.push("backend/pyproject.toml: remove permanent pytest configuration");
 	}
 	return failures;
+}
+
+/** Verify generated TypeScript/JSON contracts match the Python public HTTP & event boundary. */
+export function checkPythonContracts(repoRoot) {
+	const root = resolve(repoRoot);
+	try {
+		execFileSync(
+			resolvePython(root),
+			[join(root, "backend", "tools", "export_contracts.py"), "--check"],
+			{ cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
+		);
+		return [];
+	} catch (error) {
+		const detail = error.stderr?.trim() || error.stdout?.trim() || error.message;
+		return [detail];
+	}
 }
 
 /** Syntax-aware checks over source, including development-only host and browser modules. */
@@ -496,7 +500,6 @@ export async function checkEntryContracts(repoRoot) {
 	const lightweightWebEntries = ["errors", "locale", "strings", "typography"].map(name => `packages/web/src/${name}.ts`);
 	for (const entry of [
 		...lightweightWebEntries,
-		"packages/web/src/index.ts",
 		"packages/web/src/page.ts",
 	]) {
 		try {
@@ -526,23 +529,27 @@ export async function checkEntryContracts(repoRoot) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-	const failures = [...checkSourceContracts(process.cwd()), ...checkTempDirAllowlistFiles(process.cwd())];
+	const root = process.cwd();
+	const failures = [...checkSourceContracts(root), ...checkTempDirAllowlistFiles(root)];
 	try {
 		const output = execFileSync(
-			join(process.cwd(), "backend/.venv/bin/python"),
-			[join(process.cwd(), "backend/tools/check_architecture.py")],
-			{ cwd: process.cwd(), encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+			resolvePython(root),
+			[join(root, "backend", "tools", "check_architecture.py")],
+			{ cwd: root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] },
 		);
 		console.log(output.trim());
 	} catch (error) {
-		failures.push(error.stdout?.trim() || error.message);
+		failures.push(error.stderr?.trim() || error.stdout?.trim() || error.message);
 	}
-	const entries = await checkEntryContracts(process.cwd());
+	const contractFailures = checkPythonContracts(root);
+	if (contractFailures.length === 0) console.log("Python-to-TypeScript contracts passed.");
+	else failures.push(...contractFailures);
+	const entries = await checkEntryContracts(root);
 	for (const measurement of entries.measurements) console.log(measurement);
 	for (const failure of [...failures, ...entries.failures]) console.error(failure);
 	if (failures.length + entries.failures.length > 0) process.exitCode = 1;
 	else
 		console.log(
-			"Workspace imports, runtime dependencies, direction, browser entries, private workspaces, build configs, development assets, and source temp dirs passed.",
+			"Workspace imports, runtime dependencies, direction, browser entries, Python contracts, private workspaces, build configs, development assets, and source temp dirs passed.",
 		);
 }

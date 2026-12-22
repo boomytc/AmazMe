@@ -15,9 +15,9 @@
 	},
 	"scripts": {
 		"clean": "node ../../scripts/locked-workspace-task.mjs @amazme/codemode clean",
-		"clean:unlocked": "python3 ../../backend/tools/workspace_lock.py --require && node ../../scripts/package-files.mjs clean dist",
+		"clean:unlocked": "node ../../scripts/python.mjs ../../backend/tools/workspace_lock.py --require && node ../../scripts/package-files.mjs clean dist",
 		"build": "node ../../scripts/locked-workspace-task.mjs @amazme/codemode build",
-		"build:unlocked": "python3 ../../backend/tools/workspace_lock.py --require && node ../../scripts/package-files.mjs clean dist && tsc -p tsconfig.build.json"
+		"build:unlocked": "node ../../scripts/python.mjs ../../backend/tools/workspace_lock.py --require && node ../../scripts/package-files.mjs clean dist && tsc -p tsconfig.build.json"
 	},
 	"author": "Earendil Works",
 	"license": "MIT",

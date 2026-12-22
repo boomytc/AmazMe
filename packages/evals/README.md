@@ -14,7 +14,7 @@ npm run eval -w @amazme/evals
 
 ```bash
 npm run eval:docs -w @amazme/evals -- evals/extensions.docs.eval.ts --runs-per-variant 1
-npm run build -w @amazme/evals
+npm run typecheck -w @amazme/evals
 ```
 
 `without_docs` 和 `with_docs` 使用相同后端、独立临时工作区、账号副本和会话。后者额外提供现行 Python 契约及其提示词入口。默认仅开放工作区文件读写；插件用例再开放该会话插件。它们是本机助手的评测工作区隔离，不是操作系统沙箱；用户 Python 插件仍以本机用户权限运行。不要将这些结果解释为对不可信代码的安全隔离证明。

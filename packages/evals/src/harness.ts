@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { dirname, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type JsonValue, NormalizedSessionSchema, UsageSummarySchema } from "@vitest-evals/core";
 import { createHarness, type Harness, type SimpleHarnessResult } from "vitest-evals/harness";
@@ -54,6 +55,15 @@ export function resolveModelSelection(
 	return { provider, id };
 }
 
+function resolveBackendPython(repoRoot: string): string {
+	const venvPython =
+		process.platform === "win32"
+			? join(repoRoot, "backend", ".venv", "Scripts", "python.exe")
+			: join(repoRoot, "backend", ".venv", "bin", "python");
+	if (existsSync(venvPython)) return venvPython;
+	return process.platform === "win32" ? "python" : "python3";
+}
+
 export async function runNativeEval(
 	input: CodingAgentInput,
 	options: CodingAgentHarnessOptions,
@@ -78,7 +88,7 @@ export async function runNativeEval(
 		timeout_ms: options.timeoutMs ?? 300_000,
 	};
 	return new Promise((accept, reject) => {
-		const child = spawn(resolve(root, "backend/.venv/bin/python"), [resolve(root, "backend/tools/run_eval.py")], {
+		const child = spawn(resolveBackendPython(root), [join(root, "backend", "tools", "run_eval.py")], {
 			cwd: root,
 			stdio: ["pipe", "pipe", "pipe"],
 		});

@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { fstatSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { resolvePython } from "./python.mjs";
 
 export function heldWorkspaceLock(root) {
 	const value = process.env.AMAZME_WORKSPACE_LOCK_FD;
@@ -21,7 +22,8 @@ export function lockStdio(fd) {
 
 export function runWithWorkspaceLock(root, args) {
 	const helper = join(root, "backend", "tools", "workspace_lock.py");
-	const result = spawnSync(process.env.AMAZME_LOCK_PYTHON || "python3", [helper, root, process.execPath, ...args], {
+	const python = resolvePython(root, process.env.AMAZME_LOCK_PYTHON);
+	const result = spawnSync(python, [helper, root, process.execPath, ...args], {
 		cwd: root, stdio: "inherit",
 	});
 	if (result.error) throw result.error;
