@@ -4,8 +4,8 @@
 //! 3. Approvals (Global cross-session Approval Inbox with per-request inputs & diff preview)
 //! 4. Terminal (Auto-resizing, Chinese IME-ready embedded PTY via `TerminalPaneView`)
 
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use amazme_core::{
@@ -20,6 +20,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputState},
     scroll::ScrollableElement as _,
+    text::TextView,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,10 +29,14 @@ use gpui_kit::*;
 use crate::commands::{
     FilePreview, InspectorTab, UiArg2Callback, UiArg3Callback, UiArgCallback, UiCallback,
 };
-use crate::composer::{format_tokens_compact, fuzzy_filter_workspace_files};
-use crate::i18n::{LocaleTable, format_files_count, format_line_badge, strings};
+use crate::composer::format_tokens_compact;
+use crate::file_tree::{FileTreeRow, build_file_tree_rows, is_markdown_path, split_file_display};
+use crate::i18n::{LocaleTable, format_line_badge, strings};
 use crate::terminal::TerminalPaneView;
-use crate::theme::{CockpitPalette, MONO_FONT_FAMILY, harness_badge_colors, harness_short_label};
+use crate::theme::{
+    CockpitPalette, FONT_SIZE_BODY, FONT_SIZE_CODE, FONT_SIZE_META, FONT_SIZE_UI, MONO_FONT_FAMILY,
+    harness_badge_colors, harness_short_label,
+};
 
 /// Display surface inside Inspector Tab 1 (`Diff` | `Files` | `Preview`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,22 +47,84 @@ pub enum DiffTabSurface {
     FilePreview,
 }
 
+/// Alert severity derived from context window usage ratio (unified with Composer thresholds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContextAlertLevel {
+    Normal,
+    Warning,
+    Critical,
+}
+
+/// Classify context budget usage ratio using the exact thresholds shared with the Composer (`0.65` / `0.85`).
+pub fn context_alert_level(usage_ratio: f32) -> ContextAlertLevel {
+    if usage_ratio >= 0.85 {
+        ContextAlertLevel::Critical
+    } else if usage_ratio >= 0.65 {
+        ContextAlertLevel::Warning
+    } else {
+        ContextAlertLevel::Normal
+    }
+}
+
+/// Bilingual inline copy helper local to the Inspector module.
+fn loc(locale: ResolvedLocale, zh: &'static str, en: &'static str) -> &'static str {
+    match locale {
+        ResolvedLocale::ZhCn => zh,
+        ResolvedLocale::EnUs => en,
+    }
+}
+
+/// Format the Tier-2 sub-surface count/scope label so Diff, Files, and Preview never conflate semantics.
+pub fn format_diff_surface_counter(
+    surface: DiffTabSurface,
+    diff_count: usize,
+    workspace_file_count: usize,
+    locale: ResolvedLocale,
+) -> String {
+    match surface {
+        DiffTabSurface::DiffView => match locale {
+            ResolvedLocale::ZhCn => format!("{diff_count} 个变更文件"),
+            ResolvedLocale::EnUs => format!("{diff_count} changed"),
+        },
+        DiffTabSurface::FilesBrowser => match locale {
+            ResolvedLocale::ZhCn => format!("{workspace_file_count} 个工作区文件"),
+            ResolvedLocale::EnUs => {
+                if workspace_file_count == 1 {
+                    "1 workspace file".to_owned()
+                } else {
+                    format!("{workspace_file_count} workspace files")
+                }
+            }
+        },
+        DiffTabSurface::FilePreview => loc(locale, "工作区预览", "Workspace preview").to_owned(),
+    }
+}
+
 /// Props rendered by [`render_inspector`].
 pub struct InspectorProps<'a> {
     pub locale: ResolvedLocale,
     pub active_tab: InspectorTab,
+    pub inspector_expanded: bool,
     pub diff_surface: DiffTabSurface,
     pub diff_mode: DiffMode,
     pub diff_files: &'a [CoreDiffFile],
     pub selected_diff_path: Option<&'a str>,
     pub diff_state: &'a Entity<DiffState>,
     pub workspace_files: &'a [WorkspaceFileItem],
+    pub expanded_file_dirs: &'a HashSet<String>,
     pub file_search_input: &'a Entity<InputState>,
     pub file_search_query: &'a str,
     pub file_preview: Option<&'a FilePreview>,
+    pub loading_file_path: Option<&'a Path>,
+    pub file_preview_error: Option<&'a (PathBuf, String)>,
+    pub file_preview_wrap: bool,
+    pub file_preview_render_markdown: bool,
     pub preview_scroll_handle: &'a ScrollHandle,
     pub active_session: Option<&'a SessionState>,
     pub active_capabilities: HarnessCapabilities,
+    pub session_tree_loading: bool,
+    pub session_tree_error: Option<&'a str>,
+    pub session_tree_error_expanded: bool,
     pub pending_approvals: &'a [ApprovalInboxItem],
     pub resolved_approvals: &'a [ResolvedApproval],
     pub approval_inputs: &'a HashMap<String, Entity<InputState>>,
@@ -68,15 +135,23 @@ pub struct InspectorProps<'a> {
 /// Callbacks wired from `CockpitView` into [`render_inspector`].
 pub struct InspectorHandlers {
     pub on_select_tab: UiArgCallback<InspectorTab>,
+    pub on_toggle_expand: UiCallback,
+    pub on_collapse_inspector: UiCallback,
     pub on_set_diff_surface: UiArgCallback<DiffTabSurface>,
     pub on_toggle_diff_mode: UiCallback,
     pub on_refresh_git_diff: UiCallback,
     pub on_refresh_workspace_files: UiCallback,
     pub on_select_diff_file: UiArgCallback<String>,
+    pub on_toggle_file_dir: UiArgCallback<String>,
     pub on_open_workspace_file: UiArgCallback<String>,
     pub on_attach_preview_file: UiArgCallback<PathBuf>,
+    pub on_toggle_preview_wrap: UiCallback,
+    pub on_toggle_preview_markdown: UiCallback,
+    pub on_close_file_preview: UiCallback,
+    pub on_retry_file_preview: UiArgCallback<PathBuf>,
     pub on_compact_session: UiArgCallback<SessionId>,
     pub on_refresh_session_tree: UiArgCallback<SessionId>,
+    pub on_toggle_tree_error_details: UiCallback,
     pub on_fork_session: UiArg2Callback<SessionId, String>,
     pub on_focus_session: UiArgCallback<SessionId>,
     pub on_resolve_approval: UiArg2Callback<SessionId, ApprovalDecision>,
@@ -157,6 +232,14 @@ pub fn render_inspector(
 ) -> impl IntoElement {
     let t = strings(props.locale);
     let pending_count = props.pending_approvals.len();
+    let on_toggle_expand = Rc::clone(&handlers.on_toggle_expand);
+    let on_collapse = Rc::clone(&handlers.on_collapse_inspector);
+    let expand_tip = if props.inspector_expanded {
+        loc(props.locale, "还原右栏宽度", "Restore inspector width")
+    } else {
+        loc(props.locale, "放大右栏视野", "Expand inspector pane")
+    };
+    let collapse_tip = loc(props.locale, "收起右栏", "Hide inspector");
 
     v_flex()
         .size_full()
@@ -164,81 +247,131 @@ pub fn render_inspector(
         .border_l_1()
         .border_color(p.border)
         .child(
-            // Segmented 4-tab bar
+            // Tier-1 segmented 4-tab bar + right-side expand/collapse controls
             h_flex()
                 .px_2()
                 .py_1p5()
-                .gap_1()
+                .gap_1p5()
+                .items_center()
                 .border_b_1()
                 .border_color(p.border)
                 .bg(p.sidebar_bg)
-                .children(
-                    InspectorTab::ALL
-                        .iter()
-                        .copied()
-                        .enumerate()
-                        .map(|(idx, tab)| {
-                            let active = tab == props.active_tab;
-                            let on_select = Rc::clone(&handlers.on_select_tab);
-                            let show_approval_dot =
-                                tab == InspectorTab::Approvals && pending_count > 0;
-                            let base_label = tab.label_localized(t);
-                            let label = if tab == InspectorTab::Approvals && pending_count > 0 {
-                                format!("{base_label} ({pending_count})")
-                            } else {
-                                base_label.to_owned()
-                            };
+                .child(
+                    h_flex().flex_1().min_w_0().items_center().gap_1().children(
+                        InspectorTab::ALL
+                            .iter()
+                            .copied()
+                            .enumerate()
+                            .map(|(idx, tab)| {
+                                let active = tab == props.active_tab;
+                                let on_select = Rc::clone(&handlers.on_select_tab);
+                                let show_approval_dot =
+                                    tab == InspectorTab::Approvals && pending_count > 0;
+                                let base_label = tab.label_localized(t);
+                                let label = if tab == InspectorTab::Approvals && pending_count > 0 {
+                                    format!("{base_label} ({pending_count})")
+                                } else {
+                                    base_label.to_owned()
+                                };
 
-                            h_flex()
-                                .id(("inspector-tab", idx))
-                                .cursor_pointer()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .justify_center()
-                                .gap_1()
-                                .px_1()
-                                .py_1()
-                                .rounded_md()
-                                .bg(if active {
-                                    p.selected_bg
+                                h_flex()
+                                    .id(("inspector-tab", idx))
+                                    .relative()
+                                    .cursor_pointer()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h(px(30.))
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_1()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(if active {
+                                        p.selected_bg
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .border_1()
+                                    .border_color(if active {
+                                        p.border_strong
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .hover(|s| s.bg(p.card_hover_bg))
+                                    .text_size(px(FONT_SIZE_UI))
+                                    .font_weight(if active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(if active {
+                                        p.fg
+                                    } else if show_approval_dot {
+                                        p.approval_fg
+                                    } else {
+                                        p.fg_secondary
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        on_select(tab, window, cx);
+                                    })
+                                    .when(show_approval_dot, |el| {
+                                        el.child(
+                                            div()
+                                                .size(px(6.))
+                                                .rounded_full()
+                                                .flex_shrink_0()
+                                                .bg(p.approval_fg),
+                                        )
+                                    })
+                                    .child(div().truncate().child(label))
+                                    .when(active, |el| {
+                                        el.child(
+                                            div()
+                                                .absolute()
+                                                .left_2()
+                                                .right_2()
+                                                .bottom_0()
+                                                .h(px(2.))
+                                                .rounded_full()
+                                                .bg(p.accent),
+                                        )
+                                    })
+                            }),
+                    ),
+                )
+                .child(div().w(px(1.)).h(px(18.)).flex_shrink_0().bg(p.border))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_0p5()
+                        .flex_shrink_0()
+                        .child(
+                            Button::new("inspector-toggle-expand")
+                                .ghost()
+                                .small()
+                                .compact()
+                                .icon(Icon::new(if props.inspector_expanded {
+                                    IconName::Minimize
                                 } else {
-                                    transparent_black()
-                                })
-                                .border_1()
-                                .border_color(if active {
-                                    p.border_strong
-                                } else {
-                                    transparent_black()
-                                })
-                                .hover(|s| s.bg(p.card_hover_bg))
-                                .text_xs()
-                                .font_weight(if active {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(if active {
-                                    p.fg
-                                } else if show_approval_dot {
-                                    p.approval_fg
-                                } else {
-                                    p.fg_secondary
-                                })
+                                    IconName::Maximize
+                                }))
+                                .tooltip(expand_tip)
                                 .on_click(move |_, window, cx| {
-                                    on_select(tab, window, cx);
-                                })
-                                .when(show_approval_dot, |el| {
-                                    el.child(
-                                        div()
-                                            .size(px(6.))
-                                            .rounded_full()
-                                            .flex_shrink_0()
-                                            .bg(p.approval_fg),
-                                    )
-                                })
-                                .child(div().truncate().child(label))
-                        }),
+                                    on_toggle_expand(window, cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("inspector-collapse-pane")
+                                .ghost()
+                                .small()
+                                .compact()
+                                .icon(Icon::new(IconName::PanelRightClose))
+                                .tooltip(collapse_tip)
+                                .on_click(move |_, window, cx| {
+                                    on_collapse(window, cx);
+                                }),
+                        ),
                 ),
         )
         .child(div().flex_1().min_h_0().child(match props.active_tab {
@@ -263,28 +396,43 @@ fn render_diff_files_tab(
     let t = strings(props.locale);
     let total_add: usize = props.diff_files.iter().map(|f| f.additions).sum();
     let total_del: usize = props.diff_files.iter().map(|f| f.deletions).sum();
+    let workspace_file_count = props.workspace_files.iter().filter(|f| !f.is_dir).count();
+    let surface_counter = format_diff_surface_counter(
+        props.diff_surface,
+        props.diff_files.len(),
+        workspace_file_count,
+        props.locale,
+    );
 
     let on_toggle_mode = Rc::clone(&handlers.on_toggle_diff_mode);
     let on_refresh_diff = Rc::clone(&handlers.on_refresh_git_diff);
     let on_refresh_files = Rc::clone(&handlers.on_refresh_workspace_files);
-    let on_surface_diff = Rc::clone(&handlers.on_set_diff_surface);
-    let on_surface_files = Rc::clone(&handlers.on_set_diff_surface);
-    let on_surface_preview = Rc::clone(&handlers.on_set_diff_surface);
+    let on_retry_preview = Rc::clone(&handlers.on_retry_file_preview);
+    let preview_reload_path = props
+        .file_preview
+        .map(|fp| fp.path.clone())
+        .or_else(|| props.file_preview_error.map(|(path, _)| path.clone()));
 
-    let is_files_browser = props.diff_surface == DiffTabSurface::FilesBrowser;
+    let active_surface = props.diff_surface;
     let mode_label = match props.diff_mode {
         DiffMode::Split => t.inspector_diff_split,
         DiffMode::Unified => t.inspector_diff_unified,
         _ => t.inspector_diff_unified,
     };
 
+    let surface_items = [
+        (DiffTabSurface::DiffView, t.inspector_surface_diff),
+        (DiffTabSurface::FilesBrowser, t.inspector_surface_files),
+        (DiffTabSurface::FilePreview, t.inspector_surface_preview),
+    ];
+
     v_flex()
         .size_full()
         .child(
-            // Diff / Files / Preview toolbar (hides Split/Unified when not in DiffView)
+            // Tier-2 Diff / Files / Preview toolbar with distinct semantics and larger click targets
             h_flex()
                 .px_3()
-                .py_1p5()
+                .py_2()
                 .items_center()
                 .justify_between()
                 .gap_2()
@@ -294,28 +442,34 @@ fn render_diff_files_tab(
                     h_flex()
                         .items_center()
                         .gap_1p5()
-                        .text_xs()
+                        .min_w_0()
+                        .flex_1()
                         .child(
                             div()
+                                .truncate()
+                                .text_size(px(FONT_SIZE_META))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.fg)
-                                .child(format_files_count(
-                                    if props.diff_surface == DiffTabSurface::FilesBrowser {
-                                        props.workspace_files.len()
-                                    } else {
-                                        props.diff_files.len()
-                                    },
-                                    props.locale,
-                                )),
+                                .text_color(if active_surface == DiffTabSurface::FilePreview {
+                                    p.accent
+                                } else {
+                                    p.fg
+                                })
+                                .child(surface_counter),
                         )
-                        .when(props.diff_surface == DiffTabSurface::DiffView, |meta| {
+                        .when(active_surface == DiffTabSurface::DiffView, |meta| {
                             meta.child(
                                 div()
+                                    .flex_shrink_0()
+                                    .font_family(MONO_FONT_FAMILY)
+                                    .text_size(px(FONT_SIZE_META))
                                     .text_color(p.diff_add_fg)
                                     .child(format!("+{total_add}")),
                             )
                             .child(
                                 div()
+                                    .flex_shrink_0()
+                                    .font_family(MONO_FONT_FAMILY)
+                                    .text_size(px(FONT_SIZE_META))
                                     .text_color(p.diff_del_fg)
                                     .child(format!("-{total_del}")),
                             )
@@ -325,50 +479,50 @@ fn render_diff_files_tab(
                     h_flex()
                         .items_center()
                         .gap_1()
-                        .child({
-                            let btn = Button::new("inspector-surface-diff")
-                                .xsmall()
-                                .label(t.inspector_surface_diff)
-                                .on_click(move |_, window, cx| {
-                                    on_surface_diff(DiffTabSurface::DiffView, window, cx);
-                                });
-                            if props.diff_surface == DiffTabSurface::DiffView {
-                                btn.secondary()
-                            } else {
-                                btn.ghost()
-                            }
-                        })
-                        .child({
-                            let btn = Button::new("inspector-surface-files")
-                                .xsmall()
-                                .label(t.inspector_surface_files)
-                                .on_click(move |_, window, cx| {
-                                    on_surface_files(DiffTabSurface::FilesBrowser, window, cx);
-                                });
-                            if props.diff_surface == DiffTabSurface::FilesBrowser {
-                                btn.secondary()
-                            } else {
-                                btn.ghost()
-                            }
-                        })
-                        .child({
-                            let btn = Button::new("inspector-surface-preview")
-                                .xsmall()
-                                .label(t.inspector_surface_preview)
-                                .on_click(move |_, window, cx| {
-                                    on_surface_preview(DiffTabSurface::FilePreview, window, cx);
-                                });
-                            if props.diff_surface == DiffTabSurface::FilePreview {
-                                btn.secondary()
-                            } else {
-                                btn.ghost()
-                            }
-                        })
-                        .when(props.diff_surface == DiffTabSurface::DiffView, |bar| {
+                        .flex_shrink_0()
+                        .children(surface_items.into_iter().enumerate().map(
+                            |(idx, (surface, label))| {
+                                let is_active = active_surface == surface;
+                                let on_set = Rc::clone(&handlers.on_set_diff_surface);
+                                h_flex()
+                                    .id(("inspector-surface-pill", idx))
+                                    .cursor_pointer()
+                                    .items_center()
+                                    .justify_center()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(if is_active {
+                                        p.selected_bg
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .border_1()
+                                    .border_color(if is_active {
+                                        p.border_strong
+                                    } else {
+                                        transparent_black()
+                                    })
+                                    .hover(|s| s.bg(p.card_hover_bg))
+                                    .text_size(px(FONT_SIZE_UI))
+                                    .font_weight(if is_active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if is_active { p.fg } else { p.fg_secondary })
+                                    .on_click(move |_, window, cx| {
+                                        on_set(surface, window, cx);
+                                    })
+                                    .child(label)
+                            },
+                        ))
+                        .when(active_surface == DiffTabSurface::DiffView, |bar| {
                             bar.child(
                                 Button::new("inspector-diff-mode")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
+                                    .compact()
                                     .label(mode_label)
                                     .on_click(move |_, window, cx| {
                                         on_toggle_mode(window, cx);
@@ -378,12 +532,20 @@ fn render_diff_files_tab(
                         .child(
                             Button::new("inspector-diff-refresh")
                                 .ghost()
-                                .xsmall()
+                                .small()
+                                .compact()
                                 .icon(Icon::new(IconName::RefreshCw))
-                                .on_click(move |_, window, cx| {
-                                    if is_files_browser {
+                                .tooltip(t.common_refresh)
+                                .on_click(move |_, window, cx| match active_surface {
+                                    DiffTabSurface::FilesBrowser => {
                                         on_refresh_files(window, cx);
-                                    } else {
+                                    }
+                                    DiffTabSurface::FilePreview => {
+                                        if let Some(ref path) = preview_reload_path {
+                                            on_retry_preview(path.clone(), window, cx);
+                                        }
+                                    }
+                                    DiffTabSurface::DiffView => {
                                         on_refresh_diff(window, cx);
                                     }
                                 }),
@@ -437,7 +599,7 @@ fn render_diff_files_tab(
                                                     .w(px(14.))
                                                     .text_center()
                                                     .font_family(MONO_FONT_FAMILY)
-                                                    .text_xs()
+                                                    .text_size(px(FONT_SIZE_META))
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(badge_fg)
                                                     .child(badge),
@@ -448,7 +610,7 @@ fn render_diff_files_tab(
                                                     .min_w_0()
                                                     .truncate()
                                                     .font_family(MONO_FONT_FAMILY)
-                                                    .text_xs()
+                                                    .text_size(px(FONT_SIZE_UI))
                                                     .text_color(if selected {
                                                         p.fg
                                                     } else {
@@ -462,7 +624,7 @@ fn render_diff_files_tab(
                                             .items_center()
                                             .gap_1()
                                             .font_family(MONO_FONT_FAMILY)
-                                            .text_xs()
+                                            .text_size(px(FONT_SIZE_META))
                                             .child(
                                                 div()
                                                     .text_color(p.diff_add_fg)
@@ -479,50 +641,44 @@ fn render_diff_files_tab(
                 )
             },
         )
-        .child(
-            div().flex_1().min_h_0().child(match props.diff_surface {
-                DiffTabSurface::DiffView => {
-                    if props.diff_files.is_empty() {
-                        v_flex()
-                            .size_full()
-                            .items_center()
-                            .justify_center()
-                            .p_6()
-                            .gap_1p5()
-                            .child(Icon::new(IconName::FileText).small().text_color(p.fg_muted))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.fg_secondary)
-                                    .child(t.inspector_clean_tree),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(p.fg_muted)
-                                    .child(t.inspector_clean_tree_desc),
-                            )
-                            .into_any_element()
-                    } else {
-                        Diff::new(props.diff_state)
-                            .line_number(true)
-                            .split_ratio(0.5)
-                            .into_any_element()
-                    }
+        .child(div().flex_1().min_h_0().child(match props.diff_surface {
+            DiffTabSurface::DiffView => {
+                if props.diff_files.is_empty() {
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .p_6()
+                        .gap_1p5()
+                        .child(Icon::new(IconName::FileText).small().text_color(p.fg_muted))
+                        .child(
+                            div()
+                                .text_size(px(FONT_SIZE_UI))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.fg_secondary)
+                                .child(t.inspector_clean_tree),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_SIZE_META))
+                                .text_color(p.fg_muted)
+                                .child(t.inspector_clean_tree_desc),
+                        )
+                        .into_any_element()
+                } else {
+                    Diff::new(props.diff_state)
+                        .line_number(true)
+                        .split_ratio(0.5)
+                        .into_any_element()
                 }
-                DiffTabSurface::FilesBrowser => {
-                    render_workspace_files_browser(props, p, handlers).into_any_element()
-                }
-                DiffTabSurface::FilePreview => render_file_preview(
-                    props.file_preview,
-                    props.preview_scroll_handle,
-                    props.locale,
-                    p,
-                    &handlers.on_attach_preview_file,
-                )
-                .into_any_element(),
-            }),
-        )
+            }
+            DiffTabSurface::FilesBrowser => {
+                render_workspace_files_browser(props, p, handlers).into_any_element()
+            }
+            DiffTabSurface::FilePreview => {
+                render_file_preview(props, p, handlers).into_any_element()
+            }
+        }))
 }
 
 fn render_workspace_files_browser(
@@ -531,17 +687,52 @@ fn render_workspace_files_browser(
     handlers: &InspectorHandlers,
 ) -> impl IntoElement {
     let t = strings(props.locale);
-    let matches = fuzzy_filter_workspace_files(props.workspace_files, props.file_search_query, 150);
+    let is_searching = !props.file_search_query.trim().is_empty();
+    let rows = build_file_tree_rows(
+        props.workspace_files,
+        props.file_search_query,
+        props.expanded_file_dirs,
+    );
+    let total_rows = rows.len();
+    let capped_rows: Vec<FileTreeRow> = if is_searching {
+        rows.into_iter().take(200).collect()
+    } else {
+        rows
+    };
+
+    let active_preview_rel = props
+        .loading_file_path
+        .or_else(|| props.file_preview.map(|fp| fp.path.as_path()));
 
     v_flex()
         .size_full()
         .child(
-            div()
+            v_flex()
                 .px_2p5()
                 .py_2()
+                .gap_1()
                 .border_b_1()
                 .border_color(p.border_subtle)
-                .child(Input::new(props.file_search_input).xsmall()),
+                .child(Input::new(props.file_search_input).small())
+                .when(is_searching, |col| {
+                    let count_text = match props.locale {
+                        ResolvedLocale::ZhCn => format!("匹配到 {total_rows} 个文件"),
+                        ResolvedLocale::EnUs => {
+                            if total_rows == 1 {
+                                "1 matching file".to_owned()
+                            } else {
+                                format!("{total_rows} matching files")
+                            }
+                        }
+                    };
+                    col.child(
+                        div()
+                            .px_0p5()
+                            .text_size(px(FONT_SIZE_META))
+                            .text_color(p.fg_muted)
+                            .child(count_text),
+                    )
+                }),
         )
         .child(
             div()
@@ -549,14 +740,15 @@ fn render_workspace_files_browser(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()
-                .child(if matches.is_empty() {
+                .child(if capped_rows.is_empty() {
                     v_flex()
                         .py_8()
                         .px_4()
                         .items_center()
+                        .gap_1()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FONT_SIZE_UI))
                                 .text_color(p.fg_muted)
                                 .child(t.inspector_files_empty),
                         )
@@ -565,197 +757,776 @@ fn render_workspace_files_browser(
                     v_flex()
                         .p_1p5()
                         .gap_0p5()
-                        .children(matches.into_iter().enumerate().map(|(idx, item)| {
-                            let rel = item.rel_path.clone();
-                            let on_open = Rc::clone(&handlers.on_open_workspace_file);
-                            h_flex()
-                                .id(("inspector-ws-file-row", idx))
-                                .cursor_pointer()
-                                .px_2()
-                                .py_1()
-                                .rounded_sm()
-                                .items_center()
-                                .gap_1p5()
-                                .hover(|s| s.bg(p.card_hover_bg))
-                                .on_click(move |_, window, cx| {
-                                    on_open(rel.clone(), window, cx);
-                                })
-                                .child(
-                                    Icon::new(IconName::FileText)
-                                        .xsmall()
-                                        .text_color(p.fg_muted),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_family(MONO_FONT_FAMILY)
-                                        .text_xs()
-                                        .text_color(p.fg_secondary)
-                                        .child(item.rel_path.clone()),
-                                )
+                        .children(capped_rows.into_iter().enumerate().map(|(idx, row)| {
+                            match row {
+                                FileTreeRow::Directory {
+                                    rel_path,
+                                    name,
+                                    depth,
+                                    expanded,
+                                    file_count,
+                                } => {
+                                    let on_toggle_dir = Rc::clone(&handlers.on_toggle_file_dir);
+                                    let indent = px((depth.min(8) * 14) as f32 + 6.0);
+                                    h_flex()
+                                        .id(("inspector-ws-dir-row", idx))
+                                        .cursor_pointer()
+                                        .pl(indent)
+                                        .pr_2()
+                                        .py_1()
+                                        .rounded_sm()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_1p5()
+                                        .hover(|s| s.bg(p.card_hover_bg))
+                                        .on_click(move |_, window, cx| {
+                                            on_toggle_dir(rel_path.clone(), window, cx);
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .min_w_0()
+                                                .flex_1()
+                                                .child(
+                                                    Icon::new(if expanded {
+                                                        IconName::ChevronDown
+                                                    } else {
+                                                        IconName::ChevronRight
+                                                    })
+                                                    .xsmall()
+                                                    .text_color(p.fg_muted),
+                                                )
+                                                .child(
+                                                    Icon::new(if expanded {
+                                                        IconName::FolderOpen
+                                                    } else {
+                                                        IconName::Folder
+                                                    })
+                                                    .xsmall()
+                                                    .text_color(p.accent),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_size(px(FONT_SIZE_UI))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(p.fg)
+                                                        .child(name),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded_full()
+                                                .bg(p.code_bg)
+                                                .font_family(MONO_FONT_FAMILY)
+                                                .text_size(px(FONT_SIZE_META))
+                                                .text_color(p.fg_muted)
+                                                .child(file_count.to_string()),
+                                        )
+                                        .into_any_element()
+                                }
+                                FileTreeRow::File {
+                                    rel_path,
+                                    name,
+                                    parent_dir,
+                                    depth,
+                                } => {
+                                    let on_open = Rc::clone(&handlers.on_open_workspace_file);
+                                    let is_md = is_markdown_path(Path::new(&name));
+                                    let is_selected = active_preview_rel.is_some_and(|ap| {
+                                        ap.ends_with(Path::new(&rel_path))
+                                            || ap.to_string_lossy().ends_with(&rel_path)
+                                    });
+                                    let rel_click = rel_path;
+
+                                    if is_searching {
+                                        // Search mode: two-tier readable row with prominent filename + full parent directory
+                                        h_flex()
+                                            .id(("inspector-ws-search-row", idx))
+                                            .cursor_pointer()
+                                            .px_2p5()
+                                            .py_1p5()
+                                            .rounded_sm()
+                                            .items_start()
+                                            .gap_2()
+                                            .bg(if is_selected {
+                                                p.selected_bg
+                                            } else {
+                                                transparent_black()
+                                            })
+                                            .hover(|s| s.bg(p.card_hover_bg))
+                                            .on_click(move |_, window, cx| {
+                                                on_open(rel_click.clone(), window, cx);
+                                            })
+                                            .child(
+                                                div().pt(px(2.)).child(
+                                                    Icon::new(if is_md {
+                                                        IconName::BookOpen
+                                                    } else {
+                                                        IconName::FileText
+                                                    })
+                                                    .xsmall()
+                                                    .text_color(if is_selected {
+                                                        p.accent
+                                                    } else {
+                                                        p.fg_muted
+                                                    }),
+                                                ),
+                                            )
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap_0p5()
+                                                    .child(
+                                                        div()
+                                                            .truncate()
+                                                            .text_size(px(FONT_SIZE_UI))
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(if is_selected {
+                                                                p.accent
+                                                            } else {
+                                                                p.fg
+                                                            })
+                                                            .child(name),
+                                                    )
+                                                    .when(!parent_dir.is_empty(), |col| {
+                                                        col.child(
+                                                            div()
+                                                                .truncate()
+                                                                .font_family(MONO_FONT_FAMILY)
+                                                                .text_size(px(FONT_SIZE_META))
+                                                                .text_color(p.fg_muted)
+                                                                .child(parent_dir),
+                                                        )
+                                                    }),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        // Tree mode: indented file leaf aligned cleanly under parent folder
+                                        let indent = px((depth.min(8) * 14) as f32 + 22.0);
+                                        h_flex()
+                                            .id(("inspector-ws-file-row", idx))
+                                            .cursor_pointer()
+                                            .pl(indent)
+                                            .pr_2()
+                                            .py_1()
+                                            .rounded_sm()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .bg(if is_selected {
+                                                p.selected_bg
+                                            } else {
+                                                transparent_black()
+                                            })
+                                            .hover(|s| s.bg(p.card_hover_bg))
+                                            .on_click(move |_, window, cx| {
+                                                on_open(rel_click.clone(), window, cx);
+                                            })
+                                            .child(
+                                                Icon::new(if is_md {
+                                                    IconName::BookOpen
+                                                } else {
+                                                    IconName::FileText
+                                                })
+                                                .xsmall()
+                                                .text_color(if is_selected {
+                                                    p.accent
+                                                } else {
+                                                    p.fg_muted
+                                                }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(FONT_SIZE_UI))
+                                                    .font_weight(if is_selected {
+                                                        FontWeight::MEDIUM
+                                                    } else {
+                                                        FontWeight::NORMAL
+                                                    })
+                                                    .text_color(if is_selected {
+                                                        p.fg
+                                                    } else {
+                                                        p.fg_secondary
+                                                    })
+                                                    .child(name),
+                                            )
+                                            .into_any_element()
+                                    }
+                                }
+                            }
                         }))
                         .into_any_element()
                 }),
         )
 }
 
+fn display_path_parts(path: &Path) -> (String, String) {
+    let raw = path.display().to_string();
+    let (name, parent) = split_file_display(&raw);
+    if name.is_empty() {
+        (raw, String::new())
+    } else {
+        (name.to_owned(), parent.to_owned())
+    }
+}
+
 fn render_file_preview(
-    preview: Option<&FilePreview>,
-    scroll_handle: &ScrollHandle,
-    locale: ResolvedLocale,
+    props: &InspectorProps<'_>,
     p: &CockpitPalette,
-    on_attach_file: &UiArgCallback<PathBuf>,
+    handlers: &InspectorHandlers,
 ) -> impl IntoElement {
-    let t = strings(locale);
-    let Some(preview) = preview else {
+    let t = strings(props.locale);
+
+    // 1. Loading state (never flash "no file open" while an async workspace read is in flight)
+    if let Some(loading_path) = props.loading_file_path {
+        let (file_name, parent_dir) = display_path_parts(loading_path);
+        return v_flex()
+            .size_full()
+            .bg(p.code_bg)
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(360.))
+                    .p_4()
+                    .gap_2()
+                    .rounded_lg()
+                    .bg(p.card_bg)
+                    .border_1()
+                    .border_color(p.accent_border)
+                    .items_center()
+                    .child(
+                        Icon::new(IconName::LoaderCircle)
+                            .small()
+                            .text_color(p.accent),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_UI))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.fg)
+                            .child(format!(
+                                "{} {file_name}",
+                                loc(props.locale, "正在加载", "Loading")
+                            )),
+                    )
+                    .when(!parent_dir.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .max_w_full()
+                                .truncate()
+                                .font_family(MONO_FONT_FAMILY)
+                                .text_size(px(FONT_SIZE_META))
+                                .text_color(p.fg_muted)
+                                .child(parent_dir),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_META))
+                            .text_color(p.fg_secondary)
+                            .child(loc(
+                                props.locale,
+                                "正在读取工作区文件内容，请稍候…",
+                                "Reading workspace file contents…",
+                            )),
+                    ),
+            )
+            .into_any_element();
+    }
+
+    // 2. Inline error state with one-click retry
+    if let Some((err_path, err_msg)) = props.file_preview_error {
+        let (file_name, parent_dir) = display_path_parts(err_path);
+        let retry_path = err_path.clone();
+        let on_retry = Rc::clone(&handlers.on_retry_file_preview);
+        let on_close = Rc::clone(&handlers.on_close_file_preview);
+
+        return v_flex()
+            .size_full()
+            .bg(p.code_bg)
+            .items_center()
+            .justify_center()
+            .p_6()
+            .child(
+                v_flex()
+                    .w_full()
+                    .max_w(px(400.))
+                    .p_4()
+                    .gap_2p5()
+                    .rounded_lg()
+                    .bg(p.danger_bg)
+                    .border_1()
+                    .border_color(p.danger_border)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::CircleAlert)
+                                    .small()
+                                    .text_color(p.danger_fg),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(FONT_SIZE_UI))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.danger_fg)
+                                    .child(format!(
+                                        "{}: {file_name}",
+                                        loc(props.locale, "无法预览文件", "Unable to preview file")
+                                    )),
+                            ),
+                    )
+                    .when(!parent_dir.is_empty(), |col| {
+                        col.child(
+                            div()
+                                .truncate()
+                                .font_family(MONO_FONT_FAMILY)
+                                .text_size(px(FONT_SIZE_META))
+                                .text_color(p.fg_muted)
+                                .child(parent_dir),
+                        )
+                    })
+                    .child(
+                        div()
+                            .p_2()
+                            .rounded_md()
+                            .bg(p.card_bg)
+                            .border_1()
+                            .border_color(p.border_subtle)
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(FONT_SIZE_META))
+                            .text_color(p.fg_secondary)
+                            .child(err_msg.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_1p5()
+                            .child(
+                                Button::new("inspector-preview-error-close")
+                                    .ghost()
+                                    .small()
+                                    .label(t.common_close)
+                                    .on_click(move |_, window, cx| {
+                                        on_close(window, cx);
+                                    }),
+                            )
+                            .child(
+                                Button::new("inspector-preview-error-retry")
+                                    .secondary()
+                                    .small()
+                                    .icon(Icon::new(IconName::RotateCw))
+                                    .label(t.common_retry)
+                                    .on_click(move |_, window, cx| {
+                                        on_retry(retry_path.clone(), window, cx);
+                                    }),
+                            ),
+                    ),
+            )
+            .into_any_element();
+    }
+
+    // 3. Empty state
+    let Some(preview) = props.file_preview else {
         return v_flex()
             .size_full()
             .items_center()
             .justify_center()
             .p_6()
-            .gap_1()
+            .gap_1p5()
+            .child(Icon::new(IconName::FileText).small().text_color(p.fg_muted))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FONT_SIZE_UI))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(p.fg_secondary)
                     .child(t.inspector_preview_empty),
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FONT_SIZE_META))
                     .text_color(p.fg_muted)
                     .child(t.inspector_preview_empty_desc),
             )
             .into_any_element();
     };
 
+    // 4. Active file preview (Markdown rendered / Source with line numbers + Wrap / H-Scroll)
     let target_line = preview.line;
-    let path_label = preview.path.display().to_string();
+    let (file_name, parent_dir) = display_path_parts(&preview.path);
     let attach_path = preview.path.clone();
-    let on_attach = Rc::clone(on_attach_file);
+    let is_markdown = is_markdown_path(&preview.path);
+    let show_rendered_markdown = is_markdown && props.file_preview_render_markdown;
+    let wrap_lines = props.file_preview_wrap;
+    let total_lines = preview.content.lines().count().max(1);
+
+    let on_attach = Rc::clone(&handlers.on_attach_preview_file);
+    let on_toggle_wrap = Rc::clone(&handlers.on_toggle_preview_wrap);
+    let on_toggle_md = Rc::clone(&handlers.on_toggle_preview_markdown);
+    let on_close = Rc::clone(&handlers.on_close_file_preview);
+    let scroll_handle = props.preview_scroll_handle;
+
+    let scope_hint = loc(
+        props.locale,
+        "工作区预览（切换会话保持打开）",
+        "Workspace preview (persists across sessions)",
+    );
+    let wrap_label = loc(props.locale, "自动换行", "Wrap");
+    let md_toggle_label = if show_rendered_markdown {
+        loc(props.locale, "查看源码", "Source")
+    } else {
+        loc(props.locale, "Markdown 渲染", "Render MD")
+    };
+    let close_tip = loc(props.locale, "关闭预览", "Close preview");
+
+    let footer_hint = if show_rendered_markdown {
+        match props.locale {
+            ResolvedLocale::ZhCn => {
+                format!("Markdown 渲染视图 · 共 {total_lines} 行源码")
+            }
+            ResolvedLocale::EnUs => {
+                format!("Rendered Markdown · {total_lines} source lines")
+            }
+        }
+    } else if wrap_lines {
+        match props.locale {
+            ResolvedLocale::ZhCn => format!("共 {total_lines} 行 · 已开启自动换行"),
+            ResolvedLocale::EnUs => format!("{total_lines} lines · Soft wrap enabled"),
+        }
+    } else {
+        match props.locale {
+            ResolvedLocale::ZhCn => {
+                format!("共 {total_lines} 行 · 支持横向滚动（可切换自动换行）")
+            }
+            ResolvedLocale::EnUs => {
+                format!("{total_lines} lines · Horizontal scroll enabled (toggle Wrap)")
+            }
+        }
+    };
 
     v_flex()
         .size_full()
         .bg(p.code_bg)
         .child(
-            h_flex()
+            // Structured 2-row preview header: clear ownership + filename + actions
+            v_flex()
                 .px_3()
-                .py_1p5()
-                .gap_2()
-                .items_center()
-                .justify_between()
+                .py_2()
+                .gap_1p5()
                 .border_b_1()
                 .border_color(p.border_subtle)
                 .bg(p.inspector_bg)
                 .child(
                     h_flex()
                         .items_center()
-                        .gap_1p5()
-                        .min_w_0()
-                        .flex_1()
+                        .justify_between()
+                        .gap_2()
                         .child(
-                            div()
-                                .font_family(MONO_FONT_FAMILY)
-                                .text_xs()
-                                .text_color(p.fg)
-                                .truncate()
-                                .child(path_label),
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    Icon::new(if is_markdown {
+                                        IconName::BookOpen
+                                    } else {
+                                        IconName::FileText
+                                    })
+                                    .xsmall()
+                                    .text_color(p.accent),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(FONT_SIZE_UI))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.fg)
+                                        .child(file_name),
+                                )
+                                .when_some(preview.language.clone(), |bar, lang| {
+                                    bar.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_1p5()
+                                            .py(px(1.))
+                                            .rounded_sm()
+                                            .bg(p.selected_bg)
+                                            .font_family(MONO_FONT_FAMILY)
+                                            .text_size(px(FONT_SIZE_META))
+                                            .text_color(p.fg_secondary)
+                                            .child(lang),
+                                    )
+                                })
+                                .when_some(target_line, |bar, ln| {
+                                    bar.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px_1p5()
+                                            .py(px(1.))
+                                            .rounded_sm()
+                                            .bg(p.accent_soft)
+                                            .text_size(px(FONT_SIZE_META))
+                                            .text_color(p.accent)
+                                            .child(format_line_badge(ln, props.locale)),
+                                    )
+                                }),
                         )
-                        .when_some(preview.language.clone(), |bar, lang| {
-                            bar.child(
+                        .child(
+                            Button::new("inspector-preview-close")
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .icon(Icon::new(IconName::Close))
+                                .tooltip(close_tip)
+                                .on_click(move |_, window, cx| {
+                                    on_close(window, cx);
+                                }),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .min_w_0()
+                                .flex_1()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded_sm()
+                                        .bg(p.accent_soft)
+                                        .text_size(px(FONT_SIZE_META))
+                                        .text_color(p.accent)
+                                        .child(scope_hint),
+                                )
+                                .when(!parent_dir.is_empty(), |bar| {
+                                    bar.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family(MONO_FONT_FAMILY)
+                                            .text_size(px(FONT_SIZE_META))
+                                            .text_color(p.fg_muted)
+                                            .child(parent_dir),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .flex_shrink_0()
+                                .when(is_markdown, |bar| {
+                                    let btn = Button::new("inspector-preview-md-toggle")
+                                        .xsmall()
+                                        .compact()
+                                        .icon(Icon::new(if show_rendered_markdown {
+                                            IconName::FileText
+                                        } else {
+                                            IconName::Eye
+                                        }))
+                                        .label(md_toggle_label)
+                                        .on_click(move |_, window, cx| {
+                                            on_toggle_md(window, cx);
+                                        });
+                                    bar.child(if show_rendered_markdown {
+                                        btn.secondary()
+                                    } else {
+                                        btn.ghost()
+                                    })
+                                })
+                                .when(!show_rendered_markdown, |bar| {
+                                    let btn = Button::new("inspector-preview-wrap-toggle")
+                                        .xsmall()
+                                        .compact()
+                                        .label(wrap_label)
+                                        .on_click(move |_, window, cx| {
+                                            on_toggle_wrap(window, cx);
+                                        });
+                                    bar.child(if wrap_lines {
+                                        btn.secondary()
+                                    } else {
+                                        btn.ghost()
+                                    })
+                                })
+                                .child(
+                                    Button::new("inspector-preview-attach")
+                                        .secondary()
+                                        .xsmall()
+                                        .compact()
+                                        .icon(Icon::new(IconName::Plus))
+                                        .label(t.inspector_preview_attach)
+                                        .on_click(move |_, window, cx| {
+                                            on_attach(attach_path.clone(), window, cx);
+                                        }),
+                                ),
+                        ),
+                ),
+        )
+        .child(if show_rendered_markdown {
+            let md_id = ElementId::Name(
+                format!(
+                    "inspector-preview-md-{}-{}",
+                    preview.path.display(),
+                    preview.content.len()
+                )
+                .into(),
+            );
+            div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .bg(p.canvas_bg)
+                .child(
+                    div()
+                        .id("inspector-file-preview-md-scroll")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(scroll_handle)
+                        .px_4()
+                        .py_3()
+                        .text_size(px(FONT_SIZE_BODY))
+                        .line_height(px(22.))
+                        .text_color(p.fg)
+                        .child(TextView::markdown(md_id, preview.content.clone()).selectable(true))
+                        .when(preview.truncated, |el| {
+                            el.child(
                                 div()
-                                    .flex_shrink_0()
-                                    .px_1p5()
-                                    .py(px(1.))
-                                    .rounded_sm()
-                                    .bg(p.selected_bg)
-                                    .text_xs()
+                                    .pt_3()
+                                    .text_size(px(FONT_SIZE_META))
                                     .text_color(p.fg_muted)
-                                    .child(lang),
-                            )
-                        })
-                        .when_some(target_line, |bar, ln| {
-                            bar.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .px_1p5()
-                                    .py(px(1.))
-                                    .rounded_sm()
-                                    .bg(p.accent_soft)
-                                    .text_xs()
-                                    .text_color(p.accent)
-                                    .child(format_line_badge(ln, locale)),
+                                    .child(t.inspector_preview_truncated),
                             )
                         }),
                 )
-                .child(
-                    Button::new("inspector-preview-attach")
-                        .secondary()
-                        .xsmall()
-                        .icon(Icon::new(IconName::Plus))
-                        .label(t.inspector_preview_attach)
-                        .on_click(move |_, window, cx| {
-                            on_attach(attach_path.clone(), window, cx);
-                        }),
-                ),
-        )
-        .child(
-            // Direct child line rows with horizontal + vertical scroll so long lines never clip
+                .vertical_scrollbar(scroll_handle)
+                .into_any_element()
+        } else {
+            // Source view: direct child line rows at FONT_SIZE_CODE (13px) so `scroll_to_top_of_item` aligns 1:1
+            let line_rows = preview.content.lines().enumerate().map(|(i, line_text)| {
+                let line_no = (i + 1) as u32;
+                let highlighted = target_line == Some(line_no);
+                h_flex()
+                    .when(wrap_lines, |r| r.w_full().items_start())
+                    .when(!wrap_lines, |r| r.min_w_full().items_center())
+                    .flex_shrink_0()
+                    .px_2p5()
+                    .py(px(1.))
+                    .gap_2p5()
+                    .bg(if highlighted {
+                        p.accent_soft
+                    } else {
+                        transparent_black()
+                    })
+                    .child(
+                        div()
+                            .w(px(38.))
+                            .text_right()
+                            .flex_shrink_0()
+                            .text_color(if highlighted { p.accent } else { p.fg_muted })
+                            .child(line_no.to_string()),
+                    )
+                    .child(
+                        div()
+                            .when(wrap_lines, |c| c.flex_1().min_w_0().whitespace_normal())
+                            .when(!wrap_lines, |c| c.whitespace_nowrap())
+                            .text_color(if highlighted { p.fg } else { p.fg_secondary })
+                            .child(if line_text.is_empty() {
+                                " ".to_owned()
+                            } else {
+                                line_text.to_owned()
+                            }),
+                    )
+            });
+
             div()
-                .id("inspector-file-preview-scroll")
                 .relative()
-                .flex()
-                .flex_col()
                 .flex_1()
                 .min_h_0()
-                .py_1p5()
-                .font_family(MONO_FONT_FAMILY)
-                .text_xs()
-                .overflow_scroll()
-                .track_scroll(scroll_handle)
-                .children(preview.content.lines().enumerate().map(|(i, line_text)| {
-                    let line_no = (i + 1) as u32;
-                    let highlighted = target_line == Some(line_no);
-                    h_flex()
-                        .min_w_full()
-                        .flex_shrink_0()
-                        .px_2()
-                        .py(px(1.))
-                        .gap_2()
-                        .bg(if highlighted {
-                            p.accent_soft
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id(if wrap_lines {
+                            "inspector-file-preview-scroll-wrap"
                         } else {
-                            transparent_black()
+                            "inspector-file-preview-scroll-nowrap"
                         })
-                        .child(
-                            div()
-                                .w(px(36.))
-                                .text_right()
-                                .flex_shrink_0()
-                                .text_color(if highlighted { p.accent } else { p.fg_muted })
-                                .child(line_no.to_string()),
-                        )
-                        .child(
-                            div()
-                                .whitespace_nowrap()
-                                .text_color(if highlighted { p.fg } else { p.fg_secondary })
-                                .child(line_text.to_owned()),
-                        )
-                }))
-                .when(preview.truncated, |el| {
-                    el.child(
-                        div()
-                            .flex_shrink_0()
-                            .px_3()
-                            .py_2()
-                            .text_xs()
-                            .text_color(p.fg_muted)
-                            .child(t.inspector_preview_truncated),
-                    )
-                })
-                .vertical_scrollbar(scroll_handle),
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .py_2()
+                        .font_family(MONO_FONT_FAMILY)
+                        .text_size(px(FONT_SIZE_CODE))
+                        .line_height(px(20.))
+                        .when(wrap_lines, |el| el.overflow_y_scroll())
+                        .when(!wrap_lines, |el| el.overflow_scroll())
+                        .track_scroll(scroll_handle)
+                        .children(line_rows)
+                        .when(preview.truncated, |el| {
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px_3()
+                                    .py_2()
+                                    .text_size(px(FONT_SIZE_META))
+                                    .text_color(p.fg_muted)
+                                    .child(t.inspector_preview_truncated),
+                            )
+                        }),
+                )
+                .vertical_scrollbar(scroll_handle)
+                .when(!wrap_lines, |el| el.horizontal_scrollbar(scroll_handle))
+                .into_any_element()
+        })
+        .child(
+            // Subtle bottom status bar indicating line count & scroll/wrap state
+            h_flex()
+                .px_3()
+                .py_1()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .border_t_1()
+                .border_color(p.border_subtle)
+                .bg(p.inspector_bg)
+                .text_size(px(FONT_SIZE_META))
+                .text_color(p.fg_muted)
+                .child(div().truncate().child(footer_hint))
+                .when(preview.truncated, |bar| {
+                    bar.child(div().flex_shrink_0().text_color(p.approval_fg).child(loc(
+                        props.locale,
+                        "已截断",
+                        "Truncated",
+                    )))
+                }),
         )
         .into_any_element()
 }
@@ -774,7 +1545,7 @@ fn render_context_tree_tab(
             .p_6()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(FONT_SIZE_UI))
                     .text_color(p.fg_muted)
                     .child(t.inspector_context_empty),
             )
@@ -805,10 +1576,15 @@ fn render_context_tree_tab(
                 ))
                 .child(render_session_tree_card(
                     &session.summary.id,
+                    &session.summary.title,
                     session.session_tree.as_ref(),
+                    props.session_tree_loading,
+                    props.session_tree_error,
+                    props.session_tree_error_expanded,
                     sid_tree,
                     props.active_capabilities,
                     on_refresh_tree,
+                    &handlers.on_toggle_tree_error_details,
                     &handlers.on_fork_session,
                     props.locale,
                     p,
@@ -829,8 +1605,14 @@ fn render_context_budget_card(
     let window = budget.effective_window_tokens();
     let total = budget.total_tokens();
     let remaining = budget.remaining_tokens();
-    let usage_pct = (budget.usage_ratio() * 100.0).round() as u32;
+    let usage_ratio = budget.usage_ratio();
+    let usage_pct = (usage_ratio * 100.0).round() as u32;
     let cache_pct = (budget.cache_hit_ratio() * 100.0).round() as u32;
+    let alert_level = if window > 0 {
+        context_alert_level(usage_ratio)
+    } else {
+        ContextAlertLevel::Normal
+    };
 
     let denom = window.max(total).max(1) as f32;
     let breakdown = budget.breakdown_tokens();
@@ -851,6 +1633,55 @@ fn render_context_budget_card(
     let hist_pct = hist_w * scale;
     let tools_pct = tools_w * scale;
     let img_pct = img_w * scale;
+    let total_bar_pct = (sum_w * scale).clamp(0.0, 1.0);
+
+    let (card_border, pct_fg) = match alert_level {
+        ContextAlertLevel::Critical => (p.danger_border, p.danger_fg),
+        ContextAlertLevel::Warning => (p.approval_border, p.approval_fg),
+        ContextAlertLevel::Normal => (p.border, p.fg_muted),
+    };
+
+    let remaining_notice = if window > 0 {
+        let rem_str = format_tokens_compact(remaining);
+        Some(match alert_level {
+            ContextAlertLevel::Critical => match locale {
+                ResolvedLocale::ZhCn => {
+                    format!("已使用 {usage_pct}%，仅剩约 {rem_str} tokens，即将触发上下文上限")
+                }
+                ResolvedLocale::EnUs => {
+                    format!(
+                        "{usage_pct}% used, only ~{rem_str} tokens left — nearing context limit"
+                    )
+                }
+            },
+            ContextAlertLevel::Warning => match locale {
+                ResolvedLocale::ZhCn => {
+                    format!("已使用 {usage_pct}%，剩余约 {rem_str} tokens，建议适时压缩释放空间")
+                }
+                ResolvedLocale::EnUs => {
+                    format!(
+                        "{usage_pct}% used, ~{rem_str} tokens remaining — consider compacting soon"
+                    )
+                }
+            },
+            ContextAlertLevel::Normal => match locale {
+                ResolvedLocale::ZhCn => {
+                    format!("已使用 {usage_pct}%，剩余约 {rem_str} tokens 可用")
+                }
+                ResolvedLocale::EnUs => {
+                    format!("{usage_pct}% used, ~{rem_str} tokens available")
+                }
+            },
+        })
+    } else {
+        None
+    };
+
+    let compaction_note = loc(
+        locale,
+        "压缩会将早期对话归纳为摘要以释放窗口，近期消息保持原样；原始历史仍保留在本地会话文件中。",
+        "Compacting summarizes earlier turns to free window space while keeping recent messages intact; full history stays in the local session file.",
+    );
 
     // Honest non-zero legend rows (never pad fake 0-token rows)
     let mut legend_rows: Vec<(&'static str, u64, Hsla)> = Vec::new();
@@ -885,67 +1716,143 @@ fn render_context_budget_card(
         .rounded_lg()
         .bg(p.card_bg)
         .border_1()
-        .border_color(p.border)
+        .border_color(card_border)
         .child(
             h_flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .child(
                     v_flex()
+                        .gap_0p5()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(FONT_SIZE_UI))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.fg)
                                 .child(t.inspector_context_title),
                         )
-                        .child(div().text_xs().text_color(p.fg_muted).child(if window > 0 {
-                            format!(
-                                "{} / {} ({usage_pct}%)",
-                                format_tokens_compact(total),
-                                format_tokens_compact(window)
-                            )
-                        } else {
-                            format!(
-                                "{} {}",
-                                format_tokens_compact(total),
-                                t.inspector_tokens_suffix
-                            )
-                        })),
+                        .child(
+                            div()
+                                .font_family(MONO_FONT_FAMILY)
+                                .text_size(px(FONT_SIZE_META))
+                                .font_weight(if alert_level == ContextAlertLevel::Normal {
+                                    FontWeight::NORMAL
+                                } else {
+                                    FontWeight::SEMIBOLD
+                                })
+                                .text_color(pct_fg)
+                                .child(if window > 0 {
+                                    format!(
+                                        "{} / {} ({usage_pct}%)",
+                                        format_tokens_compact(total),
+                                        format_tokens_compact(window)
+                                    )
+                                } else {
+                                    format!(
+                                        "{} {}",
+                                        format_tokens_compact(total),
+                                        t.inspector_tokens_suffix
+                                    )
+                                }),
+                        ),
                 )
                 .when(supports_compaction, |row| {
-                    row.child(
-                        Button::new("inspector-compact-context")
-                            .secondary()
-                            .xsmall()
-                            .icon(Icon::new(IconName::MemoryStick))
-                            .label(t.inspector_compact_btn)
-                            .on_click(move |_, window, cx| {
-                                on_compact(session_id.clone(), window, cx);
-                            }),
-                    )
+                    let btn = Button::new("inspector-compact-context")
+                        .small()
+                        .compact()
+                        .icon(Icon::new(IconName::MemoryStick))
+                        .label(t.inspector_compact_btn)
+                        .on_click(move |_, window, cx| {
+                            on_compact(session_id.clone(), window, cx);
+                        });
+                    row.child(if alert_level == ContextAlertLevel::Critical {
+                        btn.danger()
+                    } else if alert_level == ContextAlertLevel::Warning {
+                        btn.warning()
+                    } else {
+                        btn.secondary()
+                    })
                 }),
         )
         .child(
+            // Unified alert bar: full red at >= 85%, full amber at >= 65%, segmented breakdown below 65%
             h_flex()
                 .w_full()
                 .h(px(10.))
                 .rounded_full()
                 .bg(p.ctx_track)
                 .overflow_hidden()
-                .when(sys_pct > 0.0, |bar| {
-                    bar.child(div().h_full().w(relative(sys_pct)).bg(p.ctx_system))
-                })
-                .when(hist_pct > 0.0, |bar| {
-                    bar.child(div().h_full().w(relative(hist_pct)).bg(p.ctx_history))
-                })
-                .when(tools_pct > 0.0, |bar| {
-                    bar.child(div().h_full().w(relative(tools_pct)).bg(p.ctx_tools))
-                })
-                .when(img_pct > 0.0, |bar| {
-                    bar.child(div().h_full().w(relative(img_pct)).bg(p.ctx_images))
+                .map(|bar| match alert_level {
+                    ContextAlertLevel::Critical => bar.when(total_bar_pct > 0.0, |b| {
+                        b.child(div().h_full().w(relative(total_bar_pct)).bg(p.danger_fg))
+                    }),
+                    ContextAlertLevel::Warning => bar.when(total_bar_pct > 0.0, |b| {
+                        b.child(div().h_full().w(relative(total_bar_pct)).bg(p.approval_fg))
+                    }),
+                    ContextAlertLevel::Normal => bar
+                        .when(sys_pct > 0.0, |b| {
+                            b.child(div().h_full().w(relative(sys_pct)).bg(p.ctx_system))
+                        })
+                        .when(hist_pct > 0.0, |b| {
+                            b.child(div().h_full().w(relative(hist_pct)).bg(p.ctx_history))
+                        })
+                        .when(tools_pct > 0.0, |b| {
+                            b.child(div().h_full().w(relative(tools_pct)).bg(p.ctx_tools))
+                        })
+                        .when(img_pct > 0.0, |b| {
+                            b.child(div().h_full().w(relative(img_pct)).bg(p.ctx_images))
+                        }),
                 }),
         )
+        .when_some(remaining_notice, |card, notice| {
+            let (bg, fg, border, icon) = match alert_level {
+                ContextAlertLevel::Critical => (
+                    p.danger_bg,
+                    p.danger_fg,
+                    p.danger_border,
+                    IconName::CircleAlert,
+                ),
+                ContextAlertLevel::Warning => (
+                    p.approval_bg,
+                    p.approval_fg,
+                    p.approval_border,
+                    IconName::TriangleAlert,
+                ),
+                ContextAlertLevel::Normal => {
+                    (p.code_bg, p.fg_secondary, p.border_subtle, IconName::Info)
+                }
+            };
+            card.child(
+                h_flex()
+                    .px_2p5()
+                    .py_1p5()
+                    .gap_1p5()
+                    .items_start()
+                    .rounded_md()
+                    .bg(bg)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .pt(px(2.))
+                            .child(Icon::new(icon).xsmall().text_color(fg)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(FONT_SIZE_META))
+                            .font_weight(if alert_level == ContextAlertLevel::Normal {
+                                FontWeight::NORMAL
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(fg)
+                            .child(notice),
+                    ),
+            )
+        })
         .child(
             v_flex().gap_1().children(
                 legend_rows
@@ -953,6 +1860,17 @@ fn render_context_budget_card(
                     .map(|(label, tokens, swatch)| budget_legend_row(label, tokens, swatch, p)),
             ),
         )
+        .when(supports_compaction, |card| {
+            card.child(
+                div()
+                    .pt_1p5()
+                    .border_t_1()
+                    .border_color(p.border_subtle)
+                    .text_size(px(FONT_SIZE_META))
+                    .text_color(p.fg_muted)
+                    .child(compaction_note),
+            )
+        })
         .when(cache_pct > 0 || budget.cost_usd.is_some(), |card| {
             card.child(
                 h_flex()
@@ -960,7 +1878,7 @@ fn render_context_budget_card(
                     .border_t_1()
                     .border_color(p.border_subtle)
                     .justify_between()
-                    .text_xs()
+                    .text_size(px(FONT_SIZE_META))
                     .when(cache_pct > 0, |row| {
                         row.child(
                             div()
@@ -989,7 +1907,7 @@ fn budget_legend_row(
     h_flex()
         .items_center()
         .justify_between()
-        .text_xs()
+        .text_size(px(FONT_SIZE_META))
         .child(
             h_flex()
                 .items_center()
@@ -1027,10 +1945,15 @@ fn session_tree_empty_hint(supports_tree: bool, t: &LocaleTable) -> &'static str
 #[allow(clippy::too_many_arguments)]
 fn render_session_tree_card(
     session_id: &SessionId,
+    session_title: &str,
     tree: Option<&SessionTree>,
+    tree_loading: bool,
+    tree_error: Option<&str>,
+    tree_error_expanded: bool,
     sid_refresh: SessionId,
     capabilities: HarnessCapabilities,
     on_refresh_tree: UiArgCallback<SessionId>,
+    on_toggle_tree_error_details: &UiCallback,
     on_fork_session: &UiArg2Callback<SessionId, String>,
     locale: ResolvedLocale,
     p: &CockpitPalette,
@@ -1042,6 +1965,9 @@ fn render_session_tree_card(
     if let Some(tree) = tree {
         flatten_tree_nodes(&tree.roots, 0, &mut flat);
     }
+    let on_retry_tree = Rc::clone(&on_refresh_tree);
+    let sid_retry = sid_refresh.clone();
+    let on_toggle_details = Rc::clone(on_toggle_tree_error_details);
 
     v_flex()
         .p_3()
@@ -1049,14 +1975,19 @@ fn render_session_tree_card(
         .rounded_lg()
         .bg(p.card_bg)
         .border_1()
-        .border_color(p.border)
+        .border_color(if tree_error.is_some() {
+            p.danger_border
+        } else {
+            p.border
+        })
         .child(
             h_flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(FONT_SIZE_UI))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.fg)
                         .child(t.inspector_tree_title),
@@ -1065,19 +1996,163 @@ fn render_session_tree_card(
                     row.child(
                         Button::new("inspector-tree-refresh")
                             .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::RefreshCw))
-                            .label(t.inspector_tree_load)
+                            .small()
+                            .compact()
+                            .icon(Icon::new(if tree_loading {
+                                IconName::LoaderCircle
+                            } else {
+                                IconName::RefreshCw
+                            }))
+                            .label(if tree_loading {
+                                loc(locale, "加载中…", "Loading…")
+                            } else {
+                                t.inspector_tree_load
+                            })
                             .on_click(move |_, window, cx| {
                                 on_refresh_tree(sid_refresh.clone(), window, cx);
                             }),
                     )
                 }),
         )
-        .child(if flat.is_empty() {
+        .child(if tree_loading {
+            h_flex()
+                .p_2p5()
+                .gap_2()
+                .items_center()
+                .rounded_md()
+                .bg(p.accent_soft)
+                .border_1()
+                .border_color(p.accent_border)
+                .child(
+                    Icon::new(IconName::LoaderCircle)
+                        .xsmall()
+                        .text_color(p.accent),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(FONT_SIZE_META))
+                        .text_color(p.fg)
+                        .child(match locale {
+                            ResolvedLocale::ZhCn => {
+                                format!("正在加载「{session_title}」的分支树…")
+                            }
+                            ResolvedLocale::EnUs => {
+                                format!("Loading branch tree for \"{session_title}\"…")
+                            }
+                        }),
+                )
+                .into_any_element()
+        } else if let Some(err_msg) = tree_error {
+            let concise_line = err_msg
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or(err_msg)
+                .to_owned();
+            let toggle_label = if tree_error_expanded {
+                loc(locale, "收起详情", "Hide details")
+            } else {
+                loc(locale, "查看详情", "Show details")
+            };
+            let retry_label = loc(locale, "重试加载", "Retry");
+
+            v_flex()
+                .p_2p5()
+                .gap_2()
+                .rounded_md()
+                .bg(p.danger_bg)
+                .border_1()
+                .border_color(p.danger_border)
+                .child(
+                    h_flex()
+                        .items_start()
+                        .gap_1p5()
+                        .child(
+                            div().pt(px(2.)).child(
+                                Icon::new(IconName::CircleAlert)
+                                    .xsmall()
+                                    .text_color(p.danger_fg),
+                            ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(FONT_SIZE_UI))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.danger_fg)
+                                        .child(match locale {
+                                            ResolvedLocale::ZhCn => {
+                                                format!("加载失败 · {session_title}")
+                                            }
+                                            ResolvedLocale::EnUs => {
+                                                format!("Load failed · {session_title}")
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_SIZE_META))
+                                        .text_color(p.fg_secondary)
+                                        .child(concise_line),
+                                ),
+                        ),
+                )
+                .when(tree_error_expanded, |box_el| {
+                    box_el.child(
+                        div()
+                            .id("inspector-tree-error-details")
+                            .max_h(px(140.))
+                            .overflow_y_scrollbar()
+                            .p_2()
+                            .rounded_sm()
+                            .bg(p.code_bg)
+                            .border_1()
+                            .border_color(p.border_subtle)
+                            .font_family(MONO_FONT_FAMILY)
+                            .text_size(px(FONT_SIZE_META))
+                            .text_color(p.fg_secondary)
+                            .child(err_msg.to_owned()),
+                    )
+                })
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            Button::new("inspector-tree-error-toggle")
+                                .ghost()
+                                .xsmall()
+                                .compact()
+                                .label(toggle_label)
+                                .on_click(move |_, window, cx| {
+                                    on_toggle_details(window, cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("inspector-tree-error-retry")
+                                .secondary()
+                                .xsmall()
+                                .compact()
+                                .icon(Icon::new(IconName::RotateCw))
+                                .label(retry_label)
+                                .on_click(move |_, window, cx| {
+                                    on_retry_tree(sid_retry.clone(), window, cx);
+                                }),
+                        ),
+                )
+                .into_any_element()
+        } else if flat.is_empty() {
             div()
                 .py_2()
-                .text_xs()
+                .text_size(px(FONT_SIZE_META))
                 .text_color(p.fg_muted)
                 .child(session_tree_empty_hint(supports_tree, t))
                 .into_any_element()
@@ -1125,7 +2200,7 @@ fn render_session_tree_card(
                                         .px_1()
                                         .rounded_sm()
                                         .bg(p.code_bg)
-                                        .text_xs()
+                                        .text_size(px(FONT_SIZE_META))
                                         .text_color(p.fg_muted)
                                         .child(node.role.clone()),
                                 )
@@ -1134,7 +2209,7 @@ fn render_session_tree_card(
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_xs()
+                                        .text_size(px(FONT_SIZE_UI))
                                         .text_color(p.fg_secondary)
                                         .child(
                                             node.label
@@ -1632,9 +2707,12 @@ fn render_approval_card(
 
 #[cfg(test)]
 mod tests {
-    use super::{session_tree_empty_hint, synthesize_unified_patch};
+    use super::{
+        ContextAlertLevel, DiffTabSurface, context_alert_level, format_diff_surface_counter,
+        session_tree_empty_hint, synthesize_unified_patch,
+    };
     use crate::i18n::{EN_US, ZH_CN};
-    use amazme_core::diff_texts;
+    use amazme_core::{ResolvedLocale, diff_texts};
 
     #[test]
     fn synthesize_unified_patch_parses_into_gpui_diff_files() {
@@ -1655,5 +2733,43 @@ mod tests {
         assert!(session_tree_empty_hint(false, &EN_US).contains("not supported"));
         assert!(session_tree_empty_hint(true, &ZH_CN).contains("加载分支"));
         assert!(session_tree_empty_hint(false, &ZH_CN).contains("不支持"));
+    }
+
+    #[test]
+    fn diff_surface_counters_separate_diff_files_and_preview_semantics() {
+        assert_eq!(
+            format_diff_surface_counter(DiffTabSurface::DiffView, 3, 42, ResolvedLocale::ZhCn),
+            "3 个变更文件"
+        );
+        assert_eq!(
+            format_diff_surface_counter(DiffTabSurface::DiffView, 3, 42, ResolvedLocale::EnUs),
+            "3 changed"
+        );
+        assert_eq!(
+            format_diff_surface_counter(DiffTabSurface::FilesBrowser, 0, 42, ResolvedLocale::ZhCn),
+            "42 个工作区文件"
+        );
+        assert_eq!(
+            format_diff_surface_counter(DiffTabSurface::FilesBrowser, 0, 42, ResolvedLocale::EnUs),
+            "42 workspace files"
+        );
+        assert_eq!(
+            format_diff_surface_counter(DiffTabSurface::FilePreview, 0, 42, ResolvedLocale::ZhCn),
+            "工作区预览"
+        );
+        assert_eq!(
+            format_diff_surface_counter(DiffTabSurface::FilePreview, 0, 42, ResolvedLocale::EnUs),
+            "Workspace preview"
+        );
+    }
+
+    #[test]
+    fn context_alert_level_matches_composer_thresholds() {
+        assert_eq!(context_alert_level(0.40), ContextAlertLevel::Normal);
+        assert_eq!(context_alert_level(0.64), ContextAlertLevel::Normal);
+        assert_eq!(context_alert_level(0.65), ContextAlertLevel::Warning);
+        assert_eq!(context_alert_level(0.84), ContextAlertLevel::Warning);
+        assert_eq!(context_alert_level(0.85), ContextAlertLevel::Critical);
+        assert_eq!(context_alert_level(0.99), ContextAlertLevel::Critical);
     }
 }

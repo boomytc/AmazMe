@@ -15,6 +15,7 @@ use amazme_core::{
     SessionId, SessionStatus, ThinkingLevel, TimelineEntry, TimelineEntryKind, WorkspaceEntry,
     parse_unified_diff,
 };
+use gpui_kit::base::{ResizeHandleContext, ResizeHandleRenderer, ResizeHandleState};
 use gpui_kit::component::{
     ResizablePanelEvent, ResizableState, WindowExt as _,
     command::CommandState,
@@ -39,8 +40,10 @@ use crate::composer::{
     ordered_model_picker_items, render_composer, strip_trailing_at_mention,
 };
 use crate::conversation::{
-    ConversationHandlers, ConversationProps, ErrorCtaAction, render_conversation,
+    ConversationHandlers, ConversationProps, ErrorCtaAction, collect_user_timeline_item_indices,
+    next_user_message_item_index, render_conversation,
 };
+use crate::file_tree::default_expanded_dirs;
 use crate::i18n::{resolve_locale, strings};
 use crate::inspector::{
     DiffTabSurface, InspectorHandlers, InspectorProps, render_inspector, synthesize_unified_patch,
@@ -49,7 +52,9 @@ use crate::palette::{PaletteAction, build_palette_commands_localized, render_com
 use crate::settings::{SettingsCallbacks, SettingsView};
 use crate::sidebar::{SidebarHandlers, SidebarProps, render_sidebar};
 use crate::terminal::{TerminalBridgeEnv, TerminalPaneView};
-use crate::theme::{palette, set_theme_mode, set_theme_preference_in_window, toggle_theme};
+use crate::theme::{
+    CockpitPalette, palette, set_theme_mode, set_theme_preference_in_window, toggle_theme,
+};
 use crate::titlebar::{TitlebarHandlers, TitlebarProps, render_titlebar};
 
 actions!(
@@ -143,6 +148,58 @@ fn push_toast_notification(toast: &ToastNotification, window: &mut Window, cx: &
     window.push_notification(notif, cx);
 }
 
+/// Custom resizable pane divider appearance with a subtle discoverable center micro-grip at rest
+/// and a clear `splitter_hover_bg` / accent pill highlight on hover and drag.
+fn cockpit_splitter_appearance(p: CockpitPalette) -> ResizeHandleRenderer {
+    Rc::new(move |handle: &ResizeHandleContext, _window, _cx| {
+        let state = handle.state();
+        let axis = handle.axis();
+        let is_engaged = !matches!(state, ResizeHandleState::Idle);
+        let (grip_thickness, grip_len, grip_color, grip_opacity) = match state {
+            ResizeHandleState::Idle => (px(3.), px(24.), p.splitter_handle, 0.55),
+            ResizeHandleState::Hovered => (px(4.), px(38.), p.accent, 0.8),
+            ResizeHandleState::Pressed => (px(4.), px(46.), p.accent, 0.92),
+            ResizeHandleState::Dragging => (px(5.), px(56.), p.accent, 1.0),
+        };
+        let line_color = if is_engaged {
+            p.splitter_hover_bg
+        } else {
+            p.splitter_bg
+        };
+
+        let grip = div()
+            .flex_none()
+            .rounded_full()
+            .bg(grip_color)
+            .opacity(grip_opacity)
+            .map(|el| match axis {
+                Axis::Horizontal => el
+                    .w(grip_thickness)
+                    .h(grip_len)
+                    .ml((grip_thickness - px(1.)) * -0.5),
+                Axis::Vertical => el
+                    .h(grip_thickness)
+                    .w(grip_len)
+                    .mt((grip_thickness - px(1.)) * -0.5),
+            });
+
+        let divider = div()
+            .flex_none()
+            .flex()
+            .bg(line_color)
+            .map(|line| match axis {
+                Axis::Horizontal => line.w(px(1.)).h_full().items_center(),
+                Axis::Vertical => line.h(px(1.)).w_full().items_start().justify_center(),
+            })
+            .child(match handle.edge() {
+                Some(_) => deferred(grip).into_any_element(),
+                None => grip.into_any_element(),
+            });
+
+        Some(divider.into_any_element())
+    })
+}
+
 /// Top-level native GPUI cockpit view driven by `AppState` and bidirectional `UiCommand`/`UiEvent`.
 pub struct CockpitView {
     focus_handle: FocusHandle,
@@ -226,12 +283,17 @@ pub struct CockpitView {
     diff_surface: DiffTabSurface,
     diff_state: Entity<DiffState>,
     file_preview: Option<FilePreview>,
+    file_preview_wrap: bool,
+    file_preview_render_markdown: bool,
+    expanded_file_dirs: HashSet<String>,
+    expanded_file_dirs_workspace: Option<PathBuf>,
     next_file_preview_req_id: u64,
     active_file_preview_req_id: u64,
     loading_file_path: Option<PathBuf>,
     file_preview_error: Option<(PathBuf, String)>,
     session_tree_errors: HashMap<SessionId, String>,
     session_tree_loading: HashSet<SessionId>,
+    session_tree_error_details_open: HashSet<SessionId>,
 
     // Per-card disclosure toggles
     expanded_tools: HashSet<String>,
@@ -443,6 +505,8 @@ impl CockpitView {
             });
         });
 
+        let initial_expanded_file_dirs = default_expanded_dirs(&initial_state.workspace_files);
+        let initial_expanded_dirs_ws = initial_state.active_workspace().map(|w| w.path.clone());
         let initial_inspector_visible =
             !initial_state.sessions.is_empty() || !initial_state.approval_inbox.items().is_empty();
         let mut view = Self {
@@ -513,12 +577,17 @@ impl CockpitView {
             diff_surface: DiffTabSurface::DiffView,
             diff_state,
             file_preview: None,
+            file_preview_wrap: false,
+            file_preview_render_markdown: true,
+            expanded_file_dirs: initial_expanded_file_dirs,
+            expanded_file_dirs_workspace: initial_expanded_dirs_ws,
             next_file_preview_req_id: 0,
             active_file_preview_req_id: 0,
             loading_file_path: None,
             file_preview_error: None,
             session_tree_errors: HashMap::new(),
             session_tree_loading: HashSet::new(),
+            session_tree_error_details_open: HashSet::new(),
             expanded_tools: HashSet::new(),
             expanded_tool_groups: HashSet::new(),
             expanded_thinking: HashSet::new(),
@@ -1084,8 +1153,41 @@ impl CockpitView {
         });
     }
 
+    fn close_file_preview(&mut self, cx: &mut Context<Self>) {
+        // Bump request id so any stale async read in flight is discarded.
+        self.next_file_preview_req_id = self.next_file_preview_req_id.saturating_add(1);
+        self.active_file_preview_req_id = self.next_file_preview_req_id;
+        if let Some(prev) = self.file_preview.take()
+            && self.state.desktop_context.active_file.as_ref() == Some(&prev.path)
+        {
+            self.state.desktop_context.active_file = None;
+        }
+        self.loading_file_path = None;
+        self.file_preview_error = None;
+        if self.diff_surface == DiffTabSurface::FilePreview
+            && !self.state.workspace_files.is_empty()
+        {
+            self.diff_surface = DiffTabSurface::FilesBrowser;
+        }
+        cx.notify();
+    }
+
+    fn jump_user_message(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(session) = self.state.active_session() else {
+            return;
+        };
+        let user_indices = collect_user_timeline_item_indices(&session.entries);
+        let (top_ix, _) = self.timeline_scroll_handle.logical_scroll_top();
+        if let Some(target_idx) = next_user_message_item_index(&user_indices, top_ix, delta) {
+            self.timeline_scroll_handle
+                .scroll_to_top_of_item(target_idx);
+            cx.notify();
+        }
+    }
+
     fn request_session_tree(&mut self, session_id: SessionId) {
         self.session_tree_errors.remove(&session_id);
+        self.session_tree_error_details_open.remove(&session_id);
         self.session_tree_loading.insert(session_id.clone());
         self.send_cmd(UiCommand::LoadSessionTree { session_id });
     }
@@ -1289,6 +1391,11 @@ impl CockpitView {
 
                 self.state = *next_state;
                 self.preserve_in_flight_prompts_after_snapshot();
+                if self.expanded_file_dirs.is_empty() && !self.state.workspace_files.is_empty() {
+                    self.expanded_file_dirs = default_expanded_dirs(&self.state.workspace_files);
+                    self.expanded_file_dirs_workspace =
+                        self.state.active_workspace().map(|w| w.path.clone());
+                }
 
                 let newly_added_session = self
                     .state
@@ -1534,6 +1641,7 @@ impl CockpitView {
             UiEvent::SessionTreeLoaded { session_id, tree } => {
                 self.session_tree_loading.remove(&session_id);
                 self.session_tree_errors.remove(&session_id);
+                self.session_tree_error_details_open.remove(&session_id);
                 if let Some(session) = self.state.session_mut(&session_id) {
                     session.session_tree = Some(tree);
                 }
@@ -1620,10 +1728,16 @@ impl CockpitView {
                 self.state.set_historical_sessions(entries);
             }
             UiEvent::WorkspaceFilesLoaded {
-                workspace_path: _,
+                workspace_path,
                 files,
             } => {
+                let workspace_changed =
+                    self.expanded_file_dirs_workspace.as_ref() != Some(&workspace_path);
                 self.state.set_workspace_files(files);
+                if workspace_changed || self.expanded_file_dirs.is_empty() {
+                    self.expanded_file_dirs = default_expanded_dirs(&self.state.workspace_files);
+                    self.expanded_file_dirs_workspace = Some(workspace_path);
+                }
             }
             UiEvent::PreferencesUpdated(prefs) => {
                 self.apply_preferences_in_window(&prefs, window, cx);
@@ -1860,6 +1974,7 @@ impl CockpitView {
         self.session_scroll_offsets.remove(&session_id);
         self.session_tree_errors.remove(&session_id);
         self.session_tree_loading.remove(&session_id);
+        self.session_tree_error_details_open.remove(&session_id);
         self.in_flight_prompts.remove(&session_id);
         self.in_flight_prev_status.remove(&session_id);
         self.prompt_send_errors.remove(&session_id);
@@ -2667,8 +2782,14 @@ impl Render for CockpitView {
                 session: active_session,
                 active_capabilities: active_caps,
                 has_workspace: !self.state.workspaces.is_empty(),
+                selected_new_harness: &self.selected_new_harness,
                 discovered_harnesses: &self.state.discovered_harnesses,
                 providers: &self.state.providers,
+                creating_session_harness: self.creating_session_harness.as_ref(),
+                creation_error: self.creation_error.as_ref(),
+                resuming_session: self.resuming_session(),
+                resume_error: self.resume_error.as_ref(),
+                is_near_bottom: self.is_timeline_near_bottom(),
                 scroll_handle: &self.timeline_scroll_handle,
                 expanded_tools: &self.expanded_tools,
                 expanded_tool_groups: &self.expanded_tool_groups,
@@ -2856,6 +2977,52 @@ impl Render for CockpitView {
                             ErrorCtaAction::OpenHarnessSettings => {
                                 this.open_settings(Some(SettingsTab::Harnesses), window, cx);
                             }
+                        });
+                    })
+                },
+                on_abort_session: {
+                    let e = entity.clone();
+                    Rc::new(move |_, cx| {
+                        e.update(cx, |this, cx| {
+                            if let Some(session_id) = this.state.active_session_id.clone() {
+                                this.send_cmd(UiCommand::AbortSession { session_id });
+                            }
+                            cx.notify();
+                        });
+                    })
+                },
+                on_retry_resume_session: {
+                    let e = entity.clone();
+                    Rc::new(move |entry, _, cx| {
+                        e.update(cx, |this, cx| {
+                            this.resume_historical_session(entry, cx);
+                        });
+                    })
+                },
+                on_dismiss_lifecycle_error: {
+                    let e = entity.clone();
+                    Rc::new(move |_, cx| {
+                        e.update(cx, |this, cx| {
+                            this.creation_error = None;
+                            this.resume_error = None;
+                            cx.notify();
+                        });
+                    })
+                },
+                on_jump_user_message: {
+                    let e = entity.clone();
+                    Rc::new(move |delta, _, cx| {
+                        e.update(cx, |this, cx| {
+                            this.jump_user_message(delta, cx);
+                        });
+                    })
+                },
+                on_scroll_to_bottom: {
+                    let e = entity.clone();
+                    Rc::new(move |_, cx| {
+                        e.update(cx, |this, cx| {
+                            this.timeline_scroll_handle.scroll_to_bottom();
+                            cx.notify();
                         });
                     })
                 },
@@ -3178,23 +3345,39 @@ impl Render for CockpitView {
         let diff_files = self.current_diff_files();
         let diff_mode = self.diff_state.read(cx).mode();
         let file_search_query = self.file_search_input.read(cx).value().to_string();
+        let active_sid = active_session.map(|s| &s.summary.id);
+        let session_tree_loading =
+            active_sid.is_some_and(|sid| self.session_tree_loading.contains(sid));
+        let session_tree_error =
+            active_sid.and_then(|sid| self.session_tree_errors.get(sid).map(String::as_str));
+        let session_tree_error_expanded =
+            active_sid.is_some_and(|sid| self.session_tree_error_details_open.contains(sid));
         let inspector_el = if self.inspector_visible {
             Some(render_inspector(
                 InspectorProps {
                     locale: self.locale,
                     active_tab: self.inspector_tab,
+                    inspector_expanded: self.inspector_expanded,
                     diff_surface: self.diff_surface,
                     diff_mode,
                     diff_files: &diff_files,
                     selected_diff_path: self.selected_diff_path.as_deref(),
                     diff_state: &self.diff_state,
                     workspace_files: &self.state.workspace_files,
+                    expanded_file_dirs: &self.expanded_file_dirs,
                     file_search_input: &self.file_search_input,
                     file_search_query: &file_search_query,
                     file_preview: self.file_preview.as_ref(),
+                    loading_file_path: self.loading_file_path.as_deref(),
+                    file_preview_error: self.file_preview_error.as_ref(),
+                    file_preview_wrap: self.file_preview_wrap,
+                    file_preview_render_markdown: self.file_preview_render_markdown,
                     preview_scroll_handle: &self.preview_scroll_handle,
                     active_session,
                     active_capabilities: active_caps,
+                    session_tree_loading,
+                    session_tree_error,
+                    session_tree_error_expanded,
                     pending_approvals: self.state.approval_inbox.items(),
                     resolved_approvals: self.state.approval_inbox.resolved_history(),
                     approval_inputs: &self.inspector_approval_inputs,
@@ -3212,6 +3395,23 @@ impl Render for CockpitView {
                             });
                         })
                     },
+                    on_toggle_expand: {
+                        let e = entity.clone();
+                        Rc::new(move |_, cx| {
+                            e.update(cx, |this, cx| {
+                                this.toggle_inspector_expanded(cx);
+                            });
+                        })
+                    },
+                    on_collapse_inspector: {
+                        let e = entity.clone();
+                        Rc::new(move |_, cx| {
+                            e.update(cx, |this, cx| {
+                                this.set_inspector_visible(false, cx);
+                                cx.notify();
+                            });
+                        })
+                    },
                     on_set_diff_surface: {
                         let e = entity.clone();
                         Rc::new(move |surface, _, cx| {
@@ -3225,6 +3425,9 @@ impl Render for CockpitView {
                                         workspace_path: ws,
                                     });
                                 } else if surface == DiffTabSurface::FilePreview
+                                    && this.file_preview.is_none()
+                                    && this.loading_file_path.is_none()
+                                    && this.file_preview_error.is_none()
                                     && let Some(ref rel_path) = this.selected_diff_path
                                 {
                                     let full_path = this
@@ -3232,13 +3435,7 @@ impl Render for CockpitView {
                                         .active_workspace()
                                         .map(|w| w.path.join(rel_path))
                                         .unwrap_or_else(|| PathBuf::from(rel_path));
-                                    let needs_load = this
-                                        .file_preview
-                                        .as_ref()
-                                        .is_none_or(|fp| fp.path != full_path);
-                                    if needs_load {
-                                        this.request_workspace_file_preview(full_path, None);
-                                    }
+                                    this.request_workspace_file_preview(full_path, None);
                                 }
                                 cx.notify();
                             });
@@ -3303,6 +3500,17 @@ impl Render for CockpitView {
                             });
                         })
                     },
+                    on_toggle_file_dir: {
+                        let e = entity.clone();
+                        Rc::new(move |dir_rel, _, cx| {
+                            e.update(cx, |this, cx| {
+                                if !this.expanded_file_dirs.remove(&dir_rel) {
+                                    this.expanded_file_dirs.insert(dir_rel);
+                                }
+                                cx.notify();
+                            });
+                        })
+                    },
                     on_open_workspace_file: {
                         let e = entity.clone();
                         Rc::new(move |rel_path, _, cx| {
@@ -3334,6 +3542,44 @@ impl Render for CockpitView {
                             });
                         })
                     },
+                    on_toggle_preview_wrap: {
+                        let e = entity.clone();
+                        Rc::new(move |_, cx| {
+                            e.update(cx, |this, cx| {
+                                this.file_preview_wrap = !this.file_preview_wrap;
+                                cx.notify();
+                            });
+                        })
+                    },
+                    on_toggle_preview_markdown: {
+                        let e = entity.clone();
+                        Rc::new(move |_, cx| {
+                            e.update(cx, |this, cx| {
+                                this.file_preview_render_markdown =
+                                    !this.file_preview_render_markdown;
+                                this.preview_scroll_handle.set_offset(point(px(0.), px(0.)));
+                                cx.notify();
+                            });
+                        })
+                    },
+                    on_close_file_preview: {
+                        let e = entity.clone();
+                        Rc::new(move |_, cx| {
+                            e.update(cx, |this, cx| {
+                                this.close_file_preview(cx);
+                            });
+                        })
+                    },
+                    on_retry_file_preview: {
+                        let e = entity.clone();
+                        Rc::new(move |path, _, cx| {
+                            e.update(cx, |this, cx| {
+                                this.diff_surface = DiffTabSurface::FilePreview;
+                                this.request_workspace_file_preview(path, None);
+                                cx.notify();
+                            });
+                        })
+                    },
                     on_compact_session: {
                         let e = entity.clone();
                         Rc::new(move |session_id, _, cx| {
@@ -3358,6 +3604,19 @@ impl Render for CockpitView {
                                 }
                                 this.request_session_tree(session_id);
                                 cx.notify();
+                            });
+                        })
+                    },
+                    on_toggle_tree_error_details: {
+                        let e = entity.clone();
+                        Rc::new(move |_, cx| {
+                            e.update(cx, |this, cx| {
+                                if let Some(sid) = this.state.active_session_id.clone() {
+                                    if !this.session_tree_error_details_open.remove(&sid) {
+                                        this.session_tree_error_details_open.insert(sid);
+                                    }
+                                    cx.notify();
+                                }
                             });
                         })
                     },
@@ -3429,8 +3688,9 @@ impl Render for CockpitView {
         let layout_key = ((self.sidebar_visible as usize) << 2)
             | ((self.inspector_visible as usize) << 1)
             | (self.inspector_expanded as usize);
-        let mut split =
-            h_resizable(("amazme-cockpit-split", layout_key)).with_state(&self.resizable_state);
+        let mut split = h_resizable(("amazme-cockpit-split", layout_key))
+            .with_state(&self.resizable_state)
+            .with_handle_appearance(cockpit_splitter_appearance(p));
         if let Some(sidebar) = sidebar_el {
             split = split.child(
                 resizable_panel()

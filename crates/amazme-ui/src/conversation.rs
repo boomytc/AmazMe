@@ -1,14 +1,16 @@
-//! Conversation timeline, product-grade empty-state onboarding, read-only tool call grouping,
-//! resolution-synced inline approval cards, hover message actions, and actionable error banners.
+//! Conversation timeline, product-grade empty-state onboarding, turn-level tool activity grouping,
+//! optimistic sending/waiting feedback, floating scroll navigation, resolution-synced inline
+//! approval cards, hover message actions, and actionable error banners.
 
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use amazme_core::{
     ApprovalOutcome, ApprovalRequest, DiffFile, DiffLineKind, DiscoveredHarness,
-    HarnessCapabilities, HarnessKind, HarnessProtocol, NoticeLevel, PromptMode, ProviderSummary,
-    ResolvedLocale, SandboxAuditInfo, SandboxEnforcement, SessionErrorBanner, SessionState,
-    TimelineEntry, TimelineEntryKind, ToolCallState, ToolCallStatus, ToolKind,
+    HarnessCapabilities, HarnessKind, HarnessProtocol, HistoricalSessionEntry, NoticeLevel,
+    PromptMode, ProviderSummary, ResolvedLocale, SandboxAuditInfo, SandboxEnforcement,
+    SessionErrorBanner, SessionId, SessionState, SessionStatus, TimelineEntry, TimelineEntryKind,
+    ToolCallState, ToolCallStatus, ToolKind,
 };
 use chrono::Local;
 use gpui_kit::component::{
@@ -24,10 +26,16 @@ use gpui_kit::*;
 
 use crate::commands::{SettingsTab, UiArgCallback, UiCallback};
 use crate::i18n::{
-    LocaleTable, format_char_count, format_more_diff_lines, format_readonly_tool_group, strings,
-    subagent_status_label,
+    LocaleTable, format_char_count, format_more_diff_lines, strings, subagent_status_label,
 };
-use crate::theme::{CockpitPalette, MONO_FONT_FAMILY, harness_badge_colors, harness_short_label};
+use crate::theme::{
+    CockpitPalette, FONT_SIZE_BODY, FONT_SIZE_CODE, FONT_SIZE_HEADING, FONT_SIZE_META,
+    FONT_SIZE_TITLE, FONT_SIZE_UI, MONO_FONT_FAMILY, harness_badge_colors, harness_short_label,
+};
+use crate::timeline_grouping::{
+    TimelineGroupItem, TurnActivityGroup, format_turn_activity_summary, group_turn_activities,
+    humanize_tool_action,
+};
 
 const MAX_INLINE_DIFF_LINES: usize = 14;
 
@@ -84,76 +92,81 @@ pub fn classify_error_cta(banner: &SessionErrorBanner) -> Option<ErrorCtaAction>
     None
 }
 
-/// Renderable item produced by collapsing consecutive completed read-only tool calls.
-#[derive(Debug)]
-pub enum TimelineRenderItem<'a> {
-    Single(usize, &'a TimelineEntry),
-    ReadOnlyGroup {
-        group_id: String,
-        entries: Vec<(usize, &'a TimelineEntry, &'a ToolCallState)>,
-        read_count: usize,
-        search_count: usize,
-    },
+/// Bilingual inline copy helper local to the Conversation module.
+fn loc(locale: ResolvedLocale, zh: &'static str, en: &'static str) -> &'static str {
+    match locale {
+        ResolvedLocale::ZhCn => zh,
+        ResolvedLocale::EnUs => en,
+    }
 }
 
-fn is_collapsible_readonly_tool(entry: &TimelineEntry) -> Option<&ToolCallState> {
-    if let TimelineEntryKind::ToolCall(tc) = &entry.kind
-        && matches!(tc.kind, ToolKind::Read | ToolKind::Search)
-        && tc.status == ToolCallStatus::Completed
-        && !tc.is_error
-        && tc.diff.is_none()
-    {
-        return Some(tc);
+/// Return `true` when the active session is waiting for the model to begin producing visible prose
+/// (e.g. right after optimistic send, between tool calls, or before the first assistant token).
+pub fn should_show_waiting_card(session: &SessionState) -> bool {
+    if session.summary.status != SessionStatus::Streaming {
+        return false;
     }
-    None
+    let last_visible = session
+        .entries
+        .iter()
+        .rev()
+        .find(|entry| should_render_timeline_entry(entry));
+    !matches!(
+        last_visible.map(|entry| &entry.kind),
+        Some(TimelineEntryKind::AssistantMessage {
+            text,
+            is_streaming: true,
+            ..
+        }) if !text.trim().is_empty()
+    )
 }
 
-/// Group consecutive completed read-only (`Read` / `Search`) tool calls of length >= 2
-/// into a single collapsible summary item so file edits and failures remain prominent.
-pub fn group_timeline_entries<'a>(
-    visible: &[(usize, &'a TimelineEntry)],
-) -> Vec<TimelineRenderItem<'a>> {
-    let mut out = Vec::with_capacity(visible.len());
-    let mut i = 0usize;
-    while i < visible.len() {
-        if is_collapsible_readonly_tool(visible[i].1).is_some() {
-            let start = i;
-            let mut run = Vec::new();
-            let mut read_count = 0usize;
-            let mut search_count = 0usize;
-            while i < visible.len() {
-                if let Some(tc) = is_collapsible_readonly_tool(visible[i].1) {
-                    match tc.kind {
-                        ToolKind::Read => read_count += 1,
-                        ToolKind::Search => search_count += 1,
-                        _ => {}
-                    }
-                    run.push((visible[i].0, visible[i].1, tc));
-                    i += 1;
-                } else {
-                    break;
-                }
+/// Collect direct-child indices of all [`TimelineEntryKind::UserMessage`] items in the grouped
+/// timeline so floating Prev/Next navigation aligns 1:1 with `ScrollHandle::scroll_to_top_of_item`.
+pub fn collect_user_timeline_item_indices(entries: &[TimelineEntry]) -> Vec<usize> {
+    let visible: Vec<(usize, &TimelineEntry)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| should_render_timeline_entry(entry))
+        .collect();
+    group_turn_activities(&visible)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(item_idx, item)| match item {
+            TimelineGroupItem::Single(_, entry)
+                if matches!(entry.kind, TimelineEntryKind::UserMessage { .. }) =>
+            {
+                Some(item_idx)
             }
-            if run.len() >= 2 {
-                let group_id = format!("ro-group-{}", visible[start].1.id);
-                out.push(TimelineRenderItem::ReadOnlyGroup {
-                    group_id,
-                    entries: run,
-                    read_count,
-                    search_count,
-                });
-            } else {
-                out.push(TimelineRenderItem::Single(
-                    visible[start].0,
-                    visible[start].1,
-                ));
-            }
-        } else {
-            out.push(TimelineRenderItem::Single(visible[i].0, visible[i].1));
-            i += 1;
-        }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Compute the target direct-child item index when jumping to the previous (`delta < 0`) or next
+/// (`delta > 0`) user message relative to `current_top_item`.
+pub fn next_user_message_item_index(
+    user_indices: &[usize],
+    current_top_item: usize,
+    delta: isize,
+) -> Option<usize> {
+    if user_indices.is_empty() {
+        return None;
     }
-    out
+    if delta < 0 {
+        user_indices
+            .iter()
+            .rev()
+            .copied()
+            .find(|&idx| idx < current_top_item)
+            .or_else(|| user_indices.first().copied())
+    } else {
+        user_indices
+            .iter()
+            .copied()
+            .find(|&idx| idx > current_top_item)
+            .or_else(|| user_indices.last().copied())
+    }
 }
 
 /// Props rendered by [`render_conversation`].
@@ -162,8 +175,14 @@ pub struct ConversationProps<'a> {
     pub session: Option<&'a SessionState>,
     pub active_capabilities: HarnessCapabilities,
     pub has_workspace: bool,
+    pub selected_new_harness: &'a HarnessKind,
     pub discovered_harnesses: &'a [DiscoveredHarness],
     pub providers: &'a [ProviderSummary],
+    pub creating_session_harness: Option<&'a HarnessKind>,
+    pub creation_error: Option<&'a (HarnessKind, String)>,
+    pub resuming_session: Option<(&'a SessionId, &'a str)>,
+    pub resume_error: Option<&'a (HistoricalSessionEntry, String)>,
+    pub is_near_bottom: bool,
     pub scroll_handle: &'a ScrollHandle,
     pub expanded_tools: &'a HashSet<String>,
     pub expanded_tool_groups: &'a HashSet<String>,
@@ -189,6 +208,11 @@ pub struct ConversationHandlers {
     pub on_fork_entry: UiArgCallback<String>,
     pub on_dismiss_error: UiCallback,
     pub on_error_cta: UiArgCallback<ErrorCtaAction>,
+    pub on_abort_session: UiCallback,
+    pub on_retry_resume_session: UiArgCallback<HistoricalSessionEntry>,
+    pub on_dismiss_lifecycle_error: UiCallback,
+    pub on_jump_user_message: UiArgCallback<isize>,
+    pub on_scroll_to_bottom: UiCallback,
 }
 
 /// Extract a concise, single-line argument summary from a tool call's JSON `raw_input`.
@@ -268,6 +292,26 @@ pub fn render_conversation(
 
     let error_banner = session.error_banner.clone();
     let is_compacting = session.is_compacting;
+    let resuming_title = props.resuming_session.map(|(_, title)| title.to_owned());
+    let resume_error = props.resume_error.cloned();
+
+    let visible_entries: Vec<(usize, &TimelineEntry)> = session
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| should_render_timeline_entry(entry))
+        .collect();
+    let show_waiting = should_show_waiting_card(session);
+    let user_msg_count = visible_entries
+        .iter()
+        .filter(|(_, entry)| matches!(entry.kind, TimelineEntryKind::UserMessage { .. }))
+        .count();
+    let show_floating_nav =
+        !visible_entries.is_empty() && (user_msg_count >= 2 || !props.is_near_bottom);
+
+    let on_jump_prev = Rc::clone(&handlers.on_jump_user_message);
+    let on_jump_next = Rc::clone(&handlers.on_jump_user_message);
+    let on_scroll_bottom = Rc::clone(&handlers.on_scroll_to_bottom);
 
     v_flex()
         .size_full()
@@ -295,14 +339,14 @@ pub fn render_conversation(
                             .min_w_0()
                             .child(
                                 Icon::new(IconName::CircleAlert)
-                                    .xsmall()
+                                    .small()
                                     .text_color(p.danger_fg),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_xs()
+                                    .text_size(px(FONT_SIZE_UI))
                                     .text_color(p.danger_fg)
                                     .child(banner.message),
                             ),
@@ -324,7 +368,8 @@ pub fn render_conversation(
                                 row.child(
                                     Button::new("error-banner-cta")
                                         .secondary()
-                                        .xsmall()
+                                        .small()
+                                        .compact()
                                         .label(label)
                                         .on_click(move |_, window, cx| {
                                             on_cta(action, window, cx);
@@ -334,7 +379,8 @@ pub fn render_conversation(
                             .child(
                                 Button::new("error-banner-dismiss")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
+                                    .compact()
                                     .icon(Icon::new(IconName::Close))
                                     .on_click(move |_, window, cx| {
                                         on_dismiss(window, cx);
@@ -343,11 +389,27 @@ pub fn render_conversation(
                     ),
             )
         })
-        .when(is_compacting, |this| {
+        .when_some(resuming_title, |this, title| {
+            let label = match props.locale {
+                ResolvedLocale::ZhCn => {
+                    if title.trim().is_empty() {
+                        "正在加载历史会话…".to_owned()
+                    } else {
+                        format!("正在加载历史会话「{title}」…")
+                    }
+                }
+                ResolvedLocale::EnUs => {
+                    if title.trim().is_empty() {
+                        "Loading historical session…".to_owned()
+                    } else {
+                        format!("Loading historical session \"{title}\"…")
+                    }
+                }
+            };
             this.child(
                 h_flex()
                     .px_4()
-                    .py_1p5()
+                    .py_2()
                     .gap_2()
                     .items_center()
                     .bg(p.accent_soft)
@@ -360,30 +422,124 @@ pub fn render_conversation(
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(FONT_SIZE_UI))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.accent)
+                            .child(label),
+                    ),
+            )
+        })
+        .when_some(resume_error, |this, (entry, msg)| {
+            let on_retry = Rc::clone(&handlers.on_retry_resume_session);
+            let on_dismiss = Rc::clone(&handlers.on_dismiss_lifecycle_error);
+            let header = match props.locale {
+                ResolvedLocale::ZhCn => format!("历史会话恢复失败（{}）：{msg}", entry.title),
+                ResolvedLocale::EnUs => {
+                    format!("Failed to resume session ({}): {msg}", entry.title)
+                }
+            };
+            this.child(
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .bg(p.danger_bg)
+                    .border_b_1()
+                    .border_color(p.danger_border)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                Icon::new(IconName::CircleAlert)
+                                    .xsmall()
+                                    .text_color(p.danger_fg),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(FONT_SIZE_UI))
+                                    .text_color(p.danger_fg)
+                                    .child(header),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .child(
+                                Button::new("conv-resume-err-retry")
+                                    .secondary()
+                                    .xsmall()
+                                    .compact()
+                                    .icon(Icon::new(IconName::RotateCw))
+                                    .label(t.common_retry)
+                                    .on_click(move |_, window, cx| {
+                                        on_retry(entry.clone(), window, cx);
+                                    }),
+                            )
+                            .child(
+                                Button::new("conv-resume-err-dismiss")
+                                    .ghost()
+                                    .xsmall()
+                                    .compact()
+                                    .icon(Icon::new(IconName::Close))
+                                    .on_click(move |_, window, cx| {
+                                        on_dismiss(window, cx);
+                                    }),
+                            ),
+                    ),
+            )
+        })
+        .when(is_compacting, |this| {
+            this.child(
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .gap_2()
+                    .items_center()
+                    .bg(p.accent_soft)
+                    .border_b_1()
+                    .border_color(p.accent_border)
+                    .child(
+                        Icon::new(IconName::LoaderCircle)
+                            .xsmall()
+                            .text_color(p.accent),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_UI))
                             .text_color(p.accent)
                             .child(t.conv_compacting),
                     ),
             )
         })
         .child(
+            // Outer relative wrapper pins scrollbar + floating navigation bar to the viewport
             div()
-                .id("conversation-timeline-scroll")
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(props.scroll_handle)
-                .vertical_scrollbar(props.scroll_handle)
+                .overflow_hidden()
                 .child({
-                    let visible_entries: Vec<(usize, &TimelineEntry)> = session
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, entry)| should_render_timeline_entry(entry))
-                        .collect();
-                    if visible_entries.is_empty() {
-                        render_empty_session_hint(session, props.locale, p).into_any_element()
+                    if visible_entries.is_empty() && !show_waiting {
+                        div()
+                            .id("conversation-timeline-scroll")
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .overflow_y_scroll()
+                            .track_scroll(props.scroll_handle)
+                            .child(render_empty_session_hint(session, props.locale, p))
+                            .into_any_element()
                     } else {
                         // Track preceding user message text for assistant Retry action
                         let mut preceding_user_text: Vec<Option<String>> =
@@ -396,46 +552,226 @@ pub fn render_conversation(
                             preceding_user_text.push(last_user.clone());
                         }
 
-                        let grouped = group_timeline_entries(&visible_entries);
-                        v_flex()
-                            .w_full()
-                            .max_w(px(860.))
-                            .mx_auto()
-                            .px_5()
-                            .py_4()
-                            .gap_3()
-                            .children(grouped.into_iter().enumerate().map(|(g_idx, item)| {
-                                match item {
-                                    TimelineRenderItem::Single(idx, entry) => {
+                        let grouped = group_turn_activities(&visible_entries);
+                        let children: Vec<AnyElement> = grouped
+                            .into_iter()
+                            .enumerate()
+                            .map(|(g_idx, item)| {
+                                let inner = match item {
+                                    TimelineGroupItem::Single(idx, entry) => {
                                         let retry_src =
                                             preceding_user_text.get(idx).cloned().flatten();
                                         render_timeline_entry(
                                             idx, entry, retry_src, &props, p, &handlers,
                                         )
                                     }
-                                    TimelineRenderItem::ReadOnlyGroup {
-                                        group_id,
-                                        entries,
-                                        read_count,
-                                        search_count,
-                                    } => render_readonly_tool_group(
-                                        g_idx,
-                                        group_id,
-                                        entries,
-                                        read_count,
-                                        search_count,
-                                        &props,
+                                    TimelineGroupItem::ActivityGroup(group) => {
+                                        render_turn_activity_group(
+                                            g_idx, group, &props, p, &handlers,
+                                        )
+                                        .into_any_element()
+                                    }
+                                };
+                                // Direct child of the `.track_scroll` container so `scroll_to_top_of_item(g_idx)` aligns 1:1
+                                div()
+                                    .w_full()
+                                    .max_w(px(860.))
+                                    .flex_shrink_0()
+                                    .child(inner)
+                                    .into_any_element()
+                            })
+                            .collect();
+
+                        div()
+                            .id("conversation-timeline-scroll")
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .px_5()
+                            .pt_4()
+                            .pb_12()
+                            .gap_3()
+                            .overflow_y_scroll()
+                            .track_scroll(props.scroll_handle)
+                            .children(children)
+                            .when(show_waiting, |el| {
+                                el.child(div().w_full().max_w(px(860.)).flex_shrink_0().child(
+                                    render_waiting_response_card(
+                                        session,
+                                        props.locale,
                                         p,
-                                        &handlers,
-                                    )
-                                    .into_any_element(),
-                                }
-                            }))
+                                        &handlers.on_abort_session,
+                                    ),
+                                ))
+                            })
                             .into_any_element()
                     }
+                })
+                .vertical_scrollbar(props.scroll_handle)
+                .when(show_floating_nav, |viewport| {
+                    let prev_tip = loc(props.locale, "上一条用户消息", "Previous user message");
+                    let next_tip = loc(props.locale, "下一条用户消息", "Next user message");
+                    let bottom_tip =
+                        loc(props.locale, "回到底部 / 最新", "Jump to bottom / latest");
+                    let bottom_label = loc(props.locale, "回到底部", "Latest");
+                    let highlight_bottom = !props.is_near_bottom;
+
+                    viewport.child(
+                        h_flex()
+                            .absolute()
+                            .right_4()
+                            .bottom_3()
+                            .items_center()
+                            .gap_1()
+                            .px_1p5()
+                            .py_1()
+                            .rounded_full()
+                            .bg(p.card_bg)
+                            .border_1()
+                            .border_color(if highlight_bottom {
+                                p.accent_border
+                            } else {
+                                p.border_strong
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .when(user_msg_count >= 2, |bar| {
+                                bar.child(
+                                    Button::new("conv-nav-prev-user")
+                                        .ghost()
+                                        .xsmall()
+                                        .compact()
+                                        .icon(Icon::new(IconName::ChevronUp))
+                                        .tooltip(prev_tip)
+                                        .on_click(move |_, window, cx| {
+                                            on_jump_prev(-1, window, cx);
+                                        }),
+                                )
+                                .child(
+                                    Button::new("conv-nav-next-user")
+                                        .ghost()
+                                        .xsmall()
+                                        .compact()
+                                        .icon(Icon::new(IconName::ChevronDown))
+                                        .tooltip(next_tip)
+                                        .on_click(move |_, window, cx| {
+                                            on_jump_next(1, window, cx);
+                                        }),
+                                )
+                                .child(div().w(px(1.)).h(px(14.)).bg(p.border))
+                            })
+                            .child({
+                                let btn = Button::new("conv-nav-bottom")
+                                    .xsmall()
+                                    .compact()
+                                    .icon(Icon::new(IconName::ArrowDown))
+                                    .tooltip(bottom_tip)
+                                    .when(highlight_bottom, |b| b.label(bottom_label))
+                                    .on_click(move |_, window, cx| {
+                                        on_scroll_bottom(window, cx);
+                                    });
+                                if highlight_bottom {
+                                    btn.secondary()
+                                } else {
+                                    btn.ghost()
+                                }
+                            }),
+                    )
                 }),
         )
         .into_any_element()
+}
+
+fn render_waiting_response_card(
+    session: &SessionState,
+    locale: ResolvedLocale,
+    p: &CockpitPalette,
+    on_abort: &UiCallback,
+) -> impl IntoElement {
+    let t = strings(locale);
+    let on_abort_click = Rc::clone(on_abort);
+    let model_caption = session
+        .summary
+        .model_id
+        .clone()
+        .unwrap_or_else(|| harness_short_label(&session.summary.harness));
+
+    h_flex()
+        .w_full()
+        .px_3p5()
+        .py_2p5()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .rounded_lg()
+        .bg(p.card_bg)
+        .border_1()
+        .border_color(p.accent_border)
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2p5()
+                .min_w_0()
+                .flex_1()
+                .child(
+                    div()
+                        .size(px(26.))
+                        .rounded_full()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(p.streaming_soft)
+                        .child(
+                            Icon::new(IconName::LoaderCircle)
+                                .xsmall()
+                                .text_color(p.streaming),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_size(px(FONT_SIZE_UI))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.fg)
+                                .child(loc(
+                                    locale,
+                                    "正在思考 / 等待响应…",
+                                    "Thinking / waiting for response…",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(FONT_SIZE_META))
+                                .text_color(p.fg_muted)
+                                .child(match locale {
+                                    ResolvedLocale::ZhCn => {
+                                        format!("{model_caption} 正在处理你的请求")
+                                    }
+                                    ResolvedLocale::EnUs => {
+                                        format!("{model_caption} is working on your request")
+                                    }
+                                }),
+                        ),
+                ),
+        )
+        .child(
+            Button::new("conv-waiting-stop")
+                .danger()
+                .small()
+                .compact()
+                .icon(Icon::new(IconName::Square))
+                .label(t.composer_stop)
+                .on_click(move |_, window, cx| {
+                    on_abort_click(window, cx);
+                }),
+        )
 }
 
 fn render_empty_cockpit(
@@ -448,6 +784,8 @@ fn render_empty_cockpit(
     let any_harness_ready = discovered.iter().any(|h| h.available);
     let any_provider_ready =
         props.providers.is_empty() || props.providers.iter().any(|prov| prov.configured);
+    let is_lifecycle_busy =
+        props.creating_session_harness.is_some() || props.resuming_session.is_some();
 
     let mut default_cards: Vec<(HarnessKind, String, String)> = vec![
         (
@@ -481,6 +819,9 @@ fn render_empty_cockpit(
     let on_open_palette = Rc::clone(&handlers.on_open_palette);
     let on_settings_harness = Rc::clone(&handlers.on_open_settings);
     let on_settings_provider = Rc::clone(&handlers.on_open_settings);
+    let on_quick_start = Rc::clone(&handlers.on_create_session);
+    let primary_harness = props.selected_new_harness.clone();
+    let primary_harness_label = harness_short_label(&primary_harness);
 
     v_flex()
         .size_full()
@@ -491,69 +832,422 @@ fn render_empty_cockpit(
         .child(
             v_flex()
                 .w_full()
-                .max_w(px(640.))
+                .max_w(px(680.))
                 .gap_5()
                 .child(
                     v_flex()
                         .gap_1p5()
                         .child(
                             div()
-                                .text_lg()
+                                .text_size(px(FONT_SIZE_TITLE + 4.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.fg)
                                 .child(t.conv_welcome_title),
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(FONT_SIZE_BODY))
                                 .text_color(p.fg_secondary)
                                 .child(t.conv_welcome_subtitle),
                         ),
                 )
-                .when(!props.has_workspace, |col| {
+                .when_some(props.creating_session_harness, |col, kind| {
+                    let h_name = harness_short_label(kind);
                     col.child(
                         h_flex()
-                            .p_4()
+                            .p_3p5()
+                            .gap_2p5()
+                            .items_center()
                             .rounded_lg()
-                            .bg(p.card_bg)
+                            .bg(p.accent_soft)
                             .border_1()
                             .border_color(p.accent_border)
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
+                            .child(
+                                Icon::new(IconName::LoaderCircle)
+                                    .small()
+                                    .text_color(p.accent),
+                            )
                             .child(
                                 v_flex()
                                     .gap_0p5()
                                     .child(
                                         div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(px(FONT_SIZE_UI))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.fg)
-                                            .child(t.conv_open_project_cta),
+                                            .child(match props.locale {
+                                                ResolvedLocale::ZhCn => {
+                                                    format!("正在启动 {h_name} 会话…")
+                                                }
+                                                ResolvedLocale::EnUs => {
+                                                    format!("Starting {h_name} session…")
+                                                }
+                                            }),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(p.fg_muted)
-                                            .child(t.conv_open_project_desc),
+                                            .text_size(px(FONT_SIZE_META))
+                                            .text_color(p.fg_secondary)
+                                            .child(loc(
+                                                props.locale,
+                                                "正在初始化后端运行时与模型连接，请稍候",
+                                                "Initializing harness runtime and model connection…",
+                                            )),
+                                    ),
+                            ),
+                    )
+                })
+                .when_some(props.resuming_session, |col, (_, title)| {
+                    col.child(
+                        h_flex()
+                            .p_3p5()
+                            .gap_2p5()
+                            .items_center()
+                            .rounded_lg()
+                            .bg(p.accent_soft)
+                            .border_1()
+                            .border_color(p.accent_border)
+                            .child(
+                                Icon::new(IconName::LoaderCircle)
+                                    .small()
+                                    .text_color(p.accent),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_SIZE_UI))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.fg)
+                                            .child(match props.locale {
+                                                ResolvedLocale::ZhCn => {
+                                                    format!("正在恢复历史会话「{title}」…")
+                                                }
+                                                ResolvedLocale::EnUs => {
+                                                    format!(
+                                                        "Resuming historical session \"{title}\"…"
+                                                    )
+                                                }
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_SIZE_META))
+                                            .text_color(p.fg_secondary)
+                                            .child(loc(
+                                                props.locale,
+                                                "正在重建对话上下文与分支记录",
+                                                "Restoring conversation history and context",
+                                            )),
+                                    ),
+                            ),
+                    )
+                })
+                .when_some(props.creation_error, |col, (kind, err_msg)| {
+                    let retry_kind = kind.clone();
+                    let on_retry = Rc::clone(&handlers.on_create_session);
+                    let on_dismiss = Rc::clone(&handlers.on_dismiss_lifecycle_error);
+                    let h_name = harness_short_label(kind);
+                    col.child(
+                        v_flex()
+                            .p_3p5()
+                            .gap_2()
+                            .rounded_lg()
+                            .bg(p.danger_bg)
+                            .border_1()
+                            .border_color(p.danger_border)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                Icon::new(IconName::CircleAlert)
+                                                    .small()
+                                                    .text_color(p.danger_fg),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_SIZE_UI))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.danger_fg)
+                                                    .child(match props.locale {
+                                                        ResolvedLocale::ZhCn => {
+                                                            format!("启动 {h_name} 会话失败")
+                                                        }
+                                                        ResolvedLocale::EnUs => {
+                                                            format!(
+                                                                "Failed to start {h_name} session"
+                                                            )
+                                                        }
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .child(
+                                                Button::new("welcome-create-err-retry")
+                                                    .secondary()
+                                                    .small()
+                                                    .compact()
+                                                    .icon(Icon::new(IconName::RotateCw))
+                                                    .label(t.common_retry)
+                                                    .on_click(move |_, window, cx| {
+                                                        on_retry(retry_kind.clone(), window, cx);
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new("welcome-create-err-dismiss")
+                                                    .ghost()
+                                                    .small()
+                                                    .compact()
+                                                    .icon(Icon::new(IconName::Close))
+                                                    .on_click(move |_, window, cx| {
+                                                        on_dismiss(window, cx);
+                                                    }),
+                                            ),
                                     ),
                             )
                             .child(
-                                Button::new("welcome-open-folder-btn")
-                                    .primary()
-                                    .small()
-                                    .icon(Icon::new(IconName::FolderOpen))
-                                    .label(t.conv_open_project_cta)
-                                    .on_click(move |_, window, cx| {
-                                        on_pick_folder(window, cx);
-                                    }),
+                                div()
+                                    .text_size(px(FONT_SIZE_META))
+                                    .text_color(p.fg_secondary)
+                                    .child(err_msg.clone()),
                             ),
                     )
+                })
+                .when_some(props.resume_error, |col, (entry, err_msg)| {
+                    let retry_entry = entry.clone();
+                    let on_retry = Rc::clone(&handlers.on_retry_resume_session);
+                    let on_dismiss = Rc::clone(&handlers.on_dismiss_lifecycle_error);
+                    col.child(
+                        v_flex()
+                            .p_3p5()
+                            .gap_2()
+                            .rounded_lg()
+                            .bg(p.danger_bg)
+                            .border_1()
+                            .border_color(p.danger_border)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                Icon::new(IconName::CircleAlert)
+                                                    .small()
+                                                    .text_color(p.danger_fg),
+                                            )
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(px(FONT_SIZE_UI))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.danger_fg)
+                                                    .child(match props.locale {
+                                                        ResolvedLocale::ZhCn => {
+                                                            format!(
+                                                                "恢复历史会话失败 · {}",
+                                                                entry.title
+                                                            )
+                                                        }
+                                                        ResolvedLocale::EnUs => {
+                                                            format!(
+                                                                "Failed to resume session · {}",
+                                                                entry.title
+                                                            )
+                                                        }
+                                                    }),
+                                            ),
+                                    )
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .flex_shrink_0()
+                                            .child(
+                                                Button::new("welcome-resume-err-retry")
+                                                    .secondary()
+                                                    .small()
+                                                    .compact()
+                                                    .icon(Icon::new(IconName::RotateCw))
+                                                    .label(t.common_retry)
+                                                    .on_click(move |_, window, cx| {
+                                                        on_retry(retry_entry.clone(), window, cx);
+                                                    }),
+                                            )
+                                            .child(
+                                                Button::new("welcome-resume-err-dismiss")
+                                                    .ghost()
+                                                    .small()
+                                                    .compact()
+                                                    .icon(Icon::new(IconName::Close))
+                                                    .on_click(move |_, window, cx| {
+                                                        on_dismiss(window, cx);
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(FONT_SIZE_META))
+                                    .text_color(p.fg_secondary)
+                                    .child(err_msg.clone()),
+                            ),
+                    )
+                })
+                .child(if !props.has_workspace {
+                    // Step-1 primary CTA: Open workspace folder
+                    h_flex()
+                        .p_4()
+                        .rounded_lg()
+                        .bg(p.card_bg)
+                        .border_1()
+                        .border_color(p.accent_border)
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_SIZE_HEADING))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.fg)
+                                        .child(t.conv_open_project_cta),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_SIZE_UI))
+                                        .text_color(p.fg_secondary)
+                                        .child(t.conv_open_project_desc),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .id("welcome-open-folder-btn")
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_1p5()
+                                .px_3p5()
+                                .py_2()
+                                .rounded_md()
+                                .bg(p.primary_btn_bg)
+                                .hover(|s| s.bg(p.primary_btn_hover_bg))
+                                .text_size(px(FONT_SIZE_UI))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.primary_btn_fg)
+                                .on_click(move |_, window, cx| {
+                                    on_pick_folder(window, cx);
+                                })
+                                .child(
+                                    Icon::new(IconName::FolderOpen)
+                                        .small()
+                                        .text_color(p.primary_btn_fg),
+                                )
+                                .child(t.conv_open_project_cta),
+                        )
+                        .into_any_element()
+                } else {
+                    // Workspace ready: clear 1-click primary CTA to launch a session
+                    h_flex()
+                        .p_4()
+                        .rounded_lg()
+                        .bg(p.card_bg)
+                        .border_1()
+                        .border_color(p.accent_border)
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_SIZE_HEADING))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.fg)
+                                        .child(loc(
+                                            props.locale,
+                                            "立即开始一个新会话",
+                                            "Start a new coding session",
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(FONT_SIZE_UI))
+                                        .text_color(p.fg_secondary)
+                                        .child(loc(
+                                            props.locale,
+                                            "选择下方任意代理引擎，或直接在底部输入框键入任务后回车启动。",
+                                            "Pick any agent harness below, or type directly in the composer to launch.",
+                                        )),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .id("welcome-quick-start-btn")
+                                .cursor_pointer()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_1p5()
+                                .px_3p5()
+                                .py_2()
+                                .rounded_md()
+                                .bg(p.primary_btn_bg)
+                                .hover(|s| s.bg(p.primary_btn_hover_bg))
+                                .text_size(px(FONT_SIZE_UI))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.primary_btn_fg)
+                                .when(!is_lifecycle_busy, |btn| {
+                                    let kind = primary_harness.clone();
+                                    btn.on_click(move |_, window, cx| {
+                                        on_quick_start(kind.clone(), window, cx);
+                                    })
+                                })
+                                .child(
+                                    Icon::new(if is_lifecycle_busy {
+                                        IconName::LoaderCircle
+                                    } else {
+                                        IconName::Plus
+                                    })
+                                    .small()
+                                    .text_color(p.primary_btn_fg),
+                                )
+                                .child(match props.locale {
+                                    ResolvedLocale::ZhCn => {
+                                        format!("新建 {primary_harness_label} 会话")
+                                    }
+                                    ResolvedLocale::EnUs => {
+                                        format!("New {primary_harness_label} Session")
+                                    }
+                                }),
+                        )
+                        .into_any_element()
                 })
                 .when(!any_harness_ready || !any_provider_ready, |col| {
                     col.child(
                         v_flex()
-                            .p_3()
+                            .p_3p5()
                             .gap_2()
                             .rounded_lg()
                             .bg(p.approval_bg)
@@ -565,12 +1259,12 @@ fn render_empty_cockpit(
                                     .gap_1p5()
                                     .child(
                                         Icon::new(IconName::TriangleAlert)
-                                            .xsmall()
+                                            .small()
                                             .text_color(p.approval_fg),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(FONT_SIZE_UI))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.approval_fg)
                                             .child(t.conv_setup_needed_title),
@@ -586,14 +1280,14 @@ fn render_empty_cockpit(
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .text_xs()
+                                                .text_size(px(FONT_SIZE_UI))
                                                 .text_color(p.fg_secondary)
                                                 .child(t.conv_setup_no_harness),
                                         )
                                         .child(
                                             Button::new("welcome-setup-harness")
                                                 .secondary()
-                                                .xsmall()
+                                                .small()
                                                 .label(t.conv_open_harness_settings)
                                                 .on_click(move |_, window, cx| {
                                                     cb(SettingsTab::Harnesses, window, cx);
@@ -611,14 +1305,14 @@ fn render_empty_cockpit(
                                         .child(
                                             div()
                                                 .flex_1()
-                                                .text_xs()
+                                                .text_size(px(FONT_SIZE_UI))
                                                 .text_color(p.fg_secondary)
                                                 .child(t.conv_setup_no_provider),
                                         )
                                         .child(
                                             Button::new("welcome-setup-provider")
                                                 .secondary()
-                                                .xsmall()
+                                                .small()
                                                 .label(t.conv_open_provider_settings)
                                                 .on_click(move |_, window, cx| {
                                                     cb(SettingsTab::ProvidersModels, window, cx);
@@ -630,12 +1324,14 @@ fn render_empty_cockpit(
                 })
                 .child(
                     h_flex()
-                        .gap_2p5()
+                        .gap_3()
                         .children(default_cards.into_iter().enumerate().map(
                             |(idx, (kind, title, desc))| {
                                 let detected = discovered.iter().find(|h| h.kind == kind);
                                 let available = detected.is_some_and(|h| h.available);
                                 let version = detected.and_then(|h| h.version.clone());
+                                let is_starting_this =
+                                    props.creating_session_harness == Some(&kind);
                                 let (h_bg, h_fg, h_border) = harness_badge_colors(&kind, p);
                                 let short_label = harness_short_label(&kind);
                                 let on_create = Rc::clone(&handlers.on_create_session);
@@ -644,15 +1340,21 @@ fn render_empty_cockpit(
                                     .id(("welcome-harness-card", idx))
                                     .cursor_pointer()
                                     .flex_1()
-                                    .p_3()
+                                    .p_3p5()
                                     .gap_2()
                                     .rounded_lg()
                                     .bg(p.card_bg)
                                     .border_1()
-                                    .border_color(p.border)
+                                    .border_color(if is_starting_this {
+                                        p.accent_border
+                                    } else {
+                                        p.border
+                                    })
                                     .hover(|s| s.bg(p.card_hover_bg).border_color(p.border_strong))
-                                    .on_click(move |_, window, cx| {
-                                        on_create(kind.clone(), window, cx);
+                                    .when(!is_lifecycle_busy, |card| {
+                                        card.on_click(move |_, window, cx| {
+                                            on_create(kind.clone(), window, cx);
+                                        })
                                     })
                                     .child(
                                         h_flex()
@@ -660,38 +1362,54 @@ fn render_empty_cockpit(
                                             .justify_between()
                                             .child(
                                                 div()
-                                                    .px_1p5()
-                                                    .py(px(1.))
+                                                    .px_2()
+                                                    .py(px(2.))
                                                     .rounded_sm()
                                                     .bg(h_bg)
                                                     .border_1()
                                                     .border_color(h_border)
-                                                    .text_xs()
+                                                    .text_size(px(FONT_SIZE_META))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(h_fg)
                                                     .child(short_label),
                                             )
-                                            .child(div().size(px(7.)).rounded_full().bg(
-                                                if available { p.success_fg } else { p.fg_muted },
-                                            )),
+                                            .child(if is_starting_this {
+                                                Icon::new(IconName::LoaderCircle)
+                                                    .xsmall()
+                                                    .text_color(p.accent)
+                                                    .into_any_element()
+                                            } else {
+                                                div()
+                                                    .size(px(8.))
+                                                    .rounded_full()
+                                                    .bg(if available {
+                                                        p.success_fg
+                                                    } else {
+                                                        p.fg_muted
+                                                    })
+                                                    .into_any_element()
+                                            }),
                                     )
                                     .child(
                                         v_flex()
-                                            .gap_0p5()
+                                            .gap_1()
                                             .child(
                                                 div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_size(px(FONT_SIZE_HEADING))
+                                                    .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(p.fg)
                                                     .child(title),
                                             )
                                             .child(
-                                                div().text_xs().text_color(p.fg_muted).child(desc),
+                                                div()
+                                                    .text_size(px(FONT_SIZE_UI))
+                                                    .text_color(p.fg_secondary)
+                                                    .child(desc),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(FONT_SIZE_META))
                                             .text_color(if available {
                                                 p.success_fg
                                             } else {
@@ -721,7 +1439,8 @@ fn render_empty_cockpit(
                             h_flex()
                                 .items_center()
                                 .gap_3()
-                                .text_xs()
+                                .font_family(MONO_FONT_FAMILY)
+                                .text_size(px(FONT_SIZE_META))
                                 .text_color(p.fg_muted)
                                 .child("⌘N")
                                 .child("⌘/")
@@ -731,7 +1450,7 @@ fn render_empty_cockpit(
                         .child(
                             Button::new("welcome-open-palette")
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .icon(Icon::new(IconName::Search))
                                 .label(format!("{} (⌘K)", t.palette_footer_brand))
                                 .on_click(move |_, window, cx| {
@@ -755,26 +1474,27 @@ fn render_empty_session_hint(
         .mx_auto()
         .py_12()
         .px_6()
-        .gap_2()
+        .gap_2p5()
         .child(
             h_flex()
                 .items_center()
                 .gap_2()
                 .child(
                     div()
-                        .px_1p5()
-                        .py(px(1.))
+                        .px_2()
+                        .py(px(2.))
                         .rounded_sm()
                         .bg(h_bg)
                         .border_1()
                         .border_color(h_border)
-                        .text_xs()
+                        .text_size(px(FONT_SIZE_META))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(h_fg)
                         .child(harness_short_label(&session.summary.harness)),
                 )
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(FONT_SIZE_TITLE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.fg)
                         .child(session.summary.title.clone()),
@@ -782,7 +1502,7 @@ fn render_empty_session_hint(
         )
         .child(
             div()
-                .text_xs()
+                .text_size(px(FONT_SIZE_BODY))
                 .text_color(p.fg_secondary)
                 .child(t.conv_session_ready),
         )
@@ -802,38 +1522,45 @@ fn should_render_timeline_entry(entry: &TimelineEntry) -> bool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn render_readonly_tool_group(
+fn render_turn_activity_group(
     g_idx: usize,
-    group_id: String,
-    entries: Vec<(usize, &TimelineEntry, &ToolCallState)>,
-    read_count: usize,
-    search_count: usize,
+    group: TurnActivityGroup<'_>,
     props: &ConversationProps<'_>,
     p: &CockpitPalette,
     handlers: &ConversationHandlers,
 ) -> impl IntoElement {
-    let expanded = props.expanded_tool_groups.contains(&group_id);
-    let summary = format_readonly_tool_group(read_count, search_count, props.locale);
+    let expanded = props.expanded_tool_groups.contains(&group.group_id);
+    let summary = format_turn_activity_summary(&group.stats, props.locale);
+    let prefix = loc(props.locale, "执行过程：", "Activity: ");
+    let step_count = group.entries.len();
+    let steps_badge = match props.locale {
+        ResolvedLocale::ZhCn => format!("{step_count} 步"),
+        ResolvedLocale::EnUs => format!("{step_count} steps"),
+    };
     let on_toggle = Rc::clone(&handlers.on_toggle_tool_group);
-    let gid = group_id;
+    let gid = group.group_id;
 
     v_flex()
         .w_full()
-        .gap_1()
+        .gap_1p5()
         .child(
             h_flex()
-                .id(("ro-tool-group-hdr", g_idx))
+                .id(("turn-activity-group-hdr", g_idx))
                 .cursor_pointer()
-                .px_2p5()
-                .py_1p5()
+                .px_3()
+                .py_2()
                 .rounded_md()
-                .bg(p.card_bg)
+                .bg(p.code_bg)
                 .border_1()
-                .border_color(p.border_subtle)
+                .border_color(if expanded {
+                    p.border_strong
+                } else {
+                    p.border_subtle
+                })
                 .hover(|s| s.bg(p.card_hover_bg))
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .on_click(move |_, window, cx| {
                     on_toggle(gid.clone(), window, cx);
                 })
@@ -841,6 +1568,8 @@ fn render_readonly_tool_group(
                     h_flex()
                         .items_center()
                         .gap_1p5()
+                        .min_w_0()
+                        .flex_1()
                         .child(
                             Icon::new(if expanded {
                                 IconName::ChevronDown
@@ -850,22 +1579,150 @@ fn render_readonly_tool_group(
                             .xsmall()
                             .text_color(p.fg_muted),
                         )
-                        .child(Icon::new(IconName::Search).xsmall().text_color(p.fg_muted))
-                        .child(div().text_xs().text_color(p.fg_secondary).child(summary)),
+                        .child(
+                            Icon::new(IconName::Settings2)
+                                .xsmall()
+                                .text_color(p.fg_muted),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(FONT_SIZE_UI))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.fg_secondary)
+                                .child(prefix),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(FONT_SIZE_UI))
+                                .text_color(p.fg)
+                                .child(summary),
+                        ),
                 )
                 .child(
-                    Icon::new(IconName::CircleCheck)
-                        .xsmall()
-                        .text_color(p.success_fg),
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .text_size(px(FONT_SIZE_META))
+                                .text_color(p.fg_muted)
+                                .child(steps_badge),
+                        )
+                        .child(
+                            Icon::new(IconName::CircleCheck)
+                                .xsmall()
+                                .text_color(p.success_fg),
+                        ),
                 ),
         )
         .when(expanded, |col| {
             col.child(
-                v_flex().pl_3().gap_1p5().children(
-                    entries
-                        .into_iter()
-                        .map(|(idx, _, tc)| render_tool_call_card(idx, tc, props, p, handlers)),
+                v_flex()
+                    .pl_3()
+                    .ml_1p5()
+                    .border_l_2()
+                    .border_color(p.border_subtle)
+                    .gap_1p5()
+                    .children(group.entries.into_iter().map(|(idx, entry)| {
+                        match &entry.kind {
+                            TimelineEntryKind::ToolCall(tc) => {
+                                render_tool_call_card(idx, tc, props, p, handlers)
+                                    .into_any_element()
+                            }
+                            TimelineEntryKind::AssistantMessage {
+                                thinking: Some(thought),
+                                ..
+                            } => render_thinking_disclosure_card(
+                                idx, &entry.id, thought, props, p, handlers,
+                            )
+                            .into_any_element(),
+                            _ => render_timeline_entry(idx, entry, None, props, p, handlers),
+                        }
+                    })),
+            )
+        })
+}
+
+fn render_thinking_disclosure_card(
+    idx: usize,
+    entry_id: &str,
+    thought: &str,
+    props: &ConversationProps<'_>,
+    p: &CockpitPalette,
+    handlers: &ConversationHandlers,
+) -> impl IntoElement {
+    let t = strings(props.locale);
+    let thinking_expanded = props.expanded_thinking.contains(entry_id);
+    let entry_id_for_toggle = entry_id.to_owned();
+    let on_toggle_thinking = Rc::clone(&handlers.on_toggle_thinking);
+    let chars = thought.chars().count();
+    let thought_owned = thought.to_owned();
+
+    v_flex()
+        .rounded_md()
+        .bg(p.code_bg)
+        .border_1()
+        .border_color(p.border_subtle)
+        .child(
+            h_flex()
+                .id(("thinking-toggle", idx))
+                .cursor_pointer()
+                .px_2p5()
+                .py_1p5()
+                .items_center()
+                .justify_between()
+                .hover(|s| s.bg(p.card_hover_bg))
+                .on_click(move |_, window, cx| {
+                    on_toggle_thinking(entry_id_for_toggle.clone(), window, cx);
+                })
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            Icon::new(if thinking_expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .xsmall()
+                            .text_color(p.fg_muted),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(FONT_SIZE_UI))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.fg_secondary)
+                                .child(t.conv_thinking),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_SIZE_META))
+                        .text_color(p.fg_muted)
+                        .child(format_char_count(chars, props.locale)),
                 ),
+        )
+        .when(thinking_expanded, |box_el| {
+            box_el.child(
+                div()
+                    .id(("thinking-body-scroll", idx))
+                    .max_h(px(280.))
+                    .overflow_y_scrollbar()
+                    .px_3()
+                    .pb_2p5()
+                    .pt_1p5()
+                    .border_t_1()
+                    .border_color(p.border_subtle)
+                    .text_size(px(FONT_SIZE_UI))
+                    .line_height(px(20.))
+                    .text_color(p.fg_secondary)
+                    .child(thought_owned),
             )
         })
 }
@@ -885,6 +1742,7 @@ fn render_timeline_entry(
             attachments,
             mode,
         } => {
+            let is_pending = entry.id.starts_with("local-pending-");
             let copy_text = text.clone();
             let edit_text = text.clone();
             let fork_id = entry.id.clone();
@@ -893,16 +1751,17 @@ fn render_timeline_entry(
             let on_fork = Rc::clone(&handlers.on_fork_entry);
             let user_md_id = ElementId::Name(format!("user-md-{}", entry.id).into());
 
+            // Tier 1: User prompt card with subtle accent border and clear FONT_SIZE_BODY (14px)
             v_flex()
                 .id(("user-msg-card", idx))
                 .group("msg-card")
                 .w_full()
-                .p_3()
-                .gap_1p5()
+                .p_3p5()
+                .gap_2()
                 .rounded_lg()
                 .bg(p.card_bg)
                 .border_1()
-                .border_color(p.border)
+                .border_color(p.accent_border)
                 .child(
                     h_flex()
                         .items_center()
@@ -911,12 +1770,12 @@ fn render_timeline_entry(
                             h_flex()
                                 .items_center()
                                 .gap_1p5()
-                                .child(Icon::new(IconName::User).xsmall().text_color(p.fg_muted))
+                                .child(Icon::new(IconName::User).xsmall().text_color(p.accent))
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FONT_SIZE_UI))
                                         .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.fg_secondary)
+                                        .text_color(p.fg)
                                         .child(t.conv_you),
                                 )
                                 .when(*mode != PromptMode::Normal, |hdr| {
@@ -926,13 +1785,40 @@ fn render_timeline_entry(
                                             .py(px(1.))
                                             .rounded_sm()
                                             .bg(p.accent_soft)
-                                            .text_xs()
+                                            .text_size(px(FONT_SIZE_META))
                                             .text_color(p.accent)
                                             .child(match mode {
                                                 PromptMode::Steer => t.composer_steer,
                                                 PromptMode::FollowUp => t.composer_follow_up,
                                                 PromptMode::Normal => "",
                                             }),
+                                    )
+                                })
+                                .when(is_pending, |hdr| {
+                                    hdr.child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .px_1p5()
+                                            .py(px(1.))
+                                            .rounded_full()
+                                            .bg(p.streaming_soft)
+                                            .child(
+                                                Icon::new(IconName::LoaderCircle)
+                                                    .xsmall()
+                                                    .text_color(p.streaming),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(p.streaming)
+                                                    .child(loc(
+                                                        props.locale,
+                                                        "发送中…",
+                                                        "Sending…",
+                                                    )),
+                                            ),
                                     )
                                 }),
                         )
@@ -967,7 +1853,8 @@ fn render_timeline_entry(
                                                 }),
                                         )
                                         .when(
-                                            props.active_capabilities.supports_fork
+                                            !is_pending
+                                                && props.active_capabilities.supports_fork
                                                 && !fork_id.trim().is_empty()
                                                 && !text.trim().is_empty(),
                                             |bar| {
@@ -986,13 +1873,19 @@ fn render_timeline_entry(
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FONT_SIZE_META))
                                         .text_color(p.fg_muted)
                                         .child(format_local_time(entry.timestamp)),
                                 ),
                         ),
                 )
-                .child(TextView::markdown(user_md_id, text.clone()).selectable(true))
+                .child(
+                    div()
+                        .text_size(px(FONT_SIZE_BODY))
+                        .line_height(px(22.))
+                        .text_color(p.fg)
+                        .child(TextView::markdown(user_md_id, text.clone()).selectable(true)),
+                )
                 .when(!attachments.is_empty(), |card| {
                     card.child(
                         h_flex()
@@ -1022,7 +1915,7 @@ fn render_timeline_entry(
                                     .border_1()
                                     .border_color(p.border)
                                     .font_family(MONO_FONT_FAMILY)
-                                    .text_xs()
+                                    .text_size(px(FONT_SIZE_META))
                                     .text_color(p.fg_secondary)
                                     .child(
                                         Icon::new(IconName::FileText)
@@ -1043,19 +1936,17 @@ fn render_timeline_entry(
             model_id,
             ..
         } => {
-            let thinking_expanded = props.expanded_thinking.contains(&entry.id);
-            let entry_id_for_toggle = entry.id.clone();
-            let on_toggle_thinking = Rc::clone(&handlers.on_toggle_thinking);
             let copy_md = text.clone();
             let on_copy = Rc::clone(&handlers.on_copy_text);
             let on_retry = Rc::clone(&handlers.on_retry_prompt);
 
+            // Tier 2: Substantive assistant reply with clean editorial typography (FONT_SIZE_BODY 14px)
             v_flex()
                 .id(("assistant-msg-card", idx))
                 .group("msg-card")
                 .w_full()
-                .gap_2()
-                .py_1()
+                .gap_2p5()
+                .py_1p5()
                 .child(
                     h_flex()
                         .items_center()
@@ -1067,7 +1958,7 @@ fn render_timeline_entry(
                                 .child(Icon::new(IconName::Bot).xsmall().text_color(p.accent))
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FONT_SIZE_UI))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.fg_secondary)
                                         .child(
@@ -1090,7 +1981,7 @@ fn render_timeline_entry(
                                             )
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(FONT_SIZE_META))
                                                     .text_color(p.streaming)
                                                     .child(t.conv_streaming),
                                             ),
@@ -1134,91 +2025,32 @@ fn render_timeline_entry(
                                 })
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FONT_SIZE_META))
                                         .text_color(p.fg_muted)
                                         .child(format_local_time(entry.timestamp)),
                                 ),
                         ),
                 )
                 .when_some(
-                    thinking.clone().filter(|th| !th.is_empty()),
+                    thinking.as_deref().filter(|th| !th.is_empty()),
                     |body, thought| {
-                        let chars = thought.chars().count();
-                        body.child(
-                            v_flex()
-                                .rounded_md()
-                                .bg(p.code_bg)
-                                .border_1()
-                                .border_color(p.border_subtle)
-                                .child(
-                                    h_flex()
-                                        .id(("thinking-toggle", idx))
-                                        .cursor_pointer()
-                                        .px_2p5()
-                                        .py_1p5()
-                                        .items_center()
-                                        .justify_between()
-                                        .hover(|s| s.bg(p.card_hover_bg))
-                                        .on_click(move |_, window, cx| {
-                                            on_toggle_thinking(
-                                                entry_id_for_toggle.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        })
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .child(
-                                                    Icon::new(if thinking_expanded {
-                                                        IconName::ChevronDown
-                                                    } else {
-                                                        IconName::ChevronRight
-                                                    })
-                                                    .xsmall()
-                                                    .text_color(p.fg_muted),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(p.fg_secondary)
-                                                        .child(t.conv_thinking),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(p.fg_muted)
-                                                .child(format_char_count(chars, props.locale)),
-                                        ),
-                                )
-                                .when(thinking_expanded, |box_el| {
-                                    box_el.child(
-                                        div()
-                                            .id(("thinking-body-scroll", idx))
-                                            .max_h(px(280.))
-                                            .overflow_y_scrollbar()
-                                            .px_3()
-                                            .pb_2p5()
-                                            .pt_1()
-                                            .border_t_1()
-                                            .border_color(p.border_subtle)
-                                            .text_xs()
-                                            .text_color(p.fg_secondary)
-                                            .child(thought),
-                                    )
-                                }),
-                        )
+                        body.child(render_thinking_disclosure_card(
+                            idx, &entry.id, thought, props, p, handlers,
+                        ))
                     },
                 )
                 .when(!text.is_empty(), |body| {
                     let md_id = ElementId::Name(format!("assistant-md-{}", entry.id).into());
                     body.child(
-                        TextView::markdown(md_id, text.clone())
-                            .selectable(true)
-                            .stream_fade(*is_streaming),
+                        div()
+                            .text_size(px(FONT_SIZE_BODY))
+                            .line_height(px(23.))
+                            .text_color(p.fg)
+                            .child(
+                                TextView::markdown(md_id, text.clone())
+                                    .selectable(true)
+                                    .stream_fade(*is_streaming),
+                            ),
                     )
                 })
                 .into_any_element()
@@ -1389,10 +2221,7 @@ fn render_tool_call_card(
         ToolCallStatus::Cancelled => (t.conv_tool_cancelled, p.fg_muted),
     };
 
-    let param_summary = tc
-        .title
-        .clone()
-        .or_else(|| summarize_tool_input(&tc.raw_input));
+    let (action_title, concise_summary) = humanize_tool_action(tc, props.locale);
     let duration_label = tc.duration_ms.map(|ms| {
         if ms >= 1000 {
             format!("{:.1}s", ms as f64 / 1000.0)
@@ -1413,15 +2242,16 @@ fn render_tool_call_card(
         .or(tc.output_preview.as_deref())
         .map(str::to_owned);
 
+    // Tier 3: Compact secondary tool card — humanized title & concise result first, raw JSON on demand
     v_flex()
         .w_full()
-        .rounded_lg()
-        .bg(p.card_bg)
+        .rounded_md()
+        .bg(p.code_bg)
         .border_1()
         .border_color(if tc.is_error {
             p.danger_border
         } else {
-            p.border
+            p.border_subtle
         })
         .overflow_hidden()
         .child(
@@ -1440,43 +2270,55 @@ fn render_tool_call_card(
                 })
                 .child(
                     h_flex()
-                        .items_center()
+                        .items_start()
                         .gap_1p5()
                         .min_w_0()
                         .flex_1()
                         .child(
-                            Icon::new(if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            })
-                            .xsmall()
-                            .text_color(p.fg_muted),
-                        )
-                        .child(
-                            Icon::new(tool_icon(tc.kind))
+                            div().pt(px(2.)).child(
+                                Icon::new(if expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
                                 .xsmall()
-                                .text_color(p.fg_secondary),
+                                .text_color(p.fg_muted),
+                            ),
                         )
                         .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.fg)
-                                .child(tc.name.clone()),
+                            div().pt(px(2.)).child(
+                                Icon::new(tool_icon(tc.kind))
+                                    .xsmall()
+                                    .text_color(p.fg_secondary),
+                            ),
                         )
-                        .when_some(param_summary, |hdr, summary| {
-                            hdr.child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_family(MONO_FONT_FAMILY)
-                                    .text_xs()
-                                    .text_color(p.fg_muted)
-                                    .child(summary),
-                            )
-                        }),
+                        .child(
+                            v_flex()
+                                .min_w_0()
+                                .flex_1()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(FONT_SIZE_UI))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(p.fg)
+                                        .child(action_title),
+                                )
+                                .when_some(concise_summary, |col, summary| {
+                                    col.child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(FONT_SIZE_META))
+                                            .text_color(if tc.is_error {
+                                                p.danger_fg
+                                            } else {
+                                                p.fg_muted
+                                            })
+                                            .child(summary),
+                                    )
+                                }),
+                        ),
                 )
                 .child(
                     h_flex()
@@ -1494,7 +2336,13 @@ fn render_tool_call_card(
                             ))
                         })
                         .when_some(duration_label, |hdr, dur| {
-                            hdr.child(div().text_xs().text_color(p.fg_muted).child(dur))
+                            hdr.child(
+                                div()
+                                    .font_family(MONO_FONT_FAMILY)
+                                    .text_size(px(FONT_SIZE_META))
+                                    .text_color(p.fg_muted)
+                                    .child(dur),
+                            )
                         })
                         .child(
                             h_flex()
@@ -1503,7 +2351,7 @@ fn render_tool_call_card(
                                 .child(div().size(px(6.)).rounded_full().bg(status_fg))
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FONT_SIZE_META))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(status_fg)
                                         .child(status_label),
@@ -1518,7 +2366,24 @@ fn render_tool_call_card(
         .when(expanded, |card| {
             let copy_cb_in = Rc::clone(&on_copy);
             let copy_cb_out = Rc::clone(&on_copy);
-            card.when_some(raw_input_pretty, |c, inp| {
+            let raw_tool_name = tc.name.clone();
+            card.child(
+                h_flex()
+                    .px_3()
+                    .py_1()
+                    .items_center()
+                    .justify_between()
+                    .border_t_1()
+                    .border_color(p.border_subtle)
+                    .bg(p.card_bg)
+                    .text_size(px(FONT_SIZE_META))
+                    .text_color(p.fg_muted)
+                    .child(format!(
+                        "{}: {raw_tool_name}",
+                        loc(props.locale, "工具调用", "Tool")
+                    )),
+            )
+            .when_some(raw_input_pretty, |c, inp| {
                 let copy_val = inp.clone();
                 c.child(
                     v_flex()
@@ -1534,7 +2399,7 @@ fn render_tool_call_card(
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FONT_SIZE_META))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.fg_muted)
                                         .child(t.conv_tool_input_label),
@@ -1553,10 +2418,11 @@ fn render_tool_call_card(
                         .child(
                             div()
                                 .id(("tool-in-scroll", idx))
-                                .max_h(px(160.))
+                                .max_h(px(180.))
                                 .overflow_y_scrollbar()
                                 .font_family(MONO_FONT_FAMILY)
-                                .text_xs()
+                                .text_size(px(FONT_SIZE_CODE))
+                                .line_height(px(19.))
                                 .text_color(p.fg_secondary)
                                 .child(truncate_chars(&inp, 3000)),
                         ),
@@ -1578,7 +2444,7 @@ fn render_tool_call_card(
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(FONT_SIZE_META))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(p.fg_muted)
                                         .child(t.conv_tool_output_label),
@@ -1600,7 +2466,8 @@ fn render_tool_call_card(
                                 .max_h(px(300.))
                                 .overflow_y_scrollbar()
                                 .font_family(MONO_FONT_FAMILY)
-                                .text_xs()
+                                .text_size(px(FONT_SIZE_CODE))
+                                .line_height(px(19.))
                                 .text_color(if tc.is_error {
                                     p.danger_fg
                                 } else {
@@ -1947,15 +2814,18 @@ fn render_inline_approval_card(
 #[cfg(test)]
 mod tests {
     use super::{
-        ErrorCtaAction, TimelineRenderItem, classify_error_cta, group_timeline_entries,
-        should_render_timeline_entry, summarize_tool_input,
+        ErrorCtaAction, classify_error_cta, collect_user_timeline_item_indices,
+        next_user_message_item_index, should_render_timeline_entry, should_show_waiting_card,
+        summarize_tool_input,
     };
     use amazme_core::{
-        SessionErrorBanner, SessionId, TimelineEntry, TimelineEntryKind, ToolCallState,
-        ToolCallStatus, ToolKind,
+        ApprovalModePreset, HarnessKind, PromptMode, SessionErrorBanner, SessionId, SessionState,
+        SessionStatus, SessionSummary, ThinkingLevel, TimelineEntry, TimelineEntryKind,
+        ToolCallState, ToolCallStatus, ToolKind,
     };
     use chrono::Utc;
     use serde_json::json;
+    use std::path::PathBuf;
 
     fn make_tool(
         id: &str,
@@ -1987,35 +2857,98 @@ mod tests {
         }
     }
 
-    #[test]
-    fn readonly_tool_grouping_collapses_consecutive_reads_and_searches() {
-        let entries = [
-            make_tool("t1", ToolKind::Read, ToolCallStatus::Completed, false),
-            make_tool("t2", ToolKind::Read, ToolCallStatus::Completed, false),
-            make_tool("t3", ToolKind::Search, ToolCallStatus::Completed, false),
-            make_tool("t4", ToolKind::Edit, ToolCallStatus::Completed, false),
-            make_tool("t5", ToolKind::Read, ToolCallStatus::Completed, false),
-            make_tool("t6", ToolKind::Read, ToolCallStatus::Failed, true),
-        ];
-        let indexed: Vec<(usize, &TimelineEntry)> = entries.iter().enumerate().collect();
-        let grouped = group_timeline_entries(&indexed);
-        assert_eq!(grouped.len(), 4);
-        match &grouped[0] {
-            TimelineRenderItem::ReadOnlyGroup {
-                read_count,
-                search_count,
-                entries,
-                ..
-            } => {
-                assert_eq!(*read_count, 2);
-                assert_eq!(*search_count, 1);
-                assert_eq!(entries.len(), 3);
-            }
-            _ => panic!("expected ReadOnlyGroup for first 3 read/search tools"),
+    fn make_user(id: &str, text: &str) -> TimelineEntry {
+        TimelineEntry {
+            id: id.to_owned(),
+            session_id: SessionId::new("s1"),
+            parent_id: None,
+            timestamp: Utc::now(),
+            kind: TimelineEntryKind::UserMessage {
+                text: text.to_owned(),
+                attachments: Vec::new(),
+                mode: PromptMode::Normal,
+            },
         }
-        assert!(matches!(grouped[1], TimelineRenderItem::Single(3, _)));
-        assert!(matches!(grouped[2], TimelineRenderItem::Single(4, _)));
-        assert!(matches!(grouped[3], TimelineRenderItem::Single(5, _)));
+    }
+
+    fn make_assistant(id: &str, text: &str, is_streaming: bool) -> TimelineEntry {
+        TimelineEntry {
+            id: id.to_owned(),
+            session_id: SessionId::new("s1"),
+            parent_id: None,
+            timestamp: Utc::now(),
+            kind: TimelineEntryKind::AssistantMessage {
+                text: text.to_owned(),
+                thinking: None,
+                is_streaming,
+                model_id: Some("claude".to_owned()),
+                usage: None,
+            },
+        }
+    }
+
+    #[test]
+    fn user_navigation_indices_align_with_grouped_turn_items() {
+        let entries = vec![
+            make_user("u1", "first"),
+            make_tool("t1", ToolKind::Read, ToolCallStatus::Completed, false),
+            make_tool("t2", ToolKind::Bash, ToolCallStatus::Completed, false),
+            make_assistant("a1", "done", false),
+            make_user("u2", "second"),
+            make_assistant("a2", "reply", false),
+        ];
+        // Grouped items: [u1 (0), ActivityGroup(t1, t2) (1), a1 (2), u2 (3), a2 (4)]
+        let indices = collect_user_timeline_item_indices(&entries);
+        assert_eq!(indices, vec![0, 3]);
+        assert_eq!(next_user_message_item_index(&indices, 4, -1), Some(3));
+        assert_eq!(next_user_message_item_index(&indices, 3, -1), Some(0));
+        assert_eq!(next_user_message_item_index(&indices, 0, -1), Some(0));
+        assert_eq!(next_user_message_item_index(&indices, 0, 1), Some(3));
+        assert_eq!(next_user_message_item_index(&indices, 3, 1), Some(3));
+    }
+
+    #[test]
+    fn waiting_card_shows_while_streaming_before_assistant_prose_arrives() {
+        let now = Utc::now();
+        let mut session = SessionState::from_summary(SessionSummary {
+            id: SessionId::new("s1"),
+            harness: HarnessKind::Pi,
+            title: "Test".to_owned(),
+            workspace_path: Some(PathBuf::from("/tmp/repo")),
+            git_branch: None,
+            provider: None,
+            model_id: None,
+            thinking_level: ThinkingLevel::Medium,
+            status: SessionStatus::Idle,
+            message_count: 0,
+            pending_message_count: 0,
+            pending_approval_count: 0,
+            context_budget: None,
+            parent_session_id: None,
+            created_at: now,
+            updated_at: now,
+            is_pinned: false,
+            has_unread: false,
+            approval_mode: ApprovalModePreset::Ask,
+            supported_thinking_levels: Vec::new(),
+        });
+        assert!(!should_show_waiting_card(&session));
+
+        session.summary.status = SessionStatus::Streaming;
+        session
+            .entries
+            .push(make_user("local-pending-1", "explain this"));
+        assert!(should_show_waiting_card(&session));
+
+        // Empty streaming assistant shell still shows waiting feedback until prose starts
+        session.entries.push(make_assistant("a1", "", true));
+        assert!(should_show_waiting_card(&session));
+
+        // Once assistant starts streaming prose text, hide the waiting card
+        session
+            .entries
+            .push(make_assistant("a2", "Here is the answer", true));
+        assert!(!should_show_waiting_card(&session));
     }
 
     #[test]
