@@ -46,6 +46,10 @@ struct MockDriver {
     support_approval_mode: bool,
     catalog: Mutex<Vec<ModelCatalogEntry>>,
     historical: Mutex<Vec<HistoricalSessionEntry>>,
+    tree_delay: Mutex<Duration>,
+    fail_tree: Mutex<Option<String>>,
+    fail_prompt: Mutex<Option<String>>,
+    fail_resume: Mutex<Option<String>>,
 }
 
 impl MockDriver {
@@ -65,6 +69,10 @@ impl MockDriver {
             support_approval_mode: true,
             catalog: Mutex::new(Vec::new()),
             historical: Mutex::new(Vec::new()),
+            tree_delay: Mutex::new(Duration::ZERO),
+            fail_tree: Mutex::new(None),
+            fail_prompt: Mutex::new(None),
+            fail_resume: Mutex::new(None),
         })
     }
 
@@ -84,6 +92,10 @@ impl MockDriver {
             support_approval_mode: false,
             catalog: Mutex::new(Vec::new()),
             historical: Mutex::new(Vec::new()),
+            tree_delay: Mutex::new(Duration::ZERO),
+            fail_tree: Mutex::new(None),
+            fail_prompt: Mutex::new(None),
+            fail_resume: Mutex::new(None),
         })
     }
 
@@ -200,6 +212,9 @@ impl HarnessDriver for MockDriver {
     }
 
     async fn send_prompt(&self, session_id: &SessionId, request: PromptRequest) -> CoreResult<()> {
+        if let Some(err) = self.fail_prompt.lock().clone() {
+            return Err(CoreError::Transport(err));
+        }
         self.prompts
             .lock()
             .push((session_id.clone(), request.clone()));
@@ -334,6 +349,13 @@ impl HarnessDriver for MockDriver {
     }
 
     async fn get_session_tree(&self, _session_id: &SessionId) -> CoreResult<SessionTree> {
+        let delay = *self.tree_delay.lock();
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        if let Some(err) = self.fail_tree.lock().clone() {
+            return Err(CoreError::Transport(err));
+        }
         Ok(SessionTree {
             active_leaf_id: Some("node-2".to_owned()),
             roots: vec![SessionTreeNode {
@@ -427,6 +449,9 @@ impl HarnessDriver for MockDriver {
     }
 
     async fn resume_session(&self, entry: &HistoricalSessionEntry) -> CoreResult<SessionSnapshot> {
+        if let Some(err) = self.fail_resume.lock().clone() {
+            return Err(CoreError::Transport(err));
+        }
         let now = Utc::now();
         Ok(SessionSnapshot {
             summary: SessionSummary {
@@ -1108,16 +1133,21 @@ async fn runtime_bridge_open_file_preview_and_graceful_shutdown() {
     handle
         .cmd_tx
         .send(UiCommand::ReadWorkspaceFile {
+            request_id: 1,
             path: PathBuf::from("src/hello.rs"),
             line: Some(2),
         })
         .expect("read file");
     let preview_ev = recv_matching(&mut handle.ui_event_rx, |e| {
-        matches!(e, UiEvent::FilePreviewLoaded(_))
+        matches!(e, UiEvent::FilePreviewLoaded { .. })
     })
     .await;
     match preview_ev {
-        UiEvent::FilePreviewLoaded(preview) => {
+        UiEvent::FilePreviewLoaded {
+            request_id,
+            preview,
+        } => {
+            assert_eq!(request_id, 1);
             assert_eq!(preview.line, Some(2));
             assert_eq!(preview.language.as_deref(), Some("rust"));
             assert!(preview.content.contains("println!(\"hi\")"));
@@ -2036,6 +2066,319 @@ async fn runtime_prevents_stale_preferences_clobber_applies_pre_session_thinking
         _ => unreachable!(),
     };
     assert_eq!(toast.title, "工作区目录不存在");
+
+    handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn runtime_does_not_block_on_slow_session_tree_when_reading_files_and_sending_prompts() {
+    let root = temp_dir_for_test("nonblocking-tree");
+    let src_dir = root.join("src");
+    std::fs::create_dir_all(&src_dir).expect("create src dir");
+    std::fs::write(src_dir.join("fast.rs"), "pub fn fast() -> u32 { 42 }\n").expect("write file");
+    let prefs_store = PreferencesStore::with_path(root.join("preferences.json"));
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: prefs_store.clone(),
+        initial_workspace: Some(root.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: Some(root.join("pi-agent")),
+    })
+    .await
+    .expect("start runtime");
+
+    let mock_pi = MockDriver::new(HarnessKind::Pi);
+    handle.controller.register_driver(mock_pi.clone()).await;
+
+    // 1. 先创建会话（此时树响应很快），再将 get_session_tree 设为 5 秒慢请求。
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::Pi,
+            workspace_path: Some(root.clone()),
+            title: Some("Non-blocking Test".to_owned()),
+            provider: None,
+            model_id: None,
+            thinking_level: None,
+        })
+        .expect("create session");
+    let session_id = match recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::StateUpdated(s) if s.active_session_id.is_some()),
+    )
+    .await
+    {
+        UiEvent::StateUpdated(s) => s.active_session_id.expect("active session id"),
+        _ => unreachable!(),
+    };
+    let _ = recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::SessionTreeLoaded { .. })
+    })
+    .await;
+
+    // 2. 发起故意挂起 5 秒的 LoadSessionTree，随后立即并发发出 ReadWorkspaceFile 与 SendPrompt。
+    *mock_pi.tree_delay.lock() = Duration::from_secs(5);
+    let started = std::time::Instant::now();
+    handle
+        .cmd_tx
+        .send(UiCommand::LoadSessionTree {
+            session_id: session_id.clone(),
+        })
+        .expect("send slow load_session_tree");
+    handle
+        .cmd_tx
+        .send(UiCommand::ReadWorkspaceFile {
+            request_id: 99,
+            path: PathBuf::from("src/fast.rs"),
+            line: Some(1),
+        })
+        .expect("send concurrent read_workspace_file");
+    handle
+        .cmd_tx
+        .send(UiCommand::SendPrompt {
+            session_id: session_id.clone(),
+            request: PromptRequest {
+                message: "concurrent prompt while tree hangs".to_owned(),
+                mode: PromptMode::Normal,
+                attachments: Vec::new(),
+                desktop_context: None,
+            },
+        })
+        .expect("send concurrent prompt");
+
+    let mut got_file = false;
+    let mut got_harness_event = false;
+    while !(got_file && got_harness_event) {
+        let ev = tokio::time::timeout(Duration::from_millis(500), handle.ui_event_rx.recv())
+            .await
+            .expect("concurrent commands must not be blocked by 5s get_session_tree")
+            .expect("ui event channel open");
+        match ev {
+            UiEvent::FilePreviewLoaded {
+                request_id,
+                preview,
+            } => {
+                assert_eq!(request_id, 99);
+                assert!(preview.content.contains("fast()"));
+                got_file = true;
+            }
+            UiEvent::HarnessEventReceived(he) if he.session_id == session_id => {
+                got_harness_event = true;
+            }
+            _ => {}
+        }
+    }
+
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "concurrent file preview and prompt took too long ({elapsed:?}), run_loop was blocked"
+    );
+
+    // 3. 关闭时应立刻取消挂起的 5s 后台树任务并干净退出。
+    handle.controller.shutdown().await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn runtime_emits_structured_failure_events_with_original_prompt_and_request_ids() {
+    let root = temp_dir_for_test("structured-failures");
+    let src_dir = root.join("src");
+    std::fs::create_dir_all(&src_dir).expect("create src dir");
+    let ok_file = src_dir.join("ok.rs");
+    std::fs::write(&ok_file, "fn ok() {}\n").expect("write ok file");
+    let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    let prefs_store = PreferencesStore::with_path(root.join("preferences.json"));
+
+    let mut handle = AppRuntime::start(AppRuntimeConfig {
+        preferences_store: prefs_store.clone(),
+        initial_workspace: Some(root.clone()),
+        auto_discover: false,
+        start_bridge: false,
+        pi_agent_dir: Some(root.join("pi-agent")),
+    })
+    .await
+    .expect("start runtime");
+
+    let mock_pi = MockDriver::new(HarnessKind::Pi);
+    handle.controller.register_driver(mock_pi.clone()).await;
+
+    handle
+        .cmd_tx
+        .send(UiCommand::CreateSession {
+            harness: HarnessKind::Pi,
+            workspace_path: Some(root.clone()),
+            title: Some("Failure Contract".to_owned()),
+            provider: None,
+            model_id: None,
+            thinking_level: None,
+        })
+        .expect("create session");
+    let session_id = match recv_matching(
+        &mut handle.ui_event_rx,
+        |e| matches!(e, UiEvent::StateUpdated(s) if s.active_session_id.is_some()),
+    )
+    .await
+    {
+        UiEvent::StateUpdated(s) => s.active_session_id.expect("active session id"),
+        _ => unreachable!(),
+    };
+    let _ = recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::SessionTreeLoaded { .. })
+    })
+    .await;
+
+    // 1. PromptSendFailed 必须回传原始未拼接上下文的 PromptRequest（保留附件与 desktop_context）。
+    *mock_pi.fail_prompt.lock() = Some("upstream transport closed".to_owned());
+    let original_req = PromptRequest {
+        message: "Keep my raw draft intact".to_owned(),
+        mode: PromptMode::Normal,
+        attachments: vec![amazme_core::PromptAttachment::FilePath {
+            path: ok_file.clone(),
+        }],
+        desktop_context: Some(DesktopContext {
+            active_workspace: Some(canonical_root.clone()),
+            active_file: Some(ok_file.clone()),
+            selection: Some(TextSelectionRange {
+                start_line: 1,
+                start_col: 0,
+                end_line: 1,
+                end_col: 10,
+            }),
+            ..DesktopContext::default()
+        }),
+    };
+    handle
+        .cmd_tx
+        .send(UiCommand::SendPrompt {
+            session_id: session_id.clone(),
+            request: original_req.clone(),
+        })
+        .expect("send failing prompt");
+    match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::PromptSendFailed { .. })
+    })
+    .await
+    {
+        UiEvent::PromptSendFailed {
+            session_id: failed_sid,
+            request,
+            message,
+        } => {
+            assert_eq!(failed_sid, session_id);
+            assert_eq!(request, original_req);
+            assert!(message.contains("upstream transport closed"));
+        }
+        _ => unreachable!(),
+    }
+
+    // 2. ReadWorkspaceFile 成功与失败均携带严格匹配的 request_id。
+    handle
+        .cmd_tx
+        .send(UiCommand::ReadWorkspaceFile {
+            request_id: 41,
+            path: PathBuf::from("src/ok.rs"),
+            line: None,
+        })
+        .expect("read ok file");
+    match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::FilePreviewLoaded { request_id: 41, .. })
+    })
+    .await
+    {
+        UiEvent::FilePreviewLoaded {
+            request_id,
+            preview,
+        } => {
+            assert_eq!(request_id, 41);
+            assert!(preview.content.contains("fn ok()"));
+        }
+        _ => unreachable!(),
+    }
+
+    handle
+        .cmd_tx
+        .send(UiCommand::ReadWorkspaceFile {
+            request_id: 42,
+            path: PathBuf::from("src/does_not_exist.rs"),
+            line: None,
+        })
+        .expect("read missing file");
+    match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::FilePreviewFailed { request_id: 42, .. })
+    })
+    .await
+    {
+        UiEvent::FilePreviewFailed {
+            request_id,
+            path,
+            message,
+        } => {
+            assert_eq!(request_id, 42);
+            assert_eq!(path, PathBuf::from("src/does_not_exist.rs"));
+            assert!(!message.is_empty());
+        }
+        _ => unreachable!(),
+    }
+
+    // 3. LoadSessionTree 失败发射带 session_id 的 SessionTreeFailed。
+    *mock_pi.fail_tree.lock() = Some("tree RPC timed out".to_owned());
+    handle
+        .cmd_tx
+        .send(UiCommand::LoadSessionTree {
+            session_id: session_id.clone(),
+        })
+        .expect("send failing load_session_tree");
+    match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::SessionTreeFailed { .. })
+    })
+    .await
+    {
+        UiEvent::SessionTreeFailed {
+            session_id: failed_sid,
+            message,
+        } => {
+            assert_eq!(failed_sid, session_id);
+            assert!(message.contains("tree RPC timed out"));
+        }
+        _ => unreachable!(),
+    }
+
+    // 4. ResumeHistoricalSession 失败发射带 entry_id 与 title 的 SessionResumeFailed。
+    *mock_pi.fail_resume.lock() = Some("session file corrupted".to_owned());
+    let bad_entry = HistoricalSessionEntry {
+        id: SessionId::new("hist-broken-99"),
+        harness: HarnessKind::Pi,
+        workspace: canonical_root,
+        title: "Broken Historical Chat".to_owned(),
+        updated_at: Utc::now(),
+        message_count: 3,
+        storage_path: Some(root.join("broken.jsonl")),
+        model_id: None,
+        is_subagent: false,
+    };
+    handle
+        .cmd_tx
+        .send(UiCommand::ResumeHistoricalSession { entry: bad_entry })
+        .expect("send failing resume");
+    match recv_matching(&mut handle.ui_event_rx, |e| {
+        matches!(e, UiEvent::SessionResumeFailed { .. })
+    })
+    .await
+    {
+        UiEvent::SessionResumeFailed {
+            entry_id,
+            title,
+            message,
+        } => {
+            assert_eq!(entry_id, SessionId::new("hist-broken-99"));
+            assert_eq!(title, "Broken Historical Chat");
+            assert!(message.contains("session file corrupted"));
+        }
+        _ => unreachable!(),
+    }
 
     handle.controller.shutdown().await;
     let _ = std::fs::remove_dir_all(&root);

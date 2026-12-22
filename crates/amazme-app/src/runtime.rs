@@ -13,8 +13,9 @@ use amazme_core::{
     CreateSessionRequest, DesktopContext, DiffFile, DiscoveredHarness, HarnessDriver, HarnessEvent,
     HarnessEventKind, HarnessKind, HarnessProtocol, HistoricalSessionEntry, ModelCatalogEntry,
     ModelSelection, Preferences, PreferencesStore, PromptRequest, ProviderSummary,
-    ProviderUpdateRequest, ResolvedLocale, SessionId, SessionStatus, ThemePreference,
-    ThinkingLevel, ToolKind, WorkspaceEntry, WorkspaceFileItem,
+    ProviderUpdateRequest, ResolvedLocale, SessionId, SessionSnapshot, SessionStatus,
+    SessionSummary, SessionTree, ThemePreference, ThinkingLevel, ToolKind, WorkspaceEntry,
+    WorkspaceFileItem,
 };
 use amazme_harness::{
     AcpConfig, AcpDriver, BridgeEnv, DEFAULT_MAX_FILE_BYTES, DesktopBridgeServer, DshConfig,
@@ -164,6 +165,7 @@ pub enum ExternalTarget {
     LocalPath(PathBuf),
 }
 
+#[derive(Clone)]
 enum DriverCloser {
     Pi(Arc<PiRpcDriver>),
     Dsh(Arc<DshDriver>),
@@ -281,6 +283,66 @@ enum InternalMessage {
         session_id: Option<SessionId>,
         catalog: Vec<ModelCatalogEntry>,
     },
+    SessionCreated {
+        resolved_kind: HarnessKind,
+        driver: Arc<dyn HarnessDriver>,
+        closer: Option<DriverCloser>,
+        summary: Box<SessionSummary>,
+    },
+    SessionCreateFailed {
+        resolved_kind: HarnessKind,
+        message: String,
+    },
+    SessionResumed {
+        resolved_kind: HarnessKind,
+        driver: Arc<dyn HarnessDriver>,
+        closer: Option<DriverCloser>,
+        snapshot: Box<SessionSnapshot>,
+    },
+    SessionResumeFailed {
+        entry_id: SessionId,
+        title: String,
+        message: String,
+    },
+    SessionForked {
+        kind: HarnessKind,
+        driver: Arc<dyn HarnessDriver>,
+        forked_summary: Box<SessionSummary>,
+        snapshot: Option<Box<SessionSnapshot>>,
+    },
+    SessionTreeReady {
+        session_id: SessionId,
+        tree: SessionTree,
+    },
+    SessionTreeFailed {
+        session_id: SessionId,
+        message: String,
+    },
+    FilePreviewReady {
+        request_id: u64,
+        preview: FilePreview,
+    },
+    FilePreviewFailed {
+        request_id: u64,
+        path: PathBuf,
+        message: String,
+    },
+    ModelSetResult {
+        session_id: SessionId,
+        provider: String,
+        model_id: String,
+        result: std::result::Result<(), String>,
+    },
+    ThinkingLevelSetResult {
+        session_id: SessionId,
+        level: ThinkingLevel,
+        result: std::result::Result<(), String>,
+    },
+    ApprovalModeSetResult {
+        session_id: SessionId,
+        mode: ApprovalModePreset,
+        result: std::result::Result<(), CoreError>,
+    },
     RegisterDriver {
         driver: Arc<dyn HarnessDriver>,
         ack: oneshot::Sender<()>,
@@ -317,6 +379,7 @@ pub struct AppRuntime {
     internal_tx: mpsc::UnboundedSender<InternalMessage>,
     forwarder_tasks: Vec<JoinHandle<()>>,
     background_tasks: Vec<JoinHandle<()>>,
+    closing_tasks: Vec<JoinHandle<()>>,
 }
 
 impl AppRuntime {
@@ -401,6 +464,7 @@ impl AppRuntime {
             internal_tx: internal_tx.clone(),
             forwarder_tasks: Vec::new(),
             background_tasks: Vec::new(),
+            closing_tasks: Vec::new(),
         };
 
         if config.auto_discover {
@@ -449,7 +513,7 @@ impl AppRuntime {
             tokio::select! {
                 maybe_cmd = cmd_rx.recv() => {
                     match maybe_cmd {
-                        Some(cmd) => self.handle_ui_command(cmd).await,
+                        Some(cmd) => self.handle_ui_command(cmd),
                         None => {
                             // UI dropped its command sender; tear down cleanly.
                             break;
@@ -498,6 +562,127 @@ impl AppRuntime {
                                 session_id,
                                 models: options,
                             });
+                        }
+                        Some(InternalMessage::SessionCreated {
+                            resolved_kind,
+                            driver,
+                            closer,
+                            summary,
+                        }) => {
+                            self.apply_session_created(resolved_kind, driver, closer, *summary);
+                        }
+                        Some(InternalMessage::SessionCreateFailed {
+                            resolved_kind,
+                            message,
+                        }) => {
+                            let locale = self.current_locale();
+                            self.emit_ui(UiEvent::SessionCreationFailed {
+                                harness: resolved_kind.clone(),
+                                message: message.clone(),
+                            });
+                            self.emit_toast(
+                                ToastLevel::Error,
+                                format_session_start_failed(resolved_kind.display_name(), locale),
+                                Some(message),
+                            );
+                        }
+                        Some(InternalMessage::SessionResumed {
+                            resolved_kind,
+                            driver,
+                            closer,
+                            snapshot,
+                        }) => {
+                            self.apply_session_resumed(resolved_kind, driver, closer, *snapshot);
+                        }
+                        Some(InternalMessage::SessionResumeFailed {
+                            entry_id,
+                            title,
+                            message,
+                        }) => {
+                            let t = strings(self.current_locale());
+                            self.emit_ui(UiEvent::SessionResumeFailed {
+                                entry_id,
+                                title,
+                                message: message.clone(),
+                            });
+                            self.emit_toast(
+                                ToastLevel::Warning,
+                                t.toast_resume_failed,
+                                Some(message),
+                            );
+                        }
+                        Some(InternalMessage::SessionForked {
+                            kind,
+                            driver,
+                            forked_summary,
+                            snapshot,
+                        }) => {
+                            self.apply_session_forked(
+                                kind,
+                                driver,
+                                *forked_summary,
+                                snapshot.map(|s| *s),
+                            );
+                        }
+                        Some(InternalMessage::SessionTreeReady { session_id, tree }) => {
+                            if self.session_drivers.contains_key(&session_id) {
+                                self.state_store.set_session_tree(&session_id, tree.clone());
+                                self.emit_ui(UiEvent::SessionTreeLoaded { session_id, tree });
+                            }
+                        }
+                        Some(InternalMessage::SessionTreeFailed { session_id, message }) => {
+                            if self.session_drivers.contains_key(&session_id) {
+                                self.emit_ui(UiEvent::SessionTreeFailed { session_id, message });
+                            }
+                        }
+                        Some(InternalMessage::FilePreviewReady {
+                            request_id,
+                            preview,
+                        }) => {
+                            self.state_store.write(|state| {
+                                state.desktop_context.active_file = Some(preview.path.clone());
+                                if !state.desktop_context.open_files.contains(&preview.path) {
+                                    state.desktop_context.open_files.push(preview.path.clone());
+                                }
+                            });
+                            self.sync_bridge_context();
+                            self.emit_ui(UiEvent::FilePreviewLoaded {
+                                request_id,
+                                preview,
+                            });
+                        }
+                        Some(InternalMessage::FilePreviewFailed {
+                            request_id,
+                            path,
+                            message,
+                        }) => {
+                            self.emit_ui(UiEvent::FilePreviewFailed {
+                                request_id,
+                                path,
+                                message,
+                            });
+                        }
+                        Some(InternalMessage::ModelSetResult {
+                            session_id,
+                            provider,
+                            model_id,
+                            result,
+                        }) => {
+                            self.apply_model_set_result(session_id, provider, model_id, result);
+                        }
+                        Some(InternalMessage::ThinkingLevelSetResult {
+                            session_id,
+                            level,
+                            result,
+                        }) => {
+                            self.apply_thinking_level_set_result(session_id, level, result);
+                        }
+                        Some(InternalMessage::ApprovalModeSetResult {
+                            session_id,
+                            mode,
+                            result,
+                        }) => {
+                            self.apply_approval_mode_set_result(session_id, mode, result);
                         }
                         Some(InternalMessage::RegisterDriver { driver, ack }) => {
                             self.register_custom_driver(driver);
@@ -571,6 +756,11 @@ impl AppRuntime {
     fn push_background_task(&mut self, handle: JoinHandle<()>) {
         self.background_tasks.retain(|h| !h.is_finished());
         self.background_tasks.push(handle);
+    }
+
+    fn push_closing_task(&mut self, handle: JoinHandle<()>) {
+        self.closing_tasks.retain(|h| !h.is_finished());
+        self.closing_tasks.push(handle);
     }
 
     fn alloc_driver_id(&mut self) -> u64 {
@@ -1057,7 +1247,7 @@ impl AppRuntime {
         self.emit_ui(UiEvent::BridgeActionReceived(action));
     }
 
-    async fn handle_ui_command(&mut self, cmd: UiCommand) {
+    fn handle_ui_command(&mut self, cmd: UiCommand) {
         match cmd {
             UiCommand::CreateSession {
                 harness,
@@ -1074,8 +1264,7 @@ impl AppRuntime {
                     provider,
                     model_id,
                     thinking_level,
-                )
-                .await;
+                );
             }
             UiCommand::SelectSession { session_id } => {
                 self.state_store.select_session(&session_id);
@@ -1083,17 +1272,17 @@ impl AppRuntime {
                 self.emit_state_snapshot();
             }
             UiCommand::CloseSession { session_id } => {
-                self.handle_close_session(&session_id).await;
+                self.handle_close_session(session_id);
             }
             UiCommand::RenameSession { session_id, title } => {
-                self.handle_rename_session(session_id, title).await;
+                self.handle_rename_session(session_id, title);
             }
             UiCommand::TogglePinSession { session_id } => {
                 self.state_store.toggle_pin_session(&session_id);
                 self.emit_state_snapshot();
             }
             UiCommand::ResumeHistoricalSession { entry } => {
-                self.handle_resume_historical_session(entry).await;
+                self.handle_resume_historical_session(entry);
             }
             UiCommand::ListHistoricalSessions { workspace_path } => {
                 self.spawn_historical_sessions_refresh(workspace_path);
@@ -1105,7 +1294,7 @@ impl AppRuntime {
                 self.handle_send_prompt(session_id, request);
             }
             UiCommand::AbortSession { session_id } => {
-                self.handle_abort_session(&session_id).await;
+                self.handle_abort_session(session_id);
             }
             UiCommand::DismissSessionError { session_id } => {
                 self.state_store.dismiss_error(&session_id);
@@ -1115,20 +1304,20 @@ impl AppRuntime {
                 session_id,
                 decision,
             } => {
-                self.handle_resolve_approval(session_id, decision).await;
+                self.handle_resolve_approval(session_id, decision);
             }
             UiCommand::SetModel {
                 session_id,
                 provider,
                 model_id,
             } => {
-                self.handle_set_model(session_id, provider, model_id).await;
+                self.handle_set_model(session_id, provider, model_id);
             }
             UiCommand::SetThinkingLevel { session_id, level } => {
-                self.handle_set_thinking_level(session_id, level).await;
+                self.handle_set_thinking_level(session_id, level);
             }
             UiCommand::SetApprovalMode { session_id, mode } => {
-                self.handle_set_approval_mode(session_id, mode).await;
+                self.handle_set_approval_mode(session_id, mode);
             }
             UiCommand::CompactSession {
                 session_id,
@@ -1140,10 +1329,10 @@ impl AppRuntime {
                 session_id,
                 entry_id,
             } => {
-                self.handle_fork_session(session_id, entry_id).await;
+                self.handle_fork_session(session_id, entry_id);
             }
             UiCommand::LoadSessionTree { session_id } => {
-                self.handle_load_session_tree(session_id).await;
+                self.handle_load_session_tree(session_id);
             }
             UiCommand::AddWorkspace { path } => {
                 self.handle_add_workspace(path);
@@ -1185,8 +1374,12 @@ impl AppRuntime {
                     self.emit_toast(ToastLevel::Warning, t.toast_no_workspace_diff, None);
                 }
             }
-            UiCommand::ReadWorkspaceFile { path, line } => {
-                self.handle_read_workspace_file(path, line).await;
+            UiCommand::ReadWorkspaceFile {
+                request_id,
+                path,
+                line,
+            } => {
+                self.handle_read_workspace_file(request_id, path, line);
             }
             UiCommand::ToggleTheme { mode } => {
                 self.prefs.theme_mode = theme_mode_to_preference(mode);
@@ -1272,7 +1465,60 @@ impl AppRuntime {
         None
     }
 
-    async fn handle_create_session(
+    /// 在会话创建或恢复后分别独立派发模型列表、初始统计与会话树加载，互不阻塞且不阻塞主循环。
+    fn spawn_session_post_hydration(
+        &mut self,
+        session_id: SessionId,
+        driver: Arc<dyn HarnessDriver>,
+        closer: Option<DriverCloser>,
+    ) {
+        if let Some(closer_models) = closer.clone() {
+            let sid = session_id.clone();
+            let ui_tx = self.ui_event_tx.clone();
+            let task = tokio::spawn(async move {
+                let models = closer_models.fetch_available_models(&sid).await;
+                if !models.is_empty() {
+                    let _ = ui_tx.send(UiEvent::AvailableModelsLoaded {
+                        session_id: Some(sid),
+                        models,
+                    });
+                }
+            });
+            self.push_background_task(task);
+        }
+
+        if let Some(closer_stats) = closer {
+            let sid = session_id.clone();
+            let task = tokio::spawn(async move {
+                closer_stats.refresh_initial_stats(&sid).await;
+            });
+            self.push_background_task(task);
+        }
+
+        if driver.capabilities().supports_tree {
+            let tx = self.internal_tx.clone();
+            let task = tokio::spawn(async move {
+                match driver.get_session_tree(&session_id).await {
+                    Ok(tree) => {
+                        let _ = tx.send(InternalMessage::SessionTreeReady { session_id, tree });
+                    }
+                    Err(CoreError::Unsupported { .. }) => {
+                        tracing::debug!(%session_id, "驱动不支持会话树查询");
+                    }
+                    Err(err) => {
+                        tracing::debug!(?err, %session_id, "后台预加载会话树失败");
+                        let _ = tx.send(InternalMessage::SessionTreeFailed {
+                            session_id,
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            });
+            self.push_background_task(task);
+        }
+    }
+
+    fn handle_create_session(
         &mut self,
         harness: HarnessKind,
         workspace_path: Option<PathBuf>,
@@ -1301,10 +1547,14 @@ impl AppRuntime {
             return;
         };
 
-        if let Some(reg) = self.typed_drivers.get(&resolved_kind) {
+        let closer = if let Some(reg) = self.typed_drivers.get(&resolved_kind) {
             let id = reg.id;
+            let closer = reg.closer.clone();
             self.ensure_driver_subscribed(id, &driver);
-        }
+            Some(closer)
+        } else {
+            None
+        };
 
         // Automatically apply configured per-harness default model and thinking level when omitted,
         // while honoring an explicit pre-session thinking level chosen in the composer.
@@ -1334,6 +1584,7 @@ impl AppRuntime {
             self.state_store
                 .read(|s| s.active_workspace().map(|w| w.path.clone()))
         });
+        let pref_approval_mode = self.prefs.approval_mode;
 
         let request = CreateSessionRequest {
             workspace_path: resolved_workspace.clone(),
@@ -1344,236 +1595,257 @@ impl AppRuntime {
             title,
         };
 
-        match driver.create_session(request).await {
-            Ok(mut summary) => {
-                if summary.workspace_path.is_none() {
-                    summary.workspace_path = resolved_workspace;
-                }
-                if summary.git_branch.is_none() {
-                    summary.git_branch = self
-                        .state_store
-                        .read(|s| s.desktop_context.git_branch.clone());
-                }
-                let session_id = summary.id.clone();
+        let tx = self.internal_tx.clone();
+        let task = tokio::spawn(async move {
+            match driver.create_session(request).await {
+                Ok(mut summary) => {
+                    if summary.workspace_path.is_none() {
+                        summary.workspace_path = resolved_workspace;
+                    }
+                    let session_id = summary.id.clone();
 
-                // Apply default thinking level if configured for this harness's default model.
-                if let Some(level) = target_thinking
-                    && summary.thinking_level != level
-                    && driver.set_thinking_level(&session_id, level).await.is_ok()
-                {
-                    summary.thinking_level = level;
-                }
-
-                // Best-effort propagate non-default approval policy preset when supported by driver.
-                let pref_approval_mode = self.prefs.approval_mode;
-                if pref_approval_mode != ApprovalModePreset::Ask
-                    && driver
-                        .set_approval_mode(&session_id, pref_approval_mode)
-                        .await
-                        .is_ok()
-                {
-                    summary.approval_mode = pref_approval_mode;
-                }
-
-                let caps = driver.capabilities();
-                self.session_drivers.insert(
-                    session_id.clone(),
-                    (resolved_kind.clone(), Arc::clone(&driver)),
-                );
-                self.state_store.upsert_session(summary);
-                self.state_store.select_session(&session_id);
-                self.sync_bridge_context();
-
-                let mut prefs_dirty = false;
-                if self.prefs.default_harness.as_ref() != Some(&resolved_kind) {
-                    self.prefs.default_harness = Some(resolved_kind.clone());
-                    prefs_dirty = true;
-                }
-                let mut ws_updated = false;
-                self.state_store.write(|state| {
-                    if let Some(active_id) = state.active_workspace_id.clone()
-                        && let Some(ws) = state.workspaces.iter_mut().find(|w| w.id == active_id)
-                        && ws.default_harness.as_ref() != Some(&resolved_kind)
+                    // Apply default thinking level if configured for this harness's default model.
+                    if let Some(level) = target_thinking
+                        && summary.thinking_level != level
+                        && driver.set_thinking_level(&session_id, level).await.is_ok()
                     {
-                        ws.default_harness = Some(resolved_kind.clone());
-                        ws_updated = true;
+                        summary.thinking_level = level;
                     }
-                });
-                if ws_updated {
-                    self.prefs.workspaces = self.state_store.read(|s| s.workspaces.clone());
-                    prefs_dirty = true;
-                }
-                if prefs_dirty {
-                    self.save_preferences();
-                    self.emit_preferences_updated();
-                }
 
-                self.emit_state_snapshot();
-
-                // Hydrate available models, session tree, and initial Pi stats.
-                if let Some(reg) = self.typed_drivers.get(&resolved_kind) {
-                    let models = reg.closer.fetch_available_models(&session_id).await;
-                    if !models.is_empty() {
-                        self.emit_ui(UiEvent::AvailableModelsLoaded {
-                            session_id: Some(session_id.clone()),
-                            models,
-                        });
+                    // Best-effort propagate non-default approval policy preset when supported by driver.
+                    if pref_approval_mode != ApprovalModePreset::Ask
+                        && driver
+                            .set_approval_mode(&session_id, pref_approval_mode)
+                            .await
+                            .is_ok()
+                    {
+                        summary.approval_mode = pref_approval_mode;
                     }
-                    reg.closer.refresh_initial_stats(&session_id).await;
+
+                    let _ = tx.send(InternalMessage::SessionCreated {
+                        resolved_kind,
+                        driver,
+                        closer,
+                        summary: Box::new(summary),
+                    });
                 }
-                if caps.supports_tree
-                    && let Ok(tree) = driver.get_session_tree(&session_id).await
-                {
-                    self.state_store.set_session_tree(&session_id, tree.clone());
-                    self.emit_ui(UiEvent::SessionTreeLoaded { session_id, tree });
+                Err(err) => {
+                    tracing::warn!(?err, %resolved_kind, "创建会话失败");
+                    let _ = tx.send(InternalMessage::SessionCreateFailed {
+                        resolved_kind,
+                        message: err.to_string(),
+                    });
                 }
             }
-            Err(err) => {
-                tracing::warn!(?err, %resolved_kind, "failed to create harness session");
-                let err_msg = err.to_string();
-                self.emit_ui(UiEvent::SessionCreationFailed {
-                    harness: resolved_kind.clone(),
-                    message: err_msg.clone(),
-                });
-                self.emit_toast(
-                    ToastLevel::Error,
-                    format_session_start_failed(resolved_kind.display_name(), locale),
-                    Some(err_msg),
-                );
-            }
-        }
+        });
+        self.push_background_task(task);
     }
 
-    async fn handle_close_session(&mut self, session_id: &SessionId) {
-        if let Some((kind, driver)) = self.session_drivers.remove(session_id) {
-            if let Some(reg) = self.typed_drivers.get(&kind) {
-                reg.closer.close_session(session_id).await;
-            } else {
-                let _ = driver.abort(session_id).await;
-            }
+    fn apply_session_created(
+        &mut self,
+        resolved_kind: HarnessKind,
+        driver: Arc<dyn HarnessDriver>,
+        closer: Option<DriverCloser>,
+        mut summary: SessionSummary,
+    ) {
+        if summary.git_branch.is_none() {
+            summary.git_branch = self
+                .state_store
+                .read(|s| s.desktop_context.git_branch.clone());
         }
-        self.state_store.remove_session(session_id);
+        let session_id = summary.id.clone();
+
+        self.session_drivers.insert(
+            session_id.clone(),
+            (resolved_kind.clone(), Arc::clone(&driver)),
+        );
+        self.state_store.upsert_session(summary);
+        self.state_store.select_session(&session_id);
+        self.sync_bridge_context();
+
+        let mut prefs_dirty = false;
+        if self.prefs.default_harness.as_ref() != Some(&resolved_kind) {
+            self.prefs.default_harness = Some(resolved_kind.clone());
+            prefs_dirty = true;
+        }
+        let mut ws_updated = false;
+        self.state_store.write(|state| {
+            if let Some(active_id) = state.active_workspace_id.clone()
+                && let Some(ws) = state.workspaces.iter_mut().find(|w| w.id == active_id)
+                && ws.default_harness.as_ref() != Some(&resolved_kind)
+            {
+                ws.default_harness = Some(resolved_kind.clone());
+                ws_updated = true;
+            }
+        });
+        if ws_updated {
+            self.prefs.workspaces = self.state_store.read(|s| s.workspaces.clone());
+            prefs_dirty = true;
+        }
+        if prefs_dirty {
+            self.save_preferences();
+            self.emit_preferences_updated();
+        }
+
+        self.emit_state_snapshot();
+        self.spawn_session_post_hydration(session_id, driver, closer);
+    }
+
+    fn handle_close_session(&mut self, session_id: SessionId) {
+        let teardown = self
+            .session_drivers
+            .remove(&session_id)
+            .map(|(kind, driver)| {
+                let closer = self.typed_drivers.get(&kind).map(|reg| reg.closer.clone());
+                (driver, closer)
+            });
+        self.state_store.remove_session(&session_id);
         self.sync_bridge_context();
         self.emit_state_snapshot();
+
+        if let Some((driver, closer)) = teardown {
+            let task = tokio::spawn(async move {
+                if let Some(closer) = closer {
+                    closer.close_session(&session_id).await;
+                } else {
+                    let _ = driver.abort(&session_id).await;
+                }
+            });
+            self.push_closing_task(task);
+        }
     }
 
-    async fn handle_rename_session(&mut self, session_id: SessionId, title: String) {
+    fn handle_rename_session(&mut self, session_id: SessionId, title: String) {
         let trimmed = title.trim().to_owned();
         if trimmed.is_empty() {
             return;
         }
         self.state_store.rename_session(&session_id, &trimmed);
-        if let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() {
-            match driver.rename_session(&session_id, &trimmed).await {
-                Ok(()) => {}
-                Err(CoreError::Unsupported { .. }) => {
-                    tracing::debug!(%session_id, "driver does not support remote session rename");
-                }
-                Err(err) => {
-                    tracing::warn!(?err, %session_id, "rename_session failed");
-                    let t = strings(self.current_locale());
-                    self.emit_toast(
-                        ToastLevel::Warning,
-                        t.toast_rename_sync_failed,
-                        Some(err.to_string()),
-                    );
-                }
-            }
-        }
         self.sync_bridge_context();
         self.emit_state_snapshot();
+
+        if let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() {
+            let ui_tx = self.ui_event_tx.clone();
+            let locale = self.current_locale();
+            let task = tokio::spawn(async move {
+                match driver.rename_session(&session_id, &trimmed).await {
+                    Ok(()) => {}
+                    Err(CoreError::Unsupported { .. }) => {
+                        tracing::debug!(%session_id, "驱动不支持远端会话重命名");
+                    }
+                    Err(err) => {
+                        tracing::warn!(?err, %session_id, "远端会话重命名失败");
+                        let t = strings(locale);
+                        let _ = ui_tx.send(UiEvent::ToastNotification(ToastNotification {
+                            id: Uuid::new_v4().to_string(),
+                            level: ToastLevel::Warning,
+                            title: t.toast_rename_sync_failed.to_owned(),
+                            body: Some(err.to_string()),
+                        }));
+                    }
+                }
+            });
+            self.push_background_task(task);
+        }
     }
 
-    async fn handle_resume_historical_session(&mut self, entry: HistoricalSessionEntry) {
+    fn handle_resume_historical_session(&mut self, entry: HistoricalSessionEntry) {
         let locale = self.current_locale();
-        let t = strings(locale);
         let Some((resolved_kind, driver)) = self.resolve_driver_for_kind(&entry.harness) else {
-            self.emit_toast(
-                ToastLevel::Warning,
-                format_harness_resume_unavailable(entry.harness.display_name(), locale),
-                None,
-            );
+            let message = format_harness_resume_unavailable(entry.harness.display_name(), locale);
+            self.emit_ui(UiEvent::SessionResumeFailed {
+                entry_id: entry.id,
+                title: entry.title,
+                message: message.clone(),
+            });
+            self.emit_toast(ToastLevel::Warning, message, None);
             return;
         };
 
-        if let Some(reg) = self.typed_drivers.get(&resolved_kind) {
+        let closer = if let Some(reg) = self.typed_drivers.get(&resolved_kind) {
             let id = reg.id;
+            let closer = reg.closer.clone();
             self.ensure_driver_subscribed(id, &driver);
-        }
+            Some(closer)
+        } else {
+            None
+        };
 
-        match driver.resume_session(&entry).await {
-            Ok(mut snapshot) => {
-                if snapshot.summary.workspace_path.is_none()
-                    && !entry.workspace.as_os_str().is_empty()
-                {
-                    snapshot.summary.workspace_path = Some(entry.workspace.clone());
-                }
-                if snapshot.summary.title.trim().is_empty() && !entry.title.trim().is_empty() {
-                    snapshot.summary.title = entry.title.clone();
-                }
-                if snapshot.summary.git_branch.is_none() {
-                    let target_ws = snapshot
-                        .summary
-                        .workspace_path
-                        .as_deref()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .or_else(|| {
-                            (!entry.workspace.as_os_str().is_empty())
-                                .then_some(entry.workspace.as_path())
-                        });
-                    if let Some(ws) = target_ws {
-                        snapshot.summary.git_branch = current_branch(ws).await.ok().flatten();
+        let tx = self.internal_tx.clone();
+        let task = tokio::spawn(async move {
+            match driver.resume_session(&entry).await {
+                Ok(mut snapshot) => {
+                    if snapshot.summary.workspace_path.is_none()
+                        && !entry.workspace.as_os_str().is_empty()
+                    {
+                        snapshot.summary.workspace_path = Some(entry.workspace.clone());
                     }
-                }
-                let session_id = snapshot.summary.id.clone();
-                let caps = driver.capabilities();
-
-                self.session_drivers.insert(
-                    session_id.clone(),
-                    (resolved_kind.clone(), Arc::clone(&driver)),
-                );
-                self.state_store.hydrate_session(snapshot);
-                self.state_store.select_session(&session_id);
-                self.sync_bridge_context();
-                self.emit_state_snapshot();
-
-                if let Some(reg) = self.typed_drivers.get(&resolved_kind) {
-                    let models = reg.closer.fetch_available_models(&session_id).await;
-                    if !models.is_empty() {
-                        self.emit_ui(UiEvent::AvailableModelsLoaded {
-                            session_id: Some(session_id.clone()),
-                            models,
-                        });
+                    if snapshot.summary.title.trim().is_empty() && !entry.title.trim().is_empty() {
+                        snapshot.summary.title = entry.title.clone();
                     }
-                    reg.closer.refresh_initial_stats(&session_id).await;
+                    if snapshot.summary.git_branch.is_none() {
+                        let target_ws = snapshot
+                            .summary
+                            .workspace_path
+                            .as_deref()
+                            .filter(|p| !p.as_os_str().is_empty())
+                            .or_else(|| {
+                                (!entry.workspace.as_os_str().is_empty())
+                                    .then_some(entry.workspace.as_path())
+                            });
+                        if let Some(ws) = target_ws {
+                            snapshot.summary.git_branch = current_branch(ws).await.ok().flatten();
+                        }
+                    }
+                    let _ = tx.send(InternalMessage::SessionResumed {
+                        resolved_kind,
+                        driver,
+                        closer,
+                        snapshot: Box::new(snapshot),
+                    });
                 }
-                if caps.supports_tree
-                    && let Ok(tree) = driver.get_session_tree(&session_id).await
-                {
-                    self.state_store.set_session_tree(&session_id, tree.clone());
-                    self.emit_ui(UiEvent::SessionTreeLoaded { session_id, tree });
+                Err(err) => {
+                    tracing::warn!(?err, session_id = %entry.id, "恢复历史会话失败");
+                    let _ = tx.send(InternalMessage::SessionResumeFailed {
+                        entry_id: entry.id,
+                        title: entry.title,
+                        message: err.to_string(),
+                    });
                 }
             }
-            Err(err) => {
-                tracing::warn!(?err, session_id = %entry.id, "failed to resume historical session");
-                self.emit_toast(
-                    ToastLevel::Warning,
-                    t.toast_resume_failed,
-                    Some(err.to_string()),
-                );
-            }
-        }
+        });
+        self.push_background_task(task);
+    }
+
+    fn apply_session_resumed(
+        &mut self,
+        resolved_kind: HarnessKind,
+        driver: Arc<dyn HarnessDriver>,
+        closer: Option<DriverCloser>,
+        snapshot: SessionSnapshot,
+    ) {
+        let session_id = snapshot.summary.id.clone();
+
+        self.session_drivers
+            .insert(session_id.clone(), (resolved_kind, Arc::clone(&driver)));
+        self.state_store.hydrate_session(snapshot);
+        self.state_store.select_session(&session_id);
+        self.sync_bridge_context();
+        self.emit_state_snapshot();
+        self.spawn_session_post_hydration(session_id, driver, closer);
     }
 
     fn handle_send_prompt(&mut self, session_id: SessionId, request: PromptRequest) {
         let locale = self.current_locale();
         let t = strings(locale);
         let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() else {
-            self.emit_toast(
-                ToastLevel::Error,
-                t.toast_session_disconnected,
-                Some(session_id.to_string()),
-            );
+            let msg = t.toast_session_disconnected.to_owned();
+            self.emit_ui(UiEvent::PromptSendFailed {
+                session_id: session_id.clone(),
+                request,
+                message: msg.clone(),
+            });
+            self.emit_toast(ToastLevel::Error, msg, Some(session_id.to_string()));
             return;
         };
 
@@ -1604,16 +1876,44 @@ impl AppRuntime {
             }
         }
 
+        let original_request = request.clone();
         let prepared = prepare_prompt_request(request);
         let ui_tx = self.ui_event_tx.clone();
         let task = tokio::spawn(async move {
             if let Err(err) = driver.send_prompt(&session_id, prepared).await {
-                tracing::warn!(?err, %session_id, "send_prompt failed");
+                tracing::warn!(?err, %session_id, "发送消息失败");
+                let err_msg = err.to_string();
                 let t = strings(locale);
+                let _ = ui_tx.send(UiEvent::PromptSendFailed {
+                    session_id,
+                    request: original_request,
+                    message: err_msg.clone(),
+                });
                 let _ = ui_tx.send(UiEvent::ToastNotification(ToastNotification {
                     id: Uuid::new_v4().to_string(),
                     level: ToastLevel::Error,
                     title: t.toast_prompt_failed.to_owned(),
+                    body: Some(err_msg),
+                }));
+            }
+        });
+        self.push_background_task(task);
+    }
+
+    fn handle_abort_session(&mut self, session_id: SessionId) {
+        let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() else {
+            return;
+        };
+        let ui_tx = self.ui_event_tx.clone();
+        let locale = self.current_locale();
+        let task = tokio::spawn(async move {
+            if let Err(err) = driver.abort(&session_id).await {
+                tracing::warn!(?err, %session_id, "中断会话失败");
+                let t = strings(locale);
+                let _ = ui_tx.send(UiEvent::ToastNotification(ToastNotification {
+                    id: Uuid::new_v4().to_string(),
+                    level: ToastLevel::Warning,
+                    title: t.toast_abort_failed.to_owned(),
                     body: Some(err.to_string()),
                 }));
             }
@@ -1621,27 +1921,13 @@ impl AppRuntime {
         self.push_background_task(task);
     }
 
-    async fn handle_abort_session(&mut self, session_id: &SessionId) {
-        let Some((_, driver)) = self.session_drivers.get(session_id).cloned() else {
-            return;
-        };
-        if let Err(err) = driver.abort(session_id).await {
-            tracing::warn!(?err, %session_id, "abort_session failed");
-            let t = strings(self.current_locale());
-            self.emit_toast(
-                ToastLevel::Warning,
-                t.toast_abort_failed,
-                Some(err.to_string()),
-            );
-        }
-    }
-
-    async fn handle_resolve_approval(
+    fn handle_resolve_approval(
         &mut self,
         fallback_session_id: SessionId,
         decision: ApprovalDecision,
     ) {
-        let t = strings(self.current_locale());
+        let locale = self.current_locale();
+        let t = strings(locale);
         // Resolve by `approval_id` in the authoritative `ApprovalInbox` so cross-session
         // approvals always route back to their true source session driver.
         let (target_session_id, resolved_decision) = self
@@ -1649,8 +1935,9 @@ impl AppRuntime {
             .resolve_approval(&decision.request_id, decision.outcome.clone())
             .unwrap_or((fallback_session_id, decision));
 
+        self.emit_state_snapshot();
+
         let Some((_, driver)) = self.session_drivers.get(&target_session_id).cloned() else {
-            self.emit_state_snapshot();
             self.emit_toast(
                 ToastLevel::Warning,
                 t.toast_approval_session_inactive,
@@ -1659,30 +1946,53 @@ impl AppRuntime {
             return;
         };
 
-        if let Err(err) = driver
-            .respond_approval(&target_session_id, resolved_decision)
-            .await
-        {
-            tracing::warn!(?err, %target_session_id, "respond_approval failed");
-            self.emit_toast(
-                ToastLevel::Error,
-                t.toast_approval_deliver_failed,
-                Some(err.to_string()),
-            );
-        }
-        self.emit_state_snapshot();
+        let ui_tx = self.ui_event_tx.clone();
+        let task = tokio::spawn(async move {
+            if let Err(err) = driver
+                .respond_approval(&target_session_id, resolved_decision)
+                .await
+            {
+                tracing::warn!(?err, %target_session_id, "投递审批结果失败");
+                let t = strings(locale);
+                let _ = ui_tx.send(UiEvent::ToastNotification(ToastNotification {
+                    id: Uuid::new_v4().to_string(),
+                    level: ToastLevel::Error,
+                    title: t.toast_approval_deliver_failed.to_owned(),
+                    body: Some(err.to_string()),
+                }));
+            }
+        });
+        self.push_background_task(task);
     }
 
-    async fn handle_set_model(
+    fn handle_set_model(&mut self, session_id: SessionId, provider: String, model_id: String) {
+        let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() else {
+            return;
+        };
+        let tx = self.internal_tx.clone();
+        let task = tokio::spawn(async move {
+            let result = driver
+                .set_model(&session_id, &provider, &model_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(InternalMessage::ModelSetResult {
+                session_id,
+                provider,
+                model_id,
+                result,
+            });
+        });
+        self.push_background_task(task);
+    }
+
+    fn apply_model_set_result(
         &mut self,
         session_id: SessionId,
         provider: String,
         model_id: String,
+        result: std::result::Result<(), String>,
     ) {
-        let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() else {
-            return;
-        };
-        match driver.set_model(&session_id, &provider, &model_id).await {
+        match result {
             Ok(()) => {
                 let mut thinking = None;
                 self.state_store.write(|state| {
@@ -1703,23 +2013,44 @@ impl AppRuntime {
                 self.emit_state_snapshot();
             }
             Err(err) => {
-                tracing::debug!(?err, %session_id, "set_model unsupported or failed");
+                tracing::debug!(%err, %session_id, "切换模型被拒绝或不支持");
                 let t = strings(self.current_locale());
                 self.emit_toast(
                     ToastLevel::Warning,
                     t.toast_model_switch_rejected,
-                    Some(err.to_string()),
+                    Some(err),
                 );
                 self.emit_state_snapshot();
             }
         }
     }
 
-    async fn handle_set_thinking_level(&mut self, session_id: SessionId, level: ThinkingLevel) {
+    fn handle_set_thinking_level(&mut self, session_id: SessionId, level: ThinkingLevel) {
         let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() else {
             return;
         };
-        match driver.set_thinking_level(&session_id, level).await {
+        let tx = self.internal_tx.clone();
+        let task = tokio::spawn(async move {
+            let result = driver
+                .set_thinking_level(&session_id, level)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(InternalMessage::ThinkingLevelSetResult {
+                session_id,
+                level,
+                result,
+            });
+        });
+        self.push_background_task(task);
+    }
+
+    fn apply_thinking_level_set_result(
+        &mut self,
+        session_id: SessionId,
+        level: ThinkingLevel,
+        result: std::result::Result<(), String>,
+    ) {
+        match result {
             Ok(()) => {
                 self.state_store.write(|state| {
                     if let Some(session) = state.session_mut(&session_id) {
@@ -1729,25 +2060,39 @@ impl AppRuntime {
                 self.emit_state_snapshot();
             }
             Err(err) => {
-                tracing::debug!(?err, %session_id, "set_thinking_level unsupported or failed");
+                tracing::debug!(%err, %session_id, "设置思考强度不支持或失败");
                 let t = strings(self.current_locale());
-                self.emit_toast(
-                    ToastLevel::Warning,
-                    t.toast_thinking_unsupported,
-                    Some(err.to_string()),
-                );
+                self.emit_toast(ToastLevel::Warning, t.toast_thinking_unsupported, Some(err));
                 self.emit_state_snapshot();
             }
         }
     }
 
-    async fn handle_set_approval_mode(&mut self, session_id: SessionId, mode: ApprovalModePreset) {
+    fn handle_set_approval_mode(&mut self, session_id: SessionId, mode: ApprovalModePreset) {
         let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() else {
             self.emit_state_snapshot();
             return;
         };
+        let tx = self.internal_tx.clone();
+        let task = tokio::spawn(async move {
+            let result = driver.set_approval_mode(&session_id, mode).await;
+            let _ = tx.send(InternalMessage::ApprovalModeSetResult {
+                session_id,
+                mode,
+                result,
+            });
+        });
+        self.push_background_task(task);
+    }
+
+    fn apply_approval_mode_set_result(
+        &mut self,
+        session_id: SessionId,
+        mode: ApprovalModePreset,
+        result: std::result::Result<(), CoreError>,
+    ) {
         let t = strings(self.current_locale());
-        match driver.set_approval_mode(&session_id, mode).await {
+        match result {
             Ok(()) => {
                 self.state_store
                     .set_session_approval_mode(&session_id, mode);
@@ -1760,7 +2105,7 @@ impl AppRuntime {
                 );
             }
             Err(err) => {
-                tracing::debug!(?err, %session_id, "set_approval_mode failed");
+                tracing::debug!(?err, %session_id, "设置审批模式失败");
                 self.emit_toast(
                     ToastLevel::Warning,
                     t.toast_approval_mode_failed,
@@ -1794,69 +2139,110 @@ impl AppRuntime {
         self.push_background_task(task);
     }
 
-    async fn handle_fork_session(&mut self, session_id: SessionId, entry_id: String) {
+    fn handle_fork_session(&mut self, session_id: SessionId, entry_id: String) {
         let Some((kind, driver)) = self.session_drivers.get(&session_id).cloned() else {
             return;
         };
-        let t = strings(self.current_locale());
-        match driver.fork_session(&session_id, &entry_id).await {
-            Ok(forked_summary) => {
-                let forked_id = forked_summary.id.clone();
-                self.session_drivers
-                    .insert(forked_id.clone(), (kind, Arc::clone(&driver)));
-                self.state_store.upsert_session(forked_summary);
-                self.state_store.select_session(&forked_id);
-
-                // Reload messages & session tree after fork so UI hydrates the forked branch cleanly.
-                if let Ok(snapshot) = driver.load_session(&forked_id).await {
-                    self.state_store.hydrate_session(snapshot);
-                }
-                if driver.capabilities().supports_tree
-                    && let Ok(tree) = driver.get_session_tree(&forked_id).await
-                {
-                    self.state_store.set_session_tree(&forked_id, tree.clone());
-                    self.emit_ui(UiEvent::SessionTreeLoaded {
-                        session_id: forked_id,
-                        tree,
+        let tx = self.internal_tx.clone();
+        let ui_tx = self.ui_event_tx.clone();
+        let locale = self.current_locale();
+        let task = tokio::spawn(async move {
+            match driver.fork_session(&session_id, &entry_id).await {
+                Ok(forked_summary) => {
+                    let forked_id = forked_summary.id.clone();
+                    let snapshot = driver.load_session(&forked_id).await.ok().map(Box::new);
+                    let _ = tx.send(InternalMessage::SessionForked {
+                        kind,
+                        driver,
+                        forked_summary: Box::new(forked_summary),
+                        snapshot,
                     });
                 }
+                Err(err) => {
+                    let t = strings(locale);
+                    let _ = ui_tx.send(UiEvent::ToastNotification(ToastNotification {
+                        id: Uuid::new_v4().to_string(),
+                        level: ToastLevel::Warning,
+                        title: t.toast_fork_failed.to_owned(),
+                        body: Some(err.to_string()),
+                    }));
+                }
+            }
+        });
+        self.push_background_task(task);
+    }
 
-                self.sync_bridge_context();
-                self.emit_state_snapshot();
-                self.emit_toast(ToastLevel::Success, t.toast_fork_succeeded, None);
-            }
-            Err(err) => {
-                self.emit_toast(
-                    ToastLevel::Warning,
-                    t.toast_fork_failed,
-                    Some(err.to_string()),
-                );
-            }
+    fn apply_session_forked(
+        &mut self,
+        kind: HarnessKind,
+        driver: Arc<dyn HarnessDriver>,
+        forked_summary: SessionSummary,
+        snapshot: Option<SessionSnapshot>,
+    ) {
+        let forked_id = forked_summary.id.clone();
+        self.session_drivers
+            .insert(forked_id.clone(), (kind, Arc::clone(&driver)));
+        self.state_store.upsert_session(forked_summary);
+        self.state_store.select_session(&forked_id);
+        if let Some(snap) = snapshot {
+            self.state_store.hydrate_session(snap);
+        }
+        self.sync_bridge_context();
+        self.emit_state_snapshot();
+        let t = strings(self.current_locale());
+        self.emit_toast(ToastLevel::Success, t.toast_fork_succeeded, None);
+
+        if driver.capabilities().supports_tree {
+            let tx = self.internal_tx.clone();
+            let task = tokio::spawn(async move {
+                match driver.get_session_tree(&forked_id).await {
+                    Ok(tree) => {
+                        let _ = tx.send(InternalMessage::SessionTreeReady {
+                            session_id: forked_id,
+                            tree,
+                        });
+                    }
+                    Err(CoreError::Unsupported { .. }) => {}
+                    Err(err) => {
+                        let _ = tx.send(InternalMessage::SessionTreeFailed {
+                            session_id: forked_id,
+                            message: err.to_string(),
+                        });
+                    }
+                }
+            });
+            self.push_background_task(task);
         }
     }
 
-    async fn handle_load_session_tree(&mut self, session_id: SessionId) {
+    fn handle_load_session_tree(&mut self, session_id: SessionId) {
         let Some((_, driver)) = self.session_drivers.get(&session_id).cloned() else {
+            let t = strings(self.current_locale());
+            self.emit_ui(UiEvent::SessionTreeFailed {
+                session_id,
+                message: t.toast_session_disconnected.to_owned(),
+            });
             return;
         };
-        match driver.get_session_tree(&session_id).await {
-            Ok(tree) => {
-                self.state_store.set_session_tree(&session_id, tree.clone());
-                self.emit_ui(UiEvent::SessionTreeLoaded { session_id, tree });
+        let tx = self.internal_tx.clone();
+        let task = tokio::spawn(async move {
+            match driver.get_session_tree(&session_id).await {
+                Ok(tree) => {
+                    let _ = tx.send(InternalMessage::SessionTreeReady { session_id, tree });
+                }
+                Err(CoreError::Unsupported { .. }) => {
+                    tracing::debug!(%session_id, "驱动不支持会话树");
+                }
+                Err(err) => {
+                    tracing::debug!(?err, %session_id, "加载会话树失败");
+                    let _ = tx.send(InternalMessage::SessionTreeFailed {
+                        session_id,
+                        message: err.to_string(),
+                    });
+                }
             }
-            Err(CoreError::Unsupported { .. }) => {
-                tracing::debug!(%session_id, "session tree unsupported by driver");
-            }
-            Err(err) => {
-                tracing::debug!(?err, %session_id, "failed to load session tree");
-                let t = strings(self.current_locale());
-                self.emit_toast(
-                    ToastLevel::Warning,
-                    t.toast_tree_load_failed,
-                    Some(err.to_string()),
-                );
-            }
-        }
+        });
+        self.push_background_task(task);
     }
 
     fn handle_add_workspace(&mut self, raw_path: PathBuf) {
@@ -2020,64 +2406,54 @@ impl AppRuntime {
         }
     }
 
-    async fn handle_read_workspace_file(&mut self, path: PathBuf, line: Option<u32>) {
-        let workspace_root = self.resolve_workspace_root_for_path(&path);
-        let t = strings(self.current_locale());
-        let Some(root) = workspace_root else {
-            self.emit_toast(
-                ToastLevel::Warning,
-                t.toast_file_no_workspace,
-                Some(path.display().to_string()),
-            );
-            return;
-        };
-
-        match read_workspace_file(&root, &path, DEFAULT_MAX_FILE_BYTES).await {
-            Ok(file) => {
-                let language = infer_language(&file.path);
-                let preview = FilePreview {
-                    path: file.path.clone(),
-                    content: file.content,
-                    line,
-                    language,
-                    truncated: file.truncated,
-                };
-                self.state_store.write(|state| {
-                    state.desktop_context.active_file = Some(file.path.clone());
-                    if !state.desktop_context.open_files.contains(&file.path) {
-                        state.desktop_context.open_files.push(file.path);
-                    }
-                });
-                self.sync_bridge_context();
-                self.emit_ui(UiEvent::FilePreviewLoaded(preview));
-            }
-            Err(err) => {
-                self.emit_toast(
-                    ToastLevel::Warning,
-                    t.toast_file_preview_failed,
-                    Some(err.to_string()),
-                );
-            }
-        }
-    }
-
-    fn resolve_workspace_root_for_path(&self, path: &Path) -> Option<PathBuf> {
-        self.state_store.read(|state| {
-            if path.is_absolute() {
-                let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-                for ws in &state.workspaces {
-                    let ws_canonical =
-                        std::fs::canonicalize(&ws.path).unwrap_or_else(|_| ws.path.clone());
-                    if canonical.starts_with(&ws_canonical) {
-                        return Some(ws.path.clone());
-                    }
-                }
-            }
-            state
+    fn handle_read_workspace_file(&mut self, request_id: u64, path: PathBuf, line: Option<u32>) {
+        let (workspaces, fallback_root) = self.state_store.read(|state| {
+            let ws_paths: Vec<PathBuf> = state.workspaces.iter().map(|w| w.path.clone()).collect();
+            let fallback = state
                 .active_workspace()
                 .map(|w| w.path.clone())
-                .or_else(|| state.desktop_context.active_workspace.clone())
-        })
+                .or_else(|| state.desktop_context.active_workspace.clone());
+            (ws_paths, fallback)
+        });
+        let locale = self.current_locale();
+        let tx = self.internal_tx.clone();
+        let task = tokio::spawn(async move {
+            let root = resolve_workspace_root_from_snapshot(&path, &workspaces, fallback_root);
+            let Some(root) = root else {
+                let t = strings(locale);
+                let _ = tx.send(InternalMessage::FilePreviewFailed {
+                    request_id,
+                    path,
+                    message: t.toast_file_no_workspace.to_owned(),
+                });
+                return;
+            };
+
+            match read_workspace_file(&root, &path, DEFAULT_MAX_FILE_BYTES).await {
+                Ok(file) => {
+                    let language = infer_language(&file.path);
+                    let preview = FilePreview {
+                        path: file.path,
+                        content: file.content,
+                        line,
+                        language,
+                        truncated: file.truncated,
+                    };
+                    let _ = tx.send(InternalMessage::FilePreviewReady {
+                        request_id,
+                        preview,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(InternalMessage::FilePreviewFailed {
+                        request_id,
+                        path,
+                        message: err.to_string(),
+                    });
+                }
+            }
+        });
+        self.push_background_task(task);
     }
 
     fn handle_open_external(&self, target: &str) {
@@ -2110,6 +2486,13 @@ impl AppRuntime {
         }
         for task in self.forwarder_tasks.drain(..) {
             task.abort();
+        }
+        // 等待正在关闭的会话收尾任务在超时内退出，避免提前 abort 留下孤儿进程。
+        let pending_closes = std::mem::take(&mut self.closing_tasks);
+        if !pending_closes.is_empty() {
+            let _ =
+                tokio::time::timeout(SHUTDOWN_TIMEOUT, futures::future::join_all(pending_closes))
+                    .await;
         }
         if let Some(mut bridge) = self.bridge_server.take() {
             bridge.shutdown();
@@ -2300,6 +2683,23 @@ fn spawn_os_open(target: &ExternalTarget) -> std::io::Result<()> {
         .stderr(Stdio::null())
         .spawn()?;
     Ok(())
+}
+
+fn resolve_workspace_root_from_snapshot(
+    path: &Path,
+    workspaces: &[PathBuf],
+    fallback_root: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if path.is_absolute() {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        for ws in workspaces {
+            let ws_canonical = std::fs::canonicalize(ws).unwrap_or_else(|_| ws.clone());
+            if canonical.starts_with(&ws_canonical) {
+                return Some(ws.clone());
+            }
+        }
+    }
+    fallback_root
 }
 
 fn expand_tilde(path: &Path) -> PathBuf {

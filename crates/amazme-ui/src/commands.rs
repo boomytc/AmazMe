@@ -239,6 +239,7 @@ pub enum UiCommand {
         workspace_path: Option<PathBuf>,
     },
     ReadWorkspaceFile {
+        request_id: u64,
         path: PathBuf,
         line: Option<u32>,
     },
@@ -284,11 +285,37 @@ pub enum UiEvent {
         files: Vec<DiffFile>,
     },
     /// Workspace file content loaded for Inspector preview.
-    FilePreviewLoaded(FilePreview),
+    FilePreviewLoaded {
+        request_id: u64,
+        preview: FilePreview,
+    },
+    /// Workspace file preview read failed.
+    FilePreviewFailed {
+        request_id: u64,
+        path: PathBuf,
+        message: String,
+    },
     /// Branching session history tree loaded for Inspector Tab 2.
     SessionTreeLoaded {
         session_id: SessionId,
         tree: SessionTree,
+    },
+    /// Branching session history tree failed to load for Inspector Tab 2.
+    SessionTreeFailed {
+        session_id: SessionId,
+        message: String,
+    },
+    /// Sending a prompt failed (returns the original unformatted request so UI can restore draft).
+    PromptSendFailed {
+        session_id: SessionId,
+        request: PromptRequest,
+        message: String,
+    },
+    /// Resuming a persisted historical session failed.
+    SessionResumeFailed {
+        entry_id: SessionId,
+        title: String,
+        message: String,
     },
     /// Model options available for the active session or default harness.
     AvailableModelsLoaded {
