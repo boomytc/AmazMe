@@ -1,0 +1,241 @@
+//! macOS unified frameless titlebar built on `gpui_kit::component::TitleBar`.
+//!
+//! Keeps clear of macOS traffic lights, surfaces the active workspace/session & harness badge,
+//! provides a high-signal global Approval Inbox pill, `⌘K` Command Palette trigger, theme switch,
+//! and Sidebar/Inspector panel toggles.
+
+use amazme_core::{HarnessKind, SessionStatus};
+use gpui_kit::component::{
+    Icon, IconName, Sizable as _, TitleBar,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::commands::UiBoxCallback;
+use crate::theme::{CockpitPalette, harness_badge_colors, harness_short_label};
+
+/// Callbacks wired from `CockpitView` into [`render_titlebar`].
+pub struct TitlebarHandlers {
+    pub on_toggle_sidebar: UiBoxCallback,
+    pub on_toggle_inspector: UiBoxCallback,
+    pub on_open_approvals: UiBoxCallback,
+    pub on_open_palette: UiBoxCallback,
+    pub on_toggle_theme: UiBoxCallback,
+}
+
+/// Snapshot of data rendered in the unified cockpit titlebar.
+pub struct TitlebarProps<'a> {
+    pub workspace_name: &'a str,
+    pub session_title: Option<&'a str>,
+    pub harness: Option<&'a HarnessKind>,
+    pub session_status: Option<SessionStatus>,
+    pub pending_approvals: usize,
+    pub sidebar_visible: bool,
+    pub inspector_visible: bool,
+    pub is_dark: bool,
+}
+
+/// Render the native macOS unified cockpit titlebar.
+pub fn render_titlebar(
+    props: TitlebarProps<'_>,
+    p: &CockpitPalette,
+    handlers: TitlebarHandlers,
+) -> impl IntoElement {
+    let on_toggle_sidebar = handlers.on_toggle_sidebar;
+    let on_toggle_inspector = handlers.on_toggle_inspector;
+    let on_open_approvals = handlers.on_open_approvals;
+    let on_open_palette = handlers.on_open_palette;
+    let on_toggle_theme = handlers.on_toggle_theme;
+
+    let sidebar_icon = if props.sidebar_visible {
+        IconName::PanelLeftClose
+    } else {
+        IconName::PanelLeftOpen
+    };
+    let inspector_icon = if props.inspector_visible {
+        IconName::PanelRightClose
+    } else {
+        IconName::PanelRightOpen
+    };
+    let theme_icon = if props.is_dark {
+        IconName::Sun
+    } else {
+        IconName::Moon
+    };
+
+    let has_approvals = props.pending_approvals > 0;
+    let approval_bg = if has_approvals {
+        p.approval_bg
+    } else {
+        p.card_bg
+    };
+    let approval_fg = if has_approvals {
+        p.approval_fg
+    } else {
+        p.fg_muted
+    };
+    let approval_border = if has_approvals {
+        p.approval_border
+    } else {
+        p.border
+    };
+
+    TitleBar::new()
+        .bg(p.titlebar_bg)
+        .border_b_1()
+        .border_color(p.border)
+        .child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .pr_2()
+                .child(
+                    // Left cluster: Sidebar toggle + Workspace / Session breadcrumb + Harness pill
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(
+                            Button::new("titlebar-toggle-sidebar")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(sidebar_icon))
+                                .on_click(move |_, window, cx| {
+                                    on_toggle_sidebar(window, cx);
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.fg)
+                                .child(props.workspace_name.to_owned()),
+                        )
+                        .when_some(props.session_title, |this, title| {
+                            this.child(div().text_xs().text_color(p.fg_muted).child("/"))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(p.fg_secondary)
+                                        .truncate()
+                                        .max_w(px(260.))
+                                        .child(title.to_owned()),
+                                )
+                        })
+                        .when_some(props.harness, |this, kind| {
+                            let (bg, fg, border) = harness_badge_colors(kind, p);
+                            this.child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .px_1p5()
+                                    .py(px(1.))
+                                    .rounded_sm()
+                                    .bg(bg)
+                                    .border_1()
+                                    .border_color(border)
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .when(
+                                        props.session_status == Some(SessionStatus::Streaming),
+                                        |badge| {
+                                            badge.child(
+                                                div().size(px(6.)).rounded_full().bg(p.streaming),
+                                            )
+                                        },
+                                    )
+                                    .child(harness_short_label(kind)),
+                            )
+                        }),
+                )
+                .child(
+                    // Right cluster: Global Approval Inbox pill + ⌘K Palette + Theme + Inspector
+                    h_flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            h_flex()
+                                .id("titlebar-approval-inbox")
+                                .cursor_pointer()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py(px(3.))
+                                .rounded_full()
+                                .bg(approval_bg)
+                                .border_1()
+                                .border_color(approval_border)
+                                .text_xs()
+                                .font_weight(if has_approvals {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(approval_fg)
+                                .on_click(move |_, window, cx| {
+                                    on_open_approvals(window, cx);
+                                })
+                                .when(has_approvals, |pill| {
+                                    pill.child(div().size(px(6.)).rounded_full().bg(p.approval_fg))
+                                })
+                                .child(Icon::new(IconName::Inbox).xsmall().text_color(approval_fg))
+                                .child(if has_approvals {
+                                    format!("{} Pending", props.pending_approvals)
+                                } else {
+                                    "Inbox".to_owned()
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .id("titlebar-command-palette")
+                                .cursor_pointer()
+                                .items_center()
+                                .gap_1p5()
+                                .px_2()
+                                .py(px(3.))
+                                .rounded_md()
+                                .bg(p.card_bg)
+                                .border_1()
+                                .border_color(p.border)
+                                .hover(|s| s.bg(p.card_hover_bg))
+                                .text_xs()
+                                .text_color(p.fg_secondary)
+                                .on_click(move |_, window, cx| {
+                                    on_open_palette(window, cx);
+                                })
+                                .child(Icon::new(IconName::Search).xsmall().text_color(p.fg_muted))
+                                .child("Command")
+                                .child(
+                                    div()
+                                        .px_1()
+                                        .rounded_sm()
+                                        .bg(p.selected_bg)
+                                        .text_color(p.fg_muted)
+                                        .child("⌘K"),
+                                ),
+                        )
+                        .child(
+                            Button::new("titlebar-toggle-theme")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(theme_icon))
+                                .on_click(move |_, window, cx| {
+                                    on_toggle_theme(window, cx);
+                                }),
+                        )
+                        .child(
+                            Button::new("titlebar-toggle-inspector")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(inspector_icon))
+                                .on_click(move |_, window, cx| {
+                                    on_toggle_inspector(window, cx);
+                                }),
+                        ),
+                ),
+        )
+}
