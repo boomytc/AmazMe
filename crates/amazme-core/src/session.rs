@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use crate::harness::{HarnessKind, ThinkingLevel};
+use crate::persistence::ApprovalModePreset;
 use crate::timeline::TimelineEntry;
 
 /// Stable identifier for a coding-agent session within a harness.
@@ -173,6 +174,30 @@ pub struct SessionSummary {
     pub parent_session_id: Option<SessionId>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub is_pinned: bool,
+    #[serde(default)]
+    pub has_unread: bool,
+    #[serde(default)]
+    pub approval_mode: ApprovalModePreset,
+    #[serde(default)]
+    pub supported_thinking_levels: Vec<ThinkingLevel>,
+}
+
+/// Persisted historical session entry discoverable from a harness backend for resumption.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoricalSessionEntry {
+    pub id: SessionId,
+    pub harness: HarnessKind,
+    pub workspace: PathBuf,
+    pub title: String,
+    pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub message_count: usize,
+    #[serde(default)]
+    pub storage_path: Option<PathBuf>,
+    #[serde(default)]
+    pub model_id: Option<String>,
 }
 
 /// Hydrated session state returned when opening or attaching to a session.
@@ -242,5 +267,33 @@ mod tests {
         let empty = ContextBudget::default();
         assert_eq!(empty.usage_ratio(), 0.0);
         assert_eq!(empty.cache_hit_ratio(), 0.0);
+    }
+
+    #[test]
+    fn legacy_session_summary_json_deserializes_with_defaults() {
+        let legacy_json = serde_json::json!({
+            "id": "sess-legacy",
+            "harness": { "kind": "pi" },
+            "title": "Legacy Chat",
+            "workspace_path": "/tmp/repo",
+            "git_branch": "main",
+            "provider": "anthropic",
+            "model_id": "claude-sonnet",
+            "thinking_level": "medium",
+            "status": "idle",
+            "message_count": 3,
+            "pending_message_count": 0,
+            "pending_approval_count": 0,
+            "context_budget": null,
+            "parent_session_id": null,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:01:00Z"
+        });
+        let summary: SessionSummary =
+            serde_json::from_value(legacy_json).expect("legacy summary deserializes");
+        assert!(!summary.is_pinned);
+        assert!(!summary.has_unread);
+        assert_eq!(summary.approval_mode, ApprovalModePreset::Ask);
+        assert!(summary.supported_thinking_levels.is_empty());
     }
 }

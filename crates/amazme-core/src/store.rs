@@ -9,15 +9,21 @@ use crate::approval::{ApprovalDecision, ApprovalOutcome, ApprovalRequest};
 use crate::context::DesktopContext;
 use crate::diff::DiffFile;
 use crate::event::{HarnessEvent, HarnessEventKind};
-use crate::harness::{DiscoveredHarness, HarnessKind, ThinkingLevel};
-use crate::persistence::{Preferences, WorkspaceEntry};
-use crate::session::{SessionId, SessionSnapshot, SessionStatus, SessionSummary, SessionTree};
+use crate::harness::{
+    DiscoveredHarness, HarnessKind, ModelCatalogEntry, ProviderSummary, ThinkingLevel,
+    WorkspaceFileItem,
+};
+use crate::persistence::{ApprovalModePreset, Preferences, WorkspaceEntry};
+use crate::session::{
+    HistoricalSessionEntry, SessionId, SessionSnapshot, SessionStatus, SessionSummary, SessionTree,
+};
 use crate::timeline::{
     NoticeLevel, TimelineEntry, TimelineEntryKind, ToolCallState, ToolCallStatus, ToolKind,
 };
 
 const TOOL_PREVIEW_MAX_BYTES: usize = 320;
 const RESOLVED_APPROVAL_HISTORY_LIMIT: usize = 200;
+const AUTO_TITLE_MAX_CHARS: usize = 32;
 
 /// Single pending approval tracked in the global cross-session [`ApprovalInbox`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,6 +268,10 @@ impl SessionState {
             parent_session_id: None,
             created_at: timestamp,
             updated_at: timestamp,
+            is_pinned: false,
+            has_unread: false,
+            approval_mode: ApprovalModePreset::default(),
+            supported_thinking_levels: Vec::new(),
         })
     }
 
@@ -660,6 +670,30 @@ impl SessionState {
             .map(|pos| self.pending_approvals.remove(pos))
             .and_then(|req| req.tool_call_id);
 
+        // Synchronize the inline timeline approval card so it immediately reflects the resolution.
+        let approval_entry_id = format!("approval:{request_id}");
+        let mut updated_inline = false;
+        self.ensure_indices();
+        if let Some(&idx) = self.entry_index.get(&approval_entry_id)
+            && let Some(TimelineEntry {
+                kind: TimelineEntryKind::Approval(req),
+                ..
+            }) = self.entries.get_mut(idx)
+            && req.id == request_id
+        {
+            req.resolution = Some(outcome.clone());
+            updated_inline = true;
+        }
+        if !updated_inline {
+            for entry in &mut self.entries {
+                if let TimelineEntryKind::Approval(req) = &mut entry.kind
+                    && req.id == request_id
+                {
+                    req.resolution = Some(outcome.clone());
+                }
+            }
+        }
+
         if let Some(call_id) = removed_tool_call_id {
             let next_tool_status = match outcome {
                 ApprovalOutcome::ApproveOnce
@@ -694,6 +728,16 @@ pub struct AppState {
     pub discovered_harnesses: Vec<DiscoveredHarness>,
     pub desktop_context: DesktopContext,
     pub approval_inbox: ApprovalInbox,
+    #[serde(default)]
+    pub historical_sessions: Vec<HistoricalSessionEntry>,
+    #[serde(default)]
+    pub providers: Vec<ProviderSummary>,
+    #[serde(default)]
+    pub model_catalog: BTreeMap<String, Vec<ModelCatalogEntry>>,
+    #[serde(default)]
+    pub workspace_files: Vec<WorkspaceFileItem>,
+    #[serde(default)]
+    pub pinned_session_ids: Vec<SessionId>,
     #[serde(skip)]
     session_index: HashMap<SessionId, usize>,
 }
@@ -707,6 +751,11 @@ impl PartialEq for AppState {
             && self.discovered_harnesses == other.discovered_harnesses
             && self.desktop_context == other.desktop_context
             && self.approval_inbox == other.approval_inbox
+            && self.historical_sessions == other.historical_sessions
+            && self.providers == other.providers
+            && self.model_catalog == other.model_catalog
+            && self.workspace_files == other.workspace_files
+            && self.pinned_session_ids == other.pinned_session_ids
     }
 }
 
@@ -776,16 +825,40 @@ impl AppState {
     }
 
     /// Add or update a session summary.
-    pub fn upsert_session(&mut self, summary: SessionSummary) {
+    pub fn upsert_session(&mut self, mut summary: SessionSummary) {
         let session_id = summary.id.clone();
+        if summary.is_pinned && !self.pinned_session_ids.contains(&session_id) {
+            self.pinned_session_ids.push(session_id.clone());
+        } else if self.pinned_session_ids.contains(&session_id) {
+            summary.is_pinned = true;
+        }
+
         if let Some(idx) = self.session_idx(&session_id) {
             let session = &mut self.sessions[idx];
             let pending_count = session.pending_approvals.len();
             let prev_budget = session.summary.context_budget.clone();
+            let prev_title = session.summary.title.clone();
+            let prev_unread = session.summary.has_unread;
+            let prev_thinking_levels = session.summary.supported_thinking_levels.clone();
+            let is_active = self.active_session_id.as_ref() == Some(&session_id);
+
             session.summary = summary;
             if session.summary.context_budget.is_none() {
                 session.summary.context_budget = prev_budget;
             }
+            if !is_default_session_title(&prev_title, &session.summary.harness)
+                && is_default_session_title(&session.summary.title, &session.summary.harness)
+            {
+                session.summary.title = prev_title;
+            }
+            if session.summary.supported_thinking_levels.is_empty() {
+                session.summary.supported_thinking_levels = prev_thinking_levels;
+            }
+            session.summary.has_unread = if is_active {
+                false
+            } else {
+                session.summary.has_unread || prev_unread
+            };
             session.summary.pending_approval_count = pending_count;
             let title = session.summary.title.clone();
             self.approval_inbox
@@ -799,23 +872,33 @@ impl AppState {
         if self.active_session_id.is_none() {
             self.active_session_id = Some(session_id.clone());
             self.desktop_context.active_session_id = Some(session_id);
+            self.sessions[idx].summary.has_unread = false;
         }
     }
 
     /// Hydrate a full [`SessionSnapshot`] (replacing entries and refreshing indices).
-    pub fn hydrate_session(&mut self, snapshot: SessionSnapshot) {
+    pub fn hydrate_session(&mut self, mut snapshot: SessionSnapshot) {
         let session_id = snapshot.summary.id.clone();
         let harness = snapshot.summary.harness.clone();
+        if snapshot.summary.is_pinned && !self.pinned_session_ids.contains(&session_id) {
+            self.pinned_session_ids.push(session_id.clone());
+        } else if self.pinned_session_ids.contains(&session_id) {
+            snapshot.summary.is_pinned = true;
+        }
         let title = snapshot.summary.title.clone();
         let state = SessionState::from_snapshot(snapshot);
 
         if let Some(idx) = self.session_idx(&session_id) {
             let existing_approvals = std::mem::take(&mut self.sessions[idx].pending_approvals);
             let existing_tree = self.sessions[idx].session_tree.take();
+            let prev_thinking_levels = self.sessions[idx].summary.supported_thinking_levels.clone();
             let mut next = state;
             next.pending_approvals = existing_approvals;
             next.summary.pending_approval_count = next.pending_approvals.len();
             next.session_tree = existing_tree;
+            if next.summary.supported_thinking_levels.is_empty() {
+                next.summary.supported_thinking_levels = prev_thinking_levels;
+            }
             self.sessions[idx] = next;
         } else {
             let idx = self.sessions.len();
@@ -835,7 +918,10 @@ impl AppState {
         }
         if self.active_session_id.is_none() {
             self.active_session_id = Some(session_id.clone());
-            self.desktop_context.active_session_id = Some(session_id);
+            self.desktop_context.active_session_id = Some(session_id.clone());
+            if let Some(idx) = self.session_idx(&session_id) {
+                self.sessions[idx].summary.has_unread = false;
+            }
         }
     }
 
@@ -844,6 +930,7 @@ impl AppState {
         let idx = self.session_idx(session_id)?;
         let removed = self.sessions.remove(idx);
         self.approval_inbox.clear_session(session_id);
+        self.pinned_session_ids.retain(|pid| pid != session_id);
 
         // Re-index remaining sessions after vector removal.
         self.session_index.clear();
@@ -854,16 +941,20 @@ impl AppState {
         if self.active_session_id.as_ref() == Some(session_id) {
             self.active_session_id = self.sessions.first().map(|s| s.summary.id.clone());
             self.desktop_context.active_session_id = self.active_session_id.clone();
+            if let Some(first) = self.sessions.first_mut() {
+                first.summary.has_unread = false;
+            }
         }
 
         Some(removed)
     }
 
-    /// Switch the active session pointer. Returns `true` if the session exists.
+    /// Switch the active session pointer and clear its unread marker. Returns `true` if the session exists.
     pub fn select_session(&mut self, session_id: &SessionId) -> bool {
-        if self.session_idx(session_id).is_some() {
+        if let Some(idx) = self.session_idx(session_id) {
             self.active_session_id = Some(session_id.clone());
             self.desktop_context.active_session_id = Some(session_id.clone());
+            self.sessions[idx].summary.has_unread = false;
             true
         } else {
             false
@@ -925,15 +1016,25 @@ impl AppState {
         self.workspaces.remove(pos);
         if self.active_workspace_id.as_deref() == Some(workspace_id) {
             self.active_workspace_id = self.workspaces.first().map(|w| w.id.clone());
-            self.desktop_context.active_workspace = self.workspaces.first().map(|w| w.path.clone());
+            let next_path = self.workspaces.first().map(|w| w.path.clone());
+            self.desktop_context.active_workspace = next_path.clone();
+            self.desktop_context.terminal_cwd = next_path;
+            self.workspace_files.clear();
         }
         true
     }
 
     pub fn select_workspace(&mut self, workspace_id: &str) -> bool {
         if let Some(ws) = self.workspaces.iter().find(|w| w.id == workspace_id) {
-            self.active_workspace_id = Some(ws.id.clone());
-            self.desktop_context.active_workspace = Some(ws.path.clone());
+            let changed = self.active_workspace_id.as_deref() != Some(workspace_id);
+            let ws_id = ws.id.clone();
+            let ws_path = ws.path.clone();
+            self.active_workspace_id = Some(ws_id);
+            self.desktop_context.active_workspace = Some(ws_path.clone());
+            if changed {
+                self.desktop_context.terminal_cwd = Some(ws_path);
+                self.workspace_files.clear();
+            }
             true
         } else {
             false
@@ -953,6 +1054,30 @@ impl AppState {
         self.desktop_context = context;
     }
 
+    pub fn set_historical_sessions(&mut self, sessions: Vec<HistoricalSessionEntry>) {
+        self.historical_sessions = sessions;
+    }
+
+    pub fn set_providers(&mut self, providers: Vec<ProviderSummary>) {
+        self.providers = providers;
+    }
+
+    pub fn set_model_catalog(&mut self, catalog: BTreeMap<String, Vec<ModelCatalogEntry>>) {
+        self.model_catalog = catalog;
+    }
+
+    pub fn set_harness_models(
+        &mut self,
+        harness_slug: impl Into<String>,
+        models: Vec<ModelCatalogEntry>,
+    ) {
+        self.model_catalog.insert(harness_slug.into(), models);
+    }
+
+    pub fn set_workspace_files(&mut self, files: Vec<WorkspaceFileItem>) {
+        self.workspace_files = files;
+    }
+
     pub fn set_session_tree(&mut self, session_id: &SessionId, tree: SessionTree) {
         if let Some(session) = self.session_mut(session_id) {
             session.active_leaf_id = tree.active_leaf_id.clone();
@@ -960,9 +1085,108 @@ impl AppState {
         }
     }
 
+    /// Rename a session (live and/or historical) and keep approval inbox labels synchronized.
+    pub fn rename_session(&mut self, session_id: &SessionId, title: impl AsRef<str>) -> bool {
+        let trimmed = title.as_ref().trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let mut updated = false;
+        if let Some(session) = self.session_mut(session_id) {
+            session.summary.title = trimmed.to_owned();
+            session.summary.updated_at = Utc::now();
+            self.approval_inbox
+                .update_session_title(session_id, trimmed);
+            updated = true;
+        }
+        for entry in &mut self.historical_sessions {
+            if &entry.id == session_id {
+                entry.title = trimmed.to_owned();
+                updated = true;
+            }
+        }
+        updated
+    }
+
+    /// Derive a concise title (at most 32 characters) from the first user prompt, only when
+    /// the session still carries a generic default title (e.g. `"Pi Session"`).
+    pub fn auto_title_from_prompt(&mut self, session_id: &SessionId, prompt: &str) -> bool {
+        let Some(idx) = self.session_idx(session_id) else {
+            return false;
+        };
+        let session = &self.sessions[idx];
+        if !is_default_session_title(&session.summary.title, &session.summary.harness) {
+            return false;
+        }
+        let Some(derived) = derive_auto_title(prompt) else {
+            return false;
+        };
+        self.sessions[idx].summary.title = derived.clone();
+        self.approval_inbox
+            .update_session_title(session_id, &derived);
+        true
+    }
+
+    /// Clear the unread notification dot for a session.
+    pub fn mark_session_read(&mut self, session_id: &SessionId) -> bool {
+        if let Some(session) = self.session_mut(session_id) {
+            session.summary.has_unread = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Toggle whether `session_id` is pinned in the sidebar. Returns the new pinned state.
+    pub fn toggle_pin_session(&mut self, session_id: &SessionId) -> bool {
+        let now_pinned = if let Some(pos) = self
+            .pinned_session_ids
+            .iter()
+            .position(|id| id == session_id)
+        {
+            self.pinned_session_ids.remove(pos);
+            false
+        } else {
+            self.pinned_session_ids.push(session_id.clone());
+            true
+        };
+        if let Some(session) = self.session_mut(session_id) {
+            session.summary.is_pinned = now_pinned;
+        }
+        now_pinned
+    }
+
     pub fn dismiss_error(&mut self, session_id: &SessionId) {
         if let Some(session) = self.session_mut(session_id) {
             session.error_banner = None;
+        }
+    }
+
+    /// Update the approval mode preset recorded on a session summary.
+    pub fn set_session_approval_mode(
+        &mut self,
+        session_id: &SessionId,
+        mode: ApprovalModePreset,
+    ) -> bool {
+        if let Some(session) = self.session_mut(session_id) {
+            session.summary.approval_mode = mode;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Update the supported thinking levels advertised for a session's active model.
+    pub fn set_supported_thinking_levels(
+        &mut self,
+        session_id: &SessionId,
+        levels: Vec<ThinkingLevel>,
+    ) -> bool {
+        if let Some(session) = self.session_mut(session_id) {
+            session.summary.supported_thinking_levels = levels;
+            true
+        } else {
+            false
         }
     }
 
@@ -1002,15 +1226,41 @@ impl AppState {
 
         match kind {
             HarnessEventKind::SessionStateChanged(new_summary) => {
+                let is_active = self.active_session_id.as_ref() == Some(&session_id);
+                let is_pinned_in_state = self.pinned_session_ids.contains(&session_id);
                 let session = &mut self.sessions[idx];
                 let prev_budget = session.summary.context_budget.clone();
+                let prev_status = session.summary.status;
+                let prev_title = session.summary.title.clone();
+                let prev_unread = session.summary.has_unread;
+                let prev_pinned = session.summary.is_pinned;
+                let prev_thinking_levels = session.summary.supported_thinking_levels.clone();
                 let next_status = new_summary.status;
-                let title = new_summary.title.clone();
+                let incoming_unread = new_summary.has_unread;
 
                 session.summary = new_summary;
                 if session.summary.context_budget.is_none() {
                     session.summary.context_budget = prev_budget;
                 }
+                if !is_default_session_title(&prev_title, &session.summary.harness)
+                    && is_default_session_title(&session.summary.title, &session.summary.harness)
+                {
+                    session.summary.title = prev_title;
+                }
+                if session.summary.supported_thinking_levels.is_empty() {
+                    session.summary.supported_thinking_levels = prev_thinking_levels;
+                }
+                session.summary.is_pinned =
+                    session.summary.is_pinned || prev_pinned || is_pinned_in_state;
+                session.summary.has_unread = if is_active {
+                    false
+                } else if prev_status == SessionStatus::Streaming
+                    && next_status == SessionStatus::Idle
+                {
+                    true
+                } else {
+                    prev_unread || incoming_unread
+                };
                 session.summary.pending_approval_count = session.pending_approvals.len();
                 if next_status != SessionStatus::Streaming {
                     session.finalize_streaming_messages();
@@ -1021,11 +1271,26 @@ impl AppState {
                 if next_status != SessionStatus::Compacting {
                     session.is_compacting = false;
                 }
+                let title = session.summary.title.clone();
+                if session.summary.is_pinned && !self.pinned_session_ids.contains(&session_id) {
+                    self.pinned_session_ids.push(session_id.clone());
+                }
                 self.approval_inbox
                     .update_session_title(&session_id, &title);
             }
             HarnessEventKind::TimelineAppended(entry) => {
+                let completed_assistant = matches!(
+                    &entry.kind,
+                    TimelineEntryKind::AssistantMessage {
+                        is_streaming: false,
+                        ..
+                    }
+                );
+                let is_active = self.active_session_id.as_ref() == Some(&session_id);
                 self.sessions[idx].apply_timeline_entry(entry);
+                if completed_assistant && !is_active {
+                    self.sessions[idx].summary.has_unread = true;
+                }
             }
             HarnessEventKind::TextDelta { entry_id, delta } => {
                 self.sessions[idx].apply_text_delta(entry_id, delta, timestamp);
@@ -1299,13 +1564,124 @@ impl AppStateStore {
         self.write(|state| state.set_desktop_context(context));
     }
 
+    pub fn set_historical_sessions(&self, sessions: Vec<HistoricalSessionEntry>) {
+        self.write(|state| state.set_historical_sessions(sessions));
+    }
+
+    pub fn set_providers(&self, providers: Vec<ProviderSummary>) {
+        self.write(|state| state.set_providers(providers));
+    }
+
+    pub fn set_model_catalog(&self, catalog: BTreeMap<String, Vec<ModelCatalogEntry>>) {
+        self.write(|state| state.set_model_catalog(catalog));
+    }
+
+    pub fn set_harness_models(
+        &self,
+        harness_slug: impl Into<String>,
+        models: Vec<ModelCatalogEntry>,
+    ) {
+        self.write(|state| state.set_harness_models(harness_slug, models));
+    }
+
+    pub fn set_workspace_files(&self, files: Vec<WorkspaceFileItem>) {
+        self.write(|state| state.set_workspace_files(files));
+    }
+
     pub fn set_session_tree(&self, session_id: &SessionId, tree: SessionTree) {
         self.write(|state| state.set_session_tree(session_id, tree));
+    }
+
+    pub fn rename_session(&self, session_id: &SessionId, title: impl AsRef<str>) -> bool {
+        self.write(|state| state.rename_session(session_id, title))
+    }
+
+    pub fn auto_title_from_prompt(&self, session_id: &SessionId, prompt: &str) -> bool {
+        self.write(|state| state.auto_title_from_prompt(session_id, prompt))
+    }
+
+    pub fn mark_session_read(&self, session_id: &SessionId) -> bool {
+        self.write(|state| state.mark_session_read(session_id))
+    }
+
+    pub fn toggle_pin_session(&self, session_id: &SessionId) -> bool {
+        self.write(|state| state.toggle_pin_session(session_id))
     }
 
     pub fn dismiss_error(&self, session_id: &SessionId) {
         self.write(|state| state.dismiss_error(session_id));
     }
+
+    pub fn set_session_approval_mode(
+        &self,
+        session_id: &SessionId,
+        mode: ApprovalModePreset,
+    ) -> bool {
+        self.write(|state| state.set_session_approval_mode(session_id, mode))
+    }
+
+    pub fn set_supported_thinking_levels(
+        &self,
+        session_id: &SessionId,
+        levels: Vec<ThinkingLevel>,
+    ) -> bool {
+        self.write(|state| state.set_supported_thinking_levels(session_id, levels))
+    }
+}
+
+fn is_default_session_title(title: &str, harness: &HarnessKind) -> bool {
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let expected_default = format!("{} Session", harness.display_name());
+    if trimmed.eq_ignore_ascii_case(&expected_default) {
+        return true;
+    }
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "session"
+            | "new session"
+            | "untitled"
+            | "untitled session"
+            | "pi session"
+            | "dsh session"
+            | "deepseek harness session"
+            | "acp session"
+            | "claude code session"
+            | "codex session"
+    ) || trimmed == "新会话"
+}
+
+fn derive_auto_title(prompt: &str) -> Option<String> {
+    let first_line = prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let collapsed: String = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        return None;
+    }
+    if collapsed.chars().count() <= AUTO_TITLE_MAX_CHARS {
+        return Some(collapsed);
+    }
+
+    let limit = AUTO_TITLE_MAX_CHARS - 1;
+    let mut prefix: String = collapsed.chars().take(limit).collect();
+    if let Some(last_space) = prefix.rfind(' ')
+        && prefix[..last_space].chars().count() >= 16
+    {
+        prefix.truncate(last_space);
+    }
+    let cleaned = prefix.trim_end_matches(|c: char| {
+        c.is_whitespace() || matches!(c, ',' | '.' | ';' | ':' | '、' | '，' | '。')
+    });
+    let base = if cleaned.is_empty() {
+        prefix.trim_end()
+    } else {
+        cleaned
+    };
+    Some(format!("{base}…"))
 }
 
 fn append_bounded_preview(preview: &mut Option<String>, chunk: &str) {
@@ -1364,6 +1740,10 @@ mod tests {
             parent_session_id: None,
             created_at: now,
             updated_at: now,
+            is_pinned: false,
+            has_unread: false,
+            approval_mode: ApprovalModePreset::default(),
+            supported_thinking_levels: Vec::new(),
         }
     }
 
@@ -1484,6 +1864,7 @@ mod tests {
             placeholder: None,
             timeout_ms: None,
             created_at: Utc::now(),
+            resolution: None,
         };
         let req2 = ApprovalRequest {
             id: "appr-2".to_owned(),
@@ -1498,6 +1879,7 @@ mod tests {
             placeholder: None,
             timeout_ms: None,
             created_at: Utc::now(),
+            resolution: None,
         };
 
         store.apply_harness_event(make_event(
@@ -1781,6 +2163,7 @@ mod tests {
                 placeholder: None,
                 timeout_ms: None,
                 created_at: Utc::now(),
+                resolution: None,
             }),
         ));
 
@@ -1828,5 +2211,324 @@ mod tests {
                 .tool_call("orphan-call")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn approval_resolution_writes_back_to_inline_timeline_card_via_both_paths() {
+        let store = AppStateStore::default();
+        store.upsert_session(make_summary("s1", HarnessKind::Pi, "Approval Sync"));
+
+        let req_local = ApprovalRequest {
+            id: "appr-local".to_owned(),
+            session_id: SessionId::new("s1"),
+            tool_call_id: None,
+            kind: ApprovalKind::ShellCommand,
+            title: "Run tests".to_owned(),
+            description: "cargo test".to_owned(),
+            command_or_path: Some("cargo test".to_owned()),
+            diff_preview: None,
+            options: Vec::new(),
+            placeholder: None,
+            timeout_ms: None,
+            created_at: Utc::now(),
+            resolution: None,
+        };
+        let req_event = ApprovalRequest {
+            id: "appr-event".to_owned(),
+            session_id: SessionId::new("s1"),
+            tool_call_id: None,
+            kind: ApprovalKind::FileWrite,
+            title: "Edit file".to_owned(),
+            description: "src/lib.rs".to_owned(),
+            command_or_path: Some("src/lib.rs".to_owned()),
+            diff_preview: None,
+            options: Vec::new(),
+            placeholder: None,
+            timeout_ms: None,
+            created_at: Utc::now(),
+            resolution: None,
+        };
+
+        store.apply_harness_event(make_event(
+            "s1",
+            HarnessKind::Pi,
+            HarnessEventKind::ApprovalRequested(req_local),
+        ));
+        store.apply_harness_event(make_event(
+            "s1",
+            HarnessKind::Pi,
+            HarnessEventKind::ApprovalRequested(req_event),
+        ));
+
+        // Path 1: local resolution via AppStateStore::resolve_approval.
+        store
+            .resolve_approval("appr-local", ApprovalOutcome::ApproveOnce)
+            .expect("local approval resolved");
+
+        // Path 2: driver-emitted HarnessEventKind::ApprovalResolved.
+        let deny = ApprovalOutcome::Deny {
+            reason: Some("unsafe".to_owned()),
+        };
+        store.apply_harness_event(make_event(
+            "s1",
+            HarnessKind::Pi,
+            HarnessEventKind::ApprovalResolved {
+                request_id: "appr-event".to_owned(),
+                outcome: deny.clone(),
+            },
+        ));
+
+        store.read(|state| {
+            let s = state.session(&SessionId::new("s1")).expect("s1");
+            match &s.entry("approval:appr-local").expect("local card").kind {
+                TimelineEntryKind::Approval(req) => {
+                    assert_eq!(req.resolution, Some(ApprovalOutcome::ApproveOnce));
+                }
+                other => panic!("unexpected entry kind: {other:?}"),
+            }
+            match &s.entry("approval:appr-event").expect("event card").kind {
+                TimelineEntryKind::Approval(req) => {
+                    assert_eq!(req.resolution, Some(deny.clone()));
+                }
+                other => panic!("unexpected entry kind: {other:?}"),
+            }
+        });
+    }
+
+    #[test]
+    fn auto_title_and_rename_preserve_custom_names_and_sync_inbox() {
+        let store = AppStateStore::default();
+        let sid_pi = SessionId::new("s-pi");
+        let sid_dsh = SessionId::new("s-dsh");
+        store.upsert_session(make_summary("s-pi", HarnessKind::Pi, "Pi Session"));
+        store.upsert_session(make_summary(
+            "s-dsh",
+            HarnessKind::DeepSeekHarness,
+            "DeepSeek Harness Session",
+        ));
+
+        // Long English prompt truncates cleanly within 32 chars.
+        assert!(store.auto_title_from_prompt(
+            &sid_pi,
+            "   Refactor the authentication middleware for multi-tenant isolation\nwith extra details  "
+        ));
+        store.read(|state| {
+            let title = &state.session(&sid_pi).expect("s-pi").summary.title;
+            assert!(title.chars().count() <= 32, "title too long: {title}");
+            assert!(title.starts_with("Refactor the authentication"));
+            assert!(title.ends_with('…'));
+        });
+
+        // Subsequent prompt does not overwrite non-default title.
+        assert!(!store.auto_title_from_prompt(&sid_pi, "Another prompt"));
+
+        // Subsequent SessionStateChanged carrying generic "Pi Session" preserves the derived title.
+        let generic_summary = make_summary("s-pi", HarnessKind::Pi, "Pi Session");
+        store.apply_harness_event(make_event(
+            "s-pi",
+            HarnessKind::Pi,
+            HarnessEventKind::SessionStateChanged(generic_summary),
+        ));
+        store.read(|state| {
+            let title = &state.session(&sid_pi).expect("s-pi").summary.title;
+            assert_ne!(title, "Pi Session");
+        });
+
+        // CJK prompt within 32 chars is preserved cleanly.
+        assert!(store.auto_title_from_prompt(&sid_dsh, "优化持久化模块并支持中英文自动切换"));
+        store.read(|state| {
+            assert_eq!(
+                state.session(&sid_dsh).expect("s-dsh").summary.title,
+                "优化持久化模块并支持中英文自动切换"
+            );
+        });
+
+        // Explicit rename updates live session, historical list, and approval inbox.
+        store.set_historical_sessions(vec![HistoricalSessionEntry {
+            id: sid_dsh.clone(),
+            harness: HarnessKind::DeepSeekHarness,
+            workspace: std::path::PathBuf::from("/tmp/repo"),
+            title: "Old Title".to_owned(),
+            updated_at: Utc::now(),
+            message_count: 1,
+            storage_path: None,
+            model_id: None,
+        }]);
+        assert!(!store.rename_session(&sid_dsh, "   "));
+        assert!(store.rename_session(&sid_dsh, "  Custom Session Name  "));
+        store.read(|state| {
+            assert_eq!(
+                state.session(&sid_dsh).expect("s-dsh").summary.title,
+                "Custom Session Name"
+            );
+            assert_eq!(state.historical_sessions[0].title, "Custom Session Name");
+        });
+    }
+
+    #[test]
+    fn unread_indicator_pinning_approval_mode_and_workspace_switching() {
+        let store = AppStateStore::default();
+        let s1 = SessionId::new("s1");
+        let s2 = SessionId::new("s2");
+        store.upsert_session(make_summary("s1", HarnessKind::Pi, "Active Session"));
+        store.upsert_session(make_summary("s2", HarnessKind::Pi, "Background Session"));
+        // s1 is active by default.
+        assert_eq!(
+            store.read(|s| s.active_session_id.clone()),
+            Some(s1.clone())
+        );
+
+        // Background session streams then finishes -> has_unread becomes true.
+        store.apply_harness_event(make_event(
+            "s2",
+            HarnessKind::Pi,
+            HarnessEventKind::TextDelta {
+                entry_id: "m-bg".to_owned(),
+                delta: "Working...".to_owned(),
+            },
+        ));
+        let mut s2_idle = make_summary("s2", HarnessKind::Pi, "Background Session");
+        s2_idle.status = SessionStatus::Idle;
+        store.apply_harness_event(make_event(
+            "s2",
+            HarnessKind::Pi,
+            HarnessEventKind::SessionStateChanged(s2_idle),
+        ));
+        store.read(|state| {
+            assert!(state.session(&s2).expect("s2").summary.has_unread);
+            assert!(!state.session(&s1).expect("s1").summary.has_unread);
+        });
+
+        // Selecting s2 automatically clears has_unread.
+        assert!(store.select_session(&s2));
+        store.read(|state| {
+            assert!(!state.session(&s2).expect("s2").summary.has_unread);
+        });
+
+        // Now s1 is in the background; a completed AssistantMessage timeline entry sets has_unread.
+        store.apply_harness_event(make_event(
+            "s1",
+            HarnessKind::Pi,
+            HarnessEventKind::TimelineAppended(TimelineEntry {
+                id: "m-done".to_owned(),
+                session_id: s1.clone(),
+                parent_id: None,
+                timestamp: Utc::now(),
+                kind: TimelineEntryKind::AssistantMessage {
+                    text: "Completed response".to_owned(),
+                    thinking: None,
+                    is_streaming: false,
+                    model_id: Some("claude-sonnet".to_owned()),
+                    usage: None,
+                },
+            }),
+        ));
+        store.read(|state| {
+            assert!(state.session(&s1).expect("s1").summary.has_unread);
+        });
+        assert!(store.mark_session_read(&s1));
+        store.read(|state| {
+            assert!(!state.session(&s1).expect("s1").summary.has_unread);
+        });
+
+        // Pinning, approval mode, and supported thinking levels.
+        assert!(store.toggle_pin_session(&s2));
+        assert!(store.set_session_approval_mode(&s2, ApprovalModePreset::AutoEdit));
+        assert!(store.set_supported_thinking_levels(
+            &s2,
+            vec![
+                ThinkingLevel::Off,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High
+            ]
+        ));
+        store.read(|state| {
+            let session = state.session(&s2).expect("s2");
+            assert!(session.summary.is_pinned);
+            assert_eq!(state.pinned_session_ids, vec![s2.clone()]);
+            assert_eq!(session.summary.approval_mode, ApprovalModePreset::AutoEdit);
+            assert_eq!(session.summary.supported_thinking_levels.len(), 3);
+        });
+        assert!(!store.toggle_pin_session(&s2));
+        store.read(|state| {
+            assert!(!state.session(&s2).expect("s2").summary.is_pinned);
+            assert!(state.pinned_session_ids.is_empty());
+        });
+
+        // Workspace switch updates desktop_context.terminal_cwd and clears stale workspace_files.
+        let ws1 = WorkspaceEntry::from_path("/tmp/ws-one");
+        let ws2 = WorkspaceEntry::from_path("/tmp/ws-two");
+        let ws2_id = ws2.id.clone();
+        let ws2_path = ws2.path.clone();
+        store.add_workspace(ws1);
+        store.add_workspace(ws2);
+        store.set_workspace_files(vec![WorkspaceFileItem {
+            rel_path: "README.md".to_owned(),
+            is_dir: false,
+            size_bytes: 42,
+        }]);
+        assert!(store.select_workspace(&ws2_id));
+        store.read(|state| {
+            assert_eq!(
+                state.desktop_context.active_workspace,
+                Some(ws2_path.clone())
+            );
+            assert_eq!(state.desktop_context.terminal_cwd, Some(ws2_path.clone()));
+            assert!(state.workspace_files.is_empty());
+        });
+    }
+
+    #[test]
+    fn switching_approval_mode_back_to_ask_is_preserved() {
+        let store = AppStateStore::default();
+        let sid = SessionId::new("s-mode");
+        let mut initial = make_summary("s-mode", HarnessKind::DeepSeekHarness, "DSH Session");
+        initial.approval_mode = ApprovalModePreset::FullAuto;
+        store.upsert_session(initial);
+        store.read(|s| {
+            assert_eq!(
+                s.session(&sid).expect("session").summary.approval_mode,
+                ApprovalModePreset::FullAuto
+            );
+        });
+
+        // 1. SessionStateChanged transitioning FullAuto -> Ask must take effect.
+        let mut ask_summary = make_summary("s-mode", HarnessKind::DeepSeekHarness, "DSH Session");
+        ask_summary.approval_mode = ApprovalModePreset::Ask;
+        store.apply_harness_event(make_event(
+            "s-mode",
+            HarnessKind::DeepSeekHarness,
+            HarnessEventKind::SessionStateChanged(ask_summary.clone()),
+        ));
+        store.read(|s| {
+            assert_eq!(
+                s.session(&sid).expect("session").summary.approval_mode,
+                ApprovalModePreset::Ask
+            );
+        });
+
+        // 2. upsert_session transitioning FullAuto -> Ask must take effect.
+        assert!(store.set_session_approval_mode(&sid, ApprovalModePreset::FullAuto));
+        store.upsert_session(ask_summary.clone());
+        store.read(|s| {
+            assert_eq!(
+                s.session(&sid).expect("session").summary.approval_mode,
+                ApprovalModePreset::Ask
+            );
+        });
+
+        // 3. hydrate_session transitioning AutoEdit -> Ask must take effect.
+        assert!(store.set_session_approval_mode(&sid, ApprovalModePreset::AutoEdit));
+        store.hydrate_session(SessionSnapshot {
+            summary: ask_summary,
+            entries: Vec::new(),
+            active_leaf_id: None,
+        });
+        store.read(|s| {
+            assert_eq!(
+                s.session(&sid).expect("session").summary.approval_mode,
+                ApprovalModePreset::Ask
+            );
+        });
     }
 }

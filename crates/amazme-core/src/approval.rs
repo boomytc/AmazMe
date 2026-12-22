@@ -31,6 +31,8 @@ pub struct ApprovalRequest {
     pub placeholder: Option<String>,
     pub timeout_ms: Option<u64>,
     pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub resolution: Option<ApprovalOutcome>,
 }
 
 /// User decision returned to a harness for an [`ApprovalRequest`].
@@ -50,4 +52,30 @@ pub enum ApprovalOutcome {
 pub struct ApprovalDecision {
     pub request_id: String,
     pub outcome: ApprovalOutcome,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_approval_request_json_defaults_resolution_to_none() {
+        let legacy_json = serde_json::json!({
+            "id": "appr-1",
+            "session_id": "sess-1",
+            "tool_call_id": null,
+            "kind": "shell_command",
+            "title": "Run tests",
+            "description": "cargo test",
+            "command_or_path": "cargo test",
+            "diff_preview": null,
+            "options": [],
+            "placeholder": null,
+            "timeout_ms": null,
+            "created_at": "2026-01-01T00:00:00Z"
+        });
+        let req: ApprovalRequest =
+            serde_json::from_value(legacy_json).expect("legacy approval deserializes");
+        assert_eq!(req.resolution, None);
+    }
 }

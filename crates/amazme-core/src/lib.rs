@@ -23,16 +23,19 @@ pub use error::{CoreError, CoreResult};
 pub use event::{HarnessEvent, HarnessEventKind};
 pub use harness::{
     CreateSessionRequest, DiscoveredHarness, HarnessCapabilities, HarnessDriver, HarnessKind,
-    HarnessProtocol, HarnessStatus, PromptAttachment, PromptMode, PromptRequest, ThinkingLevel,
+    HarnessProtocol, HarnessStatus, ModelCatalogEntry, PromptAttachment, PromptMode, PromptRequest,
+    ProviderAuthKind, ProviderSummary, ProviderUpdateRequest, ThinkingLevel, WorkspaceFileItem,
 };
 pub use persistence::{
-    DEFAULT_INSPECTOR_WIDTH, DEFAULT_SIDEBAR_WIDTH, MAX_INSPECTOR_WIDTH, MAX_SIDEBAR_WIDTH,
-    MIN_INSPECTOR_WIDTH, MIN_SIDEBAR_WIDTH, Preferences, PreferencesStore, ThemePreference,
-    WorkspaceEntry, default_preferences_path,
+    ApprovalModePreset, CustomHarnessConfig, DEFAULT_INSPECTOR_WIDTH, DEFAULT_SIDEBAR_WIDTH,
+    LanguagePreference, MAX_INSPECTOR_WIDTH, MAX_RECENT_MODELS, MAX_SIDEBAR_WIDTH,
+    MAX_WINDOW_HEIGHT, MAX_WINDOW_WIDTH, MIN_INSPECTOR_WIDTH, MIN_SIDEBAR_WIDTH, MIN_WINDOW_HEIGHT,
+    MIN_WINDOW_WIDTH, ModelSelection, Preferences, PreferencesStore, ResolvedLocale,
+    ThemePreference, WorkspaceEntry, default_preferences_path,
 };
 pub use session::{
-    ContextBudget, SessionId, SessionSnapshot, SessionStatus, SessionSummary, SessionTree,
-    SessionTreeNode,
+    ContextBudget, HistoricalSessionEntry, SessionId, SessionSnapshot, SessionStatus,
+    SessionSummary, SessionTree, SessionTreeNode,
 };
 pub use store::{
     AppState, AppStateStore, ApprovalInbox, ApprovalInboxItem, ResolvedApproval,
