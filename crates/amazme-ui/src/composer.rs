@@ -42,6 +42,14 @@ pub const THINKING_LEVELS: &[ThinkingLevel] = &[
     ThinkingLevel::XHigh,
 ];
 
+/// Bilingual inline copy helper local to the Composer module.
+fn loc(locale: ResolvedLocale, zh: &'static str, en: &'static str) -> &'static str {
+    match locale {
+        ResolvedLocale::ZhCn => zh,
+        ResolvedLocale::EnUs => en,
+    }
+}
+
 /// Cycle order for [`ApprovalModePreset`] on `Shift+Tab`.
 pub fn next_approval_mode(current: ApprovalModePreset) -> ApprovalModePreset {
     match current {
@@ -571,7 +579,7 @@ pub fn render_composer(
                                         })
                                         .border_1()
                                         .border_color(if is_highlighted {
-                                            p.accent_border
+                                            p.accent
                                         } else {
                                             transparent_black()
                                         })
@@ -658,13 +666,14 @@ pub fn render_composer(
                     )
                     .child(
                         div()
-                            .px_2p5()
-                            .py_1p5()
+                            .px_3()
+                            .py_2()
                             .border_t_1()
                             .border_color(p.border_subtle)
                             .bg(p.sidebar_bg)
                             .text_size(px(FONT_SIZE_META))
-                            .text_color(p.fg_secondary)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.fg)
                             .child(t.composer_at_mention_hint),
                     ),
             )
@@ -679,197 +688,274 @@ pub fn render_composer(
                 .when(show_top_chips, |box_el| {
                     // Only show top strip when files/context are actually attached or streaming modes apply
                     box_el.child(
-                        h_flex()
+                        v_flex()
                             .px_2p5()
                             .pt_2()
-                            .pb_1()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .flex_wrap()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .when_some(
-                                        explicit_ctx_label.filter(|_| attached_desktop),
-                                        |row, label| {
-                                            let rm = Rc::clone(&on_remove_ctx);
-                                            row.child(
+                            .pb_1p5()
+                            .gap_1p5()
+                            .when(attached_desktop || !props.attached_files.is_empty(), |col| {
+                                col.child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .flex_wrap()
+                                        .when_some(
+                                            explicit_ctx_label.filter(|_| attached_desktop),
+                                            |row, label| {
+                                                let rm = Rc::clone(&on_remove_ctx);
+                                                row.child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .pl_3()
+                                                        .pr_1p5()
+                                                        .py_1()
+                                                        .rounded_full()
+                                                        .bg(p.accent_soft)
+                                                        .border_1()
+                                                        .border_color(p.accent_border)
+                                                        .text_size(px(FONT_SIZE_META))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(p.accent)
+                                                        .child(
+                                                            Icon::new(IconName::FileText)
+                                                                .xsmall()
+                                                                .text_color(p.accent),
+                                                        )
+                                                        .child(label)
+                                                        .child(
+                                                            div()
+                                                                .id("composer-rm-desktop-ctx")
+                                                                .cursor_pointer()
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .size(px(22.))
+                                                                .rounded_full()
+                                                                .hover(|s| s.bg(p.danger_bg))
+                                                                .on_click(move |_, window, cx| {
+                                                                    rm(window, cx);
+                                                                })
+                                                                .child(
+                                                                    Icon::new(IconName::Close)
+                                                                        .xsmall()
+                                                                        .text_color(p.accent),
+                                                                ),
+                                                        ),
+                                                )
+                                            },
+                                        )
+                                        .children(props.attached_files.iter().enumerate().map(
+                                            |(idx, path)| {
+                                                let path_rm = path.clone();
+                                                let on_rm =
+                                                    Rc::clone(&handlers.on_remove_attached_file);
+                                                let name = path
+                                                    .file_name()
+                                                    .and_then(|n| n.to_str())
+                                                    .map(str::to_owned)
+                                                    .unwrap_or_else(|| path.display().to_string());
                                                 h_flex()
                                                     .items_center()
                                                     .gap_1p5()
-                                                    .pl_2p5()
-                                                    .pr_1()
-                                                    .py(px(3.))
+                                                    .pl_3()
+                                                    .pr_1p5()
+                                                    .py_1()
                                                     .rounded_full()
-                                                    .bg(p.accent_soft)
+                                                    .bg(p.selected_bg)
                                                     .border_1()
-                                                    .border_color(p.accent_border)
+                                                    .border_color(p.border_strong)
                                                     .text_size(px(FONT_SIZE_META))
                                                     .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(p.accent)
+                                                    .text_color(p.fg)
                                                     .child(
                                                         Icon::new(IconName::FileText)
                                                             .xsmall()
-                                                            .text_color(p.accent),
+                                                            .text_color(p.fg_secondary),
                                                     )
-                                                    .child(label)
+                                                    .child(name)
                                                     .child(
                                                         div()
-                                                            .id("composer-rm-desktop-ctx")
+                                                            .id(("composer-rm-att", idx))
                                                             .cursor_pointer()
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
-                                                            .size(px(20.))
-                                                            .rounded_sm()
+                                                            .size(px(22.))
+                                                            .rounded_full()
                                                             .hover(|s| s.bg(p.danger_bg))
                                                             .on_click(move |_, window, cx| {
-                                                                rm(window, cx);
+                                                                on_rm(
+                                                                    path_rm.clone(),
+                                                                    window,
+                                                                    cx,
+                                                                );
                                                             })
                                                             .child(
                                                                 Icon::new(IconName::Close)
                                                                     .xsmall()
-                                                                    .text_color(p.accent),
+                                                                    .text_color(p.fg_secondary),
                                                             ),
-                                                    ),
-                                            )
-                                        },
+                                                    )
+                                            },
+                                        )),
+                                )
+                            })
+                            .when(show_streaming_modes, |col| {
+                                let is_steer = effective_streaming_mode == PromptMode::Steer;
+                                let is_follow = effective_streaming_mode == PromptMode::FollowUp;
+                                let enter_behavior_desc = if is_steer {
+                                    loc(
+                                        props.locale,
+                                        "Enter 立即插话调整方向",
+                                        "Enter steers the active turn immediately",
                                     )
-                                    .children(props.attached_files.iter().enumerate().map(
-                                        |(idx, path)| {
-                                            let path_rm = path.clone();
-                                            let on_rm =
-                                                Rc::clone(&handlers.on_remove_attached_file);
-                                            let name = path
-                                                .file_name()
-                                                .and_then(|n| n.to_str())
-                                                .map(str::to_owned)
-                                                .unwrap_or_else(|| path.display().to_string());
+                                } else {
+                                    loc(
+                                        props.locale,
+                                        "Enter 排入本轮结束后发送",
+                                        "Enter queues to send after this turn",
+                                    )
+                                };
+                                col.child(
+                                    h_flex()
+                                        .w_full()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_x_2()
+                                        .gap_y_1()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(p.sidebar_bg)
+                                        .border_1()
+                                        .border_color(p.border_subtle)
+                                        .child(
                                             h_flex()
                                                 .items_center()
                                                 .gap_1p5()
-                                                .pl_2p5()
-                                                .pr_1()
-                                                .py(px(3.))
-                                                .rounded_full()
-                                                .bg(p.selected_bg)
-                                                .border_1()
-                                                .border_color(p.border)
+                                                .flex_shrink_0()
+                                                .when(props.capabilities.supports_steer, |row| {
+                                                    row.child(
+                                                        h_flex()
+                                                            .id("composer-mode-steer")
+                                                            .cursor_pointer()
+                                                            .min_h(px(26.))
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_md()
+                                                            .text_size(px(FONT_SIZE_META))
+                                                            .font_weight(if is_steer {
+                                                                FontWeight::SEMIBOLD
+                                                            } else {
+                                                                FontWeight::MEDIUM
+                                                            })
+                                                            .bg(if is_steer {
+                                                                p.accent_soft
+                                                            } else {
+                                                                p.card_bg
+                                                            })
+                                                            .border_1()
+                                                            .border_color(if is_steer {
+                                                                p.accent
+                                                            } else {
+                                                                p.border
+                                                            })
+                                                            .text_color(if is_steer {
+                                                                p.fg
+                                                            } else {
+                                                                p.fg_secondary
+                                                            })
+                                                            .hover(|s| s.bg(p.card_hover_bg))
+                                                            .on_click(move |_, window, cx| {
+                                                                on_steer(
+                                                                    PromptMode::Steer,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                            })
+                                                            .when(is_steer, |el| {
+                                                                el.child(
+                                                                    Icon::new(IconName::Check)
+                                                                        .xsmall()
+                                                                        .text_color(p.accent),
+                                                                )
+                                                            })
+                                                            .child(loc(
+                                                                props.locale,
+                                                                "插话引导",
+                                                                "Steer",
+                                                            )),
+                                                    )
+                                                })
+                                                .when(
+                                                    props.capabilities.supports_follow_up,
+                                                    |row| {
+                                                        row.child(
+                                                            h_flex()
+                                                                .id("composer-mode-followup")
+                                                                .cursor_pointer()
+                                                                .min_h(px(26.))
+                                                                .items_center()
+                                                                .gap_1()
+                                                                .px_2()
+                                                                .py_0p5()
+                                                                .rounded_md()
+                                                                .text_size(px(FONT_SIZE_META))
+                                                                .font_weight(if is_follow {
+                                                                    FontWeight::SEMIBOLD
+                                                                } else {
+                                                                    FontWeight::MEDIUM
+                                                                })
+                                                                .bg(if is_follow {
+                                                                    p.accent_soft
+                                                                } else {
+                                                                    p.card_bg
+                                                                })
+                                                                .border_1()
+                                                                .border_color(if is_follow {
+                                                                    p.accent
+                                                                } else {
+                                                                    p.border
+                                                                })
+                                                                .text_color(if is_follow {
+                                                                    p.fg
+                                                                } else {
+                                                                    p.fg_secondary
+                                                                })
+                                                                .hover(|s| s.bg(p.card_hover_bg))
+                                                                .on_click(move |_, window, cx| {
+                                                                    on_follow(
+                                                                        PromptMode::FollowUp,
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                })
+                                                                .when(is_follow, |el| {
+                                                                    el.child(
+                                                                        Icon::new(IconName::Check)
+                                                                            .xsmall()
+                                                                            .text_color(p.accent),
+                                                                    )
+                                                                })
+                                                                .child(loc(
+                                                                    props.locale,
+                                                                    "排入追加",
+                                                                    "Queue next",
+                                                                )),
+                                                        )
+                                                    },
+                                                ),
+                                        )
+                                        .child(
+                                            div()
                                                 .text_size(px(FONT_SIZE_META))
-                                                .font_weight(FontWeight::MEDIUM)
                                                 .text_color(p.fg_secondary)
-                                                .child(
-                                                    Icon::new(IconName::FileText)
-                                                        .xsmall()
-                                                        .text_color(p.fg_muted),
-                                                )
-                                                .child(name)
-                                                .child(
-                                                    div()
-                                                        .id(("composer-rm-att", idx))
-                                                        .cursor_pointer()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .size(px(20.))
-                                                        .rounded_sm()
-                                                        .hover(|s| s.bg(p.danger_bg))
-                                                        .on_click(move |_, window, cx| {
-                                                            on_rm(path_rm.clone(), window, cx);
-                                                        })
-                                                        .child(
-                                                            Icon::new(IconName::Close)
-                                                                .xsmall()
-                                                                .text_color(p.fg_muted),
-                                                        ),
-                                                )
-                                        },
-                                    )),
-                            )
-                            .when(show_streaming_modes, |bar| {
-                                let is_steer = effective_streaming_mode == PromptMode::Steer;
-                                let is_follow = effective_streaming_mode == PromptMode::FollowUp;
-                                bar.child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .flex_shrink_0()
-                                        .when(props.capabilities.supports_steer, |row| {
-                                            row.child(
-                                                div()
-                                                    .id("composer-mode-steer")
-                                                    .cursor_pointer()
-                                                    .px_1p5()
-                                                    .py(px(2.))
-                                                    .rounded_sm()
-                                                    .text_xs()
-                                                    .font_weight(if is_steer {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .bg(if is_steer {
-                                                        p.streaming_soft
-                                                    } else {
-                                                        transparent_black()
-                                                    })
-                                                    .border_1()
-                                                    .border_color(if is_steer {
-                                                        p.streaming
-                                                    } else {
-                                                        p.border
-                                                    })
-                                                    .text_color(if is_steer {
-                                                        p.streaming
-                                                    } else {
-                                                        p.fg_muted
-                                                    })
-                                                    .on_click(move |_, window, cx| {
-                                                        on_steer(PromptMode::Steer, window, cx);
-                                                    })
-                                                    .child(t.composer_steer),
-                                            )
-                                        })
-                                        .when(props.capabilities.supports_follow_up, |row| {
-                                            row.child(
-                                                div()
-                                                    .id("composer-mode-followup")
-                                                    .cursor_pointer()
-                                                    .px_1p5()
-                                                    .py(px(2.))
-                                                    .rounded_sm()
-                                                    .text_xs()
-                                                    .font_weight(if is_follow {
-                                                        FontWeight::SEMIBOLD
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .bg(if is_follow {
-                                                        p.accent_soft
-                                                    } else {
-                                                        transparent_black()
-                                                    })
-                                                    .border_1()
-                                                    .border_color(if is_follow {
-                                                        p.accent_border
-                                                    } else {
-                                                        p.border
-                                                    })
-                                                    .text_color(if is_follow {
-                                                        p.accent
-                                                    } else {
-                                                        p.fg_muted
-                                                    })
-                                                    .on_click(move |_, window, cx| {
-                                                        on_follow(PromptMode::FollowUp, window, cx);
-                                                    })
-                                                    .child(t.composer_follow_up),
-                                            )
-                                        }),
+                                                .child(enter_behavior_desc),
+                                        ),
                                 )
                             }),
                     )
@@ -937,23 +1023,22 @@ pub fn render_composer(
                         )
                 })
                 .child(
-                    // Bottom responsive toolbar: + Attach | Model | Thinking | Permission | Waterline || Stop / Send
+                    // Stable two-column bottom toolbar: left config pills wrap inside flex_1; right action buttons stay anchored bottom-right.
                     h_flex()
-                        .flex_wrap()
                         .px_2p5()
                         .py_2()
                         .border_t_1()
                         .border_color(p.border_subtle)
-                        .items_center()
+                        .items_end()
                         .justify_between()
-                        .gap_x_2()
-                        .gap_y_1p5()
+                        .gap_2()
                         .child(
                             h_flex()
+                                .flex_1()
+                                .min_w_0()
                                 .flex_wrap()
                                 .items_center()
                                 .gap_1p5()
-                                .min_w_0()
                                 .child(
                                     // `+` File Attach Popover
                                     Popover::new("composer-attach-popover")
@@ -967,8 +1052,10 @@ pub fn render_composer(
                                             Button::new("composer-attach-btn")
                                                 .secondary()
                                                 .small()
+                                                .min_h(px(28.))
+                                                .px_2p5()
                                                 .bg(p.card_bg)
-                                                .border_color(p.border)
+                                                .border_color(p.border_strong)
                                                 .icon(Icon::new(IconName::Plus)),
                                         )
                                         .content(move |_, _, _| {
@@ -1109,12 +1196,14 @@ pub fn render_composer(
                                             Button::new("composer-model-btn")
                                                 .secondary()
                                                 .small()
+                                                .min_h(px(28.))
+                                                .px_2p5()
                                                 .dropdown_caret(true)
                                                 .bg(p.card_bg)
-                                                .border_color(p.border)
+                                                .border_color(p.border_strong)
                                                 .text_size(px(FONT_SIZE_UI))
                                                 .icon(Icon::new(IconName::Cpu))
-                                                .label(truncate_label(&model_label, 26)),
+                                                .label(truncate_label(&model_label, 24)),
                                         )
                                         .content(move |_, _, _| {
                                             render_model_popover_content(
@@ -1148,9 +1237,11 @@ pub fn render_composer(
                                                 Button::new("composer-thinking-btn")
                                                     .secondary()
                                                     .small()
+                                                    .min_h(px(28.))
+                                                    .px_2p5()
                                                     .dropdown_caret(true)
                                                     .bg(p.card_bg)
-                                                    .border_color(p.border)
+                                                    .border_color(p.border_strong)
                                                     .text_size(px(FONT_SIZE_UI))
                                                     .icon(Icon::new(IconName::Asterisk))
                                                     .label(format!(
@@ -1163,13 +1254,14 @@ pub fn render_composer(
                                                 let t_inner = strings(locale);
                                                 let on_pick = Rc::clone(&on_set_thinking);
                                                 v_flex()
-                                                    .w(px(180.))
-                                                    .gap_0p5()
+                                                    .w(px(196.))
+                                                    .p_1()
+                                                    .gap_1()
                                                     .child(
                                                         div()
                                                             .px_2()
                                                             .py_1()
-                                                            .text_xs()
+                                                            .text_size(px(FONT_SIZE_META))
                                                             .font_weight(FontWeight::SEMIBOLD)
                                                             .text_color(p_copy.fg_muted)
                                                             .child(t_inner.composer_thinking_title),
@@ -1186,20 +1278,32 @@ pub fn render_composer(
                                                                 h_flex()
                                                                     .id(("think-opt", idx))
                                                                     .cursor_pointer()
-                                                                    .px_2()
+                                                                    .min_h(px(28.))
+                                                                    .px_2p5()
                                                                     .py_1()
-                                                                    .rounded_sm()
+                                                                    .rounded_md()
                                                                     .items_center()
                                                                     .justify_between()
                                                                     .bg(if active {
-                                                                        p_copy.selected_bg
+                                                                        p_copy.accent_soft
+                                                                    } else {
+                                                                        transparent_black()
+                                                                    })
+                                                                    .border_1()
+                                                                    .border_color(if active {
+                                                                        p_copy.accent
                                                                     } else {
                                                                         transparent_black()
                                                                     })
                                                                     .hover(|s| {
                                                                         s.bg(p_copy.card_hover_bg)
                                                                     })
-                                                                    .text_xs()
+                                                                    .text_size(px(FONT_SIZE_UI))
+                                                                    .font_weight(if active {
+                                                                        FontWeight::SEMIBOLD
+                                                                    } else {
+                                                                        FontWeight::NORMAL
+                                                                    })
                                                                     .text_color(if active {
                                                                         p_copy.fg
                                                                     } else {
@@ -1242,6 +1346,8 @@ pub fn render_composer(
                                             Button::new("composer-permission-btn")
                                                 .secondary()
                                                 .small()
+                                                .min_h(px(28.))
+                                                .px_2p5()
                                                 .dropdown_caret(true)
                                                 .bg(p.card_bg)
                                                 .border_color(if current_approval
@@ -1249,7 +1355,7 @@ pub fn render_composer(
                                                 {
                                                     p.danger_border
                                                 } else {
-                                                    p.border
+                                                    p.border_strong
                                                 })
                                                 .text_size(px(FONT_SIZE_UI))
                                                 .icon(
@@ -1268,17 +1374,18 @@ pub fn render_composer(
                                             let t_inner = strings(locale);
                                             let on_pick = Rc::clone(&on_set_approval);
                                             v_flex()
-                                                .w(px(260.))
+                                                .w(px(276.))
+                                                .p_1()
                                                 .gap_1()
                                                 .child(
                                                     h_flex()
                                                         .px_2()
-                                                        .py_0p5()
+                                                        .py_1()
                                                         .items_center()
                                                         .justify_between()
                                                         .child(
                                                             div()
-                                                                .text_xs()
+                                                                .text_size(px(FONT_SIZE_META))
                                                                 .font_weight(FontWeight::SEMIBOLD)
                                                                 .text_color(p_copy.fg_muted)
                                                                 .child(
@@ -1288,7 +1395,8 @@ pub fn render_composer(
                                                         )
                                                         .child(
                                                             div()
-                                                                .text_xs()
+                                                                .font_family(MONO_FONT_FAMILY)
+                                                                .text_size(px(FONT_SIZE_META))
                                                                 .text_color(p_copy.fg_muted)
                                                                 .child("⇧Tab"),
                                                         ),
@@ -1310,11 +1418,18 @@ pub fn render_composer(
                                                         v_flex()
                                                             .id(("perm-opt", idx))
                                                             .cursor_pointer()
-                                                            .px_2()
+                                                            .px_2p5()
                                                             .py_1p5()
-                                                            .rounded_sm()
+                                                            .gap_0p5()
+                                                            .rounded_md()
                                                             .bg(if active {
-                                                                p_copy.selected_bg
+                                                                p_copy.accent_soft
+                                                            } else {
+                                                                transparent_black()
+                                                            })
+                                                            .border_1()
+                                                            .border_color(if active {
+                                                                p_copy.accent
                                                             } else {
                                                                 transparent_black()
                                                             })
@@ -1328,9 +1443,15 @@ pub fn render_composer(
                                                                     .justify_between()
                                                                     .child(
                                                                         div()
-                                                                            .text_xs()
+                                                                            .text_size(px(
+                                                                                FONT_SIZE_UI,
+                                                                            ))
                                                                             .font_weight(
-                                                                                FontWeight::MEDIUM,
+                                                                                if active {
+                                                                                    FontWeight::SEMIBOLD
+                                                                                } else {
+                                                                                    FontWeight::MEDIUM
+                                                                                },
                                                                             )
                                                                             .text_color(if mode
                                                                                 == ApprovalModePreset::FullAuto
@@ -1355,7 +1476,7 @@ pub fn render_composer(
                                                             )
                                                             .child(
                                                                 div()
-                                                                    .text_xs()
+                                                                    .text_size(px(FONT_SIZE_META))
                                                                     .text_color(p_copy.fg_muted)
                                                                     .child(desc),
                                                             )
@@ -1368,9 +1489,10 @@ pub fn render_composer(
                                     h_flex()
                                         .id("composer-context-waterline")
                                         .cursor_pointer()
+                                        .min_h(px(28.))
                                         .items_center()
                                         .gap_1p5()
-                                        .px_2()
+                                        .px_2p5()
                                         .py_1()
                                         .rounded_md()
                                         .bg(if usage_ratio >= 0.85 {
@@ -1386,7 +1508,7 @@ pub fn render_composer(
                                         } else if usage_ratio >= 0.65 {
                                             p.approval_border
                                         } else {
-                                            p.border
+                                            p.border_strong
                                         })
                                         .hover(|s| s.bg(p.card_hover_bg))
                                         .on_click(move |_, window, cx| {
@@ -1427,25 +1549,17 @@ pub fn render_composer(
                                 ),
                         )
                         .child(
+                            // Right fixed action cluster: Stop (Esc) + Send never wrap to the left.
                             h_flex()
-                                .items_center()
-                                .gap_2()
                                 .flex_shrink_0()
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_SIZE_META))
-                                        .text_color(p.fg_muted)
-                                        .child(if props.send_on_enter {
-                                            t.composer_hint_enter
-                                        } else {
-                                            t.composer_hint_cmd_enter
-                                        }),
-                                )
+                                .items_center()
+                                .gap_1p5()
                                 .when(is_streaming, |actions| {
                                     actions.child(
                                         h_flex()
                                             .id("composer-stop-btn")
                                             .cursor_pointer()
+                                            .min_h(px(30.))
                                             .items_center()
                                             .gap_1p5()
                                             .px_2p5()
@@ -1453,8 +1567,8 @@ pub fn render_composer(
                                             .rounded_md()
                                             .bg(p.danger_bg)
                                             .border_1()
-                                            .border_color(p.danger_border)
-                                            .hover(|s| s.border_color(p.danger_fg))
+                                            .border_color(p.danger_fg)
+                                            .hover(|s| s.bg(p.danger_border))
                                             .text_size(px(FONT_SIZE_UI))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.danger_fg)
@@ -1472,8 +1586,12 @@ pub fn render_composer(
                                 .child({
                                     let send_label = if is_streaming {
                                         match effective_streaming_mode {
-                                            PromptMode::Steer => t.composer_steer,
-                                            PromptMode::FollowUp => t.composer_queue,
+                                            PromptMode::Steer => {
+                                                loc(props.locale, "插话引导", "Steer")
+                                            }
+                                            PromptMode::FollowUp => {
+                                                loc(props.locale, "排入追加", "Queue")
+                                            }
                                             PromptMode::Normal => t.composer_send,
                                         }
                                     } else if props.has_session {
@@ -1485,6 +1603,7 @@ pub fn render_composer(
                                     h_flex()
                                         .id("composer-send-btn")
                                         .cursor_pointer()
+                                        .min_h(px(30.))
                                         .items_center()
                                         .gap_1p5()
                                         .px_3()
@@ -1508,6 +1627,24 @@ pub fn render_composer(
                                         .child(send_label)
                                 }),
                         ),
+                ),
+        )
+        .child(
+            // Stable bottom shortcut caption right-aligned beneath the send cluster
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_end()
+                .px_1()
+                .child(
+                    div()
+                        .text_size(px(FONT_SIZE_META))
+                        .text_color(p.fg_secondary)
+                        .child(if props.send_on_enter {
+                            t.composer_hint_enter
+                        } else {
+                            t.composer_hint_cmd_enter
+                        }),
                 ),
         )
 }
@@ -1574,9 +1711,15 @@ fn render_model_popover_content(
 
     let mut row_id = 0usize;
     let mut section_count = 0usize;
+    let model_count = models.len();
+    let footer_hint = match locale {
+        ResolvedLocale::ZhCn => format!("共 {model_count} 个模型 · ↑↓ 选择 · Enter 确认"),
+        ResolvedLocale::EnUs => format!("{model_count} models · ↑↓ Select · Enter Confirm"),
+    };
     let mut list_col = v_flex()
         .id("composer-model-list-scroll")
-        .max_h(px(340.))
+        .max_h(px(230.))
+        .pr_1()
         .gap_1()
         .overflow_y_scroll()
         .track_scroll(scroll_handle);
@@ -1664,8 +1807,9 @@ fn render_model_popover_content(
     let on_nav_down = Rc::clone(on_nav);
     let on_nav_cb = Rc::clone(on_nav);
     v_flex()
-        .w(px(396.))
+        .w(px(404.))
         .max_w(relative(0.92))
+        .p_1()
         .gap_2()
         // Intercept MoveUp/MoveDown in GPUI capture phase BEFORE `InputState`'s bubble-phase
         // keybindings consume the arrow keys (which would otherwise bypass `capture_key_down`).
@@ -1694,6 +1838,21 @@ fn render_model_popover_content(
                 .overflow_hidden()
                 .child(list_col)
                 .vertical_scrollbar(scroll_handle),
+        )
+        .child(
+            h_flex()
+                .pt_1p5()
+                .px_1p5()
+                .border_t_1()
+                .border_color(p.border_subtle)
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(FONT_SIZE_META))
+                        .text_color(p.fg_secondary)
+                        .child(footer_hint),
+                ),
         )
         .into_any_element()
 }
@@ -1745,17 +1904,17 @@ fn render_model_row(
         .py_2()
         .gap_1()
         .rounded_md()
-        .bg(if highlighted {
+        .bg(if selected {
             p.accent_soft
-        } else if selected {
+        } else if highlighted {
             p.selected_bg
         } else {
             transparent_black()
         })
         .border_1()
-        .border_color(if highlighted {
-            p.accent_border
-        } else if selected {
+        .border_color(if selected {
+            p.accent
+        } else if highlighted {
             p.border_strong
         } else {
             transparent_black()

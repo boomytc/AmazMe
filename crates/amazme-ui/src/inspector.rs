@@ -76,6 +76,171 @@ fn loc(locale: ResolvedLocale, zh: &'static str, en: &'static str) -> &'static s
     }
 }
 
+/// Concise Tier-1 tab labels that never truncate in the default narrow inspector width.
+fn inspector_tab_short_label(tab: InspectorTab, locale: ResolvedLocale) -> &'static str {
+    match tab {
+        InspectorTab::DiffFiles => loc(locale, "文件", "Files"),
+        InspectorTab::ContextTree => loc(locale, "上下文", "Context"),
+        InspectorTab::Approvals => loc(locale, "审批", "Approvals"),
+        InspectorTab::Terminal => loc(locale, "终端", "Terminal"),
+    }
+}
+
+/// Human-readable representation of a [`SessionTreeNode`] for the Context branch tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadableTreeNode {
+    pub is_internal_event: bool,
+    pub role_label: String,
+    pub summary: String,
+    pub can_fork: bool,
+}
+
+/// Return `true` if a tree node role represents an internal metadata/lifecycle record rather than
+/// a user/assistant conversation turn.
+pub fn is_internal_tree_event(role: &str) -> bool {
+    !matches!(
+        role.trim().to_ascii_lowercase().as_str(),
+        "user" | "assistant"
+    )
+}
+
+/// Convert a raw [`SessionTreeNode`] into localized, human-readable display fields and fork rules.
+///
+/// Only `user` turns are marked `can_fork = true`; internal metadata events (`model_change`,
+/// `thinking_level_change`, `session_info`, `compaction`, `custom`, `label`, etc.) are never
+/// forkable and never expose raw snake_case event names.
+pub fn format_tree_node_readable(
+    node: &SessionTreeNode,
+    locale: ResolvedLocale,
+) -> ReadableTreeNode {
+    let role_key = node.role.trim().to_ascii_lowercase();
+    let label_or_preview = node
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let p = node.preview.trim();
+            if p.is_empty() { None } else { Some(p) }
+        });
+
+    match role_key.as_str() {
+        "user" => ReadableTreeNode {
+            is_internal_event: false,
+            role_label: loc(locale, "用户", "User").to_owned(),
+            summary: label_or_preview
+                .unwrap_or_else(|| loc(locale, "（空消息）", "(empty message)"))
+                .to_owned(),
+            can_fork: true,
+        },
+        "assistant" => ReadableTreeNode {
+            is_internal_event: false,
+            role_label: loc(locale, "助手", "Assistant").to_owned(),
+            summary: label_or_preview
+                .unwrap_or_else(|| loc(locale, "（空回复）", "(empty reply)"))
+                .to_owned(),
+            can_fork: false,
+        },
+        "model_change" => ReadableTreeNode {
+            is_internal_event: true,
+            role_label: loc(locale, "模型配置", "Model").to_owned(),
+            summary: loc(locale, "已配置默认模型", "Default model configured").to_owned(),
+            can_fork: false,
+        },
+        "thinking_level_change" => ReadableTreeNode {
+            is_internal_event: true,
+            role_label: loc(locale, "思考深度", "Thinking").to_owned(),
+            summary: loc(locale, "已配置思考深度", "Thinking level configured").to_owned(),
+            can_fork: false,
+        },
+        "session_info" | "session_start" => ReadableTreeNode {
+            is_internal_event: true,
+            role_label: loc(locale, "会话初始化", "Session").to_owned(),
+            summary: loc(locale, "已初始化会话上下文", "Session initialized").to_owned(),
+            can_fork: false,
+        },
+        "compaction" => ReadableTreeNode {
+            is_internal_event: true,
+            role_label: loc(locale, "上下文压缩", "Compaction").to_owned(),
+            summary: loc(locale, "已执行上下文压缩", "Context compacted").to_owned(),
+            can_fork: false,
+        },
+        "custom" | "label" | "custom_message" | "branch_summary" => ReadableTreeNode {
+            is_internal_event: true,
+            role_label: loc(locale, "会话标记", "Metadata").to_owned(),
+            summary: loc(locale, "已记录会话元数据", "Session metadata recorded").to_owned(),
+            can_fork: false,
+        },
+        _ => ReadableTreeNode {
+            is_internal_event: true,
+            role_label: loc(locale, "内部记录", "Internal").to_owned(),
+            summary: loc(locale, "已记录内部状态更新", "Internal state updated").to_owned(),
+            can_fork: false,
+        },
+    }
+}
+
+/// Partition flattened session tree nodes into visible conversation turns (depth-normalized) and
+/// hidden internal metadata events.
+pub fn filter_visible_tree_nodes<'a>(
+    flat: &[(usize, &'a SessionTreeNode)],
+) -> (Vec<(usize, &'a SessionTreeNode)>, Vec<&'a SessionTreeNode>) {
+    let mut visible = Vec::new();
+    let mut internal = Vec::new();
+    for &(depth, node) in flat {
+        if is_internal_tree_event(&node.role) {
+            internal.push(node);
+        } else {
+            visible.push((depth, node));
+        }
+    }
+    if let Some(min_depth) = visible.iter().map(|(d, _)| *d).min() {
+        for (depth, _) in &mut visible {
+            *depth = depth.saturating_sub(min_depth);
+        }
+    }
+    (visible, internal)
+}
+
+fn format_internal_init_summary(
+    internal_nodes: &[&SessionTreeNode],
+    locale: ResolvedLocale,
+) -> String {
+    let has_model = internal_nodes
+        .iter()
+        .any(|n| n.role.trim().eq_ignore_ascii_case("model_change"));
+    let has_thinking = internal_nodes
+        .iter()
+        .any(|n| n.role.trim().eq_ignore_ascii_case("thinking_level_change"));
+    let count = internal_nodes.len();
+    match locale {
+        ResolvedLocale::ZhCn => {
+            if has_model && has_thinking {
+                format!("已配置默认模型与思考深度（共折叠 {count} 条内部记录）")
+            } else if has_model {
+                format!("已配置默认模型（共折叠 {count} 条内部记录）")
+            } else if has_thinking {
+                format!("已配置思考深度（共折叠 {count} 条内部记录）")
+            } else {
+                format!("已完成会话初始化（共折叠 {count} 条内部记录）")
+            }
+        }
+        ResolvedLocale::EnUs => {
+            if has_model && has_thinking {
+                format!(
+                    "Default model and thinking level configured ({count} internal records hidden)"
+                )
+            } else if has_model {
+                format!("Default model configured ({count} internal records hidden)")
+            } else if has_thinking {
+                format!("Thinking level configured ({count} internal records hidden)")
+            } else {
+                format!("Session initialized ({count} internal records hidden)")
+            }
+        }
+    }
+}
+
 /// Format the Tier-2 sub-surface count/scope label so Diff, Files, and Preview never conflate semantics.
 pub fn format_diff_surface_counter(
     surface: DiffTabSurface,
@@ -233,7 +398,6 @@ pub fn render_inspector(
     p: &CockpitPalette,
     handlers: InspectorHandlers,
 ) -> impl IntoElement {
-    let t = strings(props.locale);
     let pending_count = props.pending_approvals.len();
     let on_toggle_expand = Rc::clone(&handlers.on_toggle_expand);
     let on_collapse = Rc::clone(&handlers.on_collapse_inspector);
@@ -270,12 +434,7 @@ pub fn render_inspector(
                                 let on_select = Rc::clone(&handlers.on_select_tab);
                                 let show_approval_dot =
                                     tab == InspectorTab::Approvals && pending_count > 0;
-                                let base_label = tab.label_localized(t);
-                                let label = if tab == InspectorTab::Approvals && pending_count > 0 {
-                                    format!("{base_label} ({pending_count})")
-                                } else {
-                                    base_label.to_owned()
-                                };
+                                let label = inspector_tab_short_label(tab, props.locale);
 
                                 h_flex()
                                     .id(("inspector-tab", idx))
@@ -283,21 +442,21 @@ pub fn render_inspector(
                                     .cursor_pointer()
                                     .flex_1()
                                     .min_w_0()
-                                    .min_h(px(30.))
+                                    .min_h(px(34.))
                                     .items_center()
                                     .justify_center()
                                     .gap_1()
                                     .px_2()
-                                    .py_1()
+                                    .py_1p5()
                                     .rounded_md()
                                     .bg(if active {
-                                        p.selected_bg
+                                        p.accent_soft
                                     } else {
                                         transparent_black()
                                     })
                                     .border_1()
                                     .border_color(if active {
-                                        p.border_strong
+                                        p.accent_border
                                     } else {
                                         transparent_black()
                                     })
@@ -318,16 +477,23 @@ pub fn render_inspector(
                                     .on_click(move |_, window, cx| {
                                         on_select(tab, window, cx);
                                     })
+                                    .child(div().whitespace_nowrap().child(label))
                                     .when(show_approval_dot, |el| {
                                         el.child(
                                             div()
-                                                .size(px(6.))
-                                                .rounded_full()
                                                 .flex_shrink_0()
-                                                .bg(p.approval_fg),
+                                                .px_1()
+                                                .py(px(1.))
+                                                .rounded_full()
+                                                .bg(p.approval_bg)
+                                                .border_1()
+                                                .border_color(p.approval_border)
+                                                .text_size(px(11.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.approval_fg)
+                                                .child(pending_count.to_string()),
                                         )
                                     })
-                                    .child(div().truncate().child(label))
                                     .when(active, |el| {
                                         el.child(
                                             div()
@@ -397,15 +563,11 @@ fn render_diff_files_tab(
     handlers: &InspectorHandlers,
 ) -> impl IntoElement {
     let t = strings(props.locale);
+    let diff_count = props.diff_files.len();
     let total_add: usize = props.diff_files.iter().map(|f| f.additions).sum();
     let total_del: usize = props.diff_files.iter().map(|f| f.deletions).sum();
     let workspace_file_count = props.workspace_files.iter().filter(|f| !f.is_dir).count();
-    let surface_counter = format_diff_surface_counter(
-        props.diff_surface,
-        props.diff_files.len(),
-        workspace_file_count,
-        props.locale,
-    );
+    let has_open_preview = props.file_preview.is_some() || props.loading_file_path.is_some();
 
     let on_toggle_mode = Rc::clone(&handlers.on_toggle_diff_mode);
     let on_refresh_diff = Rc::clone(&handlers.on_refresh_git_diff);
@@ -424,18 +586,28 @@ fn render_diff_files_tab(
     };
 
     let surface_items = [
-        (DiffTabSurface::DiffView, t.inspector_surface_diff),
-        (DiffTabSurface::FilesBrowser, t.inspector_surface_files),
-        (DiffTabSurface::FilePreview, t.inspector_surface_preview),
+        (
+            DiffTabSurface::DiffView,
+            format!("{} ({diff_count})", t.inspector_surface_diff),
+        ),
+        (
+            DiffTabSurface::FilesBrowser,
+            format!("{} ({workspace_file_count})", t.inspector_surface_files),
+        ),
+        (
+            DiffTabSurface::FilePreview,
+            t.inspector_surface_preview.to_owned(),
+        ),
     ];
 
     v_flex()
         .size_full()
         .child(
-            // Tier-2 Diff / Files / Preview toolbar with distinct semantics and larger click targets
+            // Tier-2 Diff / Files / Preview bar: visually distinct surface & generous hit targets
             h_flex()
-                .px_3()
+                .px_2p5()
                 .py_2()
+                .bg(p.canvas_bg)
                 .items_center()
                 .justify_between()
                 .gap_2()
@@ -444,82 +616,82 @@ fn render_diff_files_tab(
                 .child(
                     h_flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap_1()
+                        .flex_wrap()
                         .min_w_0()
                         .flex_1()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(FONT_SIZE_META))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(if active_surface == DiffTabSurface::FilePreview {
-                                    p.accent
-                                } else {
-                                    p.fg
-                                })
-                                .child(surface_counter),
-                        )
-                        .when(active_surface == DiffTabSurface::DiffView, |meta| {
-                            meta.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_family(MONO_FONT_FAMILY)
+                        .children(surface_items.into_iter().enumerate().map(
+                            |(idx, (surface, label))| {
+                                let is_active = active_surface == surface;
+                                let show_preview_dot =
+                                    surface == DiffTabSurface::FilePreview && has_open_preview;
+                                let on_set = Rc::clone(&handlers.on_set_diff_surface);
+                                h_flex()
+                                    .id(("inspector-surface-pill", idx))
+                                    .cursor_pointer()
+                                    .min_h(px(28.))
+                                    .items_center()
+                                    .justify_center()
+                                    .gap_1()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(if is_active { p.accent_soft } else { p.card_bg })
+                                    .border_1()
+                                    .border_color(if is_active { p.accent } else { p.border })
+                                    .hover(|s| s.bg(p.card_hover_bg))
                                     .text_size(px(FONT_SIZE_META))
-                                    .text_color(p.diff_add_fg)
-                                    .child(format!("+{total_add}")),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .font_family(MONO_FONT_FAMILY)
-                                    .text_size(px(FONT_SIZE_META))
-                                    .text_color(p.diff_del_fg)
-                                    .child(format!("-{total_del}")),
-                            )
-                        }),
+                                    .font_weight(if is_active {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
+                                    .text_color(if is_active { p.fg } else { p.fg_secondary })
+                                    .on_click(move |_, window, cx| {
+                                        on_set(surface, window, cx);
+                                    })
+                                    .child(div().whitespace_nowrap().child(label))
+                                    .when(show_preview_dot, |el| {
+                                        el.child(
+                                            div()
+                                                .size(px(6.))
+                                                .rounded_full()
+                                                .flex_shrink_0()
+                                                .bg(p.accent),
+                                        )
+                                    })
+                            },
+                        )),
                 )
                 .child(
                     h_flex()
                         .items_center()
                         .gap_1()
                         .flex_shrink_0()
-                        .children(surface_items.into_iter().enumerate().map(
-                            |(idx, (surface, label))| {
-                                let is_active = active_surface == surface;
-                                let on_set = Rc::clone(&handlers.on_set_diff_surface);
-                                h_flex()
-                                    .id(("inspector-surface-pill", idx))
-                                    .cursor_pointer()
-                                    .items_center()
-                                    .justify_center()
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded_md()
-                                    .bg(if is_active {
-                                        p.selected_bg
-                                    } else {
-                                        transparent_black()
-                                    })
-                                    .border_1()
-                                    .border_color(if is_active {
-                                        p.border_strong
-                                    } else {
-                                        transparent_black()
-                                    })
-                                    .hover(|s| s.bg(p.card_hover_bg))
-                                    .text_size(px(FONT_SIZE_UI))
-                                    .font_weight(if is_active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if is_active { p.fg } else { p.fg_secondary })
-                                    .on_click(move |_, window, cx| {
-                                        on_set(surface, window, cx);
-                                    })
-                                    .child(label)
+                        .when(
+                            active_surface == DiffTabSurface::DiffView
+                                && (total_add > 0 || total_del > 0),
+                            |bar| {
+                                bar.child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .pr_1()
+                                        .font_family(MONO_FONT_FAMILY)
+                                        .text_size(px(FONT_SIZE_META))
+                                        .child(
+                                            div()
+                                                .text_color(p.diff_add_fg)
+                                                .child(format!("+{total_add}")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(p.diff_del_fg)
+                                                .child(format!("-{total_del}")),
+                                        ),
+                                )
                             },
-                        ))
+                        )
                         .when(active_surface == DiffTabSurface::DiffView, |bar| {
                             bar.child(
                                 Button::new("inspector-diff-mode")
@@ -774,6 +946,7 @@ fn render_workspace_files_browser(
                                     file_count,
                                 } => {
                                     let on_toggle_dir = Rc::clone(&handlers.on_toggle_file_dir);
+                                    let dir_tip = rel_path.clone();
                                     let indent = px((depth.min(8) * 14) as f32 + 6.0);
                                     h_flex()
                                         .id(("inspector-ws-dir-row", idx))
@@ -786,6 +959,9 @@ fn render_workspace_files_browser(
                                         .justify_between()
                                         .gap_1p5()
                                         .hover(|s| s.bg(p.card_hover_bg))
+                                        .tooltip(move |window, cx| {
+                                            Tooltip::new(dir_tip.clone()).build(window, cx)
+                                        })
                                         .on_click(move |_, window, cx| {
                                             on_toggle_dir(rel_path.clone(), window, cx);
                                         })
@@ -1005,6 +1181,7 @@ fn render_file_preview(
     // 1. Loading state (never flash "no file open" while an async workspace read is in flight)
     if let Some(loading_path) = props.loading_file_path {
         let (file_name, parent_dir) = display_path_parts(loading_path);
+        let full_loading_tip = loading_path.display().to_string();
         return v_flex()
             .size_full()
             .bg(p.code_bg)
@@ -1040,11 +1217,15 @@ fn render_file_preview(
                     .when(!parent_dir.is_empty(), |col| {
                         col.child(
                             div()
+                                .id("inspector-preview-loading-path")
                                 .max_w_full()
                                 .truncate()
                                 .font_family(MONO_FONT_FAMILY)
                                 .text_size(px(FONT_SIZE_META))
                                 .text_color(p.fg_muted)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(full_loading_tip.clone()).build(window, cx)
+                                })
                                 .child(parent_dir),
                         )
                     })
@@ -1065,6 +1246,7 @@ fn render_file_preview(
     // 2. Inline error state with one-click retry
     if let Some((err_path, err_msg)) = props.file_preview_error {
         let (file_name, parent_dir) = display_path_parts(err_path);
+        let full_err_tip = err_path.display().to_string();
         let retry_path = err_path.clone();
         let on_retry = Rc::clone(&handlers.on_retry_file_preview);
         let on_close = Rc::clone(&handlers.on_close_file_preview);
@@ -1111,10 +1293,14 @@ fn render_file_preview(
                     .when(!parent_dir.is_empty(), |col| {
                         col.child(
                             div()
+                                .id("inspector-preview-error-path")
                                 .truncate()
                                 .font_family(MONO_FONT_FAMILY)
                                 .text_size(px(FONT_SIZE_META))
                                 .text_color(p.fg_muted)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(full_err_tip.clone()).build(window, cx)
+                                })
                                 .child(parent_dir),
                         )
                     })
@@ -1187,6 +1373,30 @@ fn render_file_preview(
     // 4. Active file preview (Markdown rendered / Source with line numbers + Wrap / H-Scroll)
     let target_line = preview.line;
     let (file_name, parent_dir) = display_path_parts(&preview.path);
+    let full_path_str = preview.path.display().to_string();
+    let display_rel_path = props
+        .active_workspace_root
+        .and_then(|root| preview.path.strip_prefix(root).ok())
+        .map(|rel| rel.display().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if parent_dir.is_empty() {
+                full_path_str.clone()
+            } else {
+                format!("{parent_dir}/{file_name}")
+            }
+        });
+    let workspace_badge = props
+        .active_workspace_root
+        .and_then(|root| root.file_name())
+        .and_then(|n| n.to_str())
+        .filter(|s| !s.is_empty())
+        .map(|ws_name| match props.locale {
+            ResolvedLocale::ZhCn => format!("工作区 · {ws_name}"),
+            ResolvedLocale::EnUs => format!("Workspace · {ws_name}"),
+        })
+        .unwrap_or_else(|| loc(props.locale, "工作区文件", "Workspace file").to_owned());
+
     let attach_path = preview.path.clone();
     let is_markdown = is_markdown_path(&preview.path);
     let show_rendered_markdown = is_markdown && props.file_preview_render_markdown;
@@ -1196,21 +1406,30 @@ fn render_file_preview(
     let on_attach = Rc::clone(&handlers.on_attach_preview_file);
     let on_toggle_wrap = Rc::clone(&handlers.on_toggle_preview_wrap);
     let on_toggle_md = Rc::clone(&handlers.on_toggle_preview_markdown);
+    let on_toggle_expand = Rc::clone(&handlers.on_toggle_expand);
     let on_close = Rc::clone(&handlers.on_close_file_preview);
     let scroll_handle = props.preview_scroll_handle;
 
-    let scope_hint = loc(
-        props.locale,
-        "工作区预览（切换会话保持打开）",
-        "Workspace preview (persists across sessions)",
-    );
     let wrap_label = loc(props.locale, "自动换行", "Wrap");
-    let md_toggle_label = if show_rendered_markdown {
-        loc(props.locale, "查看源码", "Source")
+    let expand_label = if props.inspector_expanded {
+        loc(props.locale, "还原", "Restore")
     } else {
-        loc(props.locale, "Markdown 渲染", "Render MD")
+        loc(props.locale, "放大", "Expand")
     };
-    let close_tip = loc(props.locale, "关闭预览", "Close preview");
+    let expand_tip = if props.inspector_expanded {
+        loc(props.locale, "还原右栏默认宽度", "Restore inspector width")
+    } else {
+        loc(
+            props.locale,
+            "放大预览宽度以获得舒适阅读视野",
+            "Expand preview pane for comfortable reading",
+        )
+    };
+    let close_label = loc(props.locale, "关闭", "Close");
+    let md_render_label = loc(props.locale, "渲染", "Render");
+    let md_source_label = loc(props.locale, "源码", "Source");
+    let path_tip_row1 = full_path_str.clone();
+    let path_tip_row2 = full_path_str;
 
     let footer_hint = if show_rendered_markdown {
         match props.locale {
@@ -1241,11 +1460,13 @@ fn render_file_preview(
         .size_full()
         .bg(p.code_bg)
         .child(
-            // Structured 2-row preview header: clear ownership + filename + actions
+            // Structured 2-row preview header:
+            // Row 1: Prominent filename + tooltipped full path + labeled Expand/Restore & Close
+            // Row 2: Workspace ownership pill + Render/Source + Wrap + Attach to Chat
             v_flex()
                 .px_3()
                 .py_2()
-                .gap_1p5()
+                .gap_2()
                 .border_b_1()
                 .border_color(p.border_subtle)
                 .bg(p.inspector_bg)
@@ -1256,65 +1477,100 @@ fn render_file_preview(
                         .gap_2()
                         .child(
                             h_flex()
+                                .id("inspector-preview-path-header")
                                 .items_center()
                                 .gap_1p5()
                                 .min_w_0()
                                 .flex_1()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(path_tip_row1.clone()).build(window, cx)
+                                })
                                 .child(
                                     Icon::new(if is_markdown {
                                         IconName::BookOpen
                                     } else {
                                         IconName::FileText
                                     })
-                                    .xsmall()
+                                    .small()
                                     .text_color(p.accent),
                                 )
                                 .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(FONT_SIZE_UI))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.fg)
-                                        .child(file_name),
-                                )
-                                .when_some(preview.language.clone(), |bar, lang| {
-                                    bar.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .px_1p5()
-                                            .py(px(1.))
-                                            .rounded_sm()
-                                            .bg(p.selected_bg)
-                                            .font_family(MONO_FONT_FAMILY)
-                                            .text_size(px(FONT_SIZE_META))
-                                            .text_color(p.fg_secondary)
-                                            .child(lang),
-                                    )
-                                })
-                                .when_some(target_line, |bar, ln| {
-                                    bar.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .px_1p5()
-                                            .py(px(1.))
-                                            .rounded_sm()
-                                            .bg(p.accent_soft)
-                                            .text_size(px(FONT_SIZE_META))
-                                            .text_color(p.accent)
-                                            .child(format_line_badge(ln, props.locale)),
-                                    )
-                                }),
+                                    v_flex()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .gap_0p5()
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .truncate()
+                                                        .text_size(px(FONT_SIZE_UI))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.fg)
+                                                        .child(file_name),
+                                                )
+                                                .when_some(target_line, |bar, ln| {
+                                                    bar.child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .px_1p5()
+                                                            .py(px(1.))
+                                                            .rounded_sm()
+                                                            .bg(p.accent_soft)
+                                                            .text_size(px(FONT_SIZE_META))
+                                                            .text_color(p.accent)
+                                                            .child(format_line_badge(
+                                                                ln,
+                                                                props.locale,
+                                                            )),
+                                                    )
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_family(MONO_FONT_FAMILY)
+                                                .text_size(px(FONT_SIZE_META))
+                                                .text_color(p.fg_muted)
+                                                .child(display_rel_path),
+                                        ),
+                                ),
                         )
                         .child(
-                            Button::new("inspector-preview-close")
-                                .ghost()
-                                .xsmall()
-                                .compact()
-                                .icon(Icon::new(IconName::Close))
-                                .tooltip(close_tip)
-                                .on_click(move |_, window, cx| {
-                                    on_close(window, cx);
-                                }),
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .flex_shrink_0()
+                                .child(
+                                    Button::new("inspector-preview-expand")
+                                        .secondary()
+                                        .small()
+                                        .compact()
+                                        .icon(Icon::new(if props.inspector_expanded {
+                                            IconName::Minimize
+                                        } else {
+                                            IconName::Maximize
+                                        }))
+                                        .label(expand_label)
+                                        .tooltip(expand_tip)
+                                        .on_click(move |_, window, cx| {
+                                            on_toggle_expand(window, cx);
+                                        }),
+                                )
+                                .child(
+                                    Button::new("inspector-preview-close")
+                                        .ghost()
+                                        .small()
+                                        .compact()
+                                        .icon(Icon::new(IconName::Close))
+                                        .label(close_label)
+                                        .on_click(move |_, window, cx| {
+                                            on_close(window, cx);
+                                        }),
+                                ),
                         ),
                 )
                 .child(
@@ -1325,76 +1581,167 @@ fn render_file_preview(
                         .flex_wrap()
                         .child(
                             h_flex()
+                                .id("inspector-preview-workspace-badge")
                                 .items_center()
-                                .gap_1p5()
-                                .min_w_0()
-                                .flex_1()
+                                .gap_1()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(p.accent_soft)
+                                .border_1()
+                                .border_color(p.accent_border)
+                                .text_size(px(FONT_SIZE_META))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.accent)
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(path_tip_row2.clone()).build(window, cx)
+                                })
                                 .child(
-                                    div()
-                                        .flex_shrink_0()
-                                        .px_1p5()
-                                        .py(px(1.))
-                                        .rounded_sm()
-                                        .bg(p.accent_soft)
-                                        .text_size(px(FONT_SIZE_META))
-                                        .text_color(p.accent)
-                                        .child(scope_hint),
+                                    Icon::new(IconName::FolderOpen)
+                                        .xsmall()
+                                        .text_color(p.accent),
                                 )
-                                .when(!parent_dir.is_empty(), |bar| {
-                                    bar.child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .font_family(MONO_FONT_FAMILY)
-                                            .text_size(px(FONT_SIZE_META))
-                                            .text_color(p.fg_muted)
-                                            .child(parent_dir),
-                                    )
-                                }),
+                                .child(workspace_badge),
                         )
                         .child(
                             h_flex()
                                 .items_center()
-                                .gap_1()
+                                .gap_1p5()
+                                .flex_wrap()
                                 .flex_shrink_0()
                                 .when(is_markdown, |bar| {
-                                    let btn = Button::new("inspector-preview-md-toggle")
-                                        .xsmall()
-                                        .compact()
-                                        .icon(Icon::new(if show_rendered_markdown {
-                                            IconName::FileText
-                                        } else {
-                                            IconName::Eye
-                                        }))
-                                        .label(md_toggle_label)
-                                        .on_click(move |_, window, cx| {
-                                            on_toggle_md(window, cx);
-                                        });
-                                    bar.child(if show_rendered_markdown {
-                                        btn.secondary()
-                                    } else {
-                                        btn.ghost()
-                                    })
+                                    let on_to_render = Rc::clone(&on_toggle_md);
+                                    let on_to_source = Rc::clone(&on_toggle_md);
+                                    bar.child(
+                                        h_flex()
+                                            .items_center()
+                                            .p(px(2.))
+                                            .gap_0p5()
+                                            .rounded_md()
+                                            .bg(p.card_bg)
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .child(
+                                                div()
+                                                    .id("inspector-preview-md-render")
+                                                    .cursor_pointer()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(if show_rendered_markdown {
+                                                        p.accent_soft
+                                                    } else {
+                                                        transparent_black()
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if show_rendered_markdown {
+                                                        p.accent
+                                                    } else {
+                                                        transparent_black()
+                                                    })
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .font_weight(if show_rendered_markdown {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(if show_rendered_markdown {
+                                                        p.fg
+                                                    } else {
+                                                        p.fg_secondary
+                                                    })
+                                                    .on_click(move |_, window, cx| {
+                                                        if !show_rendered_markdown {
+                                                            on_to_render(window, cx);
+                                                        }
+                                                    })
+                                                    .child(md_render_label),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("inspector-preview-md-source")
+                                                    .cursor_pointer()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_sm()
+                                                    .bg(if !show_rendered_markdown {
+                                                        p.accent_soft
+                                                    } else {
+                                                        transparent_black()
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if !show_rendered_markdown {
+                                                        p.accent
+                                                    } else {
+                                                        transparent_black()
+                                                    })
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .font_weight(if !show_rendered_markdown {
+                                                        FontWeight::SEMIBOLD
+                                                    } else {
+                                                        FontWeight::MEDIUM
+                                                    })
+                                                    .text_color(if !show_rendered_markdown {
+                                                        p.fg
+                                                    } else {
+                                                        p.fg_secondary
+                                                    })
+                                                    .on_click(move |_, window, cx| {
+                                                        if show_rendered_markdown {
+                                                            on_to_source(window, cx);
+                                                        }
+                                                    })
+                                                    .child(md_source_label),
+                                            ),
+                                    )
                                 })
                                 .when(!show_rendered_markdown, |bar| {
-                                    let btn = Button::new("inspector-preview-wrap-toggle")
-                                        .xsmall()
-                                        .compact()
-                                        .label(wrap_label)
-                                        .on_click(move |_, window, cx| {
-                                            on_toggle_wrap(window, cx);
-                                        });
-                                    bar.child(if wrap_lines {
-                                        btn.secondary()
-                                    } else {
-                                        btn.ghost()
-                                    })
+                                    bar.child(
+                                        h_flex()
+                                            .id("inspector-preview-wrap-toggle")
+                                            .cursor_pointer()
+                                            .min_h(px(26.))
+                                            .items_center()
+                                            .gap_1()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .bg(if wrap_lines { p.accent_soft } else { p.card_bg })
+                                            .border_1()
+                                            .border_color(if wrap_lines {
+                                                p.accent
+                                            } else {
+                                                p.border
+                                            })
+                                            .hover(|s| s.bg(p.card_hover_bg))
+                                            .text_size(px(FONT_SIZE_META))
+                                            .font_weight(if wrap_lines {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::MEDIUM
+                                            })
+                                            .text_color(if wrap_lines {
+                                                p.fg
+                                            } else {
+                                                p.fg_secondary
+                                            })
+                                            .on_click(move |_, window, cx| {
+                                                on_toggle_wrap(window, cx);
+                                            })
+                                            .when(wrap_lines, |el| {
+                                                el.child(
+                                                    Icon::new(IconName::Check)
+                                                        .xsmall()
+                                                        .text_color(p.accent),
+                                                )
+                                            })
+                                            .child(wrap_label),
+                                    )
                                 })
                                 .child(
                                     Button::new("inspector-preview-attach")
                                         .secondary()
-                                        .xsmall()
+                                        .small()
                                         .compact()
                                         .icon(Icon::new(IconName::Plus))
                                         .label(t.inspector_preview_attach)
@@ -1426,10 +1773,10 @@ fn render_file_preview(
                         .size_full()
                         .overflow_y_scroll()
                         .track_scroll(scroll_handle)
-                        .px_4()
-                        .py_3()
+                        .px_5()
+                        .py_4()
                         .text_size(px(FONT_SIZE_BODY))
-                        .line_height(px(22.))
+                        .line_height(px(23.))
                         .text_color(p.fg)
                         .child(TextView::markdown(md_id, preview.content.clone()).selectable(true))
                         .when(preview.truncated, |el| {
@@ -1453,8 +1800,8 @@ fn render_file_preview(
                     .when(wrap_lines, |r| r.w_full().items_start())
                     .when(!wrap_lines, |r| r.min_w_full().items_center())
                     .flex_shrink_0()
-                    .px_2p5()
-                    .py(px(1.))
+                    .px_3()
+                    .py(px(1.5))
                     .gap_2p5()
                     .bg(if highlighted {
                         p.accent_soft
@@ -1498,10 +1845,10 @@ fn render_file_preview(
                         .flex()
                         .flex_col()
                         .when(!wrap_lines, |el| el.items_start())
-                        .py_2()
+                        .py_2p5()
                         .font_family(MONO_FONT_FAMILY)
                         .text_size(px(FONT_SIZE_CODE))
-                        .line_height(px(20.))
+                        .line_height(px(21.))
                         .when(wrap_lines, |el| el.overflow_y_scroll())
                         .when(!wrap_lines, |el| el.overflow_scroll())
                         .track_scroll(scroll_handle)
@@ -2201,80 +2548,157 @@ fn render_session_tree_card(
                 .child(session_tree_empty_hint(supports_tree, t))
                 .into_any_element()
         } else {
-            v_flex()
-                .gap_1()
-                .children(flat.into_iter().enumerate().map(|(idx, (depth, node))| {
-                    let indent = px((depth.min(6) * 14) as f32);
-                    let sid = session_id.clone();
-                    let entry_id = node.entry_id.clone();
-                    let on_fork = Rc::clone(on_fork_session);
+            let (visible_turns, internal_nodes) = filter_visible_tree_nodes(&flat);
+            let hidden_internal_count = internal_nodes.len();
 
-                    h_flex()
-                        .id(("session-tree-node", idx))
-                        .pl(indent)
-                        .pr_1()
-                        .py_1()
-                        .items_center()
-                        .justify_between()
-                        .gap_1p5()
-                        .rounded_sm()
-                        .bg(if node.is_active_branch {
-                            p.selected_bg
-                        } else {
-                            transparent_black()
-                        })
-                        .hover(|s| s.bg(p.card_hover_bg))
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_1p5()
-                                .min_w_0()
-                                .flex_1()
-                                .child(div().size(px(6.)).rounded_full().flex_shrink_0().bg(
-                                    if node.is_leaf {
-                                        p.accent
-                                    } else if node.is_active_branch {
-                                        p.success_fg
-                                    } else {
-                                        p.fg_muted
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .px_1()
-                                        .rounded_sm()
-                                        .bg(p.code_bg)
-                                        .text_size(px(FONT_SIZE_META))
-                                        .text_color(p.fg_muted)
-                                        .child(node.role.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(FONT_SIZE_UI))
-                                        .text_color(p.fg_secondary)
-                                        .child(
-                                            node.label
-                                                .clone()
-                                                .unwrap_or_else(|| node.preview.clone()),
-                                        ),
-                                ),
+            if visible_turns.is_empty() {
+                let init_summary = format_internal_init_summary(&internal_nodes, locale);
+                v_flex()
+                    .p_2p5()
+                    .gap_1p5()
+                    .rounded_md()
+                    .bg(p.code_bg)
+                    .border_1()
+                    .border_color(p.border_subtle)
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_UI))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.fg_secondary)
+                            .child(loc(
+                                locale,
+                                "当前会话尚未开始对话，发送首条消息后将在此展示对话分支",
+                                "No conversation turns yet. Send your first message to inspect branches here.",
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(FONT_SIZE_META))
+                            .text_color(p.fg_muted)
+                            .child(init_summary),
+                    )
+                    .into_any_element()
+            } else {
+                let folded_note = match locale {
+                    ResolvedLocale::ZhCn => {
+                        format!("已折叠 {hidden_internal_count} 条内部记录")
+                    }
+                    ResolvedLocale::EnUs => {
+                        format!("{hidden_internal_count} internal records hidden")
+                    }
+                };
+                let fork_label = loc(locale, "从此分叉", "Fork here");
+
+                v_flex()
+                    .gap_1p5()
+                    .when(hidden_internal_count > 0, |col| {
+                        col.child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(p.code_bg)
+                                .text_size(px(FONT_SIZE_META))
+                                .text_color(p.fg_muted)
+                                .child(folded_note),
                         )
-                        .when(supports_fork, |row| {
-                            row.child(
-                                Button::new(("tree-fork-btn", idx))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(t.conv_fork)
-                                    .on_click(move |_, window, cx| {
-                                        on_fork(sid.clone(), entry_id.clone(), window, cx);
-                                    }),
-                            )
-                        })
-                }))
-                .into_any_element()
+                    })
+                    .children(visible_turns.into_iter().enumerate().map(
+                        |(idx, (depth, node))| {
+                            let readable = format_tree_node_readable(node, locale);
+                            let indent = px((depth.min(6) * 14) as f32 + 6.0);
+                            let sid = session_id.clone();
+                            let entry_id = node.entry_id.clone();
+                            let on_fork = Rc::clone(on_fork_session);
+                            let tip_summary = readable.summary.clone();
+                            let is_user = readable.can_fork;
+
+                            h_flex()
+                                .id(("session-tree-node", idx))
+                                .pl(indent)
+                                .pr_1p5()
+                                .py_1p5()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .rounded_md()
+                                .bg(if node.is_active_branch {
+                                    p.selected_bg
+                                } else {
+                                    transparent_black()
+                                })
+                                .hover(|s| s.bg(p.card_hover_bg))
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(tip_summary.clone()).build(window, cx)
+                                })
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            div().size(px(6.)).rounded_full().flex_shrink_0().bg(
+                                                if node.is_leaf {
+                                                    p.accent
+                                                } else if node.is_active_branch {
+                                                    p.success_fg
+                                                } else {
+                                                    p.fg_muted
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px_1p5()
+                                                .py(px(1.))
+                                                .rounded_sm()
+                                                .bg(if is_user {
+                                                    p.accent_soft
+                                                } else {
+                                                    p.code_bg
+                                                })
+                                                .text_size(px(FONT_SIZE_META))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(if is_user {
+                                                    p.accent
+                                                } else {
+                                                    p.fg_secondary
+                                                })
+                                                .child(readable.role_label),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(FONT_SIZE_UI))
+                                                .text_color(p.fg)
+                                                .child(readable.summary),
+                                        ),
+                                )
+                                .when(supports_fork && readable.can_fork, |row| {
+                                    row.child(
+                                        Button::new(("tree-fork-btn", idx))
+                                            .secondary()
+                                            .xsmall()
+                                            .compact()
+                                            .label(fork_label)
+                                            .on_click(move |_, window, cx| {
+                                                on_fork(
+                                                    sid.clone(),
+                                                    entry_id.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                    )
+                                })
+                        },
+                    ))
+                    .into_any_element()
+            }
         })
 }
 
@@ -2935,5 +3359,94 @@ mod tests {
             None,
             "src/my_main.rs"
         ));
+    }
+
+    #[test]
+    fn tree_node_readable_filters_internal_events_localizes_roles_and_restricts_fork_to_user() {
+        use super::{
+            filter_visible_tree_nodes, format_internal_init_summary, format_tree_node_readable,
+            is_internal_tree_event,
+        };
+
+        let make = |id: &str, role: &str, preview: &str| SessionTreeNode {
+            entry_id: id.to_owned(),
+            parent_id: None,
+            role: role.to_owned(),
+            preview: preview.to_owned(),
+            label: None,
+            timestamp: chrono::Utc::now(),
+            is_active_branch: true,
+            is_leaf: false,
+            children: Vec::new(),
+        };
+
+        let model_ev = make("e1", "model_change", "claude-sonnet-4");
+        let think_ev = make("e2", "thinking_level_change", "medium");
+        let info_ev = make("e3", "session_info", "init");
+        let compact_ev = make("e4", "compaction", "summary");
+        let custom_ev = make("e5", "custom", "meta");
+        let label_ev = make("e6", "label", "v1");
+        let user_node = make("u1", "user", "Explain this crate");
+        let assistant_node = make("a1", "assistant", "This crate renders the UI.");
+
+        // Internal event classification
+        for ev in [
+            &model_ev,
+            &think_ev,
+            &info_ev,
+            &compact_ev,
+            &custom_ev,
+            &label_ev,
+        ] {
+            assert!(is_internal_tree_event(&ev.role));
+            let zh = format_tree_node_readable(ev, ResolvedLocale::ZhCn);
+            assert!(zh.is_internal_event);
+            assert!(!zh.can_fork);
+            assert!(!zh.role_label.contains('_'));
+            assert!(!zh.summary.contains("model_change"));
+            assert!(!zh.summary.contains("thinking_level_change"));
+        }
+
+        // User & Assistant localization + fork eligibility
+        let user_zh = format_tree_node_readable(&user_node, ResolvedLocale::ZhCn);
+        assert!(!user_zh.is_internal_event);
+        assert_eq!(user_zh.role_label, "用户");
+        assert_eq!(user_zh.summary, "Explain this crate");
+        assert!(user_zh.can_fork);
+
+        let user_en = format_tree_node_readable(&user_node, ResolvedLocale::EnUs);
+        assert_eq!(user_en.role_label, "User");
+        assert!(user_en.can_fork);
+
+        let asst_zh = format_tree_node_readable(&assistant_node, ResolvedLocale::ZhCn);
+        assert!(!asst_zh.is_internal_event);
+        assert_eq!(asst_zh.role_label, "助手");
+        assert!(!asst_zh.can_fork);
+
+        let asst_en = format_tree_node_readable(&assistant_node, ResolvedLocale::EnUs);
+        assert_eq!(asst_en.role_label, "Assistant");
+        assert!(!asst_en.can_fork);
+
+        // Filtering hides internal events and normalizes depth back to 0
+        let flat = vec![
+            (0, &model_ev),
+            (1, &think_ev),
+            (2, &user_node),
+            (3, &assistant_node),
+        ];
+        let (visible, internal) = filter_visible_tree_nodes(&flat);
+        assert_eq!(internal.len(), 2);
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].0, 0);
+        assert_eq!(visible[0].1.entry_id, "u1");
+        assert_eq!(visible[1].0, 1);
+        assert_eq!(visible[1].1.entry_id, "a1");
+
+        // Init-only summary never leaks raw snake_case identifiers
+        let init_zh = format_internal_init_summary(&internal, ResolvedLocale::ZhCn);
+        assert!(init_zh.contains("默认模型") && init_zh.contains("思考深度"));
+        assert!(!init_zh.contains("model_change"));
+        let init_en = format_internal_init_summary(&internal, ResolvedLocale::EnUs);
+        assert!(init_en.contains("Default model") && init_en.contains("thinking level"));
     }
 }

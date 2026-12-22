@@ -40,6 +40,52 @@ pub const SESSION_WATERMARK_BASE: usize = 5;
 /// Maximum number of historical sessions rendered in the expanded History list.
 pub const MAX_HISTORY_ITEMS: usize = 50;
 
+/// Bilingual inline copy helper local to the Sidebar module.
+fn loc(locale: ResolvedLocale, zh: &'static str, en: &'static str) -> &'static str {
+    match locale {
+        ResolvedLocale::ZhCn => zh,
+        ResolvedLocale::EnUs => en,
+    }
+}
+
+/// Return `true` when a local historical entry corresponds to an already-open active session
+/// (matched either by exact `SessionId` or by same workspace path + normalized non-empty title).
+fn is_history_entry_already_open(
+    entry: &HistoricalSessionEntry,
+    active_sessions: &[SessionState],
+) -> bool {
+    let entry_title = entry.title.trim();
+    active_sessions.iter().any(|s| {
+        if s.summary.id == entry.id {
+            return true;
+        }
+        if entry_title.is_empty() {
+            return false;
+        }
+        s.summary
+            .workspace_path
+            .as_deref()
+            .is_some_and(|ws| ws == entry.workspace.as_path())
+            && s.summary.title.trim().eq_ignore_ascii_case(entry_title)
+    })
+}
+
+/// Build the excluded historical session ID set covering both exact active IDs and
+/// `(workspace, title)` duplicates of currently open sessions.
+fn collect_excluded_history_ids<'a>(
+    entries: &'a [HistoricalSessionEntry],
+    active_sessions: &'a [SessionState],
+) -> HashSet<&'a SessionId> {
+    let mut excluded: HashSet<&'a SessionId> =
+        active_sessions.iter().map(|s| &s.summary.id).collect();
+    for entry in entries {
+        if is_history_entry_already_open(entry, active_sessions) {
+            excluded.insert(&entry.id);
+        }
+    }
+    excluded
+}
+
 /// Callbacks wired from `CockpitView` into [`render_sidebar`].
 pub struct SidebarHandlers {
     pub on_select_workspace: UiArgCallback<PathBuf>,
@@ -154,42 +200,26 @@ pub fn filter_historical_sessions<'a>(
     }
 }
 
-fn format_history_filter_summary(
+fn format_history_subagent_caption(
     main_total: usize,
     hidden_subagents: usize,
     total_resumable: usize,
     show_subagents: bool,
     locale: ResolvedLocale,
-) -> String {
-    match locale {
-        ResolvedLocale::ZhCn => {
-            if !show_subagents && hidden_subagents > 0 {
-                format!("主会话 {main_total} · 已隐藏 {hidden_subagents} 个子代理")
-            } else if show_subagents {
-                let sub = total_resumable.saturating_sub(main_total);
-                if sub > 0 {
-                    format!("全部 {total_resumable}（含 {sub} 个子代理）")
-                } else {
-                    format!("全部 {total_resumable}")
-                }
-            } else {
-                format!("主会话 {main_total}")
-            }
-        }
-        ResolvedLocale::EnUs => {
-            if !show_subagents && hidden_subagents > 0 {
-                format!("{main_total} main · {hidden_subagents} subagents hidden")
-            } else if show_subagents {
-                let sub = total_resumable.saturating_sub(main_total);
-                if sub > 0 {
-                    format!("{total_resumable} total ({sub} subagents)")
-                } else {
-                    format!("{total_resumable} total")
-                }
-            } else {
-                format!("{main_total} main")
-            }
-        }
+) -> Option<String> {
+    let sub_total = total_resumable.saturating_sub(main_total);
+    if !show_subagents && hidden_subagents > 0 {
+        Some(match locale {
+            ResolvedLocale::ZhCn => format!("已隐藏 {hidden_subagents} 个子代理会话"),
+            ResolvedLocale::EnUs => format!("{hidden_subagents} subagent sessions hidden"),
+        })
+    } else if show_subagents && sub_total > 0 {
+        Some(match locale {
+            ResolvedLocale::ZhCn => format!("当前包含 {sub_total} 个子代理会话"),
+            ResolvedLocale::EnUs => format!("Includes {sub_total} subagent sessions"),
+        })
+    } else {
+        None
     }
 }
 
@@ -316,11 +346,12 @@ pub fn render_sidebar(
     }
     ws_groups.retain(|(_, _, list)| !list.is_empty());
 
-    // Filter out historical sessions that are already open, apply subagent filter + search
-    let active_ids: HashSet<&SessionId> = props.sessions.iter().map(|s| &s.summary.id).collect();
+    // Filter out historical sessions that are already open (by id or workspace+title), apply subagent filter + search
+    let excluded_history_ids =
+        collect_excluded_history_ids(props.historical_sessions, props.sessions);
     let filtered_history = filter_historical_sessions(
         props.historical_sessions,
-        &active_ids,
+        &excluded_history_ids,
         props.history_search_query,
         props.history_show_subagents,
         MAX_HISTORY_ITEMS,
@@ -513,13 +544,12 @@ pub fn render_sidebar(
                                 .child(t.sidebar_new_engine_label),
                         )
                         .child(
-                            h_flex().items_center().flex_wrap().gap_1().children(
+                            h_flex().items_center().flex_wrap().gap_1p5().children(
                                 launcher_harnesses.into_iter().enumerate().map(|(idx, kind)| {
                                     let selected = &kind == props.selected_new_harness;
-                                    let (bg, fg, border) = harness_badge_colors(&kind, p);
                                     let pick = Rc::clone(&handlers.on_pick_new_harness);
                                     let label = harness_short_label(&kind);
-                                    div()
+                                    h_flex()
                                         .id(("sidebar-harness-pick", idx))
                                         .cursor(if is_busy_lifecycle {
                                             CursorStyle::Arrow
@@ -527,28 +557,41 @@ pub fn render_sidebar(
                                             CursorStyle::PointingHand
                                         })
                                         .flex_1()
+                                        .min_h(px(28.))
+                                        .items_center()
+                                        .justify_center()
+                                        .gap_1()
                                         .px_2()
                                         .py_1()
                                         .rounded_md()
-                                        .text_center()
                                         .text_size(px(FONT_SIZE_META))
                                         .font_weight(if selected {
                                             FontWeight::SEMIBOLD
                                         } else {
                                             FontWeight::MEDIUM
                                         })
-                                        .bg(if selected { bg } else { p.card_bg })
-                                        .text_color(if selected { fg } else { p.fg_secondary })
+                                        .bg(if selected { p.accent_soft } else { p.card_bg })
+                                        .text_color(if selected { p.fg } else { p.fg_secondary })
                                         .border_1()
-                                        .border_color(if selected { border } else { p.border })
+                                        .border_color(if selected { p.accent } else { p.border })
                                         .when(!is_busy_lifecycle && !selected, |el| {
-                                            el.hover(|s| s.bg(p.card_hover_bg))
+                                            el.hover(|s| {
+                                                s.bg(p.card_hover_bg)
+                                                    .border_color(p.border_strong)
+                                            })
                                         })
                                         .when(is_busy_lifecycle, |el| el.opacity(0.65))
                                         .on_click(move |_, window, cx| {
                                             if !is_busy_lifecycle {
                                                 pick(kind.clone(), window, cx);
                                             }
+                                        })
+                                        .when(selected, |el| {
+                                            el.child(
+                                                Icon::new(IconName::Check)
+                                                    .xsmall()
+                                                    .text_color(p.accent),
+                                            )
                                         })
                                         .child(label)
                                 }),
@@ -916,14 +959,25 @@ pub fn render_sidebar(
                                         )
                                         .when(props.history_expanded, |hist| {
                                             let show_all = props.history_show_subagents;
-                                            let summary_text = format_history_filter_summary(
+                                            let subagent_caption = format_history_subagent_caption(
                                                 filtered_history.main_total,
                                                 filtered_history.hidden_subagents,
                                                 filtered_history.total_resumable,
                                                 show_all,
                                                 props.locale,
                                             );
-                                            let has_query = !props.history_search_query.trim().is_empty();
+                                            let main_filter_label = format!(
+                                                "{} ({})",
+                                                loc(props.locale, "仅主会话", "Main"),
+                                                filtered_history.main_total
+                                            );
+                                            let all_filter_label = format!(
+                                                "{} ({})",
+                                                loc(props.locale, "全部", "All"),
+                                                filtered_history.total_resumable
+                                            );
+                                            let has_query =
+                                                !props.history_search_query.trim().is_empty();
                                             let hist = hist
                                                 .when_some(
                                                     props.resume_error,
@@ -1008,103 +1062,160 @@ pub fn render_sidebar(
                                                     },
                                                 )
                                                 .child(
+                                                    // Row 1: full-width search box; Row 2: Main/All segmented buttons + subagent caption
                                                     v_flex()
                                                         .px_1()
                                                         .gap_1p5()
                                                         .child(
                                                             Input::new(props.history_search_input)
-                                                                .xsmall(),
+                                                                .small(),
                                                         )
                                                         .child(
                                                             h_flex()
-                                                                .flex_wrap()
+                                                                .w_full()
                                                                 .items_center()
-                                                                .justify_between()
-                                                                .gap_1()
+                                                                .gap_1p5()
                                                                 .child(
                                                                     h_flex()
+                                                                        .id("sidebar-hist-filter-main")
+                                                                        .cursor_pointer()
+                                                                        .flex_1()
+                                                                        .min_h(px(26.))
                                                                         .items_center()
+                                                                        .justify_center()
                                                                         .gap_1()
-                                                                        .child(
-                                                                            div()
-                                                                                .id("sidebar-hist-filter-main")
-                                                                                .cursor_pointer()
-                                                                                .px_1p5()
-                                                                                .py(px(2.))
-                                                                                .rounded_sm()
-                                                                                .bg(if !show_all {
-                                                                                    p.selected_bg
-                                                                                } else {
-                                                                                    transparent_black()
-                                                                                })
-                                                                                .border_1()
-                                                                                .border_color(if !show_all {
-                                                                                    p.border
-                                                                                } else {
-                                                                                    transparent_black()
-                                                                                })
-                                                                                .text_size(px(FONT_SIZE_META))
-                                                                                .font_weight(if !show_all {
-                                                                                    FontWeight::SEMIBOLD
-                                                                                } else {
-                                                                                    FontWeight::NORMAL
-                                                                                })
-                                                                                .text_color(if !show_all {
-                                                                                    p.fg
-                                                                                } else {
-                                                                                    p.fg_muted
-                                                                                })
-                                                                                .on_click(move |_, window, cx| {
-                                                                                    if show_all {
-                                                                                        on_toggle_subagents_main(window, cx);
-                                                                                    }
-                                                                                })
-                                                                                .child(t.sidebar_history_filter_main),
+                                                                        .px_2()
+                                                                        .py_0p5()
+                                                                        .rounded_md()
+                                                                        .bg(if !show_all {
+                                                                            p.accent_soft
+                                                                        } else {
+                                                                            p.card_bg
+                                                                        })
+                                                                        .border_1()
+                                                                        .border_color(if !show_all {
+                                                                            p.accent
+                                                                        } else {
+                                                                            p.border
+                                                                        })
+                                                                        .hover(|s| {
+                                                                            s.bg(p.card_hover_bg)
+                                                                        })
+                                                                        .text_size(px(FONT_SIZE_META))
+                                                                        .font_weight(if !show_all {
+                                                                            FontWeight::SEMIBOLD
+                                                                        } else {
+                                                                            FontWeight::MEDIUM
+                                                                        })
+                                                                        .text_color(if !show_all {
+                                                                            p.fg
+                                                                        } else {
+                                                                            p.fg_secondary
+                                                                        })
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                if show_all {
+                                                                                    on_toggle_subagents_main(window, cx);
+                                                                                }
+                                                                            },
                                                                         )
+                                                                        .when(!show_all, |el| {
+                                                                            el.child(
+                                                                                Icon::new(
+                                                                                    IconName::Check,
+                                                                                )
+                                                                                .xsmall()
+                                                                                .text_color(
+                                                                                    p.accent,
+                                                                                ),
+                                                                            )
+                                                                        })
                                                                         .child(
                                                                             div()
-                                                                                .id("sidebar-hist-filter-all")
-                                                                                .cursor_pointer()
-                                                                                .px_1p5()
-                                                                                .py(px(2.))
-                                                                                .rounded_sm()
-                                                                                .bg(if show_all {
-                                                                                    p.selected_bg
-                                                                                } else {
-                                                                                    transparent_black()
-                                                                                })
-                                                                                .border_1()
-                                                                                .border_color(if show_all {
-                                                                                    p.border
-                                                                                } else {
-                                                                                    transparent_black()
-                                                                                })
-                                                                                .text_size(px(FONT_SIZE_META))
-                                                                                .font_weight(if show_all {
-                                                                                    FontWeight::SEMIBOLD
-                                                                                } else {
-                                                                                    FontWeight::NORMAL
-                                                                                })
-                                                                                .text_color(if show_all {
-                                                                                    p.fg
-                                                                                } else {
-                                                                                    p.fg_muted
-                                                                                })
-                                                                                .on_click(move |_, window, cx| {
-                                                                                    if !show_all {
-                                                                                        on_toggle_subagents_all(window, cx);
-                                                                                    }
-                                                                                })
-                                                                                .child(t.sidebar_history_filter_all),
+                                                                                .truncate()
+                                                                                .child(
+                                                                                    main_filter_label,
+                                                                                ),
                                                                         ),
                                                                 )
                                                                 .child(
-                                                                    div()
+                                                                    h_flex()
+                                                                        .id("sidebar-hist-filter-all")
+                                                                        .cursor_pointer()
+                                                                        .flex_1()
+                                                                        .min_h(px(26.))
+                                                                        .items_center()
+                                                                        .justify_center()
+                                                                        .gap_1()
+                                                                        .px_2()
+                                                                        .py_0p5()
+                                                                        .rounded_md()
+                                                                        .bg(if show_all {
+                                                                            p.accent_soft
+                                                                        } else {
+                                                                            p.card_bg
+                                                                        })
+                                                                        .border_1()
+                                                                        .border_color(if show_all {
+                                                                            p.accent
+                                                                        } else {
+                                                                            p.border
+                                                                        })
+                                                                        .hover(|s| {
+                                                                            s.bg(p.card_hover_bg)
+                                                                        })
                                                                         .text_size(px(FONT_SIZE_META))
+                                                                        .font_weight(if show_all {
+                                                                            FontWeight::SEMIBOLD
+                                                                        } else {
+                                                                            FontWeight::MEDIUM
+                                                                        })
+                                                                        .text_color(if show_all {
+                                                                            p.fg
+                                                                        } else {
+                                                                            p.fg_secondary
+                                                                        })
+                                                                        .on_click(
+                                                                            move |_, window, cx| {
+                                                                                if !show_all {
+                                                                                    on_toggle_subagents_all(window, cx);
+                                                                                }
+                                                                            },
+                                                                        )
+                                                                        .when(show_all, |el| {
+                                                                            el.child(
+                                                                                Icon::new(
+                                                                                    IconName::Check,
+                                                                                )
+                                                                                .xsmall()
+                                                                                .text_color(
+                                                                                    p.accent,
+                                                                                ),
+                                                                            )
+                                                                        })
+                                                                        .child(
+                                                                            div()
+                                                                                .truncate()
+                                                                                .child(
+                                                                                    all_filter_label,
+                                                                                ),
+                                                                        ),
+                                                                ),
+                                                        )
+                                                        .when_some(
+                                                            subagent_caption,
+                                                            |col, caption| {
+                                                                col.child(
+                                                                    div()
+                                                                        .px_0p5()
+                                                                        .text_size(px(
+                                                                            FONT_SIZE_META,
+                                                                        ))
                                                                         .text_color(p.fg_muted)
                                                                         .truncate()
-                                                                        .child(summary_text),
-                                                                ),
+                                                                        .child(caption),
+                                                                )
+                                                            },
                                                         ),
                                                 );
 
@@ -1122,142 +1233,194 @@ pub fn render_sidebar(
                                                         }),
                                                 )
                                             } else {
-                                                hist.children(
-                                                    filtered_history
-                                                        .visible
-                                                        .into_iter()
-                                                        .enumerate()
-                                                        .map(|(h_idx, entry)| {
-                                                            let entry_clone = entry.clone();
-                                                            let is_resuming =
-                                                                props.resuming_session_id
-                                                                    == Some(&entry.id);
-                                                            let on_resume = Rc::clone(
-                                                                &handlers.on_resume_historical,
-                                                            );
-                                                            let (_, h_fg, _) =
-                                                                harness_badge_colors(
-                                                                    &entry.harness,
-                                                                    p,
+                                                hist.child(
+                                                    v_flex().gap_1p5().children(
+                                                        filtered_history
+                                                            .visible
+                                                            .into_iter()
+                                                            .enumerate()
+                                                            .map(|(h_idx, entry)| {
+                                                                let entry_clone = entry.clone();
+                                                                let is_resuming =
+                                                                    props.resuming_session_id
+                                                                        == Some(&entry.id);
+                                                                let on_resume = Rc::clone(
+                                                                    &handlers.on_resume_historical,
                                                                 );
-                                                            v_flex()
-                                                                .id(("sidebar-history-row", h_idx))
-                                                                .cursor(if is_busy_lifecycle {
-                                                                    CursorStyle::Arrow
-                                                                } else {
-                                                                    CursorStyle::PointingHand
-                                                                })
-                                                                .px_2()
-                                                                .py_2()
-                                                                .gap_1()
-                                                                .rounded_md()
-                                                                .bg(if is_resuming {
-                                                                    p.accent_soft
-                                                                } else {
-                                                                    transparent_black()
-                                                                })
-                                                                .border_1()
-                                                                .border_color(if is_resuming {
-                                                                    p.accent_border
-                                                                } else {
-                                                                    transparent_black()
-                                                                })
-                                                                .when(!is_busy_lifecycle, |el| {
-                                                                    el.hover(|s| {
-                                                                        s.bg(p.card_hover_bg)
+                                                                let (h_bg, h_fg, h_border) =
+                                                                    harness_badge_colors(
+                                                                        &entry.harness,
+                                                                        p,
+                                                                    );
+                                                                v_flex()
+                                                                    .id((
+                                                                        "sidebar-history-row",
+                                                                        h_idx,
+                                                                    ))
+                                                                    .cursor(if is_busy_lifecycle {
+                                                                        CursorStyle::Arrow
+                                                                    } else {
+                                                                        CursorStyle::PointingHand
                                                                     })
-                                                                })
-                                                                .on_click(move |_, window, cx| {
-                                                                    if !is_busy_lifecycle {
-                                                                        on_resume(
-                                                                            entry_clone.clone(),
-                                                                            window,
-                                                                            cx,
-                                                                        );
-                                                                    }
-                                                                })
-                                                                .child(
-                                                                    // Up to 2 readable lines so full historical titles remain legible
-                                                                    div()
-                                                                        .id(("sidebar-hist-title", h_idx))
-                                                                        .text_size(px(FONT_SIZE_UI))
-                                                                        .line_height(px(18.))
-                                                                        .max_h(px(36.))
-                                                                        .overflow_hidden()
-                                                                        .text_color(if is_resuming {
-                                                                            p.fg
-                                                                        } else {
-                                                                            p.fg_secondary
+                                                                    .px_2p5()
+                                                                    .py_2()
+                                                                    .gap_1p5()
+                                                                    .rounded_md()
+                                                                    .bg(if is_resuming {
+                                                                        p.accent_soft
+                                                                    } else {
+                                                                        p.card_bg
+                                                                    })
+                                                                    .border_1()
+                                                                    .border_color(if is_resuming {
+                                                                        p.accent
+                                                                    } else {
+                                                                        p.border_subtle
+                                                                    })
+                                                                    .when(!is_busy_lifecycle, |el| {
+                                                                        el.hover(|s| {
+                                                                            s.bg(p.card_hover_bg)
+                                                                                .border_color(
+                                                                                    p.border_strong,
+                                                                                )
                                                                         })
-                                                                        .font_weight(if is_resuming {
-                                                                            FontWeight::MEDIUM
-                                                                        } else {
-                                                                            FontWeight::NORMAL
-                                                                        })
-                                                                        .tooltip({
-                                                                            let full_title = entry.title.clone();
-                                                                            move |window, cx| {
-                                                                                Tooltip::new(full_title.clone())
-                                                                                    .build(window, cx)
+                                                                    })
+                                                                    .on_click(
+                                                                        move |_, window, cx| {
+                                                                            if !is_busy_lifecycle {
+                                                                                on_resume(
+                                                                                    entry_clone
+                                                                                        .clone(),
+                                                                                    window,
+                                                                                    cx,
+                                                                                );
                                                                             }
-                                                                        })
-                                                                        .child(entry.title.clone()),
-                                                                )
-                                                                .child(
-                                                                    h_flex()
-                                                                        .items_center()
-                                                                        .justify_between()
-                                                                        .gap_1p5()
-                                                                        .child(
-                                                                            h_flex()
-                                                                                .items_center()
-                                                                                .gap_1p5()
-                                                                                .min_w_0()
-                                                                                .child(
-                                                                                    div()
-                                                                                        .text_size(px(FONT_SIZE_META))
-                                                                                        .font_weight(FontWeight::MEDIUM)
-                                                                                        .text_color(h_fg)
-                                                                                        .child(harness_short_label(&entry.harness)),
-                                                                                )
-                                                                                .when(entry.is_subagent, |meta| {
-                                                                                    meta.child(
-                                                                                        div()
-                                                                                            .px_1()
-                                                                                            .rounded_sm()
-                                                                                            .bg(p.selected_bg)
-                                                                                            .text_size(px(11.))
-                                                                                            .text_color(p.fg_muted)
-                                                                                            .child(t.sidebar_subagent_badge),
+                                                                        },
+                                                                    )
+                                                                    .child(
+                                                                        // Up to 2 clean readable lines with generous line height
+                                                                        div()
+                                                                            .id((
+                                                                                "sidebar-hist-title",
+                                                                                h_idx,
+                                                                            ))
+                                                                            .text_size(px(
+                                                                                FONT_SIZE_UI,
+                                                                            ))
+                                                                            .line_height(px(19.))
+                                                                            .max_h(px(38.))
+                                                                            .overflow_hidden()
+                                                                            .text_color(p.fg)
+                                                                            .font_weight(
+                                                                                if is_resuming {
+                                                                                    FontWeight::SEMIBOLD
+                                                                                } else {
+                                                                                    FontWeight::MEDIUM
+                                                                                },
+                                                                            )
+                                                                            .tooltip({
+                                                                                let full_title =
+                                                                                    entry
+                                                                                        .title
+                                                                                        .clone();
+                                                                                move |window, cx| {
+                                                                                    Tooltip::new(
+                                                                                        full_title
+                                                                                            .clone(),
                                                                                     )
-                                                                                }),
-                                                                        )
-                                                                        .child(if is_resuming {
-                                                                            h_flex()
-                                                                                .items_center()
-                                                                                .gap_1()
-                                                                                .text_size(px(FONT_SIZE_META))
-                                                                                .text_color(p.accent)
-                                                                                .child(
-                                                                                    Icon::new(IconName::LoaderCircle)
+                                                                                    .build(
+                                                                                        window, cx,
+                                                                                    )
+                                                                                }
+                                                                            })
+                                                                            .child(
+                                                                                entry.title.clone(),
+                                                                            ),
+                                                                    )
+                                                                    .child(
+                                                                        h_flex()
+                                                                            .items_center()
+                                                                            .justify_between()
+                                                                            .gap_1p5()
+                                                                            .child(
+                                                                                h_flex()
+                                                                                    .items_center()
+                                                                                    .gap_1p5()
+                                                                                    .min_w_0()
+                                                                                    .child(
+                                                                                        div()
+                                                                                            .px_1p5()
+                                                                                            .py(px(1.))
+                                                                                            .rounded_sm()
+                                                                                            .bg(h_bg)
+                                                                                            .border_1()
+                                                                                            .border_color(h_border)
+                                                                                            .text_size(px(11.))
+                                                                                            .font_weight(FontWeight::MEDIUM)
+                                                                                            .text_color(h_fg)
+                                                                                            .child(harness_short_label(
+                                                                                                &entry.harness,
+                                                                                            )),
+                                                                                    )
+                                                                                    .when(
+                                                                                        entry
+                                                                                            .is_subagent,
+                                                                                        |meta| {
+                                                                                            meta.child(
+                                                                                                div()
+                                                                                                    .px_1()
+                                                                                                    .rounded_sm()
+                                                                                                    .bg(p.selected_bg)
+                                                                                                    .text_size(px(11.))
+                                                                                                    .text_color(p.fg_muted)
+                                                                                                    .child(t.sidebar_subagent_badge),
+                                                                                            )
+                                                                                        },
+                                                                                    ),
+                                                                            )
+                                                                            .child(if is_resuming {
+                                                                                h_flex()
+                                                                                    .items_center()
+                                                                                    .gap_1()
+                                                                                    .text_size(px(
+                                                                                        FONT_SIZE_META,
+                                                                                    ))
+                                                                                    .text_color(
+                                                                                        p.accent,
+                                                                                    )
+                                                                                    .child(
+                                                                                        Icon::new(
+                                                                                            IconName::LoaderCircle,
+                                                                                        )
                                                                                         .xsmall()
-                                                                                        .text_color(p.accent),
-                                                                                )
-                                                                                .child(t.sidebar_history_resuming)
-                                                                                .into_any_element()
-                                                                        } else {
-                                                                            div()
-                                                                                .text_size(px(FONT_SIZE_META))
-                                                                                .text_color(p.fg_muted)
-                                                                                .child(format_relative_time(
-                                                                                    entry.updated_at,
-                                                                                    now,
-                                                                                    props.locale,
-                                                                                ))
-                                                                                .into_any_element()
-                                                                        }),
-                                                                )
-                                                        }),
+                                                                                        .text_color(
+                                                                                            p.accent,
+                                                                                        ),
+                                                                                    )
+                                                                                    .child(t.sidebar_history_resuming)
+                                                                                    .into_any_element()
+                                                                            } else {
+                                                                                div()
+                                                                                    .text_size(px(
+                                                                                        FONT_SIZE_META,
+                                                                                    ))
+                                                                                    .text_color(
+                                                                                        p.fg_muted,
+                                                                                    )
+                                                                                    .child(
+                                                                                        format_relative_time(
+                                                                                            entry
+                                                                                                .updated_at,
+                                                                                            now,
+                                                                                            props
+                                                                                                .locale,
+                                                                                        ),
+                                                                                    )
+                                                                                    .into_any_element()
+                                                                            }),
+                                                                    )
+                                                            }),
+                                                    ),
                                                 )
                                             }
                                         }),
@@ -1831,5 +1994,76 @@ mod tests {
             filter_historical_sessions(&entries, &active_ids, "delegate", true, MAX_HISTORY_ITEMS);
         assert_eq!(sub_search.visible.len(), 1);
         assert_eq!(sub_search.visible[0].id, SessionId::new("h2"));
+    }
+
+    #[test]
+    fn history_dedupes_active_sessions_by_workspace_and_title() {
+        use super::{MAX_HISTORY_ITEMS, collect_excluded_history_ids, filter_historical_sessions};
+        use amazme_core::HistoricalSessionEntry;
+
+        let now = Utc::now();
+        let mut active = make_session("runtime-1", 1, SessionStatus::Idle, false);
+        active.summary.workspace_path = Some(std::path::PathBuf::from("/repo/amazme"));
+        active.summary.title = "Refactor Inspector Preview".to_owned();
+
+        let entries = vec![
+            HistoricalSessionEntry {
+                id: SessionId::new("disk-same-title"),
+                harness: HarnessKind::Pi,
+                title: "  refactor inspector preview ".to_owned(),
+                workspace: std::path::PathBuf::from("/repo/amazme"),
+                model_id: None,
+                storage_path: None,
+                updated_at: now,
+                message_count: 4,
+                is_subagent: false,
+            },
+            HistoricalSessionEntry {
+                id: SessionId::new("disk-other-ws"),
+                harness: HarnessKind::Pi,
+                title: "Refactor Inspector Preview".to_owned(),
+                workspace: std::path::PathBuf::from("/repo/other"),
+                model_id: None,
+                storage_path: None,
+                updated_at: now,
+                message_count: 4,
+                is_subagent: false,
+            },
+            HistoricalSessionEntry {
+                id: SessionId::new("disk-distinct"),
+                harness: HarnessKind::DeepSeekHarness,
+                title: "Another session".to_owned(),
+                workspace: std::path::PathBuf::from("/repo/amazme"),
+                model_id: None,
+                storage_path: None,
+                updated_at: now,
+                message_count: 2,
+                is_subagent: false,
+            },
+        ];
+
+        let active_sessions = vec![active];
+        let excluded = collect_excluded_history_ids(&entries, &active_sessions);
+        let filtered =
+            filter_historical_sessions(&entries, &excluded, "", false, MAX_HISTORY_ITEMS);
+        assert_eq!(filtered.visible.len(), 2);
+        assert!(
+            !filtered
+                .visible
+                .iter()
+                .any(|e| e.id == SessionId::new("disk-same-title"))
+        );
+        assert!(
+            filtered
+                .visible
+                .iter()
+                .any(|e| e.id == SessionId::new("disk-other-ws"))
+        );
+        assert!(
+            filtered
+                .visible
+                .iter()
+                .any(|e| e.id == SessionId::new("disk-distinct"))
+        );
     }
 }

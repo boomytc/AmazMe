@@ -576,14 +576,11 @@ pub fn render_conversation(
                             .track_scroll(props.scroll_handle)
                             .children(children)
                             .when(show_waiting, |el| {
-                                el.child(div().w_full().max_w(px(860.)).flex_shrink_0().child(
-                                    render_waiting_response_card(
-                                        session,
-                                        props.locale,
-                                        p,
-                                        &handlers.on_abort_session,
+                                el.child(
+                                    div().w_full().max_w(px(860.)).flex_shrink_0().child(
+                                        render_waiting_response_card(session, props.locale, p),
                                     ),
-                                ))
+                                )
                             })
                             .into_any_element()
                     }
@@ -668,10 +665,7 @@ fn render_waiting_response_card(
     session: &SessionState,
     locale: ResolvedLocale,
     p: &CockpitPalette,
-    on_abort: &UiCallback,
 ) -> impl IntoElement {
-    let t = strings(locale);
-    let on_abort_click = Rc::clone(on_abort);
     let model_caption = session
         .summary
         .model_id
@@ -683,74 +677,58 @@ fn render_waiting_response_card(
         .px_3p5()
         .py_2p5()
         .items_center()
-        .justify_between()
         .gap_3()
         .rounded_lg()
         .bg(p.card_bg)
         .border_1()
         .border_color(p.accent_border)
         .child(
-            h_flex()
+            div()
+                .size(px(28.))
+                .rounded_full()
+                .flex_shrink_0()
+                .flex()
                 .items_center()
-                .gap_2p5()
-                .min_w_0()
-                .flex_1()
+                .justify_center()
+                .bg(p.streaming_soft)
                 .child(
-                    div()
-                        .size(px(26.))
-                        .rounded_full()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(p.streaming_soft)
-                        .child(
-                            Icon::new(IconName::LoaderCircle)
-                                .xsmall()
-                                .text_color(p.streaming),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .min_w_0()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_size(px(FONT_SIZE_UI))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.fg)
-                                .child(loc(
-                                    locale,
-                                    "正在思考 / 等待响应…",
-                                    "Thinking / waiting for response…",
-                                )),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(px(FONT_SIZE_META))
-                                .text_color(p.fg_muted)
-                                .child(match locale {
-                                    ResolvedLocale::ZhCn => {
-                                        format!("{model_caption} 正在处理你的请求")
-                                    }
-                                    ResolvedLocale::EnUs => {
-                                        format!("{model_caption} is working on your request")
-                                    }
-                                }),
-                        ),
+                    Icon::new(IconName::LoaderCircle)
+                        .small()
+                        .text_color(p.streaming),
                 ),
         )
         .child(
-            Button::new("conv-waiting-stop")
-                .danger()
-                .small()
-                .compact()
-                .icon(Icon::new(IconName::Square))
-                .label(t.composer_stop)
-                .on_click(move |_, window, cx| {
-                    on_abort_click(window, cx);
-                }),
+            v_flex()
+                .min_w_0()
+                .flex_1()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_size(px(FONT_SIZE_UI))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.fg)
+                        .child(loc(
+                            locale,
+                            "正在思考并等待响应…",
+                            "Thinking and waiting for response…",
+                        )),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(px(FONT_SIZE_META))
+                        .text_color(p.fg_secondary)
+                        .child(match locale {
+                            ResolvedLocale::ZhCn => {
+                                format!("{model_caption} · 可在右下角点击停止或按 Esc 中断")
+                            }
+                            ResolvedLocale::EnUs => {
+                                format!(
+                                    "{model_caption} · Click Stop at bottom-right or press Esc to interrupt"
+                                )
+                            }
+                        }),
+                ),
         )
 }
 
@@ -799,9 +777,6 @@ fn render_empty_cockpit(
     let on_open_palette = Rc::clone(&handlers.on_open_palette);
     let on_settings_harness = Rc::clone(&handlers.on_open_settings);
     let on_settings_provider = Rc::clone(&handlers.on_open_settings);
-    let on_quick_start = Rc::clone(&handlers.on_create_session);
-    let primary_harness = props.selected_new_harness.clone();
-    let primary_harness_label = harness_short_label(&primary_harness);
 
     div()
         .id("empty-cockpit-scroll")
@@ -815,12 +790,12 @@ fn render_empty_cockpit(
                 .items_center()
                 .justify_center()
                 .px_6()
-                .py_6()
+                .py_5()
                 .child(
                     v_flex()
                         .w_full()
-                        .max_w(px(680.))
-                        .gap_5()
+                        .max_w(px(720.))
+                        .gap_4()
                 .child(
                     v_flex()
                         .gap_1p5()
@@ -836,7 +811,47 @@ fn render_empty_cockpit(
                                 .text_size(px(FONT_SIZE_BODY))
                                 .text_color(p.fg_secondary)
                                 .child(t.conv_welcome_subtitle),
-                        ),
+                        )
+                        .when(props.has_workspace, |hdr| {
+                            hdr.child(
+                                h_flex()
+                                    .pt_1()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(p.success_bg)
+                                            .text_size(px(FONT_SIZE_META))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.success_fg)
+                                            .child(
+                                                Icon::new(IconName::FolderOpen)
+                                                    .xsmall()
+                                                    .text_color(p.success_fg),
+                                            )
+                                            .child(loc(
+                                                props.locale,
+                                                "工作区已就绪",
+                                                "Workspace ready",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_SIZE_META))
+                                            .text_color(p.fg_secondary)
+                                            .child(loc(
+                                                props.locale,
+                                                "点击下方引擎卡片直接开始，或在底部输入框输入任务",
+                                                "Click an engine card below or start typing in the composer",
+                                            )),
+                                    ),
+                            )
+                        }),
                 )
                 .when_some(props.creating_session_harness, |col, kind| {
                     let h_name = harness_short_label(kind);
@@ -1096,140 +1111,63 @@ fn render_empty_cockpit(
                             ),
                     )
                 })
-                .child(if !props.has_workspace {
-                    // Step-1 primary CTA: Open workspace folder
-                    h_flex()
-                        .p_4()
-                        .rounded_lg()
-                        .bg(p.card_bg)
-                        .border_1()
-                        .border_color(p.accent_border)
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_SIZE_HEADING))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.fg)
-                                        .child(t.conv_open_project_cta),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_SIZE_UI))
-                                        .text_color(p.fg_secondary)
-                                        .child(t.conv_open_project_desc),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .id("welcome-open-folder-btn")
-                                .cursor_pointer()
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap_1p5()
-                                .px_3p5()
-                                .py_2()
-                                .rounded_md()
-                                .bg(p.primary_btn_bg)
-                                .hover(|s| s.bg(p.primary_btn_hover_bg))
-                                .text_size(px(FONT_SIZE_UI))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.primary_btn_fg)
-                                .on_click(move |_, window, cx| {
-                                    on_pick_folder(window, cx);
-                                })
-                                .child(
-                                    Icon::new(IconName::FolderOpen)
-                                        .small()
-                                        .text_color(p.primary_btn_fg),
-                                )
-                                .child(t.conv_open_project_cta),
-                        )
-                        .into_any_element()
-                } else {
-                    // Workspace ready: clear 1-click primary CTA to launch a session
-                    h_flex()
-                        .p_4()
-                        .rounded_lg()
-                        .bg(p.card_bg)
-                        .border_1()
-                        .border_color(p.accent_border)
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_SIZE_HEADING))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.fg)
-                                        .child(loc(
-                                            props.locale,
-                                            "立即开始一个新会话",
-                                            "Start a new coding session",
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(FONT_SIZE_UI))
-                                        .text_color(p.fg_secondary)
-                                        .child(loc(
-                                            props.locale,
-                                            "选择下方任意代理引擎，或直接在底部输入框键入任务后回车启动。",
-                                            "Pick any agent harness below, or type directly in the composer to launch.",
-                                        )),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .id("welcome-quick-start-btn")
-                                .cursor_pointer()
-                                .flex_shrink_0()
-                                .items_center()
-                                .gap_1p5()
-                                .px_3p5()
-                                .py_2()
-                                .rounded_md()
-                                .bg(p.primary_btn_bg)
-                                .hover(|s| s.bg(p.primary_btn_hover_bg))
-                                .text_size(px(FONT_SIZE_UI))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.primary_btn_fg)
-                                .when(!is_lifecycle_busy, |btn| {
-                                    let kind = primary_harness.clone();
-                                    btn.on_click(move |_, window, cx| {
-                                        on_quick_start(kind.clone(), window, cx);
+                .when(!props.has_workspace, |col| {
+                    // Step-1 primary CTA: Open workspace folder (only shown when no workspace is open)
+                    col.child(
+                        h_flex()
+                            .p_4()
+                            .rounded_lg()
+                            .bg(p.card_bg)
+                            .border_1()
+                            .border_color(p.accent_border)
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_SIZE_HEADING))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.fg)
+                                            .child(t.conv_open_project_cta),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(FONT_SIZE_UI))
+                                            .text_color(p.fg_secondary)
+                                            .child(t.conv_open_project_desc),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .id("welcome-open-folder-btn")
+                                    .cursor_pointer()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .px_3p5()
+                                    .py_2()
+                                    .rounded_md()
+                                    .bg(p.primary_btn_bg)
+                                    .hover(|s| s.bg(p.primary_btn_hover_bg))
+                                    .text_size(px(FONT_SIZE_UI))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.primary_btn_fg)
+                                    .on_click(move |_, window, cx| {
+                                        on_pick_folder(window, cx);
                                     })
-                                })
-                                .child(
-                                    Icon::new(if is_lifecycle_busy {
-                                        IconName::LoaderCircle
-                                    } else {
-                                        IconName::Plus
-                                    })
-                                    .small()
-                                    .text_color(p.primary_btn_fg),
-                                )
-                                .child(match props.locale {
-                                    ResolvedLocale::ZhCn => {
-                                        format!("新建 {primary_harness_label} 会话")
-                                    }
-                                    ResolvedLocale::EnUs => {
-                                        format!("New {primary_harness_label} Session")
-                                    }
-                                }),
-                        )
-                        .into_any_element()
+                                    .child(
+                                        Icon::new(IconName::FolderOpen)
+                                            .small()
+                                            .text_color(p.primary_btn_fg),
+                                    )
+                                    .child(t.conv_open_project_cta),
+                            ),
+                    )
                 })
                 .when(!any_harness_ready || !any_provider_ready, |col| {
                     col.child(
@@ -1317,27 +1255,38 @@ fn render_empty_cockpit(
                                 let detected = discovered.iter().find(|h| h.kind == kind);
                                 let available = detected.is_some_and(|h| h.available);
                                 let version = detected.and_then(|h| h.version.clone());
+                                let is_selected = &kind == props.selected_new_harness;
                                 let is_starting_this =
                                     props.creating_session_harness == Some(&kind);
                                 let (h_bg, h_fg, h_border) = harness_badge_colors(&kind, p);
                                 let short_label = harness_short_label(&kind);
                                 let on_create = Rc::clone(&handlers.on_create_session);
+                                let ready_label = match version {
+                                    Some(v) => format!(
+                                        "{} · {v}",
+                                        loc(props.locale, "已就绪", "Ready")
+                                    ),
+                                    None if available => {
+                                        loc(props.locale, "已就绪", "Ready").to_owned()
+                                    }
+                                    None => t.conv_not_installed.to_owned(),
+                                };
 
                                 v_flex()
                                     .id(("welcome-harness-card", idx))
                                     .cursor_pointer()
                                     .flex_1()
-                                    .p_3p5()
-                                    .gap_2()
+                                    .p_4()
+                                    .gap_2p5()
                                     .rounded_lg()
-                                    .bg(p.card_bg)
+                                    .bg(if is_selected { p.accent_soft } else { p.card_bg })
                                     .border_1()
-                                    .border_color(if is_starting_this {
-                                        p.accent_border
+                                    .border_color(if is_selected || is_starting_this {
+                                        p.accent
                                     } else {
                                         p.border
                                     })
-                                    .hover(|s| s.bg(p.card_hover_bg).border_color(p.border_strong))
+                                    .hover(|s| s.bg(p.card_hover_bg).border_color(p.accent))
                                     .when(!is_lifecycle_busy, |card| {
                                         card.on_click(move |_, window, cx| {
                                             on_create(kind.clone(), window, cx);
@@ -1347,34 +1296,47 @@ fn render_empty_cockpit(
                                         h_flex()
                                             .items_center()
                                             .justify_between()
+                                            .gap_2()
                                             .child(
                                                 div()
                                                     .px_2()
-                                                    .py(px(2.))
+                                                    .py_0p5()
                                                     .rounded_sm()
                                                     .bg(h_bg)
                                                     .border_1()
                                                     .border_color(h_border)
                                                     .text_size(px(FONT_SIZE_META))
-                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(h_fg)
                                                     .child(short_label),
                                             )
                                             .child(if is_starting_this {
                                                 Icon::new(IconName::LoaderCircle)
-                                                    .xsmall()
+                                                    .small()
                                                     .text_color(p.accent)
                                                     .into_any_element()
-                                            } else {
-                                                div()
-                                                    .size(px(8.))
-                                                    .rounded_full()
-                                                    .bg(if available {
-                                                        p.success_fg
-                                                    } else {
-                                                        p.fg_muted
-                                                    })
+                                            } else if is_selected {
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .px_1p5()
+                                                    .py(px(2.))
+                                                    .rounded_sm()
+                                                    .bg(p.card_bg)
+                                                    .border_1()
+                                                    .border_color(p.accent)
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(p.accent)
+                                                    .child(
+                                                        Icon::new(IconName::Check)
+                                                            .xsmall()
+                                                            .text_color(p.accent),
+                                                    )
+                                                    .child(loc(props.locale, "默认", "Selected"))
                                                     .into_any_element()
+                                            } else {
+                                                div().into_any_element()
                                             }),
                                     )
                                     .child(
@@ -1395,48 +1357,119 @@ fn render_empty_cockpit(
                                             ),
                                     )
                                     .child(
-                                        div()
-                                            .text_size(px(FONT_SIZE_META))
-                                            .text_color(if available {
-                                                p.success_fg
-                                            } else {
-                                                p.fg_muted
-                                            })
-                                            .child(match version {
-                                                Some(v) => {
-                                                    format!("{} · {v}", t.conv_detected_locally)
-                                                }
-                                                None if available => {
-                                                    t.conv_detected_locally.to_owned()
-                                                }
-                                                None => t.conv_not_installed.to_owned(),
+                                        h_flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_2()
+                                            .pt_1()
+                                            .child(
+                                                h_flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_full()
+                                                    .bg(if available {
+                                                        p.success_bg
+                                                    } else {
+                                                        p.code_bg
+                                                    })
+                                                    .text_size(px(FONT_SIZE_META))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(if available {
+                                                        p.success_fg
+                                                    } else {
+                                                        p.fg_muted
+                                                    })
+                                                    .child(
+                                                        div()
+                                                            .size(px(6.))
+                                                            .rounded_full()
+                                                            .bg(if available {
+                                                                p.success_fg
+                                                            } else {
+                                                                p.fg_muted
+                                                            }),
+                                                    )
+                                                    .child(ready_label),
+                                            )
+                                            .when(available, |row| {
+                                                row.child(
+                                                    div()
+                                                        .text_size(px(FONT_SIZE_META))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(p.accent)
+                                                        .child(loc(
+                                                            props.locale,
+                                                            "新建会话 →",
+                                                            "Start →",
+                                                        )),
+                                                )
                                             }),
                                     )
                             },
                         )),
                 )
-                .child(
+                .child({
+                    let render_keycap = |key: String, caption: &'static str| {
+                        h_flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py(px(2.))
+                                    .rounded_sm()
+                                    .bg(p.card_bg)
+                                    .border_1()
+                                    .border_color(p.border_strong)
+                                    .font_family(MONO_FONT_FAMILY)
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.fg)
+                                    .child(key),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(p.fg_secondary)
+                                    .child(caption),
+                            )
+                    };
+
                     h_flex()
                         .items_center()
                         .justify_between()
-                        .pt_2()
+                        .flex_wrap()
+                        .gap_2()
+                        .pt_2p5()
                         .border_t_1()
                         .border_color(p.border_subtle)
                         .child(
                             h_flex()
                                 .items_center()
+                                .flex_wrap()
                                 .gap_3()
-                                .font_family(MONO_FONT_FAMILY)
-                                .text_size(px(FONT_SIZE_META))
-                                .text_color(p.fg_muted)
-                                .child(shortcut_mod("N"))
-                                .child(shortcut_mod("/"))
-                                .child(shortcut_mod(","))
-                                .child(shortcut_mod("J")),
+                                .child(render_keycap(
+                                    shortcut_mod("N"),
+                                    loc(props.locale, "新建", "New"),
+                                ))
+                                .child(render_keycap(
+                                    shortcut_mod("/"),
+                                    loc(props.locale, "模型", "Model"),
+                                ))
+                                .child(render_keycap(
+                                    shortcut_mod(","),
+                                    loc(props.locale, "设置", "Settings"),
+                                ))
+                                .child(render_keycap(
+                                    shortcut_mod("J"),
+                                    loc(props.locale, "终端", "Terminal"),
+                                )),
                         )
                         .child(
                             Button::new("welcome-open-palette")
-                                .ghost()
+                                .secondary()
                                 .small()
                                 .icon(Icon::new(IconName::Search))
                                 .label(format!(
@@ -1447,8 +1480,8 @@ fn render_empty_cockpit(
                                 .on_click(move |_, window, cx| {
                                     on_open_palette(window, cx);
                                 }),
-                        ),
-                ),
+                        )
+                }),
             ),
         )
 }
