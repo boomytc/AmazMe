@@ -148,14 +148,15 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, save
 		}
 	});
 	let overBar = false;
-	wc.ipc.on("cancel-drag", (e) => {
-		if (valid(e)) drag.cancel();
-	});
-	wc.ipc.on("own-drop", (e, kind, x, y) => {
-		if (!valid(e) || !ready() || !Number.isFinite(x) || !Number.isFinite(y)) return;
-		const at = { x: Math.max(0, x), y: Math.max(0, y) };
-		if (kind === "drop") send({ kind: "drop", version: VERSION, at });
-		else send({ kind: "over", version: VERSION, at: kind === "leave" ? null : at });
+	wc.ipc.on("begin-drag", (e, value) => {
+		let started = false;
+		try {
+			if (!valid(e) || !ready() || host.covered) return;
+			const reading = readPageMessage(value);
+			if (reading.kind === "take" && reading.message.kind === "drag") started = drag.start(reading.message.files);
+		} finally {
+			e.returnValue = started;
+		}
 	});
 	wc.on("did-start-navigation", (event) => {
 		if (event.isMainFrame && !event.isSameDocument) drag.cancel();
@@ -232,7 +233,6 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, save
 			nativeTheme.themeSource = m.kind === "hello" ? m.appearance : m.preference;
 		if (host.signedOut) return void failed();
 		if (m.kind === "pointer" && m.ask === pointer) wc.send("hit", m.control);
-		if (m.kind === "drag" && ready() && !host.covered) void drag.start(m.files);
 		if (m.kind === "download") drag.answer(m.ask, m.url);
 		if (m.kind === "bye" || m.kind === "hello") drag.cancel();
 		if (m.kind === "ready" && !host.covered) {

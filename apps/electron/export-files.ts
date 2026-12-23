@@ -1,7 +1,6 @@
 import { createWriteStream } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join, parse } from "node:path";
+import { constants, copyFile, link, mkdtemp, rm } from "node:fs/promises";
+import { dirname, join, parse } from "node:path";
 import { pipeline } from "node:stream/promises";
 
 export function dragAddress(raw: string, origin: string) {
@@ -37,28 +36,31 @@ export function dragNames(names: string[]) {
 	});
 }
 
-// Only materialize bytes authorized by the server. Never accept a local path from a web facet.
-export async function stageFiles(items: { name: string; url: string }[], origin: string, signal: AbortSignal) {
-	const urls = items.map((i) => dragAddress(i.url, origin));
-	const names = dragNames(items.map((i) => i.name));
+// AppKit chooses the destination. Publish the complete file atomically, never replace an existing file.
+export async function writePromise(destination: string, raw: string, origin: string, signal: AbortSignal) {
+	const url = dragAddress(raw, origin);
 	signal.throwIfAborted();
-	const dir = await mkdtemp(join(tmpdir(), "amazme-export-"));
-	const dispose = () => rm(dir, { recursive: true, force: true });
-	const paths: string[] = [];
+	const dir = await mkdtemp(join(dirname(destination), ".amazme-"));
 	try {
-		for (const [index, url] of urls.entries()) {
-			const name = names[index];
-			if (!name) throw new Error("Missing filename");
-			const file = join(dir, name);
-			const result = await fetch(url, { signal, redirect: "error" });
-			if (!result.ok || !result.body) throw new Error("Cannot download file");
-			await pipeline(result.body, createWriteStream(file, { flags: "wx", mode: 0o600 }), { signal });
-			paths.push(file);
+		const result = await fetch(url, { signal, redirect: "error" });
+		if (result.status !== 200 || !result.body) {
+			await result.body?.cancel();
+			throw new Error("Cannot download file");
 		}
+		const part = join(dir, "part");
+		await pipeline(result.body, createWriteStream(part, { flags: "wx", mode: 0o600 }), { signal });
 		signal.throwIfAborted();
-		return { paths, dispose };
-	} catch (error) {
-		await dispose();
-		throw error;
+		try {
+			await link(part, destination);
+		} catch (error) {
+			// Removable media may not support hard links. Preserve no-overwrite semantics there too.
+			if (
+				!(error instanceof Error && "code" in error && ["ENOTSUP", "EPERM", "EOPNOTSUPP"].includes(String(error.code)))
+			)
+				throw error;
+			await copyFile(part, destination, constants.COPYFILE_EXCL);
+		}
+	} finally {
+		await rm(dir, { recursive: true, force: true });
 	}
 }

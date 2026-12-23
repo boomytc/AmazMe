@@ -109,21 +109,10 @@ if (
 	} else {
 		// Only a real drag gesture may start a native export. Other drags stay in Chromium.
 		let gesture: DragEvent | undefined;
-		let carrying = false;
-		let timer: number | undefined;
-		function finish() {
-			carrying = false;
-			window.clearTimeout(timer);
-		}
-		function cancel() {
-			finish();
-			ipcRenderer.send("cancel-drag");
-		}
 		window.addEventListener(
 			"dragstart",
 			(event) => {
 				if (!event.isTrusted) return;
-				if (carrying) cancel();
 				gesture = event;
 				window.setTimeout(() => {
 					if (gesture === event) gesture = undefined;
@@ -133,57 +122,14 @@ if (
 		);
 		function post(value: unknown) {
 			if (value && typeof value === "object" && "kind" in value && value.kind === "drag") {
-				if (!gesture || gesture.defaultPrevented) return;
-				gesture.preventDefault();
-				carrying = true;
-				timer = window.setTimeout(finish, 30000);
+				if (!gesture || gesture.defaultPrevented || gesture.eventPhase === Event.NONE) return;
+				// Only claim the gesture if AppKit took it. No network or file access during this handshake.
+				if (ipcRenderer.sendSync("begin-drag", value) === true) gesture.preventDefault();
 				gesture = undefined;
+				return;
 			}
 			ipcRenderer.send("page", value);
 		}
-		for (const type of ["dragover", "dragleave", "drop"] as const)
-			window.addEventListener(
-				type,
-				(event) => {
-					if (!carrying || !event.isTrusted) return;
-					if (type === "dragleave" && event.relatedTarget) return;
-					event.preventDefault();
-					event.stopImmediatePropagation();
-					ipcRenderer.send(
-						"own-drop",
-						type === "dragleave" ? "leave" : type === "dragover" ? "over" : "drop",
-						event.clientX,
-						event.clientY,
-					);
-					if (type === "drop") finish();
-				},
-				true,
-			);
-		window.addEventListener(
-			"mouseup",
-			(event) => {
-				if (!event.isTrusted || event.button !== 0 || !carrying) return;
-				ipcRenderer.send("own-drop", "drop", event.clientX, event.clientY);
-				cancel();
-			},
-			true,
-		);
-		window.addEventListener(
-			"keydown",
-			(event) => {
-				if (event.isTrusted && carrying && event.key === "Escape") cancel();
-			},
-			true,
-		);
-		window.addEventListener(
-			"mousemove",
-			(event) => {
-				if (!event.isTrusted || !carrying) return;
-				if (!event.buttons) cancel();
-				else ipcRenderer.send("own-drop", "over", event.clientX, event.clientY);
-			},
-			true,
-		);
 		window.addEventListener(
 			"auxclick",
 			(event) => {

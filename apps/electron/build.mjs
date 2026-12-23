@@ -86,6 +86,25 @@ try {
 	for (const key of ["CFBundleVersion", "CFBundleShortVersionString"])
 		run("plutil", "-replace", key, "-string", metadata.version, plist);
 	mkdirSync(dir);
+	run(
+		"xcrun",
+		"clang",
+		"-Wall",
+		"-Werror",
+		"-bundle",
+		"-fobjc-arc",
+		"-framework",
+		"AppKit",
+		"-framework",
+		"UniformTypeIdentifiers",
+		"-undefined",
+		"dynamic_lookup",
+		"-I",
+		resolve(process.execPath, "../../include/node"),
+		"file-promises.m",
+		"-o",
+		join(dir, "file-promises.node"),
+	);
 	writeFileSync(join(dir, "mark.png"), readFileSync("assets/mark.png"));
 	writeFileSync(join(dir, "说明.txt"), readFileSync("help.txt"));
 	run(
