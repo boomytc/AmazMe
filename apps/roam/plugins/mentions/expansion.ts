@@ -110,7 +110,7 @@ export function serveExpansion(host: FacetHost<PiRoamPrincipal>): void {
 						? undefined
 						: { at: expandAt(open, objects, conversation), host: runtime.value.host };
 				const said =
-					agents === undefined || !text.startsWith("/")
+					agents === undefined || (!text.startsWith("/") && !rewrites.value?.inline)
 						? { text, mentions: sent }
 						: await rewritten({ text, mentions: sent }, rewrites.value, agents, deadline, ctx);
 				const { mentions } = said;

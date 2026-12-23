@@ -141,7 +141,7 @@ describe("the skills a place's Settings list, on the page", () => {
 		assert.deepEqual(
 			[...document.querySelectorAll("[data-skills-skipped]")].map((row) => row.textContent),
 			[
-				`Project skills · ${entry.path}\nIts name is too long to mention with @.`,
+				`Project skills · ${entry.path}\nIts name is too long for a slash command.`,
 				`Home folder skills · ${duplicate.path}\nIts name is taken by ${entry.path}.`,
 			],
 		);
@@ -154,7 +154,7 @@ describe("the skills a place's Settings list, on the page", () => {
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-skills-mention-only]").length, 1));
 		assert.match(
 			document.querySelector('[data-skills-skill="skill-9"]')?.textContent ?? "",
-			/Only when mentioned with @/,
+			/Only when invoked with \//,
 		);
 		assert.deepEqual(page.errors, []);
 	});
@@ -280,12 +280,12 @@ describe("the skills a place's Settings list, at each place, on stand-ins", () =
 	it("lists the session's skills under the switches: name, description, file; then those left out (desktop)", async () => {
 		const p = await open(SESSION);
 		assert.deepEqual(await rowLines('[data-skills-skill="review"]'), [
-			"@review · Project skills",
+			"/review · Project skills",
 			"Reviews code.",
 			REVIEW,
 		]);
 		assert.deepEqual(await rowLines('[data-skills-skill="commit"]'), [
-			"@commit · Home folder skills",
+			"/commit · Home folder skills",
 			"Writes commits.",
 			COMMIT,
 		]);
@@ -365,7 +365,7 @@ function PartAt({ place }: { readonly place: WorkspaceId }) {
 	) : null;
 }
 
-describe("the switches in effect, for the @ and / sources", () => {
+describe("the switches in effect, for the slash sources", () => {
 	let page: PageStandIns | undefined;
 	afterEach(() => page?.close(context));
 

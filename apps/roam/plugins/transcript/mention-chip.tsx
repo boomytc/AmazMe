@@ -10,7 +10,12 @@
 
 import { Button, Chip, Text, Tooltip, type TooltipHandle } from "@earendil-works/elanor-react";
 import { checkValue, type JsonValue, type TableItem } from "@earendil-works/pi-roam/v1";
-import { type MentionTypeName, type MentionWhere, mentionPart } from "@earendil-works/pi-roam/v1/mentions";
+import {
+	type MentionTypeName,
+	type MentionWhere,
+	mentionPart,
+	mentionWords,
+} from "@earendil-works/pi-roam/v1/mentions";
 import {
 	Popover,
 	useLinks,
@@ -57,6 +62,7 @@ export type MentionChipViewProps = {
 	readonly label: string;
 	readonly where: MentionWhere;
 	readonly place: "composer" | "transcript";
+	readonly prefix?: "/" | undefined;
 	readonly outcome?: MentionOutcome | undefined;
 	/**
 	 * Asked when the chip is pressed, before it opens: what it names now (a path's chip, placed from its form alone),
@@ -177,7 +183,7 @@ export function MentionChipView(props: MentionChipViewProps) {
 	const entry = use(ChipsContext)?.types?.get(props.type)?.value;
 	// A trust boundary: a stored mention, or a draft's, from before its type changed.
 	if (entry === undefined || checkValue(entry.type.subject, props.subject) !== undefined)
-		return <span data-mention-words="">{`@${props.label}`}</span>;
+		return <span data-mention-words="">{mentionWords(props)}</span>;
 	// Checked just above against its type's schema, whose values are JSON.
 	return <Known {...props} entry={entry} subject={props.subject as JsonValue} />;
 }
@@ -195,21 +201,21 @@ function Known(
 	const { entry, subject, label, where, place, outcome, check } = props;
 	const Own = entry.page.chip;
 	const chip: ChipProps<JsonValue> = { subject, label, where, place, outcome, WithTooltip };
-	const drawn = Own === undefined ? <GenericChip {...chip} entry={entry} /> : <Own {...chip} />;
+	const drawn = Own === undefined ? <GenericChip {...chip} prefix={props.prefix} entry={entry} /> : <Own {...chip} />;
 	// The composer's chips are Elanor's to drag and open nothing.
 	if (place === "composer") return drawn;
 	const at = entry.page.open?.(subject, label, where);
 	const typed = entry.page.dragText?.(subject, label);
-	const part = mentionPart(entry.type, subject, label);
+	const part = { ...mentionPart(entry.type, subject, label), ...(props.prefix ? { prefix: props.prefix } : {}) };
 	// What a copy of the chip gives (`mention-copy.ts`), kept by its element: the type's text for other targets, else
 	// the said text; and its mention, which a composer pastes as the chip again.
-	const copied = { copy: typed ?? `@${label}`, mention: part };
+	const copied = { copy: typed ?? mentionWords(props), mention: part };
 	const kept = (element: Element | null) => keepChip(element, copied);
 	const drag = (event: DragEvent) => {
 		// `Known` draws only inside a `ChipsProvider` (`MentionChipView`), which gives `address`.
 		const href = at?.kind === "target" ? links.href(at.target, at.to) : undefined;
 		const address = href === undefined ? undefined : shared?.address(href);
-		const words = typed ?? address ?? `@${label}`;
+		const words = typed ?? address ?? mentionWords(props);
 		dragMentions(event.dataTransfer, { from: where.workspace, mentions: [part] }, words);
 	};
 	// A side entry opens only where the session shows with a side pane.
@@ -417,7 +423,9 @@ function CheckedChip(props: {
  * The generic chip: the type's icon and the label (its `@` there for copying and reading aloud, not to see), what it is
  * (`describe`, else the type's title) or why the agent can't read it as its tooltip.
  */
-function GenericChip(props: ChipProps<JsonValue> & { readonly entry: MentionTypeEntry }) {
+function GenericChip(
+	props: ChipProps<JsonValue> & Pick<MentionChipViewProps, "prefix"> & { readonly entry: MentionTypeEntry },
+) {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
 	const { icon: Icon, title, describe } = props.entry.page;
@@ -429,6 +437,7 @@ function GenericChip(props: ChipProps<JsonValue> & { readonly entry: MentionType
 				<Chip.Root
 					data-chip-kind="mention"
 					data-mention-type={props.entry.type.name}
+					className={props.prefix === "/" && warning === undefined ? styles.command : undefined}
 					data-mention-unavailable={warning === undefined ? undefined : ""}
 					density="compact"
 					semantic={warning === undefined ? undefined : "warning"}
@@ -441,7 +450,7 @@ function GenericChip(props: ChipProps<JsonValue> & { readonly entry: MentionType
 				<Icon />
 			</Chip.Icon>
 			<Chip.Label>
-				<span className={styles.at}>@</span>
+				<span className={styles.at}>{props.prefix ?? "@"}</span>
 				{props.label}
 			</Chip.Label>
 		</WithTooltip>

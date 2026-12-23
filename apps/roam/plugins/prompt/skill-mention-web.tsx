@@ -1,51 +1,55 @@
-// The skill mention type on the page (target §18, "Mentions on the page"): the composer's `@` source of skills.
-// Only in the composer's own place (a chip's place adds none; cmd+K opens none). The list is held as the person: the
-// machine rule decides. Skills whose file keeps them out of the agent's prompt are offered too: a person may name one.
-
+// The composer offers skills as slash commands. Keep the mention type for old chips and the worker's skill expansion.
 import type { FacetSelf } from "@earendil-works/pi-roam/v1";
-import { BuildIcon, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
-import { mentionType, type SourceItem, type SourceProps } from "@earendil-works/pi-roam/v1/web/mentions";
-import {
-	type ListedProps,
-	LocatedSource,
-	NothingFound,
-	useListed,
-	useReportListed,
-	useSwitchesInEffect,
-} from "./composer-place.tsx";
+import { CodeIcon, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { mentionType } from "@earendil-works/pi-roam/v1/web/mentions";
+import { composerPart, type TextItem, type TextSourceProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { useMemo } from "react";
+import { type ListedProps, LocatedSource, useListed, useReportListed, useSwitchesInEffect } from "./composer-place.tsx";
 import { SkillsKind } from "./contract.ts";
-import { matchingSkills, offeredSkills } from "./found-search.ts";
+import { matchingSkills, offeredSkills, skillCommands } from "./found-search.ts";
 import { messages } from "./messages.ts";
-import { SkillMention, type SkillSubject } from "./skill-mention.ts";
+import { promptPlugin } from "./plugin.ts";
+import { SkillMention } from "./skill-mention.ts";
 import { SkillsList } from "./skills-list.ts";
+import { useTemplates } from "./template-completion.tsx";
 
-/** Registers the skill mention type's page side: its source. */
 export function skillMentionPage(self: FacetSelf): void {
 	mentionType(self, SkillMention, {
 		title: messages.message("skillsTitle"),
-		icon: BuildIcon,
-		source: SkillSource,
+		icon: CodeIcon,
 		describe: () => messages.message("skillMention"),
+	});
+	composerPart(self, {
+		slot: "suggestions",
+		part: promptPlugin.id("skill-commands"),
+		trigger: { character: "/", position: "start" },
+		inline: true,
+		completes: { kind: "text", title: messages.message("skillsTitle"), source: SkillSource },
 	});
 }
 
-/** The skills matching the query in the composer's own place (see the file's head); elsewhere nothing. */
-function SkillSource(props: SourceProps<SkillSubject>) {
-	if (!props.base || props.purpose === "open") return <NothingFound query={props.query} report={props.report} />;
+function SkillSource(props: TextSourceProps) {
 	return <LocatedSource {...props} Listed={ListedSkills} />;
 }
 
-/** The skills the server finds at `at`, kept by the switches in effect at the scope's workspace. */
-function ListedSkills(props: ListedProps<SourceItem<SkillSubject>>) {
+function ListedSkills(props: ListedProps<TextItem>) {
 	const { scope, at } = props;
 	const { t } = useMessages(messages);
 	const hold = useHeld(SkillsList, { workspace: scope.workspace, machine: at.machine, folder: at.folder }, SKILLS);
 	const data = hold.kind === "ready" ? hold.held.data : undefined;
 	const switches = useSwitchesInEffect(scope.workspace, SkillsKind);
-	const listed = useListed(hold, data?.status, data?.skills.rows, switches, offeredSkills, t("skillsFailed"));
-	useReportListed(props, listed, matchingSkills);
+	const skills = useListed(hold, data?.status, data?.skills.rows, switches, offeredSkills, t("skillsFailed"));
+	const templates = useTemplates(scope.workspace, at);
+	const commands = useMemo(() => {
+		if (skills.kind !== "ready") return skills;
+		if (templates.kind === "waiting") return templates;
+		return {
+			kind: "ready" as const,
+			entries: skillCommands(skills.entries, templates.kind === "ready" ? templates.entries : []),
+		};
+	}, [skills, templates]);
+	useReportListed(props, commands, matchingSkills);
 	return null;
 }
 
-/** What the source reads of the list: how the look stands, and the skills. */
 const SKILLS = ["status", "skills"] as const;

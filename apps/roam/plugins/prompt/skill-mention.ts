@@ -11,7 +11,7 @@ export const SkillSubject = obj({ name: str({ min: 1, max: 200 }) });
 /** What a skill mention names (see `SkillSubject`). */
 export type SkillSubject = Static<typeof SkillSubject>;
 
-/** A skill found where the conversation works: the `@` completion of skill names. */
+/** A skill found where the conversation works: the `/` completion of skill names. */
 export const SkillMention = defineMentionType(promptPlugin.id("skill"), SkillSubject);
 
 /** Whether a skill named `name` can be mentioned: its name is one a mention takes (`SkillSubject`), so a send keeps it. */

@@ -17,8 +17,7 @@ of a message. Each is a configuration a place sets for the sessions below it.
   to the agents. Seeded at Global; Override here.
 - **Prompt templates** (`pi.prompt.templates`, a configuration): two switches, Home folder templates and Project templates,
   for the templates a person picks with `/`. Seeded at Global; Override here. Templates never reach the agents' prompt.
-- **Skill mentions** (mention type `pi.prompt.skill`): `@` names a skill in a message, and the agent gets the skill's
-  text with it.
+- **Skill commands**: `/name` loads the skill inline for the agent through `pi.prompt.skill`. Older skill chips still work.
 - For each kind, Read (Viewer) shows it and gives it to the agents holding it; Edit (people at Editor, agents at Admin)
   changes it. Making one needs the same rungs.
 
@@ -69,8 +68,10 @@ description: Cut a release: bump the version, write the changelog, tag.
   or templates for this session (where its main conversation works now) or for new sessions (where they start at a
   project or Global). Each file has its full path. Skills and templates show their source and list skipped files
   separately with the reason (no description, a name taken, a name `/` can't type).
-- In the composer, `@` lists the skills where the agent works; `/` at the very start of a message lists the prompt
-  templates, a pick inserting `/name ` with its arguments typed after it.
+- Type `/` at the start or after whitespace to pick a skill or template. The first recognized command takes the
+  remaining text as arguments. Use `@` for references. Built-ins and templates keep their names. A conflicting skill appears as `/skill:name` instead.
+  A skill appears as an icon and name when picked and in the sent message. Copying or reverting the chip restores
+  its slash command. The agent gets the skill file separately.
 - Disable here on AGENTS.md files, Skills or Prompt templates: none are read or offered at that place and below.
 
 ## Rules

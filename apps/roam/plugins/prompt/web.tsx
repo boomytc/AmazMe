@@ -1,4 +1,4 @@
-// The prompt plugin's web facet: its kinds' page entries and Settings parts, the skill `@` source, the `/` completion.
+// The prompt plugin's web facet: its kinds' page entries and Settings parts, the skill and template `/` completions.
 
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { BuildIcon, DescriptionIcon, DraftIcon, EditSquareIcon, thingPage } from "@earendil-works/pi-roam/v1/web";

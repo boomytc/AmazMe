@@ -33,7 +33,7 @@ const SKILL_FIELDS = {
 	description: str(),
 	path: str(),
 	source: SkillSource,
-	/** `disable-model-invocation: true`: left out of the prompt's list, still offered by `@`. */
+	/** `disable-model-invocation: true`: left out of the prompt's list, still offered by `/`. */
 	disableModelInvocation: bool(),
 };
 

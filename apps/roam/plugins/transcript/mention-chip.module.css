@@ -39,6 +39,28 @@
 	white-space: pre-wrap;
 }
 
+.command {
+	color: var(--semantic-color-text-link);
+	background: transparent;
+	box-shadow: none;
+	padding-inline: 0;
+	font-weight: 500;
+}
+
+.command[data-selected] {
+	text-decoration: underline;
+}
+
+.command > * {
+	color: inherit;
+}
+
+.command svg {
+	transform: scale(0.85);
+	border: 1px solid currentColor;
+	border-radius: 2px;
+}
+
 .at,
 .open[data-mention-after]::after {
 	position: absolute;

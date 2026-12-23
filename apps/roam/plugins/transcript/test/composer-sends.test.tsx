@@ -5,10 +5,12 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import type { MentionTypeName } from "@earendil-works/pi-roam/v1/mentions";
 import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { insertText, type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
+import { saidValue, toParts, toText } from "../chips.tsx";
 import { MessageComposer } from "../composer.tsx";
 
 const pi = ids.workspace("pi");
@@ -19,6 +21,18 @@ const WHERE = { workspace: pi };
 
 /** The composer's field. */
 const field = () => document.querySelector<HTMLElement>("[data-message]")!;
+
+it("keeps the slash on a command chip through queue editing, copying and sending again", () => {
+	const text = "try /review auth.ts";
+	const type = "test.skill" as MentionTypeName;
+	const restored = saidValue(text, [{ type, subject: { name: "review" }, label: "review", at: 4, end: 11 }]);
+	assert.equal(toText(restored), text);
+	assert.deepEqual(toParts(restored), [
+		"try ",
+		{ kind: "mention", type, subject: { name: "review" }, label: "review", prefix: "/" },
+		" auth.ts",
+	]);
+});
 
 describe("the composer's sends", () => {
 	let page: PageStandIns;

@@ -9,6 +9,7 @@ import {
 	method,
 	obj,
 	oneOf,
+	opt,
 	PersonId,
 	type Schema,
 	Session,
@@ -88,13 +89,14 @@ export const LABEL_MAX = 4_096;
 
 /**
  * A mention as a send carries it (`Send.parts`): its type, its subject (checked against the type's schema on the
- * worker) and its label, sent in the said text as `@<label>`.
+ * worker) and its label, sent as `@<label>` by default or `/<label>` for commands.
  */
 export const MentionPart = obj({
 	kind: lit("mention"),
 	type: MentionTypeName,
 	subject: unknown(),
 	label: str({ min: 1, max: LABEL_MAX }),
+	prefix: opt(lit("/")),
 });
 
 /** A mention as a send carries it (see `MentionPart`). */
@@ -110,6 +112,19 @@ export function mentionPart<R extends JsonValue>(
 	label: string,
 ): MentionPart & { readonly subject: R } {
 	return { kind: "mention", type: type.name, subject, label };
+}
+
+/** Exact plain text for a chip in the editor, clipboard and worker. Older records default to @. */
+export function mentionWords({ label, prefix }: { readonly label: string; readonly prefix?: "/" | undefined }): string {
+	return `${prefix ?? "@"}${label}`;
+}
+
+/** Restore only a chip whose stored range still matches its label. No text search or re-tokenization. */
+export function mentionAt(text: string, start: number, end: number, label: string) {
+	const words = text.slice(start, end);
+	if (words === `@${label}`) return {};
+	if (words === `/${label}`) return { prefix: "/" as const };
+	return undefined;
 }
 
 /** How many mentions one message carries at most (a send's, a `check`'s): a message's, with room. */

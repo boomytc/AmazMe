@@ -125,14 +125,26 @@ export function mentionExpander<R extends JsonValue>(
 /** A send's said text and its mentions at their places in it, in the text's order. */
 export type Said = { readonly text: string; readonly mentions: readonly PlacedMention[] };
 
-/**
- * The rewrite of a send whose said text starts with `/` at its first character, run as the session's agents (in a call
- * scope of the session's worker of its own, as an expansion is) before the mentions expand: the said text that takes
- * the send's place, with every mention placed in it exactly once, in the text's order; `undefined`: sent as typed.
- */
-export type SlashRewrite = (said: Said, at: ExpandAt, ctx: Ctx<PiRoamPrincipal>) => Promise<Said | undefined>;
+/** A slash token at the start or after whitespace, never inside a reference's label. */
+export function* slashWords({ text, mentions }: Said) {
+	let index = 0;
+	for (const match of text.matchAll(/(?:^|\s)\/(\S+)/gu)) {
+		const end = match.index + match[0].length;
+		const name = match[1]!;
+		const at = end - name.length - 1;
+		while (index < mentions.length && mentions[index]!.end <= at) index++;
+		if (index < mentions.length && mentions[index]!.at < end) continue;
+		yield { name, at, end, index };
+	}
+}
 
-/** The one rewrite of a send starting with `/` (a second contribution is reported; `null`: none). */
+/** Run as the agents before expansion. By default only a leading slash triggers a rewrite.
+ * An opt-in handler can resolve inline commands too. Return undefined to keep the original input. */
+export type SlashRewrite = ((said: Said, at: ExpandAt, ctx: Ctx<PiRoamPrincipal>) => Promise<Said | undefined>) & {
+	readonly inline?: boolean;
+};
+
+/** The one slash rewrite (a second contribution is reported; `null`: none). */
 export const SlashRewrites = mentionsPlugin.registry<SlashRewrite, SlashRewrite | null>("slash-rewrites", {
 	version: 1,
 });
@@ -140,7 +152,7 @@ export const SlashRewrites = mentionsPlugin.registry<SlashRewrite, SlashRewrite 
 /**
  * The worker's expansion of a send's said `text` and its mentions, for the sessions plugin's
  * `AgentConversation.submit`: called inside the harness's `submit` (`OpenHarness.submit`'s `mentions`), once it is
- * ready, with the send's one `deadline`. A text starting with `/` is rewritten first (`SlashRewrites`). Runs each
+ * ready, with the send's one `deadline`. Slash commands are resolved first (`SlashRewrites`). Runs each
  * type's `expand` as the agents within the input's budget until `deadline`, and answers the text with each mention's
  * outcome and its blocks, in order, at its place in that text (a mention of a type this worker doesn't have stored
  * with no subject). Refuses a subject its type's schema refuses (wire input).

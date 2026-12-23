@@ -5,7 +5,7 @@
 
 import { IconButton, Message } from "@earendil-works/elanor-react";
 import type { EpochMs } from "@earendil-works/pi-roam/v1";
-import type { MentionWhere } from "@earendil-works/pi-roam/v1/mentions";
+import { type MentionWhere, mentionAt } from "@earendil-works/pi-roam/v1/mentions";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { Fragment, type ReactNode, use, useCallback, useMemo } from "react";
@@ -258,7 +258,7 @@ function inQuote(mention: ShownMention, lines: readonly QuotedLine[]): boolean {
 
 /**
  * `text` (a run of the said text from `at`) with each mention whose words lie in it drawn as its chip: a mention whose
- * stored place no longer holds its words (`@<label>`) stays words.
+ * stored place no longer holds its words stays words.
  */
 function WithMentions(props: {
 	readonly text: string;
@@ -272,11 +272,13 @@ function WithMentions(props: {
 	for (const mention of mentions) {
 		const start = mention.at - at;
 		const end = mention.end - at;
-		if (start < from || end > text.length || text.slice(start, end) !== `@${mention.label}`) continue;
+		const mark = mentionAt(text, start, end, mention.label);
+		if (start < from || end > text.length || !mark) continue;
 		if (start > from) drawn.push(text.slice(from, start));
 		drawn.push(
 			<MentionChipView
 				key={mention.at}
+				{...mark}
 				label={mention.label}
 				outcome={mention.outcome}
 				place="transcript"

@@ -1,12 +1,11 @@
-// How the prompt plugin's composer completions rank found skills (the `@` source) and prompt templates (`/`).
+// How the prompt plugin's composer completions rank found skills and prompt templates for `/`.
 // A description matches by a word, a prefix or a part of it, never by letters merely in order: a long description has
 // most letters in some order. What is offered is worked out once per list and switches, the matching per query.
 
 import { rankLabel } from "@earendil-works/pi-roam/v1/mentions";
-import type { SourceItem } from "@earendil-works/pi-roam/v1/web/mentions";
 import type { TextItem } from "@earendil-works/pi-roam/v1/web/transcript";
 import { offered, type Switches } from "./offered.ts";
-import { isMentionable, type SkillSubject } from "./skill-mention.ts";
+import { isMentionable, SkillMention } from "./skill-mention.ts";
 import type { Skill } from "./skills-list.ts";
 import { unpickable } from "./template-file.ts";
 import type { Template } from "./templates-list.ts";
@@ -16,16 +15,31 @@ export function offeredSkills<S extends Skill>(skills: readonly S[], switches: S
 	return offered(skills, switches).offered.filter(({ name }) => isMentionable(name));
 }
 
-/**
- * The skills of `skills` (offered, `offeredSkills`) matching `query` by name, or by description from
- * `DESCRIPTION_MIN`; for a bare query every one, in the order found. Best first, at most 20.
- */
-export function matchingSkills(skills: readonly Skill[], query: string): readonly SourceItem<SkillSubject>[] {
-	return matching(skills, query, ({ name, description }, score) => ({
+type SkillCommand = Offered & { readonly skill: Skill };
+
+/** Keep existing commands intact. Disambiguate even a template literally named "skill:review". */
+export function skillCommands(skills: readonly Skill[], templates: readonly Template[]): readonly SkillCommand[] {
+	const taken = new Set(templates.map(({ name }) => name));
+	return skills.map((skill) => {
+		const { name } = skill;
+		let command = name;
+		if (unpickable(name) !== undefined || name.startsWith("skill:") || taken.has(name)) {
+			command = `skill:${encodeURIComponent(name)}`;
+			while (taken.has(command)) command = `skill:${command}`;
+		}
+		taken.add(command);
+		return { name: command, description: skill.description, skill };
+	});
+}
+
+/** Pick the resolved skill, keeping its command as the label for copy, undo and edit. */
+export function matchingSkills(skills: readonly SkillCommand[], query: string): readonly TextItem[] {
+	return matching(skills, query, ({ name, description, skill }, score) => ({
+		chip: { type: SkillMention.name, subject: { name: skill.name }, prefix: "/" as const },
 		key: name,
 		label: name,
 		score,
-		subject: { name },
+		insert: `/${name} `,
 		hint: description,
 	}));
 }

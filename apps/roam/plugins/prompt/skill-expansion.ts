@@ -1,6 +1,6 @@
 // The skill mention type on the session's worker (target §6, "Mentions"): a mentioned skill expanded to pi's block.
 // The name is looked up in what the skills thing in effect offers where the conversation works, one per name after the
-// switches, so the mention names the skill `@` offered, also one kept from the model's list. Its `SKILL.md` is read
+// switches, so the mention names the skill `/` offered, also one kept from the model's list. Its `SKILL.md` is read
 // through the environment the conversation's tools get there, as the agents.
 
 import type { Context, FacetSelf, NativeWatchable } from "@earendil-works/pi-roam/v1";

@@ -1,4 +1,4 @@
-// Where the prompt plugin's composer completions look (the skills' `@` source, the prompt templates' `/` source).
+// Where the prompt plugin's composer completions look (the skills' `/` source, the prompt templates' `/` source).
 // Only in the composer's own place. A source reports what the server lists there, held as the person (the machine rule
 // decides), kept by the switches of the kind's thing in effect at the place (none in effect: nothing).
 
@@ -50,15 +50,6 @@ export function LocatedSource<I>(props: PlaceSourceProps<I> & { readonly Listed:
 			{(location) => <Located {...props} location={location} />}
 		</AgentLocation>
 	);
-}
-
-/** A source that looks nowhere: nothing found. */
-export function NothingFound<I>(props: { readonly query: string; readonly report: Report<I> }) {
-	const { query, report } = props;
-	useEffect(() => {
-		report({ query, items: [], done: true });
-	}, [query, report]);
-	return null;
 }
 
 /** The list at `location`, once it is known. */

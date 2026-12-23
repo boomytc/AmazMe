@@ -2307,21 +2307,21 @@ places the expansions after the said text; pages draw chips from the data, never
   model as it is sent): `<mention n type="pi.providers.thinking" level label/>`. A mention switches nothing: the agent's own
   `pi__sessions__session__configure` does, when asked (section 9, "Models and locations: one writer").
 - **Skills** (the prompt plugin's `skill` type, `pi.prompt.skill`): a skill by its name, as the skills found where the
-  agent works name it, so a message asks for one ("@commit the staged files"). Its source looks in the composer's own
-  place only (`base`; cmd+K opens none) and lists the skills an agent there gets (section 18, the skills paragraph after
+  agent works name it, so a message asks for one ("/commit the staged files"). Its slash source looks in the composer's own
+  place only and lists the skills an agent there gets (section 18, the skills paragraph after
   the built-in kinds' table): whole, from the server's `SkillsList`, ranked by name and by a description's word or
   part, never letters merely in order. On the worker it is readable while the conversation has a machine for its tools
-  and the skills thing the agents hold offers a skill of that name there (its switches, one per name, as `@` offered
+  and the skills thing the agents hold offers a skill of that name there (its switches, one per name, as `/` offered
   it): `<mention n type="pi.prompt.skill" name path label>` around pi's skill
   block (`<skill name location>`, the folder its references are relative to, the file's text without frontmatter),
   read through the tools' environment; else unavailable, saying why.
-- **What a send carries:** `Send.parts`, words and `MentionPart`s (`{ kind: "mention", type, subject, label }`); the
-  said text is the words with each mention as `@<label>` (what a page without the type shows, and what a copy gives but
-  for a sent chip whose type has a `dragText`).
-  `AgentConversation.submit` builds it, asks `Expansion` (only when there are mentions, or its text starts with `/`),
+- **What a send carries**. `Send.parts` holds words and `MentionPart`s (`{ kind: "mention", type, subject, label, prefix? }`).
+  Each reference contributes `@<label>` to the text. A skill chip sets `prefix: "/"` and contributes `/<label>`.
+  A chip can provide its own copy text through `dragText`.
+  `AgentConversation.submit` builds it, asks `Expansion` (when there are mentions or a possible slash command),
   then `SessionHarness.submit`.
-- **A slash rewrite** (prompt templates, section 18): a said text starting with `/` at its very first character may be
-  replaced whole before the mentions expand. One plugin gives it (`SlashRewrites`, the mentions plugin's registry, a
+- **A slash rewrite** (skills and prompt templates, section 18): a handler may rewrite a leading command before
+  mentions expand. Handlers with `inline: true` also accept commands after whitespace. One plugin gives it (`SlashRewrites`, the mentions plugin's registry, a
   second reported): `SlashRewrite(said, at, ctx)` (`Said`: the text and its mentions at their places), run as the
   agents in a call scope of its own as an `expand` is, answers the text that takes the send's place with every mention
   placed in it exactly once, in its order (the mentions then expand and are numbered there), or `undefined`: sent as
@@ -2330,7 +2330,7 @@ places the expansions after the said text; pages draw chips from the data, never
   keep, and the harness only places the text it is given.
 - **What the input stores:** `InputData.mentions`, one `SentMention` per mention: `type`, `subject` (as its schema
   checked it; `null` for a type the worker doesn't have: nothing checked it), `label`, `at`/`end` (UTF-16 offsets of
-  `@<label>` in the said text block), `blocks` (the content blocks its expansion added) and `outcome` (`expanded`,
+  `@<label>` or a `/<label>` in the said text block), `blocks` (the content blocks its expansion added) and `outcome` (`expanded`,
   `cut`, `unavailable`, `failed`, `over`). The content is `[sender][said text][mention 1's blocks][mention 2's
   blocks]…`: expansions last, so the said text and the user's own images keep their places; `inputMentions(entry)` reads
   the mentions, `saidParts(parts, entry)` drops the expansions by count.
@@ -6927,15 +6927,18 @@ there gets, as the AGENTS.md files' part does (in a session its main conversatio
 at a project or Global a new session's, "Skills for new sessions"; the same one-line states): one row per skill,
 its name, source, description and file (one the agent gets only when mentioned says so), then "Skipped skills" with each file left
 out and why (no description, a name taken, a name too long for a mention to take). A mention type `pi.prompt.skill`
-(subject `{ name }`) names a skill in a message: the composer's `@` lists, in its own place only, the skills where that
+(subject `{ name }`) names a skill in a message: the composer's `/` lists, in its own place only, the skills where that
 place's agent works (in a session where the composer's conversation works; before one, on the start screen, where the
 scope says: its location, `null` This device's home, none the nearest Session defaults' location, else This device's
 home), from `SkillsList` held as the person and kept by the switches of the skills thing in effect there, those kept
 from the model's list too (never one whose name no mention takes), ranked by name and by a description's words (one
-score's in the order found); a list or a switch that can't be read ends the search saying why. The session's worker expands it as the agents
+score's in the order found); a list or a switch that can't be read ends the search saying why. Picking a skill inserts a chip with a code icon. The chip copies and reverts to `/name`. Built-ins and templates
+keep their names. A conflicting skill gets a `skill:` prefix. The worker resolves a typed or picked command at
+the start or after whitespace to a skill mention over the command range, preserving arguments and offsets.
+The `@` menu omits skills. Older chips still render and expand. The session's worker expands the skill as the agents
 to pi's skill block (`<skill name="…" location="…">`, "References are relative to <folder>.", the file's text without
 its frontmatter, `</skill>`), read through the environment the conversation's tools get; the name is looked up in what
-the skills thing the agents hold offers there (its switches, one per name: the skill `@` offered); a name not offered
+the skills thing the agents hold offers there (its switches, one per name: the skill `/` offered); a name not offered
 there (no skills thing held too) is unavailable, saying so. Prompt templates' two switches (`user`, `project`) are given by their Read tick, as skills'
 are, and turned in their Settings part the same way; a template is a person's to pick, so no section reaches the
 agents' prompt. Templates come only from the machine the conversation works on: user templates from `~/.config/pi/prompts`
@@ -6956,13 +6959,12 @@ one it needs (below). At
 every place the templates' Settings part lists under the switches the templates offered there ("Templates for this session"
 in a session, "Templates for new sessions" at a project or Global; the skills' one-line states): one row per template,
 its name, source, description, argument hint and file, then "Skipped templates". On the page templates are no chips: a `/` typed at the
-very start of a message (`{ character: "/", position: "start" }`, a plain completion of the composer's parts, above;
-a `/` after text or a leading space offers nothing) lists the templates an agent of the composer gets, where the
-skills' `@` looks (`template-completion.tsx`: its own place, the start screen's new session's location before a
+start of a message or after whitespace lists the templates an agent of the composer gets, where the
+skills' `/` looks (`template-completion.tsx`: its own place, the start screen's new session's location before a
 session; from `TemplatesList`, kept by the switches of the templates thing in effect, none in effect: none), ranked as
 skills are, each its name, hinted by its argument hint and description; a pick inserts `/review ` as plain text, the
-caret after it, and the arguments are typed after it. At a send whose said text starts with `/` at its first character, the session's worker fills a
-template in as the agents (`template-fill.ts`, the slash rewrite of section 6, "Mentions"), as pi's
+caret after it, and the arguments are typed after it. The first recognized command wins. A template keeps the preceding text and chips in place.
+The worker fills the template in as the agents (`template-fill.ts`, the slash rewrite of section 6, "Mentions"), as pi's
 `expandPromptTemplate`: `/name` and the arguments after it. The templates thing in effect (the nearest the agents
 hold; none, or none they may read: no templates) and its switches decide. The worker holds the `TemplatesList` of the
 location the conversation's tools work at for that send only (its first look awaited, released when the send's call

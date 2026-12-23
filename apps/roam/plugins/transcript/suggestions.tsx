@@ -56,9 +56,9 @@ import {
 	useState,
 } from "react";
 import type { Scopes } from "./chip-scopes.ts";
-import type { MessageChip } from "./chips.tsx";
+import type { Message, MessageChip } from "./chips.tsx";
 import styles from "./composer.module.css";
-import { type ComposerPart, ComposerParts, type TextSourceProps } from "./contract.web.ts";
+import { type ComposerPart, ComposerParts, type TextItem, type TextSourceProps } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { namedAtSpace, namedBy, noneSeen, type Seen, seenWith, type TriggerText } from "./named-mention.ts";
 import { useTouch } from "./touch.ts";
@@ -75,6 +75,19 @@ const PER_STEP = { desktop: 12, phone: 6 } as const;
 /** The mention the text at the open trigger names, and where that text is: what a send makes a chip there. */
 export type TriggerNamed = { readonly at: TriggerText; readonly chip: MessageChip };
 
+/** Elanor also counts punctuation and CJK characters as word boundaries. Here only whitespace
+ * separates a command or mention. A chip occupies one editor offset, regardless of its label. */
+function atBoundary(value: Message, start: number): boolean {
+	if (start === 0) return true;
+	let offset = start - 1;
+	for (const part of value) {
+		const size = typeof part === "string" ? part.length : 1;
+		if (offset < size) return typeof part === "string" && /\s/u.test(part[offset]!);
+		offset -= size;
+	}
+	return false;
+}
+
 /**
  * The composer's completions, where the composer writes, each mention source rendered once per place it looks in
  * (`scopes`, the composer's own first); renders inside a `Composer.Root`. `named` holds the mention the text at the
@@ -88,7 +101,14 @@ export function MessageSuggestions(props: {
 }) {
 	const parts = useRegistry(ComposerParts);
 	const entries = useMemo(() => suggestionParts(parts), [parts]);
-	const match = Composer.useSuggestionMatch(entries.triggers);
+	const candidate = Composer.useSuggestionMatch(entries.triggers);
+	const boundary = Composer.useValue<MessageChip, boolean>(
+		(value) =>
+			candidate === null ||
+			(candidate.character !== "@" && candidate.character !== "/") ||
+			atBoundary(value, candidate.range.start),
+	);
+	const match = boundary ? candidate : null;
 	// Where the person closed the list (a pick, Escape, a click outside): that trigger stays closed, its sources gone.
 	const [closed, setClosed] = useState<number | undefined>(undefined);
 	const { named } = props;
@@ -131,10 +151,13 @@ function suggestionParts(parts: ReadonlyMap<string, TableItem<ComposerPart>> | u
 		if (part.slot !== "suggestions") continue;
 		const same = byCharacter.get(part.trigger.character);
 		if (same !== undefined) same.push({ ...item, value: part });
-		else {
-			triggers.push(part.trigger);
-			byCharacter.set(part.trigger.character, [{ ...item, value: part }]);
-		}
+		else byCharacter.set(part.trigger.character, [{ ...item, value: part }]);
+	}
+	// The registry still accepts start-only plugins. Only opted-in sources join the list later in a message.
+	for (const entries of byCharacter.values()) {
+		const { trigger } = entries[0]!.value;
+		const inline = trigger.position === "start" && entries.some(({ value }) => value.inline);
+		triggers.push(inline ? { ...trigger, position: "word-start" } : trigger);
 	}
 	return { triggers, byCharacter };
 }
@@ -191,6 +214,7 @@ type Item =
 			readonly label: string;
 			readonly hint?: string | undefined;
 			readonly insert: string;
+			readonly chip?: TextItem["chip"];
 			readonly score: number;
 	  };
 
@@ -210,7 +234,17 @@ function Matching(props: {
 	const narrow = useNarrowViewport();
 	const types = useRegistry(MentionTypes);
 	const { match, parts, where, scopes, onClosed } = props;
-	const groups = useMemo(() => groupsOf(parts, types, text, scopes), [parts, types, text, scopes]);
+	const atStart = match.range.start === 0;
+	const groups = useMemo(
+		() =>
+			groupsOf(
+				atStart ? parts : parts.filter(({ value }) => value.trigger.position !== "start" || value.inline),
+				types,
+				text,
+				scopes,
+			),
+		[parts, types, text, scopes, atStart],
+	);
 	const limits = narrow ? PHONE_LIMITS : DESKTOP_LIMITS;
 	// Every mention item reported while the trigger was typed, late answers too: a late answer still names what exists.
 	const [seen, see] = useReducer(
@@ -347,7 +381,12 @@ const SuggestionsPopup = memo(function SuggestionsPopup(props: {
 					insert(`${match.character}${item.continueWith}`, { at: picked.range, reason: "item-press", event });
 				} else if (item.kind === "mention")
 					insert(chipOf(item), { at: picked.range, reason: "item-press", event, space: true });
-				else insert(item.insert, { at: picked.range, reason: "item-press", event, space: true });
+				else {
+					const value = item.chip
+						? { kind: "mention" as const, id: crypto.randomUUID(), label: item.label, ...item.chip }
+						: item.insert;
+					insert(value, { at: picked.range, reason: "item-press", event, space: true });
+				}
 			}}
 			onOpenChange={(open, details) => {
 				if (!open && details.reason !== "input-change" && details.reason !== "focus-out")

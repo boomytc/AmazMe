@@ -5,6 +5,7 @@
 import type { JsonValue } from "@earendil-works/pi-roam/v1";
 import { INPUT_ENTRY, inputMentions, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
+import { mentionAt } from "./contract.ts";
 import type { MentionChip } from "./contract.web.ts";
 
 /**
@@ -22,12 +23,13 @@ export function sentValue(entry: EntryRecord): readonly (string | MentionChip)[]
 	const value: (string | MentionChip)[] = [];
 	let from = 0;
 	for (const mention of inputMentions(entry)) {
-		if (mention.at < from || text.slice(mention.at, mention.end) !== `@${mention.label}`) continue;
+		const mark = mentionAt(text, mention.at, mention.end, mention.label);
+		if (mention.at < from || !mark) continue;
 		if (mention.at > from) value.push(text.slice(from, mention.at));
 		const { label, type, subject } = mention;
 		// The editor's id of the chip: a key within the draft, never sent nor a stored record's id. The subject was sent
 		// as JSON (its type's schema checked it then), which the entry's `unknown` hides from TypeScript.
-		value.push({ kind: "mention", id: crypto.randomUUID(), label, type, subject: subject as JsonValue });
+		value.push({ ...mark, kind: "mention", id: crypto.randomUUID(), label, type, subject: subject as JsonValue });
 		from = mention.end;
 	}
 	if (from < text.length) value.push(text.slice(from));

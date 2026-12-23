@@ -52,6 +52,15 @@ describe("sentValue", () => {
 		]);
 	});
 
+	it("restores slash commands and keeps ordinary mentions alongside them", () => {
+		const value = sentValue(entryOf("/review @Leo", [placed("review", 0), placed("Leo", 8)]));
+		assert.deepEqual(withoutIds(value), [
+			{ kind: "mention", id: "", label: "review", type: "test.note", subject: { id: "review" }, prefix: "/" },
+			" ",
+			{ kind: "mention", id: "", label: "Leo", type: "test.note", subject: { id: "Leo" } },
+		]);
+	});
+
 	it("keeps words where a stored place doesn't hold its mention's words, and answers nothing for another entry", () => {
 		assert.deepEqual(sentValue(entryOf("hi @Plan", [placed("Plan", 0)])), ["hi @Plan"]);
 		const other = { ...entryOf("hi", []), kind: "pi.user" } as EntryRecord;

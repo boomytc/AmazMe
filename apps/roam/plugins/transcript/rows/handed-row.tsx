@@ -1,6 +1,7 @@
 // The reader's message handed into the conversation (`handed-sends.tsx`: a new session's first one), on its way: faded
 // as a queued one, no time, its note saying how far it went (its files uploading, then sending).
 
+import { mentionWords } from "@earendil-works/pi-roam/v1/mentions";
 import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
 import { useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useMemo } from "react";
@@ -41,7 +42,7 @@ function placed(parts: readonly SendPart[]): { readonly text: string; readonly m
 			text += part;
 			continue;
 		}
-		const words = `@${part.label}`;
+		const words = mentionWords(part);
 		mentions.push({
 			type: part.type,
 			subject: part.subject,

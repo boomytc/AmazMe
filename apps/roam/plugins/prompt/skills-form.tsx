@@ -15,12 +15,14 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { memo } from "react";
 import { SkillsKind, type SkillsSwitches } from "./contract.ts";
+import { skillCommands } from "./found-search.ts";
 import { messages } from "./messages.ts";
 import { offered } from "./offered.ts";
 import { type ListAt, type PlaceLine, PlaceList } from "./place-location.tsx";
 import { isMentionable } from "./skill-mention.ts";
 import { type SkillSource, SkillsList } from "./skills-list.ts";
 import { type SWITCHES, type SwitchesLook, SwitchesMake, SwitchRows } from "./switches-form.tsx";
+import { useTemplates } from "./template-completion.tsx";
 
 /** The skills' texts and data attributes in the shared switch parts. */
 const LOOK: SwitchesLook = { prefix: "skills", note: "skillsNote", labels: { user: "user", project: "project" } };
@@ -71,16 +73,20 @@ const Skills = memo(function Skills({
 	heading,
 }: ListAt & { readonly switches: SkillsSwitches }) {
 	const { t } = useMessages(messages);
+	const templates = useTemplates(workspace, { machine, folder });
 	const hold = useHeld(SkillsList, { workspace, machine, folder }, FOUND);
 	if (hold.kind === "unavailable") return <Line line="denied" />;
 	if (hold.kind === "failed") return <Line line="failed" />;
 	if (hold.kind === "loading") return <Line line="reading" />;
 	const { status, skills: listed, skipped: left } = hold.held.data;
-	if (status === "reading") return <Line line="reading" />;
+	if (status === "reading" || templates.kind === "waiting") return <Line line="reading" />;
 	if (status === "failed") return <Line line="failed" />;
 	const { offered: kept, taken } = offered(listed.rows, switches);
 	// A name a mention can't take is no skill a person can name: left out, saying why.
-	const skills = kept.filter(({ name }) => isMentionable(name));
+	const skills = skillCommands(
+		kept.filter(({ name }) => isMentionable(name)),
+		templates.kind === "ready" ? templates.entries : [],
+	);
 	const skipped = [
 		...kept
 			.filter(({ name }) => !isMentionable(name))
@@ -100,16 +106,19 @@ const Skills = memo(function Skills({
 						<span data-skills-heading="">{t(HEADINGS[heading])}</span>
 					</RowHeading>
 					<RowList>
-						{skills.map(({ name, description, path, source, disableModelInvocation }) => (
-							<SkillRow
-								description={description}
-								key={path}
-								mentionOnly={disableModelInvocation}
-								name={name}
-								path={path}
-								source={source}
-							/>
-						))}
+						{skills.map(
+							({ name: command, skill: { name, description, path, source, disableModelInvocation } }) => (
+								<SkillRow
+									command={command}
+									description={description}
+									key={path}
+									mentionOnly={disableModelInvocation}
+									name={name}
+									path={path}
+									source={source}
+								/>
+							),
+						)}
 					</RowList>
 				</>
 			)}
@@ -130,24 +139,26 @@ const Skills = memo(function Skills({
 });
 
 /**
- * A skill's row, one line each: its mention and source, its description, its file, and for one the agent gets only when mentioned
+ * A skill's row, one line each: its command and source, its description, its file, and for one the agent gets only when mentioned
  * (`mentionOnly`: left out of its list of skills) that it does.
  */
 const SkillRow = memo(function SkillRow({
 	name,
+	command,
 	description,
 	path,
 	source,
 	mentionOnly,
 }: {
 	readonly name: string;
+	readonly command: string;
 	readonly description: string;
 	readonly path: string;
 	readonly source: SkillSource;
 	readonly mentionOnly: boolean;
 }) {
 	const { t } = useMessages(messages);
-	const title = `@${name} · ${t(LOOK.labels[source])}`;
+	const title = `/${command} · ${t(LOOK.labels[source])}`;
 	const lines = mentionOnly ? [title, description, t("skillMentionOnly"), path] : [title, description, path];
 	return (
 		<TextRow

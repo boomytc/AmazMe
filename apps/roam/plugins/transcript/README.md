@@ -45,9 +45,9 @@ their own entries and tool cards.
   Mod+Shift+Enter). While on, messages go to the people here ("Message the people here… @Pi asks Pi") and show with
   "Chat" below them; mentioning @Pi, Mod+Enter or Send's menu's Send to Pi sends one to Pi, which then also reads what
   was said since it last heard. Off, Mod+Enter or Send to people sends one to the people. It starts on when someone
-  else is in the session the first time you open it on a device, off when you are alone, and only you change it. Your queued messages have Edit and Cancel. `@` names
-  people, things and files; `/` offers prompt templates and `/compact`. The draft is kept per device across page
-  loads.
+  else is in the session the first time you open it on a device, off when you are alone, and only you change it. Your queued messages have Edit and Cancel. At the start of a
+  message or after whitespace, `@` offers references to people, things and files. At those same positions, `/` offers
+  skills and prompt templates. Only the start of the message offers `/compact`. Drafts persist on this device.
 - **Files**: pasted, dropped on the conversation or picked with Attach, each uploads at once into the session's
   uploads folder on the conversation's machine and becomes a mention; files over 25 MB are left out.
 - **The footer**: the model picker (with Configure), where the session runs, and the conversation's figures: how full

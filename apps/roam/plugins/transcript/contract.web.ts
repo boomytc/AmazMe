@@ -1101,6 +1101,8 @@ export type TextItem = {
 	readonly hint?: string;
 	readonly score: number;
 	readonly insert: string;
+	/** When present, a pick inserts this chip with the item label instead of the fallback text. */
+	readonly chip?: Pick<MentionChip, "type" | "subject" | "prefix">;
 };
 
 /**
@@ -1123,6 +1125,8 @@ export type ComposerPart =
 			readonly slot: "suggestions";
 			readonly part: string;
 			readonly trigger: ComposerSuggestionTrigger;
+			/** Also offer a start-only source after whitespace, without changing other sources on its trigger. */
+			readonly inline?: boolean;
 			readonly completes:
 				| { readonly kind: "mentions"; readonly types: "all" | readonly MentionTypeName[] }
 				| { readonly kind: "text"; readonly title: MessageData; readonly source: ComponentType<TextSourceProps> };

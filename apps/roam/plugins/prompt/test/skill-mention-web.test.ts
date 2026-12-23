@@ -1,10 +1,4 @@
-// The skill mention type on the page (`skill-mention-web.tsx`). Its ranking (`matchingSkills`): a bare `@` lists every
-// skill the switches turn on, in the order found; a query matches a name, or a description by a word or a part of it,
-// not by letters merely in order; a switch off leaves its skills out; of a name both folders have, the user's while the
-// project switch is off. In a browser, in the coding app on a desktop, a project's session working in a folder of the
-// case's own holding a project skill: `@` in the session's composer lists it, a pick is a chip of the skill type, and
-// sent, the transcript shows it. The phone's pick and the start screen's list are `skill-mention-web.stand-ins.test.tsx`'s
-// (ERNDL-1768). Browser cases skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// Ranking and desktop browser coverage for skill slash commands.
 
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -28,7 +22,7 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { BY } from "../../../test/things/kind-server.ts";
-import { matchingSkills, offeredSkills } from "../found-search.ts";
+import { matchingSkills, offeredSkills, skillCommands } from "../found-search.ts";
 import type { FoundSkills, Skill } from "../skills-list.ts";
 
 /** A skill found in a project's `.pi/skills` (`project`) or a home's (`user`). */
@@ -48,9 +42,9 @@ const ALL_ON = { user: true, project: true };
 
 /** The labels `matchingSkills` lists for `query`, in order. */
 const labels = (skills: FoundSkills, query: string, switches = ALL_ON) =>
-	matchingSkills(offeredSkills(skills.skills, switches), query).map((item) => item.label);
+	matchingSkills(skillCommands(offeredSkills(skills.skills, switches), []), query).map((item) => item.label);
 
-describe("which skills `@` lists", () => {
+describe("which skills `/` lists", () => {
 	const skills = found(
 		skill("review", "Reviews code for bugs."),
 		skill("commit", "Writes a commit message.", "user"),
@@ -79,9 +73,10 @@ describe("which skills `@` lists", () => {
 			...skill("review", "The user's review.", "user"),
 			path: "/home/.config/pi/skills/review/SKILL.md",
 		});
-		const hints = matchingSkills(offeredSkills(both.skills, { user: true, project: false }), "").map(
-			({ label, hint }) => [label, hint],
-		);
+		const hints = matchingSkills(
+			skillCommands(offeredSkills(both.skills, { user: true, project: false }), []),
+			"",
+		).map(({ label, hint }) => [label, hint]);
 		assert.deepEqual(hints, [["review", "The user's review."]]);
 	});
 
@@ -120,6 +115,9 @@ async function mentionWorld(
 	field: string,
 ): Promise<MentionWorld> {
 	const work = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-skill-mention-")));
+	// The runner's cache can live under the real home. Stop project discovery before its .agents/skills.
+	await mkdir(join(work, ".git"));
+	await writeFile(join(work, "auth.ts"), "export const auth = true;");
 	// Its folder named apart from it: the files' source would find a folder named like the query, and might be first.
 	await mkdir(join(work, ".pi/skills/rv"), { recursive: true });
 	await writeFile(
@@ -205,29 +203,48 @@ function noErrors(w: MentionWorld): void {
 /** The session's composer. */
 const SESSION_FIELD = "[data-coding-session] [data-message]";
 
-/** A chip of the skill type in `field`. */
-const chipIn = (field: string) => `${field} [data-mention-type="pi.prompt.skill"]`;
-
 const LOOKS: readonly { readonly name: string; readonly viewport: Viewport }[] = [
 	{ name: "desktop", viewport: DESKTOP },
 	{ name: "phone", viewport: PHONE },
 ];
 
+/** The same unboxed command appears in the editor and in the sent message. */
+async function expectSkill(w: MentionWorld, container: string) {
+	const { browser } = w.page;
+	const selector = `${container} [data-mention-type="pi.prompt.skill"]`;
+	await browser.wait(`document.querySelector('${selector} svg') !== null`);
+	assert.equal(await browser.text(selector), "/review");
+	const style = await browser.evaluate(`(() => {
+		const chip = document.querySelector('${selector}');
+		const look = getComputedStyle(chip);
+		return [look.backgroundColor, look.boxShadow, look.borderTopWidth, look.color === getComputedStyle(chip.querySelector("svg")).color];
+	})()`);
+	assert.deepEqual(style, ["rgba(0, 0, 0, 0)", "none", "0px", true]);
+}
+
 // The desktop's run: the phone's pick and send and the start screen's list are `skill-mention-web.stand-ins.test.tsx`'s
 // (ERNDL-1768).
-describe("a skill mention", { skip: BROWSER_SKIP }, () => {
+describe("a skill command", { skip: BROWSER_SKIP }, () => {
 	for (const look of LOOKS.filter((each) => !each.viewport.phone)) {
-		it(`is picked from the skills where the session works, and sent as a chip (${look.name})`, async () => {
+		it(`is picked from the skills where the session works, and sent as a slash command (${look.name})`, async () => {
 			const w = await mentionWorld(look.viewport, (path) => address(path), SESSION_FIELD);
 			try {
 				const { browser } = w.page;
-				await typeIn(w, SESSION_FIELD, "use @revi");
+				await typeIn(w, SESSION_FIELD, "check /revi");
 				await pick(w, "review");
-				await browser.wait(`document.querySelector(${JSON.stringify(chipIn(SESSION_FIELD))}) !== null`);
+				await expectSkill(w, SESSION_FIELD);
+				await typeIn(w, SESSION_FIELD, "@auth");
+				await pick(w, "auth.ts");
+				await browser.wait(`document.querySelector('[data-message] [data-mention-type="pi.files.file"]') !== null`);
 				await browser.click("[data-composer-send]");
-				const sent = `[data-transcript-user] [data-mention-type="pi.prompt.skill"]`;
-				await browser.wait(`document.querySelector(${JSON.stringify(sent)}) !== null`);
-				assert.equal(await browser.text(sent), "@review");
+				const file = '[data-transcript-user] [data-mention-type="pi.files.file"] [data-file-chip="said"]';
+				await browser.wait(`document.querySelector(${JSON.stringify(file)}) !== null`);
+				assert.equal(await browser.text(file), "@auth.ts");
+				await expectSkill(w, "[data-transcript-user]");
+				assert.ok((await browser.text("[data-transcript-user]")).startsWith("check /review "));
+				await typeIn(w, SESSION_FIELD, "@revi");
+				await browser.wait(`document.querySelector("[data-suggestions]")?.textContent.includes("Nothing found")`);
+				assert.equal(await browser.evaluate(`document.querySelector('[data-suggestion="review"]') === null`), true);
 				noErrors(w);
 			} finally {
 				await w.close();

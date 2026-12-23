@@ -26,10 +26,10 @@ import {
 	inputAuthor,
 	type PlacedMention,
 } from "@earendil-works/pi-roam/v1/harness";
-import { MENTIONS_MAX, type MentionPart } from "@earendil-works/pi-roam/v1/mentions";
+import { MENTIONS_MAX, type MentionPart, mentionWords } from "@earendil-works/pi-roam/v1/mentions";
 import { admitBySessionAccess, type Conversation, type ConversationView } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
-import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
+import { Expansion, slashWords } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { chatDigest, chatMentions, markHeard, mentionsOwnAgent, writeChat } from "./chat.ts";
 import { cancelCompaction } from "./compaction-cancel.ts";
 import { AgentConversation, type EntriesQuery, type ImageRef, SAID_MAX, type SendPart } from "./contract.ts";
@@ -139,9 +139,11 @@ export function serveAgentConversation(host: FacetHost<PiRoamPrincipal>): void {
 						await writeChat(harness, opened, data, request, ctx);
 						return null;
 					}
-					// A text starting with `/` may be rewritten at send (a prompt template), so it is expanded too.
+					// Commands may need expansion even when the message has no chips.
 					const expansion =
-						mentions.length === 0 && !text.startsWith("/") ? undefined : await ctx.get(Expansion, {});
+						mentions.length === 0 && !text.startsWith("/") && slashWords({ text, mentions }).next().done
+							? undefined
+							: await ctx.get(Expansion, {});
 					const chat = await chatDigest(harness, opened, ctx);
 					await harness.submit(
 						conversation,
@@ -228,7 +230,7 @@ function authorOf(principal: PiRoamPrincipal | undefined): Extract<InputAuthor, 
 }
 
 /**
- * The said text `parts` make (each mention as `@<label>`) and its mentions with where their words are, refused when the
+ * The said text `parts` make (each chip with its prefix) and its mentions with where their words are, refused when the
  * text is blank or longer than `SAID_MAX`, or has more than `MENTIONS_MAX` mentions (wire input: `Send` bounds each
  * part and their count, not their sum or kinds).
  */
@@ -251,7 +253,7 @@ function said(parts: readonly SendPart[]): { text: string; mentions: PlacedMenti
 /** `text` with `mention`'s words after it, the mention added to `mentions` with their place. */
 function mentioned(text: string, mention: MentionPart, mentions: PlacedMention[]): string {
 	const { type, subject, label } = mention;
-	const words = `@${label}`;
+	const words = mentionWords(mention);
 	mentions.push({ type, subject, label, at: text.length, end: text.length + words.length });
 	return text + words;
 }

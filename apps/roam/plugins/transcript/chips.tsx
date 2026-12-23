@@ -6,7 +6,13 @@
 import { Chip, Composer, type ComposerValue } from "@earendil-works/elanor-react";
 import { arr, type JsonValue, lit, obj, type Static, str, union } from "@earendil-works/pi-roam/v1";
 import type { SentMention } from "@earendil-works/pi-roam/v1/harness";
-import { type MentionPart, type MentionWhere, PartyMention } from "@earendil-works/pi-roam/v1/mentions";
+import {
+	type MentionPart,
+	type MentionWhere,
+	mentionAt,
+	mentionWords,
+	PartyMention,
+} from "@earendil-works/pi-roam/v1/mentions";
 import type { SendPart } from "@earendil-works/pi-roam/v1/sessions";
 import { DescriptionIcon, UploadFileIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { MentionChip, type MentionParts } from "@earendil-works/pi-roam/v1/web/mentions";
@@ -97,23 +103,23 @@ export function mentionChip(part: MentionPart): MentionChip {
 }
 
 /** A mention chip as a send carries it: without the editor's id. */
-function mentionPart({ type, subject, label }: MentionChip): MentionPart {
-	return { kind: "mention", type, subject, label };
+function mentionPart({ type, subject, label, prefix }: MentionChip): MentionPart {
+	return { kind: "mention", type, subject, label, ...(prefix ? { prefix } : {}) };
 }
 
-/** The message as text: what is copied and what a reverted mention becomes; a mention is its `@<label>`. */
+/** The message as text: what is copied and what a reverted mention becomes; a command keeps its slash. */
 export function toText(value: Message): string {
 	return saidText(toParts(value));
 }
 
-/** The said text `parts` make, as the worker makes it: words, and each mention as `@<label>`. */
+/** The said text `parts` make, as the worker makes it: words, and each chip with its original prefix. */
 export function saidText(parts: readonly SendPart[]): string {
-	return parts.map((part) => (typeof part === "string" ? part : `@${part.label}`)).join("");
+	return parts.map((part) => (typeof part === "string" ? part : mentionWords(part))).join("");
 }
 
 /**
  * What a sent message said as a composer value again (a queued message taken back to edit): its words, and each mention
- * whose stored place still holds its words (`@<label>`) as a new chip there; any other stays words.
+ * whose stored place still holds its words as a new chip there; any other stays words.
  */
 export function saidValue(
 	text: string,
@@ -122,11 +128,12 @@ export function saidValue(
 	const value: (string | MessageChip)[] = [];
 	let from = 0;
 	for (const { type, subject, label, at, end } of mentions) {
-		if (at < from || text.slice(at, end) !== `@${label}`) continue;
+		const mark = mentionAt(text, at, end, label);
+		if (at < from || !mark) continue;
 		if (at > from) value.push(text.slice(from, at));
 		// The editor's id of the chip: a key within the draft, never sent nor a stored record's id. The subject was sent
 		// as JSON (its type's schema checked it then), which the entry's `unknown` hides from TypeScript.
-		value.push({ kind: "mention", id: crypto.randomUUID(), label, type, subject: subject as JsonValue });
+		value.push({ ...mark, kind: "mention", id: crypto.randomUUID(), label, type, subject: subject as JsonValue });
 		from = end;
 	}
 	if (from < text.length) value.push(text.slice(from));
@@ -289,10 +296,11 @@ function ChipView(props: { readonly chip: MessageChip }) {
 	switch (chip.kind) {
 		case "mention":
 			return place === undefined ? (
-				`@${chip.label}`
+				mentionWords(chip)
 			) : (
 				<MentionChipView
 					label={chip.label}
+					prefix={chip.prefix}
 					outcome={place.marks.unavailable.has(chip.id) ? "unavailable" : undefined}
 					place="composer"
 					subject={chip.subject}

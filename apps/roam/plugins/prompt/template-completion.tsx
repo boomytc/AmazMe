@@ -1,11 +1,18 @@
-// The prompt templates' `/` completion (target §18, "Completions"), typed at the very start of a message.
+// The prompt templates' `/` completion (target §18, "Completions"), typed at the start of a message or after whitespace.
 // The list is held as the person: the machine rule decides. A pick inserts `/<name> ` as plain text; the worker fills
 // the template in at the send.
 
-import type { FacetSelf } from "@earendil-works/pi-roam/v1";
+import type { FacetSelf, WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type TextItem, type TextSourceProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { type ListedProps, LocatedSource, useListed, useReportListed, useSwitchesInEffect } from "./composer-place.tsx";
+import {
+	type At,
+	type ListedProps,
+	LocatedSource,
+	useListed,
+	useReportListed,
+	useSwitchesInEffect,
+} from "./composer-place.tsx";
 import { TemplatesKind } from "./contract.ts";
 import { matchingTemplates, offeredTemplates } from "./found-search.ts";
 import { messages } from "./messages.ts";
@@ -18,6 +25,7 @@ export function templateCompletion(self: FacetSelf): void {
 		slot: "suggestions",
 		part: promptPlugin.id("templates"),
 		trigger: { character: "/", position: "start" },
+		inline: true,
 		completes: { kind: "text", title: messages.message("templatesTitle"), source: TemplateSource },
 	});
 }
@@ -29,18 +37,18 @@ function TemplateSource(props: TextSourceProps) {
 
 /** The templates the server finds at `at`, kept by the switches in effect at the scope's workspace. */
 function ListedTemplates(props: ListedProps<TextItem>) {
-	const { scope, at } = props;
-	const { t } = useMessages(messages);
-	const hold = useHeld(
-		TemplatesList,
-		{ workspace: scope.workspace, machine: at.machine, folder: at.folder },
-		TEMPLATES,
-	);
-	const data = hold.kind === "ready" ? hold.held.data : undefined;
-	const switches = useSwitchesInEffect(scope.workspace, TemplatesKind);
-	const listed = useListed(hold, data?.status, data?.templates.rows, switches, offeredTemplates, t("templatesFailed"));
-	useReportListed(props, listed, matchingTemplates);
+	useReportListed(props, useTemplates(props.scope.workspace, props.at), matchingTemplates);
 	return null;
+}
+
+/** Templates reserve their existing slash names in the skill menu too. */
+export function useTemplates(workspace: WorkspaceId, at: Pick<At, "machine" | "folder">) {
+	const { t } = useMessages(messages);
+	const switches = useSwitchesInEffect(workspace, TemplatesKind);
+	const params = switches.kind === "ready" ? { workspace, machine: at.machine, folder: at.folder } : undefined;
+	const hold = useHeld(TemplatesList, params, TEMPLATES);
+	const data = hold.kind === "ready" ? hold.held.data : undefined;
+	return useListed(hold, data?.status, data?.templates.rows, switches, offeredTemplates, t("templatesFailed"));
 }
 
 /** What the source reads of the list: how the look stands, and the templates. */

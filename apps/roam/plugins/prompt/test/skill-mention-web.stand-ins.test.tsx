@@ -1,8 +1,4 @@
-// The skill mention type in the composer on page stand-ins (`skill-mention-web.tsx`; `composer-stand-ins.tsx`: the
-// session working in `WORK`, holding the project skill `review`; the browser's `skill-mention-web.test.ts`,
-// ERNDL-1768): `@` in the session's composer lists it, a pick is a chip of the skill type, sent as its part; on the
-// start screen, before any session, `@` lists it too, where new sessions there start. The text goes in by `insertText`
-// chunks. The browser keeps the desktop's pick and send, the sent chip in the transcript.
+// Skill commands in the session and start composers, including the phone layout.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -58,34 +54,69 @@ async function typeAndPick(p: PageStandIns, text: string, label: string): Promis
 	await p.user.click(document.querySelector<HTMLElement>(item)!);
 }
 
-/** Waits until the field holds a chip of the skill type. */
-const chipped = () =>
-	waitFor(() =>
-		assert.equal(
-			document.querySelector('[data-message] [data-mention-type="pi.prompt.skill"]')?.textContent,
-			"@review",
-		),
-	);
+const command = () =>
+	waitFor(() => {
+		const chip = field().querySelector('[data-mention-type="pi.prompt.skill"]');
+		assert.ok(chip);
+		assert.ok(chip.querySelector("svg"));
+		assert.equal(chip.textContent, "/review");
+	});
 
-describe("a skill mention on stand-ins", () => {
-	// The desktop's run stays in the browser: the sent chip in the transcript.
-	it("is picked from the skills where the session works, and sent as a chip (phone)", async () => {
+describe("skill commands on stand-ins", () => {
+	it("inserts a skill chip and sends it with arguments (phone)", async () => {
 		const { page: p, sent } = await open(PHONE, "session");
-		await typeAndPick(p, "use @revi", "review");
-		await chipped();
+		await typeAndPick(p, "/revi", "review");
+		await command();
+		insertText(field(), "auth.ts");
 		await p.user.click(document.querySelector<HTMLElement>("[data-composer-send]")!);
 		await waitFor(() => assert.equal(sent.length, 1, "sent"));
-		assert.deepEqual(
-			sent[0]!.parts.flatMap((part) => (typeof part === "string" ? [] : [{ type: part.type, label: part.label }])),
-			[{ type: "pi.prompt.skill", label: "review" }],
-			"the skill sent as its mention",
+		assert.deepEqual(sent[0]!.parts, [
+			{ kind: "mention", type: "pi.prompt.skill", subject: { name: "review" }, label: "review", prefix: "/" },
+			" auth.ts",
+		]);
+	});
+
+	it("leaves skills out of the @ menu", async () => {
+		const { page: p } = await open(DESKTOP, "session");
+		await p.user.click(field());
+		insertText(field(), "@revi");
+		await waitFor(() => assert.equal(document.querySelector("[data-suggestions]")?.textContent, "Nothing found"));
+	});
+
+	it("keeps an existing template and offers its same-name skill separately", async () => {
+		const { page: p } = await promptComposer(
+			DESKTOP,
+			{
+				skills: SKILLS,
+				templates: () => ({
+					kind: "found",
+					templates: [
+						{ name: "review", description: "Template", source: "project", path: `${WORK}/.pi/prompts/review.md` },
+					],
+				}),
+			},
+			"session",
+			context,
+			(each) => {
+				page = each;
+			},
 		);
+		await p.user.click(field());
+		insertText(field(), "/revi");
+		for (const name of ["review", "skill:review"]) {
+			await waitFor(() =>
+				assert.equal(
+					document.querySelectorAll(`[data-suggestions]:not([data-stale]) [data-suggestion="${name}"]`).length,
+					1,
+				),
+			);
+		}
 	});
 
 	for (const viewport of [DESKTOP, PHONE])
-		it(`is listed on the start screen, before any session, where the session would work (${viewport.phone ? "phone" : "desktop"})`, async () => {
+		it(`lists skills before a session starts (${viewport.phone ? "phone" : "desktop"})`, async () => {
 			const { page: p } = await open(viewport, "start");
-			await typeAndPick(p, "use @revi", "review");
-			await chipped();
+			await typeAndPick(p, "/revi", "review");
+			await command();
 		});
 });

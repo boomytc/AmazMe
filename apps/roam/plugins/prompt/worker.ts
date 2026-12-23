@@ -31,7 +31,7 @@ import { projectContextSections } from "./project-context.ts";
 import { skillMentionWorker } from "./skill-expansion.ts";
 import { SkillsHeld } from "./skills-held.ts";
 import { skillsSection } from "./skills-section.ts";
-import { templateRewrite } from "./template-fill.ts";
+import { commandRewrite } from "./template-fill.ts";
 
 export default defineFacet((host, self) => {
 	// The facet's loads (a reload's facet has its own): the part reads them, an object of their own follows the open
@@ -64,7 +64,7 @@ export default defineFacet((host, self) => {
 	contribute(host, promptPlugin.id("at-send"), (part) => {
 		const holding = part.registry(HeldThings);
 		skillMentionWorker(part, skills, holding);
-		part.contribute(SlashRewrites, templateRewrite(holding));
+		part.contribute(SlashRewrites, Object.assign(commandRewrite(holding, skills), { inline: true }));
 	});
 	/** Both followers of the conversations' locations take `locations`. */
 	const sync = (locations: Readonly<Record<ConversationKey, Location>>) => {

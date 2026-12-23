@@ -1,7 +1,7 @@
 // The prompt templates' `/` completion on page stand-ins (`template-completion.tsx`; `composer-stand-ins.tsx`: the
 // session working in `WORK`, holding the project template `review` (argument hint `[focus]`), the user's template
-// `revise` in This device's home; the browser's `template-completion.test.ts`, ERNDL-1768): `/` at the very start of a
-// message lists it with its hint and description; `/` after text, or after a leading space, offers nothing; a pick
+// `revise` in This device's home; the browser's `template-completion.test.ts`, ERNDL-1768): `/` at the start or after whitespace
+// lists it with its hint and description; inside a word it offers nothing; a pick
 // inserts `/review ` as plain text, the caret after it; the start screen, before any session, offers it too, where
 // new sessions there start; with the project switch off it is not offered; with no prompt templates thing in effect
 // nothing is. The text goes in by `insertText` chunks. The browser keeps the phone's runs of the list, the pick and the
@@ -94,17 +94,40 @@ describe("the prompt templates' `/` completion on stand-ins", () => {
 		assert.match(item("review")?.textContent ?? "", /\[focus\] · Review the staged changes/);
 	});
 
+	for (const symbol of ["@", "/"]) {
+		for (const prefix of ["xxx", "中文", "!"]) {
+			it(`does not open for ${prefix}${symbol} with or without a query`, async () => {
+				const { page: p } = await open(DESKTOP);
+				await offersNothing(p, prefix + symbol);
+				insertText(field(), "xx");
+				await waitFor(() => assert.equal(fieldText(), `${prefix}${symbol}xx`));
+				assert.equal(document.querySelector("[data-suggestions]"), null);
+			});
+		}
+		for (const prefix of ["", "xxx ", "上行\n"]) {
+			it(`opens for ${symbol} following ${JSON.stringify(prefix)}`, async () => {
+				const { page: p } = await open(DESKTOP);
+				await type(p, prefix + symbol);
+				await waitFor(() => assert.ok(document.querySelector("[data-suggestions]")));
+			});
+		}
+	}
+
 	for (const viewport of [DESKTOP, PHONE]) {
 		const look = viewport.phone ? "phone" : "desktop";
 
-		it(`offers nothing for a / after text (${look})`, async () => {
+		it(`offers a / after a space and preserves the prefix on pick (${look})`, async () => {
 			const { page: p } = await open(viewport);
-			await offersNothing(p, "use /rev");
+			await type(p, "请看 /");
+			await waitFor(() => assert.ok(item("review")));
+			await p.user.click(item("review")!);
+			await waitFor(() => assert.equal(fieldText(), "请看 /review "));
 		});
 
-		it(`offers nothing for a / after a leading space (${look})`, async () => {
+		it(`offers a / after a leading space (${look})`, async () => {
 			const { page: p } = await open(viewport);
-			await offersNothing(p, " /rev");
+			await type(p, " /rev");
+			await waitFor(() => assert.ok(item("review")));
 		});
 
 		it(`lists the templates on the start screen, before any session (${look})`, async () => {

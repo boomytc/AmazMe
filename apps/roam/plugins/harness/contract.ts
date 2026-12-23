@@ -160,7 +160,7 @@ export type InputAuthor = Static<typeof InputAuthor>;
 
 /**
  * A send's mention as its expansion takes it: its type and subject (checked against the type's schema at send), its
- * label, and where its words (`@<label>`) are in the said text block (UTF-16 offsets, `end` exclusive). The fields
+ * label, and where its words (`@<label>` or a `/<label>` command) are in the said text block (UTF-16 offsets, `end` exclusive). The fields
  * `SentMention` and `ExpandedMention` build on.
  */
 const PLACED_FIELDS = {

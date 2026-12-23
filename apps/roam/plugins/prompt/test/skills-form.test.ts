@@ -53,6 +53,8 @@ async function put(path: string, text: string): Promise<string> {
 /** The world at `viewport`, signed in as the owner. */
 async function skillsWorld(viewport: Viewport): Promise<SkillsWorld> {
 	const work = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-skills-form-")));
+	// The runner's cache can live under the real home. Stop project discovery before its .agents/skills.
+	await mkdir(join(work, ".git"));
 	const review = await put(join(work, ".pi/skills/review/SKILL.md"), "---\ndescription: Reviews code.\n---\n");
 	const bare = await put(join(work, ".pi/skills/bare/SKILL.md"), "# No description\n");
 	const made = { path: [] as WorkspaceId[] };
@@ -183,12 +185,12 @@ describe("the skills a place's Settings list", { skip: BROWSER_SKIP }, () => {
 			try {
 				await openFromSettings(w, 2);
 				assert.deepEqual(await rowLines(w, `[data-skills-skill="review"]`), [
-					"@review · Project skills",
+					"/review · Project skills",
 					"Reviews code.",
 					w.review,
 				]);
 				assert.deepEqual(await rowLines(w, `[data-skills-skill="commit"]`), [
-					"@commit · Home folder skills",
+					"/commit · Home folder skills",
 					"Writes commits.",
 					w.commit,
 				]);

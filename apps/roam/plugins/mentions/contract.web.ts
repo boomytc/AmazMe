@@ -15,6 +15,7 @@ import {
 	nul,
 	num,
 	obj,
+	opt,
 	type PiRoamPrincipal,
 	recursive,
 	type Static,
@@ -289,6 +290,7 @@ export const MentionChip = obj({
 	kind: lit("mention"),
 	id: str(),
 	label: str({ min: 1, max: LABEL_MAX }),
+	prefix: opt(lit("/")),
 	type: MentionTypeName,
 	subject: ChipSubject,
 });

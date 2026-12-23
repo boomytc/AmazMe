@@ -7,7 +7,7 @@
 // user's once the project switch is off; a template changed on disk is read again at the next send; the first
 // message of a new session can use a template.
 // Each case has its own working folder, session and worker. They can share a server (hiding a thing is local
-// to the session), except the two that change Pi's seeded switches and can write the user's templates.
+// to the session), except those that change Pi's seeded switches and can write the user's templates.
 
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: `${…}` here is a template's placeholder, not JavaScript's.
 
@@ -36,9 +36,9 @@ import { type EntryRecord, fauxAssistantMessage } from "@earendil-works/pi-roam/
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { harnessBuiltIns } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
-import { type TemplatesId, TemplatesKind } from "../contract.ts";
+import { type SkillsId, SkillsKind, type TemplatesId, TemplatesKind } from "../contract.ts";
 import { SkillMention } from "../skill-mention.ts";
-import { TemplatesStore } from "../switches-store.ts";
+import { SkillsStore, TemplatesStore } from "../switches-store.ts";
 
 /** The prompt plugin's folder, the environments plugin's and the mentions plugin's: the session's worker facets. */
 const PROMPT = fileURLToPath(new URL("../", import.meta.url));
@@ -165,6 +165,39 @@ describe("a message starting with a template's name", () => {
 	beforeEach(() => newFolder(shared));
 	beforeEach(startSession);
 
+	it("loads a typed skill once and keeps quotes, whitespace, lines and other mentions intact", async () => {
+		await putSkill("review", "Read the diff.");
+		await putSkill("deploy", "Ship it.");
+		const args = '  "a  b"\nsee ';
+		const input = await send(["/review", args, skill("deploy")]);
+		const text = said(input)!;
+		assert.equal(text, `/review${args}@deploy`);
+		assert.deepEqual(
+			inputMentions(input).map(({ at, end, outcome }) => [text.slice(at, end), outcome]),
+			[
+				["/review", "expanded"],
+				["@deploy", "expanded"],
+			],
+		);
+		assert.equal(JSON.stringify(input.model).split("Read the diff.").length, 2);
+	});
+
+	it("preserves a same-name template and reserves /compact for the built-in command", async () => {
+		await putTemplate("review", REVIEW);
+		await putSkill("review", "Read the diff.");
+		await putSkill("compact", "Shorten.");
+		assert.equal(said(await send(["/review a b"])), "Review a for b.");
+		for (const name of ["compact", "review"]) {
+			const input = await send([`/skill:${name}`]);
+			assert.deepEqual(
+				inputMentions(input).map(({ subject, outcome }) => [subject, outcome]),
+				[[{ name }, "expanded"]],
+			);
+		}
+		assert.deepEqual(inputMentions(await send(["/compact"])), []);
+		assert.deepEqual(inputMentions(await send(["@review"])), []);
+	});
+
 	it("is replaced by the template's text with every argument filled in", async () => {
 		await putTemplate("review", REVIEW);
 		assert.equal(said(await send(["/review auth.ts security"])), "Review auth.ts for security.");
@@ -205,9 +238,32 @@ describe("a message starting with a template's name", () => {
 		assert.equal(said(await send(["/nope something"])), "/nope something");
 	});
 
-	it("is sent as typed when the / is not its first character", async () => {
+	it("keeps prefixes and chips on both sides of an inline template", async () => {
 		await putTemplate("review", REVIEW);
-		assert.equal(said(await send([" /review auth.ts"])), " /review auth.ts");
+		await putSkill("deploy", "Ship it.");
+		await putSkill("commit", "Write it.");
+		assert.equal(said(await send([" /review auth.ts"])), " Review auth.ts for correctness.");
+		const input = await send([skill("deploy"), " 请看 /review ", skill("commit")]);
+		const text = said(input)!;
+		assert.equal(text, "@deploy 请看 Review @commit for correctness.");
+		assert.deepEqual(
+			inputMentions(input).map(({ at, end }) => text.slice(at, end)),
+			["@deploy", "@commit"],
+		);
+	});
+
+	it("resolves inline skills only after whitespace and skips unknown paths", async () => {
+		await putSkill("review", "Look.");
+		await putSkill("deploy", "Ship.");
+		const input = await send([skill("deploy"), " /tmp/example 先 /review ", skill("deploy")]);
+		const text = said(input)!;
+		assert.equal(text, "@deploy /tmp/example 先 /review @deploy");
+		assert.deepEqual(
+			inputMentions(input).map(({ at, end }) => text.slice(at, end)),
+			["@deploy", "/review", "@deploy"],
+		);
+		assert.deepEqual(inputMentions(await send(["xxx/review 中文/review"])), []);
+		assert.equal(inputMentions(await send(["先 /review"]))[0]?.outcome, "expanded");
 	});
 
 	it("reads a template changed on disk again at the next send", async () => {
@@ -245,6 +301,18 @@ describe("which templates a send may use", () => {
 describe("which templates a send may use with Pi's switches changed", () => {
 	beforeEach(async () => newFolder(await server()));
 	beforeEach(startSession);
+
+	it("does not invoke a disabled project skill even if its command is typed manually", async () => {
+		await putSkill("review", "Read the diff.");
+		assert.equal(inputMentions(await send(["/review"]))[0]?.outcome, "expanded");
+		const one = await t!.host.get(OneThing, { kind: SkillsKind.name }, context);
+		const thing = (await until(one.thing, (id) => id !== "", within("skills", context))) as SkillsId;
+		await (await t!.host.get(SkillsStore, {}, context)).set({ thing, switches: { project: false } }, context);
+		await eventually(
+			async () => inputMentions(await send(["/review"])),
+			(mentions) => mentions.length === 0,
+		);
+	});
 
 	it("not a project template once the project switch is off", async () => {
 		await putTemplate("review", REVIEW);
