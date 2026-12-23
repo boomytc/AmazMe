@@ -33,7 +33,7 @@ let package = Package(
 			name: "PiKit",
 			dependencies: [.product(name: "Sparkle", package: "Sparkle")],
 			path: "Sources",
-			// The asset catalog holds the bar's Pi logo, a custom symbol (Image's `.piLogo`, generated from it).
+			// The asset catalog holds the bar's AmazMe logo, a custom symbol (Image's `.amazmeLogo`, generated from it).
 			resources: [.process("Resources/Localizable.xcstrings"), .process("Resources/Assets.xcassets")],
 			swiftSettings: swiftSettings
 		),

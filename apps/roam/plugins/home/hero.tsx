@@ -3,7 +3,7 @@
 // its ink spans the lockup from the symbol's left edge to the M's right at any width and in any language; below a floor
 // size it keeps the floor and wraps instead.
 
-import { Sentence, slot, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { PiMark, Sentence, slot, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useLocalFirst } from "@earendil-works/pi-roam/v1/web/things";
 import { type CSSProperties, type Ref, type RefObject, useLayoutEffect, useRef } from "react";
 import styles from "./hero.module.css";
@@ -44,6 +44,7 @@ export function Hero({ unit, heroRef }: HeroProps) {
 				<h1 aria-label={t("localFirstHeroLabel", localLine)} className={styles.line}>
 					<span aria-hidden="true" className={styles.brandLockup}>
 						<span className={styles.brandWordmark} data-wordmark="">
+							<PiMark size={52} />
 							AmazMe
 						</span>
 						<span className={styles.brandTagline} data-tagline="">

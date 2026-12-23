@@ -15,8 +15,8 @@
 //   window buttons and before Home and the Pi switcher (PiWindow.swift), one group of two buttons with the system's
 //   chevrons, always shown and disabled where there is nowhere to go, so the bar keeps its layout. The page learns the
 //   group's rectangle as the region `back-forward` (ToolbarControl.swift).
-// - Home in the bar (`HomeControl`): after Back and Forward, before the Pi switcher, a button with the Pi logo
-//   (Elanor's monochrome mark as a custom symbol, `pi.logo` in the package's asset catalog, so the bar tints and sizes
+// - Home in the bar (`HomeControl`): after Back and Forward, before the Pi switcher, a button with the AmazMe logo
+//   (AmazMe’s monochrome mark as a custom symbol, `amazme.logo` in the package's asset catalog, so the bar tints and sizes
 //   it as the system's chevrons), the History menu's Home, always shown and disabled as that is. The page learns its
 //   rectangle as the region `home`.
 // - The History menu (`HistoryCommands`), as Safari's: Home (⇧⌘H) takes the page to the Pi's home, as a window
@@ -73,7 +73,7 @@ struct HomeControl: View {
 		Button {
 			windowPage.model?.goHome()
 		} label: {
-			Label(LocalizedStringResource("Home", bundle: #bundle), image: .piLogo)
+			Label(LocalizedStringResource("Home", bundle: #bundle), image: .amazmeLogo)
 		}
 		.disabled(windowPage.model?.canGoHome != true)
 		.toolbarControl(.home)

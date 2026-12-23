@@ -105,7 +105,7 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
 		super.init()
 		statusItem.autosaveName = "AmazMe"
 		statusItem.behavior = .removalAllowed
-		let logo = NSImage(resource: .piLogo)
+		let logo = NSImage(resource: .amazmeLogo)
 		logo.isTemplate = true
 		statusItem.button?.image = logo
 		statusItem.button?.setAccessibilityLabel(AppName.display)

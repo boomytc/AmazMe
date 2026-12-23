@@ -97,6 +97,9 @@
 }
 
 .brandWordmark {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.18em;
 	color: var(--semantic-color-text-primary);
 	font-family: var(--semantic-font-family-ui);
 	font-size: clamp(2.5rem, calc(var(--s) * 3.1), 4rem);
@@ -112,4 +115,9 @@
 	font-weight: 400;
 	line-height: 1.4;
 	text-wrap: balance;
+}
+
+.brandWordmark svg {
+	width: 1em;
+	height: 1em;
 }
