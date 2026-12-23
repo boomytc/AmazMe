@@ -39,6 +39,7 @@ import { builtInKindOf, COMPATIBLE_APIS, CompatibleKind } from "@earendil-works/
 import { DESKTOP, ids, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, type StandIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { Components, componentOf, PageConnection, requestForm } from "@earendil-works/pi-roam/v1/web";
+import { PersonInitial } from "@earendil-works/pi-roam/v1/web/chrome";
 import { AskElevation, AskRole, ThingRequestForm } from "@earendil-works/pi-roam/v1/web/kit";
 import { TranscriptEntryLink } from "@earendil-works/pi-roam/v1/web/transcript";
 import { fireEvent, waitFor, within } from "@testing-library/dom";
@@ -104,7 +105,7 @@ type PageOptions = Pick<
 	"agents" | "conversations" | "facets" | "kinds" | "p3Makes" | "piMakes" | "builtIns" | "serve"
 >;
 
-function fixture(initial: RequestView[] = []) {
+function fixture(initial: RequestView[] = [], asked?: RequestId) {
 	const revision = standInValue<string>("0:0");
 	const grant = standInValue<Grant>("both");
 	const views = new Map(initial.map((row) => [row.request, row]));
@@ -189,7 +190,9 @@ function fixture(initial: RequestView[] = []) {
 					admit: ({ request }, _principal, self) =>
 						self.derive([self.get(GrantSource, {}).grant], ([current]) => {
 							if (current === "none" || !views.has(request)) return deny("test: not given");
-							const granted: ("view" | "respond")[] = current === "both" ? ["view", "respond"] : ["view"];
+							const granted: ("view" | "respond" | "ask")[] =
+								current === "both" ? ["view", "respond"] : ["view"];
+							if (request === asked) granted.push("ask");
 							return allow({ granted });
 						}),
 				},
@@ -414,6 +417,27 @@ it("undoes without a write, and checks for lost permission and other answers bef
 	await present(rowSelector(SECOND));
 	assert.ok(shown.log.calls.every(({ method }) => method !== "decline" && method !== "answer"));
 	assert.equal((await present("[data-coding-inbox-count]")).textContent, "2");
+});
+
+it("identifies the signed-in asker in history even when another person has the same name", async () => {
+	const facet = defineFacet((_host, self) => {
+		self.contribute(Components, [
+			componentOf(PersonInitial, ({ mine }) => <span data-mine={String(mine)} />, { replaces: true }),
+		]);
+	});
+	const closed = (request: RequestId) =>
+		question(request, {
+			asker: "Anna",
+			canAnswer: false,
+			outcome: { kind: "expired", request, at: epochNow() },
+		});
+	const world = fixture([], FIRST);
+	world.views.set(FIRST, closed(FIRST));
+	world.views.set(SECOND, closed(SECOND));
+	page = await world.open(DESKTOP, LIST, { facets: [{ name: "example.picture", facet }] });
+	await page.user.click(await page.screen.findByRole("tab", { name: "History" }));
+	await present(`${itemSelector(FIRST)} [data-mine="true"]`);
+	await present(`${itemSelector(SECOND)} [data-mine="false"]`);
 });
 
 it("leads with the visible session, highlights a person and omits the default agent byline", async () => {

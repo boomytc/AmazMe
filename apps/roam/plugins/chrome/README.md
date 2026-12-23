@@ -26,8 +26,8 @@ also gives the page its theme, language and text size.
   that can't show the place offers them as ways on.
 - **The Plugins app** (`pi.chrome.plugins`, `/?app=pi.chrome.plugins`, unlisted): the owner's Plugins page, a view per
   plugin, and the Policy page.
-- **Preferences**: Theme (`pi.chrome.theme`) and Language (`pi.chrome.language`); the page's language follows the
-  latter.
+- **Preferences** include a private profile photo (`pi.chrome.avatar`), Theme (`pi.chrome.theme`) and Language
+  (`pi.chrome.language`). The page follows the chosen language.
 - **Commands** (in the command menu): Theme, Language, Open your settings, Home, Sign out, Switch app…, Bigger text
   (`mod+=`), Smaller text (`mod+-`), Actual text size (`mod+0`); for an owner Plugins, Apply plugin changes and Restart
   server.
@@ -36,7 +36,10 @@ also gives the page its theme, language and text size.
 
 - **Your account** opens your settings. In the shared phone bar, choose Profile and use the back arrow to see
   all settings. Elsewhere, choose the account at the end of the title bar:
-  - **Profile**: your name (rename yourself in place where you may), your role and your groups.
+  - **Profile** lets you edit your name and photo. Click the circle or **Upload photo** and choose a JPEG, PNG or
+    WebP file up to 10 MB and 40 megapixels. Drag the picture or use the arrow keys, adjust the zoom and choose
+    **Save**. Only the 256 × 256 JPEG crop is saved to your account. It appears on your own signed-in devices.
+    **Remove** restores your initial. Shared workspaces can also show your role and groups here.
   - **Preferences**: Theme (System, Light, Dark) under Appearance, Language (the browser's, or an installed
     translation) under Language and region, and other plugins' rows. An owner also sets Start app under This Pi: the
     app everyone lands on by default.

@@ -1,0 +1,72 @@
+/* The profile photo controls, circular crop preview and zoom slider. */
+
+.row,
+.actions,
+.zoom {
+	display: flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-small);
+}
+
+.actions {
+	flex-wrap: wrap;
+}
+
+.row {
+	--person-initial-size: 64px;
+	--person-initial-font: var(--semantic-typography-heading-app-4);
+	gap: var(--semantic-dimension-space-gap-large);
+	padding: var(--semantic-dimension-space-padding-small);
+}
+
+.compact {
+	display: flex;
+	flex: none;
+}
+
+.picture {
+	display: inline-flex;
+	flex: none;
+	padding: 0;
+	border: none;
+	border-radius: 50%;
+	background: transparent;
+	cursor: pointer;
+}
+
+.picture:hover,
+.preview {
+	box-shadow: 0 0 0 1px var(--semantic-color-border-secondary);
+}
+
+.editor {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-large);
+	padding-block: var(--semantic-dimension-space-padding-large);
+	text-align: center;
+}
+
+.preview {
+	inline-size: min(100%, 256px);
+	block-size: auto;
+	border-radius: 50%;
+	cursor: grab;
+	touch-action: none;
+}
+
+.preview:active {
+	cursor: grabbing;
+}
+
+.zoom {
+	inline-size: min(100%, 256px);
+	font: var(--semantic-typography-ui-label);
+}
+
+.zoom input {
+	flex: 1;
+	min-inline-size: 0;
+	block-size: 2rem;
+}

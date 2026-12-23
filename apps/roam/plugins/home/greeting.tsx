@@ -15,7 +15,7 @@ export function Greeting() {
 	if (me?.kind !== "person") return null;
 	return (
 		<div className={styles.greeting}>
-			{Initial === undefined ? null : <Initial name={me.name} size="large" />}
+			{Initial === undefined ? null : <Initial mine name={me.name} size="large" />}
 			<Heading level={1} size={3}>
 				{t("welcome", me.name)}
 			</Heading>

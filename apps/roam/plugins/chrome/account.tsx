@@ -5,10 +5,12 @@
 import { ButtonLink } from "@earendil-works/elanor-react";
 import { PersonIcon, useMe, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useModalRouteHref } from "@earendil-works/pi-roam/v1/web/kit";
+import { usePreference } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useMemo } from "react";
 import styles from "./account.module.css";
 import { MeModalRoute, PersonInitial } from "./contract.web.ts";
 import { messages } from "./messages.ts";
+import { Avatar } from "./preferences.ts";
 import touch from "./top-bar.module.css";
 
 /** The account in a wide viewport's bar: the person's name. */
@@ -29,10 +31,12 @@ export function BarAccount() {
 	);
 }
 
-/** The phone account link names the person; the initial or icon is decorative. */
+/** The phone account link names the person; the picture, initial or icon is decorative. */
 export function PhoneBarAccount({ mark }: { readonly mark: "initial" | "icon" }) {
 	const account = useAccount();
+	const [picture] = usePreference(Avatar);
 	if (account === undefined) return null;
+	const icon = mark === "icon" && !picture;
 	return (
 		<ButtonLink
 			aria-label={account.label}
@@ -40,9 +44,9 @@ export function PhoneBarAccount({ mark }: { readonly mark: "initial" | "icon" })
 			data-account=""
 			hierarchy="tertiary"
 			href={account.href}
-			iconStart={mark === "icon" ? <PersonIcon /> : undefined}
+			iconStart={icon ? <PersonIcon /> : undefined}
 		>
-			{mark === "initial" ? <PersonInitial name={account.name} size="small" /> : null}
+			{icon ? null : <PersonInitial mine name={account.name} size="small" />}
 		</ButtonLink>
 	);
 }

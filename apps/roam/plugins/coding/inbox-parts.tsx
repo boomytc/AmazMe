@@ -2,7 +2,7 @@
 
 import { EmptyState, Heading, IconButton, SearchDialog, Stack, Strong, Text } from "@earendil-works/elanor-react";
 import type { EntryId } from "@earendil-works/pi-durable";
-import { checkValue, type EpochMs, type RequestView } from "@earendil-works/pi-roam/v1";
+import { checkValue, type EpochMs, Request, type RequestId, type RequestView } from "@earendil-works/pi-roam/v1";
 import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import {
 	ActionRow,
@@ -13,6 +13,8 @@ import {
 	PlugConnectIcon,
 	RowList,
 	TaskAltIcon,
+	useHeld,
+	useMe,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { PersonInitial } from "@earendil-works/pi-roam/v1/web/chrome";
@@ -51,15 +53,18 @@ export type RequestSource = {
 	readonly session: string | undefined;
 	readonly context: string;
 	readonly by: string | undefined;
+	readonly canWithdraw: boolean;
+	readonly closed: RequestId | undefined;
 };
 
 /** Use only the names in the current request. The asking session can differ from the target workspace. */
 export function useInboxSource(): (row: RequestView) => RequestSource {
 	const placeAt = usePlaceAt();
 	return useCallback(
-		({ workspace, place, asker }: RequestView) => {
+		({ workspace, place, asker, request, outcome, canWithdraw }: RequestView) => {
 			const path = placeAt(workspace, place.replace(/^Root › /, ""));
-			const session = asker.endsWith(AGENT_SUFFIX) ? asker.slice(0, -AGENT_SUFFIX.length) : undefined;
+			const session =
+				!canWithdraw && asker.endsWith(AGENT_SUFFIX) ? asker.slice(0, -AGENT_SUFFIX.length) : undefined;
 			// With no visible asking session, lead with the most specific place in the visible path.
 			const last = path.lastIndexOf(SEPARATOR);
 			const title = session || (last < 0 ? path : path.slice(last + SEPARATOR.length));
@@ -67,7 +72,14 @@ export function useInboxSource(): (row: RequestView) => RequestSource {
 			// Global is implicit when there's a named session, just as it is in the session header.
 			const context =
 				place === "Root" || path === title ? "" : path.endsWith(suffix) ? path.slice(0, -suffix.length) : path;
-			return { title, session, context, by: session !== undefined || asker === "Agent" ? undefined : asker };
+			return {
+				title,
+				session,
+				context,
+				canWithdraw,
+				closed: outcome === null ? undefined : request,
+				by: session !== undefined || (!canWithdraw && asker === "Agent") ? undefined : asker,
+			};
 		},
 		[placeAt],
 	);
@@ -75,7 +87,7 @@ export function useInboxSource(): (row: RequestView) => RequestSource {
 
 /** The list and detail share the same source. Only a person or plugin needs a byline. */
 export function InboxSource({
-	source: { title, session, context, by },
+	source: { title, session, context, by, canWithdraw, closed },
 	icon,
 	id,
 	metadata,
@@ -88,7 +100,13 @@ export function InboxSource({
 }) {
 	const { t } = useMessages(messages);
 	const detail = metadata !== undefined;
-	const plugin = by === "Plugin";
+	// Only the asker may withdraw. After closure the ask grant remains, so verify matching names
+	// against that grant without opening every other request in the history.
+	const me = useMe();
+	const check = closed !== undefined && me?.kind === "person" && by === me.name;
+	const hold = useHeld(Request, check ? { request: closed } : undefined, []);
+	const mine = canWithdraw || (check && hold.kind === "ready" && hold.held.can.ask !== undefined);
+	const plugin = !mine && by === "Plugin";
 	const Icon = icon ?? (plugin ? PlugConnectIcon : InboxIcon);
 	const name = (
 		<>
@@ -110,7 +128,7 @@ export function InboxSource({
 	return (
 		<div className={styles.source} id={id}>
 			{by && !plugin ? (
-				<PersonInitial name={by} size="small" />
+				<PersonInitial mine={mine} name={by} size="small" />
 			) : (
 				<span aria-hidden="true" className={styles.typeIcon} data-coding-inbox-icon="">
 					<Icon />

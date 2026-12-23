@@ -28,3 +28,10 @@
 	block-size: var(--semantic-dimension-size-x-large);
 	font: var(--semantic-typography-heading-app-4);
 }
+
+.picture {
+	inline-size: 100%;
+	block-size: 100%;
+	border-radius: inherit;
+	object-fit: cover;
+}

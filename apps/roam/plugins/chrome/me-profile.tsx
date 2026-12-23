@@ -1,4 +1,4 @@
-// The profile section of the person's own modal route: their name, typed in place where they may rename themself,
+// The profile section of the person's own modal route: their photo, their name where they may rename themself,
 // their role (owner or person) and their groups, then the rows plugins add (`ProfileRows`: a linked account), as the
 // kit's rows, as on a Settings face. The name is saved as its field is left
 // (or on Enter): only a changed name that isn't empty; an empty or unchanged one saves nothing and the field shows the
@@ -22,6 +22,7 @@ import {
 import { ProfileRows } from "@earendil-works/pi-roam/v1/web/preferences";
 import { useLocalFirst } from "@earendil-works/pi-roam/v1/web/things";
 import { type KeyboardEvent, useId, useMemo, useState } from "react";
+import { AvatarPicker } from "./avatar-picker.tsx";
 import styles from "./me-sections.module.css";
 import { messages } from "./messages.ts";
 
@@ -48,6 +49,7 @@ export function Profile() {
 	return (
 		<div className={styles.body} data-me-profile="">
 			<ErrorLine text={hold.kind === "failed" ? hold.error : undefined} />
+			<AvatarPicker name={name} />
 			<RowList>
 				{rename === undefined ? (
 					<ValueRow data={{ "data-me-name": "" }} label={t("name")} value={name} />

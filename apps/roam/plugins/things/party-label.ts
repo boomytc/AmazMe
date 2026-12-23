@@ -4,7 +4,7 @@
 
 import type { Party } from "@earendil-works/pi-roam/v1";
 import { thingsMessages as messages } from "@earendil-works/pi-roam/v1";
-import { GroupIcon, PersonIcon, SmartToyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { GroupIcon, PersonIcon, SmartToyIcon, useMe, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { PersonInitial } from "@earendil-works/pi-roam/v1/web/chrome";
 import { type ComponentType, createElement, useCallback, useMemo } from "react";
 
@@ -27,8 +27,13 @@ const ICONS: Readonly<Record<Party["kind"], ComponentType>> = {
 	agent: SmartToyIcon,
 };
 
-/** A party's mark on a row (see the file's head): one component per kind and name, so the row's icon stays mounted. */
+/** A party's mark on a row (see the file's head): one component per kind, name and self flag, so the row's icon stays mounted. */
 export function usePartyMark(party: Party, name: string): ComponentType {
 	const kind = party.kind;
-	return useMemo(() => (kind === "person" ? () => createElement(PersonInitial, { name }) : ICONS[kind]), [kind, name]);
+	const me = useMe();
+	const mine = party.kind === "person" && me?.kind === "person" && party.person === me.person;
+	return useMemo(
+		() => (kind === "person" ? () => createElement(PersonInitial, { name, mine }) : ICONS[kind]),
+		[kind, name, mine],
+	);
 }

@@ -9,11 +9,11 @@ import { MyPreferences, readPreferenceValue } from "@earendil-works/pi-roam/v1/p
 import { PageHeadScripts } from "@earendil-works/pi-roam/v1/server";
 import { Preferences } from "@earendil-works/pi-roam/v1/server/preferences";
 import { Language } from "./language-preference.ts";
-import { Theme } from "./preferences.ts";
+import { Avatar, Theme } from "./preferences.ts";
 import { THEME_HEAD_SCRIPT } from "./theme-head.ts";
 
 export default defineFacet((host, self) => {
-	self.contribute(Preferences, [Theme, Language]);
+	self.contribute(Preferences, [Theme, Language, Avatar]);
 	self.contribute(PageHeadScripts, { source: THEME_HEAD_SCRIPT, when: "always" });
 	host.serve(LocaleChoice, (_params, principal, self) => {
 		if (principal.kind !== "person")

@@ -20,6 +20,7 @@ The preferences shipped today:
 
 | Preference (its key, named by its plugin) | Where in Your settings |
 | --- | --- |
+| Profile photo (`pi.chrome.avatar`) | Profile |
 | Theme (`pi.chrome.theme`): System, Light or Dark | Preferences, Appearance |
 | Language (`pi.chrome.language`): the browser's, or one a plugin translates to | Preferences, Language and region |
 | Detail level (`pi.transcript.detail`): how much of each turn the transcript shows | Preferences, Transcript |

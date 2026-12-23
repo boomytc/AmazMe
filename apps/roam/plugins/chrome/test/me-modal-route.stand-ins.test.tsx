@@ -401,7 +401,11 @@ describe("the person's own modal route on a desktop", () => {
 		assert.equal(document.querySelector("[data-me]")?.getAttribute("aria-labelledby"), title.id, "the dialog's name");
 		assert.deepEqual(
 			[...title.parentElement!.children].map((child) =>
-				child === title ? "name" : child.hasAttribute("data-person-initial") ? "initial" : child.outerHTML,
+				child === title
+					? "name"
+					: child.querySelector("button [data-person-initial]") !== null
+						? "initial"
+						: child.outerHTML,
 			),
 			["initial", "name"],
 			"the initial and the name alone",

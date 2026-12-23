@@ -19,6 +19,7 @@ import { CloudOffIcon, CloudSyncIcon, PageConnection } from "@earendil-works/pi-
 import { waitFor } from "@testing-library/dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import titleBarReplaced from "../../../test/plugins/chrome-title-bar-replaced/web.tsx";
+import { Avatar } from "../preferences.ts";
 import { A, chromeStandIns, HOST_KEEPS, PI } from "./chrome-stand-ins.tsx";
 
 /** The text of what `selector` matches (none: `undefined`). */
@@ -45,6 +46,11 @@ describe("the top bar on stand-ins", () => {
 		await waitFor(() => assert.equal(count('[data-top-bar="phone"] [data-account]'), 1));
 		assert.equal(count("[data-framed-bar], [data-standalone-phone-bar]"), 0);
 		assert.equal(count("[data-account] svg"), 1);
+		const picture = "data:image/jpeg;base64,/9j/AA==";
+		page.behavior.setPreference(Avatar, picture);
+		await waitFor(() => assert.equal(document.querySelector("[data-account] img")?.getAttribute("src"), picture));
+		page.behavior.setPreference(Avatar, "");
+		await waitFor(() => assert.equal(count("[data-account] svg"), 1));
 	});
 
 	for (const viewport of [DESKTOP, PHONE])

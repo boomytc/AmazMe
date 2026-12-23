@@ -176,11 +176,13 @@ export const TitleBarTitle = chromeWeb.component<{
 export const AppTiles = chromeWeb.component<Record<never, never>>("app-tiles");
 
 /**
- * The first character of `name`, upper-cased, in a soft circle. Small for the phone bar, medium by default
- * (who is in a session), large for home's welcome. Decorative: whoever places it names the person.
+ * The viewer's picture when marked as their own, otherwise the first character of `name` in a circle.
+ * Small for the phone bar, medium by default, large for home's welcome. The caller names the person.
  */
 export const PersonInitial = chromeWeb.component<{
 	readonly name: string;
+	/** Set only for the signed-in person. Display names need not be unique. */
+	readonly mine?: boolean;
 	readonly size?: "small" | "medium" | "large";
 }>("person-initial");
 

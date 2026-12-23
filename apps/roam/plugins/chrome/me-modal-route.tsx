@@ -58,7 +58,8 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { MeModalRoute, type MeRoute, type MeSection, meRoute, PersonInitial } from "./contract.web.ts";
+import { AvatarPicker } from "./avatar-picker.tsx";
+import { MeModalRoute, type MeRoute, type MeSection, meRoute } from "./contract.web.ts";
 import { AnotherDevice } from "./me-another-device.tsx";
 import styles from "./me-modal-route.module.css";
 import { Preferences } from "./me-preferences.tsx";
@@ -191,13 +192,13 @@ type FormProps = {
 /** A frame's title part: Elanor's modal's or drawer's. */
 type FrameTitle = ComponentType<{ readonly className?: string; readonly children: ReactNode }>;
 
-/** The modal route's head, one line: the person's initial and their name as the frame's title (`Title`). */
+/** The modal route's head, one line: the person's photo picker and their name as the frame's title (`Title`). */
 function Head({ Title }: { readonly Title: FrameTitle }) {
 	const me = useMe();
 	if (me?.kind !== "person") return null;
 	return (
 		<div className={styles.head}>
-			<PersonInitial name={me.name} />
+			<AvatarPicker compact name={me.name} />
 			<Title className={styles.name}>{me.name}</Title>
 		</div>
 	);
