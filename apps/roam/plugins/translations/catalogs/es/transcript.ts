@@ -56,6 +56,8 @@ export const catalog = {
 		earlierFailed: "No se pudieron cargar los mensajes anteriores.",
 		gapFailed: "No se pudieron cargar estos mensajes.",
 		toEnd: "Ir al final",
+		turnIndex: "Índice de la conversación",
+		bookmarkTurn: "Marcar este intercambio",
 		copyMessage: "Copiar mensaje",
 		copyAnswer: "Copiar respuesta",
 		copied: "Copiado",

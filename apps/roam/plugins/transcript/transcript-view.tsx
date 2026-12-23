@@ -43,7 +43,7 @@ import { type HandedShown, useHandedSends } from "./handed-sends.tsx";
 import { WaitingLines } from "./in-place.ts";
 import { useKnownMentions } from "./known-mentions.ts";
 import listStyles from "./list/plain-list.module.css";
-import { PlainList } from "./list/plain-list.tsx";
+import { PlainList, type Reveal } from "./list/plain-list.tsx";
 import type { LiveStore } from "./live-store.ts";
 import { ChipsProvider } from "./mention-chip.tsx";
 import { copyWithMentions } from "./mention-copy.ts";
@@ -76,6 +76,7 @@ import { ShownTracker } from "./shown.ts";
 import { StepsSheet } from "./steps-sheet.tsx";
 import styles from "./transcript.module.css";
 import { TranscriptContext, type TranscriptShared, useSliceSubscribe } from "./transcript-context.ts";
+import { TurnIndex } from "./turn-index.tsx";
 
 /** What the page facet gives every transcript: the models of the held feeds and the visits' reveals. */
 export type TranscriptParts = {
@@ -378,6 +379,27 @@ function Conversation(
 		() => (request === undefined ? undefined : { visit: request, key: revealRow }),
 		[revealRow, request],
 	);
+	const [jump, setJump] = useState<{ request: MessageRequest | undefined; target: Reveal }>();
+	const jumpTo = useCallback(
+		(entry: EntryId) => {
+			let placed = false;
+			setJump({
+				request,
+				target: {
+					key: `entry:${entry}`,
+					visit: {
+						entry,
+						resume: true,
+						isPlaced: () => placed,
+						placed: () => {
+							placed = true;
+						},
+					},
+				},
+			});
+		},
+		[request],
+	);
 	// One per shown conversation (`Conversation` is keyed by it): the texts there as it opens show at once.
 	const [reveals] = useState(() => new Reveals(openedTexts(committed, model.live.get("answer"))));
 	const [waiting] = useState(() => new WaitingLines());
@@ -512,7 +534,8 @@ function Conversation(
 											anchorOf={scrollAnchor}
 											anchorAliasOf={scrollAnchorAlias}
 											restoreAnchor={restoreAnchor}
-											reveal={reveal}
+											reveal={jump && jump.request === request ? jump.target : reveal}
+											overlay={<TurnIndex rows={committed} scroller={scroller} onJump={jumpTo} />}
 											deferEarlier={deferEarlier}
 											earlier={committed[0]?.kind === "edge" && committed[0].more}
 											growing={busy}

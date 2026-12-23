@@ -56,6 +56,8 @@ export const catalog = {
 		earlierFailed: "Impossible de charger les messages précédents.",
 		gapFailed: "Impossible de charger ces messages.",
 		toEnd: "Défiler jusqu’à la fin",
+		turnIndex: "Index de la conversation",
+		bookmarkTurn: "Ajouter cet échange aux favoris",
 		copyMessage: "Copier le message",
 		copyAnswer: "Copier la réponse",
 		copied: "Copié",

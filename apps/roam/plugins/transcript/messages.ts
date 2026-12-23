@@ -60,6 +60,8 @@ export const messages = transcriptPlugin.messages({
 		earlierFailed: "Couldn't load earlier messages.",
 		gapFailed: "Couldn't load these messages.",
 		toEnd: "Scroll to the end",
+		turnIndex: "Conversation index",
+		bookmarkTurn: "Bookmark turn",
 		copyMessage: "Copy message",
 		copyAnswer: "Copy answer",
 		copied: "Copied",

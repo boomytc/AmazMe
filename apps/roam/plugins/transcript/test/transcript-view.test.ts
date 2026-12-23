@@ -281,6 +281,68 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				await w.page.browser.screenshot(`${SHOTS}/transcript-${look.name}-${look.scheme}.png`);
 			});
 
+			it("previews, bookmarks and jumps between turns from the conversation index", async () => {
+				const session = await w.session("Conversation index");
+				const first = "First **prompt**\nsecond line";
+				await w.writer(session, async (probe) => {
+					await probe.say({ from: w.reader, text: first }, context);
+					await probe.stream({ text: "First **answer**", deltas: 1 }, context);
+					for (let i = 1; i < 7; i++) {
+						await probe.say({ from: w.reader, text: `Question ${i}` }, context);
+						await probe.stream({ text: `Reply ${i}`, deltas: 1 }, context);
+					}
+				});
+				await w.show(session);
+				const b = w.page.browser;
+				const mark = "[data-turn-index] [data-turn]";
+				await b.wait('document.querySelectorAll("[data-turn]").length === 7');
+				const box = await b.box(mark);
+				if (look.viewport.phone) {
+					assert.equal(box.width, 0);
+					return;
+				}
+				assert.ok(box.width > 0);
+				await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 9, y: box.y + box.height / 2 });
+				await w.shows("[data-turn-preview]");
+				assert.equal(await b.text("[data-turn-preview] strong"), first);
+				assert.equal(await b.text("[data-turn-preview] span"), "First answer");
+				await b.click('[data-turn-preview] [aria-label="Bookmark turn"]');
+				await w.shows('[data-turn-preview] [aria-pressed="true"]');
+				await b.screenshot(`${SHOTS}/turn-index.png`);
+				await b.click(mark);
+				await b.wait(
+					'document.querySelector("[data-reveal-entry] [data-transcript-user] p")?.textContent.startsWith("First")',
+				);
+				await b.wait('document.querySelector("[data-turn]").getAttribute("aria-current") === "location"');
+				await b.call("Browser.grantPermissions", {
+					browserContextId: b.context,
+					origin: new URL(await b.evaluate<string>("location.href")).origin,
+					permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+				});
+				await b.click('[data-reveal-entry] [aria-label="Copy message"]');
+				await w.shows('[data-reveal-entry] [data-copy-state="copied"]');
+				assert.equal(await b.evaluate<string>("navigator.clipboard.readText()"), first);
+				await w.show(deploy);
+				await w.show(session);
+				await w.shows("[data-turn][data-saved]");
+				await b.evaluate('document.querySelector("[data-turn][data-saved]").focus()');
+				await b.call("Input.dispatchKeyEvent", {
+					type: "keyDown",
+					key: "ArrowDown",
+					code: "ArrowDown",
+					windowsVirtualKeyCode: 40,
+				});
+				await b.call("Input.dispatchKeyEvent", {
+					type: "keyUp",
+					key: "ArrowDown",
+					code: "ArrowDown",
+					windowsVirtualKeyCode: 40,
+				});
+				await b.wait('document.querySelector("[data-turn-preview] strong")?.textContent === "Question 1"');
+				await b.escape();
+				await b.wait('document.querySelector("[data-turn-preview]") === null');
+			});
+
 			// The answer's time stands right after its Copy and Quote (3fad9c1310), no longer at the column's end: the two
 			// times match in colour and digits.
 			it("draws the reader's and the answer's timestamps in matching colour and tabular digits", async () => {

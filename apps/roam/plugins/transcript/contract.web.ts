@@ -75,6 +75,14 @@ export type TranscriptProps = {
 /** A conversation's transcript: the rows only, with tool cards and entry renderers (the transcript plugin's). */
 export const Transcript = transcriptWeb.component<TranscriptProps>("transcript");
 
+/** Optional conversation history beyond the loaded transcript pages. Only kept while the source is mounted. */
+export type TurnPreview = { readonly userEntryId: number; readonly text: string; readonly answerPreview: string };
+export const TurnHistory = transcriptWeb.pageSlot<readonly TurnPreview[]>("turn-history", { initial: [] });
+
+export function turnHistoryKey(session: SessionId, conversation: ConversationKey): string {
+	return `${session}/${conversation}`;
+}
+
 /** A committed transcript entry and the caller's rendering of the link to it. */
 export type TranscriptEntryLinkProps = {
 	readonly session: SessionId;

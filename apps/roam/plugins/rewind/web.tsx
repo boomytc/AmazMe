@@ -25,6 +25,7 @@ import {
 	useLinks,
 	useMessages,
 	useNarrowViewport,
+	usePageSlot,
 } from "@earendil-works/pi-roam/v1/web";
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
 import { type SessionAgent, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
@@ -33,6 +34,8 @@ import {
 	type AnswerFootProps,
 	ComposerFooterView,
 	type ComposerFooterViewProps,
+	TurnHistory,
+	turnHistoryKey,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { type RestorePreview, RewindSession, SiblingCopy, type TurnInfo } from "./contract.ts";
@@ -485,6 +488,24 @@ function ActiveSessionGate({ workspace }: { readonly workspace: SessionId }) {
 	return <SessionBridge agent={agent.held} key={workspace} session={workspace} />;
 }
 
+/** Reuse the existing full timeline. No extra history scan when a transcript opens. */
+function TimelineHistory() {
+	const { session, conversation, snapshot } = useRewindState();
+	const [, publish] = usePageSlot(TurnHistory, session && conversation ? turnHistoryKey(session, conversation) : "");
+	useLayoutEffect(() => {
+		if (!session || !conversation || snapshot?.conversation !== conversation) return;
+		publish(
+			snapshot.turns.map(({ userEntryId, text, answerPreview }) => ({
+				userEntryId,
+				text: text.slice(0, 240),
+				answerPreview,
+			})),
+		);
+		return () => publish([]);
+	}, [session, conversation, snapshot, publish]);
+	return null;
+}
+
 function RewindHold() {
 	const { t } = useMessages(strings);
 	const workspace = useActiveWorkspaceId();
@@ -516,6 +537,7 @@ function RewindHold() {
 	return (
 		<>
 			{workspace ? <ActiveSessionGate workspace={workspace} /> : null}
+			<TimelineHistory />
 			<RewindOverlayRoot />
 		</>
 	);

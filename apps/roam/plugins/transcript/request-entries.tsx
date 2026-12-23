@@ -96,11 +96,16 @@ const questionStatus = {
 	closed: "questionClosed",
 } as const;
 
-function QuestionReply({ entry, committed }: EntryRendererProps<JsonValue>) {
-	const { t } = useMessages(messages);
+/** Only checked, resolved Question replies carry a person's words in the transcript or its index. */
+export function questionReply(entry: { readonly data?: unknown }) {
 	const reply =
 		checkValue(StoredReply, entry.data) === undefined ? (entry.data as Static<typeof StoredReply>) : undefined;
-	const answer = reply?.status === "resolved" ? reply.answer?.text : undefined;
+	return { reply, answer: reply?.status === "resolved" ? reply.answer?.text : undefined };
+}
+
+function QuestionReply({ entry, committed }: EntryRendererProps<JsonValue>) {
+	const { t } = useMessages(messages);
+	const { reply, answer } = questionReply(entry);
 	const label = answer === undefined && reply !== undefined ? questionStatus[reply.status] : "questionReply";
 	return (
 		<Settlement request={reply?.request} committed={committed} answer={answer}>

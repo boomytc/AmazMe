@@ -60,6 +60,9 @@ their own entries and tool cards.
   A running compaction's marker has Cancel (Stop).
 - Copy a sent message or answer, or quote an answer into the composer. Copy keeps the full text, including folded
   lines and mention labels. Copying a selection gives each file chip as its full path and retains chips on paste.
+- **Conversation index**. In wide panes, hover over a mark on the left to preview the message and its reply.
+  Click to jump or use the arrow keys and Enter. The bookmark in the preview saves the turn on this device.
+  The Rewind timeline supplies earlier turns beyond the loaded messages in the active main conversation.
 
 ## Rules
 

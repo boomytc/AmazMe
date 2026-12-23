@@ -71,9 +71,10 @@ const STEER_FRAMES = 60;
 type Visit = { readonly entry: number; readonly resume: boolean; isPlaced(): boolean; placed(): void };
 
 /** What the list draws and reports. */
-type Reveal = { readonly visit: Visit; readonly key: string | undefined };
+export type Reveal = { readonly visit: Visit; readonly key: string | undefined };
 
 export type PlainListProps<R extends { readonly key: string }> = {
+	readonly overlay?: ReactNode;
 	readonly rows: readonly R[];
 	/** Draws a row (memoized by the row: an unchanged row is the same object). */
 	readonly renderRow: (row: R, visit: object | undefined) => ReactNode;
@@ -788,6 +789,7 @@ export function PlainList<R extends { readonly key: string }>(props: PlainListPr
 				</div>
 			</div>
 			<div className={styles.fade} aria-hidden="true" />
+			{props.overlay}
 			<div className={styles.actions}>
 				{/* Always there, so it fades and scales in and out; out of the tab order while hidden. */}
 				<span className={styles.toEnd} data-transcript-to-end="" data-shown={shown ? "" : undefined}>

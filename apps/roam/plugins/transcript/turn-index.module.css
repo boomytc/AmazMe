@@ -1,0 +1,153 @@
+/* Conversation markers sit in the column's left gutter, with the preview beside the hovered turn. */
+
+.index {
+	position: absolute;
+	z-index: 1;
+	inset-inline-start: 4px;
+	inset-block-start: 50%;
+	transform: translateY(-50%);
+	block-size: min(52%, 18rem);
+	display: flex;
+	align-items: center;
+	pointer-events: none;
+	color: var(--semantic-color-text-primary);
+	--rail-width: 26px;
+}
+
+.rail {
+	position: relative;
+	inline-size: var(--rail-width);
+	max-block-size: 100%;
+	pointer-events: auto;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+	scrollbar-width: none;
+}
+
+.index button {
+	display: block;
+	cursor: pointer;
+	border: 0;
+	padding: 0;
+	font: inherit;
+	color: inherit;
+	background: none;
+}
+
+.index button:focus-visible {
+	outline: 2px solid var(--semantic-color-focus-ring);
+	outline-offset: -2px;
+}
+
+.rail button {
+	display: flex;
+	align-items: center;
+	inline-size: 100%;
+	block-size: 11px;
+	padding-inline: 5px;
+}
+
+.rail button::before {
+	content: "";
+	display: block;
+	background: currentColor;
+	block-size: 2px;
+	inline-size: calc(100% - var(--distance) * 16%);
+	opacity: 0.24;
+	border-radius: 1px;
+	transition:
+		inline-size 100ms ease,
+		opacity 100ms ease;
+}
+
+.rail button[data-saved]::before {
+	color: var(--semantic-color-icon-information);
+	opacity: 0.9;
+}
+
+.rail button[aria-current]::before {
+	opacity: 0.75;
+}
+
+.rail button:is(:hover, :focus-visible)::before,
+.rail button[data-highlight]::before {
+	opacity: 1;
+}
+
+.preview {
+	position: absolute;
+	pointer-events: auto;
+	inset-inline-start: 100%;
+	transform: translateY(-50%);
+	inline-size: 20rem;
+	box-sizing: border-box;
+	padding: 10px;
+	border-radius: var(--semantic-dimension-radius-medium);
+	border: 1px solid var(--semantic-color-border-secondary);
+	background: var(--semantic-color-background-surface);
+	box-shadow: var(--semantic-shadow-popup);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.preview .jump {
+	inline-size: 100%;
+	text-align: start;
+}
+
+.jump strong {
+	display: block;
+	padding-inline-end: 24px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.jump span {
+	display: -webkit-box;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 3;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	color: var(--semantic-color-text-secondary);
+	margin-block-start: 5px;
+}
+
+.preview .save {
+	position: absolute;
+	inset-inline-end: 4px;
+	inset-block-start: 4px;
+	display: grid;
+	place-items: center;
+	inline-size: 30px;
+	block-size: 30px;
+	color: var(--semantic-color-icon-secondary);
+}
+
+.save:hover,
+.save[aria-pressed="true"] {
+	color: var(--semantic-color-text-primary);
+}
+
+.save[aria-pressed="true"] svg {
+	fill: currentColor;
+}
+
+@container (inline-size >= 55rem) {
+	.index {
+		inset-inline-start: 10px;
+		--rail-width: 40px;
+	}
+}
+
+@container (inline-size <= 42rem) {
+	.index {
+		display: none;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.rail button::before {
+		transition: none;
+	}
+}

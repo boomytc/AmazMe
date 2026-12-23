@@ -75,6 +75,8 @@ export const catalog = {
 		earlierFailed: "Frühere Nachrichten konnten nicht geladen werden.",
 		gapFailed: "Diese Nachrichten konnten nicht geladen werden.",
 		toEnd: "Zum Ende scrollen",
+		turnIndex: "Gesprächsübersicht",
+		bookmarkTurn: "Gesprächsbeitrag merken",
 		copyMessage: "Nachricht kopieren",
 		copyAnswer: "Antwort kopieren",
 		copied: "Kopiert",

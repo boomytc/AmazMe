@@ -15,14 +15,14 @@ export type KeptRow = { readonly element: HTMLElement; readonly anchor: string; 
 const KEPT = 3;
 
 /** The reader's first visible rows in `rowsBox` (`scroller`'s rows, in order), never the top edge, which stays first. */
-export function visibleRows(scroller: HTMLElement, rowsBox: HTMLElement): readonly KeptRow[] {
+export function visibleRows(scroller: HTMLElement, rowsBox: HTMLElement, offset = 0): readonly KeptRow[] {
 	const rows = rowsBox.children;
 	const view = scroller.getBoundingClientRect().top;
 	let low = 0;
 	let high = rows.length;
 	while (low < high) {
 		const middle = (low + high) >> 1;
-		if (rows[middle]!.getBoundingClientRect().bottom <= view) low = middle + 1;
+		if (rows[middle]!.getBoundingClientRect().bottom <= view + offset) low = middle + 1;
 		else high = middle;
 	}
 	const kept: KeptRow[] = [];
