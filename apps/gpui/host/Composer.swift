@@ -130,10 +130,15 @@ final class Composer: NSScrollView {
 		documentView = editor
 	}
 	required init?(coder: NSCoder) { nil }
+	var exposed = true
 	override func viewDidMoveToWindow() {
 		super.viewDidMoveToWindow()
-		DispatchQueue.main.async { [weak self] in
-			guard let self, let window = self.window, let root = window.contentView else { return }
+		updateAccessibility()
+	}
+	func updateAccessibility() {
+		guard let window else { return }
+		DispatchQueue.main.async { [weak self, weak window] in
+			guard let self, let window, let root = window.contentView else { return }
 			window.title = "AmazMe"
 			root.setAccessibilityRole(.group)
 			root.setAccessibilityLabel("工作台")
@@ -141,7 +146,10 @@ final class Composer: NSScrollView {
 			let chrome = [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].compactMap {
 				window.standardWindowButton($0)
 			}
-			window.setAccessibilityChildren([root, self] + chrome)
+			let other = (window.accessibilityChildren() ?? []).compactMap { $0 as? NSScrollView }.filter { $0 !== self }
+			var children: [NSView] = [root]
+			if self.exposed { children.append(self) }
+			window.setAccessibilityChildren(children + other + chrome)
 		}
 	}
 	func replace(_ value: String, range: NSRange) {
@@ -277,6 +285,10 @@ public func edit(
 		return buttons.isSuperset(of: ["后退", "前进", "发送消息", "另存为", "固定", "收起工作区"])
 	case 15: view.chooseFiles()
 	case 14:
+		if view.exposed != (length != 0) {
+			view.exposed = length != 0
+			view.updateAccessibility()
+		}
 		view.drawsBackground = true
 		view.backgroundColor = panelColor(start)
 	case 13: view.editor.insertText(text, replacementRange: view.editor.selectedRange())

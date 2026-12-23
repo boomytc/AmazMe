@@ -17,15 +17,16 @@ fn prompt(kind: &'static str, id: &str, value: &str, title: &str) -> Action {
     Prompt(kind, id.to_owned(), value.to_owned(), title.to_owned())
 }
 impl Desk {
-    pub(super) fn pane(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn pane(
+        &self,
+        pane: Pane,
+        doc: Option<&tools::Preview>,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let t = &self.tools;
-        let mut body = col()
-            .size_full()
-            .bg(color(&p.panel))
-            .rounded(px(16.))
-            .p_3()
-            .gap_2();
-        let title = match t.pane {
+        let mut body = col().size_full().bg(color(&p.canvas)).p_3().gap_2();
+        let title = match pane {
             Pane::None => return col(),
             Pane::Home => "工具",
             Pane::Search => "搜索命令和位置",
@@ -33,7 +34,7 @@ impl Desk {
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("文件"),
-            Pane::File => &t.preview.name,
+            Pane::File => &doc.unwrap_or(&t.preview).name,
             Pane::Terminals | Pane::Terminal => "终端",
             Pane::Inbox => "待处理请求",
             Pane::Providers => "添加模型供应商",
@@ -46,13 +47,24 @@ impl Desk {
         };
         let mut bar = row()
             .gap_1()
-            .when(!matches!(t.pane, Pane::Home | Pane::Search), |b| {
-                b.child(
-                    item("back", "‹", Back, p, cx)
-                        .text_size(px(22.))
-                        .aria_label("返回"),
-                )
-            })
+            .when(
+                matches!(
+                    pane,
+                    Pane::Patch
+                        | Pane::Agent
+                        | Pane::Providers
+                        | Pane::Revisions
+                        | Pane::File
+                        | Pane::Terminal
+                ),
+                |b| {
+                    b.child(
+                        item("back", "‹", Back, p, cx)
+                            .text_size(px(22.))
+                            .aria_label("返回"),
+                    )
+                },
+            )
             .child(
                 flex()
                     .truncate()
@@ -60,15 +72,15 @@ impl Desk {
                     .child(title.to_owned()),
             );
         if matches!(
-            t.pane,
+            pane,
             Pane::Inbox | Pane::Files | Pane::Terminals | Pane::Changes | Pane::History
         ) {
             bar = bar.child(item("refresh", "刷新", Refresh, p, cx));
         }
-        if t.pane == Pane::Search {
+        if pane == Pane::Search {
             bar = bar.child(button("dismiss-search", "关闭", Intent::Close, p, cx));
         }
-        if t.pane == Pane::Terminal {
+        if pane == Pane::Terminal {
             bar = bar
                 .child(item("smaller", "−", Zoom(-1), p, cx).aria_label("缩小终端文字"))
                 .child(item("larger", "＋", Zoom(1), p, cx).aria_label("放大终端文字"))
@@ -87,8 +99,12 @@ impl Desk {
                     cx,
                 ));
         }
-        body = body.child(bar);
-        if let Some(note) = t.result {
+        if !matches!(pane, Pane::Settings | Pane::Home | Pane::File) {
+            body = body.child(bar);
+        }
+        if let Some(note) = t.result
+            && pane == t.pane
+        {
             body = body.child(
                 row()
                     .id("status")
@@ -99,11 +115,11 @@ impl Desk {
             );
         }
         let mut list = col()
-            .id(("tools-list", t.pane as usize))
+            .id(("tools-list", pane as usize))
             .flex_1()
             .overflow_y_scroll()
             .gap_1();
-        match t.pane {
+        match pane {
             Pane::Home => {
                 list = list
                     .child(item("find", "搜索会话", Go(Pane::Search), p, cx))
@@ -141,7 +157,7 @@ impl Desk {
                 list = list.child(item("settings", "设置", Go(Pane::Settings), p, cx));
             }
             Pane::Search | Pane::Files => {
-                let search = t.pane == Pane::Search;
+                let search = pane == Pane::Search;
                 body = body.child(
                     row()
                         .gap_1()
@@ -305,7 +321,7 @@ impl Desk {
                 }
             }
             Pane::File => {
-                let file = &t.preview;
+                let file = doc.unwrap_or(&t.preview);
                 if file.local {
                     body = body.child(
                         row()
@@ -512,26 +528,31 @@ impl Desk {
                 }
             }
             Pane::Patch | Pane::Agent => {
+                let detail = if pane == Pane::Patch {
+                    &t.patch
+                } else {
+                    &t.agent
+                };
                 body = body.child(row().child(button(
                     "copy-detail",
                     "复制",
-                    Intent::Copy(t.detail.clone()),
+                    Intent::Copy(detail.clone()),
                     p,
                     cx,
                 )));
-                if t.pane == Pane::Patch {
+                if pane == Pane::Patch {
                     list = list.child(
                         div()
                             .id("patch")
                             .role(Role::Document)
-                            .aria_label(t.detail.clone())
+                            .aria_label(detail.clone())
                             .flex_none()
                             .font_family("Menlo")
                             .text_size(px(13.))
-                            .child(t.detail.clone()),
+                            .child(detail.clone()),
                     );
                 } else {
-                    list = list.child(paragraph(&t.detail))
+                    list = list.child(paragraph(detail))
                 }
             }
             Pane::Terminals => {
@@ -556,7 +577,7 @@ impl Desk {
                     ));
                 }
             }
-            Pane::Terminal => return body.child(flex().min_h_0().child(self.surface.view.clone())),
+            Pane::Terminal => return body.child(flex().min_h_0().child(self.console.view.clone())),
             Pane::Settings => {
                 let mut themes = row().gap_1().child(flex().child("外观"));
                 for (i, title) in ["系统", "浅色", "深色"].into_iter().enumerate() {

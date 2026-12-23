@@ -67,8 +67,7 @@ impl Desk {
                 .border_1()
                 .border_color(color(&p.stroke))
         };
-        let result =
-            self.tools.pane != Pane::None || self.book.current().is_some_and(|s| s.visible);
+        let result = !self.dock.folded && self.dock.tree.tabs().len() > 1;
         let active = self.book.sessions.iter().find(|s| s.id == self.book.active);
         row()
             .h(px(self.design.metrics.bar))
@@ -143,15 +142,8 @@ impl Desk {
                     button("workspace", "收起工作区", Intent::Results, p, cx).aria_expanded(true),
                 )
             })
-            .when(!result && !self.book.active.is_empty(), |b| {
-                b.child(pict(
-                    "add-view",
-                    "添加视图",
-                    ADD,
-                    Intent::Tool(Action::Go(Pane::Home)),
-                    p,
-                    cx,
-                ))
+            .when(self.dock.folded, |b| {
+                b.child(button("unfold", "展开工作区", Intent::Results, p, cx))
             })
     }
     pub(super) fn sidebar(&self, p: &Palette, collapsed: bool, cx: &mut Context<Self>) -> Div {
@@ -347,7 +339,7 @@ impl Desk {
                         desk.tools.prefs.rail = 240;
                         desk.save_appearance(cx)
                     } else {
-                        desk.rail_drag = true
+                        desk.dock.drag = Some(Drag::Rail(desk.tools.prefs.rail))
                     }
                     cx.notify()
                 }),

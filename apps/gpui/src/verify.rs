@@ -164,10 +164,10 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
         }
         13 => {
             require(
-                desk.tools.connected && desk.surface.focused(),
+                desk.tools.connected && desk.console.focused(),
                 "terminal focus",
             );
-            desk.surface.insert("测试");
+            desk.console.insert("测试");
             desk.act(Intent::Tool(Action::Zoom(1)), w, cx);
             desk.notice(
                 Notice::Detached {
@@ -210,8 +210,11 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             desk.act(Intent::Close, w, cx);
         }
         18 => require(
-            desk.tools.pane == Pane::None && desk.editor.focused(),
-            "back to conversation",
+            desk.tools.pane == Pane::File
+                && !desk.dock.tree.has(Tab::Settings)
+                && desk.dock.visible(Tab::Document(1))
+                && desk.editor.read().text == "内容",
+            "closing the last tab selects its left neighbor and preserves the draft",
         ),
         19 => {
             desk.act(Intent::Tool(Action::Go(Pane::Changes)), w, cx);
@@ -327,9 +330,132 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             desk.tools.pane == Pane::Settings,
             "keyboard command menu selection",
         ),
+        31 => {
+            desk.edit_layout(Edit::CloseGroup(Tab::Settings, false), w, cx);
+            desk.edit_layout(Edit::Open(Tab::Settings, Pane::Inbox), w, cx);
+        }
+        32 if w.viewport_size().width < px(840.) => {
+            require(
+                desk.dock.plan.groups.len() == 1
+                    && desk.dock.visible(Tab::Inbox)
+                    && desk.dock.tree.split(),
+                "compact keeps the split tree",
+            );
+            desk.edit_layout(Edit::Cycle(-1), w, cx);
+        }
+        33 if w.viewport_size().width < px(840.) => {
+            require(
+                desk.dock.visible(Tab::Settings),
+                "compact cycles through tabs",
+            );
+            desk.act(Intent::Focus, w, cx);
+        }
+        34 if w.viewport_size().width < px(840.) => require(
+            desk.dock.visible(Tab::Chat) && desk.editor.focused(),
+            "compact restores chat focus",
+        ),
+        32..=41 if w.viewport_size().width >= px(840.) => {
+            let tree = &desk.dock.tree;
+            match step {
+                32 => require(
+                    tree.tabs() == [Tab::Chat, Tab::Settings, Tab::Inbox],
+                    "prepare split",
+                ),
+                33 | 36 | 39 => require(desk.dock.drag.is_some(), "pointer captured on tab"),
+                34 => require(
+                    matches!(desk.dock.drop, Some((_, Edge::Bottom, _)))
+                        && tree.groups().len() == 2,
+                    "bottom drop preview does not mutate layout",
+                ),
+                35 => require(
+                    tree.groups().len() == 3 && desk.dock.plan.handles.len() == 2,
+                    "nested split on release",
+                ),
+                37 => require(
+                    matches!(desk.dock.drop, Some((_, Edge::Center, _))),
+                    "group drop preview",
+                ),
+                38 => require(
+                    tree.groups().len() == 2
+                        && tree.tabs() == [Tab::Chat, Tab::Settings, Tab::Inbox],
+                    "empty split removed after grouping",
+                ),
+                40 => require(
+                    matches!(desk.dock.drop, Some((_, Edge::Before(0), _))),
+                    "insertion caret",
+                ),
+                41 => require(
+                    tree.tabs() == [Tab::Chat, Tab::Inbox, Tab::Settings]
+                        && desk.dock.drag.is_none(),
+                    "tab reordered",
+                ),
+                _ => unreachable!(),
+            }
+        }
+        42..=46 if w.viewport_size().width >= px(840.) => {
+            if step == 42 {
+                require(
+                    desk.dock.tree.focus == Tab::Settings
+                        && desk.dock.plan.groups.len() == 3
+                        && desk.dock.drag.is_none(),
+                    "split before preview is painted",
+                )
+            }
+            if step == 44 {
+                require(
+                    desk.dock.tree.zoom && !desk.dock.visible(Tab::Chat),
+                    "zoom active group",
+                )
+            }
+            if step == 46 {
+                require(
+                    !desk.dock.tree.zoom && desk.dock.plan.groups.len() == 3,
+                    "repeat shortcut without composer",
+                )
+            }
+        }
+        47 if w.viewport_size().width >= px(840.) => {
+            desk.event(sample(true), w, cx);
+            desk.book.edit().visible = true;
+        }
+        48 if w.viewport_size().width >= px(840.) => {
+            require(
+                desk.dock.tree.has(Tab::Result),
+                "result in custom workspace",
+            );
+            desk.act(Intent::Results, w, cx);
+        }
+        49 if w.viewport_size().width >= px(840.) => {
+            require(
+                desk.dock.plan.groups.len() == 1
+                    && desk.dock.visible(Tab::Chat)
+                    && desk.dock.tree.has(Tab::Result),
+                "fold keeps split tree",
+            );
+            desk.act(Intent::Results, w, cx);
+        }
+        50 if w.viewport_size().width >= px(840.) => {
+            require(
+                desk.dock.plan.groups.len() == 3
+                    && desk.dock.visible(Tab::Result)
+                    && desk.dock.tree.has(Tab::Settings),
+                "unfold restores all groups",
+            );
+        }
+        51 if w.viewport_size().width >= px(840.) => {
+            let initial = desk.tools.prefs.rail;
+            desk.dock.drag = Some(Drag::Rail(initial));
+            desk.move_drag(316., 100.);
+            require(desk.tools.prefs.rail == 316, "resize sidebar");
+            desk.act(Intent::Close, w, cx);
+            require(
+                desk.tools.prefs.rail == initial && desk.dock.drag.is_none(),
+                "cancel restores sidebar without closing any tab",
+            );
+        }
         _ => {
             println!(
-                "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX, search, terminal focus, file preview, changes, branches, attachments, queue and reconnect isolation"
+                "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX, search, terminal focus, file preview, changes, branches, attachments, queue, reconnect isolation and tab layout"
             );
             std::process::exit(0)
         }
@@ -339,7 +465,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
 
 pub fn start(w: &Window, cx: &mut Context<Desk>) {
     cx.spawn_in(w, async move |this, cx| {
-        for step in 0..=31 {
+        for step in 0..=52 {
             let ms = if matches!(step, 0 | 4 | 7 | 10 | 11 | 13 | 14 | 18) {
                 480
             } else {
@@ -350,6 +476,105 @@ pub fn start(w: &Window, cx: &mut Context<Desk>) {
                 .await;
             let updated = this.update_in(cx, |desk, w, cx| exercise(step, desk, w, cx));
             require(updated.is_ok(), "window lifetime");
+            if (32..=40).contains(&step) {
+                let event = this
+                    .update_in(cx, |desk, w, _| {
+                        if w.viewport_size().width < px(840.) {
+                            return None;
+                        }
+                        use gpui::{
+                            MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+                            PlatformInput, point,
+                        };
+                        let down = (step - 32).is_multiple_of(3);
+                        let tab = if down { Tab::Inbox } else { Tab::Settings };
+                        let group = desk
+                            .dock
+                            .plan
+                            .groups
+                            .iter()
+                            .find(|g| g.tabs.contains(&tab))
+                            .unwrap();
+                        let r = group.bounds;
+                        let (x, y) = if down {
+                            let i = group.tabs.iter().position(|t| *t == tab).unwrap();
+                            (r.x + (i as f32 + 0.3) * group.slot(), r.y + 14.)
+                        } else if step <= 34 {
+                            (r.x + r.w / 2., r.y + r.h - 30.)
+                        } else if step <= 37 {
+                            (r.x + r.w / 2., r.y + r.h / 2.)
+                        } else {
+                            (r.x + 4., r.y + 14.)
+                        };
+                        let position = point(px(x), px(y));
+                        let button = MouseButton::Left;
+                        let modifiers = Default::default();
+                        Some(match (step - 32) % 3 {
+                            0 => PlatformInput::MouseDown(MouseDownEvent {
+                                button,
+                                position,
+                                modifiers,
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            1 => PlatformInput::MouseMove(MouseMoveEvent {
+                                position,
+                                modifiers,
+                                pressed_button: Some(button),
+                            }),
+                            _ => PlatformInput::MouseUp(MouseUpEvent {
+                                button,
+                                position,
+                                modifiers,
+                                click_count: 1,
+                            }),
+                        })
+                    })
+                    .unwrap();
+                if let Some(e) = event {
+                    cx.update(|w, cx| {
+                        w.dispatch_event(e, cx);
+                    })
+                    .unwrap();
+                }
+            }
+            if step == 41 {
+                let (start, end) = this
+                    .update_in(cx, |desk, _, _| {
+                        let g = desk.dock.plan.groups.last().unwrap();
+                        let r = g.bounds;
+                        (
+                            gpui::point(px(r.x + g.slot() * 1.25), px(r.y + 15.)),
+                            gpui::point(px(r.x + r.w / 2.), px(r.y + r.h - 15.)),
+                        )
+                    })
+                    .unwrap();
+                cx.update(|w, cx| {
+                    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput};
+                    let button = MouseButton::Left;
+                    let modifiers = Default::default();
+                    w.dispatch_event(
+                        PlatformInput::MouseDown(MouseDownEvent {
+                            button,
+                            position: start,
+                            modifiers,
+                            click_count: 1,
+                            first_mouse: false,
+                        }),
+                        cx,
+                    );
+                    w.dispatch_event(
+                        PlatformInput::MouseUp(MouseUpEvent {
+                            button,
+                            position: end,
+                            modifiers,
+                            click_count: 1,
+                        }),
+                        cx,
+                    );
+                })
+                .unwrap();
+            }
             // Dispatch outside the entity update, as a real keyboard event would.
             let key = match step {
                 4 => "cmd-shift-p",
@@ -358,6 +583,8 @@ pub fn start(w: &Window, cx: &mut Context<Desk>) {
                 10 => "cmd-shift-f",
                 13 => "cmd-l",
                 27 => "cmd-k",
+                42 | 44 => "cmd-;",
+                43 | 45 => "z",
                 _ => continue,
             };
             cx.update(|w, cx| {

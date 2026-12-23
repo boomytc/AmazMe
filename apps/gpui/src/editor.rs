@@ -83,8 +83,8 @@ impl Editor {
     pub fn replace(&self, text: &str, selection: (usize, usize)) {
         self.edit(0, text, selection);
     }
-    pub fn panel(&self, color: usize) {
-        self.edit(14, "", (color, 0));
+    pub fn panel(&self, color: usize, visible: bool) {
+        self.edit(14, "", (color, visible as usize));
     }
     pub fn appearance(&self, theme: usize, size: usize) {
         self.edit(12, "", (theme, size));

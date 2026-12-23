@@ -2,6 +2,7 @@ use gpui::{App, KeyBinding, actions};
 actions!(
     workspace,
     [
+        PaneKeys,
         NextPage,
         PreviousPage,
         OpenFiles,
@@ -33,6 +34,7 @@ actions!(
 pub fn menus(cx: &mut App) {
     use gpui::{Menu, MenuItem, OsAction};
     cx.bind_keys([
+        KeyBinding::new("cmd-;", PaneKeys, None),
         KeyBinding::new("cmd-[", PreviousPage, None),
         KeyBinding::new("cmd-]", NextPage, None),
         KeyBinding::new("cmd-o", OpenFiles, None),

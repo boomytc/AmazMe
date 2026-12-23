@@ -1,3 +1,6 @@
+mod dock;
+use amazme_gpui::layout::{Edge, Rect, Tab};
+use dock::{Dock, Drag, Edit};
 mod editor;
 mod link;
 mod menu;
@@ -44,6 +47,7 @@ enum Panel {
 }
 #[derive(Clone)]
 enum Intent {
+    Layout(Edit),
     Tool(Action),
     Navigate(bool),
     ArchiveList,
@@ -78,8 +82,11 @@ struct Desk {
     book: Book,
     editor: Editor,
     surface: surface::Surface,
+    console: surface::Surface,
+    dock: Dock,
+    keys: gpui::FocusHandle,
     tools: Tools,
-    surfaces: Option<(bool, usize, usize)>,
+    surfaces: Option<(bool, bool, bool, usize, usize)>,
     link: Option<Link>,
     epoch: u64,
     connected: bool,
@@ -94,11 +101,9 @@ struct Desk {
     save_job: Option<gpui::Task<()>>,
     offline: bool,
     split: Split,
-    dragging: bool,
     slide: Slide,
     side: Slide,
     navigation: navigation::Navigation,
-    rail_drag: bool,
     archived: bool,
     last: Instant,
     history: ScrollHandle,
@@ -120,7 +125,12 @@ impl Desk {
         editor.view.reserve_action::<Results>();
         editor.view.reserve_action::<Quit>();
         let surface = surface::Surface::new(w, cx);
-        for view in [&surface.view, &editor.view] {
+        let console = surface::Surface::new(w, cx);
+        console.view.reserve_action::<FocusInput>();
+        console.view.reserve_action::<Results>();
+        console.view.reserve_action::<Quit>();
+        for view in [&surface.view, &editor.view, &console.view] {
+            view.reserve_action::<PaneKeys>();
             view.reserve_action::<PreviousPage>();
             view.reserve_action::<NextPage>();
             view.reserve_action::<History>();
@@ -148,6 +158,9 @@ impl Desk {
             book: Book::default(),
             editor,
             surface,
+            console,
+            dock: Dock::default(),
+            keys: cx.focus_handle(),
             tools: Tools::default(),
             surfaces: None,
             link: None,
@@ -164,11 +177,9 @@ impl Desk {
             save_job: None,
             offline: test,
             split: Split::default(),
-            dragging: false,
             slide: Slide::default(),
             side: Slide::default(),
             navigation: navigation::Navigation::default(),
-            rail_drag: false,
             archived: false,
             last: Instant::now(),
             history: ScrollHandle::new(),
@@ -192,6 +203,7 @@ impl Desk {
         desk
     }
     fn save(&mut self) {
+        self.save_layout();
         if self.resume.is_none() || self.restoring.is_some() || self.editor.marked() {
             return;
         }
@@ -436,6 +448,9 @@ impl Desk {
                     self.navigation.forget(&self.book.active);
                 }
                 self.reset_tools();
+                if self.dock.key == id {
+                    self.dock.reload = self.dock.tree.tabs()
+                }
                 if self
                     .tools
                     .mark
@@ -542,11 +557,42 @@ impl Desk {
         }
     }
     fn act(&mut self, intent: Intent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.marked() || (self.surface.focused() && self.surface.marked()) {
+        if self.editor.marked()
+            || (self.surface.focused() && self.surface.marked())
+            || (self.console.focused() && self.console.marked())
+        {
             return;
         }
         let id = self.book.active.clone();
         match intent {
+            Intent::Layout(edit) => self.edit_layout(edit, w, cx),
+            Intent::Close if self.dock.drag.is_some() || self.dock.menu.is_some() => {
+                self.edit_layout(Edit::Cancel, w, cx)
+            }
+            Intent::Results if self.dock.folded => {
+                self.dock.folded = false;
+                self.edit_layout(Edit::Select(self.dock.tree.focus), w, cx)
+            }
+            Intent::Results
+                if self
+                    .dock
+                    .tree
+                    .tabs()
+                    .iter()
+                    .any(|t| !matches!(t, Tab::Chat | Tab::Result)) =>
+            {
+                self.dock.folded = true;
+                self.tools.pane = Pane::None;
+                self.focus(w, cx)
+            }
+            Intent::Close
+                if self.sheet == Panel::None
+                    && self.tools.pane != Pane::Search
+                    && !self.dock.folded
+                    && self.dock.tree.focus != Tab::Chat =>
+            {
+                self.edit_layout(Edit::Close(self.dock.tree.focus), w, cx)
+            }
             Intent::Tool(action) => self.tool(action, w, cx),
             Intent::Quote(text) => {
                 let quote = text
@@ -598,10 +644,14 @@ impl Desk {
                 self.connect()
             }
             Intent::Focus => {
+                self.dismiss_tools();
+                self.dock.tree.zoom = false;
+                self.dock.tree.activate(Tab::Chat);
                 self.sheet = Panel::None;
                 self.focus(w, cx)
             }
             Intent::New => {
+                self.dock.tree.activate(Tab::Chat);
                 self.dismiss_tools();
                 if id.is_empty() {
                     self.sheet = Panel::None;
@@ -656,6 +706,7 @@ impl Desk {
                 }
             }
             Intent::Show(page) => {
+                self.dock.result = false;
                 self.dismiss_tools();
                 self.book.edit().show(page);
                 self.sheet = Panel::None;
@@ -663,13 +714,7 @@ impl Desk {
                 self.focus(w, cx)
             }
             Intent::Results => {
-                if self.tools.pane != Pane::None {
-                    self.dismiss_tools();
-                    self.book.edit().close();
-                    self.focus(w, cx);
-                    cx.notify();
-                    return;
-                }
+                self.dismiss_tools();
                 let page = self.book.edit();
                 if page.visible {
                     page.close()
@@ -689,7 +734,6 @@ impl Desk {
                 self.focus(w, cx);
             }
             Intent::Close => {
-                self.dragging = false;
                 if self.sheet != Panel::None {
                     self.sheet = Panel::None
                 } else if self.tools.pane != Pane::None {
@@ -760,9 +804,7 @@ impl Desk {
                         return;
                     }
                     self.tools.mark = None;
-                    if self.tools.pane != Pane::Terminal {
-                        self.dismiss_tools();
-                    }
+                    self.dock.tree.activate(Tab::Chat);
                     self.submitted = Some(text.clone());
                     if !self.book.edit().busy {
                         self.book.edit().new_turn();

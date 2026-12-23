@@ -1,4 +1,4 @@
-//! The right pane has one owner. Session, prompt and terminal ids are checked before acting on late responses.
+//! Tab details are independent. Session, prompt and terminal ids are checked before acting on late responses.
 use super::*;
 use serde::Deserialize;
 
@@ -54,7 +54,7 @@ pub struct Folder {
     pub more: bool,
     pub local: bool,
 }
-#[derive(Deserialize, Default)]
+#[derive(Clone, Deserialize, Default)]
 pub struct Preview {
     pub name: String,
     pub path: String,
@@ -193,7 +193,8 @@ pub struct Tools {
     pub pane: Pane,
     pub changes: Changes,
     pub history: Branches,
-    pub detail: String,
+    pub patch: String,
+    pub agent: String,
     pub path: String,
     pub folder: Folder,
     pub preview: Preview,
@@ -213,10 +214,12 @@ pub struct Tools {
     pub mark: Option<(String, u64)>,
     dialog: Option<(u64, String, String, String)>,
     pub search_files: bool,
+    pub searching: bool,
+    pub file_query: String,
     pub prefs: resume::Preferences,
 }
 impl Desk {
-    fn owner(&self) -> String {
+    pub fn owner(&self) -> String {
         if self.book.active.is_empty() {
             self.book.parent.clone()
         } else {
@@ -241,24 +244,31 @@ impl Desk {
         self.tools.connected = false;
     }
     pub fn dismiss_tools(&mut self) {
-        self.stop_viewer();
         self.tools.pane = Pane::None;
         self.tools.dialog = None;
         self.tools.result = None;
     }
     pub fn reset_tools(&mut self) {
+        self.stop_viewer();
         self.dismiss_tools();
         self.tools.folder = Folder::default();
         self.tools.preview = Preview::default();
         self.tools.terms.clear();
         self.tools.changes = Changes::default();
         self.tools.history = Branches::default();
-        self.tools.detail.clear();
+        self.tools.patch.clear();
+        self.tools.agent.clear();
         self.tools.path.clear();
         self.tools.search_files = false;
+        self.tools.file_query.clear();
     }
     fn activate_surface(&self, w: &mut Window, cx: &mut Context<Self>) {
-        w.focus(&self.surface.view.focus_handle(cx), cx);
+        let view = if self.tools.pane == Pane::Terminal {
+            &self.console.view
+        } else {
+            &self.surface.view
+        };
+        w.focus(&view.focus_handle(cx), cx);
     }
     fn dialog(&mut self, kind: &str, id: String, value: &str, title: &str) {
         if self.tools.dialog.is_some() {
@@ -299,7 +309,7 @@ impl Desk {
     }
     pub fn input(&mut self, kind: i32, text: String, w: &mut Window, cx: &mut Context<Self>) {
         match kind {
-            1 | 2 if self.tools.pane == Pane::Terminal && self.tools.connected => {
+            1 | 2 if self.tools.connected && self.dock.visible(Tab::Terminal) => {
                 self.stream(json!({"op":if kind==1{"keys"}else{"paste"},"text":text}))
             }
             10 if self.tools.pane == Pane::Search => {
@@ -324,9 +334,12 @@ impl Desk {
                     self.tools.scroll.scroll_to_item(index);
                 }
             }
-            3 if matches!(self.tools.pane, Pane::Search | Pane::Files) => {
+            3 if self.tools.pane == Pane::Search || self.dock.visible(Tab::Files) => {
                 if self.pending.is_some() {
                     return;
+                }
+                if self.tools.pane != Pane::Search {
+                    self.tools.pane = Pane::Files;
                 }
                 let query = text.trim().to_owned();
                 if self.tools.pane == Pane::Search {
@@ -356,11 +369,12 @@ impl Desk {
                     }
                 } else {
                     self.tools.search_files = !query.is_empty();
+                    self.tools.file_query = query.clone();
                     self.request(json!({"op":"findfile","id":self.owner(),"path":self.tools.folder.folder,"text":query,"hidden":self.tools.hidden}))
                 }
             }
             4 => self.act(Intent::Close, w, cx),
-            5 if self.tools.pane == Pane::Terminal => {
+            5 if !self.tools.terminal.is_empty() => {
                 if let Some((cols, rows)) = text.split_once(' ')
                     && let (Ok(cols), Ok(rows)) = (cols.parse::<usize>(), rows.parse::<usize>())
                 {
@@ -428,24 +442,31 @@ impl Desk {
                 self.remember();
                 self.history = ScrollHandle::new();
             }
-            Changes(value) if matches!(view, Pane::Changes | Pane::Revisions) => {
+            Changes(value)
+                if matches!(view, Pane::Changes | Pane::Revisions)
+                    || self.dock.tree.has(Tab::Changes) =>
+            {
                 self.tools.changes = value;
-                self.tools.pane = Pane::Changes;
+                if view == Pane::Revisions {
+                    self.tools.pane = Pane::Changes;
+                }
             }
             Patch { path, text, cut } if view == Pane::Changes => {
                 self.tools.path = path;
-                self.tools.detail = text;
+                self.tools.patch = text;
                 self.tools.pane = Pane::Patch;
                 if cut {
                     self.tools.result = Some("仅显示部分差异")
                 }
             }
             Agent { text } if view == Pane::History => {
-                self.tools.detail = text;
+                self.tools.agent = text;
                 self.tools.pane = Pane::Agent
             }
             Export { text } if self.pending.as_deref() == Some("export") => self.editor.save(&text),
-            Directory(folder) if view == Pane::Files => self.tools.folder = folder,
+            Directory(folder) if view == Pane::Files || self.dock.tree.has(Tab::Files) => {
+                self.tools.folder = folder
+            }
             File(page) if view == Pane::Files => {
                 self.tools.preview = page;
                 self.tools.pane = Pane::File;
@@ -486,7 +507,18 @@ impl Desk {
                 self.stop_viewer();
                 self.tools.pane = Pane::Terminals;
                 self.tools.terms = items;
+                if view == Pane::Terminal && !self.dock.visible(Tab::Chat) {
+                    self.dock.tree.activate(Tab::Chat);
+                    self.tools.pane = Pane::None;
+                }
                 self.focus(w, cx);
+            }
+            Terminals { id, items }
+                if self.book.active == id
+                    && self.dock.tree.has(Tab::Terminal)
+                    && self.tools.terminal.is_empty() =>
+            {
+                self.tools.terms = items
             }
             Attached { id, terminal } if self.book.active == id => {
                 self.tools.terminal = terminal;
@@ -496,7 +528,7 @@ impl Desk {
                 }
                 self.tools.pane = Pane::Terminal;
                 self.tools.connected = false;
-                self.surface.terminal(self.tools.prefs.terminal);
+                self.console.terminal(self.tools.prefs.terminal);
                 self.activate_surface(w, cx)
             }
             Screen {
@@ -508,7 +540,7 @@ impl Desk {
                 ended,
             } if id == self.book.active && terminal == self.tools.terminal => {
                 self.tools.connected = !ended;
-                self.surface.display(&text, row, column)
+                self.console.display(&text, row, column)
             }
             Detached {
                 id,
@@ -574,7 +606,12 @@ impl Desk {
         match action {
             Go(pane) => {
                 self.sheet = Panel::None;
-                self.stop_viewer();
+                if pane==Pane::Terminals&&!self.tools.terminal.is_empty() && self.tools.pane!=Pane::Terminal{
+                    self.tools.pane=Pane::Terminal;
+                    self.dock.presented=Pane::None;
+                    self.activate_surface(w,cx);return
+                }
+                self.dock.presented=Pane::None;
                 self.tools.pane = pane;
                 self.focus(w, cx);
                 match pane {
@@ -596,6 +633,7 @@ impl Desk {
             }
             Back if matches!(self.tools.pane,Pane::Patch|Pane::Revisions)=>self.tools.pane=Pane::Changes,
             Back if self.tools.pane==Pane::Agent=>self.tools.pane=Pane::History,
+            Back if self.tools.pane==Pane::Terminal=>{self.stop_viewer();self.tool(Go(Pane::Terminals),w,cx)},
             Back => self.tool(
                 Go(match self.tools.pane {
                     Pane::File => Pane::Files,
@@ -633,7 +671,7 @@ impl Desk {
             }
             Folder(path) => {
                 self.tools.pane = Pane::Files;
-                self.tools.search_files = false;
+                self.tools.search_files = false;self.tools.file_query.clear();
                 self.surface.search("搜索文件", "");
                 self.request(json!({"op":"files","id":id,"path":path,"hidden":self.tools.hidden}));
             }
@@ -658,7 +696,7 @@ impl Desk {
             Zoom(delta) => {
                 self.tools.prefs.terminal =
                     (self.tools.prefs.terminal as i32 + delta).clamp(10, 24) as usize;
-                self.surface.zoom(self.tools.prefs.terminal);
+                self.console.zoom(self.tools.prefs.terminal);
                 self.activate_surface(w, cx)
             }
             DefaultModel => self

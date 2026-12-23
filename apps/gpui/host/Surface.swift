@@ -119,8 +119,9 @@ private final class Surface: NSScrollView {
 		updateAccessibility()
 	}
 	func updateAccessibility() {
-		DispatchQueue.main.async { [weak self] in
-			guard let self, let window = self.window else { return }
+		guard let window else { return }
+		DispatchQueue.main.async { [weak self, weak window] in
+			guard let self, let window else { return }
 			let items = (window.accessibilityChildren() ?? []).filter { ($0 as? NSView) !== self }
 			window.setAccessibilityChildren(self.exposed ? items + [self] : items)
 		}

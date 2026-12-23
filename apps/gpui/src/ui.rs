@@ -1,5 +1,7 @@
 #[path = "chrome.rs"]
 mod chrome;
+#[path = "groups.rs"]
+mod groups;
 use super::*;
 #[path = "panes.rs"]
 mod panes;
@@ -425,9 +427,6 @@ impl Desk {
             .child(list)
     }
     fn work(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        if self.tools.pane != Pane::None {
-            return self.pane(p, cx);
-        }
         let Some(s) = self.book.current() else {
             return col();
         };
@@ -489,19 +488,14 @@ impl Desk {
 
 impl Render for Desk {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.design.palette(matches!(
-            w.appearance(),
-            WindowAppearance::Dark | WindowAppearance::VibrantDark
-        ));
+        self.sync_layout(w.viewport_size().width >= px(840.));
         let wide = w.viewport_size().width >= px(840.);
         let now = Instant::now();
         let dt = now - self.last;
         self.last = now;
         let reduced = self.tools.prefs.still || self.editor.reduced();
-        let active = self.book.current();
         let search = self.tools.pane == Pane::Search;
-        let results =
-            !search && (self.tools.pane != Pane::None || active.is_some_and(|s| s.visible));
+        let results = !self.dock.folded && self.dock.tree.split();
         let history = self.sheet == Panel::History;
         let whole = f32::from(w.viewport_size().width);
         let limit = if wide {
@@ -513,9 +507,7 @@ impl Render for Desk {
         let rail = if expanded { limit } else { limit.min(48.) };
         let available = whole - rail;
         let narrow = !wide || self.split.width(available).is_none();
-        if narrow || !results {
-            self.dragging = false;
-        }
+
         let motion = self.slide.step(
             results,
             dt.min(std::time::Duration::from_millis(34)),
@@ -529,34 +521,57 @@ impl Render for Desk {
         if motion || slide_side {
             w.request_animation_frame()
         }
-        let empty = active.is_none_or(|s| s.rows.is_empty() && !s.busy && s.fragment.is_empty());
         let compact = w.viewport_size().height < px(460.);
-        let exposed = matches!(self.tools.pane, Pane::Search | Pane::Files | Pane::Terminal)
-            && (wide || !history);
-        let panel = usize::from_str_radix(&p.panel, 16).unwrap();
-        let background = if self.tools.pane == Pane::Terminal {
-            panel
-        } else {
-            usize::from_str_radix(&p.hover, 16).unwrap()
-        };
-        if self.surfaces != Some((exposed, panel, background)) {
-            self.editor.panel(panel);
-            self.surface.expose(exposed, background);
-            self.surfaces = Some((exposed, panel, background));
-        }
-        let short = narrow && results;
-        let center = empty && !short && (!history || wide);
         let rail_now = limit.min(48.) + (limit - 48.).max(0.) * self.side.amount;
-        let chat_width = whole
-            - rail_now
-            - if narrow {
-                0.
-            } else {
-                self.slide.amount * (12. + self.split.width(available).unwrap_or_default())
-            };
+        let bounds = Rect {
+            x: rail_now,
+            y: self.design.metrics.bar,
+            w: whole - rail_now,
+            h: f32::from(w.viewport_size().height) - self.design.metrics.bar,
+        };
+        self.dock.arrange(bounds, narrow, self.slide.amount);
+        if !search {
+            self.hydrate_tab()
+        }
+        let p = self.design.palette(matches!(
+            w.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        ));
+        let active = self.book.current();
+        let empty = active.is_none_or(|s| s.rows.is_empty() && !s.busy && s.fragment.is_empty());
+        let file_field = self.dock.visible(Tab::Files);
+        if file_field && !search && self.tools.searching {
+            self.surface.search("搜索文件", &self.tools.file_query);
+        }
+        self.tools.searching = search;
+        let terminal =
+            self.dock.visible(Tab::Terminal) && !self.tools.terminal.is_empty() && !search;
+        let exposed = (search || file_field) && (wide || !history);
+        let panel = usize::from_str_radix(&p.panel, 16).unwrap();
+        let background = usize::from_str_radix(&p.hover, 16).unwrap();
+        let composer = !search && (self.dock.visible(Tab::Chat) || self.dock.visible(Tab::Result));
+        if self.surfaces != Some((composer, exposed, terminal, panel, background)) {
+            if !composer && !exposed && !terminal && self.sheet == Panel::None {
+                w.focus(&self.keys, cx)
+            }
+            self.editor.panel(panel, composer);
+            self.surface.expose(exposed, background);
+            self.console.expose(terminal, panel);
+            self.surfaces = Some((composer, exposed, terminal, panel, background));
+        }
+        let chat = self
+            .dock
+            .plan
+            .groups
+            .iter()
+            .find(|g| g.active == Tab::Chat)
+            .map(|g| g.bounds)
+            .unwrap_or(bounds);
+        let chat_width = chat.w;
+        let center = empty && (!history || wide);
+        let compact = compact || chat.h < 420.;
         let margin = navigation::inset(chat_width);
-        let start =
-            navigation::start_offset(f32::from(w.viewport_size().height) - self.design.metrics.bar);
+        let start = navigation::start_offset(chat.h);
         let mut main = col().flex_1().h_full().px(px(margin)).pb_3().gap_2();
         let choose = matches!(
             self.sheet,
@@ -564,8 +579,6 @@ impl Render for Desk {
         );
         if !wide && history {
             main = main.child(flex().min_h_0().child(self.sidebar(p, false, cx)));
-        } else if short {
-            main = main.child(flex().min_h_0().child(self.work(p, cx)));
         } else if empty {
             let selected = self.book.projects.iter().find(|x| x.id == self.book.parent);
             main = main
@@ -678,6 +691,7 @@ impl Render for Desk {
             );
         }
         let mut body = row()
+            .relative()
             .items_start()
             .flex_1()
             .min_h_0()
@@ -703,65 +717,10 @@ impl Render for Desk {
                 body = body.child(self.rail_grip(p, cx))
             }
         }
-        body = body.child(main);
-        if !narrow && !search && self.slide.amount > 0.001 {
-            let available = whole - rail_now;
-            let width = self.split.width(available).unwrap_or(344.);
-            let stroke = color(&p.stroke);
-            let hover = color(&p.hover);
-            let ring = color(&p.focus);
-            let grip = row()
-                .id("divider")
-                .role(Role::Splitter)
-                .aria_label("调整工作区宽度")
-                .aria_numeric_value(width as f64)
-                .focusable()
-                .tab_stop(true)
-                .w(px(12.))
-                .h_full()
-                .justify_center()
-                .cursor_col_resize()
-                .hover(move |s| s.bg(hover))
-                .focus_visible(move |s| s.bg(ring))
-                .child(div().rounded_full().h(px(40.)).w(px(3.)).bg(stroke))
-                .on_mouse_down(
-                    gpui::MouseButton::Left,
-                    cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
-                        if ev.click_count == 2 {
-                            this.split = Split::default()
-                        } else {
-                            this.dragging = true
-                        }
-                        cx.notify()
-                    }),
-                )
-                .on_key_down(cx.listener(move |this, key: &KeyDownEvent, _, cx| {
-                    let delta = match key.keystroke.key.as_str() {
-                        "left" => 24.,
-                        "right" => -24.,
-                        _ => return,
-                    };
-                    this.split.resize(available, width + delta);
-                    cx.stop_propagation();
-                    cx.notify()
-                }));
-            body = body.child(grip.w(px(12. * self.slide.amount)));
-
-            body = body.child(
-                div()
-                    .flex_none()
-                    .h_full()
-                    .overflow_hidden()
-                    .w(px(width * self.slide.amount))
-                    .child(
-                        div()
-                            .h_full()
-                            .w(px(width))
-                            .pr_4()
-                            .pb_4()
-                            .child(self.work(p, cx)),
-                    ),
-            );
+        if !wide && history {
+            body = body.child(main)
+        } else if !search {
+            body = self.panes(body, main, p, cx)
         }
         if search {
             body = body.child(
@@ -789,13 +748,22 @@ impl Render for Desk {
                             .shadow_lg()
                             .occlude()
                             .on_click(|_, _, cx| cx.stop_propagation())
-                            .child(self.pane(p, cx)),
+                            .child(self.pane(Pane::Search, None, p, cx)),
                     ),
             )
         }
         col()
             .id("desk")
+            .capture_any_mouse_up(cx.listener(Self::release))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::release))
             .role(Role::Application)
+            .track_focus(&self.keys)
+            .on_action(cx.listener(|this, _: &PaneKeys, w, cx| {
+                this.dock.chord = true;
+                w.focus(&this.keys, cx);
+                cx.notify()
+            }))
+            .on_key_down(cx.listener(|this, key: &KeyDownEvent, w, cx| this.pane_key(key, w, cx)))
             .aria_label("AmazMe")
             .size_full()
             .bg(color(&p.canvas))
@@ -845,49 +813,19 @@ impl Render for Desk {
             }))
             .on_action(|_: &Minimize, w, _| w.minimize_window())
             .on_action(cx.listener(|this, _: &Undo, _, _| {
-                if !this.surface.focused() {
+                if !this.surface.focused() && !this.console.focused() {
                     this.editor.undo(false)
                 }
             }))
             .on_action(cx.listener(|this, _: &Redo, _, _| {
-                if !this.surface.focused() {
+                if !this.surface.focused() && !this.console.focused() {
                     this.editor.undo(true)
                 }
             }))
             .child(self.toolbar(p, wide && rail_now > 0., cx))
             .child(body)
-            .when(self.dragging || self.rail_drag, |root| {
-                root.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .cursor_col_resize()
-                        .on_mouse_move(cx.listener(
-                            move |this, ev: &gpui::MouseMoveEvent, w, cx| {
-                                if this.rail_drag {
-                                    this.tools.prefs.rail =
-                                        f32::from(ev.position.x).clamp(192., 420.) as usize;
-                                    cx.notify();
-                                    return;
-                                }
-                                this.split.resize(
-                                    available,
-                                    f32::from(w.viewport_size().width - ev.position.x),
-                                );
-                                cx.notify()
-                            },
-                        ))
-                        .on_mouse_up(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.dragging = false;
-                                this.rail_drag = false;
-                                this.save_appearance(cx);
-                                cx.notify()
-                            }),
-                        ),
-                )
+            .when(self.dock.drag.is_some(), |root| {
+                root.child(self.gesture_layer(p, cx))
             })
             .when(self.copied.is_some(), |root| {
                 root.child(

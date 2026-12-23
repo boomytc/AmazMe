@@ -1,4 +1,4 @@
-//! Persist only local drafts and the last selection. Transcript rows, results
+//! Persist drafts, appearance, layout and selection. Transcript rows, results
 //! and service credentials are deliberately absent.
 use amazme_gpui::workspace::{Book, Split};
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,8 @@ impl Preferences {
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
     #[serde(default)]
+    layouts: BTreeMap<String, amazme_gpui::layout::Layout>,
+    #[serde(default)]
     preferences: Preferences,
     root: String,
     project: String,
@@ -55,6 +57,7 @@ struct Saved {
     drafts: BTreeMap<String, (String, (usize, usize))>,
 }
 pub struct Resume {
+    pub layouts: BTreeMap<String, amazme_gpui::layout::Layout>,
     pub preferences: Preferences,
     path: PathBuf,
     root: String,
@@ -68,6 +71,7 @@ impl Resume {
             .mode(0o700)
             .create(&dir)?;
         Ok(Self {
+            layouts: BTreeMap::new(),
             preferences: Preferences::default(),
             path: dir.join("workspace.json"),
             root: root.to_owned(),
@@ -78,6 +82,11 @@ impl Resume {
         if saved.root != self.root {
             return None;
         }
+        self.layouts = saved
+            .layouts
+            .into_iter()
+            .filter(|(_, v)| v.valid() && v.tabs().iter().all(|tab| !tab.temporary()))
+            .collect();
         self.preferences = saved.preferences.checked();
         split.ratio = saved.ratio.clamp(0.15, 0.85);
         for (key, (text, range)) in saved.drafts {
@@ -89,6 +98,7 @@ impl Resume {
     }
     pub fn save(&self, book: &Book, split: Split) -> io::Result<()> {
         let saved = Saved {
+            layouts: self.layouts.clone(),
             preferences: self.preferences,
             root: self.root.clone(),
             project: book.parent.clone(),
@@ -142,6 +152,7 @@ mod tests {
     fn drafts_are_private_scoped_and_removed_on_send() {
         let path = std::env::temp_dir().join(format!("amazme-draft-{}.json", std::process::id()));
         let mut local = Resume {
+            layouts: BTreeMap::new(),
             preferences: Preferences::default(),
             path,
             root: "test".into(),
@@ -162,7 +173,11 @@ mod tests {
             terminal: 20,
             still: true,
         };
+        let mut layout = amazme_gpui::layout::Layout::default();
+        layout.open(amazme_gpui::layout::Tab::Settings, None, 0.4);
+        local.layouts.insert(old.key(), layout.clone());
         local.save(&old, Split::default()).unwrap();
+        local.layouts.clear();
         local.preferences = Preferences::default();
         assert_eq!(
             fs::metadata(&local.path).unwrap().permissions().mode() & 0o777,
@@ -181,6 +196,7 @@ mod tests {
             (18, 2, 20)
         );
         book.active = id;
+        assert_eq!(local.layouts.get(&book.key()), Some(&layout));
         assert_eq!(book.edit().selection, (2, 2));
         assert_eq!(book.edit().draft, "🙂选区");
         assert!(book.edit().fragment.is_empty());
