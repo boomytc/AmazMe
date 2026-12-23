@@ -62,6 +62,20 @@ async function has({ t }: BackupWorld, session: SessionId): Promise<boolean> {
 	return (await t.host.get(BackupStore, {}, context)).has({ session }, context);
 }
 
+/** Removes the workspace and waits for its asynchronous backup cleanup. */
+async function removeBackedUpSession(world: BackupWorld, session: SessionId): Promise<void> {
+	const folder = join(world.folder, session);
+	assert.equal(existsSync(folder), true);
+	assert.equal(await has(world, session), true);
+	await (await thingsStore(world.t.host, context)).removeWorkspace({ workspace: session }, context);
+	// workspaceGone forgets the row last, after deleting the folder and closing the target.
+	await eventually(
+		() => has(world, session),
+		(row) => !row,
+	);
+	assert.equal(existsSync(folder), false);
+}
+
 /** How many sessions the owner's overview counts as synced. */
 function synced(world: BackupWorld): Promise<number> {
 	return asOwner(world, async (backup) => backup.counts.value.synced);
@@ -76,15 +90,7 @@ describe("a deleted session's backup", () => {
 	it("goes from the target when the session is removed, then its rows; another session keeps everything", async () => {
 		await withBackedUp(async (world, [one, two]) => {
 			assert.equal(await synced(world), 2);
-			await (await thingsStore(world.t.host, context)).removeWorkspace({ workspace: one }, context);
-			await eventually(
-				() => existsSync(join(world.folder, one)),
-				(there) => !there,
-			);
-			await eventually(
-				() => has(world, one),
-				(row) => !row,
-			);
+			await removeBackedUpSession(world, one);
 			assert.equal(existsSync(join(world.folder, two)), true);
 			assert.equal(await has(world, two), true);
 			assert.equal(await synced(world), 1);
@@ -105,12 +111,7 @@ describe("a deleted session's backup", () => {
 				},
 			);
 			await mkdir(join(world.folder, session, "slots"), { recursive: true });
-			await (await thingsStore(world.t.host, context)).removeWorkspace({ workspace: session }, context);
-			await eventually(
-				() => existsSync(join(world.folder, session)),
-				(there) => !there,
-			);
-			assert.equal(await has(world, session), false);
+			await removeBackedUpSession(world, session);
 		});
 	});
 
