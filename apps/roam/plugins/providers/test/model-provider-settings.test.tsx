@@ -37,6 +37,7 @@ import {
 	NO_CONFIG,
 	type PromptCache,
 	type PromptCacheTier,
+	type TypedModelInfo,
 } from "../contract.ts";
 import { messages } from "../messages.ts";
 import { ModelRows } from "../model-rows.ts";
@@ -46,6 +47,7 @@ import { own } from "./own-ids.ts";
 function configStandIn(answer: (method: string, args: unknown, context: Context) => Promise<never>) {
 	return {
 		problem: constant(null),
+		typedModels: constant([]),
 		config: () => constant(NO_CONFIG_VIEW),
 		model: (args: unknown, ctx: Context) => answer("model", args, ctx),
 		setConnection: (args: unknown, ctx: Context) => answer("setConnection", args, ctx),
@@ -126,6 +128,7 @@ const model = (name: string): ModelInfo => ({
 describe("a Radius model provider", () => {
 	let page: PageStandIns;
 	const models = standInRows("models", ModelRows, [model("a")]);
+	const typed = standInValue<TypedModelInfo[]>([]);
 	/** Its `info`: signed in, its models listed (a case says they can't be). */
 	const info = standInValue<ModelProviderInfo>({
 		providerType: own.providerType("radius"),
@@ -136,6 +139,7 @@ describe("a Radius model provider", () => {
 	});
 
 	beforeEach(async () => {
+		typed.set([]);
 		info.set({ ...info.value, catalog: { kind: "listed" } });
 		page = await pageStandIns(
 			{
@@ -163,6 +167,7 @@ describe("a Radius model provider", () => {
 						promptCache: constant(DEFAULT_PROMPT_CACHE),
 						setPromptCache: (args, ctx) => answer("setPromptCache", args, ctx),
 						...configStandIn(answer),
+						typedModels: typed.watch(self),
 					})),
 				],
 			},
@@ -176,13 +181,13 @@ describe("a Radius model provider", () => {
 		page.render(<Provider thing={personal} />);
 		await page.screen.findByText("Signed in · subscription");
 		await page.screen.findByText("Sign in again (Finish)");
-		await page.screen.findByText("Models");
+		await page.screen.findByText("Chat models");
 		assert.deepEqual(page.errors, []);
 	});
 
 	it("says why its models can't be listed while so", async () => {
 		page.render(<Provider thing={personal} />);
-		await page.screen.findByText("Models");
+		await page.screen.findByText("Chat models");
 		info.set({
 			...info.value,
 			catalog: { kind: "failed", message: messages.message("modelsUnlisted"), details: "its module won't load" },
@@ -199,9 +204,53 @@ describe("a Radius model provider", () => {
 		models.set([model("a")]);
 		page.render(<Provider thing={personal} />);
 		const count = () => document.querySelector("[data-providers-models-open]")?.textContent ?? "";
-		await waitFor(() => assert.match(count(), /Models\s*1$/));
+		await waitFor(() => assert.match(count(), /Chat models\s*1$/));
 		models.set([model("a"), model("b")]);
-		await waitFor(() => assert.match(count(), /Models\s*2$/));
+		await waitFor(() => assert.match(count(), /Chat models\s*2$/));
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("keeps the three counts and searchable read-only lists separate across catalog updates", async () => {
+		const jev: TypedModelInfo = { type: "classifier", model: own.model("jev-latest"), name: "Jev", input: ["text"] };
+		const images = Array.from(
+			{ length: 12 },
+			(_, i): TypedModelInfo => ({
+				type: "image",
+				model: own.model(`draw-${i}`),
+				name: `Canvas ${i}`,
+				input: ["text"],
+				output: ["image"],
+			}),
+		);
+		models.set([model("chat")]);
+		typed.set([...images, jev]);
+		page.render(<Provider thing={personal} />);
+		await page.screen.findByText("Chat models");
+		const count = (selector: string) => document.querySelector(selector)?.textContent ?? "";
+		assert.match(count("[data-providers-models-open]"), /Chat models\s*1$/);
+		assert.match(count('[data-providers-typed-models="classifier"]'), /Decision models\s*1$/);
+		assert.match(count('[data-providers-typed-models="image"]'), /Image models\s*12$/);
+		await page.user.click(page.screen.getByText("Image models"));
+		await page.user.type(await page.screen.findByLabelText("Search models"), "draw-11");
+		page.screen.getByText("Canvas 11");
+		assert.equal(document.querySelectorAll("[data-providers-model]").length, 1);
+		page.back();
+		await waitFor(() => assert.ok(document.querySelector("[data-providers-models-sheet]") === null));
+		models.set([]);
+		typed.set([jev]);
+		await waitFor(() => assert.match(count('[data-providers-typed-models="image"]'), /Image models\s*0$/));
+		await waitFor(() => assert.match(count("[data-providers-models-open]"), /Chat models\s*0$/));
+		await page.user.click(page.screen.getByText("Decision models"));
+		await page.screen.findByText("jev-latest");
+		const row = document.querySelector('[data-providers-model="jev-latest"]');
+		assert.ok(row);
+		assert.ok(row.textContent?.includes("Jev"));
+		assert.ok(row.closest("button") === null);
+		assert.equal(document.querySelectorAll("[data-providers-model]").length, 1);
+		typed.set(images);
+		await page.screen.findByText("No models found.");
+		assert.ok(page.screen.queryByText("No models for this account.") === null);
+		assert.deepEqual(page.log.calls, []);
 		assert.deepEqual(page.errors, []);
 	});
 

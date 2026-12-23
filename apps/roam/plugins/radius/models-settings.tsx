@@ -28,7 +28,7 @@ import styles from "./settings.module.css";
 export const STATUS_READ = ["info"] as const;
 
 /** What the Settings part reads: also its models, when they were refreshed and its prompt cache settings. */
-export const SETTINGS_READ = ["info", "models", "modelsRefreshedAt", "promptCache"] as const;
+export const SETTINGS_READ = ["info", "models", "typedModels", "modelsRefreshedAt", "promptCache"] as const;
 
 /** The status line: see the file's head. */
 export function RadiusModelsStatus({ held }: ThingSettingsProps<typeof RadiusModels, typeof STATUS_READ>) {
@@ -54,7 +54,7 @@ export function RadiusModelsSettings({
 	return (
 		<Stack align="stretch" gap="small">
 			<RowList data={{ "data-radius-models-settings": "" }}>
-				<ModelsRow models={models.rows} providerName={info.providerName} />
+				<ModelsRow models={models.rows} typedModels={held.data.typedModels} providerName={info.providerName} />
 				<ModelsRefreshedRow
 					refresh={
 						refresh === undefined

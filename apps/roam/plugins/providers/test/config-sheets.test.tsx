@@ -116,6 +116,7 @@ function members(
 	return {
 		info: constant(info(name)),
 		models: watched.models,
+		typedModels: constant([]),
 		source: watched.source,
 		modelsRefreshedAt: constant({ kind: "none" as const }),
 		promptCache: constant(DEFAULT_PROMPT_CACHE),
@@ -360,7 +361,11 @@ describe("built-in Settings registrations", () => {
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-finished-sign-in]").length, variants.length));
 		for (const { thing, provider } of variants) {
 			const rows = await shown(`[data-variant="${thing}"]`);
-			assert.match(rows.textContent ?? "", /Sign-in required.*Models.*Sign in again/, provider.name);
+			assert.match(
+				rows.textContent ?? "",
+				/Sign-in required.*Chat models.*Image models.*Decision models.*Sign in again/,
+				provider.name,
+			);
 			assert.equal(
 				rows.querySelector("[data-providers-refresh-models]") !== null,
 				provider.providerType !== "radius",
@@ -413,7 +418,7 @@ describe("a provider's configuration", () => {
 	it("shows nothing of it without Configure", async () => {
 		const p = await opened(["read", "manage"]);
 		p.render(<Provider thing={proxy} />);
-		await p.screen.findByText("Models");
+		await p.screen.findByText("Chat models");
 		assert.ok(document.querySelector("[data-providers-config]") === null, "no configuration rows");
 		assert.deepEqual(p.errors, []);
 	});

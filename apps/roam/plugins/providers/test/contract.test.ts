@@ -1,9 +1,9 @@
 // The model provider interface and its built-in kinds (`contract.ts`; target §7): one kind per built-in provider,
 // `pi.providers.<id>`, each implementing `pi.providers.model-provider` with the interface's members and
 // ticks (`info`, `models`, `modelsRefreshedAt` and `promptCache` plain; Use for agents giving `authorize`, Manage for
-// people giving `signInAgain`, `refreshModels` and `setPromptCache`), its own plain `source` and `problem`, and its
+// people giving `signInAgain`, `refreshModels` and `setPromptCache`), its own plain `source`, `problem` and `typedModels`, and its
 // configuration (Configure, Admin's for all, giving `config`, `model` and the setters; Sign in, Admin's for people,
-// giving `signInAt`), all at version 2, made by people with the make input `{ attempt? }`. The compatible kind has the
+// giving `signInAt`), version 3 on the version 2 interface, made by people with the make input `{ attempt? }`. The compatible kind has the
 // same members and ticks. The provider and sign-in ids have their
 // own brands, so another plugin's id of the same noun (backup's device id) never passes for one of them.
 
@@ -30,15 +30,17 @@ describe("the built-in kinds", () => {
 		assert.ok(builtInModelProviders().every(({ name }) => name !== ModelProvider.name));
 	});
 
-	it("each implements the interface with its members and ticks, its own plain source and problem and its configuration, made by people from Editor", () => {
+	it("each implements the interface with its members and ticks, its typed models and its configuration, made by people from Editor", () => {
 		for (const Kind of builtInModelProviders()) {
 			assert.equal(Kind.info.interface?.name, ModelProvider.name);
 			assert.equal(Kind.info.interface?.version, 2);
-			assert.equal(Kind.contract.version, 2);
+			assert.equal(Kind.contract.version, 3);
 			assert.deepEqual(Kind.info.make, { atLeast: { people: "editor", agents: "editor" }, for: "people" });
 			const face = memberNames(ModelProvider.contract);
 			const own = memberNames(Kind.contract);
-			assert.deepEqual(own.state.toSorted(), [...face.state, "source", "problem", "config"].toSorted());
+			const previous = [...face.state, "source", "problem", "config"].toSorted();
+			assert.deepEqual(memberNames(Kind.info.versions[0]!.contract).state.toSorted(), previous);
+			assert.deepEqual(own.state.toSorted(), [...previous, "typedModels"].toSorted());
 			assert.deepEqual(
 				own.methods.toSorted(),
 				[
@@ -77,7 +79,11 @@ describe("the built-in kinds", () => {
 		const Anthropic = builtInModelProviders().find(({ name }) => name === "pi.providers.anthropic")!;
 		assert.equal(CompatibleKind.name, "pi.providers.compatible");
 		assert.equal(CompatibleKind.info.interface?.version, 2);
-		assert.equal(CompatibleKind.contract.version, 2);
+		assert.equal(CompatibleKind.contract.version, 3);
+		assert.deepEqual(
+			CompatibleKind.info.versions.map(({ contract }) => contract.version),
+			[2, 3],
+		);
 		const own = memberNames(CompatibleKind.contract);
 		const builtIn = memberNames(Anthropic.contract);
 		assert.deepEqual(

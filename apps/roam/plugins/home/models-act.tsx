@@ -3,9 +3,23 @@
 // model providers), and Radius's rows under it while the Pi is signed in to Radius. Its rows are Home's value rows, the
 // provider choice's rows (value-rows.module.css).
 
-import type { ThingId, WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { ModelProvider, type ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import { AddThing, ChevronRightIcon, KeyIcon, SettingsIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import type { WorkspaceId } from "@earendil-works/pi-roam/v1";
+import {
+	type BuiltInModelProvider,
+	builtInModelProviders,
+	CompatibleKind,
+	ModelProvider,
+	type ProviderRows,
+} from "@earendil-works/pi-roam/v1/providers";
+import { RadiusModels } from "@earendil-works/pi-roam/v1/radius";
+import {
+	AddThing,
+	ChevronRightIcon,
+	KeyIcon,
+	SettingsIcon,
+	useHeld,
+	useMessages,
+} from "@earendil-works/pi-roam/v1/web";
 import { firstOffered, shownChoice, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useId, useState } from "react";
 import { useChosenModel, useMakesProviders } from "./defaults-act.tsx";
@@ -99,11 +113,18 @@ export function ProviderList({
 	const offered = useSessionModels(pi, "new");
 	const models = offered.kind === "ready" ? offered.rows : undefined;
 	// A provider can be missing while it joins or if access is refused. Only an answered list can be empty.
-	const summary = (provider: ThingId) => {
+	const summary = (provider: GlobalThing) => {
 		if (offered.kind === "loading") return t("loadingModels");
-		const count = models?.find((row) => row.provider === provider)?.models.length;
+		const count = models?.find((row) => row.provider === provider.thing)?.models.length;
 		if (count === undefined) return t("modelsUnavailable");
-		return count === 0 ? t("noModels") : t("modelsCount", count);
+		const Kind =
+			provider.kind === RadiusModels.name
+				? RadiusModels
+				: provider.kind === CompatibleKind.name
+					? CompatibleKind
+					: builtInModelProviders().find((kind) => kind.name === provider.kind);
+		if (Kind === undefined) return count === 0 ? t("noModels") : t("modelsCount", count);
+		return <ModelCounts Kind={Kind} pi={pi} provider={provider} chat={count} />;
 	};
 	return providers.map((provider) => (
 		<div className={rows.row} data-home-provider={provider.thing} key={provider.thing}>
@@ -112,10 +133,38 @@ export function ProviderList({
 			</span>
 			<span className={rows.key}>
 				{provider.name}
-				<span className={rows.detail}>{summary(provider.thing)}</span>
+				<span className={rows.detail}>{summary(provider)}</span>
 			</span>
 		</div>
 	));
+}
+
+const TYPED = ["typedModels"] as const;
+
+/** Home also counts tool models, while Session defaults and the picker keep their chat-only rows. */
+function ModelCounts({
+	Kind,
+	pi,
+	provider,
+	chat,
+}: {
+	readonly Kind: BuiltInModelProvider | typeof CompatibleKind | typeof RadiusModels;
+	readonly pi: WorkspaceId;
+	readonly provider: GlobalThing;
+	readonly chat: number;
+}) {
+	const { t } = useMessages(messages);
+	const hold = useHeld(Kind.contract, { workspace: pi, thing: provider.thing }, TYPED);
+	if (hold.kind === "loading") return t("loadingModels");
+	if (hold.kind !== "ready") return chat > 0 ? t("chatModelsCount", chat) : t("modelsUnavailable");
+	const { typedModels } = hold.held.data;
+	const images = typedModels.filter((model) => model.type === "image").length;
+	const decisions = typedModels.filter((model) => model.type === "classifier").length;
+	const counts = [];
+	if (chat) counts.push(t("chatModelsCount", chat));
+	if (images) counts.push(t("imageModelsCount", images));
+	if (decisions) counts.push(t("decisionModelsCount", decisions));
+	return counts.length ? counts.join(" · ") : t("noModels");
 }
 
 /**

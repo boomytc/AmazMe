@@ -79,6 +79,7 @@ export function serveBuiltInKind(
 	thingServer(host, Kind, {
 		// Device policy may restrict making providers (`make`, by the kind's entry or the interface's).
 		policy: { restrict: {} },
+		accepts: { 2: {} },
 		implement: ({ thing: provider, caller, self }) => {
 			const { store, account, members } = providerMembers(provider, caller, type, flow, self);
 			return {
@@ -149,6 +150,8 @@ function providerMembers(
 		info: infoOf(self, row, account.catalog, setup, type),
 		// Read whole: a model list shows every model of its provider.
 		models: self.list("models", account.rows).value,
+		// Settings reads these separately so chat pickers only hold the chat list.
+		typedModels: account.typed,
 		// A thing whose row is gone (removed with it a moment ago) has no source left: its stored one.
 		source: self.derive([row, setup], ([{ rows }, now]) => sourceInfo(rows[0], now)),
 		// The last request's problem while the configuration it met is the one now.
@@ -234,6 +237,7 @@ export function serveCompatibleKind(host: FacetHost<PiRoamPrincipal>): void {
 	thingServer(host, CompatibleKind, {
 		// Device policy may restrict making compatible endpoints (`make`, by the kind's entry or the interface's).
 		policy: { restrict: {} },
+		accepts: { 2: {} },
 		implement: ({ thing: provider, caller, self }) => {
 			const { store, members } = providerMembers(provider, caller, COMPATIBLE, flow, self);
 			return {

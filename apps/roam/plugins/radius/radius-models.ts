@@ -168,6 +168,7 @@ export function serveRadiusModels(host: FacetHost<PiRoamPrincipal>): void {
 		};
 	});
 	thingServer(host, RadiusModels, {
+		accepts: { 2: {} },
 		// Device policy may restrict making the account's models (`make`: only the plugin's server make makes them).
 		policy: { restrict: {} },
 		values: [PromptCacheValue],
@@ -190,6 +191,7 @@ export function serveRadiusModels(host: FacetHost<PiRoamPrincipal>): void {
 				),
 				// Read whole: a model list shows every model of its provider.
 				models: self.list("models", offered.rows).value,
+				typedModels: offered.typed,
 				authorize: async (_args, ctx) => {
 					// A kept row restored while its removal waits isn't usable: the switch off, or a lock on the account
 					// being applied or held closed.

@@ -1,4 +1,4 @@
-// A configurable model provider's models in its Settings, for whoever holds Configure: "Models 16 ›" opens the list
+// A configurable model provider's models in its Settings, for whoever holds Configure: "Chat models 16 ›" opens the list
 // (searched when long), a model opens a drawer or modal with its effective values and, under a value an override changed,
 // the catalog's ("Default: …"). With the configuration writable (`change`), a catalog model's name, context window, max
 // output and reasoning are overridden there, each field reset on its own (`setOverride`, `null` removes it); a custom
@@ -28,7 +28,14 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RouteChoice } from "./config-sheets.tsx";
-import { COMPATIBLE_APIS, type ModelId, type ModelInfo, type ModelView, type ProviderConfigView } from "./contract.ts";
+import {
+	COMPATIBLE_APIS,
+	type ModelId,
+	type ModelInfo,
+	type ModelView,
+	type ProviderConfigView,
+	type TypedModelInfo,
+} from "./contract.ts";
 import { messages } from "./messages.ts";
 import styles from "./model-provider-settings.module.css";
 import { modelSearch } from "./search.ts";
@@ -62,6 +69,54 @@ const FIELDS = [
 
 type Editor = { kind: "model"; model: ModelId } | { kind: "add" };
 
+const CATEGORY_LABEL = { chat: "chatModels", image: "imageModels", classifier: "decisionModels" } as const;
+
+/** A read-only category opens one sheet. The shared ModelsRow component keeps its original label. */
+export function ReadOnlyModelsRow({
+	kind,
+	models,
+	providerName,
+}: {
+	readonly kind?: "chat" | TypedModelInfo["type"];
+	readonly models: readonly (ModelInfo | TypedModelInfo)[];
+	readonly providerName: string;
+}) {
+	const { t } = useMessages(messages);
+	const [expanded, setExpanded] = useState(false);
+	const label = kind === undefined ? t("models") : t(CATEGORY_LABEL[kind]);
+	return (
+		<>
+			<ValueRow
+				data={
+					kind === undefined || kind === "chat"
+						? { "data-providers-models-open": "" }
+						: { "data-providers-typed-models": kind }
+				}
+				label={label}
+				onChoose={models.length === 0 && kind !== undefined ? undefined : () => setExpanded(true)}
+				value={String(models.length)}
+			/>
+			{expanded ? (
+				<RowSheet
+					Icon={NeurologyIcon}
+					title={label}
+					line={providerName}
+					data={{ "data-providers-models-sheet": kind ?? "" }}
+					onClose={() => setExpanded(false)}
+				>
+					{() => (
+						<ModelList
+							models={models}
+							providerName={providerName}
+							empty={t(kind === undefined ? "noModels" : "noneFound")}
+						/>
+					)}
+				</RowSheet>
+			) : null}
+		</>
+	);
+}
+
 /** Keep a browsable list on the Settings page: the first sheet is the only history step in a stack. */
 export function ConfiguredModelsRow({
 	models,
@@ -72,7 +127,7 @@ export function ConfiguredModelsRow({
 }: {
 	readonly models: readonly ModelInfo[];
 	readonly providerName: string;
-	readonly inspect: ModelInspect | undefined;
+	readonly inspect: ModelInspect;
 	readonly change: ModelChange | undefined;
 	readonly route: RouteChoice;
 }) {
@@ -96,41 +151,26 @@ export function ConfiguredModelsRow({
 				: (list.current?.querySelector<HTMLElement>("[data-providers-add-model]") ?? null);
 		setEditor(next);
 	};
-	const overview = (
-		<ValueRow
-			data={{ "data-providers-models-open": "" }}
-			label={t("models")}
-			onChoose={() => setExpanded(true)}
-			value={String(models.length)}
-		/>
-	);
-	if (!expanded) return overview;
-	// A list without any detail or creation steps is already a single task (including managed Radius).
-	if (inspect === undefined)
+	if (!expanded)
 		return (
-			<>
-				{overview}
-				<RowSheet
-					Icon={NeurologyIcon}
-					title={t("models")}
-					line={providerName}
-					data={{ "data-providers-models-sheet": "" }}
-					onClose={() => setExpanded(false)}
-				>
-					{() => <ModelList models={models} providerName={providerName} />}
-				</RowSheet>
-			</>
+			<ValueRow
+				data={{ "data-providers-models-open": "" }}
+				label={t("chatModels")}
+				onChoose={models.length === 0 && change === undefined ? undefined : () => setExpanded(true)}
+				value={String(models.length)}
+			/>
 		);
 	return (
 		<>
 			<ActionRow
 				Icon={ExpandLessIcon}
-				label={t("hideModels")}
+				label={`${t("chatModels")} (${models.length})`}
 				data={{ "data-providers-models-hide": "" }}
 				onChoose={() => setExpanded(false)}
 			/>
 			<li className={styles.models} ref={list} tabIndex={-1} data-providers-models-list="">
 				<ModelList
+					empty={t("noChatModels")}
 					models={models}
 					providerName={providerName}
 					onChoose={(model) => open({ kind: "model", model })}
@@ -166,7 +206,7 @@ export function ConfiguredModelsRow({
 									data-providers-models-back
 									onClick={close}
 								>
-									{t("models")}
+									{t("chatModels")}
 								</Button>
 							</div>
 							{editor.kind === "model" ? (
@@ -183,12 +223,14 @@ export function ConfiguredModelsRow({
 }
 
 /** The account's models, searched by name when the list is long; each a row, chosen with `onChoose` when given. */
-export function ModelList({
+function ModelList({
+	empty,
 	models,
 	providerName,
 	onChoose,
 }: {
-	readonly models: readonly ModelInfo[];
+	readonly empty: string;
+	readonly models: readonly (ModelInfo | TypedModelInfo)[];
 	readonly providerName: string;
 	readonly onChoose?: (model: ModelInfo["model"]) => void;
 }) {
@@ -207,15 +249,16 @@ export function ModelList({
 					value={query}
 				/>
 			) : null}
-			{models.length === 0 ? <Text>{t("noModels")}</Text> : null}
+			{models.length === 0 ? <Text>{empty}</Text> : null}
 			{models.length > 0 && shown.length === 0 ? <Text>{t("noneFound")}</Text> : null}
 			<RowList>
-				{shown.map(({ model, name }) => (
+				{shown.map((item) => (
 					<ValueRow
-						data={{ "data-providers-model": model }}
-						key={model}
-						label={name}
-						onChoose={onChoose === undefined ? undefined : () => onChoose(model)}
+						data={{ "data-providers-model": item.model }}
+						key={item.model}
+						label={item.name}
+						description={"type" in item && item.model !== item.name ? item.model : undefined}
+						onChoose={onChoose === undefined ? undefined : () => onChoose(item.model)}
 					/>
 				))}
 			</RowList>

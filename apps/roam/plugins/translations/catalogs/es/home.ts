@@ -70,6 +70,11 @@ export const catalog = {
 		modelsUnavailable: "Modelos no disponibles",
 		noModels: "No hay modelos disponibles",
 		modelsCount: (count: number) => (count === 1 ? "1 modelo" : `${formatNumber(count)} modelos`),
+		chatModelsCount: (count: number) => (count === 1 ? "1 modelo de chat" : `${formatNumber(count)} modelos de chat`),
+		imageModelsCount: (count: number) =>
+			count === 1 ? "1 modelo de imagen" : `${formatNumber(count)} modelos de imagen`,
+		decisionModelsCount: (count: number) =>
+			count === 1 ? "1 modelo de decisión" : `${formatNumber(count)} modelos de decisión`,
 		addProvider: "Añadir proveedor",
 		addMoreProviders: "Añadir más proveedores",
 		backToModels: "Volver a Modelos",

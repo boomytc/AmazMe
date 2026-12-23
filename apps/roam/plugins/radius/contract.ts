@@ -25,7 +25,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { AttemptId } from "@earendil-works/pi-roam/v1/auth";
 import { Machine } from "@earendil-works/pi-roam/v1/environments";
-import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
+import { ModelProvider, TypedModelInfo } from "@earendil-works/pi-roam/v1/providers";
 import { messages } from "./messages.ts";
 import { radiusPlugin } from "./plugin.ts";
 
@@ -328,9 +328,11 @@ export const RadiusMachineId = str<RadiusMachineId>();
  * usable sign-in), and `refreshModels` fetching it now (refused without a usable sign-in); its prompt cache settings,
  * kept as a thing value (Radius serves Anthropic's models). It can be moved and shared as any model provider.
  */
-export const RadiusModels = radiusPlugin.thing("models", {
-	implements: ModelProvider,
-	version: 2,
-	ticks: {},
-	input: obj({}),
-});
+export const RadiusModels = radiusPlugin
+	.thing("models", {
+		implements: ModelProvider,
+		version: 2,
+		ticks: {},
+		input: obj({}),
+	})
+	.evolve((e) => e.addState("typedModels", arr(TypedModelInfo)));

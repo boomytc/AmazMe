@@ -25,6 +25,7 @@ import {
 	type ProviderId,
 	type ProviderRows,
 	SessionModels,
+	type TypedModelInfo,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { modelOffer } from "./model-offer.ts";
@@ -175,13 +176,14 @@ export type ThinkingChoicesProps = {
  */
 export const ThinkingChoices = providersWeb.component<ThinkingChoicesProps>("thinking-choices");
 
-/** What `ModelsRow` takes: a model provider's models (its `models` list's rows) and its provider's name. */
-export type ModelsRowProps = { readonly models: readonly ModelInfo[]; readonly providerName: string };
+/** Supplying `typedModels` shows all three categories. Existing chat-only callers keep the single Models row. */
+export type ModelsRowProps = {
+	readonly models: readonly ModelInfo[];
+	readonly typedModels?: readonly TypedModelInfo[];
+	readonly providerName: string;
+};
 
-/**
- * A model provider's models in its Settings part, as the built-in kinds show them: one row, "Models 16 ›", opening the
- * list in a sheet (searched by name when it is long). A row: placed in a `RowList`; any model provider kind's.
- */
+/** A model provider's read-only model lists in a Settings `RowList`, searchable when long. */
 export const ModelsRow = providersWeb.component<ModelsRowProps>("models-row");
 
 /**

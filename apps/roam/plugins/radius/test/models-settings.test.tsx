@@ -113,6 +113,7 @@ async function opened(ticks: readonly string[]): Promise<PageStandIns> {
 				standIn(RadiusModels, ({ self, answer }) => ({
 					info: info.watch(self),
 					models: rows.list(self, "models").value,
+					typedModels: constant([]),
 					modelsRefreshedAt: refreshedAt.watch(self),
 					authorize: (args, ctx) => answer("authorize", args, ctx),
 					signInAgain: (args, ctx) => answer("signInAgain", args, ctx),
@@ -158,7 +159,7 @@ describe("Radius's models' Settings face", () => {
 		await page.screen.findByText("Signed in through Global → Radius connection");
 		const open = await page.screen.findByRole("link", { name: "Open Global → Radius connection" });
 		assert.equal(open.getAttribute("href"), `/at/w/${pi}/t/${account}/settings`);
-		await page.screen.findByText("Models");
+		await page.screen.findByText("Chat models");
 		assert.ok(page.screen.queryByText("Sign in again") === null);
 		assert.deepEqual(page.errors, []);
 	});
@@ -169,13 +170,15 @@ describe("Radius's models' Settings face", () => {
 		page.behavior.setTicks(account, []);
 		await waitFor(() => assert.ok(page.screen.queryByText("Open Global → Radius connection") === null));
 		page.screen.getByText("Signed in through Global → Radius connection");
-		page.screen.getByText("Models");
+		page.screen.getByText("Chat models");
+		page.screen.getByText("Image models");
+		page.screen.getByText("Decision models");
 		assert.deepEqual(page.errors, []);
 	});
 
 	it("says why Radius's models can't be listed while so", async () => {
 		page.render(<Provider />);
-		await page.screen.findByText("Models");
+		await page.screen.findByText("Chat models");
 		info.set({
 			...SIGNED_IN,
 			catalog: {

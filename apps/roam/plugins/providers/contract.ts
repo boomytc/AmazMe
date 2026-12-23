@@ -386,6 +386,27 @@ const ReplaceConfigArgs = obj({ config: map(unknown()), revision: ConfigRevision
 /** `signInAt`'s argument: the caller's finished sign-in, for the route of the configuration at `revision`. */
 const SignInAtArgs = obj({ attempt: AttemptId, revision: ConfigRevision });
 
+/** The types of models beside chat models a provider may offer: image generation and structured classifiers. */
+export const TypedModelType = oneOf("image", "classifier");
+
+/** A type of models beside chat models (see `TypedModelType`). */
+export type TypedModelType = Static<typeof TypedModelType>;
+
+/**
+ * One image or classifier model as a model provider offers it: its type, id and name, and what it takes and gives
+ * (`input`: pi-ai's input modalities, `text` and `image`; `output`, an image model's: `image`, perhaps `text`).
+ */
+export const TypedModelInfo = obj({
+	type: TypedModelType,
+	model: ModelId,
+	name: str(),
+	input: arr(str()),
+	output: opt(arr(str())),
+});
+
+/** One image or classifier model as a model provider offers it (see `TypedModelInfo`). */
+export type TypedModelInfo = Static<typeof TypedModelInfo>;
+
 /**
  * A configurable model provider's state, methods and ticks (the built-in kinds' and the compatible kind's):
  * Configure (Admin's, for all: its maker, owners, agents a person gave Admin) gives `config`, `model` and the setters;
@@ -423,16 +444,18 @@ const CONFIG_TICKS = {
  * sign-in is optional for a provider kept from a file.
  */
 export function builtInModelProvider(providerType: string) {
-	return providersPlugin.thing(providerType, {
-		implements: ModelProvider,
-		version: 2,
-		// A person signs in; an agent asks.
-		make: { atLeast: editor, for: "people" },
-		state: { source: LoginSourceInfo, problem: RequestProblem, ...CONFIG_STATE },
-		methods: CONFIG_METHODS,
-		ticks: CONFIG_TICKS,
-		input: ModelProviderInput,
-	});
+	return providersPlugin
+		.thing(providerType, {
+			implements: ModelProvider,
+			version: 2,
+			// A person signs in; an agent asks.
+			make: { atLeast: editor, for: "people" },
+			state: { source: LoginSourceInfo, problem: RequestProblem, ...CONFIG_STATE },
+			methods: CONFIG_METHODS,
+			ticks: CONFIG_TICKS,
+			input: ModelProviderInput,
+		})
+		.evolve((e) => e.addState("typedModels", arr(TypedModelInfo)));
 }
 
 /** A built-in model provider kind (`builtInModelProvider`'s). */
@@ -458,18 +481,20 @@ let allBuiltInKinds: readonly BuiltInModelProvider[] | undefined;
  * connection (`api`, `baseUrl`, an http(s) address checked on the server) and a finished sign-in of its own flow (one
  * method, a typed key); one kept from models.json passes neither.
  */
-export const CompatibleKind = providersPlugin.thing("compatible", {
-	implements: ModelProvider,
-	version: 2,
-	make: { atLeast: editor, for: "people" },
-	state: { source: LoginSourceInfo, problem: RequestProblem, ...CONFIG_STATE },
-	methods: CONFIG_METHODS,
-	ticks: CONFIG_TICKS,
-	input: obj({
-		connection: opt(obj({ api: CompatibleApi, baseUrl: str({ min: 1, max: 2000 }) })),
-		attempt: opt(AttemptId),
-	}),
-});
+export const CompatibleKind = providersPlugin
+	.thing("compatible", {
+		implements: ModelProvider,
+		version: 2,
+		make: { atLeast: editor, for: "people" },
+		state: { source: LoginSourceInfo, problem: RequestProblem, ...CONFIG_STATE },
+		methods: CONFIG_METHODS,
+		ticks: CONFIG_TICKS,
+		input: obj({
+			connection: opt(obj({ api: CompatibleApi, baseUrl: str({ min: 1, max: 2000 }) })),
+			attempt: opt(AttemptId),
+		}),
+	})
+	.evolve((e) => e.addState("typedModels", arr(TypedModelInfo)));
 
 /**
  * The model provider kind of built-in provider `providerType` (its entry of `builtInModelProviders()`, named
@@ -496,27 +521,6 @@ export const ProviderRows = obj({ provider: ProviderId, name: str(), providerNam
 
 /** One model provider's models as a picker lists them (see `ProviderRows`). */
 export type ProviderRows = Static<typeof ProviderRows>;
-
-/** The types of models beside chat models a provider may offer: image generation and structured classifiers. */
-export const TypedModelType = oneOf("image", "classifier");
-
-/** A type of models beside chat models (see `TypedModelType`). */
-export type TypedModelType = Static<typeof TypedModelType>;
-
-/**
- * One image or classifier model as a model provider offers it: its type, id and name, and what it takes and gives
- * (`input`: pi-ai's input modalities, `text` and `image`; `output`, an image model's: `image`, perhaps `text`).
- */
-export const TypedModelInfo = obj({
-	type: TypedModelType,
-	model: ModelId,
-	name: str(),
-	input: arr(str()),
-	output: opt(arr(str())),
-});
-
-/** One image or classifier model as a model provider offers it (see `TypedModelInfo`). */
-export type TypedModelInfo = Static<typeof TypedModelInfo>;
 
 /**
  * One model provider's image or classifier models, as `SessionModels.typed` answers them: the model provider, its

@@ -132,8 +132,10 @@ describe("the gateway's list", () => {
 		await w.holdingModels(async (ref, ctx) => {
 			await lists(ref, ["org-alpha"], ctx);
 			const definitions = (await w.t.host.registry(ModelDefinitions, ctx)).value.get(RadiusModels.name)!.value;
+			const typed = await definitions.typed!(provider(), ctx);
+			assert.deepEqual(ref.typedModels.value, typed);
 			assert.deepEqual(
-				(await definitions.typed!(provider(), ctx)).map(({ type, model }) => ({ type, model })),
+				typed.map(({ type, model }) => ({ type, model })),
 				[
 					{ type: "classifier", model: "org-judge" },
 					{ type: "image", model: "org-draw" },

@@ -13,7 +13,7 @@ export const catalog = {
 		tickUse: "Utiliser les outils activés",
 		tickEdit: "Activer et désactiver des outils",
 		toolsNote:
-			"Les agents utilisent les modèles d’image et de classification disponibles auprès de vos fournisseurs de modèles.",
+			"Les agents utilisent les modèles d’image et de décision disponibles auprès de vos fournisseurs de modèles.",
 		toolClassifiers: "Classer du texte et des images",
 		toolClassifiersLine: "Renvoie une étiquette, un score ou une réponse par oui ou non.",
 		toolImages: "Générer des images",
@@ -28,10 +28,10 @@ export const catalog = {
 		cardGeneratedNothing: "Images générées",
 		itemGenerated: "Générée",
 		cardListingImage: "Récupération des modèles d’image",
-		cardListingClassifier: "Récupération des modèles de classification",
+		cardListingClassifier: "Récupération des modèles de décision",
 		cardListingNothing: "Récupération des modèles",
 		cardListedImage: "Modèles d’image listés",
-		cardListedClassifier: "Modèles de classification listés",
+		cardListedClassifier: "Modèles de décision listés",
 		cardListedNothing: "Modèles listés",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

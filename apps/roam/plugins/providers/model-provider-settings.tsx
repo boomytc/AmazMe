@@ -3,7 +3,7 @@
 // (shown where its models have prompt cache tiers); with Configure, its key and configuration under "Connection"
 // (`config-sheets.tsx`). Refresh models, Sign in again and the prompt cache settings' changes only with Manage, never
 // where the part is shown read-only; the configuration read only also for a kept provider (its file's). The status
-// line says what the last request met resolving its key or a header. "Models 16 ›" with its sheet (`ModelsRow`) and
+// line says what the last request met resolving its key or a header. The model lists (`ModelsRow`) and
 // "Models last refreshed" with Refresh models (`ModelsRefreshedRow`) are also any model provider kind's
 // (`/v1/web/providers`).
 
@@ -26,12 +26,12 @@ import {
 import { SignInForm } from "@earendil-works/pi-roam/v1/web/auth";
 import type { ComponentType } from "react";
 import { ConfigRows } from "./config-sheets.tsx";
-import { type CompatibleKind, NO_CONFIG, type ProviderConfigView } from "./contract.ts";
+import { type CompatibleKind, NO_CONFIG, type ProviderConfigView, type TypedModelInfo } from "./contract.ts";
 import type { ModelsRefreshedRowProps, ModelsRowProps } from "./contract.web.ts";
 import { KeyRow } from "./key-sheet.tsx";
 import { messages } from "./messages.ts";
 import styles from "./model-provider-settings.module.css";
-import { ConfiguredModelsRow } from "./model-sheet.tsx";
+import { ConfiguredModelsRow, ReadOnlyModelsRow } from "./model-sheet.tsx";
 import { type BuiltInModelProvider, problemMessage } from "./own.ts";
 import { PromptCacheSettingsView } from "./prompt-cache-settings.tsx";
 
@@ -39,7 +39,7 @@ import { PromptCacheSettingsView } from "./prompt-cache-settings.tsx";
  * The Settings part shows the provider's models, when they were refreshed, Sign in again and Refresh (its provider's
  * name: the sign-in's), and its prompt cache settings.
  */
-export const SETTINGS_READ = ["info", "models", "modelsRefreshedAt", "promptCache", "source"] as const;
+export const SETTINGS_READ = ["info", "models", "typedModels", "modelsRefreshedAt", "promptCache", "source"] as const;
 
 /** The status line shows its sign-in status and how it signed in, and the last request's problem. */
 export const STATUS_READ = ["info", "problem"] as const;
@@ -116,7 +116,7 @@ function ModelProviderSettings({
 	readonly kept: boolean;
 }) {
 	const { t } = useMessages(messages);
-	const { info, models, modelsRefreshedAt: refreshed } = held.data;
+	const { info, models, typedModels, modelsRefreshedAt: refreshed } = held.data;
 	// The personal gateway's sign-in supplies the route; the server refuses address and model API edits.
 	const route = compatible ? "compatible" : info.providerType === "radius" ? "fixed" : "built-in";
 	const text = useMessageText();
@@ -134,7 +134,7 @@ function ModelProviderSettings({
 		<div className={styles.settings} data-providers-settings="">
 			<RowList>
 				{held.can.configure === undefined ? (
-					<ModelsRowView models={models.rows} providerName={info.providerName} />
+					<ReadOnlyModelsRow kind="chat" models={models.rows} providerName={info.providerName} />
 				) : (
 					<ConfiguredModelsRow
 						change={configure}
@@ -144,6 +144,7 @@ function ModelProviderSettings({
 						providerName={info.providerName}
 					/>
 				)}
+				<TypedModelRows models={typedModels} providerName={info.providerName} />
 				<ModelsRefreshedRowView
 					refresh={
 						refresh === undefined
@@ -271,7 +272,31 @@ export function ModelsRefreshedRowView({ refreshedAt, refresh }: ModelsRefreshed
 	);
 }
 
-/** "Models 16 ›", opening the list in a sheet: see `ModelsRow`. */
-export function ModelsRowView(props: ModelsRowProps) {
-	return <ConfiguredModelsRow {...props} route="fixed" inspect={undefined} change={undefined} />;
+/** Settings lists the same read-only image and decision models for configured and managed providers. */
+function TypedModelRows({
+	models,
+	providerName,
+}: {
+	readonly models: readonly TypedModelInfo[];
+	readonly providerName: string;
+}) {
+	return (["image", "classifier"] as const).map((kind) => (
+		<ReadOnlyModelsRow
+			key={kind}
+			kind={kind}
+			models={models.filter((model) => model.type === kind)}
+			providerName={providerName}
+		/>
+	));
+}
+
+/** Read-only Settings rows for other model provider kinds. */
+export function ModelsRowView({ typedModels, ...chat }: ModelsRowProps) {
+	if (typedModels === undefined) return <ReadOnlyModelsRow {...chat} />;
+	return (
+		<>
+			<ReadOnlyModelsRow kind="chat" {...chat} />
+			<TypedModelRows models={typedModels} providerName={chat.providerName} />
+		</>
+	);
 }

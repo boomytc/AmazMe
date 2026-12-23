@@ -34,10 +34,10 @@ function providerWords(row: Pick<ProviderRows, "name" | "providerName">): string
  * One provider's `models` (its provider named `providerName`) as a search takes them: each model's words folded once,
  * then `filter(query)` per query.
  */
-export function modelSearch(
-	models: readonly ModelInfo[],
+export function modelSearch<M extends Pick<ModelInfo, "model" | "name">>(
+	models: readonly M[],
 	providerName: string,
-): { readonly filter: (query: string) => readonly ModelInfo[] } {
+): { readonly filter: (query: string) => readonly M[] } {
 	const provider = searchWords(providerName);
 	const folded = models.map((info) => ({ info, name: searchWords(info.name), id: searchWords(info.model) }));
 	return {
