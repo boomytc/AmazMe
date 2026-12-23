@@ -19,13 +19,7 @@ import {
 import { ConversationKey, Location, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { rewindPlugin } from "./plugin.ts";
 
-export const messages = rewindPlugin.messages({
-	en: {
-		commandTitle: "Rewind / Branches…",
-		commandSearchRewind: "rewind undo checkpoint branch timeline",
-		commandSearchChinese: "回退 撤回 分支 时间线 编辑 重发",
-	},
-});
+export { strings as messages } from "./strings.ts";
 
 export const CheckpointSummary = obj({
 	id: str(),

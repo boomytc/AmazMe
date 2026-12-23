@@ -3,7 +3,7 @@
 import type { TurnInfo } from "./contract.ts";
 import { getRewindState, openRewindDialog, subscribeRewind } from "./store.ts";
 
-export function mountOverlay(): () => void {
+export function mountOverlay(label: string, hint: string): () => void {
 	const controller = new AbortController();
 	const signal = controller.signal;
 	const attached = new WeakMap<Element, HTMLElement>();
@@ -37,8 +37,8 @@ export function mountOverlay(): () => void {
 			const rewindBtn = document.createElement("button");
 			rewindBtn.type = "button";
 			rewindBtn.className = "pi-rewind-icon-btn";
-			rewindBtn.textContent = "↩ 回退";
-			rewindBtn.title = "回退到此消息之前";
+			rewindBtn.textContent = label;
+			rewindBtn.title = hint;
 			rewindBtn.disabled = busy;
 			rewindBtn.addEventListener("click", (e) => {
 				e.stopPropagation();

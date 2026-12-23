@@ -89,6 +89,33 @@ describe("pi.rewind git checkpoints", () => {
 		assert.throws(() => pinRef("cp-foo."), /Invalid rewind pin/);
 	});
 
+	it("keeps other sessions' edits when a restore preview expires or another restore holds the lock", async () => {
+		const root = await mkdtemp(join(tmpdir(), "amazme-rewind-race-"));
+		tempDirs.push(root);
+		await execFileAsync("git", ["init", "-q"], { cwd: root });
+		const file = join(root, "draft.txt");
+		await writeFile(file, "before");
+		const tree = await captureTree(env, root, ctx, "cp-race");
+		assert.ok(tree);
+		await writeFile(file, "first edit");
+		const preview = await previewTreeRestore(env, root, tree, ctx);
+		await writeFile(file, "another session");
+		const restore = () =>
+			restoreTree(env, root, tree, ctx, {
+				expectedTree: preview.currentTree,
+				backupPin: "undo-race",
+				beforeWrite: async () => assert.fail("stale preview must not write"),
+			});
+		await assert.rejects(restore(), /preview expired/);
+		const lock = join(root, ".git", "amazme-rewind.lock");
+		await mkdir(lock);
+		await assert.rejects(restore(), /another restore/);
+		assert.equal(await readFile(file, "utf8"), "another session");
+		await assert.rejects(
+			execFileAsync("git", ["rev-parse", "--verify", `${REWIND_REF_PREFIX}undo-race`], { cwd: root }),
+		);
+	});
+
 	it("captures, previews, restores, undoes, and unpins a real Git worktree", async () => {
 		const root = await mkdtemp(join(tmpdir(), "amazme-rewind-test-"));
 		tempDirs.push(root);

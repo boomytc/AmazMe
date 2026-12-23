@@ -1,10 +1,13 @@
 // Timeline, edit-and-resend, rewind confirmation, and toast UI overlays for pi.rewind.
 
+import { useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState } from "react";
 import type { RestorePreview, TurnInfo } from "./contract.ts";
 import { getRewindState, openRewindDialog, showRewindToast, useRewindState } from "./store.ts";
+import { strings } from "./strings.ts";
 
 function usePreview(checkpointId?: string) {
+	const { t } = useMessages(strings);
 	const { actions } = useRewindState();
 	const [loading, setLoading] = useState(true);
 	const [preview, setPreview] = useState<RestorePreview | null>(null);
@@ -19,11 +22,11 @@ function usePreview(checkpointId?: string) {
 		void actions
 			.previewRestore(checkpointId)
 			.then((res) => {
-				if (res.checkpointId !== checkpointId || !res.currentTree) throw new Error("无法验证快照差异");
+				if (res.checkpointId !== checkpointId || !res.currentTree) throw new Error(t("verifyFailed"));
 				if (alive) setPreview(res);
 			})
 			.catch((err: unknown) => {
-				if (alive) setError(err instanceof Error ? err.message : "无法读取快照差异");
+				if (alive) setError(err instanceof Error ? err.message : t("previewFailed"));
 			})
 			.finally(() => {
 				if (alive) setLoading(false);
@@ -31,7 +34,7 @@ function usePreview(checkpointId?: string) {
 		return () => {
 			alive = false;
 		};
-	}, [actions, checkpointId]);
+	}, [actions, checkpointId, t]);
 
 	return {
 		loading,
@@ -41,11 +44,12 @@ function usePreview(checkpointId?: string) {
 }
 
 function CheckpointPreviewBox({ loading, error, preview }: ReturnType<typeof usePreview>) {
-	if (loading) return <div className="pi-rewind-note">正在计算工作区文件差异…</div>;
+	const { t } = useMessages(strings);
+	if (loading) return <div className="pi-rewind-note">{t("calculating")}</div>;
 	if (error) return <div className="pi-rewind-err">{error}</div>;
 	if (!preview) return null;
 	if (preview.clean) {
-		return <div className="pi-rewind-note">当前工作区文件与该快照一致，无需修改任何文件。</div>;
+		return <div className="pi-rewind-note">{t("clean")}</div>;
 	}
 	return (
 		<div className="pi-rewind-diff-list">
@@ -56,11 +60,11 @@ function CheckpointPreviewBox({ loading, error, preview }: ReturnType<typeof use
 					</span>
 					<span className="pi-rewind-diff-stat">
 						{f.status === "deleted" ? (
-							<span className="pi-rewind-stat-del">移除新建</span>
+							<span className="pi-rewind-stat-del">{t("removeNew")}</span>
 						) : f.status === "added" ? (
-							<span className="pi-rewind-stat-add">恢复删除</span>
+							<span className="pi-rewind-stat-add">{t("restoreDeleted")}</span>
 						) : (
-							<span className="pi-rewind-stat-mod">还原</span>
+							<span className="pi-rewind-stat-mod">{t("restore")}</span>
 						)}
 						{f.added > 0 ? <span className="pi-rewind-stat-add">+{f.added}</span> : null}
 						{f.deleted > 0 ? <span className="pi-rewind-stat-del">-{f.deleted}</span> : null}
@@ -72,6 +76,7 @@ function CheckpointPreviewBox({ loading, error, preview }: ReturnType<typeof use
 }
 
 function EditModal({ turn }: { readonly turn: TurnInfo }) {
+	const { t } = useMessages(strings);
 	const { actions, busyText, snapshot, canConfigure, canStop, canSend, dialog } = useRewindState();
 	const [text, setText] = useState(turn.text);
 	const [restoreFiles, setRestoreFiles] = useState(false);
@@ -103,7 +108,7 @@ function EditModal({ turn }: { readonly turn: TurnInfo }) {
 			await actions.editAndResend(turn, trimmed, restoreFiles ? (diff.preview ?? undefined) : undefined);
 			if (getRewindState().dialog === dialog) openRewindDialog(null);
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "编辑重发失败");
+			setError(err instanceof Error ? err.message : t("editFailed"));
 		}
 	};
 
@@ -113,35 +118,25 @@ function EditModal({ turn }: { readonly turn: TurnInfo }) {
 			className="pi-rewind-dialog"
 			role="dialog"
 			aria-modal="true"
-			aria-label="编辑并重发"
+			aria-label={t("editResend")}
 			onClick={(e) => e.stopPropagation()}
 		>
 			<div className="pi-rewind-header">
-				<h3 className="pi-rewind-title">编辑第 {turn.index + 1} 轮消息并重发</h3>
+				<h3 className="pi-rewind-title">{t("editTurn", turn.index + 1)}</h3>
 				<button
 					type="button"
 					className="pi-rewind-close"
 					onClick={() => !busyText && openRewindDialog(null)}
-					aria-label="关闭"
+					aria-label={t("close")}
 				>
 					×
 				</button>
 			</div>
 			<div className="pi-rewind-body">
-				<div className="pi-rewind-note">发送后从此处继续，原对话保存在「历史版本」中。</div>
-				{snapshot?.busy ? (
-					<div className="pi-rewind-warn">
-						{canStop
-							? "仅重发会先停止当前运行；若要恢复文件，请先停止并重新预览。"
-							: "没有停止权限，请等待运行结束。"}
-					</div>
-				) : null}
-				{!canSend && <div className="pi-rewind-err">没有发送权限</div>}
-				{turn.hasAttachments ? (
-					<div className="pi-rewind-warn">
-						原消息包含图片或 @引用；编辑重发仅提交下方纯文本，原消息及附件仍保留在历史版本中。
-					</div>
-				) : null}
+				<div className="pi-rewind-note">{t("saved")}</div>
+				{snapshot?.busy ? <div className="pi-rewind-warn">{canStop ? t("stopFirst") : t("wait")}</div> : null}
+				{!canSend && <div className="pi-rewind-err">{t("sendDenied")}</div>}
+				{turn.hasAttachments ? <div className="pi-rewind-warn">{t("attachments")}</div> : null}
 				<textarea
 					ref={areaRef}
 					className="pi-rewind-textarea"
@@ -168,14 +163,15 @@ function EditModal({ turn }: { readonly turn: TurnInfo }) {
 								disabled={!!busyText}
 								onChange={(e) => setRestoreFiles(e.target.checked)}
 							/>
-							<span>同时恢复工作区文件到此轮执行前（Git 快照）</span>
+							<span>{t("includeFiles")}</span>
 						</label>
 						{restoreFiles ? (
 							<>
 								<CheckpointPreviewBox {...diff} />
 								<div className="pi-rewind-warn" style={{ marginTop: 8 }}>
-									仅还原仓库跟踪及未忽略的文件；外部命令副作用（如 git
-									push、依赖安装）无法撤销。恢复前会自动保存当前磁盘备份。
+									{t("folder", editCheckpoint.folder)}
+									<br />
+									{t("scope")}
 								</div>
 							</>
 						) : null}
@@ -190,7 +186,7 @@ function EditModal({ turn }: { readonly turn: TurnInfo }) {
 					disabled={!!busyText}
 					onClick={() => openRewindDialog(null)}
 				>
-					取消
+					{t("cancel")}
 				</button>
 				<button
 					type="button"
@@ -199,7 +195,7 @@ function EditModal({ turn }: { readonly turn: TurnInfo }) {
 					disabled={blocked || !!busyText || !text.trim()}
 					onClick={() => void submit()}
 				>
-					{busyText ?? "重新发送 (⌘↵)"}
+					{busyText ?? t("send")}
 				</button>
 			</div>
 		</div>
@@ -207,6 +203,7 @@ function EditModal({ turn }: { readonly turn: TurnInfo }) {
 }
 
 function RewindModal({ turn }: { readonly turn: TurnInfo }) {
+	const { t } = useMessages(strings);
 	const { actions, busyText, snapshot, canConfigure, canStop, dialog } = useRewindState();
 	const [fillComposer, setFillComposer] = useState(true);
 	const [withFiles, setWithFiles] = useState(false);
@@ -224,7 +221,7 @@ function RewindModal({ turn }: { readonly turn: TurnInfo }) {
 			await actions.rewindTo(turn, fillComposer, withFiles ? (diff.preview ?? undefined) : undefined);
 			if (getRewindState().dialog === dialog) openRewindDialog(null);
 		} catch (err) {
-			setError(err instanceof Error ? err.message : "回退失败");
+			setError(err instanceof Error ? err.message : t("failed"));
 		}
 	};
 
@@ -234,30 +231,24 @@ function RewindModal({ turn }: { readonly turn: TurnInfo }) {
 			className="pi-rewind-dialog"
 			role="dialog"
 			aria-modal="true"
-			aria-label="回退对话"
+			aria-label={t("rewind")}
 			onClick={(e) => e.stopPropagation()}
 		>
 			<div className="pi-rewind-header">
-				<h3 className="pi-rewind-title">回退到第 {turn.index + 1} 轮之前</h3>
+				<h3 className="pi-rewind-title">{t("rewindTurn", turn.index + 1)}</h3>
 				<button
 					type="button"
 					className="pi-rewind-close"
 					onClick={() => !busyText && openRewindDialog(null)}
-					aria-label="关闭"
+					aria-label={t("close")}
 				>
 					×
 				</button>
 			</div>
 			<div className="pi-rewind-body">
-				<div className="pi-rewind-quote">{turn.text || "(附件消息)"}</div>
-				<div className="pi-rewind-note">当前会话将回到发送这条消息之前，原对话保存在「历史版本」中。</div>
-				{snapshot?.busy ? (
-					<div className="pi-rewind-warn">
-						{canStop
-							? "当前对话仍在运行。仅回退对话会自动停止运行；若要恢复文件，请先停止并重新预览。"
-							: "没有停止权限，请等待运行结束。"}
-					</div>
-				) : null}
+				<div className="pi-rewind-quote">{turn.text || t("attachment")}</div>
+				<div className="pi-rewind-note">{t("rewindNote")}</div>
+				{snapshot?.busy ? <div className="pi-rewind-warn">{canStop ? t("running") : t("wait")}</div> : null}
 				{turn.text ? (
 					<label className="pi-rewind-check">
 						<input
@@ -266,7 +257,7 @@ function RewindModal({ turn }: { readonly turn: TurnInfo }) {
 							disabled={!!busyText}
 							onChange={(e) => setFillComposer(e.target.checked)}
 						/>
-						<span>将原消息填回底部输入框方便修改</span>
+						<span>{t("prefill")}</span>
 					</label>
 				) : null}
 
@@ -281,8 +272,8 @@ function RewindModal({ turn }: { readonly turn: TurnInfo }) {
 								onChange={() => setWithFiles(false)}
 							/>
 							<div>
-								<div className="pi-rewind-radio-title">仅回退对话</div>
-								<div className="pi-rewind-radio-desc">保留当前磁盘上的代码与文件改动，零磁盘风险。</div>
+								<div className="pi-rewind-radio-title">{t("chatOnly")}</div>
+								<div className="pi-rewind-radio-desc">{t("keepFiles")}</div>
 							</div>
 						</label>
 						<label className="pi-rewind-radio-card" data-selected={withFiles ? "" : undefined}>
@@ -294,16 +285,13 @@ function RewindModal({ turn }: { readonly turn: TurnInfo }) {
 								onChange={() => setWithFiles(true)}
 							/>
 							<div style={{ flex: 1, minWidth: 0 }}>
-								<div className="pi-rewind-radio-title">回退对话 + 恢复工作区文件</div>
-								<div className="pi-rewind-radio-desc">
-									还原仓库文件到快照状态（目录：{checkpoint.folder}），恢复前会自动保存当前磁盘备份支持撤销。
-								</div>
+								<div className="pi-rewind-radio-title">{t("withFiles")}</div>
+								<div className="pi-rewind-radio-desc">{t("folder", checkpoint.folder)}</div>
 								{withFiles ? (
 									<>
 										<CheckpointPreviewBox {...diff} />
 										<div className="pi-rewind-warn" style={{ marginTop: 8 }}>
-											仅恢复受快照跟踪的仓库文件；外部命令副作用（如 git
-											push、数据库变更、全局包安装）无法撤销。
+											{t("scope")}
 										</div>
 									</>
 								) : null}
@@ -311,11 +299,7 @@ function RewindModal({ turn }: { readonly turn: TurnInfo }) {
 						</label>
 					</div>
 				) : (
-					<div className="pi-rewind-note">
-						{snapshot?.gitRepo
-							? "该节点未记录文件修改快照，将仅回退对话。"
-							: "当前目录不是 Git 仓库，仅支持对话回退。"}
-					</div>
+					<div className="pi-rewind-note">{snapshot?.gitRepo ? t("noSnapshot") : t("noGit")}</div>
 				)}
 				{error ? <div className="pi-rewind-err">{error}</div> : null}
 			</div>
@@ -326,7 +310,7 @@ function RewindModal({ turn }: { readonly turn: TurnInfo }) {
 					disabled={!!busyText}
 					onClick={() => openRewindDialog(null)}
 				>
-					取消
+					{t("cancel")}
 				</button>
 				<button
 					type="button"
@@ -336,7 +320,7 @@ function RewindModal({ turn }: { readonly turn: TurnInfo }) {
 					disabled={blocked || !!busyText}
 					onClick={() => void confirm()}
 				>
-					{busyText ?? (withFiles ? "确认回退并恢复文件" : "确认回退对话")}
+					{busyText ?? (withFiles ? t("confirmFiles") : t("confirm"))}
 				</button>
 			</div>
 		</div>
@@ -344,6 +328,7 @@ function RewindModal({ turn }: { readonly turn: TurnInfo }) {
 }
 
 function TimelineModal({ initialTab }: { readonly initialTab: "turns" | "branches" }) {
+	const { t } = useMessages(strings);
 	const { snapshot, conversation, actions, busyText, canConfigure } = useRewindState();
 	const [tab, setTab] = useState<"turns" | "branches">(initialTab);
 
@@ -353,12 +338,17 @@ function TimelineModal({ initialTab }: { readonly initialTab: "turns" | "branche
 			className="pi-rewind-dialog"
 			role="dialog"
 			aria-modal="true"
-			aria-label="时间线与历史版本"
+			aria-label={t("title")}
 			onClick={(e) => e.stopPropagation()}
 		>
 			<div className="pi-rewind-header">
-				<h3 className="pi-rewind-title">时间线与历史版本</h3>
-				<button type="button" className="pi-rewind-close" onClick={() => openRewindDialog(null)} aria-label="关闭">
+				<h3 className="pi-rewind-title">{t("title")}</h3>
+				<button
+					type="button"
+					className="pi-rewind-close"
+					onClick={() => openRewindDialog(null)}
+					aria-label={t("close")}
+				>
 					×
 				</button>
 			</div>
@@ -369,7 +359,7 @@ function TimelineModal({ initialTab }: { readonly initialTab: "turns" | "branche
 					data-active={tab === "turns" ? "" : undefined}
 					onClick={() => setTab("turns")}
 				>
-					对话时间线 ({snapshot?.turns.length ?? 0})
+					{t("turns", snapshot?.turns.length ?? 0)}
 				</button>
 				<button
 					type="button"
@@ -377,35 +367,35 @@ function TimelineModal({ initialTab }: { readonly initialTab: "turns" | "branche
 					data-active={tab === "branches" ? "" : undefined}
 					onClick={() => setTab("branches")}
 				>
-					历史版本 ({snapshot?.branches.length ?? 0})
+					{t("versions", snapshot?.branches.length ?? 0)}
 				</button>
 			</div>
 			<div className="pi-rewind-body">
 				{!snapshot ? (
-					<div className="pi-rewind-note">正在加载当前会话记录…</div>
+					<div className="pi-rewind-note">{t("loading")}</div>
 				) : tab === "turns" ? (
 					snapshot.turns.length === 0 ? (
-						<div className="pi-rewind-note">当前版本还没有已发送的消息。</div>
+						<div className="pi-rewind-note">{t("empty")}</div>
 					) : (
 						<div className="pi-rewind-list">
 							{snapshot.turns.map((turn) => (
 								<div className="pi-rewind-list-item" key={turn.userEntryId}>
 									<div className="pi-rewind-list-main">
 										<div className="pi-rewind-list-title">
-											#{turn.index + 1} {turn.text.replace(/\s+/g, " ") || "(图片/附件消息)"}
+											#{turn.index + 1} {turn.text.replace(/\s+/g, " ") || t("fileMessage")}
 											{turn.checkpoint ? (
 												<span className="pi-rewind-badge" data-git="">
-													Git 快照
+													{t("snapshot")}
 												</span>
 											) : null}
 											{turn.forkGroup ? (
 												<span className="pi-rewind-badge">
-													版本 {turn.forkGroup.index + 1}/{turn.forkGroup.total}
+													{t("version", turn.forkGroup.index + 1, turn.forkGroup.total)}
 												</span>
 											) : null}
 										</div>
 										{turn.answerPreview ? (
-											<div className="pi-rewind-list-sub">回复：{turn.answerPreview}</div>
+											<div className="pi-rewind-list-sub">{t("reply", turn.answerPreview)}</div>
 										) : null}
 									</div>
 									{canConfigure ? (
@@ -416,7 +406,7 @@ function TimelineModal({ initialTab }: { readonly initialTab: "turns" | "branche
 												disabled={!!busyText}
 												onClick={() => openRewindDialog({ kind: "edit", turn })}
 											>
-												编辑
+												{t("edit")}
 											</button>
 											<button
 												type="button"
@@ -429,7 +419,7 @@ function TimelineModal({ initialTab }: { readonly initialTab: "turns" | "branche
 													})
 												}
 											>
-												回退
+												{t("back")}
 											</button>
 										</div>
 									) : null}
@@ -449,12 +439,12 @@ function TimelineModal({ initialTab }: { readonly initialTab: "turns" | "branche
 								>
 									<div className="pi-rewind-list-main">
 										<div className="pi-rewind-list-title">
-											版本 #{idx + 1}（共 {br.turnCount} 轮）
-											{isCurrent ? <span className="pi-rewind-badge">当前</span> : null}
+											{t("branchTitle", idx + 1, br.turnCount)}
+											{isCurrent ? <span className="pi-rewind-badge">{t("current")}</span> : null}
 										</div>
-										<div className="pi-rewind-list-sub">分叉首句：{br.firstDiffPreview}</div>
+										<div className="pi-rewind-list-sub">{t("first", br.firstDiffPreview)}</div>
 										{br.lastPreview !== br.firstDiffPreview ? (
-											<div className="pi-rewind-list-sub">最新消息：{br.lastPreview}</div>
+											<div className="pi-rewind-list-sub">{t("last", br.lastPreview)}</div>
 										) : null}
 									</div>
 									{canConfigure && !isCurrent ? (
@@ -467,7 +457,7 @@ function TimelineModal({ initialTab }: { readonly initialTab: "turns" | "branche
 													void actions?.switchBranch(br.conversation);
 												}}
 											>
-												切换
+												{t("switch")}
 											</button>
 										</div>
 									) : null}
@@ -488,14 +478,14 @@ function TimelineModal({ initialTab }: { readonly initialTab: "turns" | "branche
 							void actions?.undoFileRestore();
 						}}
 					>
-						↩ 撤销上次文件恢复
+						{t("undoLast")}
 					</button>
 				) : null}
 				<span className="pi-rewind-note" style={{ marginRight: "auto" }}>
-					空输入框双击 Esc 可随时打开
+					{t("shortcut")}
 				</span>
 				<button type="button" className="pi-rewind-btn" onClick={() => openRewindDialog(null)}>
-					关闭
+					{t("close")}
 				</button>
 			</div>
 		</div>
@@ -503,6 +493,7 @@ function TimelineModal({ initialTab }: { readonly initialTab: "turns" | "branche
 }
 
 export function RewindOverlayRoot() {
+	const { t } = useMessages(strings);
 	const { dialog, toast, busyText, actions, session, conversation } = useRewindState();
 
 	useEffect(() => {
@@ -547,14 +538,14 @@ export function RewindOverlayRoot() {
 					<span>{toast.text}</span>
 					{toast.canUndoFiles ? (
 						<button type="button" className="pi-rewind-btn" onClick={() => void actions?.undoFileRestore()}>
-							撤销文件恢复
+							{t("undo")}
 						</button>
 					) : null}
 					<button
 						type="button"
 						className="pi-rewind-close"
 						onClick={() => showRewindToast(null)}
-						aria-label="关闭提示"
+						aria-label={t("closeNotice")}
 					>
 						×
 					</button>

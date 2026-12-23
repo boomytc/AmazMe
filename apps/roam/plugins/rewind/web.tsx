@@ -23,6 +23,7 @@ import {
 	useHeld,
 	useHost,
 	useLinks,
+	useMessages,
 	useNarrowViewport,
 } from "@earendil-works/pi-roam/v1/web";
 import { useRoute } from "@earendil-works/pi-roam/v1/web/kit";
@@ -34,7 +35,7 @@ import {
 	type ComposerFooterViewProps,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { messages, type RestorePreview, RewindSession, SiblingCopy, type TurnInfo } from "./contract.ts";
+import { type RestorePreview, RewindSession, SiblingCopy, type TurnInfo } from "./contract.ts";
 import { RewindOverlayRoot } from "./modals.tsx";
 import { mountOverlay } from "./overlay.ts";
 import { rewindPlugin } from "./plugin.ts";
@@ -47,6 +48,7 @@ import {
 	showRewindToast,
 	useRewindState,
 } from "./store.ts";
+import { strings } from "./strings.ts";
 import { REWIND_CSS } from "./styles.ts";
 
 const AGENT_READ = ["main", "conversations"] as const;
@@ -54,8 +56,8 @@ const NO_READ = [] as const;
 
 const RewindCommand: Command = {
 	id: rewindPlugin.id("timeline"),
-	title: messages.message("commandTitle"),
-	searchTerms: [messages.message("commandSearchRewind"), messages.message("commandSearchChinese")],
+	title: strings.message("commandTitle"),
+	searchTerms: [strings.message("commandSearchRewind"), strings.message("commandSearchChinese")],
 	icon: HistoryIcon,
 };
 
@@ -74,6 +76,7 @@ function SessionBridge({
 	readonly session: SessionId;
 	readonly agent: SessionAgent<typeof AGENT_READ>;
 }) {
+	const { t } = useMessages(strings);
 	const host = useHost();
 	const links = useLinks();
 	const linksRef = useRef(links);
@@ -138,7 +141,7 @@ function SessionBridge({
 			} catch (err) {
 				if (active() && id === request && getRewindState().dialog?.kind === "timeline")
 					showRewindToast({
-						text: err instanceof Error ? err.message : "读取历史失败",
+						text: err instanceof Error ? err.message : t("readFailed"),
 						isError: true,
 					});
 			}
@@ -166,18 +169,18 @@ function SessionBridge({
 				current.beforeEntryId !== turn.beforeEntryId ||
 				current.text !== turn.text
 			)
-				throw new Error("会话已变化，请重新打开");
-			if ((busy || snapshot.busy) && !stopAllowed) throw new Error("没有停止当前运行的权限");
-			if (text && !canSendNow) throw new Error("没有重发权限");
+				throw new Error(t("changed"));
+			if ((busy || snapshot.busy) && !stopAllowed) throw new Error(t("stopDenied"));
+			if (text && !canSendNow) throw new Error(t("resendDenied"));
 			if (
 				preview &&
 				(!preview.currentTree ||
 					preview.checkpointId !==
 						snapshot.turns.slice(turn.index).find((t) => t.checkpoint || t.fileBarrier)?.checkpoint?.id)
 			)
-				throw new Error("快照已变化，请重新预览");
+				throw new Error(t("stale"));
 			patchRewindState({
-				busyText: preview ? "正在恢复文件…" : text ? "正在重新发送…" : "正在回退对话…",
+				busyText: preview ? t("restoring") : text ? t("sending") : t("rewinding"),
 			});
 			let submitted = false;
 			try {
@@ -203,7 +206,7 @@ function SessionBridge({
 				// Keep the original conversation and the edited draft until send succeeds.
 				if (text) {
 					const sender = latest.current.send;
-					if (!sender) throw new Error("没有重发权限");
+					if (!sender) throw new Error(t("resendDenied"));
 					await run((context) => sender.submitToBranch({ conversation: target, text }, context));
 					submitted = true;
 					if (!active()) return;
@@ -217,7 +220,7 @@ function SessionBridge({
 				await run((context) => cfg.setMain({ conversation: target }, context));
 			} catch (err) {
 				pending.current = null;
-				if (submitted) throw new Error("已重发，但切换版本失败，请在历史版本中查看，勿重复发送。");
+				if (submitted) throw new Error(t("submitted"));
 				throw err;
 			} finally {
 				finish();
@@ -229,13 +232,13 @@ function SessionBridge({
 			switchBranch: async (target) => {
 				const cfg = latest.current.configure;
 				if (!active() || getRewindState().busyText || !cfg) return;
-				patchRewindState({ busyText: "正在切换版本…" });
+				patchRewindState({ busyText: t("switching") });
 				try {
 					await run((context) => cfg.setMain({ conversation: target }, context));
 				} catch (err) {
 					if (active())
 						showRewindToast({
-							text: err instanceof Error ? err.message : "切换版本失败",
+							text: err instanceof Error ? err.message : t("switchFailed"),
 							isError: true,
 						});
 				} finally {
@@ -259,7 +262,7 @@ function SessionBridge({
 					turn.answerEntryId === null
 				)
 					return;
-				patchRewindState({ busyText: "正在创建独立会话…" });
+				patchRewindState({ busyText: t("creating") });
 				let made: SessionId | undefined;
 				try {
 					const args = { conversation: conv, at: turn.answerEntryId };
@@ -269,15 +272,16 @@ function SessionBridge({
 						const place = await host.get(Workspace, { workspace: session }, context);
 						const info = place.info.value;
 						place.release();
-						if (!info.parent) throw new Error("找不到父工作区");
+						if (!info.parent) throw new Error(t("noParent"));
 						const parent = await host.get(Workspace, { workspace: info.parent }, context);
 						try {
 							if (!active()) return;
-							if (!parent.makeWorkspace) throw new Error("没有新建会话权限");
+							if (!parent.makeWorkspace) throw new Error(t("cannotCreate"));
+							const branchName = t("branch", info.name).slice(0, 190);
 							const result = await parent.makeWorkspace(
 								{
 									kind: SessionWorkspace.name,
-									name: `分支 · ${info.name}`.slice(0, 190),
+									name: branchName,
 									input: {
 										shared: false,
 										model,
@@ -337,7 +341,7 @@ function SessionBridge({
 													child.present &&
 													child.private &&
 													child.parent === info.parent &&
-													child.name === `分支 · ${info.name}`.slice(0, 190)
+													child.name === branchName
 												) {
 													await parent.archiveWorkspace({ workspace: made, archived: true }, context);
 													made = undefined;
@@ -363,9 +367,7 @@ function SessionBridge({
 					if (active())
 						showRewindToast(
 							{
-								text:
-									(made ? "会话已创建，请检查侧栏。" : "") +
-									(err instanceof Error ? err.message : "创建分支失败"),
+								text: (made ? t("created") : "") + (err instanceof Error ? err.message : t("forkFailed")),
 								isError: true,
 							},
 							7000,
@@ -376,26 +378,26 @@ function SessionBridge({
 			},
 			previewRestore: async (checkpointId) => {
 				const reader = latest.current.rewindConfigure;
-				if (!active() || !reader) throw new Error("会话快照服务未就绪");
+				if (!active() || !reader) throw new Error(t("unavailable"));
 				return run((context) => reader.previewRestore({ checkpointId }, context));
 			},
 			undoFileRestore: async () => {
 				if (!active() || getRewindState().busyText) return;
 				const rw = latest.current.rewindConfigure;
 				if (!rw) return;
-				patchRewindState({ busyText: "正在撤销文件恢复…" });
+				patchRewindState({ busyText: t("undoing") });
 				try {
 					const res = await run((context) => rw.undoFileRestore({}, context));
 					await refresh();
 					if (!active()) return;
 					showRewindToast({
-						text: `已撤销文件恢复（还原 ${res.restoredFiles} 个文件）`,
+						text: t("undone", res.restoredFiles),
 					});
 				} catch (err) {
 					if (active())
 						showRewindToast(
 							{
-								text: err instanceof Error ? err.message : "撤销文件恢复失败",
+								text: err instanceof Error ? err.message : t("undoFailed"),
 								isError: true,
 							},
 							5000,
@@ -405,7 +407,7 @@ function SessionBridge({
 				}
 			},
 		};
-	}, [session, main, host]);
+	}, [session, main, host, t]);
 
 	const canConfigure = !!(configure && rewindConfigure && rewindRead);
 	const canSend = !!send;
@@ -416,9 +418,7 @@ function SessionBridge({
 		pending.current = null;
 		if (result?.target === main) {
 			showRewindToast({
-				text:
-					(result.edited ? "已重新发送" : "已回退对话（原对话已保留）") +
-					(result.count ? `，并恢复 ${result.count} 个文件` : ""),
+				text: (result.edited ? t("resent") : t("rewound")) + (result.count ? t("restored", result.count) : ""),
 				canUndoFiles: result.count > 0,
 			});
 			if (result.text) prefillComposerText(result.text);
@@ -426,7 +426,7 @@ function SessionBridge({
 		return () => {
 			if (getRewindState().actions === actions) patchRewindState({ actions: null });
 		};
-	}, [session, main, actions]);
+	}, [session, main, actions, t]);
 	useLayoutEffect(() => {
 		patchRewindState({
 			canConfigure,
@@ -486,18 +486,19 @@ function ActiveSessionGate({ workspace }: { readonly workspace: SessionId }) {
 }
 
 function RewindHold() {
+	const { t } = useMessages(strings);
 	const workspace = useActiveWorkspaceId();
 
 	useEffect(() => {
 		const sheet = new CSSStyleSheet();
 		sheet.replaceSync(REWIND_CSS);
 		document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-		const stopOverlay = mountOverlay();
+		const stopOverlay = mountOverlay(t("short"), t("before"));
 		return () => {
 			stopOverlay();
 			document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
 		};
-	}, []);
+	}, [t]);
 
 	useEffect(() => {
 		if (!workspace) {
@@ -543,6 +544,7 @@ function FootTip({ label, children }: { label: string; children: ReactElement })
 }
 
 function RewindAnswerFoot(props: AnswerFootProps) {
+	const { t } = useMessages(strings);
 	const { BuiltIn } = props;
 	const { snapshot, canConfigure, busyText, actions } = useRewindState();
 	const turn = useMemo(() => {
@@ -561,9 +563,9 @@ function RewindAnswerFoot(props: AnswerFootProps) {
 			quoteButton={
 				<>
 					{props.quoteButton}
-					<FootTip label="从此回复新建分支会话">
+					<FootTip label={t("fork")}>
 						<IconButton
-							aria-label="从此回复新建分支会话"
+							aria-label={t("fork")}
 							disabled={!!busyText}
 							onPointerDown={keepFocus}
 							onMouseDown={keepFocus}
@@ -579,6 +581,7 @@ function RewindAnswerFoot(props: AnswerFootProps) {
 }
 
 function RewindComposerFooter(props: ComposerFooterViewProps) {
+	const { t } = useMessages(strings);
 	const { BuiltIn } = props;
 	const { snapshot, canConfigure, busyText, actions } = useRewindState();
 
@@ -600,11 +603,11 @@ function RewindComposerFooter(props: ComposerFooterViewProps) {
 								type="button"
 								className="pi-rewind-footer-btn"
 								data-warn=""
-								title="还原上次文件恢复前自动保存的工作区备份"
+								title={t("undoHint")}
 								disabled={!!busyText}
 								onClick={() => void actions?.undoFileRestore()}
 							>
-								↩ 撤销文件恢复
+								{t("undoArrow")}
 							</button>
 						) : null}
 					</span>
@@ -621,5 +624,5 @@ export default defineFacet((_host, self) => {
 		componentOf(AnswerFoot, RewindAnswerFoot, { replaces: true }),
 		componentOf(ComposerFooterView, RewindComposerFooter, { replaces: true }),
 	]);
-	self.contribute(Translations, messages.translations);
+	self.contribute(Translations, strings.translations);
 });
