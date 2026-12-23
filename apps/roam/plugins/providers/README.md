@@ -170,3 +170,13 @@ interface, its kinds, `models.json` and the compatible endpoint; "Selections" th
 "Mentions" model mentions), `pi:sessions` (a session's model), `pi:harness`. Related: `pi.model-tools` (image and
 classifier models), `pi.radius` (Radius's models), `pi.secrets` (where credentials are kept), `pi.sessions` (session
 defaults).
+
+## Verify a long conversation with DeepSeek
+
+Run from `apps/roam` with `DEEPSEEK_API_KEY` already set in the environment. This opt-in test makes
+billable requests to DeepSeek Flash. It uses generated messages and an isolated SQLite store, with no
+workspace tools. It checks recall during the conversation and again after summarization and reopening the store.
+
+```sh
+AMAZME_LIVE_DEEPSEEK=1 node --conditions=source --test plugins/providers/test/deepseek-live.test.ts
+```
