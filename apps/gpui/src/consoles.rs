@@ -24,7 +24,29 @@ impl Desk {
             }
         }
     }
+    pub fn console_origin(&self) -> (Tab, Pane, bool) {
+        (self.dock.tree.focus, self.tools.pane, self.dock.folded)
+    }
     pub fn attached(&mut self, id: String, name: String, w: &mut Window, cx: &mut Context<Self>) {
+        // A late response may create a job, but it must never move input away from another tab.
+        if let Some(from) = self.tools.opening.take()
+            && (from != self.console_origin() || self.sheet != Panel::None)
+        {
+            if !self.tools.terms.iter().any(|row| row.id == id) {
+                self.tools.terms.push(Item {
+                    id: id.clone(),
+                    name: if name.is_empty() {
+                        format!("终端 {}", self.tools.terms.len() + 1)
+                    } else {
+                        name
+                    },
+                })
+            }
+            if let Some(link) = &self.link {
+                link.send(json!({"op":"detach","id":self.book.active,"terminal":id}));
+            }
+            return;
+        }
         if let Some((&k, _)) = self.consoles.iter().find(|(_, t)| t.id == id) {
             let size = self.tools.prefs.terminal;
             let t = &self.consoles[&k];
@@ -89,9 +111,19 @@ impl Desk {
             self.stop_viewer(k);
             self.dock.tree.close(Tab::Console(k))
         }
-        if restore {
-            self.dock.tree.zoom = false;
-            self.select_tab(Tab::Chat, w, cx)
+        if restore && !self.dock.folded && self.tools.pane != Pane::Search {
+            let next = self
+                .dock
+                .tree
+                .groups()
+                .into_iter()
+                .map(|g| g.active)
+                .find(|t| matches!(t, Tab::Console(_)))
+                .or_else(|| self.consoles.keys().next().map(|k| Tab::Console(*k)));
+            if next.is_none() {
+                self.dock.tree.zoom = false
+            }
+            self.select_tab(next.unwrap_or(Tab::Chat), w, cx)
         }
     }
     pub fn console_input(

@@ -265,6 +265,7 @@ pub struct Tools {
     pub providers: Vec<Provider>,
     pub login: Option<Box<LoginStep>>,
     pub terms: Vec<Item>,
+    pub opening: Option<(Tab, Pane, bool)>,
 
     pub result: Option<&'static str>,
     pub mark: Option<(String, u64)>,
@@ -303,6 +304,7 @@ impl Desk {
         self.tools.folder = Folder::default();
         self.tools.preview = Preview::default();
         self.tools.terms.clear();
+        self.tools.opening = None;
         self.tools.changes = Changes::default();
         self.tools.history = Branches::default();
         self.tools.patch.clear();
@@ -336,6 +338,10 @@ impl Desk {
         if !self.book.active.is_empty() {
             commands.extend([
                 ("终端".into(), Intent::Tool(Action::Go(Pane::Terminals))),
+                (
+                    "新建终端".into(),
+                    Intent::Tool(Action::Term("startterm", String::new())),
+                ),
                 ("版本变更".into(), Intent::Tool(Action::Go(Pane::Changes))),
                 ("对话分支".into(), Intent::Tool(Action::Go(Pane::History))),
             ]);
@@ -625,7 +631,10 @@ impl Desk {
                 id,
                 terminal,
                 program,
-            } if id == self.book.active && self.consoles.values().any(|t| t.id == terminal) => {
+            } if id == self.book.active
+                && !self.dock.folded
+                && matches!(self.dock.tree.focus,Tab::Console(k) if self.consoles.get(&k).is_some_and(|t|t.id==terminal)) =>
+            {
                 let title = if program.is_empty() {
                     "结束正在运行的进程？".into()
                 } else {
@@ -757,11 +766,18 @@ impl Desk {
             Prompt(name, target, value, title) => self.dialog(name, target, &value, &title),
             Reply(target, text) => self.request(json!({"op":"answer","id":target,"text":text})),
             Decline(target) => self.request(json!({"op":"decline","id":target})),
-            Term(op,terminal)=>{
-if op=="attachterm" && let Some((&key,_))=self.consoles.iter().find(|(_,t)| t.id==terminal&&t.connected){
- self.select_tab(Tab::Console(key),w,cx)
-}else{self.request(json!({"op":op,"id":id,"terminal":terminal}))}
-},
+            Term(op,terminal)=> {
+                if op=="attachterm" && let Some((&key,_))=self.consoles.iter().find(|(_,t)| t.id==terminal&&t.connected){
+                    self.select_tab(Tab::Console(key),w,cx)
+                }else if !self.book.active.is_empty(){
+                    if matches!(op,"attachterm"|"startterm"){
+                        self.sheet=Panel::None;
+                        if self.tools.pane==Pane::Search{ self.dismiss_tools(); }
+                        self.tools.opening=Some(self.console_origin());
+                    }
+                    self.request(json!({"op":op,"id":id,"terminal":terminal}))
+                }
+            }
             Theme(theme) => self.tools.prefs.theme = theme,
             Motion => self.tools.prefs.still = !self.tools.prefs.still,
             Font(delta) => {

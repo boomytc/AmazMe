@@ -354,10 +354,17 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
                 "closing only the selected terminal",
             );
         }
-        27 => require(
-            desk.editor.focused(),
-            "closing a terminal restores keyboard shortcuts",
-        ),
+        27 => {
+            require(
+                desk.consoles[&2].surface.focused(),
+                "ending one terminal focuses its surviving peer",
+            );
+            desk.terminal_list(vec![], w, cx);
+            require(
+                desk.dock.tree.focus == Tab::Chat,
+                "ending the last terminal restores chat",
+            );
+        }
         28 => {
             require(
                 desk.tools.pane == Pane::Search && desk.surface.focused(),
@@ -517,6 +524,19 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
                 "closing login clears device code",
             )
         }
+        54 => {
+            require(desk.tools.opening.is_some(), "new terminal shortcut");
+            desk.act(Intent::Tool(Action::Go(Pane::Settings)), w, cx);
+        }
+        55 => {
+            desk.attached("late".into(), "迟到的终端".into(), w, cx);
+            require(
+                desk.dock.visible(Tab::Settings)
+                    && desk.consoles.is_empty()
+                    && desk.tools.terms.iter().any(|r| r.id == "late"),
+                "late terminal stays in list without stealing focus",
+            );
+        }
         _ => {
             println!(
                 "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX, search, terminal focus, file preview, changes, branches, attachments, queue, reconnect isolation and tab layout"
@@ -529,7 +549,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
 
 pub fn start(w: &Window, cx: &mut Context<Desk>) {
     cx.spawn_in(w, async move |this, cx| {
-        for step in 0..=54 {
+        for step in 0..=56 {
             let ms = if matches!(step, 0 | 4 | 7 | 10 | 11 | 13 | 14 | 18 | 26) {
                 480
             } else {
@@ -647,6 +667,7 @@ pub fn start(w: &Window, cx: &mut Context<Desk>) {
                 10 => "cmd-shift-f",
                 13 => "cmd-l",
                 27 => "cmd-k",
+                53 => "cmd-shift-t",
                 42 | 44 => "cmd-;",
                 43 | 45 => "z",
                 _ => continue,

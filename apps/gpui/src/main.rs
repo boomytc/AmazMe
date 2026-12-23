@@ -128,6 +128,7 @@ impl Desk {
         view.reserve_action::<Files>();
         view.reserve_action::<Settings>();
         view.reserve_action::<Terminals>();
+        view.reserve_action::<NewTerminal>();
         view.reserve_action::<ToolsMenu>();
     }
     fn new(test: bool, w: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -382,6 +383,7 @@ impl Desk {
                 }
             }
             Event::Failed => {
+                self.tools.opening = None;
                 self.restoring = None;
                 self.error = Some(match self.pending.as_deref() {
                     Some("loginstart") => "无法开始登录，请检查是否有其他登录正在进行",

@@ -792,6 +792,15 @@ impl Render for Desk {
             .on_action(cx.listener(|this, _: &Files, w, cx| {
                 this.act(Intent::Tool(Action::Go(Pane::Files)), w, cx)
             }))
+            .on_action(cx.listener(|this, _: &NewTerminal, w, cx| {
+                if !this.book.active.is_empty() {
+                    this.act(
+                        Intent::Tool(Action::Term("startterm", String::new())),
+                        w,
+                        cx,
+                    )
+                }
+            }))
             .on_action(cx.listener(|this, _: &Terminals, w, cx| {
                 this.act(Intent::Tool(Action::Go(Pane::Terminals)), w, cx)
             }))
