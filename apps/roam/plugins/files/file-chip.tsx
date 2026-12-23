@@ -68,6 +68,9 @@ export function FileChip({ subject, label, where, place, outcome, WithTooltip }:
 	);
 }
 
+// Imported conversations may still refer to an upstream upload.
+const uploadRoots = new Set(["AmazMe", "amazme", "Pi", "pi"]);
+
 /**
  * Whether `path` (said `label`) is a file landed in an uploads folder (`Files.attach`): a file (no folder's slash at its
  * label's end) right in `<uploads>/<place>`, a session's or, attached on a start screen, its place's, which the session
@@ -80,10 +83,8 @@ function landedIn(path: string, label: string): boolean {
 	if (label.endsWith("/")) return false;
 	// A subject's path is full (its schema, checked before a chip is drawn): it always comes apart.
 	const names = pathParts(path)!.names;
-	// The uploads folder's last names (pi-env's `EnvPaths.uploads`): `Pi/uploads` on macOS and Windows, `pi/uploads`
-	// elsewhere.
 	const at = names.length - 4;
-	return at >= 0 && (names[at] === "Pi" || names[at] === "pi") && names[at + 1] === "uploads";
+	return at >= 0 && uploadRoots.has(names[at]!) && names[at + 1] === "uploads";
 }
 
 /**

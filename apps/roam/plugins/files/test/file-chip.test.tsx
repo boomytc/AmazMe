@@ -21,7 +21,7 @@ import { FakeFiles } from "./files-stand-in.ts";
 const HOME = "/home/anna";
 
 /** The machine's uploads folder (Linux's). */
-const UPLOADS_FOLDER = `${HOME}/.local/share/pi/uploads`;
+const UPLOADS_FOLDER = `${HOME}/.local/share/amazme/uploads`;
 
 /** The session's folder in it. */
 const UPLOADS = `${UPLOADS_FOLDER}/${SESSION}`;
@@ -90,16 +90,22 @@ describe("a file mention's chip", () => {
 				<Case
 					label="crash.log"
 					name="windows"
-					path={`C:\\Users\\anna\\AppData\\Local\\Pi\\uploads\\${SESSION}\\3fa9c21b-crash.log`}
+					path={`C:\\Users\\anna\\AppData\\Local\\AmazMe\\uploads\\${SESSION}\\3fa9c21b-crash.log`}
 					where={session}
 				/>
 				<Case
 					label="crash.log"
 					name="macos"
-					path={`/Users/anna/Library/Application Support/Pi/uploads/${SESSION}/3fa9c21b-crash.log`}
+					path={`/Users/anna/Library/Application Support/AmazMe/uploads/${SESSION}/3fa9c21b-crash.log`}
 					where={session}
 				/>
-				<Case label={`~/.local/share/pi/uploads/${SESSION}/`} name="folder" path={UPLOADS} where={session} />
+				<Case label={`~/.local/share/amazme/uploads/${SESSION}/`} name="folder" path={UPLOADS} where={session} />
+				<Case
+					label="old.log"
+					name="legacy"
+					path={`${HOME}/.local/share/pi/uploads/${SESSION}/old.log`}
+					where={session}
+				/>
 				<Case label="logs/" name="inner" path={`${UPLOADS}/logs`} where={session} />
 				<Case label="logs/a.log" name="deeper" path={`${UPLOADS}/logs/a.log`} where={session} />
 				<Case
@@ -117,7 +123,7 @@ describe("a file mention's chip", () => {
 			</>,
 		);
 		await waitFor(() => assert.equal(placeOf("upload"), "Upload", "a landed upload's place"));
-		for (const name of ["windows", "macos", "other", "outside"])
+		for (const name of ["windows", "macos", "legacy", "other", "outside"])
 			assert.equal(placeOf(name), "Upload", `${name}: an upload`);
 		for (const name of ["folder", "inner", "deeper"]) assert.equal(placeOf(name), undefined, `${name}: no place`);
 		assert.deepEqual(
