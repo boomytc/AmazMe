@@ -765,7 +765,7 @@ type SideHostProps = {
 };
 
 /**
- * One part a plugin adds to a session view, by its preferred placement: an item in its header, or an entry of its side
+ * One part a plugin adds to a session view, by its preferred placement: an item in its header, above the main composer, or an entry of its side
  * area (`title` and `Icon` name it in the area's "+" menu and on its tab). `part` is a name the plugin makes, unique
  * across plugins: a side entry's is its token's, which the address carries. A side entry is made by `sidePart`: its
  * `component` parses the piece with the entry's own shape and hands the entry the route, `pieceOf` formats a value of
@@ -774,6 +774,7 @@ type SideHostProps = {
  * titled by `tabTitle` where that names it, and `keepMounted` whether a pane grid keeps it mounted while hidden.
  */
 export type SessionPart =
+	| { readonly slot: "composer"; readonly part: string; readonly component: ComponentType<SessionPartProps> }
 	| { readonly slot: "header"; readonly part: string; readonly component: ComponentType<SessionPartProps> }
 	| {
 			readonly slot: "side";

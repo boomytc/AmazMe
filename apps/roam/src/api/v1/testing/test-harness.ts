@@ -30,6 +30,8 @@ import {
 	type RegistryValue,
 	Session,
 	type SessionId,
+	type SessionRequestDelivery,
+	type SessionRequestDeliveryResult,
 	sessionOf,
 	type ThingId,
 	until,
@@ -58,6 +60,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import harnessWorker from "../../../../plugins/harness/worker.ts";
 import { serveHolding } from "../../../../plugins/sessions/holding.ts";
+import { placeRequestDelivery } from "../../../../plugins/sessions/request-delivery.ts";
 import { sessionMentionWorker } from "../../../../plugins/sessions/session-expansion.ts";
 import { serveSettings } from "../../../../plugins/sessions/settings.ts";
 import { AgentStore } from "../../../../plugins/sessions/store.ts";
@@ -122,6 +125,8 @@ export type TestHarness = {
 	respond(steps: readonly FauxResponseStep[]): void;
 	/** The current worker's open harness, once it is open. */
 	harness(context: Context): Promise<OpenHarness>;
+	/** Deliver a request to the current worker, including after restart. Its test conversations are not archived. */
+	deliver(delivery: SessionRequestDelivery, context: Context): Promise<SessionRequestDeliveryResult>;
 	/**
 	 * Submits `text` from the machine's owner to the main conversation, as a person's input (it waits until what the
 	 * agent holds is applied and the parts are ready), then waits on the current worker until its run settled: the
@@ -232,6 +237,7 @@ export async function testHarness(
 		},
 		respond: (steps) => model.faux.setResponses([...steps]),
 		harness: opened,
+		deliver: async (delivery, ctx) => placeRequestDelivery(await opened(ctx), delivery, () => false, ctx),
 		ask: async (text, ctx) => {
 			const harness = await opened(ctx);
 			// A fresh id, as a composer's: a test's own submit can never take this input's place.

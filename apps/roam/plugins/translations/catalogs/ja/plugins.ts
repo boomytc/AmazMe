@@ -177,6 +177,7 @@ export const pluginTexts: PluginTextsEntry = {
 			title: "SSHホスト",
 			description: "マシンとしてのSSHホスト：その接続、鍵、オーナーのSSHエイリアス。",
 		},
+		"pi.goal": { title: "目標", description: "会話で目標を設定し、進捗と根拠を記録して結果を確認します。" },
 		"pi.swarm": {
 			title: "Swarm",
 			description: "エージェントの並列作業を調整し、共有ボードの確認と独立した Git ワークツリーの統合を行います。",

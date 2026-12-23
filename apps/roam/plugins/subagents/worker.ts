@@ -18,6 +18,7 @@ import {
 	HarnessPlugins,
 	managedPart,
 	type OpenHarness,
+	RunDependencies,
 	SessionHarness,
 	type SessionObjects,
 	SessionSettings,
@@ -48,6 +49,19 @@ export default defineFacet((host, self) => {
 		const extensions = self.registry(AgentExtensions);
 		const sources = { settings, harness, given, extensions };
 		const Carrier = carrier(sources);
+		self.contribute(RunDependencies, [
+			{
+				name: subagentsPlugin.name,
+				async read(tx, conversationId) {
+					// Only reporters deliver new input. A resting anchor on its own never holds up completion.
+					for (const status of ["pending", "running", "waiting", "sleeping"] as const) {
+						const { items } = await tx.scanTasks({ conversationId, kind: Carrier.definition.name, status }, 1);
+						if (items.length) return { state: "working", run: items[0]!.id };
+					}
+					return undefined;
+				},
+			},
+		]);
 		let enabled = () => false;
 		const runtime: AgentRuntime = {
 			sources,

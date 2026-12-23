@@ -63,6 +63,20 @@ function askTool() {
 			),
 		}),
 		structuredOutputSchema: SessionRequestReceipt,
+		// The calling script can return anything. A waiting interview needs the actual receipt, even when it returns nothing.
+		subject: ({ interview }, outcome): Record<string, string> => {
+			const row = outcome?.structuredOutput;
+			if (
+				interview &&
+				row &&
+				typeof row === "object" &&
+				!Array.isArray(row) &&
+				row.status === "open" &&
+				typeof row.request === "string"
+			)
+				return { interview: row.request };
+			return {};
+		},
 		execute: async ({ why, to, ...input }, _api, context) =>
 			answered(
 				await raiseAsAgents(Question, { input, why: why ?? "", ...(to === undefined ? {} : { to }) }, context),

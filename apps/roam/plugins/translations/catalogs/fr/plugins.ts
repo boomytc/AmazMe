@@ -188,6 +188,10 @@ export const pluginTexts: PluginTextsEntry = {
 			title: "Hôtes SSH",
 			description: "Les hôtes SSH comme machines : leurs connexions, leurs clés et les alias ssh des propriétaires.",
 		},
+		"pi.goal": {
+			title: "Objectif",
+			description: "Suivre un objectif dans la conversation, recueillir les preuves et vérifier le résultat.",
+		},
 		"pi.swarm": {
 			title: "Swarm",
 			description:

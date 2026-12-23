@@ -472,6 +472,8 @@ export type ToolRegistration<
 	 * (one per MCP server) declares each with its tools.
 	 */
 	readonly namespace?: ToolNamespace;
+	/** Offer to the model only when this prompt section is present. This controls visibility, not execution rights. */
+	readonly requiresSection?: string;
 	/** Whether an interrupted execution may rerun on recovery. Default `unsafe`. */
 	readonly replay?: "safe" | "unsafe";
 	/** Default: the settings' `toolExecution`. One sequential call makes its whole round sequential. */
@@ -533,7 +535,7 @@ export type ToolRegistration<
 /** Input to system prompt section rendering for one request preparation. */
 export type PromptInput<Tool extends ToolRegistration = ToolRegistration> = {
 	readonly conversationId: ConversationId;
-	/** The request's resolution; `agent.tools` are the tools offered in this request. */
+	/** The request's resolution, before filtering tools on rendered sections. */
 	readonly agent: Agent<Tool>;
 	/** Built by `HarnessOptions.env` for this preparation; `undefined` without an environment. */
 	readonly env: ExecutionEnv | undefined;

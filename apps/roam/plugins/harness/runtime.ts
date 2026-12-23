@@ -59,6 +59,7 @@ import {
 	HeldThings,
 	type Holding,
 	type OpenHarness,
+	PersonCommands,
 	type RunSettings,
 	SessionHarness,
 	SessionSettings,
@@ -113,6 +114,7 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 	const interfaces = self.registry(InterfaceHarnessParts);
 	const tools = self.registry(KindTools);
 	const plugins = self.registry(HarnessPlugins);
+	const commands = self.registry(PersonCommands);
 	const holding = self.registry(HeldThings);
 	const settings = self.registry(SessionSettings);
 	const run = self.registry(HarnessSettings);
@@ -325,6 +327,9 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 		if (over()) throw forbidden("harness: this session's work ended", { message: messages.message("workEnded") });
 	};
 	const harness: OpenHarness = {
+		async stopped(tx, id) {
+			for (const { value } of commands.value.values()) await value.stopped?.(tx, id);
+		},
 		get durable() {
 			return opened.value.durable;
 		},
@@ -358,6 +363,12 @@ export function harnessRuntime(self: StoreSelf<PiRoamPrincipal>): void {
 			// send submitted before the end is frozen with the rest of the work.
 			refuseEnded();
 			const draft = inputDraft(author, expanded.text, placed, entry, chat);
+			const name = author.kind === "person" && !entry ? /^\/([\w-]+)(?:\s|$)/.exec(text)?.[1] : undefined;
+			const command = name && commands.value.get(name)?.value;
+			if (command) {
+				if (key !== (await mainNow(context))) throw invalid("args", "This command requires the main conversation");
+				return command.run(harness, target, text, { ...draft, requestId }, context);
+			}
 			return (await target.submit({ ...draft, requestId, whenBusy }, context)).id;
 		},
 	};

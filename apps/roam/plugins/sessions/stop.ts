@@ -142,6 +142,7 @@ async function stopped(open: OpenHarness, id: ConversationId, context: Context):
 		const live = await tx.doc(LiveDoc, id);
 		const stops = await tx.doc(StopsDoc, id);
 		stops.count++;
+		await open.stopped?.(tx, id);
 		const run = live.run ?? live.runFailure;
 		const submission = run?.inputs[0];
 		// Generation tasks change during tool rounds. The run's first submission stays with it.

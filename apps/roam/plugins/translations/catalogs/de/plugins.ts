@@ -183,6 +183,10 @@ export const pluginTexts: PluginTextsEntry = {
 			title: "SSH-Hosts",
 			description: "SSH-Hosts als Rechner: ihre Verbindungen, Schlüssel und die SSH-Aliase der Eigentümer.",
 		},
+		"pi.goal": {
+			title: "Ziel",
+			description: "Ein Gesprächsziel verfolgen, Fortschritte und Nachweise erfassen und das Ergebnis prüfen.",
+		},
 		"pi.swarm": {
 			title: "Swarm",
 			description: "Parallele Agenten koordinieren, Beiträge prüfen und isolierte Git-Arbeitsbäume zusammenführen.",

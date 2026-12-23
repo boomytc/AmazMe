@@ -162,6 +162,7 @@ export const pluginTexts: PluginTextsEntry = {
 			title: "SSH 主機",
 			description: "作為機器的 SSH 主機：其連線、金鑰，以及擁有者的 ssh 別名。",
 		},
+		"pi.goal": { title: "目標", description: "在對話中持續執行目標、追蹤進度、收集證據並驗收結果。" },
 		"pi.swarm": { title: "Swarm", description: "協調多個代理程式並行工作，查看共用看板，合併獨立 Git 工作樹。" },
 		"pi.subagents": {
 			title: "子 Agent",

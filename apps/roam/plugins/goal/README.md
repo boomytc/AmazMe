@@ -1,0 +1,23 @@
+# Goal
+
+Start with `/goal <objective>` in the main conversation. Include the outcome, constraints and checks that would prove it. For example, `/goal Repair CSV export, check the filtered rows and run the export tests --review strict`. The goal stays in this conversation across restarts and context compaction. A branch starts without a running goal.
+
+## Controls
+
+- `/goal` or `/goal status` opens the current goal. The strip above the composer opens the same pane. Expand a step for its acceptance criterion, file versions and linked tool output.
+- `/goal pause` or Stop halts the current run and preserves progress. `/goal resume [additional instructions]` starts a new run against the same goal. New instructions require fresh evidence. A pending question or agent report can wake a waiting goal.
+- `/goal edit` opens the editor. `/goal edit <new objective>` replaces a paused goal's plan and evidence. `/goal verify` asks for a fresh final check. Editing just the limits keeps the plan. Pause a busy run before switching or revising.
+- `/goal clear` archives the focused goal and removes its strip. Unfinished goals are cancelled. Completed goals keep their result and evidence. `/goal history` shows earlier goals. Creating a goal preserves the previous one. `/goal focus <number>` brings back an open goal without starting work. Resume it explicitly.
+- `/goal settings` opens the defaults. `/goal settings --review strict --rounds 32` changes defaults for future goals in this conversation. Use `--` before a literal objective containing reserved command words or option names. A local skill named goal is available as `/skill:goal`.
+
+## Execution and review
+
+Use `--guided` for a Grill Me interview. Ask explicitly for `/swarm` to delegate work. The parent waits for outstanding reports and checks the result after the board is closed. Goal does not grant permissions, merge changes or start an independent team on its own.
+
+The agent uses `goal_update` to plan checks with optional parent steps, record evidence, and submit a candidate. `--ordered` enforces the order of checks. `--flexible` is the default. Checks marked `proof: result` require successful tool receipt IDs from the active revision. Checks marked `proof: file` require a current file version. For text deliverables use `proof: answer`. An independent reviewer receives the objective, subsequent directions, proposed answer, check summaries, cited tool excerpts and recent results. It has no file or tool access. Tool outputs are excerpts with links to the original results. File checks compare versions of named regular files in the working folder up to 8 MiB each. Recheck earlier work after writes.
+
+- `--review quick` checks the plan and recorded evidence without another model call.
+- `--review standard` is the default. Multi-step goals, teams, file checks and outcomes without simple read receipts get independent review.
+- `--review strict` reviews every completion candidate. A separate request to the selected model gets the requirements, evidence and proposed answer, with no tools. A rejection returns specific gaps for repair. Three rejected attempts or an unusable review pause progress for the user.
+
+The default allowance is 64 main conversation rounds, four consecutive rounds without progress and no token cap. Use `--rounds`, `--idle` and `--budget` to override them. Counts persist across automatic continuations and pauses. Raise an exhausted allowance explicitly, for example `/goal resume --rounds 96`. Token totals follow the conversation's usage ledger, including review. Limits are checked at response boundaries. An in-flight response can cross a cap. Separately running agents have their own ledgers.

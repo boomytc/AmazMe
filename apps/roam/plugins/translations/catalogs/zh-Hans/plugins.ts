@@ -157,6 +157,7 @@ export const pluginTexts: PluginTextsEntry = {
 			title: "SSH 主机",
 			description: "作为机器的 SSH 主机：它们的连接、密钥和所有者的 SSH 别名。",
 		},
+		"pi.goal": { title: "目标", description: "在会话中持续执行目标，跟踪进度、收集证据并验收结果。" },
 		"pi.swarm": { title: "Swarm", description: "协调多名智能体并行工作，查看共享看板，合并独立 Git 工作树。" },
 		"pi.subagents": {
 			title: "子 Agent",

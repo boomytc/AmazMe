@@ -250,7 +250,11 @@ export const GenerationTask = defineTask<GenerationInput, GenerationCheckpoint, 
 					}),
 				context,
 			);
-			const entry = planSystemEntry(view, desired, agent.tools, runtime.now());
+			// Commit section and tool visibility together so replay, compaction and cache warming agree.
+			const offered = agent.tools.filter(
+				(tool) => tool.requiresSection === undefined || desired.has(tool.requiresSection),
+			);
+			const entry = planSystemEntry(view, desired, offered, runtime.now());
 			const threshold =
 				compacted === undefined
 					? thresholdCompaction(

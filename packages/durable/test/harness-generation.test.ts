@@ -29,7 +29,7 @@ import { describe, expect, it } from "vitest";
 import { resolveSettings } from "../src/harness/agent.ts";
 import type { SessionImpl } from "../src/session/session.ts";
 import { allEntries, type ChatSetup, chatSetup, openChat, textOf, unanswered, waitFor } from "./chat-support.ts";
-import { addSection } from "./harness-support.ts";
+import { addSection, addTool, tool } from "./harness-support.ts";
 import { ControlledStorage, context, followCommits } from "./session-support.ts";
 
 const ERROR_503 = fauxAssistantMessage([], { stopReason: "error", errorMessage: "503 Service Unavailable" });
@@ -242,6 +242,33 @@ describe("generation", () => {
 		expect(settled).toMatchObject({ status: "unanswered", reason: "model_error" });
 		expect(setup.faux.state.callCount).toBe(1);
 		await harness.close(context);
+	});
+
+	it("offers a contextual tool and its section together and removes both on the next ordinary turn", async () => {
+		const setup = chatSetup();
+		let active = false;
+		addSection(setup.registry, "review", () => (active ? "Check work" : undefined));
+		addTool(setup.registry, { ...tool("check"), requiresSection: "review" });
+		setup.faux.setResponses(["one", "two", "three"].map((value) => fauxAssistantMessage(value)));
+		const { harness, root } = await openChat(new MemoryStorage(), setup);
+		try {
+			harness.resume();
+			for (const enabled of [false, true, false]) {
+				active = enabled;
+				expect((await (await root.submit({ type: "input", content: "hi" }, context)).wait(context)).status).toBe(
+					"done",
+				);
+			}
+			const changes = (await allEntries(root))
+				.filter((row) => row.kind === "pi.system")
+				.map((row) => row.model?.[0]);
+			expect(changes).toMatchObject([
+				{ sections: { review: expect.stringContaining("Check work") }, toolsAdded: [{ name: "check" }] },
+				{ sections: { review: null }, toolsRemoved: [{ name: "check" }] },
+			]);
+		} finally {
+			await harness.close(context);
+		}
 	});
 
 	it("reports section wrapper failures while preparing", async () => {

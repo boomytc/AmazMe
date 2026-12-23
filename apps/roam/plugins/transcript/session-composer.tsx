@@ -36,6 +36,7 @@ import {
 	useHost,
 	useMe,
 	useMessages,
+	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import {
 	ModelCommands,
@@ -71,6 +72,7 @@ import {
 	type SendHow,
 	type SessionComposerHandle,
 	type SessionComposerProps,
+	SessionParts,
 } from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
@@ -229,6 +231,7 @@ function Wired(
 	useTakenBack(session, conversation, sender, person, draft);
 	// Chat mode, the reader's own: in the main conversation only (a subagent's has a name), where people talk.
 	const mode = useChatMode(session, person);
+	const parts = useRegistry(SessionParts);
 	const main = known !== undefined && known.name === null;
 	// Keep the choice, but don't send to people or offer the switch while only the reader can send.
 	const access = useOtherSender(session, main ? person : undefined);
@@ -296,6 +299,12 @@ function Wired(
 			{configure === undefined ? null : (
 				<LocationCommand conversation={conversation} kind="conversation" session={session} />
 			)}
+			{main &&
+				parts?.map((part) =>
+					part.slot === "composer" ? (
+						<part.component key={part.part} session={session} conversation={conversation} />
+					) : null,
+				)}
 			<ChatPending value={pending}>
 				<Composer
 					draft={draft}

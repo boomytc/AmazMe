@@ -1,6 +1,8 @@
 // Connect the coordinator and monitor to the session’s agent runtime.
 
 import { contribute, defineFacet, sleep } from "@earendil-works/pi-roam/v1";
+import { conversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { RunDependencies } from "@earendil-works/pi-roam/v1/worker/harness";
 import { SkillPrompts } from "@earendil-works/pi-roam/v1/worker/prompt";
 import { AgentExtensions, SubagentRuntime } from "@earendil-works/pi-roam/v1/worker/subagents";
 import { swarmInstructions } from "./instructions.ts";
@@ -22,6 +24,26 @@ function dispatch(value: unknown): value is Dispatch {
 }
 export default defineFacet((host, self) => {
 	serveSwarm(host);
+	self.contribute(RunDependencies, [
+		{
+			name: swarmPlugin.name,
+			async read(tx, id) {
+				const b = (await tx.doc(SwarmDoc)).current;
+				if (!b || b.coordinator !== conversationKey(id)) return;
+				return {
+					run: b.id,
+					state:
+						b.phase === "finished"
+							? "finished"
+							: b.phase !== "live"
+								? "paused"
+								: b.members.some((m) => m.state === "working")
+									? "working"
+									: "ready",
+				};
+			},
+		},
+	]);
 	self.contribute(SkillPrompts, [{ name: "swarm", instructions: swarmInstructions }]);
 	contribute(host, swarmPlugin.id("monitor"), (part) => {
 		const runtime = part.registry(SubagentRuntime);

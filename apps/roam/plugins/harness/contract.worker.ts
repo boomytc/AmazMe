@@ -4,12 +4,15 @@
 
 import type {
 	CompactionSettings,
+	Conversation,
+	ConversationId,
 	HarnessSettings as DurableSettings,
 	EntryId,
 	Extension,
 	Harness,
 	SubmissionId,
 	ToolExecutionApi,
+	Tx,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type {
@@ -28,6 +31,7 @@ import type {
 	DrawnEntry,
 	ExpandedInput,
 	InputAuthor,
+	inputDraft,
 	Location,
 	LocationInput,
 	ModelChoice,
@@ -239,8 +243,27 @@ export const SessionSettings = harnessPlugin.registry<SessionSettings | undefine
 /** The earliest sleep's deadline (`undefined`: no sleep armed), published anew at each change of `wakeAt`. */
 export type Deadline = { readonly wakeAt: EpochMs | undefined };
 
+/** A leading slash command explicitly submitted by a person. Its transaction owns request deduplication and admission. */
+export type PersonCommand = {
+	name: string;
+	run(
+		open: OpenHarness,
+		target: Conversation,
+		text: string,
+		draft: ReturnType<typeof inputDraft> & { requestId: string },
+		context: Context,
+	): Promise<SubmissionId>;
+	/** In the same commit as the person's Stop, before Durable aborts the run. */
+	stopped?(tx: Tx, id: ConversationId): Promise<void>;
+};
+export const PersonCommands = harnessPlugin.registry<
+	readonly PersonCommand[],
+	ReadonlyMap<string, TableItem<PersonCommand>>
+>("person-commands", { version: 1 });
+
 /** The session's open harness, for the transcript and the reporter. */
 export type OpenHarness = {
+	stopped?(tx: Tx, id: ConversationId): Promise<void>;
 	/** Durable's harness, for following conversations and the task graph. */
 	readonly durable: Harness;
 	/**
@@ -313,3 +336,16 @@ export type OpenHarness = {
 
 /** The open harness (see `OpenHarness`); `undefined` until it is open. */
 export const SessionHarness = harnessPlugin.registry<OpenHarness, OpenHarness | undefined>("session", { version: 1 });
+
+/** Work whose results are delivered to the calling conversation. Delivery, not polling, wakes it. */
+export type RunDependency = {
+	name: string;
+	read(
+		tx: Tx,
+		id: ConversationId,
+	): Promise<{ run: number; state: "working" | "ready" | "paused" | "finished" } | undefined>;
+};
+export const RunDependencies = harnessPlugin.registry<
+	readonly RunDependency[],
+	ReadonlyMap<string, TableItem<RunDependency>>
+>("run-dependencies", { version: 1 });

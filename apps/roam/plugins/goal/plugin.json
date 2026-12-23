@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "pi.goal",
+	"title": "Goal",
+	"description": "Pursue a conversation objective with checkpoints, evidence and completion review.",
+	"icon": "check",
+	"requires": ["pi.harness", "pi.sessions", "pi.transcript", "pi.prompt"]
+}

@@ -168,6 +168,10 @@ export const pluginTexts: PluginTextsEntry = {
 			title: "SSH 호스트",
 			description: "머신으로서의 SSH 호스트: 연결, 키, 그리고 소유자의 SSH 별칭.",
 		},
+		"pi.goal": {
+			title: "목표",
+			description: "대화에서 목표를 설정하고 진행 상황과 근거를 기록하며 결과를 검토합니다.",
+		},
 		"pi.swarm": {
 			title: "Swarm",
 			description: "병렬 에이전트를 조율하고 공유 보드를 검토하며 독립된 Git 작업 트리를 통합합니다.",

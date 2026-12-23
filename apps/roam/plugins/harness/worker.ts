@@ -1,11 +1,21 @@
 // The harness plugin on a session's worker (target §6, §19).
 
-import { contribute, defineFacet } from "@earendil-works/pi-roam/v1";
+import { collectedByKey, contribute, defineFacet } from "@earendil-works/pi-roam/v1";
 import { WorkerRuntime } from "@earendil-works/pi-roam/v1/worker";
 import { PLACES_NAMESPACE, placesTools, serveAgentTools, WORKSPACE_TOOLS } from "./agent-tools.ts";
 import { codemodePart, codemodeTools } from "./codemode-tools.ts";
 import { onlyContribution, pluginsByName, runSettings } from "./compose.ts";
-import { HarnessPlugins, HarnessSettings, HeldThings, SessionHarness, SessionSettings } from "./contract.worker.ts";
+import {
+	HarnessPlugins,
+	HarnessSettings,
+	HeldThings,
+	type PersonCommand,
+	PersonCommands,
+	RunDependencies,
+	type RunDependency,
+	SessionHarness,
+	SessionSettings,
+} from "./contract.worker.ts";
 import { PERSONAL_PLACES, PLACES_SWITCHES, PlacesToolsKind } from "./places-kind.ts";
 import { harnessPlugin } from "./plugin.ts";
 import { harnessRuntime } from "./runtime.ts";
@@ -14,6 +24,12 @@ import { serveThingParts } from "./thing-parts.ts";
 import { switchedTools, switchesTools } from "./tool-switches-worker.ts";
 
 export default defineFacet((host, self) => {
+	host.serve(RunDependencies, {
+		compose: (table, { report }) => collectedByKey<RunDependency>(table, (x) => x.name, report),
+	});
+	host.serve(PersonCommands, {
+		compose: (table, { report }) => collectedByKey<PersonCommand>(table, (x) => x.name, report),
+	});
 	host.serve(HarnessPlugins, { compose: pluginsByName });
 	host.serve(HarnessSettings, { compose: runSettings });
 	host.serve(HeldThings, { compose: onlyContribution });
