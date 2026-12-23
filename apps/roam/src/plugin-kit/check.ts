@@ -4,7 +4,7 @@
 // come from) and every plugin is judged. An error is a definite violation, with its fix; what the check can't decide
 // is a warning.
 
-import { readdir, readFile, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Plugin } from "@earendil-works/chord/plugins";
@@ -310,6 +310,24 @@ async function checkExports(
 				);
 		}
 	}
+}
+
+/** Check exact exports before publishing a local edit, including removal of the starter contract. */
+export async function verifyExports(dir: string, context: Context): Promise<void> {
+	const path = join(dir, "package.json");
+	const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT" || error.code === "ENOTDIR") return undefined;
+		throw error;
+	});
+	if (!info || !info.isFile()) return;
+	if (info.size > 4 * 1024 * 1024) throw new Error("package.json is too large");
+	context.abortSignal?.throwIfAborted();
+	const text = await readFile(path, "utf8");
+	const { missing } = await exposedFiles(record(JSON.parse(text)).exports, packageFiles(dir, context));
+	if (missing.length)
+		throw new Error(
+			`${path}: exports ${missing.join(", ")} names no file. Restore the file or remove its export before applying.`,
+		);
 }
 
 /** The package `dir`'s files as `exposedFiles` reads them: one stat per exact target, a listing per pattern's folder. */

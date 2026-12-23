@@ -132,6 +132,7 @@ import { PageErrorsStore } from "./page-errors-store.ts";
 import { pagePluginsFacet } from "./page-plugins-server.ts";
 import { type FileTurn, PluginChanges } from "./plugin-changes.ts";
 import { type BaseHost, PluginFailures } from "./plugin-failures.ts";
+import { verifyExports } from "./plugin-kit/check.ts";
 import { pluginRootsToAvoid } from "./plugin-kit/roots.ts";
 import { scaffoldPlugin } from "./plugin-kit/scaffold.ts";
 import { deniedOf, type PluginPolicy } from "./plugin-policy.ts";
@@ -820,6 +821,19 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			context,
 		);
 		changes.bind({
+			validateEdits: async (ctx) => {
+				const rows = plugins.rows();
+				for (const row of rows.all) {
+					if (
+						row.origin !== "yours" ||
+						row.verdict.kind !== "chosen" ||
+						(row.switch && row.switch.kind !== "required" && !row.switch.on)
+					)
+						continue;
+					const location = rows.location(row.plugin, row.root);
+					if (location?.layout === "directory") await verifyExports(location.dir, ctx);
+				}
+			},
 			applying,
 			applied: plugins.applied,
 			rows: () => plugins.rows(),

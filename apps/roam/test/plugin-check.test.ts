@@ -11,7 +11,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, type PluginName } from "@earendil-works/pi-roam/v1";
 import { build } from "esbuild";
-import { type CheckFinding, checkPluginRepository } from "../src/plugin-kit/check.ts";
+import { type CheckFinding, checkPluginRepository, verifyExports } from "../src/plugin-kit/check.ts";
 import { scaffoldPlugin } from "../src/plugin-kit/scaffold.ts";
 
 /** This checkout's `apps/roam`: the scaffold reads its recipe. */
@@ -70,6 +70,15 @@ function shown({ level, path, text }: CheckFinding): string {
 }
 
 describe("pi-roam plugin check", () => {
+	it("rejects an orphaned scaffold export before apply and accepts a web-only repair", async (t) => {
+		const dir = await mkdtemp(join(tmpdir(), "amazme-export-"));
+		t.after(() => rm(dir, { recursive: true, force: true }));
+		const manifest = join(dir, "package.json");
+		await writeFile(manifest, plugin()["package.json"]!);
+		await assert.rejects(verifyExports(dir, context), /contract.ts names no file/);
+		await writeFile(manifest, JSON.stringify({ type: "module" }));
+		await verifyExports(dir, context);
+	});
 	it("finds nothing in the scaffold's output, nor in the plain repository", async (t) => {
 		const dir = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-check-")));
 		t.after(() => rm(dir, { recursive: true, force: true }));

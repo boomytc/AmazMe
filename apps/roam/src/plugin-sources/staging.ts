@@ -17,6 +17,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { hostDependencyIn } from "../host-packages.ts";
 import { readPluginFile } from "../plugin-files.ts";
+import { verifyExports } from "../plugin-kit/check.ts";
 import { pluginTsName, readManifest, reservedName } from "../plugin-manifest.ts";
 import { discoverOneRepository } from "../repository-discovery.ts";
 import { CommandFailed, METADATA_MS, runCommand } from "./commands.ts";
@@ -506,6 +507,15 @@ async function finish(at: Staging, dir: string, artifact: Artifact, origin: Plug
 	const warnings: string[] = [];
 	const plugins: StagedPlugin[] = [];
 	for (const plugin of found) plugins.push(await readPlugin(plugin, link, origin, warnings, at));
+	if (at.spec.kind === "dir") {
+		for (const folder of new Set(found.flatMap((p) => (p.package ? [p.package.dir] : [])))) {
+			try {
+				await verifyExports(folder, context);
+			} catch (error) {
+				throw new Refusal(error instanceof Error ? error.message : String(error));
+			}
+		}
+	}
 	const names = new Set<string>();
 	for (const { manifest } of plugins) {
 		if (names.has(manifest.name)) throw new Refusal(`two of its plugins are named ${manifest.name}`);

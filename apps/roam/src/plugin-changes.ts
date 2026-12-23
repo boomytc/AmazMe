@@ -70,6 +70,7 @@ import type { SelectionHook } from "./selection-hook.ts";
  * rows, the selection's inputs (read and changed), and the selection store's write.
  */
 export type Loaded = {
+	readonly validateEdits?: (ctx: Context) => Promise<void>;
 	readonly applying: Pick<Applying, "apply" | "applyOnly">;
 	readonly applied: Pick<AppliedPlugins, "value">;
 	readonly rows: () => PluginRows;
@@ -165,6 +166,7 @@ export class PluginChanges {
 	apply(context: Context): Promise<ApplyResult> {
 		return awaitWithContext(
 			this.#turn(async (loaded) => {
+				await loaded.validateEdits?.(context);
 				const applied = await loaded.applying.apply(context);
 				this.#delivered(applied);
 				this.#pay(applied, loaded, ALL_OWED);
