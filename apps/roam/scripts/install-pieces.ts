@@ -1,6 +1,6 @@
 // The pieces of the command-line install (docs/install.md "The pieces", "The manifest") for this checkout, written into
 // a folder laid out as a dl channel: `manifest.json` and `files/<file>`. The Node pieces come from nodejs.org's official
-// archives checked against apps/roam-mac/scripts/pins/pins.env, each with esbuild's binary of Pi Roam's version from
+// archives checked against apps/roam/scripts/pins/pins.env, each with esbuild's binary of Pi Roam's version from
 // npm, checked against the repository's package-lock.json. Linux Node also gets its own libatomic (build needs ar and a
 // C++17 compiler). The pi-env pieces come from the daemons in packages/env/bin (CI builds them from the commit,
 // env-daemons.yml with `stamp`; their version, the host's daemon's, names the pieces). The
@@ -8,8 +8,7 @@
 // platform taken out and replaced by relative links into the build's folder (`pi-env`, `node`), which the installer
 // makes. Downloads are cached in the system's temporary folder and checked again at every use; every download and
 // command has a time limit. Run from the repository root (this machine must be a macOS or Linux host with unzip, and
-// packages/env/bin must hold every system's daemon, as release:roam:local requires;
-// apps/roam-mac/scripts/nightly-daemons.sh puts the nightly's there):
+// packages/env/bin must hold every system's daemon, as release:roam:local requires):
 //   npm run pieces:roam:local -- --out /tmp/pi-roam-pieces [--force]
 
 import { execFileSync } from "node:child_process";
@@ -595,7 +594,7 @@ if (import.meta.main) {
 		process.exit(values.help ? 0 : 2);
 	}
 	const platform = hostPlatform();
-	const pins = join(REPOSITORY, "apps", "roam-mac", "scripts", "pins");
+	const pins = join(ROAM, "scripts", "pins");
 	const node = nodePins(await readFile(join(pins, "pins.env"), "utf8"));
 	const daemons = join(REPOSITORY, "packages", "env", "bin");
 	// The host's daemon says the version: CI's carry their build's (`<version>-build.<build>`), as every system's of one

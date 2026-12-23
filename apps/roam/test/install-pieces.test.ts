@@ -28,7 +28,7 @@ import {
 } from "../scripts/install-pieces.ts";
 import type { TarEntry } from "../scripts/tar-gz.ts";
 
-const MAC_PINS = fileURLToPath(new URL("../../roam-mac/scripts/pins/", import.meta.url));
+const NODE_PINS = fileURLToPath(new URL("../scripts/pins/", import.meta.url));
 
 /** A folder of test `t`'s own, removed after it. */
 async function tempDir(t: TestContext): Promise<string> {
@@ -90,7 +90,7 @@ describe("the manifest", () => {
 
 describe("the pins", () => {
 	it("reads every pinned platform's hashes from pins.env, darwin-arm64's unsuffixed, Windows' too", async () => {
-		const text = await readFile(join(MAC_PINS, "pins.env"), "utf8");
+		const text = await readFile(join(NODE_PINS, "pins.env"), "utf8");
 		const pins = nodePins(text);
 		assert.equal(pins.version, /^NODE_VERSION=(.*)$/m.exec(text)?.[1]);
 		assert.deepEqual(Object.keys(pins.hashes), NODE_PLATFORMS);
@@ -230,7 +230,7 @@ async function windowsBuild(t: TestContext, arch: "arm64" | "x64") {
 		assert.equal(url, `https://nodejs.org/dist/v1.2.3/${top}.zip`);
 		return new Response(zip);
 	});
-	const pins = nodePins(await readFile(join(MAC_PINS, "pins.env"), "utf8"));
+	const pins = nodePins(await readFile(join(NODE_PINS, "pins.env"), "utf8"));
 	const platform = `windows-${arch}` as const;
 	const build = async (pin = hashes, pkg = locked) => {
 		const work = await tempDir(t);
