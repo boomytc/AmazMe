@@ -42,7 +42,7 @@ beforeEach(async () => {
 afterEach(() => w.close(context));
 
 describe("the cleanup of a source", () => {
-	// Astra 9, step 2 round 1: the rows a link wrote were found only through the link's own row, gone once it was spent.
+	// A spent link remains revocable until the source is removed.
 	it("takes the rows its links wrote, the links spent or expired too, and the persons they made", async () => {
 		const redeemed = async (uses: number, name: string) => {
 			const { link } = await store.createInvite({ workspace: pi, role: "viewer", uses, by: directory }, context);
@@ -50,12 +50,13 @@ describe("the cleanup of a source", () => {
 			assert.ok(made.kind === "made");
 			return { link, person: made.person };
 		};
-		// A one-use link spent by its newcomer: the link's row is gone, the row it wrote stands.
+		// A one-use link spent by its newcomer: both the link and its grant remain until cleanup.
 		const first = await redeemed(1, "Spent");
 		const spent = first.person;
 		assert.equal((await store.spendInvite(first, context)).kind, "spent");
 		const { person: open } = await redeemed(3, "Open");
-		assert.equal(w.rows("invites").length, 1, "the spent link is gone");
+		assert.equal(w.rows("invites").length, 2);
+		assert.deepEqual(await store.redeemInvite({ link: first.link }, context), { kind: "refused", reason: "invalid" });
 		const rowsOf = () =>
 			w
 				.rows("roles")
@@ -63,6 +64,7 @@ describe("the cleanup of a source", () => {
 				.map(({ partyKey }) => String(partyKey));
 		assert.equal(rowsOf().length, 2);
 		await store.deleteEverythingFrom({ source: directory }, context);
+		assert.equal(w.rows("invites").length, 0);
 		assert.deepEqual(rowsOf(), []);
 		assert.ok(!w.rows("persons").some(({ person }) => person === spent || person === open), "the persons they made");
 	});
@@ -75,13 +77,18 @@ describe("the cleanup of a source", () => {
 			context,
 		);
 		assert.equal((await store.redeemInvite({ link, person: kim }, context)).kind, "joined");
-		assert.equal(w.rows("invites").length, 0, "a signed-in redemption uses the link up");
+		assert.partialDeepStrictEqual(w.rows("invites"), [{ used: 1, redeemedBy: "" }]);
+		assert.deepEqual(await store.redeemInvite({ link, person: kim }, context), {
+			kind: "refused",
+			reason: "invalid",
+		});
 		const kims = () => [
 			w.rows("roles").filter(({ partyKey }) => String(partyKey) === `person/${kim}`).length,
 			w.rows("group-members").filter(({ person }) => person === kim).length,
 		];
 		assert.deepEqual(kims(), [1, 1]);
 		await store.deleteEverythingFrom({ source: directory }, context);
+		assert.equal(w.rows("invites").length, 0);
 		assert.deepEqual([kims(), w.rows("persons").some(({ person }) => person === kim)], [[0, 0], true]);
 	});
 

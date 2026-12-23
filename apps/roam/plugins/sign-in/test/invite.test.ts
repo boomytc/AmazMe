@@ -252,7 +252,7 @@ describe("redeeming through the provider", () => {
 		const principal = await (await w.host.get(SignIns, {}, context)).verify(body.token, context);
 		assert.ok(principal?.kind === "person");
 		assert.ok(putIn().includes(partyKey({ kind: "person", person: principal.person })));
-		assert.equal(w.rows("invites").length, 0, "spent");
+		assert.partialDeepStrictEqual(w.rows("invites"), [{ used: 1, redeemedBy: "" }]);
 		assert.equal((await post(token, { name: "Leo" })).status, 403, "used up");
 	});
 
@@ -295,7 +295,7 @@ describe("redeeming through the provider", () => {
 		assert.equal(w.rows("persons").filter((row) => row.name === "Leo").length, 1);
 		const signIns = await w.host.get(SignIns, {}, context);
 		assert.equal((await signIns.rows.ofPersonByLastUse.page({ person }, 10, context)).items.length, 1);
-		assert.equal(w.rows("invites").length, 0);
+		assert.partialDeepStrictEqual(w.rows("invites"), [{ used: 1, redeemedBy: "" }]);
 	});
 
 	it("a retry once restarted after a failed sign-in signs the same person in: nothing was spent", async () => {
@@ -322,7 +322,7 @@ describe("redeeming through the provider", () => {
 		const answer = await post(token);
 		assert.equal(answer.status, 200);
 		assert.equal(w.rows("persons").filter((row) => row.name === "Leo").length, 1);
-		assert.equal(w.rows("invites").length, 0);
+		assert.partialDeepStrictEqual(w.rows("invites"), [{ used: 1, redeemedBy: "" }]);
 	});
 
 	it("revokes a one-use completion's sign-in when its spend fails: no device is left signed in (Astra)", async () => {
@@ -330,7 +330,8 @@ describe("redeeming through the provider", () => {
 		const database = new DatabaseSync(w.path);
 		try {
 			database.exec(
-				`CREATE TRIGGER fail_spend BEFORE DELETE ON "pi.things.store:pi.things.invites"
+				`CREATE TRIGGER fail_spend BEFORE INSERT ON "pi.things.store:pi.things.invites"
+				WHEN NEW.used = 1 AND NEW.redeemedBy = ''
 				BEGIN SELECT RAISE(ABORT, 'no spend'); END`,
 			);
 			assert.equal(
