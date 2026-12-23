@@ -51,6 +51,9 @@ beforeEach(async () => {
 	const work = join(folder, "work");
 	await mkdir(work);
 	const t = await testServer({ plugins: [] }, context);
+	// Bound both walks before the runner's real home and its .agents/skills.
+	await mkdir(join(work, ".git"));
+	await mkdir(join(t.home, ".git"));
 	const { project, session, machine } = await t.host.root(async (ctx) => {
 		const things = await ctx.get(Things, {});
 		const pi = await things.pi({}, ctx);

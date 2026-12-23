@@ -132,10 +132,10 @@ function home(base: string): { env: NodeJS.ProcessEnv; root: string } {
 	const { NODE_TEST_CONTEXT: _, PI_ROAM_FACET_CACHE: __, PI_ROAM_TEST_JOB: ___, ...env } = process.env;
 	const root =
 		process.platform === "win32"
-			? join(local, "pi-roam-tests")
+			? join(local, "amazme-tests")
 			: process.platform === "darwin"
-				? join(dir, "Library", "Caches", "pi-roam-tests")
-				: join(cache, "pi-roam-tests");
+				? join(dir, "Library", "Caches", "amazme-tests")
+				: join(cache, "amazme-tests");
 	mkdirSync(root, { recursive: true });
 	return {
 		env: { ...env, HOME: dir, USERPROFILE: dir, LOCALAPPDATA: local, XDG_CACHE_HOME: cache },
@@ -788,7 +788,7 @@ describe("macOS's ps answers", () => {
 		const base = mkdtempSync(join(tmpdir(), "pi-roam-reap-"));
 		try {
 			const dir = join(base, "home");
-			const run = join(dir, "Library", "Caches", "pi-roam-tests", "run-live");
+			const run = join(dir, "Library", "Caches", "amazme-tests", "run-live");
 			mkdirSync(run, { recursive: true });
 			writeFileSync(join(run, "owner"), owner);
 			const preload = join(base, "mac.mjs");

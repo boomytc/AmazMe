@@ -51,6 +51,7 @@ async function startServer(): Promise<void> {
 
 async function startSession(): Promise<void> {
 	work = await mkdtemp(join(t!.home, "work-"));
+	await mkdir(join(work, ".git"));
 	const one = await t!.host.get(OneThing, { kind: ThisDevice.name }, context);
 	// This device's one thing is a machine.
 	const machine = (await until(one.thing, (thing) => thing !== "", within("This device", context))) as MachineId;

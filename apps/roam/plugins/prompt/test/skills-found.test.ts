@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { type Context, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { FileError, NodeExecutionEnv } from "@earendil-works/pi-roam/v1/server";
@@ -97,7 +97,15 @@ describe("where skills are found", () => {
 		await mkdir(join(folder, "home/work"));
 		await put("home/.agents/skills/mine/SKILL.md", skill({ description: "mine" }));
 		await put(".agents/skills/above/SKILL.md", skill({ description: "above the home" }));
-		assert.deepEqual(await listed(where("home/work")), [
+		// Without a repository the walk reaches the filesystem root. Model an empty
+		// directory outside this fixture so the developer's actual skills cannot leak in.
+		class FixtureEnv extends NodeExecutionEnv {
+			override async listDir(path: string, ctx: Context) {
+				return super.listDir(path.startsWith(`${folder}${sep}`) ? path : join(folder, "empty"), ctx);
+			}
+		}
+		await mkdir(join(folder, "empty"));
+		assert.deepEqual(await listed(where("home/work", new FixtureEnv({ cwd: "/" }))), [
 			["above", "project", ".agents/skills/above/SKILL.md"],
 			["mine", "user", "home/.agents/skills/mine/SKILL.md"],
 		]);
