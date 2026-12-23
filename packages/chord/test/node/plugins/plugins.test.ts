@@ -28,6 +28,7 @@ import { createHost, defineFacet, type Host, type ReloadReport } from "../../../
 import type { ChordHost } from "../../../src/host/internal.ts";
 import { memoryLinkPair } from "../../../src/link/index.ts";
 import { ContentReads } from "../../../src/node/files/content-reads.ts";
+import { FileWatcher } from "../../../src/node/files/file-watcher.ts";
 import type * as Build from "../../../src/node/plugins/build.ts";
 import {
 	createPluginRuntime,
@@ -3614,6 +3615,58 @@ describe("what runs and what is dirty, compared with disk (ERNDL-1781 round 1)",
 		expect((await marks()).base).toEqual([]);
 		plugins.close();
 	});
+
+	it.runIf(process.platform === "darwin")(
+		"reports a late silent save only while plugin marks are followed",
+		async () => {
+			const root = await realpath(await tempRoot());
+			await writeFiles(root, { "a/worker.ts": A });
+			await settleFileEvents();
+			await deaf(async () => {
+				const plugins = createPlugins({ roots: [root], kinds: kindsOf(HOST_PACKAGES), onError: () => {} }, context);
+				try {
+					await plugins.scripts("worker", context);
+					await plugins.changedBase(context);
+					expect(plugins.state.value.dirty).toEqual([]);
+					vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+					const sweep = vi.spyOn(FileWatcher.prototype, "sweep");
+					try {
+						const first = await plugins.state.watch(context);
+						const second = await plugins.state.watch(context);
+						const updates = changesOf(second);
+						await first.stop();
+						// The initial scan has already run. A new save produces no event or watch churn.
+						writeFileSync(join(root, "a/worker.ts"), B);
+						vi.advanceTimersByTime(30_000);
+						expect(sweep).toHaveBeenCalledTimes(1);
+						await sweep.mock.results[0]!.value;
+						await vi.advanceTimersByTimeAsync(0);
+						expect(plugins.state.value.dirty).toEqual(["a"]);
+						expect(updates.length).toBeGreaterThan(0);
+						// A second silent save, then the last observer goes away with a sweep already in progress.
+						writeFileSync(join(root, "a/worker.ts"), A);
+						vi.advanceTimersByTime(90_000);
+						expect(sweep).toHaveBeenCalledTimes(2);
+						await second.stop();
+						await sweep.mock.results[1]!.value;
+						expect(plugins.state.value.dirty).toEqual([]);
+						vi.advanceTimersByTime(90_000);
+						expect(sweep).toHaveBeenCalledTimes(2);
+						const reopened = await plugins.state.watch(context);
+						plugins.close();
+						vi.advanceTimersByTime(90_000);
+						expect(sweep).toHaveBeenCalledTimes(2);
+						await reopened.stop();
+					} finally {
+						sweep.mockRestore();
+						vi.useRealTimers();
+					}
+				} finally {
+					plugins.close();
+				}
+			});
+		},
+	);
 
 	it("publishes nothing for a discovery that changes no mark, the first follower's value the baseline (should)", async () => {
 		const { plugins } = await probed({ "a/worker.ts": A });

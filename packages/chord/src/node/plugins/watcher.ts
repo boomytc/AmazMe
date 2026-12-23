@@ -112,6 +112,7 @@ export class PluginWatcher extends Source {
 	/** The real paths of the roots marked `installed`: their plugins are never watched or compared. */
 	readonly #installedRoots: ReadonlySet<string>;
 	readonly #files: FileWatcher;
+	#reconcileTimer: ReturnType<typeof setTimeout> | undefined;
 	readonly #records: RunningRecords;
 	readonly #base: BaseRecords;
 	readonly #packages: PackageRecords;
@@ -544,6 +545,7 @@ export class PluginWatcher extends Source {
 	close(): void {
 		this.#value = this.#marks();
 		this.#closed = true;
+		this.#stopReconciliation();
 		this.#closing.abort(new Error("plugins: the watcher closed"));
 		this.#files.close();
 		this.#records.clear();
@@ -554,6 +556,32 @@ export class PluginWatcher extends Source {
 	protected override followed(): void {
 		// The first follower sees the marks as they are: the same marks are no change to publish.
 		this.#delivered = this.#marks();
+		if (process.platform === "darwin" && !this.#closed) this.#scheduleReconciliation();
+	}
+
+	protected override unfollowed(): void {
+		this.#stopReconciliation();
+	}
+
+	// An individual save can be silent even after the shared FSEvents stream settled. Only observed plugin marks
+	// need an eventual refresh. A sweep compares stamps first, and waits for any in-flight scan before starting.
+	#scheduleReconciliation(): void {
+		const timer = setTimeout(async () => {
+			try {
+				await this.#files.sweep(this.#closingContext);
+			} catch {
+				// Only closing interrupts a sweep.
+			} finally {
+				if (this.#reconcileTimer === timer) this.#scheduleReconciliation();
+			}
+		}, 30_000);
+		timer.unref();
+		this.#reconcileTimer = timer;
+	}
+
+	#stopReconciliation(): void {
+		clearTimeout(this.#reconcileTimer);
+		this.#reconcileTimer = undefined;
 	}
 
 	/** The roots that are watched: all but the installed ones and those under an ignored directory. */

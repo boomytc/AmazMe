@@ -331,7 +331,9 @@ await plugins.applyOnly((name) => name === "ssh", [plugins.step("server", server
   nothing. `changedBase(ctx)` verifies first; a file a base read and a plugin uses marks both; a file two records read
   with different bytes stays named, as does one whose record holds a hash no bytes have (the kit's latched
   post-start-edit rule, `src/node/app/README.md`). The marks are a JSON watchable, published at most once per microtask
-  turn when they changed. A watcher that cannot watch reports `watch_failed` once; its watches stop, its sweeps and
+  turn when they changed. On macOS, while the marks have followers, one shared sweep checks for saves missed by
+  native events every 30 seconds. The next wait starts when the scan finishes. The last follower leaving or the
+  watcher closing cancels the timer. A watcher that cannot watch reports `watch_failed` once; its watches stop, its sweeps and
   verifies go on.
 - **Every save before an apply counts:** `apply` first verifies (`FileWatcher.verify`): every target is scanned and
   every file a running record, a base record or a package names is read and hashed whatever its stamp, so a save whose
