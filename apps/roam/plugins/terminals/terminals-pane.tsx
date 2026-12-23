@@ -19,7 +19,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
 import type { SidePartProps } from "@earendil-works/pi-roam/v1/web/transcript";
-import { memo, useRef } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import type { TerminalId } from "./contract.ts";
 import { EmptyPane } from "./empty-pane.tsx";
 import { messages } from "./messages.ts";
@@ -119,6 +119,21 @@ const Pane = memo(function Pane({
 		machines,
 	});
 	const connection = useViewConnection();
+	const peerConnection = useViewConnection();
+	const [split, setSplit] = useState(false);
+	const [focused, setFocused] = useState<TerminalId>();
+	const peer = split && !narrow ? rows.findLast((row) => row.terminal !== shown?.terminal) : undefined;
+	const peerAccess = peer && accessTo(controls, peer.location.machine);
+	const peerFocused = peer !== undefined && focused === peer.terminal;
+	const changeSplit = useCallback(
+		(next: boolean) => {
+			if (!next && peerFocused) controls.show(peer.terminal);
+			setFocused(undefined);
+			setSplit(next);
+		},
+		[controls, peer, peerFocused],
+	);
+
 	// The shown terminal's view waits for the person's access to its machine while it loads (a watcher's sends nothing),
 	// and is made anew at each change of it: a view refused for want of access starts over once access returns, and one
 	// that watched starts typing. No access (or no list) draws it too: its attach is refused with the rule's words.
@@ -136,7 +151,7 @@ const Pane = memo(function Pane({
 					<ErrorLine text={route.value !== undefined && named === undefined ? t("noTerminal") : undefined} />
 					{/* Where the session works can't be looked up: no New, and why. */}
 					<ErrorLine text={where.kind === "failed" ? where.error : undefined} />
-					<div className={styles.body} ref={body}>
+					<div className={styles.body} ref={body} onFocusCapture={() => setFocused(undefined)}>
 						{shown === undefined ? (
 							<EmptyPane controls={controls} />
 						) : waiting ? null : (
@@ -152,12 +167,41 @@ const Pane = memo(function Pane({
 						)}
 					</div>
 				</div>
-				{narrow ? null : <TerminalList controls={controls} rows={rows} shown={shown} />}
+				{peer !== undefined && !waiting ? (
+					<div
+						className={styles.peer}
+						data-terminal-peer={peer.terminal}
+						onFocusCapture={() => setFocused(peer.terminal)}
+					>
+						<TerminalView
+							key={`${peer.terminal}:${peerAccess}`}
+							terminal={peer.terminal}
+							access={peerAccess === "use" ? "use" : "read"}
+							terminals={terminals}
+							run={peer.run}
+							offerFit={peerConnection.offer}
+							onState={peerConnection.tell}
+						/>
+					</div>
+				) : null}
+				{narrow ? null : (
+					<TerminalList
+						controls={controls}
+						rows={rows}
+						shown={peerFocused ? peer : shown}
+						split={split}
+						onSplit={changeSplit}
+					/>
+				)}
 			</div>
 			{shown === undefined ? (
 				<OpensFooter controls={controls} />
 			) : (
-				<TerminalFooter connection={connection} controls={controls} row={shown} />
+				<TerminalFooter
+					connection={peerFocused ? peerConnection : connection}
+					controls={controls}
+					row={peerFocused ? peer : shown}
+				/>
 			)}
 			{busy === undefined || asked === undefined ? null : (
 				<ConfirmSheet

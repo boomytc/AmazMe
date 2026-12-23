@@ -29,7 +29,8 @@
 }
 
 /* The terminal, taking all the room the list leaves. */
-.main {
+.main,
+.peer {
 	display: flex;
 	flex: 1;
 	flex-direction: column;
@@ -38,6 +39,12 @@
 	min-inline-size: 0;
 }
 
+.peer {
+	position: relative;
+	border-inline-start: var(--semantic-dimension-border-width-default) solid var(--semantic-color-border-secondary);
+	margin-inline-start: var(--semantic-dimension-space-gap-x-small);
+	padding-inline-start: var(--semantic-dimension-space-gap-x-small);
+}
 .body {
 	position: relative;
 	display: flex;

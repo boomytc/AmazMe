@@ -22,6 +22,8 @@ export const messages = terminalsPlugin.messages({
 		/** An ended terminal in the switcher's menu. */
 		exitedShort: (code: number) => `exited ${code}`,
 		endedShort: "ended",
+		splitTerminals: "Show terminals side by side",
+		mergeTerminals: "Show one terminal",
 		newTerminal: "New terminal",
 		/** Open terminal, the command (`commands.ts`). */
 		openTerminal: "Open terminal",

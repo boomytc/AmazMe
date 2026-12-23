@@ -17,6 +17,8 @@ export const catalog = {
 		unseen: "nouvelle sortie",
 		exitedShort: (code: number) => `terminé, code ${code}`,
 		endedShort: "terminé",
+		splitTerminals: "Afficher les terminaux côte à côte",
+		mergeTerminals: "Afficher un seul terminal",
 		newTerminal: "Nouveau terminal",
 		openTerminal: "Ouvrir un terminal",
 		resizeList: "Redimensionner la liste des terminaux",

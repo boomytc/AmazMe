@@ -18,6 +18,8 @@ export const catalog = {
 		unseen: "新輸出",
 		exitedShort: (code: number) => `已結束（${code}）`,
 		endedShort: "已結束",
+		splitTerminals: "並排顯示終端機",
+		mergeTerminals: "顯示單一終端機",
 		newTerminal: "新增終端機",
 		openTerminal: "開啟終端機",
 		resizeList: "調整終端機清單大小",

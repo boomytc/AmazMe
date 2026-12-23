@@ -324,6 +324,43 @@ describe("the Terminals pane of a person who may only watch", () => {
 
 	const shown = () => document.querySelector("[data-terminal]");
 
+	it("keeps the primary terminal mounted when its neighbour opens and closes", async () => {
+		page = await openedPane(screens, "use", DESKTOP);
+		page.render(<TerminalsPane conversation={"c1" as never} route={ROUTE} session={session} />);
+		await waitFor(() => assert.ok(shown() !== null));
+		const initial = shown();
+		const toggle = () => document.querySelector<HTMLElement>("[data-terminals-split]")!;
+		await page.user.click(toggle());
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-terminal-input]").length, 2));
+		assert.equal(document.querySelector("[data-terminal-peer]")?.getAttribute("data-terminal-peer"), t2);
+		assert.ok(shown() === initial, "existing terminal keeps its scrollback and connection");
+		await page.user.click(toggle());
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-terminal-input]").length, 1));
+		assert.ok(shown() === initial, "existing terminal keeps its scrollback and connection");
+	});
+	it("retains the focused neighbour when returning to one terminal", async () => {
+		page = await openedPane(screens, "use", DESKTOP);
+		let target: TerminalId | undefined;
+		const route = {
+			...ROUTE,
+			go: (next: TerminalId | undefined) => {
+				target = next;
+			},
+		};
+		page.render(<TerminalsPane conversation={"c1" as never} route={route} session={session} />);
+		const toggle = () => document.querySelector<HTMLElement>("[data-terminals-split]")!;
+		await waitFor(() => assert.ok(toggle()));
+		await page.user.click(toggle());
+		const field = await waitFor(() => {
+			const input = document.querySelector<HTMLTextAreaElement>("[data-terminal-peer] [data-terminal-input]");
+			assert.ok(input);
+			return input;
+		});
+		field.focus();
+		await waitFor(() => assert.ok(document.activeElement === field));
+		await page.user.click(toggle());
+		await waitFor(() => assert.equal(target, t2));
+	});
 	it("lists the terminals and shows one, with no New, no Kill and a read-only field (desktop)", async () => {
 		page = await openedPane(screens, "read", DESKTOP);
 		page.render(<TerminalsPane conversation={"c1" as never} route={ROUTE} session={session} />);

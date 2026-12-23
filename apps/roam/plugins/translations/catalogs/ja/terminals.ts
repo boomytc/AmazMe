@@ -17,6 +17,8 @@ export const catalog = {
 		unseen: "新しい出力",
 		exitedShort: (code: number) => `終了コード${code}`,
 		endedShort: "終了",
+		splitTerminals: "ターミナルを横に並べる",
+		mergeTerminals: "ターミナルを1つ表示",
 		newTerminal: "新規ターミナル",
 		openTerminal: "ターミナルを開く",
 		resizeList: "ターミナル一覧のサイズを変更",

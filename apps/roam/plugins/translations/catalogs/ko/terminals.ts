@@ -17,6 +17,8 @@ export const catalog = {
 		unseen: "새 출력",
 		exitedShort: (code: number) => `종료 코드 ${code}`,
 		endedShort: "종료됨",
+		splitTerminals: "터미널 나란히 표시",
+		mergeTerminals: "터미널 하나만 표시",
 		newTerminal: "새 터미널",
 		openTerminal: "터미널 열기",
 		resizeList: "터미널 목록 크기 조절",

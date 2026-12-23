@@ -4,7 +4,7 @@
 // or marker it changed.
 
 import { FileTree, Text } from "@earendil-works/elanor-react";
-import { CloseIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { CloseIcon, DockToRightIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { type CSSProperties, memo, useMemo, useRef } from "react";
 import type { TerminalId } from "./contract.ts";
 import { useListWidth } from "./list-width.ts";
@@ -20,9 +20,12 @@ import { TerminalMarkIcon, UnseenMarker, useTerminalNames } from "./terminal-mar
 /** What the pane's terminal lists show: the session's terminals and the shown one (none while there are none). */
 export type TerminalListProps = {
 	readonly controls: PaneControls;
+
 	readonly rows: readonly TerminalRow[];
 	readonly shown: TerminalRow | undefined;
 };
+
+type DesktopListProps = TerminalListProps & { readonly split: boolean; readonly onSplit: (value: boolean) => void };
 
 /** What a list draws besides its props: each terminal's name and the terminals with news. */
 export type ListAnswers = {
@@ -31,14 +34,22 @@ export type ListAnswers = {
 };
 
 /** The list (see the file's head): its answers read from the screens, drawn by the memo `ListView`. */
-export function TerminalList(props: TerminalListProps) {
+export function TerminalList(props: DesktopListProps) {
 	const names = useTerminalNames(props.rows, useTitles());
 	const unseen = useUnseen(props.rows, props.shown?.terminal);
 	return <ListView {...props} names={names} unseen={unseen} />;
 }
 
 /** The list and its splitter (see the file's head). */
-const ListView = memo(function ListView({ controls, rows, shown, names, unseen }: TerminalListProps & ListAnswers) {
+const ListView = memo(function ListView({
+	controls,
+	rows,
+	shown,
+	names,
+	unseen,
+	split,
+	onSplit,
+}: DesktopListProps & ListAnswers) {
 	const { t } = useMessages(messages);
 	const list = useRef<HTMLElement>(null);
 	const width = useListWidth(list);
@@ -69,6 +80,15 @@ const ListView = memo(function ListView({ controls, rows, shown, names, unseen }
 				style={width.width === undefined ? undefined : ({ "--list-width": `${width.width}px` } as CSSProperties)}
 			>
 				<div className={styles.listHead}>
+					{rows.length > 1 ? (
+						<PaneButton
+							data={{ "data-terminals-split": split ? "on" : "off" }}
+							label={split ? t("mergeTerminals") : t("splitTerminals")}
+							onClick={() => onSplit(!split)}
+						>
+							<DockToRightIcon />
+						</PaneButton>
+					) : null}
 					<NewButton controls={controls} />
 				</div>
 				{rows.length === 0 ? (
