@@ -10,8 +10,10 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import dns from "node:dns/promises";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
@@ -168,7 +170,7 @@ describe("Test connection", { skip: SSHD_SKIP }, () => {
 		assert.equal(run.status, "passed");
 	});
 
-	it("reach: tells a refused port and a host that doesn't exist", async () => {
+	it("reach: tells a refused port", async () => {
 		const closed = await freePort();
 		const refused = await test({ address: { ...local(), port: closed }, signIn: withKey(plain) });
 		assert.deepEqual(
@@ -176,8 +178,30 @@ describe("Test connection", { skip: SSHD_SKIP }, () => {
 			["failed", "refused"],
 		);
 		assert.equal(stepOf(refused, "hostKey").status, "skipped", "nothing after a failed step runs");
-		const missing = await test({ address: { host: "no-such-host.invalid" }, signIn: withKey(plain) });
-		assert.equal(keyOf(stepOf(missing, "reach").message), "noSuchHost", "a host that doesn't exist");
+	});
+
+	it("reach: reports a failed lookup and stops before checking the host key", async (t) => {
+		// DNS proxies may return a synthetic address even for .invalid.
+		const host = "no-such-host.invalid";
+		const lookup = t.mock.method(dns, "lookup", async (name: string) => {
+			throw Object.assign(new Error(`getaddrinfo ENOTFOUND ${name}`), { code: "ENOTFOUND" });
+		});
+		syncBuiltinESMExports();
+		try {
+			const missing = await test({ address: { host }, signIn: withKey(plain) });
+			assert.deepEqual(
+				lookup.mock.calls.map(({ arguments: args }) => args[0]),
+				[host],
+			);
+			const reach = stepOf(missing, "reach");
+			assert.equal(reach.status, "failed");
+			assert.equal(keyOf(reach.message), "noSuchHost");
+			assert.match(reach.details, /ENOTFOUND/);
+			assert.equal(stepOf(missing, "hostKey").status, "skipped");
+		} finally {
+			lookup.mock.restore();
+			syncBuiltinESMExports();
+		}
 	});
 
 	it("host key: new on first contact, known from ~/.ssh/known_hosts, and changed (failed, both fingerprints)", async () => {
