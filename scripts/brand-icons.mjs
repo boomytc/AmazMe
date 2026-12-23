@@ -1,6 +1,6 @@
 // Rebuild the checked-in app and web assets with Node and rsvg-convert (librsvg).
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { AMAZME_MARK } from "../apps/roam/src/api/v1/shared/amazme-mark.ts";
 
 const root = new URL("../apps/", import.meta.url);
@@ -16,7 +16,7 @@ const dev = `<g transform="translate(620 167)">
 </g>`;
 for (const variant of ["", "Dev"]) {
 	const content = mark("translate(192 200) scale(8)") + (variant ? dev : "");
-	writeFileSync(asset(`roam-mac/App/AppIcon${variant}.icon/Assets/amazme.svg`), svg(1024, content));
+	writeFileSync(asset(`electron/assets/AppIcon${variant}.icon/Assets/amazme.svg`), svg(1024, content));
 }
 
 const icons = "roam/src/web/public/icons/";
@@ -27,10 +27,3 @@ for (const [file, size] of [["icon-192", 192], ["icon-512", 512], ["apple-touch-
 	const png = execFileSync("rsvg-convert", ["-w", String(size)], { input });
 	writeFileSync(asset(icons + file + ".png"), png);
 }
-
-// Preserve the custom symbol's baseline, margins and weight guides from Xcode.
-const symbol = asset("roam-mac/PiKit/Sources/Resources/Assets.xcassets/amazme.logo.symbolset/amazme.logo.svg");
-const template = readFileSync(symbol, "utf8");
-const shapes = /(<g id="(?:Black|Regular|Ultralight)-S" transform="[^"]+">)[\s\S]*?<\/g>/g;
-if (template.match(shapes)?.length !== 3) throw new Error("Expected three symbol templates");
-writeFileSync(symbol, template.replace(shapes, `$1\n   <path transform="translate(0 -76.5) scale(1.052)" d="${AMAZME_MARK}"/>\n  </g>`));

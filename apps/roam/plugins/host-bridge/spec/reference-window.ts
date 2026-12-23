@@ -39,7 +39,7 @@ export type WindowEvent =
 	| { readonly kind: "signInStarted"; readonly route?: string }
 	| { readonly kind: "crashed" }
 	| { readonly kind: "browserGone"; readonly route?: string }
-	// The macOS app's window task started again (SwiftUI), the model and its page surviving: a sign-in step under way
+	// The host's window task started again, the model and its page surviving: a sign-in step under way
 	// starts over; anything else is left as it is (the app reschedules what its run held).
 	| { readonly kind: "runStarted" }
 	| { readonly kind: "lost"; readonly route?: string }

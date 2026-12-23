@@ -1,4 +1,4 @@
-// A command run with a hard time limit, as apps/roam-mac/scripts/bounded does for the Mac app's scripts: in a process
+// A command run with a hard time limit in a process
 // group of its own, killed with every process it started that stayed in the group when the time is up, so a step that
 // hangs fails instead of holding the build (a daemon that leaves the group, as Pi Roam's supervisor does, is its own
 // command's to stop).

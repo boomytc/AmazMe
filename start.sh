@@ -3,10 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROAM_BIN="$ROOT_DIR/apps/roam/src/bin.ts"
-MAC_DIR="$ROOT_DIR/apps/roam-mac"
-DERIVED_DATA="$MAC_DIR/build/dd"
+DESKTOP="$ROOT_DIR/apps/electron"
 APP_NAME="AmazMe Dev"
-APP_BUNDLE="$DERIVED_DATA/Build/Products/Debug/${APP_NAME}.app"
+APP_BUNDLE="$DESKTOP/build/$APP_NAME.app"
 AMAZME_PORT_SET="${AMAZME_PORT:+1}"
 AMAZME_PORT="${AMAZME_PORT:-8899}"
 MIN_NODE_MAJOR=26
@@ -68,40 +67,19 @@ run_roam() {
 	"$NODE_BIN" --conditions=source --disable-warning=ExperimentalWarning "$ROAM_BIN" "$@"
 }
 
-build_mac_app() {
-	echo "Building ${APP_NAME}.app..."
-	(
-		cd "$MAC_DIR"
-		xcodebuild -scheme Pi -destination 'platform=macOS,arch=arm64' -derivedDataPath "$DERIVED_DATA" -quiet build
-	)
+build_desktop() {
+	npm --prefix "$DESKTOP" run build
 }
 
-cmd_gpui() {
-	local action="${1:-run}"
-	if (( $# > 1 )); then return 2; fi
-	case "$action" in
-		check|build) ensure_node; AMAZME_NODE="$NODE_BIN" "$ROOT_DIR/apps/gpui/build.sh" "$action"; return ;;
-		run|--build) ;;
-		*) echo "Usage: ./start.sh gpui [--build|build|check]" >&2; return 2 ;;
-	esac
-	ensure_node
-	if [[ "$AMAZME_PORT" == 8799 ]]; then
-		echo "Port 8799 is reserved for Pi Roam." >&2
-		return 2
+check_port() {
+	if [[ ! "$AMAZME_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( AMAZME_PORT > 65535 || AMAZME_PORT == 8799 )); then
+		echo "Invalid AmazMe port. Port 8799 belongs to Pi Roam." >&2
+		exit 2
 	fi
-	local app="$ROOT_DIR/apps/gpui/build/AmazMe GPUI.app"
-	if [[ ! -d "$app" || "$action" == --build ]]; then
-		AMAZME_NODE="$NODE_BIN" "$ROOT_DIR/apps/gpui/build.sh" build
-	fi
-	if [[ -n "$AMAZME_PORT_SET" ]]; then
-		run_roam start --port "$AMAZME_PORT" >/dev/null
-	else
-		run_roam start >/dev/null
-	fi
-	open --env "AMAZME_NODE=$NODE_BIN" "$app"
 }
 
 cmd_run() {
+	check_port
 	local force_build=0
 	for arg in "$@"; do
 		case "$arg" in
@@ -116,28 +94,26 @@ cmd_run() {
 	ensure_node
 
 	if (( force_build )) || [[ ! -d "$APP_BUNDLE" ]]; then
-		build_mac_app
+		build_desktop
 	fi
 
-	if [[ -n "$AMAZME_PORT_SET" ]]; then
-		echo "Starting AmazMe server on port ${AMAZME_PORT}..."
-		run_roam start --port "$AMAZME_PORT"
-	else
-		echo "Starting AmazMe server (default port ${AMAZME_PORT})..."
-		run_roam start
-	fi
+	echo "Starting AmazMe server on port ${AMAZME_PORT}..."
+	cmd_server start >/dev/null
 
 	echo "Launching ${APP_NAME}.app..."
-	open -a "$APP_BUNDLE"
+	open --env "AMAZME_NODE=$NODE_BIN" --env "AMAZME_PORT=$AMAZME_PORT" "$APP_BUNDLE"
 }
 
 cmd_dev() {
+	check_port
+	for arg in "$@"; do
+		case "$arg" in --port|--port=*) echo "Set AMAZME_PORT to change the port." >&2; return 2 ;; esac
+	done
 	ensure_node
 	echo "Starting AmazMe server in foreground on http://127.0.0.1:${AMAZME_PORT}..."
 	exec "$NODE_BIN" --conditions=source --disable-warning=ExperimentalWarning "$ROAM_BIN" server --port "$AMAZME_PORT" "$@"
 }
 
-# Command printed by the native shell for a local instance in a source checkout.
 cmd_server() {
 	ensure_node
 	local instance="default"
@@ -149,64 +125,48 @@ cmd_server() {
 		start|status|stop) [[ $# -le 1 ]] || return 2 ;;
 		*) echo "Usage: ./start.sh server [--pi name] [start|status|stop]" >&2; return 2 ;;
 	esac
-	run_roam "${1:-start}" --pi "$instance"
+	if [[ "${1:-start}" == start && "$instance" == default && -n "$AMAZME_PORT_SET" ]]; then
+		check_port
+		run_roam start --pi "$instance" --port "$AMAZME_PORT"
+	else
+		run_roam "${1:-start}" --pi "$instance"
+	fi
 }
 
 cmd_build() {
 	ensure_node
 	echo "Building workspace packages and apps/roam..."
 	(cd "$ROOT_DIR" && npm run build)
-	build_mac_app
+	build_desktop
 	echo "Built: $APP_BUNDLE"
 }
 
 cmd_check() {
 	ensure_node
 	(cd "$ROOT_DIR" && npm run check)
-	(
-		cd "$MAC_DIR"
-		xcrun swift-format lint --strict --recursive --configuration .swift-format PiKit App UITests AppTests scripts
-	)
 }
 
 cmd_test() {
 	ensure_node
 	(cd "$ROOT_DIR" && PI_ENV_DAEMON="" npm --prefix packages/env test -- test/paths.test.ts)
 	(cd "$ROOT_DIR" && npm --prefix apps/roam test)
-	(cd "$MAC_DIR" && ./scripts/test-pikit.sh)
+	npm --prefix "$DESKTOP" test
 }
 
 cmd_stop() {
 	ensure_node
 
-	# Quit only AmazMe desktop apps that are actually running (never touch Pi Roam.app or launch a stopped app).
-	local app_was_running=0
-	for app_name in "AmazMe GPUI" "AmazMe Dev" "AmazMe"; do
-		if pgrep -x "$app_name" >/dev/null 2>&1; then
-			app_was_running=1
-			osascript -e "tell application \"$app_name\" to quit" >/dev/null 2>&1 || true
-		fi
+	# Match the actual checkout executable, never another Electron application.
+	for name in "$APP_NAME" "AmazMe"; do
+		while IFS= read -r pid; do
+			if [[ "$(ps -p "$pid" -o comm=)" == "$DESKTOP/build/$name.app/Contents/MacOS/$name" ]]; then
+				kill -TERM "$pid" || true
+			fi
+		done < <(pgrep -x "$name" || true)
 	done
-	if (( app_was_running )); then
-		sleep 0.5
-		pkill -x "AmazMe Dev" >/dev/null 2>&1 || true
-		pkill -x "AmazMe" >/dev/null 2>&1 || true
-	fi
 
 	# Stop AmazMe's supervised background server via its own ~/Library/Application Support/AmazMe socket.
 	run_roam stop >/dev/null 2>&1 || true
-
-	# Clean up any lingering foreground AmazMe server processes owned by this checkout only.
-	local pids
-	pids="$(pgrep -f "$ROOT_DIR/apps/roam/src/(bin|supervisor|worker)\\.ts" 2>/dev/null || true)"
-	if [[ -n "$pids" ]]; then
-		echo "$pids" | xargs kill -TERM 2>/dev/null || true
-		sleep 0.5
-		pids="$(pgrep -f "$ROOT_DIR/apps/roam/src/(bin|supervisor|worker)\\.ts" 2>/dev/null || true)"
-		if [[ -n "$pids" ]]; then
-			echo "$pids" | xargs kill -KILL 2>/dev/null || true
-		fi
-	fi
 
 	echo "AmazMe stopped."
 }
@@ -216,7 +176,7 @@ cmd_status() {
 	echo "Node:    $NODE_BIN ($("$NODE_BIN" --version))"
 	echo "App:     $APP_BUNDLE ($([[ -d "$APP_BUNDLE" ]] && echo "built" || echo "not built"))"
 	local app_name pids running=0
-	for app_name in "AmazMe GPUI" "AmazMe Dev" "AmazMe"; do
+	for app_name in "$APP_NAME" "AmazMe"; do
 		if pids="$(pgrep -x "$app_name")"; then
 			echo "Desktop: $app_name running (pid ${pids//$'\n'/ })"
 			running=1
@@ -235,12 +195,11 @@ Usage: ./start.sh [command] [options]
 
 Commands:
   run [--build]   Ensure Node >= 26.15.1, start AmazMe server (port 8899), build AmazMe Dev.app if missing (or --build), and launch it (default)
-  gpui [--build|build|check]  Run, build or check the native GPUI workspace
   server [--pi name] [start|status|stop]   Manage a single AmazMe server without opening the app
   dev             Run AmazMe server in the foreground on port 8899
   build           Build workspace packages, apps/roam, and AmazMe Dev.app
-  check           Run Biome, TypeScript, machine-path checks, and swift-format strict lint
-  test            Run packages/env paths tests, apps/roam tests, and PiKit Swift tests
+  check           Run Biome, TypeScript, machine-path checks, and desktop checks
+  test            Run packages/env paths tests, apps/roam tests, and Electron tests
   stop            Quit AmazMe Dev/AmazMe and stop only AmazMe-owned server processes (never touches Pi Roam / port 8799)
   status          Show Node version, desktop app status, AmazMe server status, and port 8899 listener
 EOF
@@ -250,7 +209,6 @@ cmd="${1:-run}"
 if (( $# > 0 )); then shift; fi
 
 case "$cmd" in
-	gpui) cmd_gpui "$@" ;;
 	run) cmd_run "$@" ;;
 	dev) cmd_dev "$@" ;;
 	server) cmd_server "$@" ;;

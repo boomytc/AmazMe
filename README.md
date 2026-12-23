@@ -1,6 +1,6 @@
 # AmazMe
 
-AmazMe 是面向个人的本地 AI 编程工作台。macOS 客户端和浏览器连接同一台电脑上的服务，每个会话有独立的工作进程。工作台默认隐藏多人协作入口，关闭 Radius、SSH 和公网地址插件。已有的显式插件配置与设备策略仍然生效。
+AmazMe 是面向个人的本地 AI 编程工作台。Electron 客户端和浏览器共用本机服务和插件页面，每个会话有独立的工作进程。工作台默认隐藏多人协作入口，关闭 Radius、SSH 和公网地址插件。已有的显式插件配置与设备策略仍然生效。
 
 ## 从源码启动
 
@@ -15,11 +15,13 @@ npm run build
 ./start.sh run --build
 ```
 
-模型目录已就绪时可跳过联网获取步骤，用 `npm run check:model-data` 检查。后续可用 `./start.sh run` 打开 AmazMe Dev。修改原生代码或图标后加上 `--build`。如果后台服务已经运行，先保存工作并停止对应实例，再启动以加载新的服务端代码。
+桌面构建首次下载锁定版本的 Electron，需要联网。构建产物位于 `apps/electron/build/AmazMe Dev.app`，从访达打开时会在当前仓库内启动本机服务。
+
+模型目录已就绪时可跳过联网获取步骤，用 `npm run check:model-data` 检查。后续可用 `./start.sh run` 打开 AmazMe Dev。修改桌面端代码或图标后加上 `--build`。如果后台服务已经运行，先保存工作并停止对应实例，再启动以加载新的服务端代码。
 
 | 目的 | 在仓库根目录运行 |
 | --- | --- |
-| 打开 [GPUI 并排工作台](apps/roam-mac/GPUI.md)，需安装 Rustup | `./start.sh gpui` |
+| 只构建 Electron 客户端 | `npm --prefix apps/electron run build` |
 | 仅启动默认服务，获取浏览器登录链接 | `./start.sh server` |
 | 在前台调试服务 | `./start.sh dev` |
 | 查看客户端、服务与端口 | `./start.sh status` |
@@ -32,7 +34,7 @@ npm run build
 
 ## 配置与数据
 
-AmazMe 可与 Pi Roam 并行运行。桌面端的英文和简体中文随系统语言切换，工作台语言可单独设置。正式版和 Dev 版使用同一个黑底白色 A，Dev 版右上角带有 DEV 标签。需要分开两套工作数据时，请使用不同的实例名。
+AmazMe 可与 Pi Roam 并行运行。工作台语言可单独设置。正式版和 Dev 版使用同一个黑底白色 A，Dev 版右上角带有 DEV 标签。需要分开两套工作数据时，请使用不同的实例名。
 
 | macOS 默认位置 | 内容 |
 | --- | --- |
@@ -40,6 +42,7 @@ AmazMe 可与 Pi Roam 并行运行。桌面端的英文和简体中文随系统�
 | `~/.config/amazme/plugins/` | 各实例共享的插件 |
 | `~/.config/amazme/mcp.json` | 机器级 MCP 服务 |
 | `~/Library/Application Support/AmazMe/pis/default/` | 会话、登录状态和本地通信文件 |
+| `~/Library/Application Support/AmazMe/Electron/` | 桌面端浏览器数据 |
 | `~/Library/Logs/AmazMe/pis/default/logs/server.log` | 服务日志 |
 
 AmazMe 沿用 `~/.config/pi/` 下的 `AGENTS.md`、`skills/` 和 `prompts/`，也会发现 `~/.agents/skills/`。机器级 MCP 独立配置，旧的 `~/.config/pi/mcp.json` 不会自动导入。请只迁入确认需要的服务。项目的 `.pi/mcp.json` 默认关闭。
@@ -54,4 +57,4 @@ AmazMe 沿用 `~/.config/pi/` 下的 `AGENTS.md`、`skills/` 和 `prompts/`，�
 
 运行 `./start.sh check` 和 `./start.sh test` 检查代码并执行测试。图标的 A 路径在 [amazme-mark.ts](apps/roam/src/api/v1/shared/amazme-mark.ts) 中，安装 librsvg 后运行 `node scripts/brand-icons.mjs` 可重新生成原生与 Web 资源。
 
-参见 [macOS 客户端](apps/roam-mac/README.md)、[服务与插件](apps/roam/README.md) 和 [跨平台目录](packages/env/docs/paths.md)。本仓库基于 Earendil 的 Pi Roam 1.11.0，保留插件 API、包名和内部路由。上游文档中的可选功能可能在个人模式下关闭。版权与许可见 [MIT 许可证](LICENSE)。
+参见 [Electron 客户端](apps/electron/main.ts)、[服务与插件](apps/roam/README.md) 和 [跨平台目录](packages/env/docs/paths.md)。本仓库基于 Earendil 的 Pi Roam 1.11.0，保留插件 API、包名和内部路由。上游文档中的可选功能可能在个人模式下关闭。版权与许可见 [MIT 许可证](LICENSE)。
