@@ -5,6 +5,7 @@
 	"version": "0.1.0",
 	"workspaces": [
 		"packages/*",
+		"packages/chord/test/examples/61-tutorial",
 		"apps/*"
 	],
 	"scripts": {
