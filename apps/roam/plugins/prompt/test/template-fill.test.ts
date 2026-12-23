@@ -165,6 +165,10 @@ describe("a message starting with a template's name", () => {
 	beforeEach(() => newFolder(shared));
 	beforeEach(startSession);
 
+	it("leaves a same-name skill usable when the native command plugin is absent", async () => {
+		await putSkill("team", "Custom team");
+		assert.match(JSON.stringify((await send(["/team"])).model), /Custom team/);
+	});
 	it("loads a typed skill once and keeps quotes, whitespace, lines and other mentions intact", async () => {
 		await putSkill("review", "Read the diff.");
 		await putSkill("deploy", "Ship it.");

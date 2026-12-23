@@ -1104,6 +1104,7 @@ export type TextSourceProps = {
 
 /** A plain completion: what the list shows of it, its rank (`rankLabel`'s scale), and the text a pick inserts. */
 export type TextItem = {
+	readonly icon?: ComponentType;
 	readonly key: string;
 	readonly label: string;
 	readonly hint?: string;

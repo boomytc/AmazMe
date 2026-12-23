@@ -13,6 +13,7 @@ import {
 	type ToolsAt,
 } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { SkillsKind } from "./contract.ts";
+import type { SkillsByName } from "./contract.worker.ts";
 import { heldSwitches } from "./held-switches.ts";
 import { offered } from "./offered.ts";
 import { skillFile } from "./skill-file.ts";
@@ -40,12 +41,27 @@ export function skillMentionWorker(
 	self: FacetSelf,
 	held: SkillsHeld,
 	holding: NativeWatchable<Holding | undefined | null>,
+	builtins: NativeWatchable<SkillsByName>,
 ): void {
+	const native = (subject: SkillSubject) =>
+		subject.builtin === subject.name ? builtins.value?.get(subject.name)?.value : undefined;
 	mentionExpander(self, SkillMention, {
-		ids: ({ name }) => [["name", name]],
+		ids: ({ name, builtin }) => (builtin ? [["builtin", builtin]] : [["name", name]]),
 		available: async (subject, at, ctx) =>
-			(await skillAt(subject, at, held, holding, ctx)).kind === "skill" ? READABLE : UNAVAILABLE,
+			(
+				subject.builtin
+					? native(subject) !== undefined
+					: (await skillAt(subject, at, held, holding, ctx)).kind === "skill"
+			)
+				? READABLE
+				: UNAVAILABLE,
 		expand: async (subject, at, _budget, ctx) => {
+			if (subject.builtin) {
+				const skill = native(subject);
+				return skill
+					? { kind: "expanded", attributes: [], content: [{ type: "text", text: skill.instructions }] }
+					: { kind: "unavailable", reason: NOT_FOUND };
+			}
 			const found = await skillAt(subject, at, held, holding, ctx);
 			return found.kind === "skill" ? expanded(found.skill, found.tools, ctx) : found;
 		},

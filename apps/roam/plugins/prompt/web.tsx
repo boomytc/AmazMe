@@ -1,9 +1,10 @@
 // The prompt plugin's web facet: its kinds' page entries and Settings parts, the skill and template `/` completions.
 
-import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
+import { collectedByKey, defineFacet, Translations } from "@earendil-works/pi-roam/v1";
 import { BuildIcon, DescriptionIcon, DraftIcon, EditSquareIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
 import { AgentsFilesMake, AgentsFilesSettings, FILE_SWITCHES } from "./agents-files-form.tsx";
 import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "./contract.ts";
+import { type NativeSkill, SkillPages } from "./contract.web.ts";
 import { InstructionsMake } from "./instructions-make.tsx";
 import { InstructionsSettings } from "./instructions-settings.tsx";
 import { messages } from "./messages.ts";
@@ -13,7 +14,10 @@ import { SWITCHES } from "./switches-form.tsx";
 import { templateCompletion } from "./template-completion.tsx";
 import { TemplatesMake, TemplatesSettings } from "./templates-form.tsx";
 
-export default defineFacet((_host, self) => {
+export default defineFacet((host, self) => {
+	host.serve(SkillPages, {
+		compose: (table, { report }) => collectedByKey<NativeSkill>(table, (skill) => skill.name, report),
+	});
 	thingPage(self, InstructionsKind, {
 		title: messages.message("kindTitle"),
 		icon: EditSquareIcon,

@@ -3,8 +3,9 @@
 // the template in at the send.
 
 import type { FacetSelf, WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { useHeld, useMessages, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { composerPart, type TextItem, type TextSourceProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { useMemo } from "react";
 import {
 	type At,
 	type ListedProps,
@@ -14,6 +15,7 @@ import {
 	useSwitchesInEffect,
 } from "./composer-place.tsx";
 import { TemplatesKind } from "./contract.ts";
+import { SkillPages } from "./contract.web.ts";
 import { matchingTemplates, offeredTemplates } from "./found-search.ts";
 import { messages } from "./messages.ts";
 import { promptPlugin } from "./plugin.ts";
@@ -48,7 +50,15 @@ export function useTemplates(workspace: WorkspaceId, at: Pick<At, "machine" | "f
 	const params = switches.kind === "ready" ? { workspace, machine: at.machine, folder: at.folder } : undefined;
 	const hold = useHeld(TemplatesList, params, TEMPLATES);
 	const data = hold.kind === "ready" ? hold.held.data : undefined;
-	return useListed(hold, data?.status, data?.templates.rows, switches, offeredTemplates, t("templatesFailed"));
+	const pages = useRegistry(SkillPages);
+	const list = useListed(hold, data?.status, data?.templates.rows, switches, offeredTemplates, t("templatesFailed"));
+	return useMemo(
+		() =>
+			list.kind === "ready" && pages?.size
+				? { ...list, entries: list.entries.filter((t) => !pages.has(t.name)) }
+				: list,
+		[pages, list],
+	);
 }
 
 /** What the source reads of the list: how the look stands, and the templates. */

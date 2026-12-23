@@ -18,8 +18,12 @@ export function offeredSkills<S extends Skill>(skills: readonly S[], switches: S
 type SkillCommand = Offered & { readonly skill: Skill };
 
 /** Keep existing commands intact. Disambiguate even a template literally named "skill:review". */
-export function skillCommands(skills: readonly Skill[], templates: readonly Template[]): readonly SkillCommand[] {
-	const taken = new Set(templates.map(({ name }) => name));
+export function skillCommands(
+	skills: readonly Skill[],
+	templates: readonly Template[],
+	builtins?: ReadonlyMap<string, unknown>,
+): readonly SkillCommand[] {
+	const taken = new Set([...templates.map(({ name }) => name), ...(builtins?.keys() ?? [])]);
 	return skills.map((skill) => {
 		const { name } = skill;
 		let command = name;
@@ -70,7 +74,7 @@ type Offered = { readonly name: string; readonly description: string };
 const DESCRIPTION_MIN = 50;
 
 /** How many items a source reports at most: the mentions plugin's bound per source. */
-const ITEMS_MAX = 20;
+export const ITEMS_MAX = 20;
 
 /**
  * The offered `entries` that match `query` (see the file's head), each made an item by `item`: by score, best first,

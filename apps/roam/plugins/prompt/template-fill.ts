@@ -18,6 +18,7 @@ import {
 	type ToolsAt,
 } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { SkillsKind, TemplatesKind } from "./contract.ts";
+import type { SkillsByName } from "./contract.worker.ts";
 import { offeredSkills, offeredTemplates, skillCommands } from "./found-search.ts";
 import { heldSwitches } from "./held-switches.ts";
 import { SkillMention } from "./skill-mention.ts";
@@ -27,37 +28,50 @@ import { templateFile } from "./template-file.ts";
 import { type Template, TemplatesList } from "./templates-list.ts";
 
 /** Resolve commands against the switches and files available to the agents, never a client-supplied path. */
-export function commandRewrite(held: NativeWatchable<Holding | undefined | null>, skills: SkillsHeld): SlashRewrite {
+export function commandRewrite(
+	held: NativeWatchable<Holding | undefined | null>,
+	skills: SkillsHeld,
+	builtins: NativeWatchable<SkillsByName>,
+): SlashRewrite {
 	return async (said, at, ctx) => {
 		if (!said.text.includes("/")) return undefined;
 		const words = slashWords(said);
 		let word = words.next();
 		if (word.done) return undefined;
-		const tools = await at.tools(ctx);
-		if (tools === undefined) return undefined;
-		const templates = await templatesAt(held, at, tools, ctx);
+		// A plugin command has no filesystem dependency, including when a session's machine is offline.
+		const tools = builtins.value?.has(word.value.name) ? undefined : await at.tools(ctx);
+		const templates = tools ? await templatesAt(held, at, tools, ctx) : [];
 		const byName = new Map(templates.map((template) => [template.name, template]));
 		let commands: Map<string, string> | undefined;
 		for (; !word.done; word = words.next()) {
 			const { name, at: start, end, index } = word.value;
-			const template = byName.get(name);
-			if (template !== undefined) {
+			const builtin = builtins.value?.has(name);
+			const template = builtin ? undefined : byName.get(name);
+			if (template !== undefined && tools) {
 				const text = await tools.env.readTextFile(template.path, ctx);
 				if (!text.ok) return undefined;
 				const args = said.text.slice(end).trimStart();
 				return filled(templateFile(text.value).body, args, said, start, index);
 			}
-			if (commands === undefined) {
+			if (commands === undefined && tools && !builtin) {
 				const switches = heldSwitches(held, SkillsKind);
 				const rows = switches === undefined ? undefined : await skills.at(tools.location, ctx);
 				const available = switches && rows ? offeredSkills(rows, switches) : [];
-				commands = new Map(skillCommands(available, templates).map(({ name, skill }) => [name, skill.name]));
+				commands = new Map(
+					skillCommands(available, templates, builtins.value).map(({ name, skill }) => [name, skill.name]),
+				);
 			}
-			const skill = commands.get(name);
-			if (skill === undefined) continue;
+			const skill = commands?.get(name);
+			if (skill === undefined && !builtin) continue;
 			// Preserve the message and chip offsets. Only the model receives the expanded file.
 			const mentions = [...said.mentions];
-			mentions.splice(index, 0, { type: SkillMention.name, subject: { name: skill }, label: name, at: start, end });
+			mentions.splice(index, 0, {
+				type: SkillMention.name,
+				subject: skill === undefined ? { name, builtin: name } : { name: skill },
+				label: name,
+				at: start,
+				end,
+			});
 			return { text: said.text, mentions };
 		}
 		return undefined;

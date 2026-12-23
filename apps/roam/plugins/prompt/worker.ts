@@ -12,7 +12,14 @@
 //
 // Prompt templates: an empty part, so that the agents hold its things (no section: only a person uses a template).
 
-import { compareNames, contribute, defineFacet, untilAborted, withTicks } from "@earendil-works/pi-roam/v1";
+import {
+	collectedByKey,
+	compareNames,
+	contribute,
+	defineFacet,
+	untilAborted,
+	withTicks,
+} from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, Location } from "@earendil-works/pi-roam/v1/harness";
 import { NodeExecutionEnv, type PromptSection } from "@earendil-works/pi-roam/v1/worker";
 import {
@@ -25,6 +32,7 @@ import {
 import { SlashRewrites } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { agentTools } from "./agent-tools.ts";
 import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "./contract.ts";
+import { type NativeSkill, SkillPrompts } from "./contract.worker.ts";
 import { AgentsLoads } from "./loads.ts";
 import { promptPlugin } from "./plugin.ts";
 import { projectContextSections } from "./project-context.ts";
@@ -34,6 +42,9 @@ import { skillsSection } from "./skills-section.ts";
 import { commandRewrite } from "./template-fill.ts";
 
 export default defineFacet((host, self) => {
+	host.serve(SkillPrompts, {
+		compose: (table, { report }) => collectedByKey<NativeSkill>(table, (skill) => skill.name, report),
+	});
 	// The facet's loads (a reload's facet has its own): the part reads them, an object of their own follows the open
 	// harness for them (a registry is read from an object's `self`).
 	// Reads only files by their full paths: its working folder is never used.
@@ -63,8 +74,9 @@ export default defineFacet((host, self) => {
 	// from an object's `self`.
 	contribute(host, promptPlugin.id("at-send"), (part) => {
 		const holding = part.registry(HeldThings);
-		skillMentionWorker(part, skills, holding);
-		part.contribute(SlashRewrites, Object.assign(commandRewrite(holding, skills), { inline: true }));
+		const builtins = part.registry(SkillPrompts);
+		skillMentionWorker(part, skills, holding, builtins);
+		part.contribute(SlashRewrites, Object.assign(commandRewrite(holding, skills, builtins), { inline: true }));
 	});
 	/** Both followers of the conversations' locations take `locations`. */
 	const sync = (locations: Readonly<Record<ConversationKey, Location>>) => {

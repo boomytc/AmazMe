@@ -62,6 +62,7 @@ export type MentionTypePage<R extends JsonValue> = {
 	/** Its group's heading in the suggestions ("Files"). */
 	readonly title: MessageData;
 	readonly icon: ComponentType;
+	readonly subjectIcon?: ComponentType<{ subject: R }>;
 	/** What matches a query, rendered while one is typed; none: never suggested (a type only code inserts). */
 	readonly source?: ComponentType<SourceProps<R>>;
 	/**

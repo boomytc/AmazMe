@@ -1,12 +1,12 @@
 // The skill mention type (`pi.prompt.skill`, target §6 and §18, "Mentions"): a skill, by its name as the skills
 // found where the conversation works name it. Data only: shared by the page side and the worker side.
 
-import { checkValue, obj, type Static, str } from "@earendil-works/pi-roam/v1";
+import { checkValue, obj, opt, type Static, str } from "@earendil-works/pi-roam/v1";
 import { defineMentionType } from "@earendil-works/pi-roam/v1/mentions";
 import { promptPlugin } from "./plugin.ts";
 
 /** What a skill mention names: a skill's name. Wire input and stored data: the worker checks it before reading it. */
-export const SkillSubject = obj({ name: str({ min: 1, max: 200 }) });
+export const SkillSubject = obj({ name: str({ min: 1, max: 200 }), builtin: opt(str({ min: 1, max: 200 })) });
 
 /** What a skill mention names (see `SkillSubject`). */
 export type SkillSubject = Static<typeof SkillSubject>;

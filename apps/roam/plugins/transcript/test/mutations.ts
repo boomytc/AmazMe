@@ -588,7 +588,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1496: a generic chip copies as its said words",
 		file: `${T}/mention-chip.tsx`,
-		find: "<span className={styles.at}>@</span>",
+		find: '<span className={styles.at}>{props.prefix ?? "@"}</span>',
 		replace: "",
 		tests: [`${T}/test/mention-chip.test.ts`],
 		fails: "the said text's words",

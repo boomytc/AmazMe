@@ -12,9 +12,11 @@ import {
 	type ThingSettingsProps,
 	useHeld,
 	useMessages,
+	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import { memo } from "react";
 import { TemplatesKind, type TemplatesSwitches } from "./contract.ts";
+import { SkillPages } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { offered } from "./offered.ts";
 import { type ListAt, type PlaceLine, PlaceList } from "./place-location.tsx";
@@ -75,6 +77,7 @@ const Templates = memo(function Templates({
 	heading,
 }: ListAt & { readonly switches: TemplatesSwitches }) {
 	const { t } = useMessages(messages);
+	const pages = useRegistry(SkillPages);
 	const hold = useHeld(TemplatesList, { workspace, machine, folder }, FOUND);
 	if (hold.kind === "unavailable") return <Line line="denied" />;
 	if (hold.kind === "failed") return <Line line="failed" />;
@@ -84,10 +87,10 @@ const Templates = memo(function Templates({
 	if (status === "failed") return <Line line="failed" />;
 	const { offered: kept, taken } = offered(listed.rows, switches);
 	// A name no person can pick (`/` can't type it, or the composer's own command takes it): left out, saying why.
-	const templates = kept.filter(({ name }) => unpickable(name) === undefined);
+	const templates = kept.filter(({ name }) => !pages?.has(name) && unpickable(name) === undefined);
 	const skipped = [
 		...kept.flatMap(({ name, path, source }) => {
-			const why = unpickable(name);
+			const why = pages?.has(name) ? "command" : unpickable(name);
 			if (why === undefined) return [];
 			return [
 				{ path, source, why: why === "untypable" ? t("templateNameUnusable") : t("templateNameCommand", name) },

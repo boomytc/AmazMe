@@ -101,7 +101,7 @@ describe("the prompt templates' `/` completion on stand-ins", () => {
 				await offersNothing(p, prefix + symbol);
 				insertText(field(), "xx");
 				await waitFor(() => assert.equal(fieldText(), `${prefix}${symbol}xx`));
-				assert.equal(document.querySelector("[data-suggestions]"), null);
+				assert.ok(document.querySelector("[data-suggestions]") === null);
 			});
 		}
 		for (const prefix of ["", "xxx ", "上行\n"]) {

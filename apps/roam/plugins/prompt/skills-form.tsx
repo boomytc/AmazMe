@@ -12,9 +12,11 @@ import {
 	type ThingSettingsProps,
 	useHeld,
 	useMessages,
+	useRegistry,
 } from "@earendil-works/pi-roam/v1/web";
 import { memo } from "react";
 import { SkillsKind, type SkillsSwitches } from "./contract.ts";
+import { SkillPages } from "./contract.web.ts";
 import { skillCommands } from "./found-search.ts";
 import { messages } from "./messages.ts";
 import { offered } from "./offered.ts";
@@ -73,6 +75,7 @@ const Skills = memo(function Skills({
 	heading,
 }: ListAt & { readonly switches: SkillsSwitches }) {
 	const { t } = useMessages(messages);
+	const pages = useRegistry(SkillPages);
 	const templates = useTemplates(workspace, { machine, folder });
 	const hold = useHeld(SkillsList, { workspace, machine, folder }, FOUND);
 	if (hold.kind === "unavailable") return <Line line="denied" />;
@@ -86,6 +89,7 @@ const Skills = memo(function Skills({
 	const skills = skillCommands(
 		kept.filter(({ name }) => isMentionable(name)),
 		templates.kind === "ready" ? templates.entries : [],
+		pages,
 	);
 	const skipped = [
 		...kept

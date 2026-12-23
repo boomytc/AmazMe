@@ -215,6 +215,7 @@ type Item =
 			readonly hint?: string | undefined;
 			readonly insert: string;
 			readonly chip?: TextItem["chip"];
+			readonly icon?: ComponentType;
 			readonly score: number;
 	  };
 
@@ -581,7 +582,7 @@ function SuggestionRow(props: {
 			disabled={disabled}
 			index={index}
 		>
-			{item.kind === "mention" ? <item.Icon /> : null}
+			{item.kind === "mention" ? <item.Icon /> : item.icon ? <item.icon /> : null}
 			<span className={styles.suggestionLabel}>{item.label}</span>
 			{item.hint === undefined ? null : <span className={styles.suggestionHint}>{item.hint}</span>}
 			{item.kind === "mention" && item.continueWith !== undefined ? (

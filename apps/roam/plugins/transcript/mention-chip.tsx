@@ -428,7 +428,8 @@ function GenericChip(
 ) {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
-	const { icon: Icon, title, describe } = props.entry.page;
+	const { icon: Icon, subjectIcon: SubjectIcon, title, describe } = props.entry.page;
+
 	const warning = notRead(props.outcome, props.place);
 	const what = describe?.(props.subject) ?? title;
 	return (
@@ -446,9 +447,7 @@ function GenericChip(
 			}
 			tooltip={warning === undefined ? t("mentioned", props.label, text(what)) : t(warning)}
 		>
-			<Chip.Icon>
-				<Icon />
-			</Chip.Icon>
+			<Chip.Icon>{SubjectIcon ? <SubjectIcon subject={props.subject} /> : <Icon />}</Chip.Icon>
 			<Chip.Label>
 				<span className={styles.at}>{props.prefix ?? "@"}</span>
 				{props.label}
