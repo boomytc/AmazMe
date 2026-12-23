@@ -26,9 +26,19 @@ import { PluginSelection } from "../src/plugin-selection.ts";
 import { BASE_REQUIRED } from "../src/required-plugins.ts";
 import { startServer } from "../src/server.ts";
 import { recording } from "./observer.ts";
-import { folders, followed, listing, plugin as sourcePlugin, staged, write } from "./plugin-sources/sources-server.ts";
+import {
+	folders,
+	followed,
+	listing,
+	serverCleanup,
+	plugin as sourcePlugin,
+	staged,
+	write,
+} from "./plugin-sources/sources-server.ts";
 import { onlyBuiltIns, pageHtml } from "./support.ts";
 import { eventually } from "./until.ts";
+
+const closeAfterCase = serverCleanup();
 
 /** A facet that does nothing. */
 const FACET = 'import { defineFacet } from "@earendil-works/pi-roam/v1";\nexport default defineFacet(() => {});\n';
@@ -41,7 +51,7 @@ describe("the device policy over plugins on a running server", () => {
 			{ admin: { folder: admin }, leaveOut: onlyBuiltIns(), bases: "installed" },
 			context,
 		);
-		t.after(() => server.close(context));
+		closeAfterCase(t, server);
 		const runtime = (await server.host.registry(ServerRuntime, context)).value;
 		// The base's value followed as an object follows it; no watchable shows it here, so the waits poll what came.
 		const policy = recording<PluginsPolicy>();
@@ -123,7 +133,7 @@ describe("the owner's plugin roots on a running server", () => {
 			},
 			context,
 		);
-		t.after(() => server.close(context));
+		closeAfterCase(t, server);
 		return server;
 	}
 
@@ -152,7 +162,7 @@ describe("the owner's plugin roots on a running server", () => {
 		await symlink(old, mine);
 		await symlink(empty, replacement);
 		const server = await testServer({ dataDir, sharedRoot, leaveOut: onlyBuiltIns(), bases: "installed" }, context);
-		t.after(() => server.close(context));
+		closeAfterCase(t, server);
 		const { plugins } = (await server.host.registry(ServerRuntime, context)).value;
 		const running = async () =>
 			(await followed(plugins.applied, () => true)).kinds.server?.map(({ plugin, name }) => `${plugin} ${name}`);
@@ -203,7 +213,7 @@ describe("the owner's plugin roots on a running server", () => {
 			{ dataDir, admin: { folder: admin }, leaveOut: onlyBuiltIns(), bases: "installed" },
 			context,
 		);
-		t.after(() => server.close(context));
+		closeAfterCase(t, server);
 		const { sources } = (await server.host.registry(ServerRuntime, context)).value.plugins;
 		await listing(sources);
 		const preview = await previewing(sources, await temp());
@@ -248,7 +258,7 @@ describe("the owner's plugin roots on a running server", () => {
 				{ dataDir, admin: { folder: admin }, leaveOut: onlyBuiltIns(), bases: "installed" },
 				context,
 			);
-			t.after(() => server.close(context));
+			closeAfterCase(t, server);
 			const { plugins } = (await server.host.registry(ServerRuntime, context)).value;
 			await listing(plugins.sources);
 			const preview = await previewing(plugins.sources, await temp());
@@ -312,7 +322,7 @@ describe("the owner's plugin roots on a running server", () => {
 				{ dataDir, admin: { folder: admin }, leaveOut: onlyBuiltIns(), bases: "installed" },
 				context,
 			);
-			t.after(() => server.close(context));
+			closeAfterCase(t, server);
 			const runtime = (await server.host.registry(ServerRuntime, context)).value;
 			const { plugins } = runtime;
 			await listing(plugins.sources);
@@ -379,7 +389,7 @@ describe("the owner's plugin roots on a running server", () => {
 		};
 		await pointAt(a);
 		const server = await testServer({ dataDir, leaveOut: onlyBuiltIns(), bases: "installed" }, context);
-		t.after(() => server.close(context));
+		closeAfterCase(t, server);
 		const runtime = (await server.host.registry(ServerRuntime, context)).value;
 		await listing(runtime.plugins.sources);
 		await pageHtml(server.port);

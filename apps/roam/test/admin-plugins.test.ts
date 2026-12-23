@@ -33,7 +33,7 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readlink, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, it, type TestContext } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context, type PluginName, type PluginsPolicy } from "@earendil-works/pi-roam/v1";
 import { type ListedState, ServerRuntime, type SourcesListing } from "@earendil-works/pi-roam/v1/server";
 import { type TestServer, testServer } from "@earendil-works/pi-roam/v1/testing";
@@ -47,6 +47,7 @@ import {
 	followed,
 	gitRepository,
 	listing,
+	serverCleanup,
 	plugin as sourcePlugin,
 	sourcesOf,
 	staged,
@@ -55,19 +56,7 @@ import {
 import { onlyBuiltIns } from "./support.ts";
 import { eventually } from "./until.ts";
 
-// afterEach runs before the case's t.after hooks remove the folders the server still writes to.
-const servers = new WeakMap<TestContext, TestServer[]>();
-
-function closeAfterCase(t: TestContext, server: TestServer): void {
-	const running = servers.get(t) ?? [];
-	running.push(server);
-	servers.set(t, running);
-}
-
-afterEach(async (t) => {
-	if (!("assert" in t)) return;
-	for (const server of servers.get(t)?.reverse() ?? []) await server.close(context);
-});
+const closeAfterCase = serverCleanup();
 
 /** A folder of the case's own (real path, private), removed after it. */
 async function folder(t: TestContext, prefix: string): Promise<string> {

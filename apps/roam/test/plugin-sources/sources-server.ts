@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { afterEach, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context, type FollowAttach } from "@earendil-works/pi-roam/v1";
 import {
 	type PluginSources,
@@ -19,6 +20,29 @@ import { onlyBuiltIns } from "../support.ts";
 
 /** How long a fixture's git command may take: a local repository answers at once. */
 const GIT_MS = 30_000;
+
+/** Close servers in reverse start order before the case's t.after hooks remove their folders. */
+export function serverCleanup() {
+	type Server = Pick<TestServer, "close">;
+	const running = new WeakMap<TestContext, Server[]>();
+	afterEach(async (t) => {
+		if (!("assert" in t)) return;
+		const errors: unknown[] = [];
+		for (const server of running.get(t)?.reverse() ?? []) {
+			try {
+				await server.close(context);
+			} catch (error) {
+				errors.push(error);
+			}
+		}
+		if (errors.length) throw new AggregateError(errors, "Closing test servers");
+	});
+	return (t: TestContext, server: Server) => {
+		const servers = running.get(t) ?? [];
+		servers.push(server);
+		running.set(t, servers);
+	};
+}
 
 /** A file's temporary folders: `temp()` makes one (its real path), `clean()` removes them all. */
 export function folders(): { temp(): Promise<string>; clean(): Promise<void> } {
