@@ -15,6 +15,7 @@ import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { fireEvent, waitFor } from "@testing-library/dom";
+import { useEffect } from "react";
 import { WidgetFrame, WidgetKind } from "../contract.ts";
 import { BRIDGE_CHANNEL } from "../own.ts";
 import { WidgetMake } from "../widget-make.tsx";
@@ -58,11 +59,16 @@ function View({
 	version,
 	read,
 	state = DATA.widgetState,
+	onCommitted,
 }: {
+	readonly onCommitted?: () => void;
 	readonly version: "newest" | number;
 	readonly read: ReadStandIn;
 	readonly state?: { readonly value: Record<string, unknown>; readonly revision: number };
 }) {
+	useEffect(() => {
+		onCommitted?.();
+	}, [onCommitted]);
 	const props = {
 		// Where the widget is seen from: its frame's hold names them.
 		workspace: ids.workspace("w1"),
@@ -71,6 +77,13 @@ function View({
 		route: { value: version, go: () => {}, replace: () => {} },
 	} as unknown as Parameters<typeof WidgetScreen>[0];
 	return <WidgetScreen {...props} />;
+}
+
+// The frame queues an incoming revision in an effect. A paint can precede that effect under load.
+async function renderState(page: PageStandIns, read: ReadStandIn, value: Record<string, unknown>, revision: number) {
+	const committed = Promise.withResolvers<void>();
+	page.render(<View read={read} state={{ value, revision }} version={1} onCommitted={committed.resolve} />);
+	await committed.promise;
 }
 
 /** What the frame's place shows: the version in the bar, the frame's version, a loading placeholder, an error line. */
@@ -237,8 +250,7 @@ describe("the widget's state in its frame", () => {
 		into.length = 0;
 		fromFrame(frame, { kind: "change", id: "1", ops: [["p", ["list"], 0, 0, ["a"]]] });
 		// The value holding the change first, then the change's answer.
-		page.render(<View read={read} state={{ value: { list: ["a"] }, revision: 2 }} version={1} />);
-		await new Promise((frame) => requestAnimationFrame(frame));
+		await renderState(page, read, { list: ["a"] }, 2);
 		assert.deepEqual(into, [], "held while the change is out");
 		answer.resolve({ revision: 2 });
 		await waitFor(() => assert.equal(into.length, 2));
@@ -293,16 +305,14 @@ describe("the widget's state while its frame keeps changing", () => {
 		// Change 1 out; another person's value (revision 2) comes; change 2 goes out after it.
 		fromFrame(frame, { kind: "change", id: "1", ops: [["s", ["n"], 1]] });
 		await waitFor(() => assert.equal(answers.length, 1));
-		page.render(<View read={read} state={{ value: { n: 0, theirs: 1 }, revision: 2 }} version={1} />);
-		await new Promise((frame) => requestAnimationFrame(frame));
+		await renderState(page, read, { n: 0, theirs: 1 }, 2);
 		fromFrame(frame, { kind: "change", id: "2", ops: [["s", ["n"], 2]] });
 		await waitFor(() => assert.equal(answers.length, 2));
 		assert.deepEqual(shown(), [], "held for change 1");
 		answers[0]!.resolve({ revision: 3 });
 		await waitFor(() => assert.deepEqual(shown(), ["changed 1", "state 2"], "change 2 still out: the value goes"));
 		// The value holding change 2 comes while change 3 goes out: it waits for change 2 alone.
-		page.render(<View read={read} state={{ value: { n: 2, theirs: 1 }, revision: 4 }} version={1} />);
-		await new Promise((frame) => requestAnimationFrame(frame));
+		await renderState(page, read, { n: 2, theirs: 1 }, 4);
 		fromFrame(frame, { kind: "change", id: "3", ops: [["s", ["n"], 3]] });
 		await waitFor(() => assert.equal(answers.length, 3));
 		answers[1]!.resolve({ revision: 4 });

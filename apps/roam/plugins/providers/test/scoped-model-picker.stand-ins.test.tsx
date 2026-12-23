@@ -292,10 +292,19 @@ describe("scoped model picker & per-model thinking memory", () => {
 				assert.ok(document.querySelector('[data-picker="first"] [data-providers-model-trigger]') !== null),
 			);
 
+			// The last popup may still be mounted during its exit animation.
+			const user = page.user;
+			const pick = async (picker: "first" | "second", id: string) => {
+				const trigger = at(`[data-picker="${picker}"] [data-providers-model-trigger]`);
+				await user.click(trigger);
+				const row = `[data-providers-models][data-open] [data-providers-model="${id}"]`;
+				await waitFor(() => assert.ok(document.querySelector(row) !== null));
+				await user.click(at(row));
+				await waitFor(() => assert.ok(document.querySelector("[data-providers-models][data-open]") === null));
+			};
+
 			// 1. Pick sonnet in first picker and set thinking to "xhigh".
-			await page.user.click(at('[data-picker="first"] [data-providers-model-trigger]'));
-			await waitFor(() => assert.ok(document.querySelector('[data-providers-model="sonnet"]') !== null));
-			await page.user.click(at('[data-providers-model="sonnet"]'));
+			await pick("first", "sonnet");
 			await waitFor(() => assert.equal(at('[data-choice="first"]').textContent, `${providerA}/sonnet/high`));
 
 			await page.user.click(at('[data-picker="first"] [data-providers-thinking]'));
@@ -308,16 +317,12 @@ describe("scoped model picker & per-model thinking memory", () => {
 			await waitFor(() => assert.equal(at('[data-choice="first"]').textContent, `${providerA}/sonnet/xhigh`));
 
 			// 2. Switch to non-reasoning haiku (unmounts PickLevel), then to gpt-pro (remounts PickLevel) and set "low".
-			await page.user.click(at('[data-picker="first"] [data-providers-model-trigger]'));
-			await waitFor(() => assert.ok(document.querySelector('[data-providers-model="haiku"]') !== null));
-			await page.user.click(at('[data-providers-model="haiku"]'));
+			await pick("first", "haiku");
 			await waitFor(() =>
 				assert.ok(document.querySelector('[data-picker="first"] [data-providers-thinking]') === null),
 			);
 
-			await page.user.click(at('[data-picker="first"] [data-providers-model-trigger]'));
-			await waitFor(() => assert.ok(document.querySelector('[data-providers-model="gpt-pro"]') !== null));
-			await page.user.click(at('[data-providers-model="gpt-pro"]'));
+			await pick("first", "gpt-pro");
 			await waitFor(() => assert.equal(at('[data-choice="first"]').textContent, `${providerB}/gpt-pro/medium`));
 
 			await page.user.click(at('[data-picker="first"] [data-providers-thinking]'));
@@ -330,15 +335,11 @@ describe("scoped model picker & per-model thinking memory", () => {
 			await waitFor(() => assert.equal(at('[data-choice="first"]').textContent, `${providerB}/gpt-pro/low`));
 
 			// 3. Switch back to sonnet: must still remember "xhigh" (not wiped by PickLevel remount).
-			await page.user.click(at('[data-picker="first"] [data-providers-model-trigger]'));
-			await waitFor(() => assert.ok(document.querySelector('[data-providers-model="sonnet"]') !== null));
-			await page.user.click(at('[data-providers-model="sonnet"]'));
+			await pick("first", "sonnet");
 			await waitFor(() => assert.equal(at('[data-choice="first"]').textContent, `${providerA}/sonnet/xhigh`));
 
 			// 4. Sibling picker in the same window also resolves sonnet -> "xhigh" from in-window broadcast.
-			await page.user.click(at('[data-picker="second"] [data-providers-model-trigger]'));
-			await waitFor(() => assert.ok(document.querySelector('[data-providers-model="sonnet"]') !== null));
-			await page.user.click(at('[data-providers-model="sonnet"]'));
+			await pick("second", "sonnet");
 			await waitFor(() => assert.equal(at('[data-choice="second"]').textContent, `${providerA}/sonnet/xhigh`));
 		} finally {
 			Storage.prototype.setItem = originalSetItem;
