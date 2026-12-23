@@ -214,7 +214,7 @@ function page(path: string, nonce: string): string {
 		'<meta charset="utf-8">',
 		'<meta name="viewport" content="width=device-width, initial-scale=1">',
 		'<meta name="color-scheme" content="light dark">',
-		"<title>Pi Roam</title>",
+		"<title>AmazMe</title>",
 		`<style>${STYLE}</style>`,
 		`<p id=status>${messages("signingIn")}</p>`,
 		`<script nonce="${nonce}">`,

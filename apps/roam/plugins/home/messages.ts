@@ -21,7 +21,7 @@ export const messages = homePlugin.messages({
 		localFirstHeroLabel: (line: string) => `AmazMe: ${line}`,
 		coding: "Coding",
 		ready: "Ready",
-		mapLabel: "Your Pi: its apps, and the things in Global",
+		mapLabel: "AmazMe apps and global settings",
 		slotLabel: "A model provider: the thing you're adding",
 		addingProvider: "You're adding a thing: a model provider.",
 		// The things Global already holds, by name, in this language's list: the code puts a button at each name.
@@ -59,7 +59,7 @@ export const messages = homePlugin.messages({
 		radius: "Radius",
 		openAnywhere: "Open this Pi from anywhere",
 		openAnywhereHint: "Through Radius, from any browser. You can turn it off any time.",
-		backupsOfPi: "Backups of this Pi",
+		backupsOfPi: "Workspace backups",
 		on: "On",
 		machines: "Machines",
 		fromRadius: (count: number) => `This device · ${count} from Radius`,

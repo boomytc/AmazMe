@@ -8,12 +8,12 @@ import { defineMessages } from "@earendil-works/chord";
 export const messages = defineMessages("pi.page", {
 	en: {
 		signedOut: "Signed out",
-		signInHere: "Open a sign-in link to use Pi here.",
-		ownerLink: "On the computer Pi runs on, the pi-roam command prints the owner's sign-in link.",
-		tooOld: "This browser is too old for Pi Roam",
-		updateBrowser: "Open Pi Roam in a current Chrome, Safari or Firefox, or update this browser.",
-		noRoot: "Pi's page couldn't load its frame",
+		signInHere: "Open your sign-in link to use AmazMe here.",
+		ownerLink: "Run ./start.sh server in the AmazMe project folder to get your local sign-in link.",
+		tooOld: "This browser is too old for AmazMe",
+		updateBrowser: "Open AmazMe in a current Chrome, Safari or Firefox, or update this browser.",
+		noRoot: "AmazMe couldn't load the workspace",
 		noRootRepair:
-			"On the computer Pi runs on, pi-roam status and the server's log say what failed. Fix it, run pi-roam apply, then reload this page.",
+			"Check ./start.sh status and the server log in the AmazMe project. After resolving the issue, restart the server and reload this page.",
 	},
 });

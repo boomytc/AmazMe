@@ -160,7 +160,7 @@ export const messages = chromePlugin.messages({
 		// A plugin's view (`plugin-view.tsx`).
 		pluginVersion: "Version",
 		pluginOrigin: "From",
-		originEarendil: "Shipped with Pi Roam",
+		originEarendil: "Included with AmazMe",
 		originInstalled: "Installed",
 		originYours: "Your own",
 		pluginWarnings: "Warnings",
@@ -309,7 +309,7 @@ export const messages = chromePlugin.messages({
 		light: "Light",
 		dark: "Dark",
 		language: "Language",
-		thisPi: "This Pi",
+		thisPi: "This workspace",
 		startApp: "Start app",
 		startAppLine: "The app everyone lands on by default",
 		chooseStartApp: "Choose an app",
