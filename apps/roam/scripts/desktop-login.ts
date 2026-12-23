@@ -18,7 +18,7 @@ export type LoginTarget = {
 	request?: string;
 	start?: () => Promise<AttemptId>;
 	provider?: string;
-	save: (id: AttemptId) => Promise<void>;
+	save: (id: AttemptId, name?: string) => Promise<void>;
 };
 export function providerKind(id: string) {
 	return id === COMPATIBLE_TYPE ? CompatibleKind : builtInKindOf(id);
@@ -168,11 +168,14 @@ export async function desktopLogin(client: Host<PiRoamPrincipal>, ctx: Context, 
 		if (a.prompt.type === "secret" && !value.trim()) throw new Error("empty");
 		await sign.answer({ prompt: a.prompt.prompt, value }, ctx);
 	}
-	async function save(id: string) {
+	async function save(id: string, name?: string) {
 		const current = owned;
 		if (!current || current.id !== id || watch.value?.attempt !== id || watch.value.status !== "done")
 			throw new Error("unfinished");
-		await current.target.save(current.id);
+		const override = name?.trim();
+		if (override && (current.target.request || override.length > 200 || /[\r\n]/.test(override)))
+			throw new Error("name");
+		await current.target.save(current.id, override || undefined);
 		owned = undefined;
 		emit({ event: "login", step: null });
 		return current.target.request;

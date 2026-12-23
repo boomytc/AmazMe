@@ -43,7 +43,7 @@ import { terminalPane } from "./desktop-terminal.ts";
 type Client = Host<PiRoamPrincipal>;
 type Output = (event: Record<string, unknown>) => void;
 type Message = { id: string; role: string; text: string; title?: string };
-type Choice = ModelChoice & { name: string; levels: readonly string[] };
+type Choice = ModelChoice & { providerName: string; name: string; levels: readonly string[] };
 type Command = {
 	op: string;
 	method?: string;
@@ -137,13 +137,14 @@ async function catalog(client: Client, workspace: WorkspaceId, agents: "own" | "
 		await until(models.complete, Boolean, scope);
 		const listed = await until(models.listed, () => true, scope);
 		const choices: Choice[] = [];
-		for (const { provider } of [...listed.rows].reverse()) {
+		for (const { provider, name } of [...listed.rows].reverse()) {
 			const info = await scope.get(ModelProviderModels, { provider });
 			const rows = await until(info.models, () => true, scope);
 			for (const model of rows.rows) {
 				const levels = model.thinkingLevels;
 				choices.push({
 					provider,
+					providerName: name,
 					model: model.model,
 					name: model.name,
 					levels,
@@ -435,9 +436,13 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 					provider: id,
 					name: host,
 					method: cmd.method,
-					save: async (attempt) => {
+					save: async (attempt, override) => {
 						await make.makeThing(
-							{ kind: kind.name, name, input: { attempt, ...(connection ? { connection } : {}) } },
+							{
+								kind: kind.name,
+								name: override ?? name,
+								input: { attempt, ...(connection ? { connection } : {}) },
+							},
 							ctx,
 						);
 					},
@@ -449,7 +454,7 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 			case "logincancel":
 				return login.cancel(id);
 			case "loginsave":
-				if (!(await login.save(id))) emit({ event: "saved" });
+				if (!(await login.save(id, cmd.text))) emit({ event: "saved" });
 				await loadModels(current?.id ?? parent, current ? "own" : "new");
 				break;
 			case "search": {

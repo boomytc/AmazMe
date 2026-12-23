@@ -125,7 +125,8 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	await bridge.command({ op: "loginanswer", id: saving.id, prompt: saving.prompt, text: value });
 	for (let n = 0; n < 100 && login()?.status !== "done"; n++) await sleep(30);
 	assert.equal(login()?.status, "done");
-	await bridge.command({ op: "loginsave", id: saving.id });
+	await assert.rejects(bridge.command({ op: "loginsave", id: saving.id, text: "x".repeat(201) }));
+	await bridge.command({ op: "loginsave", id: saving.id, text: "本地验证" });
 	await assert.rejects(bridge.command({ op: "loginsave", id: saving.id }));
 	assert.equal(login(), null);
 	assert.equal(JSON.stringify(events).includes(value), false);
