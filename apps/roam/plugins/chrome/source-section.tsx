@@ -26,12 +26,12 @@ import {
 import {
 	ConfirmSheet,
 	ErrorLine,
-	navigate,
 	type PlainAccess,
 	plugin,
 	RowHeading,
 	RowList,
 	RowNote,
+	replaceAddress,
 	useAction,
 	useMessages,
 	usePageSlot,
@@ -86,7 +86,7 @@ export function PluginSource({
 
 /** Back to the Plugins list, where the removed source's notice shows. */
 function toList(): void {
-	navigate(pluginsPath({ kind: "list" }));
+	replaceAddress(pluginsPath({ kind: "list" }));
 }
 
 /** What's new since `from` (the version an update replaced): the CHANGELOG's entries above its heading. */
