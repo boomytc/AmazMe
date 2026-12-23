@@ -3,12 +3,103 @@ import { readFile } from "node:fs/promises";
 import type { Context } from "@earendil-works/chord/context";
 import { type Host, type PiRoamPrincipal, type SessionId, until } from "@earendil-works/pi-roam/v1";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
-import { Ghostty, type VtTerminal } from "../plugins/terminals/ghostty.ts";
+import { Ghostty, INVISIBLE, type VtTerminal } from "../plugins/terminals/ghostty.ts";
 import { attachPath, Terminals } from "../plugins/terminals/own.ts";
-import { captureScreen } from "../plugins/terminals/screen-capture.ts";
 import type { ServerMessage } from "../plugins/terminals/socket-protocol.ts";
 
 type Command = { op: string; terminal?: string; text?: string; cols?: number; rows?: number };
+// Runs use UTF-16 offsets because the macOS text system reads NSRange, not terminal columns.
+export function desktopFrame(vt: VtTerminal) {
+	const bar = vt.scrollbar();
+	const offset = Math.min(300, Math.max(0, bar.total - bar.length));
+	const first = bar.total - bar.length - offset;
+	vt.scroll("bottom");
+	vt.scroll(-offset);
+	let text = "";
+	const runs: number[][] = [];
+	let next = first,
+		row = -1,
+		column = 0;
+	for (;;) {
+		const shown = vt.scrollbar();
+		const frame = vt.frame(true);
+		for (const line of frame.changed.slice(next - shown.offset)) {
+			if (next !== first) text += "\n";
+			const cursor = frame.cursor?.y === line.y ? frame.cursor.x : -1;
+			const start = text.length;
+			let end = line.cells.length;
+			while (end > 0 && end > cursor) {
+				const cell = line.cells[end - 1];
+				if (cell.flags || cell.bg !== -1 || cell.width === 0 || (cell.text && cell.text !== " ")) break;
+				end--;
+			}
+			for (let i = 0; i < end; i++) {
+				const c = line.cells[i];
+				if (cursor === i) column = text.length - start;
+				if (!c.width) continue;
+				const at = text.length;
+				text += c.flags & INVISIBLE ? " ".repeat(c.width) : c.text || " ";
+				if (c.fg < 0 && c.bg < 0 && !c.flags) continue;
+				const last = runs.at(-1);
+				if (last && last[0] + last[1] === at && last[2] === c.fg && last[3] === c.bg && last[4] === c.flags)
+					last[1] += text.length - at;
+				else runs.push([at, text.length - at, c.fg, c.bg, c.flags]);
+			}
+			if (cursor >= 0) {
+				row = next - first;
+				if (cursor >= end) column = text.length - start;
+			}
+			next++;
+		}
+		if (shown.offset + shown.length >= shown.total || !shown.length) break;
+		vt.scroll(shown.length);
+	}
+	vt.scroll("bottom");
+	return {
+		text,
+		row,
+		column,
+		style: JSON.stringify({ runs, offset, mouse: vt.mouseTracking(), arrows: vt.alternateScreen() && vt.mode(1007) }),
+	};
+}
+export function pointerBytes(vt: VtTerminal, data: string) {
+	const [action, button, x, y, width, height, ctrl, alt, count] = JSON.parse(data);
+	if (
+		!["press", "release", "motion"].includes(action) ||
+		!["left", "middle", "right", "wheelUp", "wheelDown", "none"].includes(button) ||
+		![x, y, width, height, count].every(Number.isSafeInteger) ||
+		width < 1 ||
+		height < 1 ||
+		width > 200 ||
+		height > 300 ||
+		count < 1 ||
+		count > 10
+	)
+		throw new Error("pointer");
+	const wheel = button === "wheelUp" || button === "wheelDown";
+	const packets: Uint8Array[] = [];
+	for (let n = 0; n < (wheel ? count : 1); n++) {
+		if (vt.mouseTracking()) {
+			const bytes = vt.encodeMouse({
+				action,
+				button: button === "none" ? undefined : button,
+				x: (Math.min(vt.cols - 1, Math.max(0, x)) + 0.5) * width,
+				y: (Math.min(vt.rows - 1, Math.max(0, y)) + 0.5) * height,
+				width: vt.cols * width,
+				height: vt.rows * height,
+				cellWidth: width,
+				cellHeight: height,
+				ctrl: !!ctrl,
+				alt: !!alt,
+				shift: false,
+			});
+			if (bytes) packets.push(bytes);
+		} else if (wheel && vt.alternateScreen() && vt.mode(1007)) {
+			packets.push(new TextEncoder().encode(`\x1b${vt.mode(1) ? "O" : "["}${button === "wheelUp" ? "A" : "B"}`));
+		}
+	}
+	return packets;
+}
 let decoder: Promise<Ghostty> | undefined;
 export function terminalPane(
 	client: Host<PiRoamPrincipal>,
@@ -16,25 +107,37 @@ export function terminalPane(
 	origin: string,
 	emit: (e: Record<string, unknown>) => void,
 ) {
-	let live:
-		| { socket: WebSocket; session: SessionId; id: string; vt?: VtTerminal; timer?: ReturnType<typeof setTimeout> }
-		| undefined;
-	function detach() {
-		const prev = live;
-		live = undefined;
+	type Viewer = {
+		socket: WebSocket;
+		session: SessionId;
+		id: string;
+		vt?: VtTerminal;
+		timer?: ReturnType<typeof setTimeout>;
+		wheel?: ReturnType<typeof setTimeout>;
+	};
+	const viewers = new Map<string, Viewer>();
+	function detach(id?: string) {
+		if (id === undefined) {
+			for (const key of viewers.keys()) detach(key);
+			return;
+		}
+		const prev = viewers.get(id);
 		if (!prev) return;
+		viewers.delete(id);
 		clearTimeout(prev.timer);
+		clearTimeout(prev.wheel);
 		prev.vt?.free();
 		prev.socket.close();
 	}
 	async function command(session: SessionId, location: Location | null, cmd: Command) {
+		const live = cmd.terminal ? viewers.get(cmd.terminal) : undefined;
 		const cols = Math.min(400, Math.max(16, Math.floor(cmd.cols ?? 80)));
 		const rows = Math.min(200, Math.max(4, Math.floor(cmd.rows ?? 24)));
 		if (cmd.op === "detach") {
-			detach();
+			detach(cmd.terminal);
 			return;
 		}
-		if (cmd.op === "keys" || cmd.op === "paste") {
+		if (cmd.op === "pointer" || cmd.op === "keys" || cmd.op === "paste") {
 			if (
 				!live ||
 				live.session !== session ||
@@ -44,6 +147,22 @@ export function terminalPane(
 				!cmd.text
 			)
 				throw new Error("not attached");
+			if (cmd.op === "pointer") {
+				const vt = live.vt;
+				const packets = pointerBytes(vt, cmd.text);
+				const mouse = vt.mouseTracking();
+				const send = () => {
+					if (viewers.get(live.id) !== live || live.vt !== vt || live.socket.readyState !== WebSocket.OPEN) return;
+					if (mouse ? !vt.mouseTracking() : !vt.alternateScreen() || !vt.mode(1007) || vt.mouseTracking()) return;
+					const packet = packets.shift();
+					if (packet) live.socket.send(new Uint8Array(packet));
+					// A full-screen program may return to the shell on the first scroll step.
+					if (packets.length) live.wheel = setTimeout(send, 16);
+				};
+				if (packets.length > 1) clearTimeout(live.wheel);
+				send();
+				return;
+			}
 			let text = cmd.text;
 			if (cmd.op === "paste") {
 				text = text.replaceAll("\x1b", "").replaceAll("\x00", "");
@@ -82,7 +201,7 @@ export function terminalPane(
 					emit({ event: "job", id: session, terminal, program: result.program });
 					return;
 				}
-				if (live?.id === terminal) detach();
+				detach(terminal);
 				await list();
 				return;
 			}
@@ -106,39 +225,19 @@ export function terminalPane(
 			if (!origin || targetUrl.origin !== origin || targetUrl.pathname !== attachPath(session, terminal))
 				throw new Error("address");
 			targetUrl.protocol = "ws:";
-			detach();
+			detach(terminal);
 			const socket = new WebSocket(targetUrl);
 			socket.binaryType = "arraybuffer";
-			const conn: NonNullable<typeof live> = { socket, session, id: terminal };
-			live = conn;
+			const conn: Viewer = { socket, session, id: terminal };
+			viewers.set(terminal, conn);
 			let ended = false;
 			const draw = () => {
-				if (live !== conn || !conn.vt) return;
+				if (viewers.get(terminal) !== conn || !conn.vt) return;
 				conn.timer = undefined;
-				const vt = conn.vt;
-				const text = captureScreen(vt, 300);
-				const frame = vt.frame(true);
-				const cursor = frame.cursor;
-				const bar = vt.scrollbar();
-				const offset = Math.min(300, Math.max(0, bar.total - bar.length));
-				const line = cursor ? frame.changed[cursor.y] : undefined;
-				const prefix = line?.cells
-					.slice(0, cursor?.x)
-					.filter((c) => c.width !== 0)
-					.map((c) => c.text || " ")
-					.join("");
-				emit({
-					event: "screen",
-					id: session,
-					terminal,
-					text,
-					row: cursor ? offset + cursor.y : -1,
-					column: prefix?.length ?? 0,
-					ended,
-				});
+				emit({ event: "screen", id: session, terminal, ...desktopFrame(conn.vt), ended });
 			};
 			socket.onmessage = (e) => {
-				if (live !== conn) return;
+				if (viewers.get(terminal) !== conn) return;
 				try {
 					if (typeof e.data === "string") {
 						const msg = JSON.parse(e.data) as ServerMessage;
@@ -159,13 +258,18 @@ export function terminalPane(
 				}
 			};
 			socket.onclose = () => {
-				if (live !== conn) return;
+				if (viewers.get(terminal) !== conn) return;
 				clearTimeout(conn.timer);
 				draw();
-				detach();
+				detach(terminal);
 				emit({ event: "detached", id: session, terminal, ended });
 			};
-			emit({ event: "attached", id: session, terminal });
+			emit({
+				event: "attached",
+				id: session,
+				terminal,
+				name: listed.rows.find((r) => r.terminal === terminal)?.name || "",
+			});
 		}, ctx);
 	}
 	return { command, detach };

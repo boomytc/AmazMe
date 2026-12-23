@@ -557,6 +557,7 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 			case "forceend":
 			case "renameterm":
 			case "resize":
+			case "pointer":
 			case "keys":
 			case "paste":
 			case "detach":

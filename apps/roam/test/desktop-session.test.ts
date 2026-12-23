@@ -1,7 +1,7 @@
 // The native desktop exercises the real session contract with an isolated worker and a local test provider.
 
 import assert from "node:assert/strict";
-import { symlink, writeFile } from "node:fs/promises";
+import { readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -145,6 +145,25 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	assert.ok((latest("changes")?.files as { path: string }[]).some((f) => f.path === "desktop-change.txt"));
 	await bridge.command({ op: "patch", id, path: "desktop-change.txt", text: String(latest("changes")?.revision) });
 	assert.match(String(latest("patch")?.text), /\+review/);
+	const screen = (which: string) => events.findLast((e) => e.event === "screen" && e.terminal === which);
+	await bridge.command({ op: "startterm", id });
+	const second = latest("attached")?.terminal as string;
+	assert.notEqual(second, terminal);
+	await waitFor(() => !!screen(second));
+	await bridge.command({
+		op: "keys",
+		id,
+		terminal: second,
+		text: "printf '\\033[38;2;17;34;51mCOLOR-%d\\033[0m\\n' $((6*8))\r",
+	});
+	await waitFor(() => String(screen(second)?.text).includes("COLOR-48"));
+	assert.ok(JSON.parse(String(screen(second)?.style)).runs.some((run: number[]) => run[2] === 0x112233));
+	assert.ok(!String(screen(terminal)?.text).includes("COLOR-48"));
+	await bridge.command({ op: "detach", id, terminal: second });
+	await assert.rejects(bridge.command({ op: "keys", id, terminal: second, text: "x" }));
+	await bridge.command({ op: "keys", id, terminal, text: "echo KEEP-$((5+4))\r" });
+	await waitFor(() => String(screen(terminal)?.text).includes("KEEP-9"));
+	await bridge.command({ op: "endterm", id, terminal: second });
 	await bridge.command({ op: "detach", id });
 	await assert.rejects(bridge.command({ op: "keys", id, terminal, text: "x" }));
 	await bridge.command({ op: "attachterm", id, terminal });
@@ -209,4 +228,35 @@ it("only exposes a document when the corresponding write succeeded", () => {
 	assert.deepEqual(rows(result), [{ id: "2-0", role: "file", title: "example.md", text: "一篇文稿" }]);
 	assert.equal(rows({ ...result, isError: true })[0].role, "tool");
 	assert.equal(rows({ ...result, toolCallId: "y" })[0].role, "tool");
+});
+
+it("uses Ghostty mouse modes, styled UTF16 spans and local selection fallback", async () => {
+	const { Ghostty } = await import("../plugins/terminals/ghostty.ts");
+	const { desktopFrame, pointerBytes } = await import("../scripts/desktop-terminal.ts");
+	const vt = (
+		await Ghostty.load(
+			await readFile(new URL("../plugins/terminals/vendor/ghostty/ghostty-vt.wasm", import.meta.url)),
+		)
+	).terminal({ cols: 50, rows: 6, scrollback: 50 });
+	try {
+		const event = (action: string, key: string) =>
+			pointerBytes(vt, JSON.stringify([action, key, 3, 2, 9, 18, false, false, 1]))
+				.map((v) => new TextDecoder().decode(v))
+				.join("");
+		assert.equal(event("press", "left"), "");
+		vt.write(
+			new TextEncoder().encode("🙂中文\x1b[1;38;2;17;34;51;48;2;68;85;102mHELLO\x1b[0m\x1b[?1002h\x1b[?1006h"),
+		);
+		const frame = desktopFrame(vt);
+		const { runs, mouse } = JSON.parse(frame.style);
+		assert.equal(mouse, true);
+		assert.deepEqual(runs[0], [4, 5, 0x112233, 0x445566, 1]);
+		assert.equal(event("press", "left"), "\x1b[<0;4;3M");
+		assert.equal(event("release", "left"), "\x1b[<0;4;3m");
+		assert.equal(event("press", "wheelUp"), "\x1b[<64;4;3M");
+		vt.write(new TextEncoder().encode("\x1b[?1002l"));
+		assert.equal(event("press", "left"), "");
+	} finally {
+		vt.free();
+	}
 });

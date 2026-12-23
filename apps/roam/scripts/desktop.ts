@@ -69,7 +69,7 @@ async function run() {
 			let stream = false;
 			try {
 				const command = JSON.parse(line);
-				stream = ["keys", "paste", "resize", "detach"].includes(command.op);
+				stream = ["pointer", "keys", "paste", "resize", "detach"].includes(command.op);
 				await bridge.command(command);
 				if (!stream) emit({ event: "done", op: command.op });
 			} catch {
