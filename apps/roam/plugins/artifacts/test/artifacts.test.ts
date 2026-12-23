@@ -1,7 +1,9 @@
 // Unit and integration tests for pi.artifacts manifest, delivery validation, and SQLite reference guard.
 
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, it } from "node:test";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
@@ -15,6 +17,32 @@ import { BY } from "../../../test/things/kind-server.ts";
 import { checkSessionReferences } from "../guard.ts";
 import { artifactsPlugin } from "../plugin.ts";
 import { validDelivery } from "../register.worker.ts";
+import { fingerprintOwned, inspectOwned } from "../trash.ts";
+
+it(
+	"checks a real scratch file and refuses changes, links and Git folders before cleanup",
+	{ skip: process.platform !== "darwin" || process.getuid?.() === 0 },
+	async () => {
+		const tmp = await realpath(await mkdtemp(join(tmpdir(), "amazme-artifact-")));
+		try {
+			const root = join(tmp, "scratch", crypto.randomUUID());
+			await mkdir(root, { recursive: true, mode: 0o700 });
+			const file = join(root, "report.txt");
+			await writeFile(file, "draft");
+			const fingerprint = await fingerprintOwned(root, "report.txt");
+			assert.equal(await inspectOwned(root, "report.txt", fingerprint), 5);
+			await writeFile(file, "other session");
+			await assert.rejects(inspectOwned(root, "report.txt", fingerprint), /已保留原件/);
+			await symlink(file, join(root, "other.txt"));
+			await assert.rejects(fingerprintOwned(root, "other.txt"));
+			await mkdir(join(root, ".git"));
+			await assert.rejects(fingerprintOwned(root, "report.txt"), /Git/);
+			assert.equal(await readFile(file, "utf8"), "other session");
+		} finally {
+			await rm(tmp, { recursive: true, force: true });
+		}
+	},
+);
 
 describe("pi.artifacts manifest & maker", () => {
 	it("omits version in shipped plugin.json and matches plugin.ts name", async () => {

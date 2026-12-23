@@ -1,33 +1,24 @@
 // Cleanup drawer for adopting, releasing, or trashing session-delivered files via the Lifecycle remote.
 
 import { lastName, type SessionId } from "@earendil-works/pi-roam/v1";
-import { useAction, useHeld } from "@earendil-works/pi-roam/v1/web";
+import { useAction, useHeld, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useRef, useState } from "react";
 import { Finish } from "./finish.tsx";
 import { Lifecycle, type Plan } from "./lifecycle.ts";
+import { strings } from "./strings.ts";
 
 type Props = { session: SessionId; path: string; onClose: () => void };
-const actions = {
-	adopt: "托管",
-	release: "解除托管",
-	trash: "移至废纸篓",
-} as const;
-type Action = keyof typeof actions;
-const choices = Object.keys(actions) as Action[];
-const prompts = {
-	adopt: "我确认所选文件均为本会话专属临时文件，同意绑定当前文件指纹。",
-	release: "仅解除托管，磁盘文件将保留。",
-	trash: "原文件将移至本机废纸篓并移除会话登记。请按原文件名查找带随机前缀的文件，需手动拖回。此操作不会删除会话。",
-};
+const choices = ["adopt", "release", "trash"] as const;
+type Action = (typeof choices)[number];
 
 function eligible(item: Plan["items"][number], action: Action) {
 	if (action === "release") return item.status === "owned";
 	return !item.problem && item.status === (action === "adopt" ? "registered" : "owned");
 }
 
-function size(n: number) {
+function size(n: number, unknown: string) {
 	return n < 0
-		? "大小未知"
+		? unknown
 		: n < 1024
 			? `${n} B`
 			: n < 1048576
@@ -40,6 +31,9 @@ export function Cleanup(props: Props) {
 }
 
 function Review({ session, path, onClose }: Props) {
+	const { t } = useMessages(strings);
+	const actions = { adopt: t("adopt"), release: t("release"), trash: t("trash") };
+	const prompts = { adopt: t("adoptPrompt"), release: t("releasePrompt"), trash: t("trashPrompt") };
 	const hold = useHeld(Lifecycle, { session }, [] as const);
 	const api = hold.kind === "ready" ? hold.held.plain : undefined;
 	const loader = useAction(api);
@@ -97,7 +91,7 @@ function Review({ session, path, onClose }: Props) {
 				api.apply({ token: plan.token, action, paths: selected.map((i) => i.path) }, context),
 			);
 			if (res.kind === "done") report({ label, ...res.value });
-			else if (res.kind === "failed") report({ label, done: [], error: `未能确认操作结果：${res.error}` });
+			else if (res.kind === "failed") report({ label, done: [], error: t("unknownResult", res.error) });
 		} finally {
 			sending.current = false;
 			setBusy(false);
@@ -107,43 +101,39 @@ function Review({ session, path, onClose }: Props) {
 		}
 	}
 	return (
-		<section className="ba-cleanup" aria-label="交付文件管理" aria-busy={busy}>
+		<section className="ba-cleanup" aria-label={t("management")} aria-busy={busy}>
 			<header>
-				<strong>{path ? "管理交付文件" : "会话文件清理"}</strong>{" "}
+				<strong>{path ? t("manageDelivery") : t("cleanup")}</strong>{" "}
 				<button type="button" disabled={busy} onClick={onClose}>
-					关闭
+					{t("close")}
 				</button>
 			</header>
-			{!path && (
-				<small>只列出会话交付。先托管专属临时文件，再按需移至废纸篓。归档或直接删除会话不会清理磁盘文件。</small>
-			)}
+			<small>{t("limit")}</small>
 			{result && (
 				<output>
 					{result.done.length > 0 && (
 						<details>
-							<summary>
-								{result.label}完成 · {result.done.length} 个文件
-							</summary>
+							<summary>{t("completed", result.label, result.done.length)}</summary>
 							{result.done.map((p) => (
 								<div key={p}>{p}</div>
 							))}
 						</details>
 					)}
 					{result.error && <div role="alert">{result.error}</div>}
-					{!result.done.length && !result.error && "没有文件发生变化。"}
+					{!result.done.length && !result.error && t("unchanged")}
 				</output>
 			)}
 			{!api ? (
-				<div>{hold.kind === "loading" ? "正在连接…" : "暂不可用，请检查权限或重新打开。"}</div>
+				<div>{hold.kind === "loading" ? t("loading") : t("unavailable")}</div>
 			) : problem ? (
 				<div role="alert">{problem}</div>
 			) : !plan ? (
-				<div>正在检查交付文件…</div>
+				<div>{t("inspecting")}</div>
 			) : !plan.items.length ? (
-				<div>暂无会话交付文件。</div>
+				<div>{t("empty")}</div>
 			) : (
 				<>
-					<fieldset aria-label="选择操作">
+					<fieldset aria-label={t("action")}>
 						{choices.map((a) => (
 							<button
 								key={a}
@@ -173,18 +163,18 @@ function Review({ session, path, onClose }: Props) {
 								/>{" "}
 								<bdi>{confirm && paths.includes(i.path) ? i.path : lastName(i.path)}</bdi>{" "}
 								<small>
-									{i.status === "owned" ? "已托管" : "未托管"} · {size(i.bytes)}
+									{i.status === "owned" ? t("owned") : t("unowned")} · {size(i.bytes, t("unknown"))}
 								</small>
 							</label>
 							{i.problem && (
 								<div>
-									<small>保护：{i.problem}</small>
+									<small>{t("protected", i.problem)}</small>
 								</div>
 							)}
 						</div>
 					))}
 					<div>
-						已选 {selected.length} / {plan.items.length} · {size(total)}
+						{t("selected", selected.length, plan.items.length)} · {size(total, t("unknown"))}
 					</div>
 					{confirm && <div>{prompts[action]}</div>}
 				</>
@@ -192,11 +182,11 @@ function Review({ session, path, onClose }: Props) {
 			<footer>
 				{confirm ? (
 					<button type="button" disabled={busy} onClick={() => setConfirm(false)}>
-						取消
+						{t("cancel")}
 					</button>
 				) : (
 					<button type="button" disabled={!api || busy} onClick={() => reload((n) => n + 1)}>
-						重新检查
+						{t("recheck")}
 					</button>
 				)}
 				{plan && plan.items.length > 0 && (
@@ -208,7 +198,7 @@ function Review({ session, path, onClose }: Props) {
 							else if (event.detail < 2) void apply();
 						}}
 					>
-						{busy ? "处理中…" : `${confirm ? "确认" : ""}${actions[action]}${confirm ? "" : "…"}`}
+						{busy ? t("processing") : confirm ? t("confirm", actions[action]) : `${actions[action]}…`}
 					</button>
 				)}
 			</footer>

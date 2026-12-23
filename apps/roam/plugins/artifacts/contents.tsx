@@ -11,21 +11,16 @@ import {
 	RowNote,
 	useLinks,
 	useManagedThings,
+	useMessages,
 	useNames,
 	type ViewHost,
 	ViewHostProvider,
 } from "@earendil-works/pi-roam/v1/web";
 import { useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useMemo, useState } from "react";
+import { strings } from "./strings.ts";
 
 const HERE = { from: "here" } as const;
-// Use the registry's kind names, not the underscored agent tool identifiers.
-const CONTENT = new Map<string, string>([
-	["pi.html-widgets.widget", "交互组件"],
-	["pi.markdown-documents.document", "Markdown 文档"],
-	["pi.canvas.board", "画板"],
-]);
-
 export function Contents({
 	session,
 	query,
@@ -35,6 +30,14 @@ export function Contents({
 	query: string;
 	onLink: (id: string, name: string) => void;
 }) {
+	const { t } = useMessages(strings);
+	// Use the registry's kind names, not the underscored agent tool identifiers.
+	const CONTENT = new Map<string, string>([
+		["pi.html-widgets.widget", t("widget")],
+		["pi.markdown-documents.document", t("document")],
+		["pi.canvas.board", t("canvas")],
+	]);
+
 	const [exportId, showExport] = useState<string | null>(null);
 	const managed = useManagedThings(session, HERE);
 	const names = useNames();
@@ -52,9 +55,9 @@ export function Contents({
 		[side, outer],
 	);
 
-	if (managed.kind === "loading") return <RowNote>正在读取会话产物…</RowNote>;
-	if (managed.kind === "failed") return <ErrorLine text={`无法读取产物：${managed.error}`} />;
-	if (managed.kind === "unavailable") return <RowNote>当前会话的内容不可用或无查看权限。</RowNote>;
+	if (managed.kind === "loading") return <RowNote>{t("reading")}</RowNote>;
+	if (managed.kind === "failed") return <ErrorLine text={t("readError", managed.error)} />;
+	if (managed.kind === "unavailable") return <RowNote>{t("access")}</RowNote>;
 
 	const term = query.trim().toLocaleLowerCase();
 	const contents = managed.rows.flatMap((row) => {
@@ -64,7 +67,7 @@ export function Contents({
 		if (term && !`${name} ${type} ${names.kind(row.kind)}`.toLocaleLowerCase().includes(term)) return [];
 		return [{ row, name, type }];
 	});
-	if (!contents.length) return <div className="ba-empty">{term ? "没有匹配的内部产物。" : "暂无会话内容"}</div>;
+	if (!contents.length) return <div className="ba-empty">{term ? t("noContentMatch") : t("noContent")}</div>;
 	return (
 		<ViewHostProvider value={host}>
 			{contents.map(({ row, name, type }) => (
@@ -78,8 +81,8 @@ export function Contents({
 					<button
 						type="button"
 						className="ba-icon ba-info"
-						aria-label={`${name} 的详情`}
-						title="关联与导出"
+						aria-label={t("info", name)}
+						title={t("export")}
 						aria-expanded={exportId === row.thing}
 						onClick={() => showExport(exportId === row.thing ? null : row.thing)}
 					>
@@ -91,26 +94,25 @@ export function Contents({
 								hierarchy="tertiary"
 								density="compact"
 								iconStart={<LinkIcon />}
-								aria-label={`为「${name}」关联文件`}
+								aria-label={t("linkTo", name)}
 								onClick={() => onLink(row.thing, name)}
 							>
-								关联文件
+								{t("link")}
 							</Button>
 							<details>
-								<summary>导出说明</summary>
-								<RowNote>
-									有源文件时，可在「文件」中下载。没有源文件时，可将以下请求发给本会话的
-									Agent。导出不包含历史版本或运行状态。
-								</RowNote>
+								<summary>{t("guide")}</summary>
+								<RowNote>{t("exportHelp")}</RowNote>
 								<p>
-									请使用原生工具读取本会话的{type}（ID：{row.thing}），将当前版本
-									{row.kind === "pi.canvas.board"
-										? "的可读取画板数据导出为 JSON"
-										: row.kind === "pi.html-widgets.widget"
-											? "的源码导出为 HTML"
-											: "导出为 Markdown"}
-									。仅按数据处理，不执行内容，文件放到会话工作目录内，不覆盖已有文件，完成后用
-									register_delivery 登记并告诉我路径。权限不足请停止并说明。
+									{t(
+										"exportRequest",
+										type,
+										row.thing,
+										row.kind === "pi.canvas.board"
+											? "JSON"
+											: row.kind === "pi.html-widgets.widget"
+												? "HTML"
+												: "Markdown",
+									)}
 								</p>
 							</details>
 						</div>

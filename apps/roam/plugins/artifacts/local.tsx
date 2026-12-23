@@ -22,6 +22,7 @@ import {
 	useHeld,
 	useManagedThings,
 	useMe,
+	useMessages,
 	useNames,
 	usePopup,
 	useThing,
@@ -31,6 +32,7 @@ import { FilePane, FilePicker, FilesPane } from "@earendil-works/pi-roam/v1/web/
 import { useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useDeliveries } from "./register.web.ts";
+import { strings } from "./strings.ts";
 
 type Link = { id: string; name: string };
 type Spot = { machine: MachineId; path: string };
@@ -92,6 +94,7 @@ const LOCATION_FIELDS = ["location"] as const;
 const EMPTY_FIELDS = [] as const;
 
 function useRegistry(session: SessionId) {
+	const { t } = useMessages(strings);
 	const me = useMe();
 	const key = me?.kind === "person" ? storageKey(session, me.person) : undefined;
 	const raw = useSyncExternalStore(subscribe, () => {
@@ -125,7 +128,7 @@ function useRegistry(session: SessionId) {
 			r.link && managed.kind === "ready"
 				? {
 						id: r.link.id,
-						name: obj ? names.thing(obj.kind, obj.name) : "内部对象已移走、删除或不可访问",
+						name: obj ? names.thing(obj.kind, obj.name) : t("gone"),
 					}
 				: r.link;
 		return { ...r, link, manual: true };
@@ -157,8 +160,9 @@ function useMounted() {
 }
 
 export function Local(props: Props) {
+	const { t } = useMessages(strings);
 	const registry = useRegistry(props.session);
-	if (!registry.key) return <RowNote>请登录后查看文件登记。</RowNote>;
+	if (!registry.key) return <RowNote>{t("login")}</RowNote>;
 	return (
 		<LocalView
 			key={JSON.stringify([registry.key, registry.machine, props.link?.id])}
@@ -179,6 +183,7 @@ function LocalView({
 	registry,
 	store,
 }: Props & { registry: ReturnType<typeof useRegistry>; store: string }) {
+	const { t } = useMessages(strings);
 	const { machine, location, rows, invalid, forget } = registry;
 	const hold = useHeld(Files, machine ? { workspace: session, machine } : undefined, EMPTY_FIELDS);
 	const filesAction = useAction(hold.kind === "ready" ? hold.held.plain : undefined);
@@ -194,7 +199,7 @@ function LocalView({
 		const existing = rows.find((r) => same(r, spot));
 		if (link && existing?.link && existing.link.id !== link.id && (!replace || !same(spot, replace))) {
 			setReplace(spot);
-			setNotice(`此文件已关联「${existing.link.name}」，再次确认将替换关联。`);
+			setNotice(t("exists", existing.link.name));
 			return;
 		}
 		const next = link ?? existing?.link;
@@ -206,11 +211,11 @@ function LocalView({
 				...(next ? { link: next } : {}),
 			});
 		} catch {
-			setNotice("登记失败，请检查浏览器存储权限或剩余空间。");
+			setNotice(t("failed"));
 			return;
 		}
 		setDraft("");
-		setNotice("已登记在此浏览器。");
+		setNotice(t("registered"));
 		onDone();
 	}
 	async function add() {
@@ -218,7 +223,7 @@ function LocalView({
 		const path = draft;
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally rejects control characters in file paths
 		if (!/^(?:\/|[A-Za-z]:[\\/])/.test(path) || /[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(path)) {
-			setNotice("请输入绝对文件路径。");
+			setNotice(t("absolute"));
 			return;
 		}
 		setBusy(true);
@@ -227,12 +232,12 @@ function LocalView({
 			const res = await filesAction.run((context) => hold.held.plain.info({ path }, context));
 			if (!mounted.current) return;
 			if (res.kind !== "done") {
-				if (res.kind === "failed") setNotice("文件不存在、设备离线或没有读取权限。");
+				if (res.kind === "failed") setNotice(t("missing"));
 				return;
 			}
 			const entry = res.value;
 			if (entry.kind !== "file") {
-				setNotice("请选择文件，而不是文件夹。");
+				setNotice(t("fileOnly"));
 				return;
 			}
 			register({ machine, path }, { size: entry.size, modified: entry.modified });
@@ -248,20 +253,20 @@ function LocalView({
 				<RowNote
 					end={
 						<Button {...btn} onClick={onDone}>
-							取消关联操作
+							{t("cancelLink")}
 						</Button>
 					}
 				>
-					为「{link.name}」登记路径，或选择已有文件。仅记录关联，不同步内容。
+					{t("linkNote", link.name)}
 				</RowNote>
 			)}
 			{registry.message && <RowNote>{registry.message}</RowNote>}
 			{adding && (
 				<div className="ba-add">
-					<strong>{link ? "关联文件" : "登记文件"}</strong>
+					<strong>{link ? t("link") : t("register")}</strong>
 					{location && (
 						<details>
-							<summary>工作目录 · {rows.length} 个登记文件</summary>
+							<summary>{t("count", rows.length)}</summary>
 							<RowNote>{location.folder}</RowNote>
 						</details>
 					)}
@@ -283,13 +288,13 @@ function LocalView({
 					<div className="art-actions">
 						{Picker && (
 							<Button {...btn} disabled={busy || !machine} onClick={() => pick(true)}>
-								选择文件
+								{t("choose")}
 							</Button>
 						)}
 						<Input
 							autoComplete="off"
-							aria-label="绝对文件路径"
-							placeholder="粘贴绝对文件路径"
+							aria-label={t("path")}
+							placeholder={t("paste")}
 							value={draft}
 							disabled={busy}
 							onValueChange={(v: string) => {
@@ -309,23 +314,29 @@ function LocalView({
 							disabled={!draft.trim() || busy || invalid || hold.kind !== "ready"}
 							onClick={() => void add()}
 						>
-							{busy ? "检查中…" : replace?.path === draft.trim() ? "确认替换" : link ? "登记并关联" : "登记文件"}
+							{busy
+								? t("checking")
+								: replace?.path === draft.trim()
+									? t("replace")
+									: link
+										? t("registerLink")
+										: t("register")}
 						</Button>
 					</div>
 					{invalid ? (
-						<RowNote>无法读取本地登记，请检查浏览器存储。</RowNote>
+						<RowNote>{t("storageError")}</RowNote>
 					) : !machine || hold.kind !== "ready" ? (
-						<RowNote>等待会话设备或文件访问授权。</RowNote>
+						<RowNote>{t("waiting")}</RowNote>
 					) : null}
 					{notice && (
 						<output>
 							<RowNote>{notice}</RowNote>
 						</output>
 					)}
-					<small>仅在此浏览器保存登记，不会移动文件。</small>
+					<small>{t("localOnly")}</small>
 				</div>
 			)}
-			{!shown.length && !adding && <div className="ba-empty">{term ? "没有匹配的文件。" : "暂无登记文件。"}</div>}
+			{!shown.length && !adding && <div className="ba-empty">{term ? t("noMatch") : t("noFiles")}</div>}
 			{shown.slice(0, limit).map((r) => (
 				<FileRow
 					key={JSON.stringify([r.machine, r.path])}
@@ -337,7 +348,7 @@ function LocalView({
 					action={
 						link && !invalid && !busy ? (
 							<Button {...btn} onClick={() => register(r)}>
-								{replace && same(replace, r) ? "确认替换关联" : "关联此文件"}
+								{replace && same(replace, r) ? t("replaceLink") : t("linkThis")}
 							</Button>
 						) : null
 					}
@@ -345,7 +356,7 @@ function LocalView({
 			))}
 			{shown.length > limit && (
 				<Button {...btn} onClick={() => more((n) => n + 20)}>
-					查看更多（还有 {shown.length - limit} 个）
+					{t("more", shown.length - limit)}
 				</Button>
 			)}
 		</section>
@@ -367,6 +378,7 @@ function FileRow({
 	forget: ReturnType<typeof useDeliveries>["forget"];
 	action: ReactNode;
 }) {
+	const { t } = useMessages(strings);
 	const menu = usePopup();
 	const [details, show] = useState(false);
 	const { machine, path } = row;
@@ -402,7 +414,7 @@ function FileRow({
 		const res = await downloadAction.overlap((context) => files.download({ path }, context));
 		if (!mounted.current) return;
 		if (res.kind !== "done") {
-			setNotice("无法下载，请刷新文件状态。");
+			setNotice(t("downloadError"));
 			return;
 		}
 		const anchor = document.createElement("a");
@@ -415,7 +427,7 @@ function FileRow({
 			save(store, row, next);
 			setNotice("");
 		} catch {
-			setNotice("未能修改此浏览器的登记。");
+			setNotice(t("saveError"));
 		}
 	}
 	return (
@@ -433,17 +445,17 @@ function FileRow({
 					</span>
 					<span className="ba-name">{entry?.name ?? lastName(path)}</span>
 					<span className="ba-meta">
-						{row.delivered ? "会话交付" : ""}
+						{row.delivered ? t("delivery") : ""}
 						{row.delivered && row.manual ? " · " : ""}
-						{row.manual ? "本机登记" : ""} ·{" "}
+						{row.manual ? t("manual") : ""} ·{" "}
 						{hold.kind === "loading"
-							? "连接中…"
+							? t("connecting")
 							: !files
-								? "设备不可用或无权读取"
+								? t("offline")
 								: entry === undefined
-									? "检查中…"
+									? t("checking")
 									: entry === null
-										? "文件失效或不可访问"
+										? t("invalid")
 										: size(entry.size)}
 					</span>
 				</button>
@@ -451,8 +463,8 @@ function FileRow({
 				<button
 					type="button"
 					className="ba-icon"
-					aria-label="下载"
-					title="下载"
+					aria-label={t("download")}
+					title={t("download")}
 					disabled={!entry || !files}
 					onClick={() => void download()}
 				>
@@ -460,7 +472,7 @@ function FileRow({
 				</button>
 				<Menu.Root popup={menu}>
 					<Menu.Trigger
-						render={<button type="button" className="ba-icon" aria-label="文件操作" title="文件操作" />}
+						render={<button type="button" className="ba-icon" aria-label={t("fileMenu")} title={t("fileMenu")} />}
 					>
 						<MoreHorizIcon />
 					</Menu.Trigger>
@@ -473,7 +485,7 @@ function FileRow({
 										disabled={!side || !files}
 										onClick={() => side?.open(FilesPane, { spot: { machine, path: folder } })}
 									>
-										打开所在目录
+										{t("openFolder")}
 									</Menu.Item>
 								)}
 								<Menu.Item
@@ -494,14 +506,14 @@ function FileRow({
 									onClick={async () => {
 										try {
 											await navigator.clipboard.writeText(path);
-											setNotice("路径已复制。");
+											setNotice(t("copied"));
 										} catch {
 											show(true);
-											setNotice("剪贴板不可用，请手动复制路径。");
+											setNotice(t("clipboard"));
 										}
 									}}
 								>
-									复制路径
+									{t("copyPath")}
 								</Menu.Item>
 								<Menu.Item
 									icon={<InfoIcon />}
@@ -510,15 +522,15 @@ function FileRow({
 										setConfirm(false);
 									}}
 								>
-									{details ? "收起详情" : "文件详情"}
+									{details ? t("collapse") : t("details")}
 								</Menu.Item>
 								<Menu.Item icon={<RefreshIcon />} onClick={() => refresh((n) => n + 1)}>
-									刷新
+									{t("refresh")}
 								</Menu.Item>
 								{(row.manual || row.link || (row.delivered && forget)) && <Menu.Separator />}
 								{row.delivered && forget && (
 									<Menu.Item icon={<SettingsIcon />} onClick={() => review(path)}>
-										托管与清理…
+										{t("manage")}
 									</Menu.Item>
 								)}
 								{row.link && (
@@ -526,12 +538,12 @@ function FileRow({
 										icon={<LinkIcon />}
 										onClick={() => update({ machine, path, baseline: row.baseline })}
 									>
-										解除关联
+										{t("unlink")}
 									</Menu.Item>
 								)}
 								{row.manual && (
 									<Menu.Item icon={<CloseIcon />} onClick={() => update(null)}>
-										移除本机记录
+										{t("removeLocal")}
 									</Menu.Item>
 								)}
 								{row.delivered && forget && (
@@ -545,7 +557,7 @@ function FileRow({
 											setNotice("");
 										}}
 									>
-										移除会话交付
+										{t("removeDelivery")}
 									</Menu.Item>
 								)}
 							</Menu.Popup>
@@ -554,21 +566,21 @@ function FileRow({
 				</Menu.Root>
 			</div>
 			{entry && row.baseline && (entry.size !== row.baseline.size || entry.modified !== row.baseline.modified) && (
-				<RowNote>文件大小或修改时间与登记时不同。</RowNote>
+				<RowNote>{t("changed")}</RowNote>
 			)}
 			{details && (
 				<div className="ba-details">
-					<button type="button" aria-label="收起详情" className="ba-icon" onClick={() => show(false)}>
+					<button type="button" aria-label={t("collapse")} className="ba-icon" onClick={() => show(false)}>
 						<CloseIcon />
 					</button>
 					<div className="ba-path">{path}</div>
-					{row.link && <RowNote>关联记录：{row.link.name}</RowNote>}
-					{row.delivered && !forget && <RowNote>仅有会话配置权限的成员可以移除此交付。</RowNote>}
+					{row.link && <RowNote>{t("linked", row.link.name)}</RowNote>}
+					{row.delivered && !forget && <RowNote>{t("permission")}</RowNote>}
 				</div>
 			)}
 			{confirm && row.delivered && forget && (
 				<div className="ba-remove">
-					<div>从所有成员的交付列表移除？磁盘原文件将保留。</div>
+					<div>{t("removeQuestion")}</div>
 					{row.manual && (
 						<label>
 							<input
@@ -577,12 +589,12 @@ function FileRow({
 								disabled={removing}
 								onChange={(e) => includeLocal(e.target.checked)}
 							/>
-							同时移除本机记录和关联（否则仍会显示）
+							{t("removeBoth")}
 						</label>
 					)}
 					<footer>
 						<button type="button" disabled={removing} onClick={() => setConfirm(false)}>
-							取消
+							{t("cancel")}
 						</button>
 						<button
 							type="button"
@@ -593,16 +605,16 @@ function FileRow({
 								try {
 									await forget(row.delivered);
 									if (row.manual && alsoLocal) update(null);
-									else if (row.manual) setNotice("已从会话移除，仍保留本机记录。");
+									else if (row.manual) setNotice(t("removed"));
 									setConfirm(false);
 								} catch {
-									setNotice("未能移除，已托管文件请先解除托管，否则请检查权限。");
+									setNotice(t("removeFailed"));
 								} finally {
 									setRemoving(false);
 								}
 							}}
 						>
-							{removing ? "正在移除…" : "确认移除"}
+							{removing ? t("removing") : t("confirmRemove")}
 						</button>
 					</footer>
 				</div>

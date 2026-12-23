@@ -10,6 +10,7 @@ import {
 	plugin,
 	SearchIcon,
 	useCommand,
+	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { SessionParts, type SideCommandsProps, sidePart } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useLayoutEffect, useState } from "react";
@@ -17,13 +18,11 @@ import { Cleanup } from "./cleanup.tsx";
 import { Contents } from "./contents.tsx";
 import { Local } from "./local.tsx";
 import { artifactsPlugin } from "./plugin.ts";
+import { strings } from "./strings.ts";
 import { style } from "./style.ts";
 
 const artifactsWeb = plugin("pi.artifacts");
 const token = artifactsWeb.sidePart<undefined>("artifacts");
-const strings = artifactsPlugin.messages({
-	en: { title: "产物", browse: "查看会话产物" },
-});
 const browse = {
 	id: artifactsPlugin.id("browse"),
 	title: strings.message("browse"),
@@ -40,6 +39,7 @@ function Pane({ session }: { session: SessionId }) {
 }
 
 function Panel({ session }: { session: SessionId }) {
+	const { t } = useMessages(strings);
 	const [clean, review] = useState<string | null>(null);
 	const [query, search] = useState("");
 	const [adding, add] = useState(false);
@@ -63,10 +63,10 @@ function Panel({ session }: { session: SessionId }) {
 			</div>
 		);
 	return (
-		<section data-pi-artifacts="" aria-label="会话产物">
+		<section data-pi-artifacts="" aria-label={t("panel")}>
 			<div className="ba-top">
-				<fieldset aria-label="筛选产物">
-					{["全部", "内容", "文件"].map((label, i) => (
+				<fieldset aria-label={t("filter")}>
+					{[t("all"), t("contents"), t("files")].map((label, i) => (
 						<button
 							type="button"
 							key={label}
@@ -84,8 +84,8 @@ function Panel({ session }: { session: SessionId }) {
 				<button
 					type="button"
 					className="ba-icon"
-					title="会话文件清理…"
-					aria-label="会话文件清理"
+					title={t("cleanupTip")}
+					aria-label={t("cleanup")}
 					onClick={() => review("")}
 				>
 					<DeleteIcon />
@@ -93,8 +93,8 @@ function Panel({ session }: { session: SessionId }) {
 				<button
 					type="button"
 					className="ba-icon"
-					title="搜索"
-					aria-label="搜索"
+					title={t("search")}
+					aria-label={t("search")}
 					aria-pressed={finding}
 					onClick={() => {
 						find(!finding);
@@ -106,8 +106,8 @@ function Panel({ session }: { session: SessionId }) {
 				<button
 					type="button"
 					className="ba-icon"
-					title="登记文件"
-					aria-label="登记文件"
+					title={t("register")}
+					aria-label={t("register")}
 					aria-expanded={adding}
 					onClick={() => {
 						setLink(null);
@@ -130,11 +130,11 @@ function Panel({ session }: { session: SessionId }) {
 							find(false);
 						}
 					}}
-					aria-label="搜索产物"
+					aria-label={t("find")}
 					type="search"
 					value={query}
 					onChange={(e) => search(e.target.value)}
-					placeholder="搜索当前会话的产物…"
+					placeholder={t("placeholder")}
 				/>
 			)}
 			<div className="ba-list" key={`${tab}-${adding}`}>
