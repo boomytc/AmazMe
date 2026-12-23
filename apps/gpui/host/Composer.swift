@@ -1,6 +1,12 @@
 import AppKit
 import UniformTypeIdentifiers
 
+func panelColor(_ rgb: Int) -> NSColor {
+	NSColor(
+		srgbRed: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+		blue: CGFloat(rgb & 255) / 255, alpha: 1)
+}
+
 /// The input method and VoiceOver interact with a real multiline macOS text view.
 ///
 /// The enclosing window, commands and layout belong to GPUI.
@@ -122,18 +128,8 @@ final class Composer: NSScrollView {
 		editor.drawsBackground = false
 		editor.setAccessibilityLabel("消息")
 		documentView = editor
-		updateColors()
 	}
 	required init?(coder: NSCoder) { nil }
-	override func viewDidChangeEffectiveAppearance() {
-		super.viewDidChangeEffectiveAppearance()
-		updateColors()
-	}
-	func updateColors() {
-		let white: CGFloat = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? 33 : 255
-		drawsBackground = true
-		backgroundColor = NSColor(srgbRed: white / 255, green: white / 255, blue: white / 255, alpha: 1)
-	}
 	override func viewDidMoveToWindow() {
 		super.viewDidMoveToWindow()
 		DispatchQueue.main.async { [weak self] in
@@ -265,6 +261,15 @@ public func edit(
 		}
 		for child in root.accessibilityChildren() as? [NSObject] ?? [] { visit(child) }
 		return buttons.isSuperset(of: ["会话", "新建", "发送消息", "另存为", "固定", "收起工作区"])
+	case 14:
+		view.drawsBackground = true
+		view.backgroundColor = panelColor(start)
+	case 13: view.editor.insertText(text, replacementRange: view.editor.selectedRange())
+	case 12:
+		view.window?.appearance =
+			start == 1 ? NSAppearance(named: .aqua) : start == 2 ? NSAppearance(named: .darkAqua) : nil
+		view.editor.font = .systemFont(ofSize: CGFloat(length))
+		view.editor.measure()
 	case 10: view.createProject()
 	case 9: view.editor.insertText("中文", replacementRange: NSRange(location: NSNotFound, length: 0))
 	default: return false

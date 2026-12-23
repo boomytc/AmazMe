@@ -2,6 +2,9 @@ mod editor;
 mod link;
 mod menu;
 mod resume;
+mod surface;
+mod tools;
+use tools::{Action, Notice, Pane, Tools};
 mod ui;
 mod verify;
 use amazme_gpui::{design::Design, workspace::*};
@@ -17,6 +20,8 @@ use std::{sync::OnceLock, time::Instant};
 
 enum Signal {
     Editor(i32),
+    Input(i32, String),
+    Notice(u64, Notice),
     Service(u64, Event),
     Disconnected(u64),
 }
@@ -39,6 +44,7 @@ enum Panel {
 }
 #[derive(Clone)]
 enum Intent {
+    Tool(Action),
     Create,
     New,
     Panel(Panel),
@@ -51,6 +57,7 @@ enum Intent {
     Pin,
     Close,
     Copy(String),
+    Insert(String),
     Save,
     Send,
     Attach,
@@ -62,6 +69,9 @@ struct Desk {
     design: Design,
     book: Book,
     editor: Editor,
+    surface: surface::Surface,
+    tools: Tools,
+    surfaces: Option<(bool, usize, usize)>,
     link: Option<Link>,
     epoch: u64,
     connected: bool,
@@ -97,6 +107,17 @@ impl Desk {
         editor.view.reserve_action::<FocusInput>();
         editor.view.reserve_action::<Results>();
         editor.view.reserve_action::<Quit>();
+        let surface = surface::Surface::new(w, cx);
+        for view in [&surface.view, &editor.view] {
+            view.reserve_action::<Find>();
+            view.reserve_action::<Files>();
+            view.reserve_action::<Settings>();
+            view.reserve_action::<Terminals>();
+            view.reserve_action::<ToolsMenu>();
+        }
+        surface.view.reserve_action::<FocusInput>();
+        surface.view.reserve_action::<Results>();
+        surface.view.reserve_action::<Quit>();
         let job = cx.spawn_in(w, async move |this, cx| {
             while let Ok(signal) = rx.recv().await {
                 if this
@@ -111,6 +132,9 @@ impl Desk {
             design: Design::load(),
             book: Book::default(),
             editor,
+            surface,
+            tools: Tools::default(),
+            surfaces: None,
             link: None,
             epoch: 0,
             connected: false,
@@ -240,6 +264,8 @@ impl Desk {
     }
     fn receive(&mut self, signal: Signal, w: &mut Window, cx: &mut Context<Self>) {
         match signal {
+            Signal::Notice(n, notice) if n == self.epoch => self.notice(notice, w, cx),
+            Signal::Input(kind, text) => self.input(kind, text, w, cx),
             Signal::Editor(1) => {
                 self.changed();
                 self.schedule_save(cx)
@@ -259,6 +285,8 @@ impl Desk {
                 self.connected = false;
                 self.pending = None;
                 self.submitted = None;
+                self.reset_tools();
+                self.tools.inbox.clear();
                 self.error = Some("连接已断开，请重新连接")
             }
             Signal::Service(n, event) if self.epoch == n => self.event(event, w, cx),
@@ -273,8 +301,11 @@ impl Desk {
                 self.error = None;
                 if self.resume.is_none() && !self.offline {
                     self.resume = resume::Resume::local(&self.book.parent).ok();
-                    if let Some(state) = &self.resume {
+                    if let Some(state) = self.resume.as_mut() {
                         self.restoring = state.load(&mut self.book, &mut self.split);
+                        self.tools.prefs = state.preferences;
+                        self.editor
+                            .appearance(state.preferences.theme, state.preferences.size + 1);
                         let switching_project =
                             self.restoring.as_ref().is_some_and(|(project, _)| {
                                 *project != self.book.parent
@@ -287,6 +318,9 @@ impl Desk {
                         }
                     }
                 }
+                if let Some(link) = &self.link {
+                    link.send(json!({"op":"inbox"}));
+                }
                 if self.restoring.is_some() {
                     self.resume_selection()
                 } else if !self.book.active.is_empty() {
@@ -295,13 +329,27 @@ impl Desk {
             }
             Event::Failed => {
                 self.restoring = None;
-                self.error = Some("操作未完成，请重试");
+                self.error = Some(match self.pending.as_deref() {
+                    Some("addprovider") => "添加失败，请检查密钥或登录方式",
+                    Some("answer" | "grant" | "decline") => "请求已更新，请重新查看",
+                    Some("files" | "mkdir" | "readfile" | "native" | "findfile" | "newfile") => {
+                        "无法访问文件，请检查路径和权限"
+                    }
+                    Some("startterm" | "attachterm") => "无法连接终端，请检查会话的工作目录",
+                    _ => "操作未完成，请重试",
+                });
                 self.pending = None;
                 self.submitted = None
             }
             Event::Done { op } => {
                 if self.pending.as_ref() == Some(&op) {
                     self.pending = None;
+                    if op == "compact" {
+                        self.tools.result = Some("已请求压缩上下文")
+                    }
+                    if op == "open" || op == "older" {
+                        self.reveal_match()
+                    }
                     if op == "project" && self.restoring.is_some() {
                         if self
                             .restoring
@@ -320,6 +368,9 @@ impl Desk {
                 self.book.sessions = sessions;
                 let changed = self.book.parent != parent;
                 self.book.parent = parent;
+                if changed {
+                    self.reset_tools();
+                }
                 if changed
                     && self.book.active.is_empty()
                     && (self.restoring.is_none() || self.editor.read().text.is_empty())
@@ -338,6 +389,16 @@ impl Desk {
             }
             Event::Model { model } => self.book.choose(Some(model)),
             Event::Selected { id } => {
+                self.reset_tools();
+                if self
+                    .tools
+                    .mark
+                    .as_ref()
+                    .is_some_and(|(target, _)| target != &id)
+                    && self.restoring.is_none()
+                {
+                    self.tools.mark = None
+                }
                 if self.pending.as_deref() == Some("send") {
                     self.book.edit().draft.clear();
                     self.book.active = id;
@@ -428,11 +489,12 @@ impl Desk {
         }
     }
     fn act(&mut self, intent: Intent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.marked() {
+        if self.editor.marked() || (self.surface.focused() && self.surface.marked()) {
             return;
         }
         let id = self.book.active.clone();
         match intent {
+            Intent::Tool(action) => self.tool(action, w, cx),
             Intent::Create => {
                 self.sheet = Panel::None;
                 self.focus(w, cx);
@@ -504,12 +566,20 @@ impl Desk {
                 }
             }
             Intent::Show(page) => {
+                self.dismiss_tools();
                 self.book.edit().show(page);
                 self.sheet = Panel::None;
                 self.preview = ScrollHandle::new();
                 self.focus(w, cx)
             }
             Intent::Results => {
+                if self.tools.pane != Pane::None {
+                    self.dismiss_tools();
+                    self.book.edit().close();
+                    self.focus(w, cx);
+                    cx.notify();
+                    return;
+                }
                 let page = self.book.edit();
                 if page.visible {
                     page.close()
@@ -532,9 +602,15 @@ impl Desk {
                 self.dragging = false;
                 if self.sheet != Panel::None {
                     self.sheet = Panel::None
+                } else if self.tools.pane != Pane::None {
+                    self.dismiss_tools();
                 } else {
                     self.book.edit().close()
                 }
+                self.focus(w, cx)
+            }
+            Intent::Insert(text) => {
+                self.editor.insert(&text);
                 self.focus(w, cx)
             }
             Intent::Copy(text) => {
@@ -582,6 +658,10 @@ impl Desk {
                         self.error = Some("请先选择模型");
                         cx.notify();
                         return;
+                    }
+                    self.tools.mark = None;
+                    if self.tools.pane != Pane::Terminal {
+                        self.dismiss_tools();
                     }
                     self.submitted = Some(text.clone());
                     self.book.edit().new_turn();

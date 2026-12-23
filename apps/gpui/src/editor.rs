@@ -20,7 +20,7 @@ unsafe extern "C" {
 }
 pub struct Editor {
     pub view: NativeView,
-    ptr: NonNull<c_void>,
+    pub(crate) ptr: NonNull<c_void>,
 }
 #[derive(Default, Debug, PartialEq)]
 pub struct Draft {
@@ -83,8 +83,17 @@ impl Editor {
     pub fn replace(&self, text: &str, selection: (usize, usize)) {
         self.edit(0, text, selection);
     }
+    pub fn panel(&self, color: usize) {
+        self.edit(14, "", (color, 0));
+    }
+    pub fn appearance(&self, theme: usize, size: usize) {
+        self.edit(12, "", (theme, size));
+    }
     pub fn marked(&self) -> bool {
         self.edit(1, "", (0, 0))
+    }
+    pub fn insert(&self, text: &str) {
+        self.edit(13, text, (0, 0));
     }
     pub fn attach(&self) {
         self.edit(2, "", (0, 0));

@@ -1,0 +1,509 @@
+//! The right pane has one owner. Session, prompt and terminal ids are checked before acting on late responses.
+use super::*;
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Pane {
+    #[default]
+    None,
+    Home,
+    Search,
+    Files,
+    File,
+    Terminals,
+    Terminal,
+    Settings,
+    Providers,
+    Inbox,
+}
+#[derive(Clone, Deserialize)]
+pub struct Hit {
+    pub id: String,
+    pub parent: String,
+    pub name: String,
+    pub snippet: String,
+    pub entry: u64,
+}
+#[derive(Clone, Deserialize)]
+pub struct Entry {
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+}
+#[derive(Clone, Deserialize)]
+pub struct Card {
+    pub id: String,
+    pub kind: String,
+    pub place: String,
+    pub asker: String,
+    pub description: String,
+    pub why: String,
+    pub choices: Vec<String>,
+    pub available: bool,
+}
+#[derive(Deserialize, Default)]
+pub struct Folder {
+    pub folder: String,
+    pub up: String,
+    pub items: Vec<Entry>,
+    pub more: bool,
+    pub local: bool,
+}
+#[derive(Deserialize, Default)]
+pub struct Preview {
+    pub name: String,
+    pub path: String,
+    pub text: Option<String>,
+    pub local: bool,
+}
+#[derive(Deserialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+pub enum Notice {
+    Directory(Folder),
+    File(Preview),
+    Native {
+        action: String,
+        path: String,
+        folder: String,
+    },
+    Hits {
+        query: String,
+        hits: Vec<Hit>,
+    },
+    Inbox {
+        items: Vec<Card>,
+    },
+    Inboxerror,
+    Providers {
+        items: Vec<Item>,
+    },
+    Saved,
+    Terminals {
+        id: String,
+        items: Vec<Item>,
+    },
+    Attached {
+        id: String,
+        terminal: String,
+    },
+    Screen {
+        id: String,
+        terminal: String,
+        text: String,
+        row: isize,
+        column: usize,
+        ended: bool,
+    },
+    Detached {
+        id: String,
+        terminal: String,
+        ended: bool,
+    },
+    Termerror,
+    Job {
+        id: String,
+        terminal: String,
+        program: String,
+    },
+}
+#[derive(Clone)]
+pub enum Action {
+    Go(Pane),
+    Back,
+    Search,
+    More,
+    Jump(Hit),
+    Folder(String),
+    Hidden,
+    Read(String),
+    Native(&'static str, String),
+    Prompt(&'static str, String, String, String),
+    Reply(String, String),
+    Decline(String),
+    Term(&'static str, String),
+    Theme(usize),
+    Font(i32),
+    Motion,
+    DefaultModel,
+    Compact,
+    Export,
+    Zoom(i32),
+    Refresh,
+}
+#[derive(Default)]
+pub struct Tools {
+    pub pane: Pane,
+    pub folder: Folder,
+    pub preview: Preview,
+    pub hits: Vec<Hit>,
+    pub query: String,
+    pub limit: usize,
+    pub hidden: bool,
+    pub inbox: Vec<Card>,
+    pub providers: Vec<Item>,
+    pub terms: Vec<Item>,
+    pub terminal: String,
+    pub connected: bool,
+    pub result: Option<&'static str>,
+    pub mark: Option<(String, u64)>,
+    dialog: Option<(u64, String, String, String)>,
+    pub search_files: bool,
+    pub prefs: resume::Preferences,
+}
+impl Desk {
+    fn owner(&self) -> String {
+        if self.book.active.is_empty() {
+            self.book.parent.clone()
+        } else {
+            self.book.active.clone()
+        }
+    }
+    fn stream(&self, mut cmd: Value) {
+        if self.tools.terminal.is_empty() || !self.connected {
+            return;
+        }
+        cmd["id"] = json!(self.book.active);
+        cmd["terminal"] = json!(self.tools.terminal);
+        if let Some(link) = &self.link {
+            link.send(cmd);
+        }
+    }
+    pub fn stop_viewer(&mut self) {
+        if !self.tools.terminal.is_empty() {
+            self.stream(json!({"op":"detach"}))
+        }
+        self.tools.terminal.clear();
+        self.tools.connected = false;
+    }
+    pub fn dismiss_tools(&mut self) {
+        self.stop_viewer();
+        self.tools.pane = Pane::None;
+        self.tools.dialog = None;
+        self.tools.result = None;
+    }
+    pub fn reset_tools(&mut self) {
+        self.dismiss_tools();
+        self.tools.folder = Folder::default();
+        self.tools.preview = Preview::default();
+        self.tools.terms.clear();
+        self.tools.search_files = false;
+    }
+    fn activate_surface(&self, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.surface.view.focus_handle(cx), cx);
+    }
+    fn dialog(&mut self, kind: &str, id: String, value: &str, title: &str) {
+        if self.tools.dialog.is_some() {
+            return;
+        }
+        self.tools.dialog = Some((self.epoch, self.owner(), kind.into(), id));
+        self.editor.operation(kind, value, title);
+    }
+    pub fn input(&mut self, kind: i32, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        match kind {
+            1 | 2 if self.tools.pane == Pane::Terminal && self.tools.connected => {
+                self.stream(json!({"op":if kind==1{"keys"}else{"paste"},"text":text}))
+            }
+            3 if matches!(self.tools.pane, Pane::Search | Pane::Files) => {
+                if self.pending.is_some() {
+                    return;
+                }
+                let query = text.trim().to_owned();
+                if self.tools.pane == Pane::Search {
+                    self.tools.hits.clear();
+                    self.tools.query = query.clone();
+                    self.tools.limit = 20;
+                    if !query.is_empty() {
+                        self.request(json!({"op":"search","text":query,"limit":20}))
+                    }
+                } else {
+                    self.tools.search_files = !query.is_empty();
+                    self.request(json!({"op":"findfile","id":self.owner(),"path":self.tools.folder.folder,"text":query,"hidden":self.tools.hidden}))
+                }
+            }
+            4 => self.act(Intent::Close, w, cx),
+            5 if self.tools.pane == Pane::Terminal => {
+                if let Some((cols, rows)) = text.split_once(' ')
+                    && let (Ok(cols), Ok(rows)) = (cols.parse::<usize>(), rows.parse::<usize>())
+                {
+                    self.stream(json!({"op":"resize","cols":cols,"rows":rows}));
+                }
+            }
+            6..=9 => {
+                let Some((epoch, owner, kind_name, id)) = self.tools.dialog.take() else {
+                    return;
+                };
+                if epoch != self.epoch || owner != self.owner() {
+                    return;
+                }
+                if kind == 9 {
+                    self.error = Some("文件操作未完成，请检查文件是否已更改");
+                    if !text.is_empty() {
+                        self.editor.save(&text)
+                    }
+                } else if kind == 8 {
+                    self.tool(Action::Folder(self.tools.folder.folder.clone()), w, cx)
+                } else if kind == 6 {
+                    let cmd = match kind_name.as_str() {
+                        "filename" | "mkdir" => {
+                            json!({"op":if kind_name=="mkdir"{"mkdir"}else{"newfile"},"id":owner,"path":self.tools.folder.folder,"text":text,"hidden":self.tools.hidden})
+                        }
+                        "grant" => json!({"op":"grant","id":id}),
+                        "forceend" | "renameterm" => {
+                            json!({"op":kind_name,"id":owner,"terminal":id,"text":text})
+                        }
+                        "secret" => json!({"op":"addprovider","id":id,"text":text}),
+                        "answer" | "rename" => json!({"op":kind_name,"id":id,"text":text}),
+                        _ => return,
+                    };
+                    self.request(cmd)
+                }
+            }
+            _ => {}
+        }
+    }
+    pub fn notice(&mut self, e: Notice, w: &mut Window, cx: &mut Context<Self>) {
+        use Notice::*;
+        let view = self.tools.pane;
+        match e {
+            Directory(folder) if view == Pane::Files => self.tools.folder = folder,
+            File(page) if view == Pane::Files => {
+                self.tools.preview = page;
+                self.tools.pane = Pane::File;
+                self.focus(w, cx)
+            }
+            Native {
+                action,
+                path,
+                folder,
+            } if matches!(view, Pane::Files | Pane::File) && folder == self.tools.folder.folder => {
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let title = match action.as_str() {
+                    "renamefile" => format!("重命名“{name}”"),
+                    "trash" => format!("将“{name}”移入废纸篓？"),
+                    "editfile" | "newfile" => name.to_string(),
+                    "quicklook" | "reveal" => {
+                        self.editor.operation(&action, &path, &name);
+                        return;
+                    }
+                    _ => return,
+                };
+                self.dialog(&action, String::new(), &path, &title)
+            }
+            Hits { query, hits } if query == self.tools.query => self.tools.hits = hits,
+            Inbox { items } => self.tools.inbox = items,
+            Inboxerror => self.error = Some("无法刷新请求"),
+            Saved => {
+                self.tools.result = Some("已保存");
+                self.tools.pane = Pane::Settings;
+            }
+            Providers { items } => self.tools.providers = items,
+            Terminals { id, items }
+                if self.book.active == id && matches!(view, Pane::Terminals | Pane::Terminal) =>
+            {
+                self.stop_viewer();
+                self.tools.pane = Pane::Terminals;
+                self.tools.terms = items;
+            }
+            Attached { id, terminal } if self.book.active == id => {
+                self.tools.terminal = terminal;
+                if view != Pane::Terminals {
+                    self.stop_viewer();
+                    return;
+                }
+                self.tools.pane = Pane::Terminal;
+                self.tools.connected = false;
+                self.surface.terminal(self.tools.prefs.terminal);
+                self.activate_surface(w, cx)
+            }
+            Screen {
+                id,
+                terminal,
+                text,
+                row,
+                column,
+                ended,
+            } if id == self.book.active && terminal == self.tools.terminal => {
+                self.tools.connected = !ended;
+                self.surface.display(&text, row, column)
+            }
+            Detached {
+                id,
+                terminal,
+                ended,
+            } if id == self.book.active && terminal == self.tools.terminal => {
+                self.tools.connected = false;
+                self.tools.result = Some(if ended {
+                    "已结束"
+                } else {
+                    "连接已断开"
+                })
+            }
+            Job {
+                id,
+                terminal,
+                program,
+            } if id == self.book.active && terminal == self.tools.terminal => {
+                let title = if program.is_empty() {
+                    "结束正在运行的进程？".into()
+                } else {
+                    format!("结束“{program}”？")
+                };
+                self.dialog("forceend", terminal, "", &title)
+            }
+            Termerror => self.error = Some("终端未接收输入，请检查连接或分行粘贴"),
+            _ => {}
+        }
+    }
+    pub fn reveal_match(&mut self) {
+        let Some((id, entry)) = &self.tools.mark else {
+            return;
+        };
+        if *id != self.book.active {
+            return;
+        }
+        if let Some(s) = self.book.current() {
+            let prefix = format!("{entry}-");
+            if let Some(i) = s.rows.iter().position(|r| r.id.starts_with(&prefix)) {
+                self.history
+                    .scroll_to_top_of_item(i + usize::from(s.before.is_some()));
+            } else if let Some(before) = s.before
+                && *entry <= before
+                && self.pending.is_none()
+            {
+                self.request(json!({"op":"older","before":before,"id":id}));
+            }
+        }
+    }
+    pub fn tool(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        use Action::*;
+        let id = self.owner();
+        self.tools.result = None;
+        if self.pending.is_some()
+            && !matches!(
+                action,
+                Go(Pane::Home | Pane::Settings) | Back | Theme(_) | Font(_) | Motion | Zoom(_)
+            )
+        {
+            return;
+        }
+        let preferences = matches!(action, Theme(_) | Font(_) | Zoom(_) | Motion);
+        match action {
+            Go(pane) => {
+                self.sheet = Panel::None;
+                self.stop_viewer();
+                self.tools.pane = pane;
+                self.focus(w, cx);
+                match pane {
+                    Pane::Files => self.tool(Folder(self.tools.folder.folder.clone()), w, cx),
+                    Pane::Search => {
+                        self.surface.search("搜索会话", &self.tools.query);
+                        self.activate_surface(w, cx)
+                    }
+                    Pane::Inbox => self.request(json!({"op":"inbox"})),
+                    Pane::Terminals => self.request(json!({"op":"terminals","id":id})),
+                    Pane::Providers => self.request(json!({"op":"providers"})),
+                    _ => {}
+                }
+            }
+            Back => self.tool(
+                Go(match self.tools.pane {
+                    Pane::File => Pane::Files,
+                    Pane::Terminal => Pane::Terminals,
+                    Pane::Providers => Pane::Settings,
+                    _ => Pane::Home,
+                }),
+                w,
+                cx,
+            ),
+            Search => self.surface.submit(),
+            More => {
+                if self.tools.pane == Pane::Search {
+                    self.tools.limit = (self.tools.limit + 20).min(100);
+                    self.request(
+                        json!({"op":"search","text":self.tools.query,"limit":self.tools.limit}),
+                    );
+                } else {
+                    self.request(json!({"op":"files","id":id,"path":self.tools.folder.folder,"hidden":self.tools.hidden,"limit":self.tools.folder.items.len()/200+1}));
+                }
+            }
+            Jump(hit) => {
+                self.dismiss_tools();
+                self.tools.mark = Some((hit.id.clone(), hit.entry));
+                if hit.parent != self.book.parent {
+                    self.remember();
+                    self.restoring = Some((hit.parent.clone(), hit.id));
+                    self.request(json!({"op":"project","id":hit.parent}));
+                } else if hit.id == self.book.active {
+                    self.reveal_match()
+                } else {
+                    self.act(Intent::Open(hit.id), w, cx)
+                }
+                self.focus(w, cx);
+            }
+            Folder(path) => {
+                self.tools.pane = Pane::Files;
+                self.tools.search_files = false;
+                self.surface.search("搜索文件", "");
+                self.request(json!({"op":"files","id":id,"path":path,"hidden":self.tools.hidden}));
+            }
+            Hidden => {
+                self.tools.hidden = !self.tools.hidden;
+                self.tool(Go(Pane::Files), w, cx)
+            }
+            Read(path) => self.request(json!({"op":"readfile","id":id,"path":path})),
+            Native(name, path) => {
+                self.request(json!({"op":"native","id":id,"path":path,"text":name}))
+            }
+            Prompt(name, target, value, title) => self.dialog(name, target, &value, &title),
+            Reply(target, text) => self.request(json!({"op":"answer","id":target,"text":text})),
+            Decline(target) => self.request(json!({"op":"decline","id":target})),
+            Term(op, terminal) => self.request(json!({"op":op,"id":id,"terminal":terminal})),
+            Theme(theme) => self.tools.prefs.theme = theme,
+            Motion => self.tools.prefs.still = !self.tools.prefs.still,
+            Font(delta) => {
+                self.tools.prefs.size =
+                    (self.tools.prefs.size as i32 + delta).clamp(12, 21) as usize
+            }
+            Zoom(delta) => {
+                self.tools.prefs.terminal =
+                    (self.tools.prefs.terminal as i32 + delta).clamp(10, 24) as usize;
+                self.surface.zoom(self.tools.prefs.terminal);
+                self.activate_surface(w, cx)
+            }
+            DefaultModel => self
+                .request(json!({"op":"default","id":self.book.parent,"model":self.book.selected})),
+            Compact => self.request(json!({"op":"compact","id":id})),
+            Refresh => self.tool(Go(self.tools.pane), w, cx),
+            Export => {
+                if let Some(s) = self.book.current() {
+                    let body = s
+                        .rows
+                        .iter()
+                        .filter(|r| matches!(r.role.as_str(), "user" | "assistant"))
+                        .map(|r| {
+                            format!(
+                                "## {}\n\n{}",
+                                if r.role == "user" { "我" } else { "AmazMe" },
+                                r.text
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    self.editor.save(&body)
+                }
+            }
+        }
+        if !preferences {
+            return;
+        }
+        if let Some(state) = self.resume.as_mut() {
+            state.preferences = self.tools.prefs;
+            self.schedule_save(cx);
+        }
+        self.editor
+            .appearance(self.tools.prefs.theme, self.tools.prefs.size + 1);
+    }
+}

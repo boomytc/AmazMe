@@ -28,6 +28,8 @@ fn main() {
         .arg(out.join(lib));
     println!("cargo:rerun-if-changed=host/Composer.swift");
     swift.arg("host/Composer.swift");
+    println!("cargo:rerun-if-changed=host/Surface.swift");
+    swift.arg("host/Surface.swift");
     assert!(
         swift.status().unwrap().success(),
         "failed to build AppKit composer"

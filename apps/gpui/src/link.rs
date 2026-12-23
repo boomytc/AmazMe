@@ -56,10 +56,14 @@ impl Link {
         });
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let Ok(event) = serde_json::from_str(&line) else {
+                let signal = if let Ok(event) = serde_json::from_str(&line) {
+                    Signal::Service(epoch, event)
+                } else if let Ok(event) = serde_json::from_str(&line) {
+                    Signal::Notice(epoch, event)
+                } else {
                     break;
                 };
-                if events.send_blocking(Signal::Service(epoch, event)).is_err() {
+                if events.send_blocking(signal).is_err() {
                     return;
                 }
             }

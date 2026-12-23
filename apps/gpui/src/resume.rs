@@ -10,8 +10,38 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preferences {
+    pub theme: usize,
+    pub size: usize,
+    pub terminal: usize,
+    pub still: bool,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: 0,
+            size: 15,
+            terminal: 13,
+            still: false,
+        }
+    }
+}
+impl Preferences {
+    pub fn checked(self) -> Self {
+        Self {
+            theme: self.theme.min(2),
+            size: self.size.clamp(12, 21),
+            terminal: self.terminal.clamp(10, 24),
+            still: self.still,
+        }
+    }
+}
 #[derive(Default, Serialize, Deserialize)]
 struct Saved {
+    #[serde(default)]
+    preferences: Preferences,
     root: String,
     project: String,
     session: String,
@@ -19,6 +49,7 @@ struct Saved {
     drafts: BTreeMap<String, (String, (usize, usize))>,
 }
 pub struct Resume {
+    pub preferences: Preferences,
     path: PathBuf,
     root: String,
 }
@@ -31,15 +62,17 @@ impl Resume {
             .mode(0o700)
             .create(&dir)?;
         Ok(Self {
+            preferences: Preferences::default(),
             path: dir.join("workspace.json"),
             root: root.to_owned(),
         })
     }
-    pub fn load(&self, book: &mut Book, split: &mut Split) -> Option<(String, String)> {
+    pub fn load(&mut self, book: &mut Book, split: &mut Split) -> Option<(String, String)> {
         let saved: Saved = serde_json::from_slice(&fs::read(&self.path).ok()?).ok()?;
         if saved.root != self.root {
             return None;
         }
+        self.preferences = saved.preferences.checked();
         split.ratio = saved.ratio.clamp(0.15, 0.85);
         for (key, (text, range)) in saved.drafts {
             let page = book.pages.entry(key).or_default();
@@ -50,6 +83,7 @@ impl Resume {
     }
     pub fn save(&self, book: &Book, split: Split) -> io::Result<()> {
         let saved = Saved {
+            preferences: self.preferences,
             root: self.root.clone(),
             project: book.parent.clone(),
             session: book.active.clone(),
@@ -86,9 +120,21 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     #[test]
+    fn malformed_preferences_cannot_break_layout() {
+        let prefs = Preferences {
+            theme: 100,
+            size: 0,
+            terminal: usize::MAX,
+            still: false,
+        }
+        .checked();
+        assert_eq!((prefs.theme, prefs.size, prefs.terminal), (2, 12, 24));
+    }
+    #[test]
     fn drafts_are_private_scoped_and_removed_on_send() {
         let path = std::env::temp_dir().join(format!("amazme-draft-{}.json", std::process::id()));
         let mut local = Resume {
+            preferences: Preferences::default(),
             path,
             root: "test".into(),
         };
@@ -100,7 +146,14 @@ mod tests {
         old.edit().draft = "🙂选区".into();
         old.edit().selection = (2, 2);
         old.edit().fragment = "exclude".into();
+        local.preferences = Preferences {
+            theme: 2,
+            size: 18,
+            terminal: 20,
+            still: true,
+        };
         local.save(&old, Split::default()).unwrap();
+        local.preferences = Preferences::default();
         assert_eq!(
             fs::metadata(&local.path).unwrap().permissions().mode() & 0o777,
             0o600
@@ -108,6 +161,15 @@ mod tests {
         let mut book = Book::default();
         let mut split = Split::default();
         let (_, id) = local.load(&mut book, &mut split).unwrap();
+        assert!(local.preferences.still);
+        assert_eq!(
+            (
+                local.preferences.size,
+                local.preferences.theme,
+                local.preferences.terminal
+            ),
+            (18, 2, 20)
+        );
         book.active = id;
         assert_eq!(book.edit().selection, (2, 2));
         assert_eq!(book.edit().draft, "🙂选区");

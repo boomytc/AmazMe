@@ -127,9 +127,94 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
                 "confirmed send clears matching draft",
             );
         }
+        11 => {
+            require(desk.tools.pane == Pane::Search, "search shortcut");
+            require(desk.surface.focused(), "search focus");
+            desk.surface.insert("中文");
+            desk.surface.submit();
+        }
+        12 => {
+            require(
+                desk.tools.query == "中文" && desk.editor.read().text.is_empty(),
+                "independent search input",
+            );
+            desk.event(Event::Selected { id: "one".into() }, w, cx);
+            desk.act(Intent::Tool(Action::Go(Pane::Terminals)), w, cx);
+            desk.notice(
+                Notice::Attached {
+                    id: "one".into(),
+                    terminal: "a".into(),
+                },
+                w,
+                cx,
+            );
+            desk.notice(
+                Notice::Screen {
+                    id: "one".into(),
+                    terminal: "a".into(),
+                    text: "$ ".into(),
+                    row: 0,
+                    column: 2,
+                    ended: false,
+                },
+                w,
+                cx,
+            );
+        }
+        13 => {
+            require(
+                desk.tools.connected && desk.surface.focused(),
+                "terminal focus",
+            );
+            desk.surface.insert("测试");
+            desk.act(Intent::Tool(Action::Zoom(1)), w, cx);
+            desk.notice(
+                Notice::Detached {
+                    id: "other".into(),
+                    terminal: "a".into(),
+                    ended: true,
+                },
+                w,
+                cx,
+            );
+            require(
+                desk.tools.connected && desk.tools.prefs.terminal == 14,
+                "terminal isolation and zoom",
+            );
+        }
+        14 => {
+            require(
+                desk.editor.focused() && desk.editor.read().text.is_empty(),
+                "terminal cannot edit draft",
+            );
+            desk.act(Intent::Tool(Action::Go(Pane::Files)), w, cx);
+            let notice=serde_json::from_str(r#"{"event":"directory","folder":"/project","up":"","local":true,"more":false,"items":[{"path":"/project/笔记.md","kind":"file","name":"笔记.md"}]}"#).unwrap();
+            desk.notice(notice, w, cx);
+        }
+        15 => {
+            require(desk.tools.folder.items.len() == 1, "file list");
+            desk.notice(serde_json::from_str(r#"{"event":"file","path":"/project/笔记.md","name":"笔记.md","text":"内容","local":true}"#).unwrap(),w,cx);
+        }
+        16 => {
+            require(desk.tools.pane == Pane::File, "file preview");
+            desk.act(Intent::Insert("内容".into()), w, cx);
+            desk.act(Intent::Tool(Action::Go(Pane::Settings)), w, cx);
+            desk.act(Intent::Tool(Action::Motion), w, cx);
+        }
+        17 => {
+            require(
+                desk.tools.prefs.still && desk.editor.read().text == "内容",
+                "reduced motion and insertion",
+            );
+            desk.act(Intent::Close, w, cx);
+        }
+        18 => require(
+            desk.tools.pane == Pane::None && desk.editor.focused(),
+            "back to conversation",
+        ),
         _ => {
             println!(
-                "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX and reconnect isolation"
+                "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX, search, terminal focus, file preview and reconnect isolation"
             );
             std::process::exit(0)
         }
@@ -139,8 +224,8 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
 
 pub fn start(w: &Window, cx: &mut Context<Desk>) {
     cx.spawn_in(w, async move |this, cx| {
-        for step in 0..=11 {
-            let ms = if matches!(step, 0 | 4 | 7 | 10) {
+        for step in 0..=19 {
+            let ms = if matches!(step, 0 | 4 | 7 | 10 | 11 | 13 | 14 | 18) {
                 480
             } else {
                 100
@@ -155,6 +240,8 @@ pub fn start(w: &Window, cx: &mut Context<Desk>) {
                 4 => "cmd-shift-p",
                 8 => "up",
                 9 => "enter",
+                10 => "cmd-shift-f",
+                13 => "cmd-l",
                 _ => continue,
             };
             cx.update(|w, cx| {

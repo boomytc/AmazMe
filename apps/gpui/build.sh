@@ -29,7 +29,9 @@ if [[ "$1" == check ]]; then
     cargo fmt --check
     cargo clippy --locked --all-targets -- -D warnings
     cargo test --locked
-    xcrun swift-format lint --strict --configuration ../roam-mac/.swift-format host/*.swift
+    xcrun swift-format lint --strict --configuration ../roam-mac/.swift-format host/*.swift tests/*.swift
+    xcrun swiftc -parse-as-library -swift-version 6 host/*.swift tests/Files.swift -o "$stage/files"
+    "$stage/files"
     for width in wide narrow; do
         args=(--self-test)
         if [[ "$width" == narrow ]]; then args+=(--narrow); fi

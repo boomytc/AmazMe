@@ -1,4 +1,6 @@
 use super::*;
+#[path = "panes.rs"]
+mod panes;
 use amazme_gpui::design::Palette;
 use gpui::{
     Div, ElementId, FontWeight, KeyDownEvent, Role, SharedString, Stateful, WindowAppearance, div,
@@ -96,7 +98,8 @@ fn paragraph(text: &str) -> Div {
 impl Desk {
     fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let active = self.book.sessions.iter().find(|s| s.id == self.book.active);
-        let result = self.book.current().is_some_and(|s| s.visible);
+        let result =
+            self.tools.pane != Pane::None || self.book.current().is_some_and(|s| s.visible);
         let available = self.book.current().is_some_and(|s| {
             s.page.is_some()
                 || s.rows
@@ -129,7 +132,25 @@ impl Desk {
                         )
                     }),
             )
-            .when(available, |div| {
+            .when(!self.tools.inbox.is_empty(), |bar| {
+                bar.child(button(
+                    "inbox",
+                    "请求",
+                    Intent::Tool(Action::Go(Pane::Inbox)),
+                    p,
+                    cx,
+                ))
+            })
+            .when(self.tools.pane == Pane::None, |bar| {
+                bar.child(button(
+                    "tools",
+                    "工具",
+                    Intent::Tool(Action::Go(Pane::Home)),
+                    p,
+                    cx,
+                ))
+            })
+            .when(available || result, |div| {
                 div.child(
                     button(
                         "workspace",
@@ -208,6 +229,16 @@ impl Desk {
                             .aria_selected(archive)
                             .when(archive, |b| b.bg(color(&p.hover))),
                     ),
+            )
+            .child(
+                button(
+                    "search",
+                    "搜索会话",
+                    Intent::Tool(Action::Go(Pane::Search)),
+                    p,
+                    cx,
+                )
+                .justify_start(),
             )
             .child(list)
             .child(
@@ -442,6 +473,12 @@ impl Desk {
                 };
                 list = list.child(
                     line.id(("message", i))
+                        .when(
+                            self.tools.mark.as_ref().is_some_and(|(id, entry)| {
+                                id == &self.book.active && r.id.starts_with(&format!("{entry}-"))
+                            }),
+                            |row| row.bg(color(&p.hover)).rounded(px(8.)),
+                        )
                         .role(Role::Group)
                         .aria_label(format!(
                             "{}  {}",
@@ -467,11 +504,14 @@ impl Desk {
         col()
             .flex_1()
             .w_full()
-            .text_size(px(15.))
-            .line_height(px(24.))
+            .text_size(px(self.tools.prefs.size as f32))
+            .line_height(px(self.tools.prefs.size as f32 + 9.))
             .child(list)
     }
     fn work(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        if self.tools.pane != Pane::None {
+            return self.pane(p, cx);
+        }
         let Some(s) = self.book.current() else {
             return col();
         };
@@ -541,9 +581,9 @@ impl Render for Desk {
         let now = Instant::now();
         let dt = now - self.last;
         self.last = now;
-        let reduced = self.editor.reduced();
+        let reduced = self.tools.prefs.still || self.editor.reduced();
         let active = self.book.current();
-        let results = active.is_some_and(|s| s.visible);
+        let results = self.tools.pane != Pane::None || active.is_some_and(|s| s.visible);
         let history = matches!(self.sheet, Panel::History | Panel::Archived);
         let available = f32::from(w.viewport_size().width) - if history { 224. } else { 0. };
         let narrow = !wide || self.split.width(available).is_none();
@@ -565,10 +605,26 @@ impl Render for Desk {
         }
         let empty = active.is_none_or(|s| s.rows.is_empty() && !s.busy && s.fragment.is_empty());
         let compact = w.viewport_size().height < px(460.);
+        let exposed = matches!(self.tools.pane, Pane::Search | Pane::Files | Pane::Terminal)
+            && (wide || !history);
+        let panel = usize::from_str_radix(&p.panel, 16).unwrap();
+        let background = if self.tools.pane == Pane::Terminal {
+            panel
+        } else {
+            usize::from_str_radix(&p.hover, 16).unwrap()
+        };
+        if self.surfaces != Some((exposed, panel, background)) {
+            self.editor.panel(panel);
+            self.surface.expose(exposed, background);
+            self.surfaces = Some((exposed, panel, background));
+        }
         let short = narrow && results;
         let center = empty && !short && !history;
         let margin = if center {
-            (f32::from(w.viewport_size().width) * 0.15).clamp(16., 220.)
+            ((f32::from(w.viewport_size().width)
+                - self.slide.amount * self.split.width(available).unwrap_or(0.))
+                * 0.15)
+                .clamp(16., 220.)
         } else if wide {
             28.
         } else {
@@ -635,7 +691,13 @@ impl Render for Desk {
                     .child("正在连接…"),
             );
         } else if self.book.models.is_empty() {
-            main = main.child(row().justify_center().child("尚未配置可用模型"));
+            main = main.child(row().justify_center().child(button(
+                "add-provider",
+                "添加模型供应商",
+                Intent::Tool(Action::Go(Pane::Providers)),
+                p,
+                cx,
+            )));
         }
         main = main.child(self.composer(p, cx));
         if choose {
@@ -752,6 +814,21 @@ impl Render for Desk {
             .text_size(px(self.design.metrics.body))
             .line_height(px(self.design.metrics.line))
             .font_family("PingFang SC")
+            .on_action(cx.listener(|this, _: &ToolsMenu, w, cx| {
+                this.act(Intent::Tool(Action::Go(Pane::Home)), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Settings, w, cx| {
+                this.act(Intent::Tool(Action::Go(Pane::Settings)), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Find, w, cx| {
+                this.act(Intent::Tool(Action::Go(Pane::Search)), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Files, w, cx| {
+                this.act(Intent::Tool(Action::Go(Pane::Files)), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Terminals, w, cx| {
+                this.act(Intent::Tool(Action::Go(Pane::Terminals)), w, cx)
+            }))
             .on_action(cx.listener(|this, _: &NewChat, w, cx| this.act(Intent::New, w, cx)))
             .on_action(cx.listener(|this, _: &History, w, cx| {
                 this.act(Intent::Panel(Panel::History), w, cx)
@@ -766,8 +843,16 @@ impl Render for Desk {
                 w.remove_window()
             }))
             .on_action(|_: &Minimize, w, _| w.minimize_window())
-            .on_action(cx.listener(|this, _: &Undo, _, _| this.editor.undo(false)))
-            .on_action(cx.listener(|this, _: &Redo, _, _| this.editor.undo(true)))
+            .on_action(cx.listener(|this, _: &Undo, _, _| {
+                if !this.surface.focused() {
+                    this.editor.undo(false)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Redo, _, _| {
+                if !this.surface.focused() {
+                    this.editor.undo(true)
+                }
+            }))
             .child(self.toolbar(p, cx))
             .child(body)
             .when(self.dragging, |root| {

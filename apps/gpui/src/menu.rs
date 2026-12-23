@@ -2,14 +2,19 @@ use gpui::{App, KeyBinding, actions};
 actions!(
     workspace,
     [
-        Results, NewChat, History, FocusInput, Next, Previous, Dismiss, Quit, Cut, Copy, Paste,
-        SelectAll, Undo, Redo, Close, Minimize
+        Find, Settings, Terminals, Files, ToolsMenu, Results, NewChat, History, FocusInput, Next,
+        Previous, Dismiss, Quit, Cut, Copy, Paste, SelectAll, Undo, Redo, Close, Minimize
     ]
 );
 
 pub fn menus(cx: &mut App) {
     use gpui::{Menu, MenuItem, OsAction};
     cx.bind_keys([
+        KeyBinding::new("cmd-shift-f", Find, None),
+        KeyBinding::new("cmd-,", Settings, None),
+        KeyBinding::new("cmd-shift-e", Files, None),
+        KeyBinding::new("cmd-j", Terminals, None),
+        KeyBinding::new("cmd-k", ToolsMenu, None),
         KeyBinding::new("cmd-shift-p", Results, None),
         KeyBinding::new("cmd-n", NewChat, None),
         KeyBinding::new("cmd-b", History, None),
@@ -28,7 +33,11 @@ pub fn menus(cx: &mut App) {
         KeyBinding::new("cmd-m", Minimize, None),
     ]);
     cx.set_menus([
-        Menu::new("AmazMe").items([MenuItem::action("退出 AmazMe", Quit)]),
+        Menu::new("AmazMe").items([
+            MenuItem::action("设置…", Settings),
+            MenuItem::Separator,
+            MenuItem::action("退出 AmazMe", Quit),
+        ]),
         Menu::new("编辑").items([
             MenuItem::action("撤销", Undo),
             MenuItem::action("重做", Redo),
@@ -41,6 +50,10 @@ pub fn menus(cx: &mut App) {
         Menu::new("窗口").items([
             MenuItem::action("新建会话", NewChat),
             MenuItem::action("会话列表", History),
+            MenuItem::action("搜索会话", Find),
+            MenuItem::action("工具", ToolsMenu),
+            MenuItem::action("文件", Files),
+            MenuItem::action("终端", Terminals),
             MenuItem::action("工作区", Results),
             MenuItem::action("输入消息", FocusInput),
             MenuItem::action("最小化", Minimize),
