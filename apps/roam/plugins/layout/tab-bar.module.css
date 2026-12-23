@@ -417,3 +417,29 @@
 		outline-color: Highlight;
 	}
 }
+
+/* A tool tab can request a pill through its icon. Keep its close target available on hover and keyboard focus. */
+.tab:has([data-tab-shape="pill"]) {
+	margin-inline: 6px;
+	color: var(--semantic-color-text-primary);
+	background: transparent;
+}
+.tab:has([data-tab-shape="pill"])::before {
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-full);
+	inset: 5px 0;
+	z-index: -1;
+}
+.tab[data-active]:has([data-tab-shape="pill"])::before {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+.tab:has([data-tab-shape="pill"]) .tabButton {
+	padding-inline-start: 9px;
+	font-size: 14px;
+}
+@media (hover: hover) {
+	.tab:has([data-tab-shape="pill"]):not(:hover, :focus-within) .close {
+		opacity: 0;
+		pointer-events: none;
+	}
+}

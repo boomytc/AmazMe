@@ -501,6 +501,8 @@ export type EntryRendererProps<D extends JsonValue> = {
 
 /** One entry kind's renderer, as `EntryRenderers` keeps it. */
 export type EntryRendererEntry = {
+	/** Completed detail entries covered by this side view at compact transcript levels. */
+	readonly summarizes?: string;
 	readonly kind: string;
 	readonly component: ComponentType<EntryRendererProps<JsonValue>>;
 };
@@ -518,10 +520,13 @@ export function entryRenderer<D extends JsonValue>(
 	self: FacetSelf,
 	entry: Entry<D>,
 	Render: ComponentType<EntryRendererProps<D>>,
+	options?: Pick<EntryRendererEntry, "summarizes">,
 ): void {
 	// A renderer is picked by its entry's kind, which types its data (Durable's `defineEntry<D>`): the registry keeps
 	// it erased.
-	collect(self, EntryRenderers, [{ kind: entry.kind, component: Render as EntryRendererEntry["component"] }]);
+	collect(self, EntryRenderers, [
+		{ ...options, kind: entry.kind, component: Render as EntryRendererEntry["component"] },
+	]);
 }
 
 /** A tool call's state: live from Durable's slots, then from its result entry. */

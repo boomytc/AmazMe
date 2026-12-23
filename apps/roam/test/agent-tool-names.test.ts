@@ -57,6 +57,7 @@ const BUILT_IN = [
 	"plugins/search",
 	"plugins/context",
 	"plugins/subagents",
+	"plugins/swarm",
 ].map(folder);
 
 /**
@@ -176,9 +177,13 @@ const INVENTORY = [
 	"pi__subagents__tools__config",
 	"pi__subagents__tools__list",
 	"pi__subagents__tools__make",
+	"pi__subagents__tools__post_message",
+	"pi__subagents__tools__read_board",
 	"pi__subagents__tools__send",
 	"pi__subagents__tools__spawn",
 	"pi__subagents__tools__stop",
+	"pi__subagents__tools__swarm",
+	"pi__subagents__tools__swarm_wait",
 	"pi__subagents__tools__switch",
 	"pi__subagents__tools__update",
 	"pi__terminals__tools__capture",

@@ -1,0 +1,8 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "pi.swarm",
+	"title": "Swarm",
+	"description": "Coordinate parallel agents, review their shared board and integrate isolated Git worktrees.",
+	"icon": "forum",
+	"requires": ["pi.subagents", "pi.prompt", "pi.mentions", "pi.transcript"]
+}

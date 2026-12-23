@@ -1,0 +1,150 @@
+// Wire format, addressing and channel visibility of a session’s swarm.
+
+import {
+	arr,
+	bool,
+	int,
+	method,
+	nul,
+	obj,
+	oneOf,
+	opt,
+	Session,
+	SessionId,
+	type Static,
+	str,
+} from "@earendil-works/pi-roam/v1";
+import { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { persisted } from "./compat.ts";
+
+// An entry without a model message keeps the board link in history without adding a turn.
+export const SwarmResult = persisted.id("swarm-result");
+export const SwarmLink = persisted.entry<{ id: number }>("swarm-link");
+export const MemberState = oneOf("working", "waiting", "blocked", "done", "failed", "stopped");
+export const Member = obj({
+	name: str(),
+	conversation: ConversationKey,
+	role: str(),
+	task: str(),
+	thread: opt(str()),
+	description: opt(str()),
+	title: opt(str()),
+	channel: str(),
+	state: MemberState,
+	last: int(),
+	notified: bool(),
+	generation: int(),
+	cursor: int(),
+});
+export type Member = Static<typeof Member>;
+export const Post = obj({
+	seq: int(),
+	state: opt(MemberState),
+	time: int(),
+	agent: str(),
+	channel: str(),
+	text: str(),
+	targets: arr(str()),
+	kind: oneOf("message", "result", "event", "assignment", "alert"),
+});
+export type Post = Static<typeof Post>;
+// Only the worker creates these coordinates. A tool request can name a member, never a path or ref to remove.
+export const Workspace = obj({
+	name: str(),
+	machine: str(),
+	root: str(),
+	folder: str(),
+	path: str(),
+	branch: str(),
+	target: str(),
+	base: str(),
+	state: oneOf("preparing", "ready", "merged", "removed"),
+	head: opt(str()),
+	summary: opt(str()),
+	error: opt(str()),
+	dirtyBase: bool(),
+	operation: opt(oneOf("create", "inspect", "merge", "cleanup")),
+});
+export type Workspace = Static<typeof Workspace>;
+export const Board = obj({
+	worktrees: opt(arr(Workspace)),
+	id: int(),
+	coordinator: ConversationKey,
+	title: str(),
+	goal: str(),
+	phase: oneOf("live", "pausing", "paused", "finished"),
+	members: arr(Member),
+	posts: arr(Post),
+});
+export type Board = Static<typeof Board>;
+export const Channel = str({ min: 1, max: 40 });
+export const Message = str({ min: 1, max: 12000 });
+export const SwarmSession = persisted.remote("swarm", {
+	version: 1,
+	params: { session: SessionId },
+	hostAddress: ({ session }) => Session({ session }),
+	admission: obj({}),
+	state: {
+		board: obj({
+			current: opt(Board),
+			history: arr(obj({ id: int(), title: str(), members: opt(arr(ConversationKey)) })),
+		}),
+	},
+	methods: {
+		worktree: method(
+			obj({ id: int(), name: Channel, action: oneOf("inspect", "merge", "cleanup"), head: opt(str()) }),
+			nul(),
+		),
+		history: method(obj({ id: int({ min: 1 }) }), Board),
+		post: method(obj({ id: int(), text: Message, channel: Channel }), nul()),
+		pause: method(obj({ id: int() }), nul()),
+		resume: method(obj({ id: int() }), nul()),
+	},
+	ticks: {
+		configure: { gives: ["worktree"] },
+		read: { gives: ["board", "history"] },
+		send: { gives: ["post", "resume"] },
+		stop: { gives: ["pause"] },
+	},
+});
+
+export function agentName(id: number, alias: string) {
+	return `swarm-${id}-${alias}`;
+}
+
+export function canMessage(board: Board, member: Member) {
+	const tree = board.worktrees?.find((w) => w.name === member.name);
+	return (
+		member.state !== "stopped" && (!tree || (!tree.operation && (tree.state === "ready" || tree.state === "merged")))
+	);
+}
+
+export function targetsOf(text: string, board: Board): string[] {
+	const names = new Set<string>();
+	for (const match of text.matchAll(/(?:^|[^\p{L}\p{N}_.+-])@(#?[a-z][a-z0-9_-]*)(?![a-z0-9_-])/giu)) {
+		const key = match[1]!.toLowerCase();
+		if (key === "coordinator" || key === "all") names.add("coordinator");
+		for (const m of board.members) {
+			// A broadcast can still reach the rest of the team after one worker has been cleaned up.
+			// Keep an explicit address so wake can reject an unavailable recipient instead of silently redirecting it.
+			if (key !== m.name && !canMessage(board, m)) continue;
+			if (key === "all" || key === `#${m.channel}` || key === m.name || m.name.replace(/-?\d+$/, "") === key)
+				names.add(m.name);
+		}
+	}
+	return [...names];
+}
+
+export function visiblePosts(board: Board, agent: string, since: number, mentionsOnly = false) {
+	const member = board.members.find((m) => m.name === agent);
+	return board.posts.filter(
+		(p) =>
+			p.seq > since &&
+			(p.targets.includes(agent) ||
+				(!mentionsOnly &&
+					(agent === "coordinator" ||
+						p.channel === "main" ||
+						p.channel === member?.channel ||
+						p.agent === agent))),
+	);
+}

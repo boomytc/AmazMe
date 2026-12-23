@@ -168,6 +168,10 @@ export const pluginTexts: PluginTextsEntry = {
 			title: "SSH 호스트",
 			description: "머신으로서의 SSH 호스트: 연결, 키, 그리고 소유자의 SSH 별칭.",
 		},
+		"pi.swarm": {
+			title: "Swarm",
+			description: "병렬 에이전트를 조율하고 공유 보드를 검토하며 독립된 Git 작업 트리를 통합합니다.",
+		},
 		"pi.subagents": {
 			title: "하위 에이전트",
 			description: "세션의 에이전트가 시작하는 하위 에이전트, 대화 기록에 표시되는 카드, 하위 에이전트로 전환하기.",

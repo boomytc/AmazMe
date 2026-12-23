@@ -1,0 +1,248 @@
+// Exercise the session worker, real carrier tasks and their persistence across restart.
+
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { it } from "node:test";
+import { fileURLToPath } from "node:url";
+import type { FauxResponseFactory } from "@earendil-works/pi-ai";
+import { BACKGROUND_CONTEXT as ctx, until, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
+import { INPUT_ENTRY, inputMentions } from "@earendil-works/pi-roam/v1/harness";
+import { OneThing } from "@earendil-works/pi-roam/v1/server";
+import {
+	ids,
+	owner,
+	ROOT_CONVERSATION,
+	TEST_MODEL_PROVIDER,
+	testHarness,
+	testServer,
+} from "@earendil-works/pi-roam/v1/testing";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
+import { SubagentRuntime } from "@earendil-works/pi-roam/v1/worker/subagents";
+import { eventually } from "../../../test/until.ts";
+import { SwarmLink, targetsOf, visiblePosts } from "../swarm.ts";
+import { SwarmArchive, SwarmDoc } from "../swarm-doc.ts";
+import { monitor, pause, postMessage, resume, waitForBoard } from "../swarm-runtime.ts";
+
+const plugins = ["subagents", "swarm", "prompt", "mentions", "environments"].map((name) =>
+	fileURLToPath(new URL(`../../${name}/`, import.meta.url)),
+);
+const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
+const swarm = (args: object) =>
+	fauxAssistantMessage(
+		[fauxToolCall("codemode", { code: `return await tools.pi__subagents__tools__swarm(${JSON.stringify(args)})` })],
+		{ stopReason: "toolUse" },
+	);
+it("swarm persists assignments, reports, targeted messages and group controls", async (t) => {
+	const server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, ctx);
+
+	const h = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
+	t.after(async () => {
+		await h.close(ctx);
+		await server.close(ctx);
+	});
+	const read = async () => (await (await h.harness(ctx)).durable.snapshot(SwarmDoc, ctx))?.current;
+	const running = Promise.withResolvers<void>();
+	const stopped = Promise.withResolvers<void>();
+	const step: FauxResponseFactory = (request, opts) => {
+		const last = request.messages.at(-1)!;
+		const text = JSON.stringify(last.content);
+		if (text.includes("start-team"))
+			return swarm({
+				action: "start",
+				title: "Test",
+				goal: "verify",
+				workers: [
+					{ name: "check", task: "test it" },
+					{ name: "review", task: "read it", channel: "qa" },
+				],
+			});
+		if (text.includes("you are @check")) return say("[done] checked");
+		if (text.includes("you are @review")) return say("[waiting] input");
+		if (text.includes("Swarm resumed")) return say("[done] resumed");
+		if (text.includes("@review slow")) {
+			running.resolve();
+			return new Promise<never>((_resolve, reject) =>
+				opts?.signal?.addEventListener(
+					"abort",
+					() => {
+						stopped.resolve();
+						reject(new Error("stopped"));
+					},
+					{ once: true },
+				),
+			);
+		}
+		if (text.includes("@review relay"))
+			return fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: 'return await tools.pi__subagents__tools__post_message({text:"@check confirm"})',
+					}),
+				],
+				{ stopReason: "toolUse" },
+			);
+		if (text.includes("@check confirm")) return say("[done] cross-channel");
+		if (text.includes("@review again")) return say("[done] again");
+		if (text.includes("finish-team")) return swarm({ action: "finish", summary: "verified" });
+		return say("ack");
+	};
+	h.respond(Array.from({ length: 40 }, () => step));
+	await h.ask("start-team", ctx);
+	const first = await eventually(
+		read,
+		(b) => b?.members.length === 2 && b.members.every((m) => m.state !== "working"),
+	);
+	assert.equal(first?.posts.filter((p) => p.kind === "result").length, 2);
+	await h.restart(ctx);
+	const team = (await h.host.registry(SubagentRuntime, ctx)).value!;
+	assert.equal((await read())!.members[0]!.state, "done");
+	assert.deepEqual(targetsOf("@#qa @review @check example@unknown.com", first!), ["review", "check"]);
+	assert.deepEqual(targetsOf("@all", first!), ["coordinator", "check", "review"]);
+	assert.equal(
+		visiblePosts(first!, "check", 0).some((p) => p.channel === "qa"),
+		false,
+	);
+	assert.equal(visiblePosts(first!, "coordinator", 0, true).length, 2);
+	const later = Date.now() + 200000;
+	await monitor(team, ctx, later);
+	await monitor(team, ctx, later + 200000);
+	assert.equal((await read())!.posts.filter((p) => p.kind === "alert").length, 1);
+	await pause(team, 1, ctx);
+	assert.equal((await read())!.phase, "paused");
+	const author = { kind: "conversation" as const, conversation: first!.coordinator, name: "main" };
+	await assert.rejects(postMessage(team, 1, author, "@review again", "main", ctx));
+	await resume(team, 1, author, ctx);
+	await eventually(read, (b) => b?.members[1]?.state === "done");
+	const posted = await postMessage(team, 1, author, "@review again", "main", ctx);
+	assert.deepEqual(posted.targets, ["review"]);
+	const end = await eventually(read, (b) => b?.posts.at(-1)?.text === "[done] again");
+	assert.equal(end?.posts.filter((p) => p.agent === "check").length, 1);
+	await postMessage(team, 1, author, "@review relay", "main", ctx);
+	const relay = await eventually(
+		read,
+		(b) =>
+			b?.members.every((m) => m.state === "done") === true && b.posts.some((p) => p.text === "[done] cross-channel"),
+	);
+	const sent = relay!.posts.find((p) => p.agent === "review" && p.kind === "message");
+	assert.equal(sent?.channel, "qa");
+	assert.deepEqual(sent?.targets, ["check"]);
+	assert.equal(visiblePosts(relay!, "check", sent!.seq - 1, true)[0]?.text, "@check confirm");
+	await h.ask("finish-team", ctx);
+	assert.equal((await read())!.phase, "finished");
+	await h.ask("start-team", ctx);
+	const next = await read();
+	assert.equal(next?.id, 2);
+	await eventually(read, (b) => b?.members[1]?.state === "waiting");
+	await postMessage(team, 2, author, "@review slow", "main", ctx);
+	await running.promise;
+	const live = (await read())!;
+	const waiting = waitForBoard(await h.harness(ctx), live, "coordinator", live.posts.length, true, ctx);
+	await pause(team, 2, ctx);
+	await stopped.promise;
+	assert.notEqual((await waiting).phase, "live");
+	await resume(team, 2, author, ctx);
+	const final = await eventually(read, (b) => b?.members[1]?.state === "done");
+	assert.equal(final?.posts.filter((p) => p.kind === "result" && p.state === "stopped").length, 0);
+	assert.equal(final?.posts.filter((p) => p.agent === "check").length, 1);
+
+	await assert.rejects(postMessage(team, 1, author, "@review again", "main", ctx));
+	const archive = await (await h.harness(ctx)).durable.snapshot(SwarmArchive, ctx);
+	assert.equal(archive?.runs[0]?.posts.at(-1)?.text, "verified");
+	const root = await (await h.harness(ctx)).durable.root(ctx);
+	const links = (await root.entries({ order: "ascending" }, 200, undefined, ctx)).items.filter(
+		(entry) => entry.kind === SwarmLink.kind,
+	);
+	assert.deepEqual(
+		links.map((entry) => entry.data),
+		[{ id: 1 }, { id: 2 }],
+	);
+	assert.ok(links.every((entry) => entry.model === undefined));
+	assert.deepEqual(h.errors, []);
+});
+
+it("reserves /swarm once and keeps the local /skill:swarm accessible across restart", async (t) => {
+	const server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, ctx);
+	const dir = join(server.home, "project");
+	const local = join(dir, ".pi/skills/swarm");
+	await mkdir(local, { recursive: true });
+	await writeFile(join(local, "SKILL.md"), "---\ndescription: A local skill.\n---\nCustom team");
+	const one = await server.host.get(OneThing, { kind: ThisDevice.name }, ctx);
+	const machine = (await until(one.thing, (v) => v !== "", ctx)) as MachineId;
+	one.release();
+	const h = await testHarness(
+		server,
+		{ plugins, location: { machine, folder: ids.folder(dir) }, settings: "agent thing" },
+		ctx,
+	);
+	t.after(async () => {
+		try {
+			await h.close(ctx);
+		} finally {
+			await server.close(ctx);
+		}
+	});
+	const { person } = await owner(server, ctx);
+	async function send(text: string) {
+		h.respond([say("OK")]);
+		const harness = await h.harness(ctx);
+		await h.host.root(async (context) => {
+			const expansion = await context.get(Expansion, {});
+			await harness.submit(
+				undefined,
+				{
+					text,
+					requestId: uuidv7(),
+					author: { kind: "person", person, name: "Tester" },
+					mentions: (deadline, c) =>
+						expansion.expand({ conversation: ROOT_CONVERSATION, text, mentions: [], deadline }, c),
+				},
+				context,
+			);
+		}, ctx);
+		await harness.durable.waitForIdle(ctx);
+		const root = await harness.durable.root(ctx);
+		const entry = (await root.entries({ order: "ascending" }, 100, undefined, ctx)).items
+			.filter((e) => e.kind === INPUT_ENTRY)
+			.at(-1)!;
+		assert.equal(inputMentions(entry).length, 1);
+		return JSON.stringify(entry.model);
+	}
+	const native = await send("/swarm Review");
+	assert.equal(native.match(/You coordinate an AmazMe swarm/g)?.length, 1);
+	assert.doesNotMatch(native, /Custom team/);
+	await h.restart(ctx);
+	const custom = await send("/skill:swarm Review");
+	assert.match(custom, /Custom team/);
+	assert.doesNotMatch(custom, /You coordinate an AmazMe swarm/);
+});
+
+it("a launch without Git access leaves no phantom workers or active run and can be retried", async (t) => {
+	const server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, ctx);
+	const h = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
+	t.after(async () => {
+		try {
+			await h.close(ctx);
+		} finally {
+			await server.close(ctx);
+		}
+	});
+	const start = (workspace: string) =>
+		swarm({ action: "start", goal: "Review", workers: [{ name: "review", task: "Verify", workspace }] });
+	h.respond([start("worktree"), say("No checkout.")]);
+	await h.ask("Start an isolated run", ctx);
+	const read = async () => (await (await h.harness(ctx)).durable.snapshot(SwarmDoc, ctx))?.current;
+	const failed = await read();
+	assert.equal(failed?.phase, "finished");
+	assert.equal(failed?.members.length, 0);
+	assert.equal(failed?.posts.at(-1)?.kind, "alert");
+	assert.match(failed!.posts.at(-1)!.text, /review/);
+	await h.restart(ctx);
+	h.respond([start("inherit"), say("[done] review"), say("[done] review"), say("ok")]);
+	await h.ask("Retry as a reader", ctx);
+	const next = await eventually(read, (b) => b?.members[0]?.state === "done");
+	assert.equal(next?.id, 2);
+	assert.deepEqual(h.errors, []);
+});

@@ -1,0 +1,52 @@
+// Connect the coordinator and monitor to the session’s agent runtime.
+
+import { contribute, defineFacet, sleep } from "@earendil-works/pi-roam/v1";
+import { SkillPrompts } from "@earendil-works/pi-roam/v1/worker/prompt";
+import { AgentExtensions, SubagentRuntime } from "@earendil-works/pi-roam/v1/worker/subagents";
+import { swarmInstructions } from "./instructions.ts";
+import { swarmPlugin } from "./plugin.ts";
+import { SwarmResult } from "./swarm.ts";
+import { currentMember, type Dispatch, recordResult, SwarmDoc } from "./swarm-doc.ts";
+import { monitor, serveSwarm } from "./swarm-runtime.ts";
+import { swarmTools } from "./swarm-tools.ts";
+
+function dispatch(value: unknown): value is Dispatch {
+	return (
+		!!value &&
+		typeof value === "object" &&
+		"id" in value &&
+		Number.isSafeInteger(value.id) &&
+		"generation" in value &&
+		Number.isSafeInteger(value.generation)
+	);
+}
+export default defineFacet((host, self) => {
+	serveSwarm(host);
+	self.contribute(SkillPrompts, [{ name: "swarm", instructions: swarmInstructions }]);
+	self.contribute(AgentExtensions, [
+		{
+			key: swarmPlugin.name,
+			tools: swarmTools,
+			legacy: (input) =>
+				input && typeof input === "object" && "swarm" in input && dispatch(input.swarm) ? input.swarm : undefined,
+			async accepts(tx, to, token) {
+				return dispatch(token) && !!currentMember((await tx.doc(SwarmDoc)).current, to, token);
+			},
+			async complete(tx, to, token, back, outcome, now) {
+				if (!dispatch(token) || !(await recordResult(tx, to, token, back, outcome, now))) return false;
+				return outcome.state === "answered" && /^\[done\]/i.test(outcome.text)
+					? { drawn: { kind: SwarmResult, data: { id: token.id } } }
+					: {};
+			},
+		},
+	]);
+	contribute(host, swarmPlugin.id("monitor"), (part) => {
+		const runtime = part.registry(SubagentRuntime);
+		part.onLive(async (ctx) => {
+			while (!ctx.abortSignal?.aborted) {
+				await sleep(30000, ctx);
+				if (runtime.value) await monitor(runtime.value, ctx);
+			}
+		});
+	});
+});

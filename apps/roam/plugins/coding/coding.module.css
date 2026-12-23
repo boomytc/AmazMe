@@ -668,6 +668,10 @@
 
 /* A view that keeps its own room (a conversation, a subagent's tab: its column pads its sides, its dock its foot,
  * `data-main-foot`) takes none of the area's inset, so it stands as the Chat tab's conversation does. */
+.areaView:has(> [data-fill-pane]) {
+	block-size: 100%;
+	padding: 0;
+}
 .areaView:has([data-main-foot]) {
 	padding: 0;
 }

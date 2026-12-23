@@ -35,7 +35,14 @@ import { type Standalone, standaloneTools } from "./cards.ts";
 import column from "./column.module.css";
 import { InColumn } from "./column.tsx";
 import { sharedRows } from "./committed-rows.ts";
-import { type Quote, type ToolCardEntry, ToolCards, type TranscriptProps, useSessionSide } from "./contract.web.ts";
+import {
+	EntryRenderers,
+	type Quote,
+	type ToolCardEntry,
+	ToolCards,
+	type TranscriptProps,
+	useSessionSide,
+} from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
 import { type Detail, DetailLevel } from "./detail.ts";
@@ -366,10 +373,21 @@ function Conversation(
 	const standalone = useMemo(() => standaloneTools(cards), [cards]);
 	const [detail] = usePreference(DetailLevel);
 	// Shared with the steps view at the same level: one build per commit.
-	const committed = useMemo(
-		() => sharedRows(model, items, cards, session, detail, revealEntry),
-		[model, items, cards, session, detail, revealEntry],
+	const side = useSessionSide();
+	const renderers = useRegistry(EntryRenderers);
+	const summaries = useMemo(
+		() => new Set(Array.from(renderers?.values() ?? [], (r) => r.value.summarizes).filter(Boolean)),
+		[renderers],
 	);
+	const compact = side !== undefined && detail <= 2 && summaries.size > 0;
+	const committed = useMemo(() => {
+		const rows = sharedRows(model, items, cards, session, detail, revealEntry);
+		// The side view already shows these reports. Filter before virtual layout so they leave no blank rows.
+		if (!compact) return rows;
+		const duplicate = (row: (typeof rows)[number]) =>
+			row.kind === "entry" && summaries.has(row.entry.kind) && row.entry.id !== revealEntry;
+		return rows.some(duplicate) ? rows.filter((row) => !duplicate(row)) : rows;
+	}, [model, items, cards, session, detail, revealEntry, compact, summaries]);
 	const revealRow = useMemo(() => {
 		if (revealEntry === undefined) return undefined;
 		const row = committed.find((row) => messageEntry(row) === revealEntry);
