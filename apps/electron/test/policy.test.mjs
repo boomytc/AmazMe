@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readHostMessage } from "../../roam/plugins/host-bridge/spec/schemas.ts";
-import { areas, external, fileRequest, localOrigin, ownerSecret, page, trusted } from "../policy.ts";
+import {
+	areas,
+	downloadAllowed,
+	external,
+	fileRequest,
+	localOrigin,
+	ownerSecret,
+	page,
+	permissionPrompt,
+	trusted,
+} from "../policy.ts";
 
 const origin = localOrigin(8899);
 test("use only the local service, excluding Pi Roam", () => {
@@ -84,4 +94,25 @@ test("the window reserves one row and sends valid geometry to the shared plugin 
 		for (const region of values.regions) assert.ok(region.x + region.width <= values.titlebarArea.x);
 		assert.equal(readHostMessage({ kind: "values", version: 1, sequence: 1, values }).kind, "take");
 	}
+});
+
+test("downloads stay within the app through every redirect, including blob URLs", () => {
+	const file = `${origin}/x/pi.files/download/book?ticket=one`;
+	assert.ok(downloadAllowed([file, `blob:${origin}/doc`], origin));
+	for (const chain of [
+		[],
+		[file, "https://example.com/file"],
+		["blob:http://127.0.0.1:8799/book"],
+		[`${origin}/_pi-roam/signed-in`],
+		["file:///tmp/note"],
+	])
+		assert.ok(!downloadAllowed(chain, origin));
+});
+test("permission prompts describe exactly the requested device or operation", () => {
+	assert.equal(permissionPrompt("clipboard-read"), "读取剪贴板");
+	assert.equal(permissionPrompt("notifications"), "发送通知");
+	assert.equal(permissionPrompt("media", ["audio", "video"]), "使用麦克风和使用摄像头");
+	assert.equal(permissionPrompt("media", []), undefined);
+	assert.equal(permissionPrompt("media", ["screen"]), undefined);
+	assert.equal(permissionPrompt("geolocation"), undefined);
 });

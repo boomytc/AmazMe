@@ -19,6 +19,8 @@ for (const variant of ["", "Dev"]) {
 	writeFileSync(asset(`electron/assets/AppIcon${variant}.icon/Assets/amazme.svg`), svg(1024, content));
 }
 
+const template=svg(80,mark("translate(0 0)"));
+writeFileSync(asset("electron/assets/mark.png"),execFileSync("rsvg-convert",["-w","72","-h","72"],{input:template}));
 const icons = "roam/src/web/public/icons/";
 const background = '<rect width="80" height="80" fill="#000"/>';
 writeFileSync(asset(icons + "favicon.svg"), svg(80, background.replace("/>", ' rx="18"/>') + mark("translate(6 7) scale(.85)")));

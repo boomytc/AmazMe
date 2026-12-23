@@ -86,6 +86,18 @@ try {
 	for (const key of ["CFBundleVersion", "CFBundleShortVersionString"])
 		run("plutil", "-replace", key, "-string", metadata.version, plist);
 	mkdirSync(dir);
+	writeFileSync(join(dir, "mark.png"), readFileSync("assets/mark.png"));
+	writeFileSync(join(dir, "说明.txt"), readFileSync("help.txt"));
+	run(
+		"plutil",
+		"-replace",
+		"CFBundleURLTypes",
+		"-json",
+		JSON.stringify([{ CFBundleURLName: id, CFBundleURLSchemes: [id] }]),
+		plist,
+	);
+	run("plutil", "-replace", "NSCameraUsageDescription", "-string", "仅在你允许页面使用摄像头时采集画面。", plist);
+	run("plutil", "-replace", "NSMicrophoneUsageDescription", "-string", "仅在你允许页面使用麦克风时采集声音。", plist);
 	writeFileSync(
 		join(dir, "package.json"),
 		JSON.stringify({ name: metadata.name, productName: name, version: metadata.version, main: "main.mjs" }),

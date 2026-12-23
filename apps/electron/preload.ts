@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from "electron";
+import { INTERACTIVE } from "../roam/plugins/host-bridge/controls.ts";
 import { HANDLER, HOST_EVENT } from "../roam/plugins/host-bridge/spec/wire.ts";
 import { AMAZME_MARK } from "../roam/src/api/v1/shared/amazme-mark.ts";
 import { SIGN_IN_STORAGE, SIGNED_IN_PATH } from "../roam/src/app.ts";
@@ -33,8 +34,9 @@ function navigation() {
 	sheet.replaceSync(`
  :host{position:fixed;inset:0 auto auto 0;width:228px;height:51px;display:flex;align-items:center;gap:7px;padding-left:95px;box-sizing:border-box;z-index:10;app-region:drag;color-scheme:light dark}
  div,button{display:flex;align-items:center;justify-content:center}
- div{border-radius:22px;border:1px solid light-dark(#d8d8d8,#454545);background:light-dark(#f3f3f3,#292929);box-shadow:inset 0 1px light-dark(#fff,#333);app-region:no-drag;overflow:hidden}
+ div{border-radius:22px;border:1px solid light-dark(#d8d8d8,#454545);background:light-dark(#f9f9f9,#292929);box-shadow:inset 0 1px light-dark(#fff,#333),0 2px 5px #00000006;app-region:no-drag;overflow:hidden}
  button{background:none;width:36px;height:35px;padding:0;border:0;color:light-dark(#181818,#fafafa);border-radius:18px}
+ @media (prefers-reduced-motion:no-preference){button{transition:background-color 110ms ease-out}}
  button:focus-visible{outline:2px solid Highlight;outline-offset:-3px}
  button:hover:enabled{background:light-dark(#e6e6e6,#444)}
  button:active:enabled{background:light-dark(#dadada,#555)}
@@ -71,9 +73,25 @@ function navigation() {
 		back.disabled = !prev;
 		forward.disabled = !next;
 	});
+	// The page reports hit rectangles even for custom title-bar contributions.
+	const exclusion = document.createElement("div");
+	exclusion.setAttribute("aria-hidden", "true");
+	exclusion.style.cssText = "position:fixed;pointer-events:none;app-region:no-drag;z-index:11";
+	document.body.append(exclusion);
+	ipcRenderer.on("hit", (_, rect) => {
+		exclusion.hidden = !rect;
+		if (rect)
+			Object.assign(exclusion.style, {
+				left: `${rect.x}px`,
+				top: `${rect.y}px`,
+				width: `${rect.width}px`,
+				height: `${rect.height}px`,
+			});
+	});
 	const bar = new CSSStyleSheet();
 	bar.replaceSync(
-		"[data-top-bar]{app-region:drag} [data-top-bar] :is(button,a,input,textarea,select,[role],[tabindex],[draggable=true]){app-region:no-drag}",
+		`[data-top-bar],[data-top-bar] *{-webkit-app-region:var(--app-region,no-drag)}
+		[data-top-bar] :is(${INTERACTIVE},[draggable=true]){--app-region:no-drag;-webkit-app-region:no-drag}`,
 	);
 	document.adoptedStyleSheets = [...document.adoptedStyleSheets, bar];
 }
@@ -89,6 +107,15 @@ if (
 			() => ipcRenderer.send("authorized", false),
 		);
 	} else {
+		window.addEventListener(
+			"auxclick",
+			(event) => {
+				if (!event.isTrusted || event.button < 3 || event.button > 4) return;
+				event.preventDefault();
+				ipcRenderer.send("navigate", event.button === 3 ? "back" : "forward");
+			},
+			true,
+		);
 		// Keep the plugin wire stable. Neither the IPC object nor arbitrary channel names cross the bridge.
 		contextBridge.exposeInMainWorld("webkit", {
 			messageHandlers: {
@@ -97,6 +124,24 @@ if (
 			},
 		});
 		ipcRenderer.on("host", (_, detail) => window.dispatchEvent(new CustomEvent(HOST_EVENT, { detail })));
+		// A missing SPA route can return HTTP 200. Only recover the initial visit, never redirect later navigation.
+		ipcRenderer.once("restoring", (_, route) => {
+			const observer = new MutationObserver(check);
+			const timer = window.setTimeout(stop, 15000);
+			function stop() {
+				observer.disconnect();
+				window.clearTimeout(timer);
+			}
+			function check() {
+				if (location.pathname + location.search !== route) return stop();
+				if (document.querySelector("[data-chrome-plugin-gone],[data-transcript-missing],[data-transcript-denied]")) {
+					stop();
+					ipcRenderer.send("missing-route");
+				}
+			}
+			observer.observe(document.documentElement, { childList: true, subtree: true });
+			check();
+		});
 		window.addEventListener("DOMContentLoaded", navigation, { once: true });
 	}
 }

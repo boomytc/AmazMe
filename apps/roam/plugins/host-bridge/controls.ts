@@ -57,7 +57,7 @@ export class TitlebarControls {
  * What a person clicks: such an element, or anything inside one, is a control. A role is any of the attribute's tokens
  * (the first the browser knows counts, which may be any of them), in any ASCII case, as the browser reads it.
  */
-const INTERACTIVE = [
+export const INTERACTIVE = [
 	":any-link",
 	"button",
 	"input",

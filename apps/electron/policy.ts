@@ -62,3 +62,21 @@ export function areas(width: number): Values {
 		],
 	};
 }
+
+export function downloadAllowed(chain: readonly string[], origin: string) {
+	return (
+		chain.length > 0 &&
+		chain.every((raw) => {
+			if (!URL.canParse(raw)) return false;
+			const url = new URL(raw);
+			return url.protocol === "blob:" ? url.origin === origin : page(raw, origin);
+		})
+	);
+}
+
+export function permissionPrompt(permission: string, media?: readonly string[]) {
+	if (permission === "notifications") return "发送通知";
+	if (permission === "clipboard-read") return "读取剪贴板";
+	if (permission !== "media" || !media?.length || media.some((kind) => kind !== "audio" && kind !== "video")) return;
+	return media.map((kind) => (kind === "video" ? "使用摄像头" : "使用麦克风")).join("和");
+}

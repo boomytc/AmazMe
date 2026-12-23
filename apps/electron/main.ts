@@ -6,58 +6,94 @@ import {
 	dialog,
 	type IpcMainEvent,
 	type IpcMainInvokeEvent,
-	Menu,
 	nativeTheme,
+	screen,
+	session,
 	shell,
+	type WebContents,
 } from "electron";
 import { ReferenceHost } from "../roam/plugins/host-bridge/spec/reference-host.ts";
 import { type HostMessage, readPageMessage } from "../roam/plugins/host-bridge/spec/schemas.ts";
 import { VERSION } from "../roam/plugins/host-bridge/spec/wire.ts";
 import { SIGNED_IN_PATH } from "../roam/src/app.ts";
+import { downloads } from "./downloads.ts";
 import { files } from "./files.ts";
+import { desktopMenu } from "./menu.ts";
+import { permissions } from "./permissions.ts";
 import { areas, external, page, trusted } from "./policy.ts";
 import { connect } from "./service.ts";
+import { openLink, readLayout, routeOf, type Saved, saveLayout, visibleBounds } from "./windows.ts";
 
 app.setPath("userData", join(homedir(), "Library", "Application Support", "AmazMe", "Electron"));
 app.enableSandbox();
-let current: BrowserWindow | undefined;
+const windows = new Map<
+	BrowserWindow,
+	{ saved: Saved; origin: () => string | undefined; go: (action: string) => void }
+>();
+const layoutPath = join(app.getPath("userData"), "windows.json");
+const layout = readLayout(layoutPath);
+let quitting = false;
 let starting = false;
-function focus() {
-	if (current?.isMinimized()) current.restore();
-	current?.show();
+let initialized = false;
+let deepLink: string | undefined;
+const scheme = app.name.endsWith(" Dev") ? "app.amazingboom.amazme.dev" : "app.amazingboom.amazme";
+
+function save() {
+	if (quitting) return;
+	const open = [...windows.values()].map((w) => w.saved);
+	if (open.length) layout.windows = open;
+	try {
+		saveLayout(layoutPath, layout);
+	} catch {
+		console.warn("Window positions could not be saved");
+	}
 }
-async function launch() {
-	if (starting || recovering) return;
-	if (current) return focus();
+function current() {
+	return BrowserWindow.getFocusedWindow() ?? windows.keys().next().value;
+}
+function activate() {
+	const win = current();
+	if (!win) {
+		if (initialized && !starting) void launch(layout.windows[0] ?? { route: "/" });
+		return;
+	}
+	if (!windows.get(win)?.origin()) return;
+	if (win.isMinimized()) win.restore();
+	win.show();
+}
+async function launch(saved: Saved, rest: Saved[] = []) {
+	if (quitting) return;
 	starting = true;
 	try {
 		const service = await connect();
-		openWindow(service);
+		if (!quitting) openWindow(service, saved, rest);
 	} catch {
 		starting = false;
-		await retry();
+		await retry(undefined, saved, rest);
 	}
 }
-let recovering = false;
-async function retry() {
-	if (recovering) return;
-	recovering = true;
+const recovering = new Set<BrowserWindow | undefined>();
+async function retry(win: BrowserWindow | undefined, saved: Saved, rest: Saved[]) {
+	if (quitting || recovering.has(win) || win?.isDestroyed()) return;
+	recovering.add(win);
 	const result = await dialog.showMessageBox({
 		type: "error",
 		message: "无法连接到本机的 AmazMe",
-		buttons: ["重试", "退出"],
+		buttons: ["重试", "关闭"],
 		cancelId: 1,
 	});
-	if (result.response !== 0) return app.quit();
-	current?.destroy();
-	recovering = false;
-	await launch();
+	if (win && !win.isDestroyed()) win.destroy();
+	recovering.delete(win);
+	starting = false;
+	if (result.response === 0) void launch(saved, rest);
+	else if (!windows.size && !layout.tray) app.quit();
 }
-
-function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>) {
+function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, saved: Saved, rest: Saved[]) {
+	const bounds = saved.bounds ? visibleBounds(saved.bounds, screen.getDisplayMatching(saved.bounds).workArea) : {};
 	const win = new BrowserWindow({
 		width: 1409,
 		height: 840,
+		...bounds,
 		minWidth: 460,
 		minHeight: 320,
 		show: false,
@@ -73,13 +109,46 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>) {
 			additionalArguments: [`--amazme-origin=${origin}`],
 		},
 	});
-	current = win;
+
 	const wc = win.webContents;
 	const host = new ReferenceHost();
 	let login = true;
 	let sheet = false;
 	let sequence = 0;
-	const timeout = setTimeout(() => void retry(), 45000);
+	let revealed = false;
+	const initial = saved.route;
+	let restoring = initial !== "/";
+	const failed = () => retry(win, saved, rest);
+	const timeout = setTimeout(() => void failed(), 45000);
+	function ready() {
+		return !login && revealed && !win.isDestroyed() && trusted(wc.mainFrame, origin);
+	}
+	windows.set(win, { saved, origin: () => (ready() ? origin : undefined), go: navigate });
+	function remember() {
+		if (!revealed || win.isDestroyed() || quitting) return;
+		saved.bounds = win.getNormalBounds();
+		saved.maximized = win.isMaximized();
+		save();
+	}
+	win.on("moved", remember);
+	win.on("resized", remember);
+	win.on("maximize", remember);
+	win.on("unmaximize", remember);
+	let pointer = 0;
+	wc.on("before-mouse-event", (_event, mouse) => {
+		if (!ready() || host.covered) return;
+		if (mouse.type === "mouseMove" && mouse.y < 52 && mouse.x >= 228) {
+			overBar = true;
+			send({ kind: "pointer", version: VERSION, ask: ++pointer, at: { x: mouse.x, y: mouse.y } });
+		} else if (pointer && (mouse.type === "mouseLeave" || mouse.y >= 52 || mouse.x < 228) && overBar) {
+			overBar = false;
+			send({ kind: "pointer", version: VERSION, ask: ++pointer, at: null });
+		}
+	});
+	let overBar = false;
+	wc.on("did-finish-load", () => {
+		if (!login && page(wc.getURL(), origin)) controls();
+	});
 	function valid(e: IpcMainEvent | IpcMainInvokeEvent, auth = false) {
 		return (
 			!win.isDestroyed() &&
@@ -102,6 +171,10 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>) {
 	}
 	function navigate(action: unknown) {
 		if (win.isDestroyed() || host.covered) return;
+		if (action === "help") {
+			void shell.openPath(join(import.meta.dirname, "说明.txt"));
+			return;
+		}
 		if (action === "home") send({ kind: "navigate", version: VERSION, key: "/", entry: "push" });
 		else if (action === "back" && neighbor(-1)) wc.navigationHistory.goBack();
 		else if (action === "forward" && neighbor(1)) wc.navigationHistory.goForward();
@@ -111,7 +184,7 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>) {
 		for (const message of host.take(event)) {
 			sequence = message.sequence;
 			const data = { version: VERSION, sequence, values: areas(win.getContentBounds().width) } as const;
-			if (message.kind === "hello") send({ ...data, kind: "hello", capabilities: ["route", "signIn"] });
+			if (message.kind === "hello") send({ ...data, kind: "hello", capabilities: ["route", "signIn", "pointer"] });
 			else send({ ...data, kind: "values" });
 		}
 	}
@@ -122,9 +195,16 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>) {
 	});
 	wc.ipc.on("authorized", (e, ok) => {
 		if (!valid(e, true)) return;
-		if (ok !== true) return void retry();
+		if (ok !== true) return void failed();
 		login = false;
-		void wc.loadURL(`${origin}/`).catch(() => retry());
+		const target = routeOf(saved.route) ?? "/";
+		void wc.loadURL(origin + target).catch(async () => {
+			if (win.isDestroyed()) return;
+			if (!restoring) return failed();
+			restoring = false;
+			saved.route = "/";
+			await wc.loadURL(`${origin}/`).catch(failed);
+		});
 	});
 	wc.ipc.on("page", (e, value) => {
 		if (!valid(e)) return;
@@ -135,17 +215,41 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>) {
 		update({ kind: "page", message: m });
 		if (m.kind === "hello" || m.kind === "appearance")
 			nativeTheme.themeSource = m.kind === "hello" ? m.appearance : m.preference;
-		if (host.signedOut) return void retry();
+		if (host.signedOut) return void failed();
+		if (m.kind === "pointer" && m.ask === pointer) wc.send("hit", m.control);
 		if (m.kind === "ready" && !host.covered) {
 			clearTimeout(timeout);
-			if (starting) {
+			if (!revealed) {
+				revealed = true;
+				if (saved.maximized) win.maximize();
 				starting = false;
 				wc.navigationHistory.clear();
+				if (restoring) wc.send("restoring", initial);
 				win.show();
+				remember();
+				const [next, ...remaining] = rest;
+				if (next) void launch(next, remaining);
+				else if (deepLink) {
+					const route = deepLink;
+					deepLink = undefined;
+					void launch({ route });
+				}
 			}
 			controls();
 		}
-		if (m.kind === "route") controls();
+		if (m.kind === "route") {
+			const key = routeOf(m.key);
+			if (key) {
+				saved.route = key;
+				remember();
+			}
+			controls();
+		}
+	});
+	wc.ipc.once("missing-route", (e) => {
+		if (!valid(e) || !restoring || saved.route !== initial || !ready()) return;
+		restoring = false;
+		send({ kind: "navigate", version: VERSION, key: "/", entry: "replace" });
 	});
 	wc.ipc.on("navigate", (e, command) => {
 		if (valid(e)) navigate(command);
@@ -166,29 +270,13 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>) {
 	win.on("resize", () => {
 		if (!login && sequence) update({ kind: "values-changed" });
 	});
+	win.on("close", remember);
 	win.on("closed", () => {
 		clearTimeout(timeout);
-		current = undefined;
-		starting = false;
+		windows.delete(win);
+		if (!revealed) starting = false;
+		if (windows.size) save();
 	});
-	// Keep copy working in the editor and terminal without granting clipboard reads to plugins or frames.
-	wc.session.setPermissionRequestHandler((sender, permission, reply, details) => {
-		reply(
-			sender === wc &&
-				!login &&
-				details.isMainFrame &&
-				permission === "clipboard-sanitized-write" &&
-				trusted(wc.mainFrame, origin),
-		);
-	});
-	wc.session.setPermissionCheckHandler(
-		(sender, permission, requester, details) =>
-			sender === wc &&
-			!login &&
-			details.isMainFrame &&
-			permission === "clipboard-sanitized-write" &&
-			requester === origin,
-	);
 	wc.setWindowOpenHandler(({ url }) => {
 		if (!login && trusted(wc.mainFrame, origin) && external(url)) void shell.openExternal(url).catch(() => {});
 		return { action: "deny" };
@@ -205,37 +293,58 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>) {
 	wc.on("did-navigate-in-page", (_e, _url, main) => {
 		if (main && !login) controls();
 	});
-	wc.on("render-process-gone", () => {
-		if (!win.isDestroyed()) void retry();
-	});
-	Menu.setApplicationMenu(
-		Menu.buildFromTemplate([
-			{ role: "appMenu" },
-			{ role: "editMenu", label: "编辑" },
-			{
-				label: "导航",
-				submenu: [
-					{ label: "后退", accelerator: "Cmd+[", click: () => navigate("back") },
-					{ label: "前进", accelerator: "Cmd+]", click: () => navigate("forward") },
-					{ label: "首页", accelerator: "Cmd+Shift+H", click: () => navigate("home") },
-					{ role: "reload", label: "重新加载" },
-					{ role: "togglefullscreen", label: "切换全屏" },
-				],
-			},
-			{ role: "windowMenu", label: "窗口" },
-		]),
-	);
-	void wc.loadURL(origin + SIGNED_IN_PATH).catch(() => retry());
+	wc.on("render-process-gone", () => void failed());
+	void wc.loadURL(origin + SIGNED_IN_PATH).catch(failed);
 }
+
 if (app.requestSingleInstanceLock()) {
-	app.on("second-instance", () => {
-		if (!starting) void launch();
+	app.on("open-url", (event, url) => {
+		event.preventDefault();
+		const route = openLink(url, scheme);
+		if (!route) return;
+		if (!initialized || starting) deepLink = route;
+		else void launch({ route });
 	});
-	app.on("activate", () => {
-		if (app.isReady()) void launch();
+	app.on("before-quit", () => {
+		save();
+		quitting = true;
 	});
+	app.on("second-instance", activate);
+	app.on("activate", activate);
 	app.on("window-all-closed", () => {
-		if (!recovering && !current && !starting) app.quit();
+		if (!layout.tray && !recovering.size && !starting) app.quit();
 	});
-	void app.whenReady().then(launch);
+	void app.whenReady().then(() => {
+		const originFor = (wc: WebContents) => {
+			const win = BrowserWindow.fromWebContents(wc);
+			return win ? windows.get(win)?.origin() : undefined;
+		};
+		const watchPermissions = permissions(session.defaultSession, originFor);
+		app.on("browser-window-created", (_, win) => watchPermissions(win.webContents));
+		const recent = downloads(session.defaultSession, originFor, () => refresh());
+		const refresh = desktopMenu({
+			downloads: recent,
+			showTray: layout.tray,
+			setTray: (enabled) => {
+				layout.tray = enabled;
+				save();
+			},
+			create: () => {
+				const bounds = current()?.getNormalBounds();
+				if (bounds) {
+					bounds.x += 22;
+					bounds.y += 22;
+				}
+				void launch({ route: "/", bounds });
+			},
+			go: (action) => {
+				const win = current();
+				if (win) windows.get(win)?.go(action);
+				else activate();
+			},
+		});
+		initialized = true;
+		const [first, ...rest] = layout.windows;
+		void launch(first ?? { route: "/" }, rest);
+	});
 } else app.quit();
