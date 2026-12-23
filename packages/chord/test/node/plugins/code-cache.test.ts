@@ -94,6 +94,25 @@ describe("compiling from kept code", () => {
 		await host.close(context);
 	});
 
+	it("finishes all pending writes at close and ignores late evaluations", async () => {
+		const dir = await tempRoot();
+		const cache = new CodeCache(dir);
+		const compiled = cache.compile("1 + 1", "/probe.js", "a", "server", "first");
+		cache.keep(compiled, "a", "server", "first");
+		cache.keep(compiled, "b", "server", "second");
+		const closing = cache.close();
+		cache.keep(compiled, "c", "server", "late");
+		await closing;
+		await cache.close();
+		const files = await readdir(dir, { recursive: true, withFileTypes: true });
+		expect(
+			files
+				.filter((entry) => entry.isFile())
+				.map((entry) => entry.name)
+				.sort(),
+		).toEqual(["first", "second"]);
+	});
+
 	it("compiles from the source when V8 refuses the kept code, and keeps it again", async () => {
 		const root = await tempRoot();
 		await plugin(root, "a", "a1");

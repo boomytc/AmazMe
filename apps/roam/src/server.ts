@@ -547,6 +547,8 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 				},
 			},
 		);
+		const codeCache = new CodeCache(join(dirs.cache, "v8"));
+		closers.push(() => codeCache.close());
 		const plugins = new ObservedPlugins(
 			createPlugins(
 				{
@@ -561,7 +563,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 					// 180 ms at the first worker start); `/v1/worker` is loaded for this alone (about 8 MB, once).
 					hostExports: options.hostExports ?? new HostExports(PLUGIN_HOSTS, NAMED_MODULES),
 					// The facets' compiled code, the workers' too (their start names this folder).
-					codeCache: new CodeCache(join(dirs.cache, "v8")),
+					codeCache,
 					onError: (error) => options.onError({ kind: "plugins", error }),
 				},
 				context,

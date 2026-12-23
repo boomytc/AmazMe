@@ -19,6 +19,8 @@ export type CachedScript = { readonly script: Script; readonly cached: boolean }
 /** The code cache of an app's facet scripts in `dir` (see the file's head). */
 export class CodeCache {
 	readonly #dir: string;
+	readonly #writes = new Set<Promise<void>>();
+	#closed = false;
 
 	constructor(dir: string) {
 		this.#dir = dir;
@@ -39,9 +41,17 @@ export class CodeCache {
 	 * cache: written in the background, the facet's other digests removed. Holds nothing of the script after this call.
 	 */
 	keep(compiled: CachedScript, plugin: string, facet: string, digest: string): void {
-		if (compiled.cached) return;
+		if (compiled.cached || this.#closed) return;
 		const data = compiled.script.createCachedData();
-		void this.#write(this.#folder(plugin, facet), digest, data);
+		const write = this.#write(this.#folder(plugin, facet), digest, data);
+		this.#writes.add(write);
+		void write.then(() => this.#writes.delete(write));
+	}
+
+	/** Stop accepting writes and finish the ones in flight before the owner releases the directory. */
+	async close(): Promise<void> {
+		this.#closed = true;
+		await Promise.all(this.#writes);
 	}
 
 	/** The folder of `plugin`'s facet of `facet`: a hash of both (a plugin's name may hold a scope's `/`). */
