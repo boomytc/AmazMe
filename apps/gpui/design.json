@@ -1,0 +1,5 @@
+{
+  "light": {"canvas":"fcfcfc","panel":"ffffff","text":"141414","secondary":"565656","hover":"ebebeb","stroke":"d8d8d8","focus":"176780"},
+  "dark": {"canvas":"1b1b1b","panel":"212121","text":"f5f5f5","secondary":"bcbcbc","hover":"353535","stroke":"474747","focus":"83cbea"},
+  "metrics": {"unit":4,"gap":8,"inset":16,"control":32,"bar":48,"radius":8,"body":14,"line":20,"title":18,"ring":2}
+}
