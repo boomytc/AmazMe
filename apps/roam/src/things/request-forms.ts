@@ -49,7 +49,12 @@ export type ChoiceFormProps = RequestFormProps<JsonValue, JsonValue> & { readonl
 export const ChoiceForm = defineComponent<ChoiceFormProps>("pi.things.choice-form");
 
 export type RequestLocation = { readonly session: SessionId; readonly conversation: string; readonly entry?: string };
-export const RequestCard = defineComponent<{ request?: RequestId; at: RequestLocation }>("pi.things.request-card");
+export const RequestCard = defineComponent<{
+	request?: RequestId;
+	at: RequestLocation;
+	/** Where a pending interview stays visible while the reader scrolls. Other requests stay inline. */
+	interviewHost?: HTMLElement | null;
+}>("pi.things.request-card");
 export const RequestSheet = defineComponent<{
 	state: ReturnType<typeof useRequest>;
 	requester?: ReactNode;

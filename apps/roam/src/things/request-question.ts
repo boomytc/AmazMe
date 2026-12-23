@@ -13,8 +13,10 @@ export const Question = thingsPlugin.request("question", {
 	workerRaise: true,
 	answeredBy: { atLeast: participant },
 	describe: ({ question }) => question,
-	validateAnswer: ({ choices }, { text }) => {
-		if (choices !== undefined && !choices.includes(text))
+	validateAnswer: ({ choices, interview }, { text, skipped }) => {
+		if (interview ? text.trim() === "" : skipped)
+			throw invalid("args", "Invalid question answer.", { message: messages.message("requestAnswerInvalid") });
+		if (!interview && choices !== undefined && !choices.includes(text))
 			throw invalid("args", "Choose one of the offered answers.", {
 				message: messages.message("requestChooseAnswer"),
 			});

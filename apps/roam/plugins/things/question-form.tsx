@@ -15,6 +15,7 @@ import {
 import { checkValue, Question, type RequestId, type Static } from "@earendil-works/pi-roam/v1";
 import { type RequestFormProps, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { createContext, useContext, useId, useState } from "react";
+import { InterviewForm } from "./interview-form.tsx";
 import { page } from "./page-messages.ts";
 import styles from "./request-card.module.css";
 import { choiceLabels, RequestActions, ResponseError } from "./request-card.tsx";
@@ -24,24 +25,34 @@ type Props = RequestFormProps<Static<typeof Question.input>, Static<typeof Quest
 /** A visit keeps its own draft in useRequest. Browsing away and back starts a new visit. */
 export const QuestionDrafts = createContext<Map<RequestId, string> | undefined>(undefined);
 
-export function QuestionForm({
-	request,
+export function QuestionForm(props: Props) {
+	const drafts = useContext(QuestionDrafts);
+	const [resumed] = useState(() => drafts?.get(props.request));
+	const text = props.draft?.text ?? resumed ?? "";
+	const change = (value: string) => {
+		drafts?.set(props.request, value);
+		props.setDraft({ text: value });
+	};
+	if (props.input.interview && (props.canAnswer || props.refreshing))
+		return <InterviewForm {...props} text={text} change={change} />;
+	return <StandardQuestion {...props} text={text} change={change} />;
+}
+
+function StandardQuestion({
+	text,
+	change,
 	input,
 	compact,
 	status,
 	mine,
-	draft,
-	setDraft,
 	canAnswer,
 	answer,
 	decline,
 	refreshing,
 	pending,
 	failed,
-}: Props) {
+}: Props & { readonly text: string; readonly change: (value: string) => void }) {
 	const { t } = useMessages(page);
-	const drafts = useContext(QuestionDrafts);
-	const [resumed] = useState(() => drafts?.get(request));
 	const [invalid, setInvalid] = useState(false);
 	const errorId = useId();
 	if (!compact && !refreshing && status === "resolved" && mine) {
@@ -57,11 +68,9 @@ export function QuestionForm({
 	if (!canAnswer && !(refreshing && input.choices === undefined)) return null;
 	const choices = input.choices === undefined ? undefined : [...new Set(input.choices)];
 	const labels = choices && choiceLabels(choices);
-	const text = draft?.text ?? resumed ?? "";
-	const change = (text: string) => {
+	const edit = (value: string) => {
 		setInvalid(false);
-		drafts?.set(request, text);
-		setDraft({ text });
+		change(value);
 	};
 	const tooLong = choices === undefined && text.length > 0 && checkValue(Question.answer, { text }) !== undefined;
 	const valid = choices === undefined ? text.trim() !== "" && !tooLong : choices.includes(text);
@@ -82,7 +91,7 @@ export function QuestionForm({
 							aria-label={t("questionAnswer")}
 							placeholder={t("questionAnswer")}
 							disabled={pending}
-							onValueChange={change}
+							onValueChange={edit}
 							rows={compact ? 2 : 4}
 							value={text}
 						/>
@@ -95,7 +104,7 @@ export function QuestionForm({
 								aria-label={t("questionAnswer")}
 								aria-describedby={error ? errorId : undefined}
 								aria-invalid={invalid}
-								onValueChange={change}
+								onValueChange={edit}
 								value={text}
 							/>
 						}

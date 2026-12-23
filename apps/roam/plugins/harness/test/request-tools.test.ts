@@ -81,7 +81,7 @@ function parsed(text: string) {
 	return JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
 }
 
-function reply(request: RequestId, value: { text: string } | { why: string }) {
+function reply(request: RequestId, value: { text: string; skipped?: true } | { why: string }) {
 	return server.host.root(
 		async (ctx) => {
 			const ref = withTicks(await ctx.get(Request, { request }), "respond");
@@ -184,8 +184,23 @@ it("keeps Question choices, reason and explicit recipients on the workspace tool
 		});
 	assert.partialDeepStrictEqual(await read(), { input, why, workspace: worker.workspace, eligible: 1 });
 	await assert.rejects(() => server.host.root((ctx) => ctx.get(Request, { request }), context, { principal: other }));
+	await assert.rejects(() => reply(request, { text: "Monday", skipped: true }), /Invalid question answer/);
 	await assert.rejects(() => reply(request, { text: "Wednesday" }), /Choose one of the offered answers/);
 	assert.equal((await reply(request, { text: "Tuesday" }))?.kind, "resolved");
+});
+
+it("accepts write-ins and distinguishes skips from identical typed text in interviews", async () => {
+	const args = JSON.stringify({
+		question: "When?",
+		choices: ["Monday", "Tuesday"],
+		interview: true,
+		to: [responder.person],
+	});
+	for (const value of [{ text: "Skipped" }, { text: "Skipped", skipped: true }] as const) {
+		const { request } = parsed(await script(`return await tools.pi__things__workspace__ask(${args});`));
+		await assert.rejects(() => reply(request, { text: "  " }), /Invalid question answer/);
+		assert.partialDeepStrictEqual(await reply(request, value), { kind: "resolved", result: value });
+	}
 });
 
 it("raises a separately registered type from an independently bundled tool", async () => {

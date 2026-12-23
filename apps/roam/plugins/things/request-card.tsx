@@ -5,12 +5,14 @@ import {
 	checkValue,
 	type MessagesOf,
 	NO_TIME,
+	Question,
 	type RequestView,
 	type Static,
 	type Translator,
 } from "@earendil-works/pi-roam/v1";
 import {
 	type ChoiceFormProps,
+	createPortal,
 	type RequestCard,
 	type RequestSettlement,
 	RequestSheet,
@@ -75,7 +77,7 @@ function RequestStatus({
 	);
 }
 
-export function RequestCardView({ request, at }: ComponentProps<typeof RequestCard>) {
+export function RequestCardView({ request, at, interviewHost }: ComponentProps<typeof RequestCard>) {
 	const { t } = useMessages(page);
 	const state = useRequest(request, { at });
 	const sheet = useSheet();
@@ -95,6 +97,24 @@ export function RequestCardView({ request, at }: ComponentProps<typeof RequestCa
 	const label = title === undefined ? t("requestTitle") : typeof title === "string" ? title : text(title);
 	const shown = view?.available ? view : undefined;
 	const status = shown?.outcome?.kind ?? "open";
+	const form = state.renderForm(openSheet);
+	// A live interview has its own compact header. Keep the usual summary for readers and settled requests.
+	if (
+		form &&
+		shown?.type === Question.name &&
+		status === "open" &&
+		(state.canAnswer || !state.view) &&
+		checkValue(Question.input, shown.input) === undefined &&
+		(shown.input as Static<typeof Question.input>).interview
+	) {
+		if (!interviewHost) return form;
+		return (
+			<>
+				<Text className={styles.reason}>{t("requestOpen")}</Text>
+				{createPortal(form, interviewHost)}
+			</>
+		);
+	}
 	const icon = shown && Icon && (
 		<span aria-hidden="true" className={styles.icon}>
 			<Icon />
@@ -118,7 +138,7 @@ export function RequestCardView({ request, at }: ComponentProps<typeof RequestCa
 				</RequestSummary>
 			)}
 			{shown && state.settled && <SettledLine type={shown.type} settled={state.settled} />}
-			{state.renderForm(openSheet)}
+			{form}
 			{sheet.isOpen("request") ? (
 				<SheetTitleIcon.Provider value={icon}>
 					<SheetFrame title={label} onClose={sheet.close}>

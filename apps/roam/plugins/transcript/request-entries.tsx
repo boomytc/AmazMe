@@ -28,7 +28,7 @@ import {
 	useRequest,
 } from "@earendil-works/pi-roam/v1/web";
 import { AskElevation, AskRole } from "@earendil-works/pi-roam/v1/web/kit";
-import { type ReactNode, use } from "react";
+import { createContext, type ReactNode, use } from "react";
 import { sentAtOf } from "./content.ts";
 import { type EntryRendererProps, entryRenderer, toolCard } from "./contract.web.ts";
 import { messages } from "./messages.ts";
@@ -74,6 +74,8 @@ export function requestEntries(self: FacetSelf): void {
 	}
 }
 
+export const InterviewHost = createContext<HTMLElement | null>(null);
+
 function RequestEntry({ entry, session, conversation, committed }: EntryRendererProps<JsonValue>) {
 	// Durable entries can contain arbitrary JSON, even for a registered kind.
 	const ask = checkValue(StoredAsk, entry.data) === undefined ? (entry.data as Static<typeof StoredAsk>) : undefined;
@@ -81,6 +83,7 @@ function RequestEntry({ entry, session, conversation, committed }: EntryRenderer
 		<RequestCard
 			key={ask?.request}
 			request={ask?.request}
+			interviewHost={use(InterviewHost)}
 			at={{ session, conversation, entry: committed?.id.toString() }}
 		/>
 	);

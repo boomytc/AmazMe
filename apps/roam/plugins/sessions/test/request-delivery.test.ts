@@ -434,7 +434,7 @@ it("delivers a non-main agent's Question and retries both acknowledgements acros
 			name: "Question model",
 			script: [
 				callAnswer("codemode", {
-					code: 'return await tools.pi__things__workspace__ask({ question: "When shall we meet?" });',
+					code: 'return await tools.pi__things__workspace__ask({ question: "When shall we meet?", choices: ["Monday", "Tuesday"], interview: true });',
 				}),
 				"Question raised. Continuing.",
 				"Reply received.",
@@ -516,7 +516,7 @@ it("delivers a non-main agent's Question and retries both acknowledgements acros
 		conversation,
 		toolCall,
 		status: "resolved",
-		answer: { text: "Tuesday" },
+		answer: { text: "Skipped", skipped: true },
 	} as const;
 	const subagentEntries = () => readEntries(session, conversation);
 	const says = (entries: EntryRecord[], text: string) =>
@@ -543,6 +543,9 @@ it("delivers a non-main agent's Question and retries both acknowledgements acros
 		],
 	);
 	assert.equal(String(before[0]?.id), anchor);
+	const notice = before[1]?.model?.[0]?.content;
+	assert.ok(typeof notice === "string");
+	assert.deepEqual(JSON.parse(notice.slice(notice.indexOf("{"))).answer, settled.answer);
 	const runtime = await server.host.registry(ServerRuntime, context);
 	const bridge = await server.host.registry(SessionDeliveries, context);
 	const deliveryBridge = (await until(bridge, (current) => current !== undefined, context))!;

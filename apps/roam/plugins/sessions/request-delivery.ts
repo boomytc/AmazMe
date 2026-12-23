@@ -167,7 +167,7 @@ function settlementNotice(delivery: Extract<SessionRequestDelivery, { kind: "set
 		};
 	}
 	const answer = status === "resolved" ? delivery.answer : undefined;
-	const data = { request, status, ...(answer !== undefined && { answer: { text: answer.text } }) };
+	const data = { request, status, ...(answer !== undefined && { answer }) };
 	return {
 		content: `Question status update (JSON): ${JSON.stringify(data)}`,
 		entry: { kind: "pi.things.reply", data: { ...data, toolCall: delivery.toolCall } },

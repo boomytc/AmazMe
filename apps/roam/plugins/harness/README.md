@@ -57,10 +57,12 @@ the target is decides (each tool is refused, saying why, where it gives no right
 - `hide({ thing, shown, workspace? })` and `show_things({ shown, workspace? })`: hide a thing coming down from above
   at a place (there and below) or show it again, and whether things from above show there at all (a quiet place); Hide,
   which agents have at Admin. People read these as Disable here and Inherit things.
-- `ask({ question, choices?, why?, to? })`: asks people in this session a question (`choices`: 2 to 10 offered
+- `ask({ question, choices?, why?, to?, interview? })`: asks people in this session a question (`choices`: 2 to 10 offered
   answers, else a written reply; `to`: eligible people, else the session's recipients) and answers a receipt
   `{ request, status }` at once. Keep working: the answer comes to this conversation, readable by anyone with Read on
   its transcript, and reaches a running run as a steer.
+  With `interview: true`, put the recommended choice first and end the turn after asking one question.
+  The card also accepts a written answer. A skip returns `answer.skipped: true`, and a decline ends the interview.
 - `ask_elevation({ workspace, why })`: asks the Admins of this session or a workspace above it for Admin there (an
   elevation), until an end the approver chooses; a grant outside the session makes it Private; a pending ask for the
   same workspace is joined; the agents are told when it ends (its time, another's Take back, its place removed).

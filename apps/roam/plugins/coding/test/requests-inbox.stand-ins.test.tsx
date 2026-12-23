@@ -1942,11 +1942,76 @@ it("keeps an inline draft during refresh and only accepts it on the authorized Q
 	assert.deepEqual(shown.errors, []);
 });
 
+const interview = { input: { question: QUESTION, choices: ["Monday", "Tuesday"], interview: true } };
+
+async function openInterview(test: TestContext) {
+	const { shown } = await openInline(test, interview);
+	return { shown, card: within(await present("[data-transcript]")) };
+}
+
+it("offers one recommendation and accepts a write-in on the same interview card", async (test) => {
+	const { shown, card } = await openInterview(test);
+	const first = await card.findByRole<HTMLInputElement>("radio", { name: /Recommended.*Monday/ });
+	assert.equal(card.getAllByText("(Recommended)").length, 1);
+	const submit = card.getByRole<HTMLButtonElement>("button", { name: "Submit" });
+	assert.ok(submit.disabled);
+	await shown.user.click(first);
+	assert.ok(!submit.disabled);
+	const field = card.getByRole("textbox", { name: "Other (write your answer)" });
+	await shown.user.type(field, "Wednesday");
+	assert.equal(first.checked, false);
+	await shown.user.click(card.getByRole("button", { name: "Collapse question" }));
+	assert.ok(card.queryByRole("textbox") === null);
+	await shown.user.click(card.getByRole("button", { name: "Expand question" }));
+	assert.equal(card.getByRole<HTMLTextAreaElement>("textbox").value, "Wednesday");
+	await shown.user.click(submit);
+	await waitFor(() => assert.deepEqual(answerCalls(shown)[0]?.args, { answer: { text: "Wednesday" } }));
+});
+
+it("returns the original choice when switching from a write-in to the recommendation", async (test) => {
+	const { shown, card } = await openInterview(test);
+	await shown.user.type(await card.findByRole("textbox"), "Later");
+	await shown.user.click(card.getByRole("radio", { name: /Monday/ }));
+	await shown.user.click(card.getByRole("button", { name: "Submit" }));
+	await waitFor(() => assert.deepEqual(answerCalls(shown)[0]?.args, { answer: { text: "Monday" } }));
+});
+
+it("waits for composition to finish before Enter submits a multiline interview answer", async (test) => {
+	const { shown, card } = await openInterview(test);
+	const field = await card.findByRole("textbox");
+	await shown.user.type(field, "第一行{Shift>}{Enter}{/Shift}第二行");
+	fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+	fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+	assert.deepEqual(answerCalls(shown), []);
+	await shown.user.keyboard("{Enter}");
+	await waitFor(() => assert.deepEqual(answerCalls(shown)[0]?.args, { answer: { text: "第一行\n第二行" } }));
+});
+
+it("skips one interview question without submitting the draft or cancelling", async (test) => {
+	const { shown, card } = await openInterview(test);
+	await shown.user.type(await card.findByRole("textbox"), "Maybe");
+	await shown.user.click(card.getByRole("button", { name: "Skip" }));
+	await waitFor(() => assert.deepEqual(answerCalls(shown)[0]?.args, { answer: { text: "Skipped", skipped: true } }));
+	assert.equal(
+		shown.log.calls.some(({ method }) => method === "decline"),
+		false,
+	);
+});
+
+it("ends the interview with a decline", async (test) => {
+	const { shown, card } = await openInterview(test);
+	await shown.user.click(await card.findByRole("button", { name: "End interview" }));
+	await card.findByText("Declined");
+	assert.deepEqual(answerCalls(shown), []);
+});
+
 it("distinguishes choices with the same visible text and submits the exact original", async (test) => {
 	const choices = ["Yes", "Yes ", "Yes", " "];
 	const { shown, card } = await openInline(test, { input: { question: QUESTION, choices } });
 	const radios = await card.findAllByRole("radio");
 	assert.equal(radios.length, 3);
+	assert.ok(card.queryByRole("textbox") === null);
+	assert.ok(card.queryByRole("button", { name: "Skip" }) === null);
 	await shown.user.click(card.getByRole("radio", { name: '"Yes␠"' }));
 	await shown.user.click(card.getByRole("button", { name: "Submit" }));
 	await waitFor(() => assert.deepEqual(answerCalls(shown)[0]?.args, { answer: { text: "Yes " } }));

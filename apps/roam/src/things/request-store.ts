@@ -1035,7 +1035,7 @@ export class RequestStore {
 		// Question's first-answer rule records the checked answer itself as its immutable result.
 		const { result } = row.outcome;
 		if (checkValue(QuestionAnswer, result) !== undefined) return delivery;
-		return { ...delivery, answer: { text: (result as Static<typeof QuestionAnswer>).text } };
+		return { ...delivery, answer: result as Static<typeof QuestionAnswer> };
 	}
 
 	/** Records a stored request entry's anchor or the settled reply's disposition, independently of one another. */

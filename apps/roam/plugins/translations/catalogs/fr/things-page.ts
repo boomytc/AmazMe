@@ -81,6 +81,13 @@ export const catalog = {
 		requestInvalidAnswer:
 			"Saisissez une réponse de 1 à 4 000 caractères ou sélectionnez l’une des réponses proposées.",
 		questionAnswer: "Votre réponse",
+		questionRecommended: "Recommandé",
+		questionOther: "Autre (écrivez votre réponse)",
+		questionSkip: "Passer",
+		questionSkipped: "Question passée",
+		questionEndInterview: "Terminer l’entretien",
+		questionCollapse: "Réduire la question",
+		questionExpand: "Développer la question",
 		questionSubmit: "Envoyer",
 		questionSubmitting: "Envoi…",
 		requestDecline: "Refuser",

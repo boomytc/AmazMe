@@ -44,9 +44,16 @@ export const QuestionFields = {
 	choices: opt(
 		described(arr(str({ min: 1, max: 400 }), { min: 2, max: 10 }), "The offered answers. Omit for a written reply."),
 	),
+	interview: opt(
+		described(
+			bool(),
+			"For one interview question at a time. Recommend the first choice and allow a write-in or skip.",
+		),
+	),
 };
 export const QuestionInput = obj(QuestionFields);
-export const QuestionAnswer = obj({ text: str({ min: 1, max: 4000 }) });
+// A skip keeps localized text for the transcript and a distinct signal for the agent.
+export const QuestionAnswer = obj({ text: str({ min: 1, max: 4000 }), skipped: opt(lit(true)) });
 
 /** The input a workspace holder may provide to raise a request. */
 export const RequestFields = {

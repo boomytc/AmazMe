@@ -52,7 +52,9 @@ function askTool() {
 		name: agentTool(Workspace.name, "ask"),
 		description:
 			"Asks people in this session a question. Returns a receipt immediately. You can continue working while the request is open. " +
-			"An answer comes to this conversation and is visible to anyone who can read it.",
+			"An answer comes to this conversation and is visible to anyone who can read it. " +
+			"For interviews, set interview to true, put your recommendation first and end your turn after asking. " +
+			"Wait for the reply. A skipped answer leaves the decision open. A decline ends the interview.",
 		parameters: obj({
 			...QuestionFields,
 			why: opt(described(str({ max: 4000 }), "Context that helps the person understand why you are asking.")),

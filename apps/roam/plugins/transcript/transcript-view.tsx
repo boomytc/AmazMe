@@ -52,6 +52,7 @@ import { PathMentions, PathMentionsContext } from "./path-mentions.ts";
 import { ConversationPathReader } from "./path-reader.tsx";
 import { PictureUrls } from "./picture-urls.ts";
 import { type PictureItem, PictureViewer } from "./picture-viewer.tsx";
+import { InterviewHost } from "./request-entries.tsx";
 import { openedTexts, Reveals } from "./reveals.ts";
 import { StartEdge } from "./rows/edge-row.tsx";
 import { HandedRow } from "./rows/handed-row.tsx";
@@ -430,6 +431,7 @@ function Conversation(
 	useEffect(() => () => pictureUrls.close(), [pictureUrls]);
 	// The viewer's focus on close when its picture's row left the list: the transcript's scroller.
 	const scroller = useRef<HTMLElement | null>(null);
+	const [interviewHost, setInterviewHost] = useState<HTMLDivElement | null>(null);
 	const finalFocus = useCallback(() => scroller.current, []);
 	const shared = useMemo<TranscriptShared>(
 		() => ({
@@ -503,23 +505,28 @@ function Conversation(
 									onCopy={copyWithMentions}
 								>
 									{pending ? <Text role="status">{t("findingMessage")}</Text> : null}
-									<PlainList
-										rows={rows}
-										renderRow={renderRow}
-										anchorOf={scrollAnchor}
-										anchorAliasOf={scrollAnchorAlias}
-										restoreAnchor={restoreAnchor}
-										reveal={reveal}
-										deferEarlier={deferEarlier}
-										earlier={committed[0]?.kind === "edge" && committed[0].more}
-										growing={busy}
-										onEarlier={onEarlier}
-										toEndLabel={t("toEnd")}
-										scrollerRef={(element) => {
-											scroller.current = element;
-											shown.root(element);
-										}}
-									/>
+									<InterviewHost value={interviewHost}>
+										<PlainList
+											rows={rows}
+											renderRow={renderRow}
+											anchorOf={scrollAnchor}
+											anchorAliasOf={scrollAnchorAlias}
+											restoreAnchor={restoreAnchor}
+											reveal={reveal}
+											deferEarlier={deferEarlier}
+											earlier={committed[0]?.kind === "edge" && committed[0].more}
+											growing={busy}
+											onEarlier={onEarlier}
+											toEndLabel={t("toEnd")}
+											scrollerRef={(element) => {
+												scroller.current = element;
+												shown.root(element);
+											}}
+										/>
+									</InterviewHost>
+									<div className={`${column.host} ${styles.interviews}`}>
+										<div ref={setInterviewHost} className={`${column.column} ${styles.questions}`} />
+									</div>
 								</section>
 							</StepsSheet>
 						</ChipsProvider>
