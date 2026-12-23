@@ -226,6 +226,25 @@ impl Node {
             },
         }
     }
+    fn minimum(&self, height: bool) -> f32 {
+        match self {
+            Self::Group { .. } => {
+                if height {
+                    178.
+                } else {
+                    268.
+                }
+            }
+            Self::Split { vertical, a, b, .. } => {
+                let (first, second) = (a.minimum(height), b.minimum(height));
+                if height == *vertical {
+                    first + GAP + second
+                } else {
+                    first.max(second)
+                }
+            }
+        }
+    }
     fn arrange(&self, r: Rect, plan: &mut Plan, path: &mut Vec<bool>, motion: f32) {
         match self {
             Self::Group { tabs, active } => plan.groups.push(Group {
@@ -239,14 +258,21 @@ impl Node {
                 a,
                 b,
             } => {
-                let share = if path.is_empty() && motion < 1. {
-                    if a.has(Tab::Chat) {
-                        1. - (1. - ratio) * motion
-                    } else {
-                        ratio * motion
-                    }
+                let span = if *vertical { r.h } else { r.w } - GAP;
+                let (lo, hi) = (a.minimum(*vertical), span - b.minimum(*vertical));
+                let fitted = if lo <= hi {
+                    (span * ratio).clamp(lo, hi) / span
                 } else {
                     *ratio
+                };
+                let share = if path.is_empty() && motion < 1. {
+                    if a.has(Tab::Chat) {
+                        1. - (1. - fitted) * motion
+                    } else {
+                        fitted * motion
+                    }
+                } else {
+                    fitted
                 };
                 let (left, right, line) = r.parts(*vertical, share);
                 plan.handles.push(Handle {
@@ -451,6 +477,28 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::{Edge::*, Tab::*, *};
+    #[test]
+    fn three_columns_share_space_before_falling_back_to_tabs() {
+        let mut d = Layout::default();
+        d.open(Settings, None, 0.5);
+        d.open(Inbox, None, 0.5);
+        d.relocate(Inbox, Chat, Right);
+        let p = d.plan(
+            Rect {
+                w: 860.,
+                h: 660.,
+                ..Default::default()
+            },
+            false,
+            1.,
+        );
+        assert_eq!(p.groups.len(), 3);
+        assert!(p.groups.iter().all(|g| g.bounds.w >= 268.));
+        assert_eq!(
+            p.groups.iter().map(|g| g.bounds.w).sum::<f32>() + 2. * GAP,
+            860.
+        );
+    }
     fn sample() -> Layout {
         let mut d = Layout::default();
         d.open(Files, None, 0.45);
