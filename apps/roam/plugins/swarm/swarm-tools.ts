@@ -113,7 +113,7 @@ function brief(a: Assignment, goal: string, roster: string, tree?: Workspace) {
 		: "Other members may edit the same checkout.";
 	return `Swarm #${a.id}: you are @${a.name}, ${a.role} in #${a.channel}. Goal: ${goal}
 Team: ${roster}. Your assignment: ${a.task}
-Work only within this scope. No nested delegation. ${checkout} Coordinate using tools.${prefix}read_board({since:0}) and tools.${prefix}post_message({text:"@name ..."}). Avoid chatter. Do not send results via send or post_message. Your final text is automatically posted and delivered to the coordinator. End with [done] and evidence, [blocked] and what is needed, or [waiting] if awaiting a dependency. A targeted mention wakes you.`;
+Work only within this scope. No nested delegation. ${checkout} Coordinate using tools.${prefix}read_board({since:0}) and tools.${prefix}post_message({text:"@name ..."}). Avoid chatter. Do not send results via send or post_message. Your final text is automatically posted and delivered to the coordinator. Start your final reply with [done] and evidence, [blocked] and what is needed, or [waiting] if awaiting a dependency. A targeted mention wakes you.`;
 }
 export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions) {
 	const { sources } = team;

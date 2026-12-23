@@ -442,7 +442,7 @@ function Conversation(
 	}, [committed]);
 	// The edge row at least.
 	const last = committed.at(-1)!;
-	const tail = useTail(model.live, keys, last, standalone, detail);
+	const tail = useTail(model.live, keys, last, standalone, detail, summaries);
 	useArrivals(model, session, committed, cards);
 	// Whether the streaming answer has words: a boolean, so a token renders nothing here.
 	const answering = useSyncExternalStore(useSliceSubscribe(model.live, "answer"), () => {
@@ -659,6 +659,7 @@ function useTail(
 	last: Row,
 	standalone: Standalone,
 	detail: Detail,
+	summaries: ReadonlySet<string>,
 ): readonly TailRow[] {
 	const previous = useRef<readonly TailRow[]>([]);
 	const subscribe = useCallback(
@@ -689,6 +690,7 @@ function useTail(
 			standalone,
 			detail,
 			previous.current,
+			summaries,
 		);
 		previous.current = rows;
 		return rows;

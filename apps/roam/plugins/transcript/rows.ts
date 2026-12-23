@@ -688,6 +688,7 @@ export function tailRows(
 	standalone: Standalone,
 	detail: Detail,
 	previous: readonly TailRow[],
+	summaries?: ReadonlySet<string>,
 ): readonly TailRow[] {
 	const rows: TailRow[] = [];
 	if (standalone.size > 0) {
@@ -727,6 +728,8 @@ export function tailRows(
 	if (slices.busy && words && (parts?.calls ?? 0) > 0 && after !== undefined && !committed.has(after))
 		rows.push({ kind: "working", key: after, after: true, state: "going" });
 	for (const input of slices.queued) {
+		// Reports can wait in the inbox while the coordinator is still generating.
+		if (input.entry && summaries?.has(input.entry.kind)) continue;
 		if (showsQueuedInput(input)) rows.push({ kind: "queued", key: `q:${input.id}`, item: input.id });
 	}
 	// A stopped run shows as the "Stopped" marker of its committed answer; any other failure as a notice here.

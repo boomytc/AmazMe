@@ -350,6 +350,22 @@ describe("the live tail", () => {
 	const keys = (rows: readonly { readonly key: string }[]) => rows.map((row) => row.key);
 	const streaming = (content: object[], timestamp = 5) => ({ role: "assistant", content, timestamp });
 
+	it("keeps reports summarized in a side pane out of the queue without hiding other inputs", () => {
+		const pending = slices(undefined, {
+			busy: false,
+			queued: [
+				{ id: 1, mode: "steer", entry: { kind: "example.report" } },
+				{ id: 2, mode: "steer", entry: { kind: INPUT_ENTRY } },
+				{ id: 3, mode: "followUp" },
+			],
+		});
+		const full = tailRows(pending, new Set(), ASKED, NONE, 2, []);
+		assert.deepEqual(keys(full), ["q:1", "q:2", "q:3"]);
+		const compact = tailRows(pending, new Set(), ASKED, NONE, 2, full, new Set(["example.report"]));
+		assert.deepEqual(keys(compact), ["q:2", "q:3"]);
+		assert.equal(compact[0], full[1]);
+	});
+
 	it("keys the streaming answer as its committed answer will be; the same rows keep the array", () => {
 		const answer = streaming([{ type: "text", text: "Hi" }]);
 		const queued = { queued: [{ id: 3, mode: "followUp" as const }] };

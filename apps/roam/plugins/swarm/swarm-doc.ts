@@ -96,17 +96,13 @@ export async function recordResult(
 	const board = (await tx.doc(SwarmDoc)).current;
 	const m = currentMember(board, to, dispatch);
 	if (!board || !m) return false;
-	const state: Member["state"] =
-		outcome.state !== "answered"
-			? outcome.state
-			: /^\[blocked\]/i.test(outcome.text)
-				? "blocked"
-				: /^\[waiting\]/i.test(outcome.text)
-					? "waiting"
-					: "done";
+	// Models may put the status on its own line after the evidence.
+	const marker = /^\s*\[(done|blocked|waiting)\]/im.exec(outcome.text)?.[1]?.toLowerCase();
+	const state =
+		outcome.state !== "answered" ? outcome.state : marker === "blocked" || marker === "waiting" ? marker : "done";
 	m.state = state;
 	m.last = now;
 	m.notified = false;
 	write(board, m.name, outcome.text, "result", now, m.channel, ["coordinator"]).state = state;
-	return board.coordinator === conversationKey(back);
+	return board.coordinator === conversationKey(back) ? state : false;
 }

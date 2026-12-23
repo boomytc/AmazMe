@@ -33,10 +33,10 @@ export default defineFacet((host, self) => {
 				return dispatch(token) && !!currentMember((await tx.doc(SwarmDoc)).current, to, token);
 			},
 			async complete(tx, to, token, back, outcome, now) {
-				if (!dispatch(token) || !(await recordResult(tx, to, token, back, outcome, now))) return false;
-				return outcome.state === "answered" && /^\[done\]/i.test(outcome.text)
-					? { drawn: { kind: SwarmResult, data: { id: token.id } } }
-					: {};
+				if (!dispatch(token)) return false;
+				const state = await recordResult(tx, to, token, back, outcome, now);
+				if (!state) return false;
+				return state === "done" ? { drawn: { kind: SwarmResult, data: { id: token.id } } } : {};
 			},
 		},
 	]);

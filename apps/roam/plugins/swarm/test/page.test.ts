@@ -79,8 +79,8 @@ for (const scheme of ["dark", "light"] as const)
 						workspace: w.pi,
 						by: await owner(w.page.server, context),
 						script: [
-							"[done] Checks passed.",
-							"[done] Verified.",
+							"Checks passed.\n\n[done]",
+							"Verified.",
 							callAnswer("codemode", {
 								code: `return await tools.pi__subagents__tools__swarm(${JSON.stringify(args)})`,
 							}),
@@ -383,7 +383,7 @@ it("finish freezes one Swarm link before the final summary across reload", { ski
 				workspace: w.pi,
 				by: await owner(server, context),
 				script: [
-					"[done] Ready.",
+					"Evidence.\n[done] Ready.",
 					"OK.",
 					callAnswer("codemode", {
 						code: 'await tools.pi__subagents__tools__swarm({action:"start",goal:"Check notes",workers:[{name:"reader",task:"Review notes"}]});return await tools.pi__subagents__tools__swarm_wait({since:1})',
@@ -423,6 +423,7 @@ it("finish freezes one Swarm link before the final summary across reload", { ski
 					'document.querySelector("[data-swarm-open]").getBoundingClientRect().bottom < Array.from(document.querySelectorAll("[data-transcript-answer]")).find(el=>el.textContent.includes("Final review summary.")).getBoundingClientRect().top',
 				),
 			);
+			assert.equal(await browser.evaluate('document.querySelectorAll("[data-transcript-user=subagent]").length'), 0);
 			if (!reload) await browser.screenshot(`${SHOTS}/swarm-complete.png`);
 		}
 		assert.deepEqual(browser.errors, []);

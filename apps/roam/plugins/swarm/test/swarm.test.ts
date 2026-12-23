@@ -60,7 +60,7 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 				],
 			});
 		if (text.includes("you are @check")) return say("[done] checked");
-		if (text.includes("you are @review")) return say("[waiting] input");
+		if (text.includes("you are @review")) return say("Waiting for details.\n\n[waiting] input");
 		if (text.includes("Swarm resumed")) return say("[done] resumed");
 		if (text.includes("@review slow")) {
 			running.resolve();
