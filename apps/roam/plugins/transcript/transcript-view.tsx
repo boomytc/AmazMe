@@ -34,15 +34,8 @@ import { Arrivals } from "./arrivals.ts";
 import { type Standalone, standaloneTools } from "./cards.ts";
 import column from "./column.module.css";
 import { InColumn } from "./column.tsx";
-import { presentEntries, sharedRows } from "./committed-rows.ts";
-import {
-	EntryRenderers,
-	type Quote,
-	type ToolCardEntry,
-	ToolCards,
-	type TranscriptProps,
-	useSessionSide,
-} from "./contract.web.ts";
+import { sharedRows, usePresentedRows } from "./committed-rows.ts";
+import { type Quote, type ToolCardEntry, ToolCards, type TranscriptProps, useSessionSide } from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
 import { type Detail, DetailLevel } from "./detail.ts";
@@ -374,28 +367,11 @@ function Conversation(
 	const [detail] = usePreference(DetailLevel);
 	// Shared with the steps view at the same level: one build per commit.
 	const busy = useSyncExternalStore(useSliceSubscribe(model.live, "busy"), () => model.live.get("busy"));
-	const side = useSessionSide() !== undefined;
-	const renderers = useRegistry(EntryRenderers);
-	const summaries = useMemo(
-		() =>
-			new Set(
-				side && detail <= 2
-					? Array.from(renderers?.values() ?? [], (r) => r.value.summarizes).filter((kind) => kind !== undefined)
-					: [],
-			),
-		[side, detail, renderers],
-	);
-	const { committed, following, progress, active } = useMemo(
-		() =>
-			presentEntries(
-				sharedRows(model, items, cards, session, detail, revealEntry),
-				renderers,
-				summaries,
-				revealEntry,
-				side,
-				busy,
-			),
-		[model, items, cards, session, detail, revealEntry, renderers, summaries, side, busy],
+	const { committed, following, progress, active, summaries } = usePresentedRows(
+		sharedRows(model, items, cards, session, detail, revealEntry),
+		detail,
+		revealEntry,
+		busy,
 	);
 	const revealRow = useMemo(() => {
 		if (revealEntry === undefined) return undefined;

@@ -427,8 +427,15 @@ it("finish freezes one Swarm link before the final summary across reload", { ski
 				),
 			);
 			assert.equal(await browser.evaluate('document.querySelectorAll("[data-transcript-user=subagent]").length'), 0);
+			assert.equal(await browser.evaluate('document.querySelectorAll("[data-transcript-activity]").length'), 1);
 			if (!reload) await browser.screenshot(`${SHOTS}/swarm-complete.png`);
 		}
+		await browser.click("[data-transcript-activity]");
+		await browser.wait('document.querySelector("[data-transcript-steps] [data-step]")!==null');
+		assert.equal(
+			await browser.evaluate('document.querySelectorAll("[data-transcript-steps] [data-step]").length'),
+			2,
+		);
 		assert.deepEqual(browser.errors, []);
 		assert.deepEqual(server.errors, []);
 	} finally {

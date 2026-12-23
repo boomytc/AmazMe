@@ -960,6 +960,39 @@ describe("plugin entries that follow a turn", () => {
 		assert.equal(rows.length, 8);
 		assert.equal(presentEntries(rows, undefined, new Set(), undefined, true).committed, rows);
 	});
+	it("joins activity across moved links and hidden reports, keeping all steps and visible boundaries", () => {
+		const start = entry(kind, undefined, { id: 1, pending: true });
+		const report = entry("example.report");
+		assert.ok(report.kind === "entry");
+		const items = [
+			prompt(),
+			assistant([call("start")], "toolUse"),
+			start,
+			assistant([call("wait")], "toolUse"),
+			report,
+			assistant([call("read")], "toolUse"),
+			output(),
+			assistant([call("finish")], "toolUse"),
+			entry(kind, undefined, { id: 1 }),
+			output(),
+		];
+		const rows = committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+		const summaries = new Set(["example.report"]);
+		const cache = new RowCache<Row>();
+		const shown = presentEntries(rows, renderers, summaries, undefined, true, false, cache).committed;
+		assert.deepEqual(kinds(shown), ["edge", "user", "activity", "answer", "activity", "entry", "answer"]);
+		const line = shown[2]!;
+		assert.ok(line.kind === "activity");
+		assert.deepEqual(
+			line.steps.map((s) => s.kind === "call" && s.call.toolCall),
+			["start", "wait", "read"],
+		);
+		assert.equal(presentEntries(rows, renderers, summaries, undefined, true, true, cache).committed[2], line);
+		const visit = presentEntries(rows, renderers, summaries, report.entry.id, true);
+		assert.deepEqual(kinds(visit.committed).slice(2, 5), ["activity", "entry", "activity"]);
+		assert.equal(rows.filter((row) => row.kind === "activity").length, 4);
+	});
+
 	it("keeps a single addressable link when navigating to its original entry", () => {
 		const rows = fixture();
 		const first = rows[4]!;

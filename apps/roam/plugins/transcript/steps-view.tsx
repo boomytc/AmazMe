@@ -32,7 +32,7 @@ import { CallParts, DescriptionWords, OUTPUT_PART, StepEnd } from "./call-parts.
 import { stepInput, stepOutput, timelineStatus } from "./call-step.ts";
 import { CallIcon, CallWords, NoteIcon, NoteWords, ThoughtIcon, ThoughtWords, useFailureWord } from "./call-words.tsx";
 import { callFailed, cardCallOf, toolCallOf } from "./cards.ts";
-import { sharedRows } from "./committed-rows.ts";
+import { sharedRows, usePresentedRows } from "./committed-rows.ts";
 import { answerOf, entryTime } from "./content.ts";
 import type { CardCall, SidePartProps, StepsSpot, ToolCall, ToolCard, ToolDiagnostic } from "./contract.web.ts";
 import { ToolCards } from "./contract.web.ts";
@@ -208,10 +208,7 @@ export function Steps({ spot }: { readonly spot: StepsSpot }) {
 	// own (3 and 4): a press names the run by one of its steps; at 1 a turn's one run, its notes among them. Shared with
 	// the transcript's at the same level (1 or 2): one build per commit.
 	const runs = detail === 1 ? 1 : 2;
-	const committed = useMemo(
-		() => sharedRows(model, items, cards, session, runs),
-		[model, items, cards, session, runs],
-	);
+	const { committed } = usePresentedRows(sharedRows(model, items, cards, session, runs), detail);
 	const busy = useLiveSlice("busy");
 	const index = committed.findIndex(
 		(row) => row.kind === "activity" && row.steps.some((step) => stepId(step) === spot.run),

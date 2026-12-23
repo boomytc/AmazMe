@@ -4,9 +4,10 @@
 import type { EntryId } from "@earendil-works/pi-durable";
 import type { SessionId, TableItem } from "@earendil-works/pi-roam/v1";
 import { inputAuthor } from "@earendil-works/pi-roam/v1/harness";
-import type { TranscriptItem } from "@earendil-works/pi-roam/v1/web";
+import { type TranscriptItem, useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { useMemo, useState } from "react";
 import { resultPlacement, standaloneTools } from "./cards.ts";
-import type { EntryRendererEntry, ToolCardEntry } from "./contract.web.ts";
+import { type EntryRendererEntry, EntryRenderers, type ToolCardEntry, useSessionSide } from "./contract.web.ts";
 import type { ConversationModel } from "./conversation-model.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
 import { RowCache } from "./row-cache.ts";
@@ -90,6 +91,26 @@ function sameCards(kept: Built["cards"], cards: ReadonlyMap<string, TableItem<To
 	return cards === undefined ? kept === undefined : kept?.deref() === cards;
 }
 
+/** The transcript and the steps panel must see the same boundaries between runs. */
+export function usePresentedRows(rows: readonly Row[], detail: Detail, reveal?: EntryId, busy = false) {
+	const side = useSessionSide() !== undefined;
+	const renderers = useRegistry(EntryRenderers);
+	const [cache] = useState(() => new RowCache<Row>());
+	const summaries = useMemo(
+		() =>
+			new Set(
+				side && detail <= 2
+					? Array.from(renderers?.values() ?? [], (r) => r.value.summarizes).filter((kind) => kind !== undefined)
+					: [],
+			),
+		[side, detail, renderers],
+	);
+	return useMemo(
+		() => presentEntries(rows, renderers, summaries, reveal, side, busy, cache),
+		[rows, renderers, summaries, reveal, side, busy, cache],
+	);
+}
+
 /** Present a plugin's progress and closing entries as one link. Keep the shared rows intact:
  * the steps view and the run's streaming handover rely on the original turn boundaries. */
 export function presentEntries(
@@ -99,6 +120,7 @@ export function presentEntries(
 	reveal: EntryId | undefined,
 	side: boolean,
 	busy = false,
+	cache = new RowCache<Row>(),
 ) {
 	const following: Row[] = [];
 	const hidden = new Set<Row>();
@@ -146,10 +168,46 @@ export function presentEntries(
 			if (i < start && row.kind === "answer" && row.final) break;
 		}
 	}
+	const committed = hidden.size ? visibleRows(rows, hidden, cache) : rows;
+	cache.sweep();
 	return {
-		committed: hidden.size ? rows.filter((row) => !hidden.has(row)) : rows,
+		committed,
+		summaries,
 		following,
 		progress: progress.size ? progress : undefined,
 		active: open.size > 0,
 	};
+}
+
+/** An invisible report or moved link shouldn't split one line of work into several.
+ * Keep the first key for a growing run and the last row's completion state. */
+function visibleRows(rows: readonly Row[], hidden: ReadonlySet<Row>, cache: RowCache<Row>): Row[] {
+	const visible: Row[] = [];
+	for (let i = 0; i < rows.length; i++) {
+		const first = rows[i]!;
+		if (hidden.has(first)) continue;
+		if (first.kind !== "activity") {
+			visible.push(first);
+			continue;
+		}
+		const group = [first];
+		while (i + 1 < rows.length && hidden.has(rows[i + 1]!)) {
+			i++;
+			const next = rows[i + 1];
+			if (next?.kind === "activity") {
+				group.push(next);
+				i++;
+			}
+		}
+		visible.push(
+			group.length === 1
+				? first
+				: cache.row(first.key, group, () => ({
+						...group.at(-1)!,
+						key: first.key,
+						steps: group.flatMap((row) => row.steps),
+					})),
+		);
+	}
+	return visible;
 }
