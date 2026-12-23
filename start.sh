@@ -80,9 +80,9 @@ cmd_gpui() {
 	local action="${1:-run}"
 	if (( $# > 1 )); then return 2; fi
 	case "$action" in
-		check|bench|build) "$ROOT_DIR/apps/gpui/pilot.sh" "$action"; return ;;
+		check|build) "$ROOT_DIR/apps/gpui/build.sh" "$action"; return ;;
 		run|--build) ;;
-		*) echo "Usage: ./start.sh gpui [--build|build|check|bench]" >&2; return 2 ;;
+		*) echo "Usage: ./start.sh gpui [--build|build|check]" >&2; return 2 ;;
 	esac
 	ensure_node
 	if [[ "$AMAZME_PORT" == 8799 ]]; then
@@ -91,14 +91,14 @@ cmd_gpui() {
 	fi
 	local app="$ROOT_DIR/apps/gpui/build/AmazMe GPUI.app"
 	if [[ ! -d "$app" || "$action" == --build ]]; then
-		"$ROOT_DIR/apps/gpui/pilot.sh" build
+		"$ROOT_DIR/apps/gpui/build.sh" build
 	fi
 	if [[ -n "$AMAZME_PORT_SET" ]]; then
 		run_roam start --port "$AMAZME_PORT" >/dev/null
 	else
 		run_roam start >/dev/null
 	fi
-	open "$app"
+	open --env "AMAZME_NODE=$NODE_BIN" "$app"
 }
 
 cmd_run() {
@@ -215,14 +215,14 @@ cmd_status() {
 	ensure_node
 	echo "Node:    $NODE_BIN ($("$NODE_BIN" --version))"
 	echo "App:     $APP_BUNDLE ($([[ -d "$APP_BUNDLE" ]] && echo "built" || echo "not built"))"
-	if pgrep -x "AmazMe Dev" >/dev/null 2>&1; then
-		echo "Desktop: AmazMe Dev running (pid $(pgrep -x "AmazMe Dev" | tr '\n' ' ' | sed 's/ $//'))"
-	elif pgrep -x "AmazMe" >/dev/null 2>&1; then
-		echo "Desktop: AmazMe running (pid $(pgrep -x "AmazMe" | tr '\n' ' ' | sed 's/ $//'))"
-	else
-		echo "Desktop: stopped"
-	fi
-	if pgrep -x "AmazMe GPUI" >/dev/null 2>&1; then echo "Pilot:   AmazMe GPUI running"; fi
+	local app_name pids running=0
+	for app_name in "AmazMe GPUI" "AmazMe Dev" "AmazMe"; do
+		if pids="$(pgrep -x "$app_name")"; then
+			echo "Desktop: $app_name running (pid ${pids//$'\n'/ })"
+			running=1
+		fi
+	done
+	if (( ! running )); then echo "Desktop: stopped"; fi
 	echo "Server:"
 	run_roam status || true
 	echo "Port ${AMAZME_PORT}:"
@@ -235,7 +235,7 @@ Usage: ./start.sh [command] [options]
 
 Commands:
   run [--build]   Ensure Node >= 26.15.1, start AmazMe server (port 8899), build AmazMe Dev.app if missing (or --build), and launch it (default)
-  gpui [--build|build|check|bench]  Run, build, verify or benchmark the independent macOS pilot
+  gpui [--build|build|check]  Run, build or check the native GPUI workspace
   server [--pi name] [start|status|stop]   Manage a single AmazMe server without opening the app
   dev             Run AmazMe server in the foreground on port 8899
   build           Build workspace packages, apps/roam, and AmazMe Dev.app

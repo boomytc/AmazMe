@@ -1,343 +1,621 @@
-use amazme_gpui::design::Design;
+mod editor;
+mod link;
+mod menu;
+mod resume;
+mod ui;
+mod verify;
+use amazme_gpui::{design::Design, workspace::*};
+use editor::Editor;
 use gpui::{
-    App, Bounds, Context, FocusHandle, Focusable, KeyBinding, KeyDownEvent, NativeView, Role,
-    Window, WindowAppearance, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    App, Bounds, Context, Focusable, ScrollHandle, Window, WindowBounds, WindowOptions, prelude::*,
+    px, size,
 };
-use std::{ffi::c_void, ptr::NonNull};
+use link::Link;
+use menu::*;
+use serde_json::{Value, json};
+use std::{sync::OnceLock, time::Instant};
 
-unsafe extern "C" {
-    fn amazme_create(mode: i32, report: extern "C" fn(i32)) -> *mut c_void;
-    fn amazme_composing(view: *mut c_void) -> bool;
-    fn amazme_release(view: *mut c_void);
-    fn amazme_command(view: *mut c_void, command: i32);
+enum Signal {
+    Editor(i32),
+    Service(u64, Event),
+    Disconnected(u64),
 }
-
-// One workspace per pilot process. Defer callbacks until after AppKit leaves
-// the responder chain so that a signal can never re-enter a GPUI render.
-static EVENTS: std::sync::OnceLock<async_channel::Sender<i32>> = std::sync::OnceLock::new();
-extern "C" fn report(event: i32) {
-    if let Some(queue) = EVENTS.get() {
-        let _ = queue.try_send(event);
+// A process owns one workspace window. Never re-enter GPUI from AppKit callbacks.
+static SIGNALS: OnceLock<async_channel::Sender<Signal>> = OnceLock::new();
+extern "C" fn report(kind: i32) {
+    if let Some(tx) = SIGNALS.get() {
+        let _ = tx.try_send(Signal::Editor(kind));
     }
 }
-
-actions!(
-    pilot,
-    [
-        ToggleCommands,
-        Quit,
-        Cut,
-        Copy,
-        Paste,
-        SelectAll,
-        Undo,
-        Redo,
-        Close,
-        Minimize
-    ]
-);
-
-fn menus(cx: &mut App) {
-    use gpui::{Menu, MenuItem, OsAction};
-    cx.bind_keys([
-        KeyBinding::new("cmd-shift-p", ToggleCommands, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-x", Cut, None),
-        KeyBinding::new("cmd-c", Copy, None),
-        KeyBinding::new("cmd-v", Paste, None),
-        KeyBinding::new("cmd-a", SelectAll, None),
-        KeyBinding::new("cmd-z", Undo, None),
-        KeyBinding::new("cmd-shift-z", Redo, None),
-        KeyBinding::new("cmd-w", Close, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-    ]);
-    cx.set_menus([
-        Menu::new("AmazMe").items([MenuItem::action("退出 AmazMe", Quit)]),
-        Menu::new("编辑").items([
-            MenuItem::action("撤销", Undo),
-            MenuItem::action("重做", Redo),
-            MenuItem::Separator,
-            MenuItem::os_action("剪切", Cut, OsAction::Cut),
-            MenuItem::os_action("拷贝", Copy, OsAction::Copy),
-            MenuItem::os_action("粘贴", Paste, OsAction::Paste),
-            MenuItem::os_action("全选", SelectAll, OsAction::SelectAll),
-        ]),
-        Menu::new("窗口").items([
-            MenuItem::action("视图操作", ToggleCommands),
-            MenuItem::action("最小化", Minimize),
-            MenuItem::action("关闭窗口", Close),
-        ]),
-    ]);
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Panel {
+    #[default]
+    None,
+    History,
+    Archived,
+    Models,
+    Thinking,
+    Projects,
 }
-const COMMANDS: [&str; 5] = ["返回", "重新连接", "放大", "缩小", "实际大小"];
-
-struct Pilot {
+#[derive(Clone)]
+enum Intent {
+    Create,
+    New,
+    Panel(Panel),
+    Open(String),
+    Project(String),
+    Archive(String, bool),
+    More,
+    Show(ResultPage),
+    Results,
+    Pin,
+    Close,
+    Copy(String),
+    Save,
+    Send,
+    Attach,
+    Choose(Model),
+    Retry,
+    Focus,
+}
+struct Desk {
     design: Design,
-    mode: i32,
-    web: NativeView,
-    pointer: NonNull<c_void>,
-    controls: [FocusHandle; 5],
-    open: bool,
-    theme: Option<bool>,
-    _events: gpui::Task<()>,
+    book: Book,
+    editor: Editor,
+    link: Option<Link>,
+    epoch: u64,
+    connected: bool,
+    pending: Option<String>,
+    error: Option<&'static str>,
+    submitted: Option<String>,
+    sheet: Panel,
+    options: Vec<gpui::FocusHandle>,
+    option_scroll: ScrollHandle,
+    resume: Option<resume::Resume>,
+    restoring: Option<(String, String)>,
+    save_job: Option<gpui::Task<()>>,
+    offline: bool,
+    split: Split,
+    dragging: bool,
+    slide: Slide,
+    side: Slide,
+    last: Instant,
+    history: ScrollHandle,
+    preview: ScrollHandle,
+    filled: bool,
+    lines: usize,
+    _job: gpui::Task<()>,
+    copied: Option<Instant>,
 }
-
-impl Pilot {
-    fn new(mode: i32, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (sender, receiver) = async_channel::unbounded();
-        EVENTS.set(sender).expect("one pilot window");
-        let events = cx.spawn_in(window, async move |this, cx| {
-            while let Ok(event) = receiver.recv().await {
-                if event == 12 && mode == 3 {
-                    cx.update(|w, cx| {
-                        w.dispatch_keystroke(gpui::Keystroke::parse("cmd-shift-p").unwrap(), cx);
-                    })
-                    .unwrap();
-                    cx.background_executor()
-                        .timer(std::time::Duration::from_millis(100))
-                        .await;
-                    this.update_in(cx, |this: &mut Pilot, w, cx| {
-                        if this.open || !this.web.focus_handle(cx).is_focused(w) {
-                            eprintln!("IME lost focus");
-                            std::process::exit(28)
-                        }
-                        this.command(event);
-                    })
-                    .unwrap();
-                } else if matches!(event, 10 | 11) && mode == 3 {
-                    for (key, expected) in [
-                        ("cmd-shift-p", Some(0)),
-                        ("shift-tab", Some(4)),
-                        ("tab", Some(0)),
-                        ("tab", Some(1)),
-                        ("left", Some(0)),
-                        ("escape", None),
-                    ] {
-                        cx.update(|w, cx| {
-                            w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
-                        })
-                        .unwrap();
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(100))
-                            .await;
-                        this.update_in(cx, |this: &mut Pilot, w, cx| {
-                            assert_eq!(this.open, expected.is_some());
-                            if let Some(i) = expected {
-                                assert!(this.controls[i].is_focused(w));
-                                this.command(13 + i as i32);
-                            } else {
-                                assert!(this.web.focus_handle(cx).is_focused(w));
-                                // SAFETY: self-test checks the same live attachment.
-                                this.command(event)
-                            }
-                        })
-                        .unwrap();
-                    }
-                } else if this
-                    .update(cx, |this, cx| {
-                        this.theme = match event {
-                            1 => Some(false),
-                            2 => Some(true),
-                            _ => None,
-                        };
-                        cx.notify();
-                    })
+impl Desk {
+    fn new(test: bool, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (tx, rx) = async_channel::unbounded();
+        assert!(SIGNALS.set(tx).is_ok());
+        let editor = Editor::new(report, w, cx);
+        editor.view.reserve_action::<NewChat>();
+        editor.view.reserve_action::<History>();
+        editor.view.reserve_action::<FocusInput>();
+        editor.view.reserve_action::<Results>();
+        editor.view.reserve_action::<Quit>();
+        let job = cx.spawn_in(w, async move |this, cx| {
+            while let Ok(signal) = rx.recv().await {
+                if this
+                    .update_in(cx, |desk: &mut Desk, w, cx| desk.receive(signal, w, cx))
                     .is_err()
                 {
                     break;
                 }
             }
         });
-        // SAFETY: both toolkits use the main thread. NativeView retains the WKWebView
-        // for its entire attachment, so we can balance the creator's retain immediately.
-        let (web, pointer) = unsafe {
-            let pointer = NonNull::new(amazme_create(mode, report)).expect("WebKit workspace");
-            let web = NativeView::new(pointer, window, cx).expect("macOS native view");
-            amazme_release(pointer.as_ptr());
-            (web, pointer)
-        };
-        web.reserve_action::<ToggleCommands>();
-        web.reserve_action::<Quit>();
-        window.focus(&web.focus_handle(cx), cx);
-        Self {
-            web,
-            pointer,
-            mode,
-            theme: None,
-            _events: events,
+        let mut desk = Self {
             design: Design::load(),
-            controls: std::array::from_fn(|_| cx.focus_handle()),
-            open: false,
-        }
-    }
-    fn toggle(&mut self, _: &ToggleCommands, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
-            self.run(0, window, cx);
-            return;
-        }
-        // SAFETY: self.web keeps this view attached for the duration of the query.
-        if unsafe { amazme_composing(self.pointer.as_ptr()) } {
-            return;
-        }
-        self.command(5);
-        self.open = true;
-        window.focus(&self.controls[0], cx);
-        cx.notify();
-    }
-    fn command(&self, id: i32) {
-        // SAFETY: the attachment is still owned by self.web.
-        unsafe { amazme_command(self.pointer.as_ptr(), id) }
-    }
-    fn run(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = false;
-        if index != 0 {
-            self.command(index as i32);
-        }
-        if index != 1 {
-            let weak = cx.weak_entity();
-            window.on_next_frame(move |w, cx| {
-                if let Some(entity) = weak.upgrade() {
-                    let pilot = entity.read(cx);
-                    if pilot.web.focus_handle(cx).is_focused(w) {
-                        pilot.command(6)
-                    }
-                }
-            });
-        }
-        window.focus(&self.web.focus_handle(cx), cx);
-        cx.notify();
-    }
-    fn keys(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.open {
-            return;
-        }
-        let Some(i) = self.controls.iter().position(|f| f.is_focused(window)) else {
-            return;
+            book: Book::default(),
+            editor,
+            link: None,
+            epoch: 0,
+            connected: false,
+            pending: None,
+            error: None,
+            submitted: None,
+            sheet: Panel::None,
+            options: Vec::new(),
+            option_scroll: ScrollHandle::new(),
+            resume: None,
+            restoring: None,
+            save_job: None,
+            offline: test,
+            split: Split::default(),
+            dragging: false,
+            slide: Slide::default(),
+            side: Slide::default(),
+            last: Instant::now(),
+            history: ScrollHandle::new(),
+            preview: ScrollHandle::new(),
+            filled: false,
+            lines: 1,
+            _job: job,
+            copied: None,
         };
-        let key = &event.keystroke;
-        let n = COMMANDS.len();
-        match key.key.as_str() {
-            "escape" => self.run(0, window, cx),
-            "enter" | "space" => self.run(i, window, cx),
-            "left" | "up" | "right" | "down" | "tab" => {
-                let back = matches!(key.key.as_str(), "left" | "up")
-                    || key.key == "tab" && key.modifiers.shift;
-                window.focus(&self.controls[(i + if back { n - 1 } else { 1 }) % n], cx);
-                cx.notify();
+        cx.on_app_quit(|desk, _| {
+            desk.save();
+            async {}
+        })
+        .detach();
+        desk.focus(w, cx);
+        if test {
+            verify::start(w, cx)
+        } else {
+            desk.connect()
+        }
+        desk
+    }
+    fn save(&mut self) {
+        if self.resume.is_none() || self.restoring.is_some() || self.editor.marked() {
+            return;
+        }
+        self.remember();
+        if self
+            .resume
+            .as_ref()
+            .unwrap()
+            .save(&self.book, self.split)
+            .is_err()
+        {
+            self.error = Some("草稿未能保存到本机");
+        }
+    }
+    fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        if self.resume.is_none() {
+            return;
+        }
+        self.save_job = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(650))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.save();
+                cx.notify()
+            });
+        }));
+    }
+    fn resume_selection(&mut self) {
+        if let Some((project, id)) = self.restoring.take() {
+            if project != self.book.parent && self.book.projects.iter().any(|s| s.id == project) {
+                self.restoring = Some((project.clone(), id));
+                self.request(json!({"op":"project","id":project}));
+            } else if !id.is_empty() && self.book.sessions.iter().any(|s| s.id == id) {
+                self.request(json!({"op":"open","id":id}));
+            } else if !self.book.active.is_empty() {
+                // The previous session may have been archived while disconnected.
+                self.remember();
+                self.book.active.clear();
+                self.restore();
             }
+        }
+    }
+    fn connect(&mut self) {
+        self.epoch += 1;
+        self.link = None;
+        self.connected = false;
+        self.pending = None;
+        self.error = None;
+        match Link::open(SIGNALS.get().unwrap().clone(), self.epoch) {
+            Ok(link) => self.link = Some(link),
+            Err(_) => self.error = Some("无法启动本机连接"),
+        }
+    }
+    fn focus(&self, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.editor.view.focus_handle(cx), cx);
+    }
+    fn remember(&mut self) {
+        let draft = self.editor.read();
+        let page = self.book.edit();
+        page.draft = draft.text;
+        page.selection = draft.selection;
+    }
+    fn restore(&mut self) {
+        let page = self.book.edit();
+        self.editor.replace(&page.draft, page.selection);
+        self.changed();
+    }
+    fn changed(&mut self) {
+        let text = self.editor.read().text;
+        self.filled = !text.trim().is_empty();
+        if text.is_empty() {
+            self.lines = 1;
+        }
+    }
+    fn request(&mut self, cmd: Value) {
+        if self.pending.is_some() || !self.connected || self.offline {
+            return;
+        }
+        let op = cmd["op"].as_str().unwrap().to_owned();
+        if self.link.as_ref().is_some_and(|link| link.send(cmd)) {
+            self.pending = Some(op);
+            self.error = None;
+        } else {
+            self.error = Some("无法连接本机服务");
+            self.connected = false
+        }
+    }
+    fn receive(&mut self, signal: Signal, w: &mut Window, cx: &mut Context<Self>) {
+        match signal {
+            Signal::Editor(1) => {
+                self.changed();
+                self.schedule_save(cx)
+            }
+            Signal::Editor(2) if !self.book.current().is_some_and(|s| s.busy) => {
+                self.act(Intent::Send, w, cx)
+            }
+            Signal::Editor(lines @ 101..=105) => self.lines = (lines - 100) as usize,
+            Signal::Editor(3) => self.act(Intent::Close, w, cx),
+            Signal::Editor(4) => self.error = Some("请选择小于 500 KB 的纯文本文件"),
+            Signal::Editor(6) => {
+                self.remember();
+                self.request(json!({"op":"create","text":self.editor.folder()}))
+            }
+            Signal::Editor(5) => self.error = Some("保存失败，请选择其他位置"),
+            Signal::Disconnected(n) if self.epoch == n => {
+                self.connected = false;
+                self.pending = None;
+                self.submitted = None;
+                self.error = Some("连接已断开，请重新连接")
+            }
+            Signal::Service(n, event) if self.epoch == n => self.event(event, w, cx),
             _ => return,
         }
-        cx.stop_propagation();
+        cx.notify()
+    }
+    fn event(&mut self, e: Event, w: &mut Window, cx: &mut Context<Self>) {
+        match e {
+            Event::Ready => {
+                self.connected = true;
+                self.error = None;
+                if self.resume.is_none() && !self.offline {
+                    self.resume = resume::Resume::local(&self.book.parent).ok();
+                    if let Some(state) = &self.resume {
+                        self.restoring = state.load(&mut self.book, &mut self.split);
+                        let switching_project =
+                            self.restoring.as_ref().is_some_and(|(project, _)| {
+                                *project != self.book.parent
+                                    && self.book.projects.iter().any(|s| s.id == *project)
+                            });
+                        if !self.editor.read().text.is_empty() {
+                            self.restoring = None
+                        } else if !switching_project {
+                            self.restore()
+                        }
+                    }
+                }
+                if self.restoring.is_some() {
+                    self.resume_selection()
+                } else if !self.book.active.is_empty() {
+                    self.request(json!({"op":"open","id":self.book.active}));
+                }
+            }
+            Event::Failed => {
+                self.restoring = None;
+                self.error = Some("操作未完成，请重试");
+                self.pending = None;
+                self.submitted = None
+            }
+            Event::Done { op } => {
+                if self.pending.as_ref() == Some(&op) {
+                    self.pending = None;
+                    if op == "project" && self.restoring.is_some() {
+                        if self
+                            .restoring
+                            .as_ref()
+                            .is_some_and(|(project, _)| project == &self.book.parent)
+                        {
+                            self.resume_selection()
+                        } else {
+                            self.restoring = None
+                        }
+                    }
+                    self.schedule_save(cx);
+                }
+            }
+            Event::Sessions { sessions, parent } => {
+                self.book.sessions = sessions;
+                let changed = self.book.parent != parent;
+                self.book.parent = parent;
+                if changed
+                    && self.book.active.is_empty()
+                    && (self.restoring.is_none() || self.editor.read().text.is_empty())
+                    && matches!(self.pending.as_deref(), Some("project" | "create"))
+                {
+                    self.restore();
+                }
+            }
+            Event::Projects { projects } => self.book.projects = projects,
+            Event::Archives { sessions } => {
+                self.book.archives = sessions;
+            }
+            Event::Models { models, model } => {
+                self.book.models = models;
+                self.book.choose(model)
+            }
+            Event::Model { model } => self.book.choose(Some(model)),
+            Event::Selected { id } => {
+                if self.pending.as_deref() == Some("send") {
+                    self.book.edit().draft.clear();
+                    self.book.active = id;
+                } else {
+                    self.remember();
+                    self.book.active = id;
+                    self.restore();
+                }
+                self.sheet = Panel::None;
+                self.history = ScrollHandle::new();
+                self.history.scroll_to_bottom();
+                self.preview = ScrollHandle::new();
+                self.focus(w, cx)
+            }
+            Event::Sent { id } => {
+                if id == self.book.active
+                    && self
+                        .submitted
+                        .take()
+                        .is_some_and(|sent| self.editor.read().text == sent)
+                {
+                    self.editor.replace("", (0, 0));
+                    self.changed();
+                    self.book.edit().draft.clear();
+                    self.save();
+                }
+                self.history.scroll_to_bottom();
+            }
+            Event::Older { id, rows, before } => {
+                self.book.pages.entry(id).or_default().prepend(rows, before)
+            }
+            Event::View {
+                id,
+                rows,
+                busy,
+                fragment,
+                before,
+            } => {
+                let active = self.book.active == id;
+                let session = self.book.pages.entry(id).or_default();
+                let follow = self.history.max_offset().y + self.history.offset().y < px(40.);
+                let last = session.page.as_ref().map(|r| r.source.clone());
+                session.merge(rows, busy, fragment, before);
+                if active && follow {
+                    self.history.scroll_to_bottom()
+                }
+                if active && session.page.as_ref().map(|r| &r.source) != last.as_ref() {
+                    self.preview = ScrollHandle::new();
+                }
+            }
+        }
+    }
+    fn option_count(&self) -> usize {
+        match self.sheet {
+            Panel::Models => self.book.models.len(),
+            Panel::Thinking => self.book.selected.as_ref().map_or(0, |m| m.levels.len()),
+            Panel::Projects => self.book.projects.len() + 2,
+            _ => 0,
+        }
+    }
+    fn selected_option(&self) -> usize {
+        let selected = self.book.selected.as_ref();
+        match self.sheet {
+            Panel::Models => self
+                .book
+                .models
+                .iter()
+                .position(|m| {
+                    selected.is_some_and(|s| s.model == m.model && s.provider == m.provider)
+                })
+                .unwrap_or(0),
+            Panel::Thinking => selected
+                .and_then(|m| m.levels.iter().position(|l| *l == m.thinking))
+                .unwrap_or(0),
+            Panel::Projects => self
+                .book
+                .projects
+                .iter()
+                .position(|x| x.id == self.book.parent)
+                .map_or(1, |i| i + 2),
+            _ => 0,
+        }
+    }
+    fn focus_option(&self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(handle) = self.options.get(index) {
+            w.focus(handle, cx);
+            self.option_scroll.scroll_to_item(index);
+        }
+    }
+    fn act(&mut self, intent: Intent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.marked() {
+            return;
+        }
+        let id = self.book.active.clone();
+        match intent {
+            Intent::Create => {
+                self.sheet = Panel::None;
+                self.focus(w, cx);
+                self.editor.pick_project()
+            }
+            Intent::Retry => {
+                // Keep the live draft in the editor even if reconnect fails again.
+                if self.resume.is_some() && self.restoring.is_none() {
+                    self.save();
+                    self.restoring = Some((self.book.parent.clone(), self.book.active.clone()));
+                }
+                self.connect()
+            }
+            Intent::Focus => {
+                self.sheet = Panel::None;
+                self.focus(w, cx)
+            }
+            Intent::New => {
+                if id.is_empty() {
+                    self.sheet = Panel::None;
+                    self.focus(w, cx)
+                } else {
+                    self.request(json!({"op":"open","id":""}))
+                }
+            }
+            Intent::Panel(panel) => {
+                self.sheet = if self.sheet == panel {
+                    Panel::None
+                } else {
+                    panel
+                };
+                if self.sheet == Panel::None {
+                    self.focus(w, cx)
+                }
+                if matches!(
+                    self.sheet,
+                    Panel::Models | Panel::Thinking | Panel::Projects
+                ) {
+                    self.option_scroll = ScrollHandle::new();
+                    self.options = (0..self.option_count())
+                        .map(|_| cx.focus_handle())
+                        .collect();
+                    self.focus_option(self.selected_option(), w, cx);
+                }
+                if self.sheet == Panel::Archived {
+                    self.request(json!({"op":"archives"}))
+                }
+            }
+            Intent::Open(target) => {
+                self.sheet = Panel::None;
+                if id != target {
+                    self.request(json!({"op":"open","id":target}))
+                }
+                self.focus(w, cx)
+            }
+            Intent::Project(project) => {
+                self.sheet = Panel::None;
+                self.remember();
+                self.request(json!({"op":"project","id":project}));
+                self.focus(w, cx);
+            }
+            Intent::Archive(target, archive) => {
+                self.request(json!({"op":if archive{"archive"}else{"restore"},"id":target}));
+                self.sheet = Panel::History;
+            }
+            Intent::More => {
+                if let Some(before) = self.book.edit().before {
+                    self.request(json!({"op":"older","before":before,"id":id}))
+                }
+            }
+            Intent::Show(page) => {
+                self.book.edit().show(page);
+                self.sheet = Panel::None;
+                self.preview = ScrollHandle::new();
+                self.focus(w, cx)
+            }
+            Intent::Results => {
+                let page = self.book.edit();
+                if page.visible {
+                    page.close()
+                } else if let Some(result) = page
+                    .page
+                    .clone()
+                    .or_else(|| page.rows.iter().rev().find_map(|r| r.page(true)))
+                {
+                    page.show(result)
+                }
+                self.sheet = Panel::None;
+                self.focus(w, cx)
+            }
+            Intent::Pin => {
+                let page = self.book.edit();
+                page.pinned = !page.pinned;
+                self.focus(w, cx);
+            }
+            Intent::Close => {
+                self.dragging = false;
+                if self.sheet != Panel::None {
+                    self.sheet = Panel::None
+                } else {
+                    self.book.edit().close()
+                }
+                self.focus(w, cx)
+            }
+            Intent::Copy(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                let at = Instant::now();
+                self.copied = Some(at);
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1300))
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.copied == Some(at) {
+                            this.copied = None;
+                            cx.notify()
+                        }
+                    });
+                })
+                .detach();
+                self.focus(w, cx);
+            }
+            Intent::Save => {
+                if let Some(p) = self.book.current().and_then(|s| s.page.as_ref()) {
+                    self.editor.save(&p.body)
+                }
+            }
+            Intent::Attach => self.editor.attach(),
+            Intent::Choose(m) => {
+                if id.is_empty() {
+                    self.book.selected = Some(m)
+                } else {
+                    self.request(json!({"op":"choose","id":id,"model":m}))
+                }
+                self.sheet = Panel::None;
+                self.focus(w, cx)
+            }
+            Intent::Send => {
+                if self.pending.is_some() || !self.connected || self.offline {
+                    return;
+                }
+                let text = self.editor.read().text;
+                if self.book.edit().busy {
+                    self.request(json!({"op":"stop","id":id}));
+                } else if !text.trim().is_empty() {
+                    if self.book.selected.is_none() {
+                        self.error = Some("请先选择模型");
+                        cx.notify();
+                        return;
+                    }
+                    self.submitted = Some(text.clone());
+                    self.book.edit().new_turn();
+                    self.sheet = Panel::None;
+                    self.request(
+                        json!({"op":"send","id":id,"text":text,"model":self.book.selected}),
+                    );
+                }
+                self.focus(w, cx)
+            }
+        }
+        cx.notify()
     }
 }
-
-impl Render for Pilot {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = match self.mode {
-            1 => false,
-            2 => true,
-            _ => self.theme.unwrap_or(matches!(
-                window.appearance(),
-                WindowAppearance::Dark | WindowAppearance::VibrantDark
-            )),
-        };
-        let p = self.design.palette(dark);
-        let m = &self.design.metrics;
-        let color = |s: &str| rgb(u32::from_str_radix(s, 16).unwrap());
-        let hover = color(&p.hover);
-        let button = |id: &'static str| {
-            div()
-                .id(id)
-                .role(Role::Button)
-                .aria_label(id)
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(px(m.control))
-                .px(px(m.gap))
-                .flex_none()
-                .border(px(m.ring))
-                .border_color(gpui::transparent_black())
-                .rounded(px(m.radius))
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover))
-                .child(id)
-        };
-        let mut bar = div()
-            .id("tools")
-            .role(Role::Toolbar)
-            .aria_label("视图操作")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(m.unit))
-            .pl(px(92.))
-            .pr(px(m.gap))
-            .h(px(m.bar))
-            .bg(color(&p.canvas))
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .window_control_area(gpui::WindowControlArea::Drag),
-            );
-        if self.open {
-            bar = bar
-                .on_key_down(cx.listener(Self::keys))
-                .on_mouse_down_out(cx.listener(|this, _, w, cx| this.run(0, w, cx)));
-            for (i, label) in COMMANDS.iter().enumerate() {
-                let focused = self.controls[i].is_focused(window);
-                bar = bar.child(
-                    button(label)
-                        .track_focus(&self.controls[i])
-                        .aria_selected(focused)
-                        .when(focused, |b| b.bg(hover).border_color(color(&p.focus)))
-                        .on_click(cx.listener(move |this, _, w, cx| this.run(i, w, cx))),
-                );
-            }
-        } else {
-            bar = bar.child(
-                button("视图")
-                    .aria_keyshortcuts("Meta+Shift+P")
-                    .aria_expanded(false)
-                    .on_click(cx.listener(|this, _, w, cx| this.toggle(&ToggleCommands, w, cx))),
-            );
-        }
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .font_family("PingFang SC")
-            .text_size(px(m.body))
-            .line_height(px(m.line))
-            .text_color(color(&p.text))
-            .bg(color(&p.canvas))
-            .on_action(cx.listener(Self::toggle))
-            .on_action(|_: &Close, w, _| w.remove_window())
-            .on_action(|_: &Minimize, w, _| w.minimize_window())
-            .on_action(cx.listener(|this, _: &Undo, _, _| this.command(7)))
-            .on_action(cx.listener(|this, _: &Redo, _, _| this.command(8)))
-            .child(bar)
-            .child(div().flex_1().min_h_0().child(self.web.clone()))
+impl Drop for Desk {
+    fn drop(&mut self) {
+        self.save()
     }
 }
 fn main() {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
     let narrow = args.last().is_some_and(|s| s == "--narrow");
-    let mode = match args
+    let test = match args
         .iter()
         .map(String::as_str)
         .collect::<Vec<_>>()
         .as_slice()
     {
-        [] => 0,
-        ["--benchmark", "light"] | ["--benchmark", "light", "--narrow"] => 1,
-        ["--benchmark", "dark"] | ["--benchmark", "dark", "--narrow"] => 2,
-        ["--self-test"] | ["--self-test", "--narrow"] => 3,
+        [] => false,
+        ["--self-test"] | ["--self-test", "--narrow"] => true,
         _ => std::process::exit(2),
     };
     gpui_platform::application().run(move |cx: &mut App| {
-        if mode == 3 {
+        if test {
             let fonts = cx.text_system();
             let id = fonts.resolve_font(&gpui::font("PingFang SC"));
             assert!(fonts.advance(id, px(14.), '中').unwrap().width > px(0.));
@@ -366,7 +644,7 @@ fn main() {
                 window_min_size: Some(size(px(460.), px(320.))),
                 ..Default::default()
             },
-            move |window, cx| cx.new(|cx| Pilot::new(mode, window, cx)),
+            move |window, cx| cx.new(|cx| Desk::new(test, window, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);

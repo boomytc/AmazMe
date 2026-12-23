@@ -1,0 +1,122 @@
+//! Persist only local drafts and the last selection. Transcript rows, results
+//! and service credentials are deliberately absent.
+use amazme_gpui::workspace::{Book, Split};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs::{self, OpenOptions},
+    io::{self, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    root: String,
+    project: String,
+    session: String,
+    ratio: f32,
+    drafts: BTreeMap<String, (String, (usize, usize))>,
+}
+pub struct Resume {
+    path: PathBuf,
+    root: String,
+}
+impl Resume {
+    pub fn local(root: &str) -> io::Result<Self> {
+        let home = std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
+        let dir = PathBuf::from(home).join("Library/Application Support/AmazMe/Desktop");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        Ok(Self {
+            path: dir.join("workspace.json"),
+            root: root.to_owned(),
+        })
+    }
+    pub fn load(&self, book: &mut Book, split: &mut Split) -> Option<(String, String)> {
+        let saved: Saved = serde_json::from_slice(&fs::read(&self.path).ok()?).ok()?;
+        if saved.root != self.root {
+            return None;
+        }
+        split.ratio = saved.ratio.clamp(0.15, 0.85);
+        for (key, (text, range)) in saved.drafts {
+            let page = book.pages.entry(key).or_default();
+            page.draft = text;
+            page.selection = range;
+        }
+        Some((saved.project, saved.session))
+    }
+    pub fn save(&self, book: &Book, split: Split) -> io::Result<()> {
+        let saved = Saved {
+            root: self.root.clone(),
+            project: book.parent.clone(),
+            session: book.active.clone(),
+            ratio: split.ratio,
+            drafts: book
+                .pages
+                .iter()
+                .filter(|(_, s)| !s.draft.is_empty())
+                .map(|(key, s)| (key.clone(), (s.draft.clone(), s.selection)))
+                .collect(),
+        };
+        let bytes = serde_json::to_vec(&saved)?;
+        atomic_write(&self.path, &bytes)
+    }
+}
+fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let write = file
+        .write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::rename(&temp, path));
+    if write.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    write
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    #[test]
+    fn drafts_are_private_scoped_and_removed_on_send() {
+        let path = std::env::temp_dir().join(format!("amazme-draft-{}.json", std::process::id()));
+        let mut local = Resume {
+            path,
+            root: "test".into(),
+        };
+        let mut old = Book {
+            active: "session".into(),
+            parent: "project".into(),
+            ..Default::default()
+        };
+        old.edit().draft = "🙂选区".into();
+        old.edit().selection = (2, 2);
+        old.edit().fragment = "exclude".into();
+        local.save(&old, Split::default()).unwrap();
+        assert_eq!(
+            fs::metadata(&local.path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let mut book = Book::default();
+        let mut split = Split::default();
+        let (_, id) = local.load(&mut book, &mut split).unwrap();
+        book.active = id;
+        assert_eq!(book.edit().selection, (2, 2));
+        assert_eq!(book.edit().draft, "🙂选区");
+        assert!(book.edit().fragment.is_empty());
+        book.edit().draft.clear();
+        local.save(&book, split).unwrap();
+        assert!(!fs::read_to_string(&local.path).unwrap().contains("选区"));
+        local.root = "another".into();
+        assert!(local.load(&mut book, &mut split).is_none());
+        fs::remove_file(local.path).unwrap();
+    }
+}
