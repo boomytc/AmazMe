@@ -13,6 +13,8 @@ use std::{
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
+    pub rail: usize,
+    pub collapsed: bool,
     pub theme: usize,
     pub size: usize,
     pub terminal: usize,
@@ -21,6 +23,8 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            rail: 240,
+            collapsed: false,
             theme: 0,
             size: 15,
             terminal: 13,
@@ -31,6 +35,8 @@ impl Default for Preferences {
 impl Preferences {
     pub fn checked(self) -> Self {
         Self {
+            rail: self.rail.clamp(192, 420),
+            collapsed: self.collapsed,
             theme: self.theme.min(2),
             size: self.size.clamp(12, 21),
             terminal: self.terminal.clamp(10, 24),
@@ -122,6 +128,8 @@ mod tests {
     #[test]
     fn malformed_preferences_cannot_break_layout() {
         let prefs = Preferences {
+            rail: 240,
+            collapsed: false,
             theme: 100,
             size: 0,
             terminal: usize::MAX,
@@ -147,6 +155,8 @@ mod tests {
         old.edit().selection = (2, 2);
         old.edit().fragment = "exclude".into();
         local.preferences = Preferences {
+            rail: 240,
+            collapsed: false,
             theme: 2,
             size: 18,
             terminal: 20,

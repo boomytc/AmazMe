@@ -288,6 +288,45 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             desk.act(Intent::RemoveFile("草稿.png".into()), w, cx);
             require(desk.book.edit().attachments.is_empty(), "remove attachment");
         }
+        25 => {
+            desk.act(Intent::Tool(Action::Go(Pane::Terminals)), w, cx);
+            desk.notice(
+                Notice::Attached {
+                    id: "one".into(),
+                    terminal: "b".into(),
+                },
+                w,
+                cx,
+            );
+        }
+        26 => desk.notice(
+            Notice::Terminals {
+                id: "one".into(),
+                items: vec![],
+            },
+            w,
+            cx,
+        ),
+        27 => require(
+            desk.editor.focused(),
+            "closing a terminal restores keyboard shortcuts",
+        ),
+        28 => {
+            require(
+                desk.tools.pane == Pane::Search && desk.surface.focused(),
+                "command menu focus",
+            );
+            desk.surface.insert("设置");
+        }
+        29 => {
+            require(desk.suggestions().len() == 1, "filter commands");
+            desk.input(11, String::new(), w, cx);
+            desk.surface.submit();
+        }
+        30 => require(
+            desk.tools.pane == Pane::Settings,
+            "keyboard command menu selection",
+        ),
         _ => {
             println!(
                 "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX, search, terminal focus, file preview, changes, branches, attachments, queue and reconnect isolation"
@@ -300,7 +339,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
 
 pub fn start(w: &Window, cx: &mut Context<Desk>) {
     cx.spawn_in(w, async move |this, cx| {
-        for step in 0..=25 {
+        for step in 0..=31 {
             let ms = if matches!(step, 0 | 4 | 7 | 10 | 11 | 13 | 14 | 18) {
                 480
             } else {
@@ -318,6 +357,7 @@ pub fn start(w: &Window, cx: &mut Context<Desk>) {
                 9 => "enter",
                 10 => "cmd-shift-f",
                 13 => "cmd-l",
+                27 => "cmd-k",
                 _ => continue,
             };
             cx.update(|w, cx| {

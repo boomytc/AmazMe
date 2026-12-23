@@ -1,6 +1,7 @@
 mod editor;
 mod link;
 mod menu;
+mod navigation;
 mod resume;
 mod surface;
 mod tools;
@@ -37,7 +38,6 @@ enum Panel {
     #[default]
     None,
     History,
-    Archived,
     Models,
     Thinking,
     Projects,
@@ -45,6 +45,9 @@ enum Panel {
 #[derive(Clone)]
 enum Intent {
     Tool(Action),
+    Navigate(bool),
+    ArchiveList,
+    Quote(String),
     Create,
     New,
     Panel(Panel),
@@ -94,6 +97,9 @@ struct Desk {
     dragging: bool,
     slide: Slide,
     side: Slide,
+    navigation: navigation::Navigation,
+    rail_drag: bool,
+    archived: bool,
     last: Instant,
     history: ScrollHandle,
     preview: ScrollHandle,
@@ -110,12 +116,14 @@ impl Desk {
         editor.view.reserve_action::<OpenFiles>();
         editor.view.reserve_action::<InsertText>();
         editor.view.reserve_action::<NewChat>();
-        editor.view.reserve_action::<History>();
         editor.view.reserve_action::<FocusInput>();
         editor.view.reserve_action::<Results>();
         editor.view.reserve_action::<Quit>();
         let surface = surface::Surface::new(w, cx);
         for view in [&surface.view, &editor.view] {
+            view.reserve_action::<PreviousPage>();
+            view.reserve_action::<NextPage>();
+            view.reserve_action::<History>();
             view.reserve_action::<Find>();
             view.reserve_action::<Files>();
             view.reserve_action::<Settings>();
@@ -159,6 +167,9 @@ impl Desk {
             dragging: false,
             slide: Slide::default(),
             side: Slide::default(),
+            navigation: navigation::Navigation::default(),
+            rail_drag: false,
+            archived: false,
             last: Instant::now(),
             history: ScrollHandle::new(),
             preview: ScrollHandle::new(),
@@ -222,6 +233,12 @@ impl Desk {
                 self.book.active.clear();
                 self.restore();
             }
+        }
+    }
+    fn save_appearance(&mut self, cx: &mut Context<Self>) {
+        if let Some(state) = self.resume.as_mut() {
+            state.preferences = self.tools.prefs;
+            self.schedule_save(cx);
         }
     }
     fn connect(&mut self) {
@@ -340,6 +357,7 @@ impl Desk {
                         }
                     }
                 }
+                self.navigation.record(&self.book.parent, &self.book.active);
                 if let Some(link) = &self.link {
                     link.send(json!({"op":"inbox"}));
                 }
@@ -383,6 +401,9 @@ impl Desk {
                             self.restoring = None
                         }
                     }
+                    if self.pending.is_none() && self.restoring.is_none() {
+                        self.navigation.record(&self.book.parent, &self.book.active);
+                    }
                     self.schedule_save(cx);
                 }
             }
@@ -411,6 +432,9 @@ impl Desk {
             }
             Event::Model { model } => self.book.choose(Some(model)),
             Event::Selected { id } => {
+                if self.pending.as_deref() == Some("archive") {
+                    self.navigation.forget(&self.book.active);
+                }
                 self.reset_tools();
                 if self
                     .tools
@@ -524,6 +548,42 @@ impl Desk {
         let id = self.book.active.clone();
         match intent {
             Intent::Tool(action) => self.tool(action, w, cx),
+            Intent::Quote(text) => {
+                let quote = text
+                    .lines()
+                    .map(|l| format!("> {l}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.editor.insert(&format!("{quote}\n\n"));
+                self.focus(w, cx);
+            }
+            Intent::Navigate(forward) => {
+                if self.pending.is_none()
+                    && self.connected
+                    && let Some((project, target)) = self.navigation.step(forward)
+                {
+                    self.dismiss_tools();
+                    if project != self.book.parent {
+                        self.remember();
+                        self.restoring = Some((project.clone(), target));
+                        self.request(json!({"op":"project","id":project}));
+                    } else {
+                        self.act(Intent::Open(target), w, cx)
+                    }
+                }
+            }
+            Intent::ArchiveList => {
+                self.archived = !self.archived;
+                if self.archived {
+                    self.request(json!({"op":"archives"}))
+                }
+            }
+            Intent::Panel(Panel::History) if w.viewport_size().width >= px(840.) => {
+                self.tools.prefs.collapsed = !self.tools.prefs.collapsed;
+                self.sheet = Panel::None;
+                self.save_appearance(cx);
+                self.focus(w, cx)
+            }
             Intent::Create => {
                 self.sheet = Panel::None;
                 self.focus(w, cx);
@@ -542,6 +602,7 @@ impl Desk {
                 self.focus(w, cx)
             }
             Intent::New => {
+                self.dismiss_tools();
                 if id.is_empty() {
                     self.sheet = Panel::None;
                     self.focus(w, cx)
@@ -568,11 +629,9 @@ impl Desk {
                         .collect();
                     self.focus_option(self.selected_option(), w, cx);
                 }
-                if self.sheet == Panel::Archived {
-                    self.request(json!({"op":"archives"}))
-                }
             }
             Intent::Open(target) => {
+                self.dismiss_tools();
                 self.sheet = Panel::None;
                 if id != target {
                     self.request(json!({"op":"open","id":target}))
@@ -580,6 +639,7 @@ impl Desk {
                 self.focus(w, cx)
             }
             Intent::Project(project) => {
+                self.dismiss_tools();
                 self.sheet = Panel::None;
                 self.remember();
                 self.request(json!({"op":"project","id":project}));
@@ -587,7 +647,8 @@ impl Desk {
             }
             Intent::Archive(target, archive) => {
                 self.request(json!({"op":if archive{"archive"}else{"restore"},"id":target}));
-                self.sheet = Panel::History;
+                self.sheet = Panel::None;
+                self.archived = false;
             }
             Intent::More => {
                 if let Some(before) = self.book.edit().before {

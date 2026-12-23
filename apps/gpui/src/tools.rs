@@ -199,6 +199,9 @@ pub struct Tools {
     pub preview: Preview,
     pub hits: Vec<Hit>,
     pub query: String,
+    pub filter: String,
+    pub cursor: Option<usize>,
+    pub scroll: ScrollHandle,
     pub limit: usize,
     pub hidden: bool,
     pub inbox: Vec<Card>,
@@ -264,10 +267,62 @@ impl Desk {
         self.tools.dialog = Some((self.epoch, self.owner(), kind.into(), id));
         self.editor.operation(kind, value, title);
     }
+    pub fn suggestions(&self) -> Vec<(String, Intent)> {
+        let filter = self.tools.filter.to_lowercase();
+        let mut commands = vec![
+            ("新建会话".into(), Intent::New),
+            ("文件".into(), Intent::Tool(Action::Go(Pane::Files))),
+            ("设置".into(), Intent::Tool(Action::Go(Pane::Settings))),
+            ("收件箱".into(), Intent::Tool(Action::Go(Pane::Inbox))),
+            (
+                "添加模型供应商".into(),
+                Intent::Tool(Action::Go(Pane::Providers)),
+            ),
+        ];
+        if !self.book.active.is_empty() {
+            commands.extend([
+                ("终端".into(), Intent::Tool(Action::Go(Pane::Terminals))),
+                ("版本变更".into(), Intent::Tool(Action::Go(Pane::Changes))),
+                ("对话分支".into(), Intent::Tool(Action::Go(Pane::History))),
+            ]);
+        }
+        for place in &self.book.projects {
+            commands.push((place.name.clone(), Intent::Project(place.id.clone())))
+        }
+        for session in &self.book.sessions {
+            commands.push((session.name.clone(), Intent::Open(session.id.clone())))
+        }
+        commands
+            .into_iter()
+            .filter(|(label, _)| label.to_lowercase().contains(&filter))
+            .collect()
+    }
     pub fn input(&mut self, kind: i32, text: String, w: &mut Window, cx: &mut Context<Self>) {
         match kind {
             1 | 2 if self.tools.pane == Pane::Terminal && self.tools.connected => {
                 self.stream(json!({"op":if kind==1{"keys"}else{"paste"},"text":text}))
+            }
+            10 if self.tools.pane == Pane::Search => {
+                self.tools.filter = text.trim().to_owned();
+                self.tools.cursor = None;
+                self.tools.scroll.scroll_to_item(0);
+                if self.tools.filter != self.tools.query {
+                    self.tools.hits.clear();
+                    self.tools.query.clear();
+                }
+            }
+            11 | 12 if self.tools.pane == Pane::Search => {
+                let count = self.suggestions().len() + self.tools.hits.len();
+                if count > 0 {
+                    let index = match (self.tools.cursor, kind) {
+                        (None, 11) => 0,
+                        (None, _) => count - 1,
+                        (Some(i), 11) => (i + 1) % count,
+                        (Some(i), _) => (i + count - 1) % count,
+                    };
+                    self.tools.cursor = Some(index);
+                    self.tools.scroll.scroll_to_item(index);
+                }
             }
             3 if matches!(self.tools.pane, Pane::Search | Pane::Files) => {
                 if self.pending.is_some() {
@@ -275,6 +330,24 @@ impl Desk {
                 }
                 let query = text.trim().to_owned();
                 if self.tools.pane == Pane::Search {
+                    self.tools.filter = query.clone();
+                    if let Some(index) = self.tools.cursor.take() {
+                        let commands = self.suggestions();
+                        let action = commands
+                            .get(index)
+                            .map(|(_, intent)| intent.clone())
+                            .or_else(|| {
+                                self.tools
+                                    .hits
+                                    .get(index.saturating_sub(commands.len()))
+                                    .map(|h| Intent::Tool(Action::Jump(h.clone())))
+                            });
+                        if let Some(action) = action {
+                            self.dismiss_tools();
+                            self.act(action, w, cx);
+                            return;
+                        }
+                    }
                     self.tools.hits.clear();
                     self.tools.query = query.clone();
                     self.tools.limit = 20;
@@ -413,6 +486,7 @@ impl Desk {
                 self.stop_viewer();
                 self.tools.pane = Pane::Terminals;
                 self.tools.terms = items;
+                self.focus(w, cx);
             }
             Attached { id, terminal } if self.book.active == id => {
                 self.tools.terminal = terminal;
@@ -506,7 +580,10 @@ impl Desk {
                 match pane {
                     Pane::Files => self.tool(Folder(self.tools.folder.folder.clone()), w, cx),
                     Pane::Search => {
-                        self.surface.search("搜索会话", &self.tools.query);
+                        self.tools.filter.clear();self.tools.query.clear();self.tools.hits.clear();
+                        self.tools.cursor=None;
+                        self.tools.scroll=ScrollHandle::new();
+                        self.surface.search("搜索命令、会话和项目","");
                         self.activate_surface(w, cx)
                     }
                     Pane::History => self.request(json!({"op":"history","id":id})),
@@ -596,10 +673,7 @@ impl Desk {
         if !preferences {
             return;
         }
-        if let Some(state) = self.resume.as_mut() {
-            state.preferences = self.tools.prefs;
-            self.schedule_save(cx);
-        }
+        self.save_appearance(cx);
         self.editor
             .appearance(self.tools.prefs.theme, self.tools.prefs.size + 1);
     }

@@ -28,7 +28,7 @@ impl Desk {
         let title = match t.pane {
             Pane::None => return col(),
             Pane::Home => "工具",
-            Pane::Search => "搜索会话",
+            Pane::Search => "搜索命令和位置",
             Pane::Files => Path::new(&t.folder.folder)
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -46,7 +46,7 @@ impl Desk {
         };
         let mut bar = row()
             .gap_1()
-            .when(t.pane != Pane::Home, |b| {
+            .when(!matches!(t.pane, Pane::Home | Pane::Search), |b| {
                 b.child(
                     item("back", "‹", Back, p, cx)
                         .text_size(px(22.))
@@ -64,6 +64,9 @@ impl Desk {
             Pane::Inbox | Pane::Files | Pane::Terminals | Pane::Changes | Pane::History
         ) {
             bar = bar.child(item("refresh", "刷新", Refresh, p, cx));
+        }
+        if t.pane == Pane::Search {
+            bar = bar.child(button("dismiss-search", "关闭", Intent::Close, p, cx));
         }
         if t.pane == Pane::Terminal {
             bar = bar
@@ -151,18 +154,37 @@ impl Desk {
                         )
                         .child(item(
                             "search-btn",
-                            if search { "搜索" } else { "搜索文件" },
+                            if search {
+                                "搜索消息"
+                            } else {
+                                "搜索文件"
+                            },
                             Search,
                             p,
                             cx,
                         )),
                 );
                 if search {
+                    let commands = self.suggestions();
+                    let count = commands.len();
+                    list = list.track_scroll(&t.scroll);
+                    for (i, (label, action)) in commands.into_iter().enumerate() {
+                        list = list.child(
+                            button(("command", i), label, action, p, cx)
+                                .justify_start()
+                                .when(t.cursor == Some(i), |b| {
+                                    b.bg(color(&p.hover)).aria_selected(true)
+                                }),
+                        );
+                    }
                     for (i, hit) in t.hits.iter().enumerate() {
                         let label = format!("{}  {}", hit.name, hit.snippet);
                         list = list.child(
                             item(("hit", i), hit.name.clone(), Jump(hit.clone()), p, cx)
                                 .aria_label(label)
+                                .when(t.cursor == Some(count + i), |b| {
+                                    b.bg(color(&p.hover)).aria_selected(true)
+                                })
                                 .flex_col()
                                 .items_start()
                                 .h(px(60.))

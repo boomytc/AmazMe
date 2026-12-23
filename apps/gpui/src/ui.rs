@@ -1,3 +1,5 @@
+#[path = "chrome.rs"]
+mod chrome;
 use super::*;
 #[path = "panes.rs"]
 mod panes;
@@ -27,11 +29,7 @@ fn button(
     cx: &mut Context<Desk>,
 ) -> Stateful<Div> {
     let label = label.into();
-    let hover = if matches!(intent, Intent::Send) {
-        color(&p.secondary)
-    } else {
-        color(&p.hover)
-    };
+    let hover = color(&p.hover);
     let ring = color(&p.focus);
     let keyboard = intent.clone();
     row()
@@ -96,162 +94,6 @@ fn paragraph(text: &str) -> Div {
     body
 }
 impl Desk {
-    fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let active = self.book.sessions.iter().find(|s| s.id == self.book.active);
-        let result =
-            self.tools.pane != Pane::None || self.book.current().is_some_and(|s| s.visible);
-        let available = self.book.current().is_some_and(|s| {
-            s.page.is_some()
-                || s.rows
-                    .iter()
-                    .any(|r| r.role == "assistant" || r.role == "tool" || r.role == "file")
-        });
-        row()
-            .h(px(self.design.metrics.bar))
-            .pl(px(90.))
-            .pr_3()
-            .gap_1()
-            .child(
-                button("history", "会话", Intent::Panel(Panel::History), p, cx)
-                    .aria_expanded(self.sheet == Panel::History),
-            )
-            .child(button("new", "新建", Intent::New, p, cx))
-            .child(
-                flex()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .window_control_area(gpui::WindowControlArea::Drag)
-                    .when_some(active, |div, item| {
-                        div.child(
-                            gpui::div()
-                                .truncate()
-                                .text_color(color(&p.secondary))
-                                .child(item.name.clone()),
-                        )
-                    }),
-            )
-            .when(!self.tools.inbox.is_empty(), |bar| {
-                bar.child(button(
-                    "inbox",
-                    "请求",
-                    Intent::Tool(Action::Go(Pane::Inbox)),
-                    p,
-                    cx,
-                ))
-            })
-            .when(self.tools.pane == Pane::None, |bar| {
-                bar.child(button(
-                    "tools",
-                    "工具",
-                    Intent::Tool(Action::Go(Pane::Home)),
-                    p,
-                    cx,
-                ))
-            })
-            .when(available || result, |div| {
-                div.child(
-                    button(
-                        "workspace",
-                        if result {
-                            "收起工作区"
-                        } else {
-                            "工作区"
-                        },
-                        Intent::Results,
-                        p,
-                        cx,
-                    )
-                    .aria_expanded(result),
-                )
-            })
-    }
-    fn sidebar(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let archive = self.sheet == Panel::Archived;
-        let sessions = if archive {
-            &self.book.archives
-        } else {
-            &self.book.sessions
-        };
-        let mut list = col().id("sessions").overflow_y_scroll().flex_1().gap_1();
-        for (i, s) in sessions.iter().enumerate() {
-            let selected = self.book.active == s.id;
-            let action = if archive {
-                Intent::Archive(s.id.clone(), false)
-            } else {
-                Intent::Open(s.id.clone())
-            };
-            let label = if archive {
-                format!("恢复 {}", s.name)
-            } else {
-                s.name.clone()
-            };
-            list = list.child(
-                row()
-                    .w_full()
-                    .child(
-                        button(("session", i), label, action, p, cx)
-                            .aria_selected(selected)
-                            .justify_start()
-                            .flex_1()
-                            .min_w_0()
-                            .when(selected, |b| b.bg(color(&p.hover))),
-                    )
-                    .when(!archive && selected, |b| {
-                        b.child(
-                            button(
-                                ("archive", i),
-                                "归档",
-                                Intent::Archive(s.id.clone(), true),
-                                p,
-                                cx,
-                            )
-                            .text_color(color(&p.secondary)),
-                        )
-                    }),
-            );
-        }
-        col()
-            .size_full()
-            .gap_3()
-            .p_3()
-            .bg(color(&p.panel))
-            .child(
-                row()
-                    .child(
-                        button("recent", "最近", Intent::Panel(Panel::History), p, cx)
-                            .aria_selected(!archive)
-                            .when(!archive, |b| b.bg(color(&p.hover))),
-                    )
-                    .child(
-                        button("archived", "已归档", Intent::Panel(Panel::Archived), p, cx)
-                            .aria_selected(archive)
-                            .when(archive, |b| b.bg(color(&p.hover))),
-                    ),
-            )
-            .child(
-                button(
-                    "search",
-                    "搜索会话",
-                    Intent::Tool(Action::Go(Pane::Search)),
-                    p,
-                    cx,
-                )
-                .justify_start(),
-            )
-            .child(list)
-            .child(
-                button(
-                    "project-list",
-                    "切换项目",
-                    Intent::Panel(Panel::Projects),
-                    p,
-                    cx,
-                )
-                .justify_start(),
-            )
-    }
     fn choices(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let selected_index = self.selected_option();
         let mut options = Vec::new();
@@ -344,11 +186,12 @@ impl Desk {
             .unwrap_or_default();
         let ready = self.filled || !files.is_empty();
         let enabled = self.connected && self.pending.is_none() && (busy || ready);
-        let mut controls = row().gap_1().text_size(px(13.)).child(
-            button("attach", "＋", Intent::Attach, p, cx)
-                .aria_label("添加附件")
-                .text_size(px(20.)),
-        );
+        let attach = button("attach", "＋", Intent::Attach, p, cx)
+            .aria_label("添加附件")
+            .text_size(px(20.))
+            .px_0()
+            .w(px(24.));
+        let mut controls = row().gap_1().px_2().h(px(36.)).text_size(px(14.));
         if let Some(model) = &self.book.selected {
             controls = controls
                 .child(
@@ -380,17 +223,16 @@ impl Desk {
             .text_size(px(if busy { 14. } else { 20. }))
             .w(px(m.control))
             .px_0()
-            .rounded_full()
-            .bg(color(&p.text))
-            .text_color(color(&p.panel))
-            .when(!enabled, |b| b.opacity(0.3).cursor_default());
-        col()
+            .text_color(color(&p.focus))
+            .when(!enabled, |b| b.opacity(0.35).cursor_default());
+        let field = col()
             .flex_none()
             .w_full()
-            .p(px(m.gap))
-            .gap_2()
+            .px(px(11.))
+            .py(px(8.))
+            .gap(px(4.))
             .bg(color(&p.panel))
-            .rounded(px(2. * m.radius))
+            .rounded(px(4.))
             .border_1()
             .border_color(color(&p.stroke))
             .when(!files.is_empty(), |el| {
@@ -427,11 +269,12 @@ impl Desk {
             })
             .child(
                 div()
-                    .mx_2()
-                    .h(px(34. + (self.lines - 1) as f32 * 21.))
+                    .mx_1()
+                    .h(px(30. + (self.lines - 1) as f32 * 21.))
                     .child(self.editor.view.clone()),
             )
-            .child(controls.child(flex()).child(send))
+            .child(row().child(attach).child(flex()).child(send));
+        col().flex_none().w_full().child(field).child(controls)
     }
     fn conversation(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let mut list = col()
@@ -484,6 +327,13 @@ impl Desk {
                                         ("result", i),
                                         "在工作区打开",
                                         Intent::Show(page),
+                                        p,
+                                        cx,
+                                    ))
+                                    .child(button(
+                                        ("quote", i),
+                                        "引用",
+                                        Intent::Quote(r.text.clone()),
                                         p,
                                         cx,
                                     ))
@@ -649,9 +499,19 @@ impl Render for Desk {
         self.last = now;
         let reduced = self.tools.prefs.still || self.editor.reduced();
         let active = self.book.current();
-        let results = self.tools.pane != Pane::None || active.is_some_and(|s| s.visible);
-        let history = matches!(self.sheet, Panel::History | Panel::Archived);
-        let available = f32::from(w.viewport_size().width) - if history { 224. } else { 0. };
+        let search = self.tools.pane == Pane::Search;
+        let results =
+            !search && (self.tools.pane != Pane::None || active.is_some_and(|s| s.visible));
+        let history = self.sheet == Panel::History;
+        let whole = f32::from(w.viewport_size().width);
+        let limit = if wide {
+            navigation::rail_width(self.tools.prefs.rail as f32, whole, results)
+        } else {
+            0.
+        };
+        let expanded = limit > 48. && !self.tools.prefs.collapsed;
+        let rail = if expanded { limit } else { limit.min(48.) };
+        let available = whole - rail;
         let narrow = !wide || self.split.width(available).is_none();
         if narrow || !results {
             self.dragging = false;
@@ -662,9 +522,9 @@ impl Render for Desk {
             reduced || narrow,
         );
         let slide_side = self.side.step(
-            history,
+            expanded,
             dt.min(std::time::Duration::from_millis(34)),
-            reduced || !wide,
+            reduced || !wide || limit <= 48.,
         );
         if motion || slide_side {
             w.request_animation_frame()
@@ -685,53 +545,67 @@ impl Render for Desk {
             self.surfaces = Some((exposed, panel, background));
         }
         let short = narrow && results;
-        let center = empty && !short && !history;
-        let margin = if center {
-            ((f32::from(w.viewport_size().width)
-                - self.slide.amount * self.split.width(available).unwrap_or(0.))
-                * 0.15)
-                .clamp(16., 220.)
-        } else if wide {
-            28.
-        } else {
-            16.
-        };
-        let mut main = col().flex_1().h_full().px(px(margin)).pb_4().gap_3();
+        let center = empty && !short && (!history || wide);
+        let rail_now = limit.min(48.) + (limit - 48.).max(0.) * self.side.amount;
+        let chat_width = whole
+            - rail_now
+            - if narrow {
+                0.
+            } else {
+                self.slide.amount * (12. + self.split.width(available).unwrap_or_default())
+            };
+        let margin = navigation::inset(chat_width);
+        let start =
+            navigation::start_offset(f32::from(w.viewport_size().height) - self.design.metrics.bar);
+        let mut main = col().flex_1().h_full().px(px(margin)).pb_3().gap_2();
         let choose = matches!(
             self.sheet,
             Panel::Models | Panel::Thinking | Panel::Projects
         );
         if !wide && history {
-            main = main.child(flex().min_h_0().child(self.sidebar(p, cx)));
+            main = main.child(flex().min_h_0().child(self.sidebar(p, false, cx)));
         } else if short {
             main = main.child(flex().min_h_0().child(self.work(p, cx)));
         } else if empty {
+            let selected = self.book.projects.iter().find(|x| x.id == self.book.parent);
             main = main
-                .justify_center()
                 .items_center()
+                .pt(px(if compact { 8. } else { start }))
                 .when(!compact, |v| {
                     v.child(
                         svg()
                             .data(BRAND)
                             .text_color(color(&p.text))
                             .size(px(52.))
-                            .mb_3(),
+                            .flex_none(),
+                    )
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(18.))
+                            .line_height(px(24.))
+                            .child("你想做什么？"),
                     )
                 })
                 .child(
-                    button(
-                        "project",
-                        self.book
-                            .projects
-                            .iter()
-                            .find(|x| x.id == self.book.parent)
-                            .map(|x| x.name.clone())
-                            .unwrap_or_else(|| "选择项目".to_string()),
-                        Intent::Panel(Panel::Projects),
-                        p,
-                        cx,
-                    )
-                    .text_color(color(&p.secondary)),
+                    row()
+                        .mt(px(if compact { 0. } else { 17. }))
+                        .child(
+                            button(
+                                "project",
+                                selected
+                                    .map(|x| x.name.clone())
+                                    .unwrap_or_else(|| "不使用项目".to_owned()),
+                                Intent::Panel(Panel::Projects),
+                                p,
+                                cx,
+                            )
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("⌄"),
+                        )
+                        .when(selected.is_none(), |r| {
+                            r.child(div().text_color(color(&p.secondary)).child("直接工作"))
+                        }),
                 );
         } else {
             main = main.child(self.conversation(p, cx))
@@ -765,13 +639,15 @@ impl Render for Desk {
                 cx,
             )));
         }
-        main = main.child(self.composer(p, cx));
+        if !search {
+            main = main.child(self.composer(p, cx))
+        }
         if choose {
             let count = self.option_count();
             self.options.resize_with(count, || cx.focus_handle());
             let height = f32::from(w.viewport_size().height) - self.design.metrics.bar;
             let attachments = active.is_some_and(|s| !s.attachments.is_empty());
-            let editor = 92.
+            let editor = 120.
                 + (self.lines - 1) as f32 * 21.
                 + if attachments { 40. } else { 0. }
                 + if active.is_some_and(|s| s.busy) && (attachments || self.filled) {
@@ -780,7 +656,7 @@ impl Render for Desk {
                     0.
                 };
             let y = if center {
-                (height + editor) * 0.5 - if compact { 8. } else { 52. }
+                height - if compact { 40. } else { start + 141. }
             } else {
                 editor + 24.
             };
@@ -807,20 +683,29 @@ impl Render for Desk {
             .min_h_0()
             .w_full()
             .overflow_hidden();
-        if wide && self.side.amount > 0.001 {
-            let width = 224.;
+        if wide && rail_now > 0. {
+            let small = rail_now < 120.;
+            let width = if small { 48. } else { rail_now.max(192.) };
             body = body.child(
                 div()
                     .h_full()
                     .flex_none()
-                    .w(px(width * self.side.amount))
+                    .w(px(rail_now))
                     .overflow_hidden()
-                    .child(div().h_full().w(px(width)).child(self.sidebar(p, cx))),
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(width))
+                            .child(self.sidebar(p, small, cx)),
+                    ),
             );
+            if expanded {
+                body = body.child(self.rail_grip(p, cx))
+            }
         }
         body = body.child(main);
-        if !narrow && self.slide.amount > 0.001 {
-            let available = f32::from(w.viewport_size().width) - 224. * self.side.amount;
+        if !narrow && !search && self.slide.amount > 0.001 {
+            let available = whole - rail_now;
             let width = self.split.width(available).unwrap_or(344.);
             let stroke = color(&p.stroke);
             let hover = color(&p.hover);
@@ -878,6 +763,36 @@ impl Render for Desk {
                     ),
             );
         }
+        if search {
+            body = body.child(
+                div()
+                    .id("palette-overlay")
+                    .on_click(cx.listener(|this, _, w, cx| this.act(Intent::Close, w, cx)))
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .bg(gpui::rgba(0x00000022))
+                    .flex()
+                    .justify_center()
+                    .items_start()
+                    .pt(px(if compact { 4. } else { 42. }))
+                    .pb_4()
+                    .child(
+                        div()
+                            .id("command-search")
+                            .role(Role::Dialog)
+                            .aria_label("搜索命令和位置")
+                            .w(px((whole - 32.).min(616.)))
+                            .h_full()
+                            .max_h(px(448.))
+                            .rounded(px(12.))
+                            .shadow_lg()
+                            .occlude()
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(self.pane(p, cx)),
+                    ),
+            )
+        }
         col()
             .id("desk")
             .role(Role::Application)
@@ -907,6 +822,14 @@ impl Render for Desk {
             .on_action(
                 cx.listener(|this, _: &InsertText, w, cx| this.act(Intent::InsertText, w, cx)),
             )
+            .on_action(
+                cx.listener(|this, _: &PreviousPage, w, cx| {
+                    this.act(Intent::Navigate(false), w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &NextPage, w, cx| this.act(Intent::Navigate(true), w, cx)),
+            )
             .on_action(cx.listener(|this, _: &NewChat, w, cx| this.act(Intent::New, w, cx)))
             .on_action(cx.listener(|this, _: &History, w, cx| {
                 this.act(Intent::Panel(Panel::History), w, cx)
@@ -931,9 +854,9 @@ impl Render for Desk {
                     this.editor.undo(true)
                 }
             }))
-            .child(self.toolbar(p, cx))
+            .child(self.toolbar(p, wide && rail_now > 0., cx))
             .child(body)
-            .when(self.dragging, |root| {
+            .when(self.dragging || self.rail_drag, |root| {
                 root.child(
                     div()
                         .absolute()
@@ -942,6 +865,12 @@ impl Render for Desk {
                         .cursor_col_resize()
                         .on_mouse_move(cx.listener(
                             move |this, ev: &gpui::MouseMoveEvent, w, cx| {
+                                if this.rail_drag {
+                                    this.tools.prefs.rail =
+                                        f32::from(ev.position.x).clamp(192., 420.) as usize;
+                                    cx.notify();
+                                    return;
+                                }
                                 this.split.resize(
                                     available,
                                     f32::from(w.viewport_size().width - ev.position.x),
@@ -953,7 +882,8 @@ impl Render for Desk {
                             gpui::MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 this.dragging = false;
-                                this.schedule_save(cx);
+                                this.rail_drag = false;
+                                this.save_appearance(cx);
                                 cx.notify()
                             }),
                         ),

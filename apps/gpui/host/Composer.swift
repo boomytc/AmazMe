@@ -274,7 +274,7 @@ public func edit(
 			for child in item.value(forKey: "accessibilityChildren") as? [NSObject] ?? [] { visit(child) }
 		}
 		for child in root.accessibilityChildren() as? [NSObject] ?? [] { visit(child) }
-		return buttons.isSuperset(of: ["会话", "新建", "发送消息", "另存为", "固定", "收起工作区"])
+		return buttons.isSuperset(of: ["后退", "前进", "发送消息", "另存为", "固定", "收起工作区"])
 	case 15: view.chooseFiles()
 	case 14:
 		view.drawsBackground = true

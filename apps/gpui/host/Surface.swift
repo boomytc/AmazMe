@@ -16,7 +16,15 @@ private final class SurfaceText: NSTextView {
 	var report: Report?
 	var terminal = false
 	private var confirming = false
+	override func didChangeText() {
+		super.didChangeText()
+		if !terminal, !hasMarkedText(), let report { send(report, 10, string) }
+	}
 	override func keyDown(with event: NSEvent) {
+		if !terminal, !hasMarkedText(), let report, [125, 126].contains(event.keyCode) {
+			send(report, event.keyCode == 125 ? 11 : 12)
+			return
+		}
 		confirming = hasMarkedText()
 		defer { confirming = false }
 		guard terminal, !confirming, let report else {
