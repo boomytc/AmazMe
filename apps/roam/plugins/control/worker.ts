@@ -159,10 +159,15 @@ function applyTool(session: SessionId) {
 			`\`restartNeeded\`: the files of Pi's own code that changed, which only a restart loads: ${RESTART_TOOL}, ` +
 			"which first checks that the checkout is installed and built (`npm ci --ignore-scripts`, `npm run build`)). " +
 			'An apply that reloads the control plugin\'s own server code may answer only `{ kind: "replaced" }`: the ' +
-			"object answering it was replaced; check the Plugins page for the latest record and pending changes. Needs " +
-			"Work on This device.",
+			"object answering it was replaced; check the Plugins page for the latest record and pending changes. " +
+			"Pending installs are listed in installNeeded. Check list and errors after publishing web changes. Do not claim completion while an install, restart or page error remains. Needs Work on This device.",
 		parameters: obj({}),
 		structuredOutputSchema: ApplyToolAnswer,
+		// Script calls retain their subject, but drop transient tool details once the script ends.
+		subject: (_args, outcome) => {
+			const report = outcome?.details;
+			return report && typeof report === "object" && !Array.isArray(report) ? report : {};
+		},
 		execute: async (_args, _api, context) => {
 			const applied = await chord(
 				async (ctx) => (await ctx.get(AgentPlugins, { session })).apply({}, ctx),
@@ -176,6 +181,7 @@ function applyTool(session: SessionId) {
 			if (applied === undefined)
 				return {
 					...answered<ApplyToolAnswer>({ kind: "replaced" }),
+					details: { action: "recheck", seq: null, paths: [] },
 					output: [{ type: "text" as const, text: REPLACED }],
 				};
 			// A plugin failing or the apply stopped is an error result with the record still its value (a script's call
@@ -183,6 +189,17 @@ function applyTool(session: SessionId) {
 			return {
 				...answered<ApplyToolAnswer>({ kind: "applied", ...applied }),
 				output: [{ type: "text" as const, text: appliedText(applied) }],
+				details: {
+					seq: applied.record.seq,
+					paths: applied.paths ?? [],
+					action: applied.installNeeded?.length
+						? "install"
+						: applied.record.restartNeeded.length
+							? "restart"
+							: applied.pageErrors.length
+								? "page"
+								: "ready",
+				},
 				isError: recordFailed(applied.record),
 			};
 		},
@@ -504,7 +521,8 @@ function newTool(session: SessionId) {
 			"plugin.json, a starter counter kind with a view and two tests, README, CHANGELOG, tsconfig and Biome config. " +
 			'Read the guide first: pi__docs__tools__read({ doc: "pi:writing-plugins" }) (or the file docs/writing-plugins.md in ' +
 			"Pi Roam's folder). Then in a shell there: npm install --ignore-scripts, npm run format, npm run check, npm test, " +
-			"npm run test:page. " +
+			"npm run test:page. For UI extensions read pi:ui-extension-points, reuse the built-in controls and theme, " +
+			"preserve BuiltIn slots, clean removed starter exports and tests, and run plugin check before applying. " +
 			"`folder` is a full path or ~/…, new and outside every plugin root; `name` dot-separated kebab-case parts " +
 			'(acme.reading-list). Answers `{ kind: "made", folder, files, install, lines, failed }`: the folder always, ' +
 			"the install as the plugin sources answered it (an error result when it failed or isn't known). Needs Work " +
@@ -547,10 +565,13 @@ function newTool(session: SessionId) {
  * An apply's text for the model and the card: what it applied, the record's lines, then the plugins it touched with
  * page errors.
  */
-function appliedText({ plugins, record, pageErrors }: AgentApplied): string {
+function appliedText({ plugins, record, pageErrors, installNeeded }: AgentApplied): string {
 	const count = plugins.length === 1 ? "1 plugin" : `${plugins.length} plugins`;
 	const errors = appliedPageErrorsLine(pageErrors);
 	return [
+		...(installNeeded?.length
+			? [`Pending installation: ${installNeeded.join(", ")}. Check the Plugins page before claiming completion.`]
+			: []),
 		plugins.length === 0 ? "Applied: nothing changed" : `Applied: ${count} (${plugins.join(", ")})`,
 		...applyAnswer(record, RESTART_TOOL).lines,
 		...(errors === undefined ? [] : [errors]),

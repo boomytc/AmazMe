@@ -20,7 +20,7 @@ import { agentsHoldWork } from "./contract.server.ts";
 import { messages } from "./messages.ts";
 import { makeAndInstall } from "./new-plugin.ts";
 import { agentPageErrors, appliedPageErrors } from "./page-errors.ts";
-import { pluginList, switchedAnswer } from "./plugin-list.ts";
+import { now, pluginList, switchedAnswer } from "./plugin-list.ts";
 import { namedBy } from "./plugin-names.ts";
 import { restartSupervised } from "./restart.ts";
 import { SourcesObject } from "./sources-object.ts";
@@ -60,8 +60,12 @@ export function serveAgentPlugins(host: FacetHost<PiRoamPrincipal>): void {
 					const applied = await runtime.value.apply(ctx);
 					const named = namedBy(runtime.value.plugins.rows(), before);
 					const touched = pluginsOf(applied);
+					// A package-only change can need an install without reloading any facet.
+					const pending = (await now(runtime.value.plugins.marks, ctx)).install;
 					return {
 						plugins: touched.map(named),
+						paths: [...new Set([...touched, ...pending])],
+						...(pending.length ? { installNeeded: pending.map(named) } : {}),
 						record: applied.record,
 						pageErrors: await appliedPageErrors(runtime.value, touched, named, ctx),
 					};

@@ -134,11 +134,18 @@ async function applyStatus(): Promise<string | undefined> {
 }
 
 /** The last script's call of tool `name`, as its result lists it: how it ended. */
-async function lastCall(name: string): Promise<{ status: string } | undefined> {
+async function lastCall(
+	name: string,
+): Promise<{ status: string; subject?: { seq: number; paths: string[]; action: string } } | undefined> {
 	const root = (await (await h.harness(context)).durable.conversation(ROOT_CONVERSATION_ID, context))!;
 	const result = (await root.context(context)).messages.filter((message) => message.role === "toolResult").at(-1);
 	// Code mode's result lists its script's calls in its details (the transcript's cards read them alike).
-	const calls = (result?.details as { calls?: { name: string; status: string }[] } | undefined)?.calls ?? [];
+	const calls =
+		(
+			result?.details as
+				| { calls?: { name: string; status: string; subject?: { seq: number; paths: string[]; action: string } }[] }
+				| undefined
+		)?.calls ?? [];
 	return calls.findLast((call) => call.name === name);
 }
 
@@ -200,6 +207,19 @@ describe("the agents' apply, restart and config", () => {
 		assert.ok(applied.kind === "applied" && applied.plugins.includes("edited (edited)"), JSON.stringify(applied));
 		assert.deepEqual(applied.record.restartNeeded, []);
 		assert.equal(await applyStatus(), "ok", "an apply that failed nowhere is no error");
+		const report = (await lastCall("pi__control__plugins__apply"))?.subject;
+		assert.equal(report?.seq, applied.record.seq);
+		assert.ok(report?.paths.includes("edited"));
+		assert.equal(report.action, "ready");
+		const pkg = join(t.userRoot, "edited", "package.json");
+		await writeFile(pkg, JSON.stringify({ exports: { "./contract": "./contract.ts" } }));
+		try {
+			const blocked = (await script(`return await tools.pi__control__plugins__apply({}).then(
+				() => ({error:"unexpected success"}), e => ({error:e.message}));`)) as { error: string };
+			assert.match(blocked.error, /contract\.ts/);
+		} finally {
+			await rm(pkg);
+		}
 		await edit(SERVER_BROKEN);
 		const failed = (await script(`
 			const { record } = await tools.pi__control__plugins__apply({});

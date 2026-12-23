@@ -47,7 +47,13 @@ export type AppliedPageErrors = Static<typeof AppliedPageErrors>;
  * base was compared), and of the plugins it touched those with errors pages hit at its answer (`pageErrors`: none
  * for an apply that published their scripts anew, which clears them; the pages load the new scripts after it).
  */
-export const APPLIED = { plugins: arr(str()), record: ApplyRecord, pageErrors: AppliedPageErrors };
+export const APPLIED = {
+	plugins: arr(str()),
+	record: ApplyRecord,
+	pageErrors: AppliedPageErrors,
+	paths: opt(arr(str())),
+	installNeeded: opt(arr(str())),
+};
 
 /** An apply as the agents get it (see `APPLIED`). */
 export const AgentApplied = obj(APPLIED);

@@ -15,6 +15,8 @@ import {
 	RestartAltIcon,
 	ShapesIcon,
 	UploadFileIcon,
+	useHeld,
+	useMe,
 	useMessages,
 	useMessageText,
 } from "@earendil-works/pi-roam/v1/web";
@@ -22,6 +24,7 @@ import { PluginsApp } from "@earendil-works/pi-roam/v1/web/chrome";
 import type { CardCall, ItemCall, Label, ToolCard } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ComponentType, useMemo } from "react";
 import styles from "./cards.module.css";
+import { ControlPlugins } from "./contract.ts";
 import { messages } from "./messages.ts";
 
 /** The apply's card: applying, applied, or failed with what failed. */
@@ -270,7 +273,9 @@ function configWords(call: CardCall): MessageData {
 
 /** An apply's words: applying, applied, or failed. */
 function applyWords(call: CardCall): MessageData {
-	return messages.message(failed(call) ? "cardApplyFailed" : call.status === "done" ? "cardApplied" : "cardApplying");
+	if (failed(call)) return messages.message("cardApplyFailed");
+	if (call.status !== "done") return messages.message("cardApplying");
+	return messages.message(applyLabel(call.subject?.action) ?? "cardApplied");
 }
 
 /** A restart's words: restarting, restarted, or failed. */
@@ -292,11 +297,13 @@ function failed(call: CardCall): boolean {
 function ControlItem({
 	call,
 	icon: Icon,
+	target = PLUGINS_PAGE,
 	title,
 	state,
 }: {
 	readonly call: ItemCall;
 	readonly icon: ComponentType;
+	readonly target?: string;
 	readonly title: string;
 	readonly state: string;
 }) {
@@ -313,15 +320,13 @@ function ControlItem({
 				<Icon />
 			</FileCard.Icon>
 			{/* A press anywhere on the card opens the Plugins page, as on a shown thing's card. */}
-			<FileCard.Title render={<button onClick={() => navigate(PLUGINS_PAGE)} type="button" />}>
-				{title}
-			</FileCard.Title>
+			<FileCard.Title render={<button onClick={() => navigate(target)} type="button" />}>{title}</FileCard.Title>
 			<FileCard.Description>{description}</FileCard.Description>
 			<FileCard.Actions>
 				<Tooltip.Root>
 					<Tooltip.Trigger
 						render={
-							<IconButton aria-label={label} hierarchy="tertiary" onClick={() => navigate(PLUGINS_PAGE)}>
+							<IconButton aria-label={label} hierarchy="tertiary" onClick={() => navigate(target)}>
 								<OpenInFullIcon />
 							</IconButton>
 						}
@@ -340,10 +345,62 @@ function ControlItem({
 /** The owner's Plugins page (the chrome's Plugins app). */
 const PLUGINS_PAGE = homePath([], PluginsApp);
 
+function applyLabel(action: unknown) {
+	switch (action) {
+		case "install":
+			return "itemNeedsInstall";
+		case "restart":
+			return "itemNeedsRestart";
+		case "page":
+			return "itemPageError";
+		case "failed":
+			return "itemFailed";
+		case "recheck":
+			return "itemCheck";
+		default:
+			return undefined;
+	}
+}
+
 /** An apply's item: the plugin changes, applied. */
 function ApplyItem({ call }: { readonly call: ItemCall }) {
 	const { t } = useMessages(messages);
-	return <ControlItem call={call} icon={UploadFileIcon} title={t("itemPluginChanges")} state={t("itemApplied")} />;
+	const data = call.details ?? call.subject;
+	const me = useMe();
+	const report = data && typeof data === "object" && "seq" in data && "paths" in data ? data : undefined;
+	const live = useHeld(ControlPlugins, me?.kind === "person" && me.owner && report ? {} : undefined, [
+		"lastApply",
+		"plugins",
+		"failing",
+		"pageErrors",
+		"marks",
+	]);
+	let action = data && typeof data === "object" && "action" in data ? data.action : undefined;
+	const paths = Array.isArray(report?.paths) ? report.paths : [];
+	const row =
+		live.kind === "ready" && paths.length === 1
+			? live.held.data.plugins.rows.find((entry) => entry.plugin === paths[0] && entry.state.kind !== "shadowed")
+			: undefined;
+	const name = row?.manifest?.name;
+	const target = name ? homePath(["plugin", name], PluginsApp) : PLUGINS_PAGE;
+	if (report && live.kind === "ready" && live.held.data.lastApply?.seq === report.seq) {
+		const { pageErrors, marks, failing } = live.held.data;
+		action = live.held.data.lastApply.restartNeeded.length ? "restart" : "ready";
+		if (marks.install.some((plugin) => paths.includes(plugin))) action = "install";
+		else if (failing.rows.some((failure) => paths.includes(failure.plugin))) action = "failed";
+		else if (pageErrors.rows.some((error) => error.plugin !== null && paths.includes(error.plugin))) action = "page";
+		else if (marks.dirty.some((plugin) => paths.includes(plugin))) action = "recheck";
+	}
+	const state = t(applyLabel(action) ?? "itemApplied");
+	return (
+		<ControlItem
+			call={call}
+			icon={UploadFileIcon}
+			target={target}
+			title={row?.manifest?.title ?? t("itemPluginChanges")}
+			state={state}
+		/>
+	);
 }
 
 /** A restart's item: the server, restarted. */

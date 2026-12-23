@@ -32,6 +32,33 @@ export default defineFacet((_host, self) => {
 });
 ```
 
+**Extend a session footer.** Keep the built-in layout and its pieces. A compact control beside the pickers inherits
+the theme and keyboard behavior. Let the host wrap the details in a split pane. Check both widths and use the
+plugin's messages for translated labels. The new-session screen has a separate composer.
+
+```tsx
+import { Button } from "@earendil-works/elanor-react";
+import { defineFacet } from "@earendil-works/pi-roam/v1";
+import { Components, componentOf } from "@earendil-works/pi-roam/v1/web";
+import { ComposerFooterView, type ComposerFooterViewProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import { useState } from "react";
+
+export default defineFacet((_host, self) => {
+	self.contribute(Components, [componentOf(ComposerFooterView, Footer, { replaces: true })]);
+});
+
+function Footer(props: ComposerFooterViewProps) {
+	const [visible, setVisible] = useState(true);
+	const { BuiltIn } = props;
+	return <BuiltIn {...props} figures={visible ? props.figures : null} pickers={<>
+		{props.pickers}
+		<Button density="compact" hierarchy="tertiary" type="button" onClick={() => setVisible(v => !v)}>
+			{visible ? "Hide stats" : "Show stats"}
+		</Button>
+	</>} />;
+}
+```
+
 **Add at a place.** A place registry (`CodingRailSections`, `SessionParts`, `ComposerParts`, `HomeParts`, `ProfileRows`,
 `PiSettings`, `MachineSettingsParts`, `PublicAddressParts`, `ShareParts`, or the helper that contributes to it: `composerPart`,
 `sidePart`, `homePart`, `profileRow`) takes each facet's entries, composed in plugin order:
