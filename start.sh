@@ -76,6 +76,31 @@ build_mac_app() {
 	)
 }
 
+cmd_gpui() {
+	local action="${1:-run}"
+	if (( $# > 1 )); then return 2; fi
+	case "$action" in
+		check|bench|build) "$ROOT_DIR/apps/gpui/pilot.sh" "$action"; return ;;
+		run|--build) ;;
+		*) echo "Usage: ./start.sh gpui [--build|build|check|bench]" >&2; return 2 ;;
+	esac
+	ensure_node
+	if [[ "$AMAZME_PORT" == 8799 ]]; then
+		echo "Port 8799 is reserved for Pi Roam." >&2
+		return 2
+	fi
+	local app="$ROOT_DIR/apps/gpui/build/AmazMe GPUI.app"
+	if [[ ! -d "$app" || "$action" == --build ]]; then
+		"$ROOT_DIR/apps/gpui/pilot.sh" build
+	fi
+	if [[ -n "$AMAZME_PORT_SET" ]]; then
+		run_roam start --port "$AMAZME_PORT" >/dev/null
+	else
+		run_roam start >/dev/null
+	fi
+	open "$app"
+}
+
 cmd_run() {
 	local force_build=0
 	for arg in "$@"; do
@@ -156,7 +181,7 @@ cmd_stop() {
 
 	# Quit only AmazMe desktop apps that are actually running (never touch Pi Roam.app or launch a stopped app).
 	local app_was_running=0
-	for app_name in "AmazMe Dev" "AmazMe"; do
+	for app_name in "AmazMe GPUI" "AmazMe Dev" "AmazMe"; do
 		if pgrep -x "$app_name" >/dev/null 2>&1; then
 			app_was_running=1
 			osascript -e "tell application \"$app_name\" to quit" >/dev/null 2>&1 || true
@@ -197,6 +222,7 @@ cmd_status() {
 	else
 		echo "Desktop: stopped"
 	fi
+	if pgrep -x "AmazMe GPUI" >/dev/null 2>&1; then echo "Pilot:   AmazMe GPUI running"; fi
 	echo "Server:"
 	run_roam status || true
 	echo "Port ${AMAZME_PORT}:"
@@ -209,6 +235,7 @@ Usage: ./start.sh [command] [options]
 
 Commands:
   run [--build]   Ensure Node >= 26.15.1, start AmazMe server (port 8899), build AmazMe Dev.app if missing (or --build), and launch it (default)
+  gpui [--build|build|check|bench]  Run, build, verify or benchmark the independent macOS pilot
   server [--pi name] [start|status|stop]   Manage a single AmazMe server without opening the app
   dev             Run AmazMe server in the foreground on port 8899
   build           Build workspace packages, apps/roam, and AmazMe Dev.app
@@ -223,6 +250,7 @@ cmd="${1:-run}"
 if (( $# > 0 )); then shift; fi
 
 case "$cmd" in
+	gpui) cmd_gpui "$@" ;;
 	run) cmd_run "$@" ;;
 	dev) cmd_dev "$@" ;;
 	server) cmd_server "$@" ;;
