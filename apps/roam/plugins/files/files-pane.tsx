@@ -45,7 +45,7 @@ import { type SidePartProps, useSessionSide } from "@earendil-works/pi-roam/v1/w
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Failure, HeldPart, Spot } from "./answer.tsx";
 import type { FileEntry, FilesReach, HomeRead } from "./contract.ts";
-import { FilePane } from "./contract.web.ts";
+import { FilePane, LocalFileItems, localFiles } from "./contract.web.ts";
 import { PaneCrumbs } from "./crumbs.tsx";
 import { useFailureText } from "./failure-text.ts";
 import styles from "./files.module.css";
@@ -57,7 +57,7 @@ import { type FilesAccess, HOME_ACCESS, useMachineFiles } from "./machine-files.
 import { messages } from "./messages.ts";
 import type { FilesSpot, FilesView } from "./spot.ts";
 import { useSpotMemory } from "./spot-memory.ts";
-import { ConversationStart, type FilesStart } from "./start.tsx";
+import { ConversationStart, type FilesStart, useHomeStart } from "./start.tsx";
 import { type Sending, useUploads } from "./uploads.ts";
 
 /** The pane for session `session`'s view of `conversation` at its route's view (none: the conversation's start). */
@@ -497,6 +497,8 @@ function DesktopSpot({
 	readonly onExpanded: (expanded: readonly string[]) => void;
 }) {
 	const root = rootOf(entry, kept);
+	const device = useHomeStart(workspace);
+	const native = folders === undefined && device.kind === "at" ? localFiles(machine, device.machine) : undefined;
 	const top = topOf(folders, root);
 	useEffect(() => onRoot(root), [root, onRoot]);
 	return (
@@ -504,11 +506,13 @@ function DesktopSpot({
 			<div className={styles.head}>
 				<PaneCrumbs folder={root} home={home} onGo={go} top={top} />
 				<FolderMenu density="default" folder={root} name={root} onUpload={sending?.onUpload}>
+					<LocalFileItems host={native} path={root} folder />
 					<StartItem onStart={onStart} />
 					<ShowHiddenItem />
 				</FolderMenu>
 			</div>
 			<FilesTree
+				native={native}
 				current={entry.kind === "directory" ? opened : entry.path}
 				expanded={expanded}
 				key={root}

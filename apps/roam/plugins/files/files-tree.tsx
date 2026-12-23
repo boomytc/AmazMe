@@ -15,10 +15,11 @@
 // folder again (`refresh`).
 
 import { FileTree, IconButton, type IconButtonDensity, Text } from "@earendil-works/elanor-react";
-import { appendedPath, pathBelow, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { appendedPath, parentPath, pathBelow, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import type { MachineId } from "@earendil-works/pi-roam/v1/environments";
 import { mentionPart } from "@earendil-works/pi-roam/v1/mentions";
 import {
+	ContextMenu,
 	FolderIcon,
 	LinkIcon,
 	Menu,
@@ -29,11 +30,21 @@ import {
 	usePopup,
 } from "@earendil-works/pi-roam/v1/web";
 import { dragMentions } from "@earendil-works/pi-roam/v1/web/mentions";
-import { createContext, type DragEvent, type ReactNode, use, useCallback, useMemo, useState } from "react";
+import {
+	type ClipboardEvent,
+	createContext,
+	type DragEvent,
+	type ReactNode,
+	use,
+	useCallback,
+	useMemo,
+	useState,
+} from "react";
 import type { FileEntry } from "./contract.ts";
 import { FileMention } from "./file-mention.ts";
 import styles from "./files.module.css";
 import { type ListingCalls, type Shown, useListings } from "./folders.ts";
+import { fileInteractions, LocalFileItems, type LocalFiles } from "./local-files.ts";
 import { messages } from "./messages.ts";
 import { type UploadActions, UploadCard } from "./upload-card.tsx";
 import type { Sending, Upload, UploadState } from "./uploads.ts";
@@ -67,6 +78,7 @@ type TreeNode =
 
 /** The tree rooted at folder `root` of machine `machine` from `workspace` (see the file's head). */
 export function FilesTree({
+	native,
 	workspace,
 	machine,
 	root,
@@ -79,6 +91,7 @@ export function FilesTree({
 }: {
 	readonly workspace: WorkspaceId;
 	readonly machine: MachineId;
+	native?: LocalFiles | undefined;
 	readonly root: string;
 	/** None: nothing uploads here (no folder menu, no drop). */
 	readonly sending: Sending | undefined;
@@ -138,6 +151,21 @@ export function FilesTree({
 		},
 		[onFiles],
 	);
+	const paste = useCallback(
+		(folder: string) => (event: ClipboardEvent) => {
+			if (
+				!onFiles ||
+				event.target !== event.currentTarget ||
+				event.defaultPrevented ||
+				!event.clipboardData.files.length
+			)
+				return;
+			event.preventDefault();
+			event.stopPropagation();
+			onFiles([...event.clipboardData.files], folder);
+		},
+		[onFiles],
+	);
 	const drag = useCallback(
 		(entry: FileEntry) => (event: DragEvent) => {
 			const label = entry.kind === "directory" ? `${entry.name}/` : entry.name;
@@ -150,21 +178,26 @@ export function FilesTree({
 	const row = useCallback(
 		({ node }: { readonly node: TreeNode }) => (
 			<Row
+				native={native}
 				actions={actions}
 				node={node}
 				onDragOver={dragging}
 				onDragStart={drag}
 				onDrop={dropped}
+				onPaste={paste}
 				onKeep={onKeep}
 				onOpen={onOpen}
 				onUpload={onUpload}
 				over={over}
 			/>
 		),
-		[actions, dragging, drag, dropped, onOpen, onKeep, onUpload, over],
+		[actions, dragging, drag, dropped, paste, onOpen, onKeep, onUpload, over, native],
 	);
 	const rootView = shown[0]?.view;
-	return (
+	const context = usePopup();
+	const copy = useAction();
+	const [target, setTarget] = useState<{ path: string; folder: boolean }>();
+	const tree = (
 		<section
 			aria-label={t("folder")}
 			className={styles.tree}
@@ -193,6 +226,34 @@ export function FilesTree({
 				</FileTree.Root>
 			</UploadStates>
 		</section>
+	);
+	if (!native) return tree;
+	const path = target?.path ?? root;
+	return (
+		<ContextMenu.Root popup={context}>
+			<ContextMenu.Trigger
+				render={tree}
+				onContextMenuCapture={(event) => {
+					const row =
+						event.target instanceof Element ? event.target.closest<HTMLElement>("[data-files-local]") : null;
+					setTarget(
+						row?.dataset.filesLocal
+							? { path: row.dataset.filesLocal, folder: row.dataset.entryKind !== "file" }
+							: undefined,
+					);
+				}}
+			/>
+			<ContextMenu.Portal>
+				<ContextMenu.Positioner>
+					<ContextMenu.Popup data-files-context-menu="">
+						<LocalFileItems context host={native} path={path} folder={target?.folder ?? true} />
+						<ContextMenu.Item onClick={() => copy.run(() => navigator.clipboard.writeText(path))}>
+							{t("copyPath")}
+						</ContextMenu.Item>
+					</ContextMenu.Popup>
+				</ContextMenu.Positioner>
+			</ContextMenu.Portal>
+		</ContextMenu.Root>
 	);
 }
 
@@ -287,6 +348,7 @@ function childrenOf(
 
 /** One row of the tree (see `TreeNode`). */
 function Row({
+	native,
 	node,
 	over,
 	actions,
@@ -296,28 +358,41 @@ function Row({
 	onDragStart,
 	onDragOver,
 	onDrop,
+	onPaste,
 }: {
 	readonly node: TreeNode;
 	readonly over: string | null;
+	native: LocalFiles | undefined;
 	/** None: no upload shows (a reader who may not upload). */
 	readonly actions: UploadActions | undefined;
 	readonly onOpen: (entry: FileEntry) => void;
 	readonly onKeep: (entry: FileEntry) => void;
-	/** None: no folder menu (it holds "Upload here…" alone). */
+	/** None where this folder does not accept uploads. */
 	readonly onUpload: ((folder: string) => void) | undefined;
 	/** Puts the entry's mention on a drag starting from its row. */
 	readonly onDragStart: (entry: FileEntry) => (event: DragEvent) => void;
 	readonly onDragOver: (folder: string) => (event: DragEvent) => void;
 	readonly onDrop: (folder: string) => (event: DragEvent) => void;
+	readonly onPaste: (folder: string) => (event: ClipboardEvent) => void;
 }) {
 	switch (node.kind) {
 		case "entry": {
 			const { entry } = node;
+			// A file row belongs to its containing folder, even deep inside the expanded tree.
+			const folder = entry.kind === "directory" ? entry.path : parentPath(entry.path);
+			const transfers =
+				folder === undefined
+					? {}
+					: { onDragOver: onDragOver(folder), onDrop: onDrop(folder), onPaste: onPaste(folder) };
 			if (entry.kind !== "directory")
 				return (
 					<FileTree.Item
 						data-files-entry={entry.name}
+						data-files-local={native ? entry.path : undefined}
+						data-entry-kind={entry.kind}
 						draggable
+						{...transfers}
+						{...fileInteractions(native, entry.path, entry.kind === "file")}
 						onClick={() => onOpen(entry)}
 						onDoubleClick={() => onKeep(entry)}
 						onDragStart={onDragStart(entry)}
@@ -329,17 +404,21 @@ function Row({
 			return (
 				<FileTree.Item
 					className={styles.folderRow}
+					{...fileInteractions(native, entry.path, false)}
 					data-files-drop-over={over === entry.path ? "" : undefined}
 					data-files-entry={entry.name}
+					data-files-local={native ? entry.path : undefined}
+					data-entry-kind={entry.kind}
 					draggable
-					onDragOver={onDragOver(entry.path)}
+					{...transfers}
 					onDragStart={onDragStart(entry)}
-					onDrop={onDrop(entry.path)}
 				>
 					<FileTree.ItemIcon />
 					<FileTree.ItemLabel className={styles.treeName}>{entry.name}</FileTree.ItemLabel>
-					{onUpload === undefined ? null : (
-						<FolderMenu folder={entry.path} name={entry.name} onUpload={onUpload} />
+					{onUpload === undefined && !native ? null : (
+						<FolderMenu folder={entry.path} name={entry.name} onUpload={onUpload}>
+							<LocalFileItems host={native} path={entry.path} folder />
+						</FolderMenu>
 					)}
 				</FileTree.Item>
 			);

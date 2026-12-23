@@ -10,12 +10,13 @@ import { lastName, type SessionId } from "@earendil-works/pi-roam/v1";
 import { useMessages } from "@earendil-works/pi-roam/v1/web";
 import { type SidePartProps, useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { HeldPart, Spot } from "./answer.tsx";
-import { FilesPane } from "./contract.web.ts";
+import { FilesPane, localFiles } from "./contract.web.ts";
 import { FileView, LoadingFile } from "./file-view.tsx";
 import styles from "./files.module.css";
-import { NO_READ, useMachineFiles } from "./machine-files.ts";
+import { ACCESS, useMachineFiles } from "./machine-files.ts";
 import { messages } from "./messages.ts";
 import type { FilesSpot } from "./spot.ts";
+import { useHomeStart } from "./start.tsx";
 
 /** The File pane of session `session` at its route's spot. */
 export function FilePaneView({ session, route }: SidePartProps<FilesSpot | undefined>) {
@@ -34,8 +35,13 @@ export function FilePaneView({ session, route }: SidePartProps<FilesSpot | undef
 /** File `spot` of session `session`. */
 function SessionFile({ session, spot }: { readonly session: SessionId; readonly spot: FilesSpot }) {
 	const { t } = useMessages(messages);
-	const hold = useMachineFiles(session, spot.machine, NO_READ);
+	const hold = useMachineFiles(session, spot.machine, ACCESS);
 	const side = useSessionSide();
+	const home = useHomeStart(session);
+	const native =
+		hold.kind === "ready" && hold.held.data.access.kind === "use" && home.kind === "at"
+			? localFiles(spot.machine, home.machine)
+			: undefined;
 	// The file's frame and foot while it loads: the pane keeps its shape from the first frame on.
 	const loading = <LoadingFile name={lastName(spot.path)} />;
 	return (
@@ -58,7 +64,7 @@ function SessionFile({ session, spot }: { readonly session: SessionId; readonly 
 									)}
 								</div>
 							) : (
-								<FileView entry={entry} files={held.plain} machine={spot.machine} />
+								<FileView native={native} entry={entry} files={held.plain} machine={spot.machine} />
 							)
 						}
 					</Spot>

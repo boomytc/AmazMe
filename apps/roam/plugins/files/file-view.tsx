@@ -26,7 +26,7 @@ import { type ComponentProps, type RefObject, useEffect, useLayoutEffect, useRef
 import { AskedLines } from "./asked-line.ts";
 import type { FileEntry } from "./contract.ts";
 import { FileTypes } from "./contract.ts";
-import { FilesPane, type FileViewer } from "./contract.web.ts";
+import { FilesPane, type FileViewer, LocalFileItems, type LocalFiles } from "./contract.web.ts";
 import { FileButton } from "./file-button.tsx";
 import { fileKey } from "./file-open.ts";
 import { type FileShowing, useFileShowing } from "./file-showing.ts";
@@ -42,11 +42,13 @@ import { TEXT_VIEWER } from "./text-viewer.tsx";
  * switching never empties the pane for a moment and a viewer chosen again shows at once.
  */
 export function FileView({
+	native,
 	files,
 	machine,
 	entry,
 }: {
 	readonly files: FilesAccess;
+	native?: LocalFiles | undefined;
 	readonly machine: MachineId;
 	readonly entry: FileEntry;
 }) {
@@ -95,7 +97,7 @@ export function FileView({
 				>
 					<DownloadIcon />
 				</FileButton>
-				<FileMenu machine={machine} name={entry.name} path={entry.path} />
+				<FileMenu native={native} machine={machine} name={entry.name} path={entry.path} />
 			</div>
 		</div>
 	);
@@ -107,6 +109,7 @@ export function FileView({
  * on its machine).
  */
 function FileMenu({
+	native,
 	machine,
 	name,
 	path,
@@ -114,6 +117,7 @@ function FileMenu({
 	readonly machine: MachineId;
 	readonly name: string;
 	readonly path: string;
+	native: LocalFiles | undefined;
 }) {
 	const { t } = useMessages(messages);
 	const popup = usePopup();
@@ -127,6 +131,7 @@ function FileMenu({
 			<Menu.Portal>
 				<Menu.Positioner align="end" sideOffset={4}>
 					<Menu.Popup data-files-file-menu="">
+						<LocalFileItems host={native} path={path} />
 						{side === undefined ? null : (
 							<Menu.Item
 								data-files-show-in-files=""

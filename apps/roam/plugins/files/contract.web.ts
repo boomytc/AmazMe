@@ -186,3 +186,5 @@ export const FolderPicker = filesWeb.component<PickerProps>("folder-picker");
 
 /** The file picker (`picker.tsx`): a machine's folders and files; a tap on a file picks it. */
 export const FilePicker = filesWeb.component<PickerProps>("file-picker");
+
+export { fileInteractions, LocalFileItems, type LocalFiles, localFiles, pickLocal } from "./local-files.ts";

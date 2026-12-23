@@ -12,6 +12,83 @@ import { address } from "../../../test/coding-area.ts";
 import { drop, filesWorld, holdCall, lists, noErrors, piece, showing } from "./files-world.ts";
 
 describe("the Files pane's tree", { skip: BROWSER_SKIP }, () => {
+	it("offers native actions on a local row and keeps the normal click for opening a tab", async () => {
+		const w = await filesWorld(DESKTOP);
+		try {
+			const { page } = w;
+			const { browser } = page;
+			await browser.call("Page.addScriptToEvaluateOnNewDocument", {
+				source: `window.requests=[]; window.webkit={messageHandlers:{amazmeFiles:{postMessage:async r=>window.requests.push(r)}}}`,
+			});
+			await page.open(address(w.path, piece(w, w.dir)));
+			await showing(w, w.dir);
+			await lists(w, "a.txt");
+			const row = '[data-files-entry="a.txt"]';
+			await browser.evaluate(`(()=>{
+				const item=document.querySelector('${row}');
+				item.focus();
+				for(const opts of [{key:" "},{key:"Enter",metaKey:true},{key:"S",metaKey:true,shiftKey:true}])
+					item.dispatchEvent(new KeyboardEvent("keydown",{bubbles:true,cancelable:true,...opts}));
+			})()`);
+			assert.deepEqual(
+				await browser.evaluate("window.requests"),
+				["preview", "reveal", "save"].map((action) => ({ action, path: join(w.dir, "a.txt") })),
+			);
+			const box = await browser.box(row);
+			for (const type of ["mousePressed", "mouseReleased"])
+				await browser.call("Input.dispatchMouseEvent", {
+					type,
+					button: "right",
+					clickCount: 1,
+					x: box.x + 10,
+					y: box.y + box.height / 2,
+				});
+			await browser.settled("[data-files-context-menu]");
+			const items = await browser.text("[data-files-context-menu]");
+			assert.match(items, /Quick Look/);
+			assert.match(items, /Show in Finder/);
+			assert.match(items, /Save As/);
+			await browser.escape();
+			await browser.wait('!document.querySelector("[data-files-context-menu]")');
+			await browser.click(row);
+			await browser.wait('document.querySelector("[data-files-file-menu-button]")');
+			await browser.click("[data-files-file-menu-button]");
+			await browser.wait('document.querySelector("[data-files-file-menu]")?.textContent.includes("Show in Finder")');
+			noErrors(w);
+		} finally {
+			await w.close();
+		}
+	});
+
+	it("pastes files into a focused folder and drops onto its child without uploading to the root", async () => {
+		const w = await filesWorld(DESKTOP);
+		try {
+			const { page } = w;
+			await page.open(address(w.path, piece(w, w.dir)));
+			await showing(w, w.dir);
+			await lists(w, "src");
+			const accepted = await page.browser.evaluate(`(()=>{
+				const item=document.querySelector('[data-files-entry="src"]');
+				item.focus();
+				const data=new DataTransfer();
+				const paste=()=>item.dispatchEvent(new ClipboardEvent("paste",{bubbles:true, cancelable:true,clipboardData:data}));
+				data.setData("text/plain","text only");
+				const text=paste();
+				data.items.add(new File(["pasted"],"clipboard.txt"));
+				return [text,paste()];
+			})()`);
+			assert.deepEqual(accepted, [true, false]);
+			await lists(w, "clipboard.txt");
+			await drop(w, "neighbor.txt", "dropped", '[data-files-entry="app.ts"]');
+			await lists(w, "neighbor.txt");
+			assert.equal(await readFile(join(w.dir, "src", "clipboard.txt"), "utf8"), "pasted");
+			assert.equal(await readFile(join(w.dir, "src", "neighbor.txt"), "utf8"), "dropped");
+			noErrors(w);
+		} finally {
+			await w.close();
+		}
+	});
+
 	it("land a file dropped on a folder's row in that folder, its card under the folder until it landed", async () => {
 		const w = await filesWorld(DESKTOP);
 		try {

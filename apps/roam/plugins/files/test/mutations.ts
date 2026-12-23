@@ -412,8 +412,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1598: a file dropped on a folder's row lands in that folder",
 		file: `${F}/files-tree.tsx`,
-		find: "onDrop={onDrop(entry.path)}",
-		replace: "onDrop={undefined}",
+		find: "onDrop: onDrop(folder)",
+		replace: "onDrop: undefined",
 		tests: TREE,
 		fails: "app.ts",
 	},

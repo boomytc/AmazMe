@@ -28,7 +28,15 @@ import {
 	useThing,
 	useThings,
 } from "@earendil-works/pi-roam/v1/web";
-import { FilePane, FilePicker, FilesPane } from "@earendil-works/pi-roam/v1/web/files";
+import {
+	FilePane,
+	FilePicker,
+	FilesPane,
+	fileInteractions,
+	LocalFileItems,
+	localFiles,
+	pickLocal,
+} from "@earendil-works/pi-roam/v1/web/files";
 import { useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useDeliveries } from "./register.web.ts";
@@ -91,7 +99,7 @@ function save(key: string, spot: Spot, next: RecordFile | null) {
 
 const HERE = { from: "here" } as const;
 const LOCATION_FIELDS = ["location"] as const;
-const EMPTY_FIELDS = [] as const;
+const FILE_FIELDS = ["access"] as const;
 
 function useRegistry(session: SessionId) {
 	const { t } = useMessages(strings);
@@ -139,7 +147,16 @@ function useRegistry(session: SessionId) {
 		if (existing) existing.delivered = item;
 		else rows.push({ ...spot, delivered: item });
 	}
-	return { key, invalid, rows, machine, location, forget, message };
+	return {
+		key,
+		invalid,
+		rows,
+		machine,
+		location,
+		forget,
+		message,
+		device: device ? idOf(Machine, device) : undefined,
+	};
 }
 
 const btn = { hierarchy: "tertiary", density: "compact" } as const;
@@ -185,9 +202,11 @@ function LocalView({
 }: Props & { registry: ReturnType<typeof useRegistry>; store: string }) {
 	const { t } = useMessages(strings);
 	const { machine, location, rows, invalid, forget } = registry;
-	const hold = useHeld(Files, machine ? { workspace: session, machine } : undefined, EMPTY_FIELDS);
+	const hold = useHeld(Files, machine ? { workspace: session, machine } : undefined, FILE_FIELDS);
 	const filesAction = useAction(hold.kind === "ready" ? hold.held.plain : undefined);
 	const Picker = useComponent(FilePicker);
+	const native =
+		hold.kind === "ready" && hold.held.data.access.kind === "use" ? localFiles(machine, registry.device) : undefined;
 	const [picking, pick] = useState(false);
 	const [draft, setDraft] = useState("");
 	const [notice, setNotice] = useState("");
@@ -217,6 +236,24 @@ function LocalView({
 		setDraft("");
 		setNotice(t("registered"));
 		onDone();
+	}
+	function selected(path: string) {
+		pick(false);
+		setDraft(path);
+		setReplace(null);
+		setNotice("");
+	}
+	async function choose() {
+		if (!native) return pick(true);
+		setBusy(true);
+		try {
+			const path = await pickLocal(native, "file", location?.folder);
+			if (mounted.current && path !== undefined) selected(path);
+		} catch {
+			if (mounted.current) pick(true);
+		} finally {
+			if (mounted.current) setBusy(false);
+		}
 	}
 	async function add() {
 		if (!machine || hold.kind !== "ready" || busy || invalid) return;
@@ -277,17 +314,16 @@ function LocalView({
 							machine={machine}
 							start={location?.folder}
 							onClose={() => pick(false)}
-							onPick={(path) => {
-								pick(false);
-								setDraft(path);
-								setReplace(null);
-								setNotice("");
-							}}
+							onPick={selected}
 						/>
 					)}
 					<div className="art-actions">
-						{Picker && (
-							<Button {...btn} disabled={busy || !machine} onClick={() => pick(true)}>
+						{(Picker || native) && (
+							<Button
+								{...btn}
+								disabled={busy || !machine || hold.kind !== "ready"}
+								onClick={() => void choose()}
+							>
 								{t("choose")}
 							</Button>
 						)}
@@ -339,6 +375,7 @@ function LocalView({
 			{!shown.length && !adding && <div className="ba-empty">{term ? t("noMatch") : t("noFiles")}</div>}
 			{shown.slice(0, limit).map((r) => (
 				<FileRow
+					device={registry.device}
 					key={JSON.stringify([r.machine, r.path])}
 					row={r}
 					session={session}
@@ -364,6 +401,7 @@ function LocalView({
 }
 
 function FileRow({
+	device,
 	review,
 	row,
 	session,
@@ -373,6 +411,7 @@ function FileRow({
 }: {
 	review: Props["review"];
 	row: Item;
+	device: MachineId | undefined;
 	session: SessionId;
 	store: string;
 	forget: ReturnType<typeof useDeliveries>["forget"];
@@ -384,11 +423,13 @@ function FileRow({
 	const { machine, path } = row;
 	const folder = parentPath(path);
 	const side = useSessionSide();
-	const hold = useHeld(Files, { workspace: session, machine }, EMPTY_FIELDS);
+	const hold = useHeld(Files, { workspace: session, machine }, FILE_FIELDS);
 	const files = hold.kind === "ready" ? hold.held.plain : undefined;
 	const infoAction = useAction(files);
 	const downloadAction = useAction(files);
 	const [entry, setEntry] = useState<FileEntry | null>();
+	const native =
+		hold.kind === "ready" && hold.held.data.access.kind === "use" && entry ? localFiles(machine, device) : undefined;
 	const [revision, refresh] = useState(0);
 	const [notice, setNotice] = useState("");
 	const [confirm, setConfirm] = useState(false);
@@ -436,6 +477,12 @@ function FileRow({
 				<button
 					type="button"
 					className="ba-file"
+					onContextMenu={(event) => {
+						if (!entry || !files) return;
+						event.preventDefault();
+						menu.onOpenChange(true);
+					}}
+					{...fileInteractions(native, path, true)}
 					title={path}
 					disabled={!entry || !side || !files}
 					onClick={() => side?.open(FilePane, { machine, path })}
@@ -479,6 +526,7 @@ function FileRow({
 					<Menu.Portal>
 						<Menu.Positioner align="end" sideOffset={4}>
 							<Menu.Popup style={{ minWidth: 184 }}>
+								<LocalFileItems host={native} path={path} />
 								{folder && (
 									<Menu.Item
 										icon={<FolderIcon />}

@@ -63,6 +63,7 @@ import {
 	useCommandMenuQuery,
 } from "@earendil-works/pi-roam/v1/web/commands";
 import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
+import { localFiles, pickLocal } from "@earendil-works/pi-roam/v1/web/files";
 import { useLocalFirst } from "@earendil-works/pi-roam/v1/web/things";
 import { useLayoutEffect, useMemo, useState } from "react";
 import type { LocationChoice, LocationChoiceOrNull } from "./contract.ts";
@@ -369,7 +370,10 @@ function Folders({
 	// A path typed from `~` or in full keeps its words: its folders said from the home, or in full.
 	const saidIn = ask.kind === "path" && !ask.relative ? undefined : scope;
 	const goInto = (folder: string) => () => input.setQuery(continuedQuery(folder, homeFolder, saidIn));
-	const title = messages.message("folderOnMachine", machine.name);
+	const title = messages.message(
+		"folderOnMachine",
+		at === device && machine.name === "This device" ? t("thisDevice") : machine.name,
+	);
 	const said = (folder: string) => spokenFolder(folder, homeFolder, saidIn);
 	// A path typed or found is placed (or made) first, its refusal this page's, then the holder's change (its refusal the
 	// holder's).
@@ -448,7 +452,8 @@ function Folders({
 	const searched = (found?.kind === "found" ? found.folders : NO_PATHS).filter(
 		(folder) => !recentShown.some((each) => each === folder),
 	);
-	// Browse… lists the subfolders of the folder the location is in on this machine, else of its home.
+	// Browse starts at the current folder or home. Tab still enters its path in the command menu.
+	const native = access?.kind === "use" ? localFiles(at, device) : undefined;
 	const browsed = value !== null && value.machine === at ? value.folder : homeFolder;
 	const { scratch } = holder;
 	return (
@@ -500,7 +505,25 @@ function Folders({
 				/>
 			))}
 			{ask.kind === "empty" && browsed !== undefined ? (
-				<CommandItem icon={FolderOpenIcon} onContinue={goInto(browsed)} title={t("browse")} />
+				<CommandItem
+					icon={FolderOpenIcon}
+					onContinue={goInto(browsed)}
+					title={t("browse")}
+					onPick={
+						native && files
+							? async () => {
+									// The menu closes on pick. Hold Files for the entire sheet, then validate the result
+									// through the same machine and permission checks as a typed path.
+									const placed = await action.overlap(async (ctx) => {
+										const path = await pickLocal(native, "folder", browsed);
+										return path === undefined ? undefined : files.folder({ path }, ctx);
+									});
+									if (placed.kind === "failed") return placed;
+									if (placed.value !== undefined) return holder.pick({ machine: at, folder: placed.value });
+								}
+							: undefined
+					}
+				/>
 			) : null}
 			{/* The recent folders that can't be read say so, never shown as none. */}
 			{recentHold.kind === "failed" ? <ErrorLine text={recentHold.error} /> : null}

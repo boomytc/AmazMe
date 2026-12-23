@@ -2,7 +2,7 @@
 // browser on the real server, at the phone's and the desktop's widths (one scheme: the looks assert the same), on the
 // start screen of a project working in `~/notes`: no pill while the project's own folder is chosen, its "Change folder"
 // opening the command menu on the location page (its one history entry), the field focused, its chips its title
-// ("Change folder"), the machine and the base folder: the project's folder in a group of its own, then Scratch folder,
+// ("Change folder"), the base folder: the project's folder in a group of its own, then Scratch folder,
 // Home with the home's full path, the person's recent folders there and Browse…; once Backspace removes the base
 // folder's chip, words search below the home (Backspace editing the query, the remaining chips kept); a path typed
 // lists its folder's subfolders under "Use" (a path not there after them as "Create"), the arrows and Tab going into
@@ -200,6 +200,55 @@ async function madeAt(page: OpenedPage, folder: string): Promise<void> {
 }
 
 describe("the folder picker", { skip: BROWSER_SKIP }, () => {
+	it("chooses a new project's first folder directly on Mac and leaves it empty on cancel", async () => {
+		await picking(DESKTOP, "light", async (page) => {
+			const { browser, server } = page;
+			await textOf(page, CHANGE);
+			await browser.evaluate(`window.picks=[]; window.webkit={messageHandlers:{amazmeFiles:{
+				postMessage:async r=>{window.picks.push(r);return window.picks.length===1 ? null : ${JSON.stringify(join(server.home, "code"))}}
+			}}}`);
+			await browser.click("[data-coding-new-more]");
+			await browser.click("[data-coding-new-entry='pi.coding.project']");
+			const folder = "[data-coding-folder] [data-system-folder]";
+			await browser.settled(folder);
+			await browser.click(folder);
+			await browser.wait("window.picks.length===1");
+			await is(page, `document.querySelector('${folder}')?.textContent`, "Choose");
+			await browser.click(folder);
+			await browser.wait("window.picks.length===2");
+			await browser.wait('document.querySelector("[data-coding-folder]")?.textContent.includes("~/code")');
+			assert.deepEqual(await browser.evaluate("window.picks"), [{ action: "folder" }, { action: "folder" }]);
+			assert.equal(await browser.evaluate(CLOSED), true);
+		});
+	});
+
+	it("uses the Mac panel for Browse, keeps the current location on cancel and validates a selection", async () => {
+		await picking(DESKTOP, "light", async (page) => {
+			const { browser, server } = page;
+			await textOf(page, CHANGE);
+			await browser.evaluate(`window.requests = []; window.webkit = {messageHandlers:{amazmeFiles:{
+				postMessage: async request => {
+					window.requests.push(request);
+					return [null,${JSON.stringify(join(server.home, "code"))}][window.requests.length-1];
+				}
+			}}}`);
+			for (const count of [1, 2]) {
+				await browser.click(CHANGE);
+				await browser.wait(OPEN);
+				await browser.settled('[data-command-row="Browse…"]');
+				await browser.click('[data-command-row="Browse…"]');
+				await browser.wait(CLOSED);
+				await browser.wait(`window.requests.length === ${count}`);
+				if (count === 1) await textOf(page, CHANGE);
+			}
+			await is(page, PILL_TEXT, "~/code");
+			assert.deepEqual(
+				await browser.evaluate("window.requests"),
+				Array(2).fill({ action: "folder", path: join(server.home, "notes") }),
+			);
+		});
+	});
+
 	for (const [viewport, scheme] of [
 		[PHONE, "light"],
 		[DESKTOP, "light"],
@@ -222,7 +271,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				let seen = (await historyMoves(page)).length;
 				await browser.click(CHANGE);
 				await browser.wait(OPEN);
-				await is(page, CHIPS, "page:Change folder|own:This device|own:notes");
+				await is(page, CHIPS, "page:Change folder|own:notes");
 				// The project's own folder first, in a group of its own (checked: chosen now), then the machine's.
 				await is(page, ROWS, "~/notes|Scratch folder|Home|~/code/webshop|Browse…");
 				seen = await moved(page, seen, ["pushState"], "the menu opened, one entry");
@@ -252,14 +301,14 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				await browser.screenshot(join(SHOTS, `location-${name}-2-page.png`));
 				// Search below the home: code/pi is outside the project's notes folder.
 				await press(browser, BACKSPACE);
-				await is(page, CHIPS, "page:Change folder|own:This device");
+				await is(page, CHIPS, "page:Change folder");
 				await browser.type("[data-command-menu] input", "pi");
 				await browser.wait(`(${ROWS}).split("|").includes("~/code/pi")`);
 				await browser.screenshot(join(SHOTS, `location-${name}-3-search.png`));
 				await press(browser, BACKSPACE);
 				await press(browser, BACKSPACE);
 				await is(page, QUERY, "");
-				await is(page, CHIPS, "page:Change folder|own:This device");
+				await is(page, CHIPS, "page:Change folder");
 				await browser.type("[data-command-menu] input", "~/co");
 				// No ~/co: the folder its start names first, the path's Create after it.
 				await is(page, ROWS, "~/code|Create ~/co");
@@ -286,7 +335,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				// Browse… lists the subfolders of the folder shown; Backspace then takes the chips away, one by one.
 				await browser.click(PILL);
 				await browser.wait(OPEN);
-				await is(page, CHIPS, "page:Change location|own:This device|own:code");
+				await is(page, CHIPS, "page:Change location|own:code");
 				await browser.settled('[data-command-row="Browse…"]');
 				await browser.click('[data-command-row="Browse…"]');
 				await is(page, QUERY, "~/code/");
@@ -294,10 +343,9 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				for (let at = 0; at < "~/code/".length; at++) await press(browser, BACKSPACE);
 				await is(page, QUERY, "");
 				await press(browser, BACKSPACE);
-				await is(page, CHIPS, "page:Change location|own:This device");
-				await press(browser, BACKSPACE);
 				await is(page, CHIPS, "page:Change location");
-				await is(page, ROWS, "~/notes|This device");
+				// Local-first has no intervening machine picker.
+				assert.ok(!(await browser.evaluate<string>(ROWS)).split("|").includes("This device"));
 				await press(browser, BACKSPACE);
 				await is(page, CHIPS, "");
 				await browser.wait(OPEN);
@@ -306,7 +354,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				assert.equal((await browser.history()).index, before.index, "Escape closed the menu whole");
 				await browser.click(PILL);
 				await browser.wait(OPEN);
-				await is(page, CHIPS, "page:Change location|own:This device|own:code");
+				await is(page, CHIPS, "page:Change location|own:code");
 				await browser.settled('[data-command-row="webshop"]');
 				await browser.click('[data-command-row="webshop"]');
 				await browser.wait(CLOSED);
@@ -341,7 +389,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 			for (const folder of folders) await mkdir(join(page.server.home, "notes", folder));
 			await browser.click(CHANGE);
 			await browser.wait(OPEN);
-			await is(page, CHIPS, "page:Change folder|own:This device|own:notes");
+			await is(page, CHIPS, "page:Change folder|own:notes");
 			await browser.type("[data-command-menu] input", "q");
 			const rows = folders.join("|");
 			await is(page, ROWS, rows);
@@ -380,7 +428,7 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 			for (const folder of ["quartz", "qux"]) await mkdir(join(page.server.home, "notes", folder));
 			await browser.click(CHANGE);
 			await browser.wait(OPEN);
-			await is(page, CHIPS, "page:Change folder|own:This device|own:notes");
+			await is(page, CHIPS, "page:Change folder|own:notes");
 			await browser.type("[data-command-menu] input", "~/notes/q");
 			await is(page, ROWS, "~/notes/quartz|~/notes/qux|Create ~/notes/q");
 			await browser.settled("[data-command-menu]");

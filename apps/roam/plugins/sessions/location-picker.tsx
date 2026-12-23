@@ -6,13 +6,23 @@
 // choice (`takes: "choice"`) also offers a new scratch folder on each machine (`location-page.tsx`).
 
 import { Button, type ButtonProps, IconButton, type IconButtonProps, Tooltip } from "@earendil-works/elanor-react";
-import { ChevronRightIcon, ComputerIcon, KeyboardArrowDownIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { Files } from "@earendil-works/pi-roam/v1/files";
+import {
+	ChevronRightIcon,
+	ComputerIcon,
+	ErrorLine,
+	KeyboardArrowDownIcon,
+	useAction,
+	useHeld,
+	useMessages,
+} from "@earendil-works/pi-roam/v1/web";
 import { useOpenCommandMenu } from "@earendil-works/pi-roam/v1/web/commands";
+import { localFiles, pickLocal } from "@earendil-works/pi-roam/v1/web/files";
 import { type ReactElement, type ReactNode, useId } from "react";
 import type { LocationPickerProps } from "./contract.web.ts";
 import { type Holder, LocationPage } from "./location-page.tsx";
 import styles from "./location-picker.module.css";
-import { LocationWords, type Said, saidOf, useLocationFolder } from "./location-words.tsx";
+import { LocationWords, type Said, saidOf, useLocationFolder, useThisDevice } from "./location-words.tsx";
 import { messages } from "./messages.ts";
 
 /** The picker (see the file's head). */
@@ -60,11 +70,61 @@ export function LocationPickerView(props: LocationPickerProps) {
 				<span className={styles.words}>{words}</span>
 			</Pill>
 		);
+	if (holder.takes === "folder" && !holder.nullIsHome && holder.value === null)
+		return (
+			<FirstFolder holder={holder} fallback={press}>
+				{words}
+			</FirstFolder>
+		);
 	return (
 		<button className={styles.row} data-sessions-location="" onClick={press} type="button">
 			<span className={styles.words}>{words}</span>
 			<ChevronRightIcon className={styles.chevron} />
 		</button>
+	);
+}
+
+// A new project has no current folder. Go straight to the Mac panel while keeping the
+// command menu for browsers, other machines and Option-click for recent paths.
+function FirstFolder({
+	holder,
+	fallback,
+	children,
+}: {
+	holder: Extract<Holder, { takes: "folder" }>;
+	fallback: () => void;
+	children: ReactNode;
+}) {
+	const device = useThisDevice(holder.workspace);
+	const native = localFiles(device, device);
+	const hold = useHeld(Files, native && device ? { workspace: holder.workspace, machine: device } : undefined, [
+		"access",
+	]);
+	const files = hold.kind === "ready" && hold.held.data.access.kind === "use" ? hold.held : undefined;
+	const action = useAction(files);
+	async function choose(alternate: boolean) {
+		if (alternate || !native || !device || !files) return fallback();
+		const result = await action.run(async (ctx) => {
+			const path = await pickLocal(native, "folder");
+			return path === undefined ? undefined : files.plain.folder({ path }, ctx);
+		});
+		if (result.kind === "done" && result.value !== undefined)
+			holder.onChange({ machine: device, folder: result.value });
+	}
+	return (
+		<>
+			<button
+				className={styles.row}
+				data-sessions-location=""
+				data-system-folder={files ? "" : undefined}
+				onClick={(event) => void choose(event.altKey)}
+				type="button"
+			>
+				{children}
+				<ChevronRightIcon className={styles.chevron} />
+			</button>
+			<ErrorLine text={action.error} />
+		</>
 	);
 }
 

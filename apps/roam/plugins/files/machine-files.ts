@@ -12,6 +12,9 @@ export type FilesAccess = PlainAccess<typeof Files>;
 /** A hold reading no state member: the part calls methods only. */
 export const NO_READ = [] as const;
 
+/** Whether this reader may use the machine outside the workspace folders. */
+export const ACCESS = ["access"] as const;
+
 /** A hold reading the machine's home folder (followed: read once with the hold's first answer). */
 export const HOME = ["home"] as const;
 
@@ -19,10 +22,10 @@ export const HOME = ["home"] as const;
 export const HOME_ACCESS = ["home", "access"] as const;
 
 /**
- * Machine `machine`'s `Files` from `workspace`, held while the caller shows, reading `read` (none, `HOME` or
+ * Machine `machine`'s `Files` from `workspace`, held while the caller shows, reading `read` (none, `ACCESS`, `HOME` or
  * `HOME_ACCESS`; `undefined` machine: loading).
  */
-export function useMachineFiles<const R extends typeof NO_READ | typeof HOME | typeof HOME_ACCESS>(
+export function useMachineFiles<const R extends typeof NO_READ | typeof ACCESS | typeof HOME | typeof HOME_ACCESS>(
 	workspace: WorkspaceId,
 	machine: MachineId | undefined,
 	read: R,

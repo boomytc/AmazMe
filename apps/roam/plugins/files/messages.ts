@@ -43,6 +43,9 @@ export const messages = filesPlugin.messages({
 		/** The File pane's "…" menu at its foot, and its items. */
 		fileMenu: (name: string) => `More for ${name}`,
 		showInFiles: "Show in Files",
+		quickLook: "Quick Look",
+		showFinder: "Show in Finder",
+		saveAs: "Save As…",
 		copyPath: "Copy path",
 		failedRetry: (why: string) => `${why} · Retry`,
 		uploadRefused: "You may not upload here.",
