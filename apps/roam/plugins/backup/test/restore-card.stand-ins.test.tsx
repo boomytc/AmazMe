@@ -25,6 +25,7 @@ import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { pageStandIns, type StandIn, standIn, standInValue } from "@earendil-works/pi-roam/v1/testing/page";
 import { componentOf } from "@earendil-works/pi-roam/v1/web";
 import { LocationPicker, type LocationPickerProps } from "@earendil-works/pi-roam/v1/web/sessions";
+import { LocalFirstMode } from "@earendil-works/pi-roam/v1/web/things";
 import { waitFor } from "@testing-library/dom";
 import { BackupKind, type PiBackup, type RestoreProgress } from "../contract.ts";
 import { messages } from "../messages.ts";
@@ -385,12 +386,23 @@ it("looks in a second folder picked while the first one's look is out, and offer
 				kind: ids.kind("pi.things.pi"),
 				name: "Pi",
 				things: [
+					RADIUS,
 					{ thing: ids.thing("backup", BackupKind), kind: BackupKind.name, name: "Backup", ticks: ["manage"] },
 				],
 			},
+			builtIns: ["things"],
+			facets: [
+				{
+					name: "local-restore",
+					facet: defineFacet((_host, self) => {
+						self.contribute(LocalFirstMode, true);
+					}),
+				},
+			],
 			components: [componentOf(LocationPicker, TwoFolders)],
 			serve: [
 				NO_MACHINES,
+				SIGNED_IN,
 				standIn(BackupKind, () => ({
 					enabled: () => constant(false),
 					target: () => constant(null),
@@ -414,7 +426,9 @@ it("looks in a second folder picked while the first one's look is out, and offer
 	);
 	t.after(() => page.close(context));
 	page.render(<RestoreCard />);
-	await page.user.click(await page.screen.findByRole("button", { name: "a" }));
+	const folder = await page.screen.findByRole("button", { name: "a" });
+	assert.equal(page.screen.queryByRole("button", { name: "Your Radius account" }), null);
+	await page.user.click(folder);
 	await waitFor(() => assert.equal(looked.length, 1));
 	await page.user.click(page.screen.getByRole("button", { name: "b" }));
 	await waitFor(() => assert.equal(looked.length, 2, "the second look went with the first still out"));

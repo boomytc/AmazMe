@@ -39,6 +39,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web";
 import { useMachines } from "@earendil-works/pi-roam/v1/web/environments";
 import { LocationPicker } from "@earendil-works/pi-roam/v1/web/sessions";
+import { useLocalFirst } from "@earendil-works/pi-roam/v1/web/things";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type BackupId, BackupKind, type PiBackup, type TargetChoice } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -147,6 +148,7 @@ function Steps({
 	const problemText = useProblemText();
 	const manage = held.can.manage;
 	const progress = held.data.restoring;
+	const localFirst = useLocalFirst();
 	const action = useAction(held);
 	// The restore's own call: a refusal after it began is `restoring`'s (failed, with why), one before it is this one's.
 	const restoring = useAction(held);
@@ -218,14 +220,16 @@ function Steps({
 								value={null}
 								workspace={pi}
 							/>
-							<RadiusButton
-								onClick={() => look({ type: "radius", settings: {} })}
-								pending={looking.pending}
-								pi={pi}
-							/>
+							{localFirst ? null : (
+								<RadiusButton
+									onClick={() => look({ type: "radius", settings: {} })}
+									pending={looking.pending}
+									pi={pi}
+								/>
+							)}
 						</Stack>
 					</Stack>
-					<RestoreMachines pi={pi} />
+					{localFirst ? null : <RestoreMachines pi={pi} />}
 				</>
 			) : step.backups.length === 0 ? (
 				<Stack align="center" direction="row" gap="auto" wrap="wrap">

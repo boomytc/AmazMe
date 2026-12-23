@@ -1183,12 +1183,24 @@ export default defineFacet((host) => {
 		assert.match((await roam("status", "--pi", "two")).out, /running/);
 	});
 
+	it("rejects an empty local restore path and does not start a disabled sign-in flow", async (t) => {
+		const { env } = await homeOf(t);
+		const args = ["restore", "--pi", "two", "--port", "0"];
+		const empty = await withInput(args, env, "\n");
+		assert.equal(empty.code, 1, empty.out);
+		assert.match(empty.out, /a backup folder is required/);
+		const disabled = await withInput([...args, "--radius"], env, "");
+		assert.equal(disabled.code, 1, disabled.out);
+		assert.match(disabled.out, /Radius is disabled/);
+	});
+
 	it("restores through the new Pi: asks where, restarts as the restored one, its owner's link", async (t) => {
 		const { home, env } = await homeOf(t);
 		const folder = join(home, "backups");
 		await backedUpTo(folder);
-		// The answers: a folder, then its path; one Pi's backup there, so no question whose.
-		const ran = await withInput(["restore", "--pi", "two", "--port", "0"], env, `1\n${folder}\n`);
+		// Only the folder is needed when the remote plugins are off.
+		const ran = await withInput(["restore", "--pi", "two", "--port", "0"], env, `${folder}\n`);
+		assert.doesNotMatch(ran.out, /Radius|folder on a machine|Restore from:/);
 		assert.equal(ran.code, 0, ran.out);
 		assert.match(ran.out, /a new Pi on port \d+/);
 		assert.match(ran.out, /restoring… the Pi restarts as the restored one/);
@@ -1201,6 +1213,9 @@ export default defineFacet((host) => {
 		const { home, env } = await homeOf(t);
 		const folder = join(home, "backups");
 		await backedUpTo(folder);
+		const config = piDirsIn(home, "two").config;
+		await mkdir(config, { recursive: true, mode: 0o700 });
+		await writeFile(join(config, "pi.json"), JSON.stringify({ plugins: { on: ["pi.radius", "pi.ssh"] } }));
 		// The answers: a folder on a machine; no Radius sign-in; connect another…, Enter (none connected); then the first
 		// (a fresh Pi's only one: This device); its path.
 		const input = `3\nn\n2\n\n1\n${folder}\n`;

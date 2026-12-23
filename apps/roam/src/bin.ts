@@ -133,12 +133,10 @@ Commands:
   plugin check-updates | sources [--json]
              Every plugin source with its version and state; check-updates asks each source's registry or remote
              first (reads only)
-  restore    Make a new Pi from a backup and start it, as plain pi-roam does (its port and the restored owner's sign-in
-             link). Without --from it starts the new Pi and asks: a folder on this computer, your Radius account
-             (--radius: without asking; signs this Pi in to Radius, printing a code to approve, when it isn't), or a
-             folder on a machine (your Radius machines once the Pi signs in to Radius; another one is connected in
-             the new Pi's page, its link printed); then whose backup (--device: that one). --from <folder>: a folder
-             on this computer, without asking, into a Pi not made yet
+  restore    Restore a backup into a new AmazMe instance and print its local sign-in link.
+             By default, enter a local folder when prompted. Use --from <folder> with an empty data directory
+             to supply it directly. Use --device to select a backup when several are present.
+             Remote sources require the corresponding plugins to be enabled.
   migrate [--dry-run]
              Convert a stopped Pi's data from before Pi Roam's first release (its stores' versions reset to 1): a
              converted copy is checked, then takes the data directory's place, the old one kept beside it as
@@ -158,7 +156,7 @@ Options:
                 For plugin new: the plugin's name (acme.reading-list), what it does, its title (default from the name),
                 a local release to depend on
   --from <path> For restore: a backup folder on this computer
-  --radius      For restore: your Radius account
+  --radius      For restore with the Radius plugin enabled: your Radius account
   --device <id> For restore: whose backup, when the folder holds several Pis'
   --dry-run     For migrate: convert and check a copy, change nothing
   --version     Print Pi Roam's version
@@ -1178,7 +1176,7 @@ async function restore(
 	console.log(`pi-roam: a new Pi on port ${running.port}`);
 	const prompts = answers();
 	try {
-		const from = given ?? (await whereFrom(dataDir, prompts));
+		const from = given?.kind === "folder" ? given : await whereFrom(dataDir, prompts, given !== undefined);
 		if (from.kind === "radius") await radiusSignIn(dataDir);
 		const listed = await commandOn(dataDir, "backup-list", { from });
 		const backups = backupsOf(listed);
@@ -1198,14 +1196,25 @@ async function restore(
 	failingLine(restarted, resolved.state);
 }
 
-/** Where the backup is, as the person answers: a folder on this computer, the owner's Radius account, or a machine. */
-async function whereFrom(dataDir: string, prompts: Answers): Promise<From> {
-	const where = await choose(prompts, "Restore from", [
-		"a folder on this computer",
-		"your Radius account",
-		"a folder on a machine",
-	]);
-	if (where === 0) return { kind: "folder", path: resolve(await prompts.ask("Folder: ")) };
+/** Only offer sources the new server has loaded. A local restore needs no account or machine selection. */
+async function whereFrom(dataDir: string, prompts: Answers, radius: boolean): Promise<From> {
+	const { plugins } = (await commandOn(dataDir, "plugin-list", null)) as PluginListAnswer;
+	const loaded = (plugin: string) => plugins.some(({ name, state }) => name === plugin && state === "loaded");
+	if (radius) {
+		if (!loaded("pi.radius")) throw new Error("AmazMe: Radius is disabled. Use --from with a local backup folder.");
+		return RADIUS;
+	}
+	const sources = ["a folder on this computer"];
+	if (loaded("pi.radius")) {
+		sources.push("your Radius account");
+		if (loaded("pi.ssh")) sources.push("a folder on a machine");
+	}
+	const where = sources.length === 1 ? 0 : await choose(prompts, "Restore from", sources);
+	if (where === 0) {
+		const folder = await prompts.ask("Folder: ");
+		if (folder === "") throw new Error("AmazMe: a backup folder is required");
+		return { kind: "folder", path: resolve(folder) };
+	}
 	if (where === 1) return RADIUS;
 	const machine = await machineOf(dataDir, prompts);
 	// A path on that machine: taken as written (this computer's working directory means nothing there).
