@@ -14,6 +14,11 @@ pub enum Pane {
     Terminal,
     Settings,
     Providers,
+    Changes,
+    Revisions,
+    Patch,
+    History,
+    Agent,
     Inbox,
 }
 #[derive(Clone, Deserialize)]
@@ -56,9 +61,51 @@ pub struct Preview {
     pub text: Option<String>,
     pub local: bool,
 }
+#[derive(Default, Deserialize)]
+pub struct Changes {
+    pub branch: String,
+    pub revisions: Vec<Item>,
+    pub revision: String,
+    pub folders: Vec<String>,
+    pub folder: String,
+    pub files: Vec<Change>,
+    pub cut: bool,
+}
+#[derive(Deserialize)]
+pub struct Change {
+    pub path: String,
+    pub additions: usize,
+    pub deletions: usize,
+    pub status: String,
+}
+#[derive(Default, Deserialize)]
+pub struct Branches {
+    pub main: String,
+    pub branches: Vec<Item>,
+    pub turns: Vec<Item>,
+    pub agents: Vec<Item>,
+    pub busy: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Notice {
+    Changes(Changes),
+    Patch {
+        path: String,
+        text: String,
+        cut: bool,
+    },
+    History(Branches),
+    Agent {
+        text: String,
+    },
+    Branch {
+        id: String,
+    },
+    Export {
+        text: String,
+    },
     Directory(Folder),
     File(Preview),
     Native {
@@ -127,12 +174,19 @@ pub enum Action {
     DefaultModel,
     Compact,
     Export,
+    Inspect(&'static str, String),
+    Diff(String, String),
+    Patch(String),
     Zoom(i32),
     Refresh,
 }
 #[derive(Default)]
 pub struct Tools {
     pub pane: Pane,
+    pub changes: Changes,
+    pub history: Branches,
+    pub detail: String,
+    pub path: String,
     pub folder: Folder,
     pub preview: Preview,
     pub hits: Vec<Hit>,
@@ -186,6 +240,10 @@ impl Desk {
         self.tools.folder = Folder::default();
         self.tools.preview = Preview::default();
         self.tools.terms.clear();
+        self.tools.changes = Changes::default();
+        self.tools.history = Branches::default();
+        self.tools.detail.clear();
+        self.tools.path.clear();
         self.tools.search_files = false;
     }
     fn activate_surface(&self, w: &mut Window, cx: &mut Context<Self>) {
@@ -265,6 +323,31 @@ impl Desk {
         use Notice::*;
         let view = self.tools.pane;
         match e {
+            History(snapshot) if view == Pane::History => self.tools.history = snapshot,
+            Branch { id } if id == self.book.active => {
+                self.reset_tools();
+                self.tools.mark = None;
+                *self.book.edit() = Session::default();
+                self.remember();
+                self.history = ScrollHandle::new();
+            }
+            Changes(value) if matches!(view, Pane::Changes | Pane::Revisions) => {
+                self.tools.changes = value;
+                self.tools.pane = Pane::Changes;
+            }
+            Patch { path, text, cut } if view == Pane::Changes => {
+                self.tools.path = path;
+                self.tools.detail = text;
+                self.tools.pane = Pane::Patch;
+                if cut {
+                    self.tools.result = Some("仅显示部分差异")
+                }
+            }
+            Agent { text } if view == Pane::History => {
+                self.tools.detail = text;
+                self.tools.pane = Pane::Agent
+            }
+            Export { text } if self.pending.as_deref() == Some("export") => self.editor.save(&text),
             Directory(folder) if view == Pane::Files => self.tools.folder = folder,
             File(page) if view == Pane::Files => {
                 self.tools.preview = page;
@@ -402,12 +485,16 @@ impl Desk {
                         self.surface.search("搜索会话", &self.tools.query);
                         self.activate_surface(w, cx)
                     }
+                    Pane::History => self.request(json!({"op":"history","id":id})),
+                    Pane::Changes=>self.request(json!({"op":"changes","id":id})),
                     Pane::Inbox => self.request(json!({"op":"inbox"})),
                     Pane::Terminals => self.request(json!({"op":"terminals","id":id})),
                     Pane::Providers => self.request(json!({"op":"providers"})),
                     _ => {}
                 }
             }
+            Back if matches!(self.tools.pane,Pane::Patch|Pane::Revisions)=>self.tools.pane=Pane::Changes,
+            Back if self.tools.pane==Pane::Agent=>self.tools.pane=Pane::History,
             Back => self.tool(
                 Go(match self.tools.pane {
                     Pane::File => Pane::Files,
@@ -477,24 +564,10 @@ impl Desk {
                 .request(json!({"op":"default","id":self.book.parent,"model":self.book.selected})),
             Compact => self.request(json!({"op":"compact","id":id})),
             Refresh => self.tool(Go(self.tools.pane), w, cx),
-            Export => {
-                if let Some(s) = self.book.current() {
-                    let body = s
-                        .rows
-                        .iter()
-                        .filter(|r| matches!(r.role.as_str(), "user" | "assistant"))
-                        .map(|r| {
-                            format!(
-                                "## {}\n\n{}",
-                                if r.role == "user" { "我" } else { "AmazMe" },
-                                r.text
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    self.editor.save(&body)
-                }
-            }
+            Export=>self.request(json!({"op":"export","id":id})),
+            Inspect(op,target)=>self.request(json!({"op":op,"id":id,"text":target})),
+            Diff(revision,folder)=>self.request(json!({"op":"changes","id":id,"text":revision,"folder":(!folder.is_empty()).then_some(folder)})),
+            Patch(path)=>self.request(json!({"op":"patch","id":id,"text":self.tools.changes.revision,"path":path,"folder":(!self.tools.changes.folder.is_empty()).then_some(&self.tools.changes.folder)})),
         }
         if !preferences {
             return;

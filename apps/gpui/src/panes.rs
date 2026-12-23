@@ -38,6 +38,11 @@ impl Desk {
             Pane::Inbox => "待处理请求",
             Pane::Providers => "添加模型供应商",
             Pane::Settings => "设置",
+            Pane::Changes => "版本变更",
+            Pane::Revisions => "选择版本",
+            Pane::History => "对话分支",
+            Pane::Agent => "子任务",
+            Pane::Patch => &t.path,
         };
         let mut bar = row()
             .gap_1()
@@ -54,7 +59,10 @@ impl Desk {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.to_owned()),
             );
-        if matches!(t.pane, Pane::Inbox | Pane::Files | Pane::Terminals) {
+        if matches!(
+            t.pane,
+            Pane::Inbox | Pane::Files | Pane::Terminals | Pane::Changes | Pane::History
+        ) {
             bar = bar.child(item("refresh", "刷新", Refresh, p, cx));
         }
         if t.pane == Pane::Terminal {
@@ -109,7 +117,9 @@ impl Desk {
                         ));
                     }
                     list = list
-                        .child(item("export", "导出已加载的对话", Export, p, cx))
+                        .child(item("changes", "版本变更", Go(Pane::Changes), p, cx))
+                        .child(item("branch", "对话分支", Go(Pane::History), p, cx))
+                        .child(item("export", "导出对话", Export, p, cx))
                         .child(item("compact", "压缩上下文", Compact, p, cx));
                 }
                 if let Some(project) = self.book.projects.iter().find(|s| s.id == self.book.parent)
@@ -338,6 +348,168 @@ impl Desk {
                     );
                 } else if !file.local {
                     list = list.child("无法预览此文件")
+                }
+            }
+            Pane::History => {
+                let h = &t.history;
+                for (i, a) in h.agents.iter().enumerate() {
+                    list = list.child(item(
+                        ("agent", i),
+                        format!("查看子任务 {}", a.name),
+                        Inspect("agent", a.id.clone()),
+                        p,
+                        cx,
+                    ));
+                }
+                for (i, b) in h.branches.iter().enumerate() {
+                    let current = h.main == b.id;
+                    if current || h.busy {
+                        list = list.child(
+                            row()
+                                .px_2()
+                                .h(px(32.))
+                                .when(current, |el| el.bg(color(&p.hover)))
+                                .child(flex().truncate().child(b.name.clone()))
+                                .when(current, |v| v.child("✓")),
+                        );
+                    } else {
+                        list = list.child(item(
+                            ("branch", i),
+                            b.name.clone(),
+                            Inspect("branch", b.id.clone()),
+                            p,
+                            cx,
+                        ))
+                    }
+                }
+                if !h.busy && !h.turns.is_empty() {
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .mt_3()
+                            .text_color(color(&p.secondary))
+                            .child("从这条消息之前创建分支"),
+                    );
+                    for (i, turn) in h.turns.iter().rev().enumerate() {
+                        list = list.child(item(
+                            ("fork", i),
+                            turn.name.clone(),
+                            Inspect("fork", turn.id.clone()),
+                            p,
+                            cx,
+                        ));
+                    }
+                }
+            }
+            Pane::Revisions => {
+                for (i, rev) in t.changes.revisions.iter().enumerate() {
+                    list = list.child(
+                        item(
+                            ("revision", i),
+                            rev.name.clone(),
+                            Diff(rev.id.clone(), String::new()),
+                            p,
+                            cx,
+                        )
+                        .when(rev.id == t.changes.revision, |b| {
+                            b.bg(color(&p.hover)).aria_selected(true)
+                        }),
+                    );
+                }
+            }
+            Pane::Changes => {
+                let review = &t.changes;
+                if let Some(r) = review.revisions.iter().find(|r| r.id == review.revision) {
+                    body = body.child(
+                        row()
+                            .gap_1()
+                            .child(
+                                item("revisions", r.name.clone(), Go(Pane::Revisions), p, cx)
+                                    .flex_1(),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(color(&p.secondary))
+                                    .child(review.branch.clone()),
+                            ),
+                    );
+                } else if self.pending.is_none() {
+                    list = list.child("没有可查看的变更")
+                }
+                if !review.folder.is_empty() {
+                    list = list.child(item(
+                        "changes-root",
+                        "返回全部变更",
+                        Diff(review.revision.clone(), String::new()),
+                        p,
+                        cx,
+                    ))
+                }
+                for (i, path) in review.folders.iter().enumerate() {
+                    list = list.child(item(
+                        ("folder-diff", i),
+                        path.clone(),
+                        Diff(review.revision.clone(), path.clone()),
+                        p,
+                        cx,
+                    ));
+                }
+                for (i, file) in review.files.iter().enumerate() {
+                    let status = match file.status.as_str() {
+                        "added" => "新增",
+                        "deleted" => "删除",
+                        "renamed" => "改名",
+                        "copied" => "复制",
+                        _ => "修改",
+                    };
+                    let label = format!(
+                        "{} {}，新增 {} 行，删除 {} 行",
+                        status, file.path, file.additions, file.deletions
+                    );
+                    list = list.child(
+                        item(
+                            ("patch", i),
+                            file.path.clone(),
+                            Patch(file.path.clone()),
+                            p,
+                            cx,
+                        )
+                        .aria_label(label)
+                        .child(flex())
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(color(&p.secondary))
+                                .child(format!("+{}  −{}", file.additions, file.deletions)),
+                        ),
+                    );
+                }
+                if review.cut {
+                    list = list.child("仅显示部分变更")
+                }
+            }
+            Pane::Patch | Pane::Agent => {
+                body = body.child(row().child(button(
+                    "copy-detail",
+                    "复制",
+                    Intent::Copy(t.detail.clone()),
+                    p,
+                    cx,
+                )));
+                if t.pane == Pane::Patch {
+                    list = list.child(
+                        div()
+                            .id("patch")
+                            .role(Role::Document)
+                            .aria_label(t.detail.clone())
+                            .flex_none()
+                            .font_family("Menlo")
+                            .text_size(px(13.))
+                            .child(t.detail.clone()),
+                    );
+                } else {
+                    list = list.child(paragraph(&t.detail))
                 }
             }
             Pane::Terminals => {

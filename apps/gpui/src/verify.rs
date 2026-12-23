@@ -212,9 +212,40 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             desk.tools.pane == Pane::None && desk.editor.focused(),
             "back to conversation",
         ),
+        19 => {
+            desk.act(Intent::Tool(Action::Go(Pane::Changes)), w, cx);
+            let changes = json!({"event":"changes","branch":"main","revision":"r","revisions":[{"id":"r","name":"未提交的更改"}],"files":[{"status":"modified","path":"a.rs","additions":1,"deletions":0}],"folders":[],"folder":"","cut":false});
+            desk.notice(serde_json::from_value(changes).unwrap(), w, cx);
+        }
+        20 => {
+            require(desk.tools.changes.files.len() == 1, "changed files");
+            desk.notice(
+                Notice::Patch {
+                    path: "a.rs".into(),
+                    text: "+fn main() {}".into(),
+                    cut: false,
+                },
+                w,
+                cx,
+            );
+        }
+        21 => {
+            require(desk.tools.pane == Pane::Patch, "patch");
+            desk.act(Intent::Tool(Action::Go(Pane::History)), w, cx);
+            let branches = json!({"event":"history","main":"a","branches":[{"id":"a","name":"原对话"}],"agents":[],"turns":[{"id":"1","name":"第一轮"}],"busy":false});
+            desk.notice(serde_json::from_value(branches).unwrap(), w, cx);
+        }
+        22 => {
+            require(desk.tools.history.turns.len() == 1, "history");
+            desk.notice(Notice::Branch { id: "one".into() }, w, cx);
+            require(
+                desk.book.edit().rows.is_empty() && desk.editor.read().text == "内容",
+                "switch clears previous branch but keeps unsent draft",
+            );
+        }
         _ => {
             println!(
-                "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX, search, terminal focus, file preview and reconnect isolation"
+                "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX, search, terminal focus, file preview, changes, branches and reconnect isolation"
             );
             std::process::exit(0)
         }
@@ -224,7 +255,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
 
 pub fn start(w: &Window, cx: &mut Context<Desk>) {
     cx.spawn_in(w, async move |this, cx| {
-        for step in 0..=19 {
+        for step in 0..=23 {
             let ms = if matches!(step, 0 | 4 | 7 | 10 | 11 | 13 | 14 | 18) {
                 480
             } else {

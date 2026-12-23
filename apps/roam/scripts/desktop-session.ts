@@ -22,6 +22,7 @@ import { CredentialSignIn, flowOf } from "@earendil-works/pi-roam/v1/auth";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { BUILT_IN_PROVIDERS, builtInKindOf, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { RewindSession } from "@earendil-works/pi-roam/v1/rewind";
 import { SessionSearch } from "@earendil-works/pi-roam/v1/search";
 import {
 	AgentConversation,
@@ -34,6 +35,7 @@ import { ModelProviderModels } from "../plugins/providers/own.ts";
 import { saidOf } from "../plugins/transcript/content.ts";
 import { filePane } from "./desktop-files.ts";
 import { desktopInbox } from "./desktop-inbox.ts";
+import { review } from "./desktop-review.ts";
 import { terminalPane } from "./desktop-terminal.ts";
 
 type Client = Host<PiRoamPrincipal>;
@@ -43,6 +45,7 @@ type Choice = ModelChoice & { name: string; levels: readonly string[] };
 type Command = {
 	op: string;
 	path?: string;
+	folder?: string;
 	terminal?: string;
 	limit?: number;
 	hidden?: boolean;
@@ -197,6 +200,75 @@ async function conversation(client: Client, id: SessionId, ctx: Context, emit: O
 				model,
 				get location() {
 					return agent.location.value;
+				},
+				async history(cmd: Command) {
+					return client.root(async (scope) => {
+						const rewind = await scope.get(RewindSession, { session: id });
+						if (!rewind.snapshot) throw new Error("history");
+						const snapshot = await rewind.snapshot({ conversation: main }, scope);
+						if (cmd.op === "history") {
+							const children = await until(agent.subagents, (x) => x !== undefined, scope);
+							emit({
+								event: "history",
+								main,
+								branches: snapshot.branches.map((b) => ({
+									id: b.conversation,
+									name: (b.firstDiffPreview || b.lastPreview || "新分支").slice(0, 140),
+								})),
+								agents: children?.rows.map((a) => ({ id: a.conversation, name: a.name })) ?? [],
+								turns: snapshot.turns.map((t) => ({
+									id: String(t.userEntryId),
+									name: t.text.trim().slice(0, 140) || "附件",
+								})),
+								busy: snapshot.busy,
+							});
+							return;
+						}
+						if (!agent.setMain || snapshot.busy || snapshot.conversation !== main || agent.main.value !== main)
+							throw new Error("stale");
+						let target = snapshot.branches.find((b) => b.conversation === cmd.text)?.conversation;
+						if (cmd.op === "fork") {
+							const turn = snapshot.turns.find((t) => String(t.userEntryId) === cmd.text);
+							if (!turn || !rewind.prepareBranch) throw new Error("turn");
+							const prepared = await rewind.prepareBranch(
+								{ conversation: main, userEntryId: turn.userEntryId, atEntryId: turn.beforeEntryId },
+								scope,
+							);
+							target = prepared.conversation;
+						}
+						if (!target) throw new Error("branch");
+						await agent.setMain({ conversation: target }, scope);
+					}, ctx);
+				},
+				async exportText(cmd: Command) {
+					await client.root(async (scope) => {
+						const children =
+							cmd.op === "agent" ? await until(agent.subagents, (x) => x !== undefined, scope) : undefined;
+						const conversation =
+							cmd.op === "agent" ? children?.rows.find((a) => a.conversation === cmd.text)?.conversation : main;
+						if (!conversation) throw new Error("conversation");
+						const source = await scope.get(AgentConversation, { session: id, conversation });
+						const reader = withTicks(source, "read");
+						if (!reader) throw new Error("read");
+						const pages: string[] = [];
+						let minEntry = 1;
+						for (;;) {
+							const page = await reader.entries(
+								{ order: "ascending", minEntry: minEntry as EntryRecord["id"], limit: 100 },
+								scope,
+							);
+							const entries = page.items as EntryRecord[];
+							for (const row of messageRows(entries)) {
+								if (row.role === "assistant" || row.role === "user")
+									pages.push(`## ${row.role === "user" ? "我" : "AmazMe"}\n\n${row.text}`);
+							}
+							const last = entries.at(-1);
+							if (!page.more) break;
+							if (!last || last.id < minEntry) throw new Error("pagination");
+							minEntry = last.id + 1;
+						}
+						emit({ event: cmd.op === "agent" ? "agent" : "export", text: pages.join("\n\n") });
+					}, ctx);
 				},
 				async compact() {
 					const configure = withTicks(feed, "configure");
@@ -416,6 +488,31 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 					current ? current.location : start?.kind === "folder" ? start.location : null,
 					cmd,
 				);
+			}
+			case "changes":
+			case "patch":
+				if (!current || current.id !== id) throw new Error("stale");
+				return review(client, ctx, current.id, current.location, cmd, emit);
+			case "export":
+			case "agent":
+				if (!current || current.id !== id) throw new Error("stale");
+				return current.exportText(cmd);
+			case "history":
+			case "fork":
+			case "branch": {
+				if (!current || current.id !== id) throw new Error("stale");
+				await current.history(cmd);
+				if (cmd.op !== "history") {
+					const target = current.id;
+					terminal.detach();
+					files.reset();
+					await current.close();
+					current = undefined;
+					emit({ event: "branch", id });
+					await select(target);
+					await loadModels(target, "own");
+				}
+				break;
 			}
 			case "compact":
 				if (!current || current.id !== id) throw new Error("stale");

@@ -75,6 +75,21 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	await bridge.command({ op: "open", id });
 	assert.equal(latest("selected")?.id, id);
 	assert.equal(rows()?.at(-1)?.text, "一条回复");
+	await bridge.command({ op: "export", id });
+	assert.equal(latest("export")?.text, "## 我\n\n你好\n\n## AmazMe\n\n一条回复");
+	await bridge.command({ op: "changes", id });
+	assert.ok(latest("changes"));
+	await assert.rejects(bridge.command({ op: "patch", id, path: "unknown" }));
+	await bridge.command({ op: "history", id });
+	const main = latest("history")?.main as string;
+	const turns = latest("history")?.turns as { name: string; id: string }[];
+	assert.equal(turns[0].name, "你好");
+	await assert.rejects(bridge.command({ op: "branch", id, text: "unknown" }));
+	await bridge.command({ op: "fork", id, text: turns[0].id });
+	await bridge.command({ op: "history", id });
+	assert.notEqual(latest("history")?.main, main);
+	await bridge.command({ op: "branch", id, text: main });
+	assert.equal(rows()?.at(-1)?.text, "一条回复");
 	await bridge.command({ op: "rename", id, text: "查找会话" });
 	await bridge.command({ op: "search", text: "一条回复" });
 	assert.ok((latest("hits")?.hits as { id: string }[]).some((x) => x.id === id));
@@ -119,6 +134,17 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	await bridge.command({ op: "resize", id, terminal, cols: 61, rows: 16 });
 	await bridge.command({ op: "keys", id, terminal, text: "echo AMAZME-$((3+4))\r" });
 	await waitFor(() => String(latest("screen")?.text).includes("AMAZME-7"));
+	await bridge.command({
+		op: "keys",
+		id,
+		terminal,
+		text: "git init -q && echo review > desktop-change.txt && git add desktop-change.txt && echo DIFF-$((2+3))\r",
+	});
+	await waitFor(() => String(latest("screen")?.text).includes("DIFF-5"));
+	await bridge.command({ op: "changes", id });
+	assert.ok((latest("changes")?.files as { path: string }[]).some((f) => f.path === "desktop-change.txt"));
+	await bridge.command({ op: "patch", id, path: "desktop-change.txt", text: String(latest("changes")?.revision) });
+	assert.match(String(latest("patch")?.text), /\+review/);
 	await bridge.command({ op: "detach", id });
 	await assert.rejects(bridge.command({ op: "keys", id, terminal, text: "x" }));
 	await bridge.command({ op: "attachterm", id, terminal });
