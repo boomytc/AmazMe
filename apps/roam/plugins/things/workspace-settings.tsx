@@ -710,7 +710,7 @@ function ThisPi({ pi }: { readonly pi: WorkspaceId }) {
 	const localFirst = useLocalFirst();
 	return (
 		<>
-			<RowHeading>{localFirst ? t("thisPi") : `${t("thisPi")} · ${t("ownersOnly")}`}</RowHeading>
+			<RowHeading>{localFirst ? "AmazMe" : `${t("thisPi")} · ${t("ownersOnly")}`}</RowHeading>
 			<RowList data={{ "data-things-this-pi": "" }}>
 				<PiSettingsRows slot="this-pi" />
 				{localFirst ? null : (
@@ -777,6 +777,7 @@ function Manage({
 	readonly offered: WorkspaceFaceShown["manage"];
 }) {
 	const { t } = useMessages(page);
+	const localFirst = useLocalFirst();
 	const held = useWorkspace(workspace, INFO);
 	const ready = held.kind === "ready" ? held.held : undefined;
 	const info = ready?.data.info;
@@ -848,7 +849,7 @@ function Manage({
 					</RowList>
 				</>
 			) : null}
-			{info.parent === null ? (
+			{!localFirst && info.parent === null ? (
 				<RowNote data={{ "data-things-top-fixed": "" }} Icon={LockIcon}>
 					{t("topFixed")}
 				</RowNote>
