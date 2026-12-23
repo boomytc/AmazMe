@@ -1,4 +1,14 @@
 // The session side tab label, shared across languages.
 
 import { swarmPlugin } from "./plugin.ts";
-export const messages = swarmPlugin.messages({ en: { swarmTitle: "Swarm" } });
+const title = { swarmTitle: "Swarm" };
+export const messages = swarmPlugin.messages({
+	en: title,
+	"zh-Hans": title,
+	"zh-Hant": title,
+	de: title,
+	es: title,
+	fr: title,
+	ja: title,
+	ko: title,
+});

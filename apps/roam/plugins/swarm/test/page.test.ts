@@ -377,6 +377,9 @@ it("finish freezes one Swarm link before the final summary across reload", { ski
 	const w = await codingWorld(DESKTOP, "light", "owner", [ANSWER]);
 	try {
 		const { browser, server } = w.page;
+		await browser.call("Page.addScriptToEvaluateOnNewDocument", {
+			source: 'Object.defineProperty(Navigator.prototype, "languages", { get: () => ["zh-CN"] })',
+		});
 		const provider = await testModelProvider(
 			server,
 			{
