@@ -534,6 +534,7 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 				await current.compact();
 				break;
 			case "terminals":
+			case "restartterm":
 			case "startterm":
 			case "attachterm":
 			case "endterm":

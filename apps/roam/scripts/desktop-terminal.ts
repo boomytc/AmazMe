@@ -187,14 +187,22 @@ export function terminalPane(
 					id: session,
 					items: (await until(terms.terminals, () => true, scope)).rows.map((r) => ({
 						id: r.terminal,
-						name: (r.name || `终端 ${r.number}`) + (r.run.kind === "ended" ? "（已结束）" : ""),
+						name: r.name || `终端 ${r.number}`,
+						ended: r.run.kind === "ended",
 					})),
 				});
 			if (cmd.op === "terminals") {
 				await list();
 				return;
 			}
-			let target = listed.rows.find((r) => r.terminal === cmd.terminal)?.terminal;
+			const previous = listed.rows.find((r) => r.terminal === cmd.terminal);
+			let target = previous?.terminal;
+			if (cmd.op === "restartterm") {
+				if (!previous || previous.run.kind !== "ended") throw new Error("not exited");
+				target = (await terms.open({ at: previous.location, size: { cols, rows } }, scope)).terminal;
+				await terms.close({ terminal: previous.terminal }, scope);
+				detach(previous.terminal);
+			}
 			if (cmd.op === "startterm") {
 				if (!location) throw new Error("no location");
 				target = (await terms.open({ at: location, size: { cols, rows } }, scope)).terminal;
@@ -221,7 +229,7 @@ export function terminalPane(
 				await list();
 				return;
 			}
-			if (cmd.op !== "attachterm" && cmd.op !== "startterm") throw new Error("command");
+			if (cmd.op !== "attachterm" && cmd.op !== "startterm" && cmd.op !== "restartterm") throw new Error("command");
 			const ghostty = await terminalEngine();
 			const { url } = await terms.attach({ terminal }, scope);
 			const targetUrl = new URL(url, origin);
@@ -271,8 +279,11 @@ export function terminalPane(
 				event: "attached",
 				id: session,
 				terminal,
-				name: listed.rows.find((r) => r.terminal === terminal)?.name || "",
+				name: cmd.op === "attachterm" ? previous?.name || "" : "",
+				folder: (cmd.op === "startterm" ? location : previous?.location)?.folder ?? "~",
+				replaces: cmd.op === "restartterm" ? previous?.terminal : undefined,
 			});
+			await list();
 		}, ctx);
 	}
 	return { command, detach };
