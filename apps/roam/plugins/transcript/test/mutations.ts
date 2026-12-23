@@ -404,7 +404,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "Copy on an answer leaves the focus where it is",
-		file: `${T}/rows/answer-row.tsx`,
+		file: `${T}/rows/transcript-actions.tsx`,
 		find: "const keepFocus = (event: { preventDefault(): void }): void => event.preventDefault();",
 		replace: "const keepFocus = (_event: { preventDefault(): void }): void => undefined;",
 		tests: PAGE,

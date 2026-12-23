@@ -118,6 +118,19 @@ describe("a mention's chip", { skip: BROWSER_SKIP }, () => {
 				const copied = await b.evaluate<string>("navigator.clipboard.readText()");
 				// The transcript's copy (`mention-copy.ts`): each chip as its copy text, no line breaks around its flex box.
 				assert.equal(copied, "@Leo and @Card", "the said text");
+				await b.evaluate('navigator.clipboard.writeText("")');
+				await b.type("[data-message]", "my draft");
+				await b.click('[data-transcript-user] [aria-label="Copy message"]');
+				await w.world.shows('[data-transcript-user] [data-copy-state="copied"]');
+				assert.equal(
+					await b.evaluate<string>("navigator.clipboard.readText()"),
+					"@Leo and @Card ",
+					"includes the space inserted after the chip",
+				);
+				assert.ok(
+					await b.evaluate<boolean>('document.querySelector("[data-message]").contains(document.activeElement)'),
+				);
+				assert.equal(await b.evaluate<string>('document.querySelector("[data-message]").innerText'), "my draft");
 				// Chips stay selectable: a copy leaves out what can't be selected.
 				const selects = await w.world.page.browser.evaluate<string[]>(
 					`[...document.querySelectorAll("[data-transcript-user] [data-mention-open]")].map((chip) => getComputedStyle(chip).userSelect)`,

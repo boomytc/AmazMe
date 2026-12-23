@@ -70,6 +70,7 @@ export const catalog = {
 		earlierFailed: "無法載入較早的訊息。",
 		gapFailed: "無法載入這些訊息。",
 		toEnd: "捲動到最下方",
+		copyMessage: "複製訊息",
 		copyAnswer: "複製回覆",
 		copied: "已複製",
 		thought: "思考過程",

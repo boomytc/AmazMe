@@ -56,6 +56,7 @@ export const catalog = {
 		earlierFailed: "Impossible de charger les messages précédents.",
 		gapFailed: "Impossible de charger ces messages.",
 		toEnd: "Défiler jusqu’à la fin",
+		copyMessage: "Copier le message",
 		copyAnswer: "Copier la réponse",
 		copied: "Copié",
 		thought: "Réflexion",

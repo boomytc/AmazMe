@@ -56,6 +56,7 @@ export const catalog = {
 		earlierFailed: "이전 메시지를 불러오지 못했습니다.",
 		gapFailed: "이 메시지를 불러오지 못했습니다.",
 		toEnd: "맨 아래로 스크롤",
+		copyMessage: "메시지 복사",
 		copyAnswer: "답변 복사",
 		copied: "복사됨",
 		thought: "생각",

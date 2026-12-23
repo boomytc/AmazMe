@@ -21,7 +21,7 @@ export function mountOverlay(label: string, hint: string): () => void {
 		if (!container || !bubble.contains(container)) {
 			container = document.createElement("div");
 			container.className = "pi-rewind-user-controls";
-			bubble.append(container);
+			(bubble.querySelector("[data-transcript-actions]") ?? bubble).append(container);
 			attached.set(bubble, container);
 		}
 
@@ -66,7 +66,7 @@ export function mountOverlay(label: string, hint: string): () => void {
 					String(session) ||
 				row?.closest("[data-transcript]")?.getAttribute("data-transcript") !== String(conversation) ||
 				bubble.matches("[data-pending]") ||
-				bubble.querySelector("[data-transcript-actions],[data-transcript-note]")
+				bubble.querySelector("[data-transcript-action],[data-transcript-note]")
 			) {
 				clearBar(bubble);
 				continue;

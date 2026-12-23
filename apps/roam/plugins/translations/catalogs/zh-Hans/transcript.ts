@@ -71,6 +71,7 @@ export const catalog = {
 		earlierFailed: "无法加载更早的消息。",
 		gapFailed: "无法加载这些消息。",
 		toEnd: "滚动到底部",
+		copyMessage: "复制消息",
 		copyAnswer: "复制回答",
 		copied: "已复制",
 		thought: "已思考",

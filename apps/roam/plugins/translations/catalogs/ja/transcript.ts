@@ -56,6 +56,7 @@ export const catalog = {
 		earlierFailed: "以前のメッセージを読み込めませんでした。",
 		gapFailed: "これらのメッセージを読み込めませんでした。",
 		toEnd: "末尾へスクロール",
+		copyMessage: "メッセージをコピー",
 		copyAnswer: "回答をコピー",
 		copied: "コピーしました",
 		thought: "思考",

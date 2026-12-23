@@ -20,6 +20,7 @@ import { type Sender, SendersContext, senderOf } from "../senders.ts";
 import { TranscriptContext } from "../transcript-context.ts";
 import { Images } from "./images.tsx";
 import styles from "./rows.module.css";
+import { TranscriptCopy } from "./transcript-actions.tsx";
 
 /**
  * A user entry's message: an input entry's by its author, a `pi.user` as Durable's own, a chat message (chat mode) by its
@@ -106,6 +107,8 @@ export function UserMessage(props: {
 		[expand],
 	);
 	const own = sender.kind === "reader";
+	const copy = !props.pending && (own || sender.kind === "person") && props.text !== "";
+	const hasActions = copy || actions !== undefined;
 	// Trust boundary: a stored entry may lack its time, and an invalid date throws in `toISOString`.
 	const sent = props.sentAt === undefined || !Number.isFinite(props.sentAt) ? undefined : time(props.sentAt);
 	const content = (
@@ -164,9 +167,9 @@ export function UserMessage(props: {
 			data-transcript-user={own ? "own" : sender.kind}
 		>
 			<Message.Bubble className={styles.bubble}>{content}</Message.Bubble>
-			{props.footer === undefined && actions === undefined ? null : (
-				<Message.Footer className={actions === undefined ? undefined : styles.actionsFooter}>
-					{actions === undefined ? null : <Actions actions={actions} />}
+			{props.footer === undefined && !hasActions ? null : (
+				<Message.Footer className={hasActions ? styles.actionsFooter : undefined}>
+					{hasActions && <Actions actions={actions ?? []} copy={copy ? props.text : undefined} />}
 					{props.footer}
 				</Message.Footer>
 			)}
@@ -178,9 +181,10 @@ export function UserMessage(props: {
  * `actions` under a bubble, at the footer line's start (Elanor's `Message.Actions` in `Message.Footer`): small icons,
  * dimmed until used, as an answer's Copy and Quote (rows.module.css), each named by its label, at every width.
  */
-function Actions({ actions }: { readonly actions: readonly MessageAction[] }) {
+function Actions({ actions, copy }: { readonly actions: readonly MessageAction[]; readonly copy: string | undefined }) {
 	return (
 		<Message.Actions className={styles.messageActions} data-transcript-actions="">
+			{copy !== undefined && <TranscriptCopy label="copyMessage" text={copy} />}
 			{actions.map((action) => (
 				<IconButton
 					aria-label={action.label}

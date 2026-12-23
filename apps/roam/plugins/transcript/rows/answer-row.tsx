@@ -3,10 +3,10 @@
 // entry will be, so committing it keeps its elements (a code block scrolled sideways, an open `<details>`): only it
 // re-renders per frame. The row under a finished answer is the `AnswerFoot` token's (the built-in `answer-foot.tsx`).
 
-import { CopyButton, IconButton, TextReveal, Tooltip } from "@earendil-works/elanor-react";
+import { IconButton, TextReveal } from "@earendil-works/elanor-react";
 import { type EpochMs, epochOf } from "@earendil-works/pi-roam/v1";
-import { type AssistantMessage, ReplyIcon, useMessages, useNarrowViewport } from "@earendil-works/pi-roam/v1/web";
-import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type AssistantMessage, ReplyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnswerMarkdown } from "../answer-markdown.tsx";
 import { answerOf } from "../content.ts";
 import { AnswerFoot } from "../contract.web.ts";
@@ -19,6 +19,7 @@ import { useStreamingAnswer, useTranscript } from "../transcript-context.ts";
 import { WrittenIn } from "../written-in.tsx";
 import { AnswerFootImpl } from "./answer-foot.tsx";
 import styles from "./rows.module.css";
+import { ActionTip, keepFocus, TranscriptCopy } from "./transcript-actions.tsx";
 
 /**
  * An answer, committed (`answer`: `final` when its turn is over, its footer) or being written (`streaming`, from the
@@ -51,14 +52,6 @@ export function AnswerRow({ row }: { readonly row: AnswerRowOf }) {
 		/>
 	);
 }
-
-/**
- * A press on an action of an answer's foot leaves the focus where it is (the composer: on a phone the keyboard stays
- * up, which a copy would close), and the button does not keep it. Both the pointer's press and the mouse's: iOS moves
- * the focus at the mouse event it makes after a tap, which a pointer's leaves alone. A key still presses the button
- * when it has the focus.
- */
-const keepFocus = (event: { preventDefault(): void }): void => event.preventDefault();
 
 /**
  * An answer's time: its assistant message's timestamp, milliseconds since the epoch as pi-ai stamps it (the read mark's
@@ -147,17 +140,7 @@ function Foot(props: {
 			answer={answer}
 			arrived={arrived}
 			BuiltIn={AnswerFootImpl}
-			copy={
-				<ActionTip label={t("copyAnswer")}>
-					<CopyButton
-						value={text}
-						aria-label={t("copyAnswer")}
-						copiedLabel={t("copied")}
-						onPointerDown={keepFocus}
-						onMouseDown={keepFocus}
-					/>
-				</ActionTip>
-			}
+			copy={<TranscriptCopy text={text} label="copyAnswer" />}
 			quote={onQuote ?? null}
 			quoteButton={
 				onQuote === undefined ? null : (
@@ -183,24 +166,6 @@ function Foot(props: {
 				)
 			}
 		/>
-	);
-}
-
-/**
- * An action of an answer's foot, `children`, with `label` as its tooltip on a desktop (a pointer resting on it); none
- * on a phone, where there is no pointer to rest.
- */
-function ActionTip({ label, children }: { readonly label: string; readonly children: ReactElement }) {
-	const narrow = useNarrowViewport();
-	return (
-		<Tooltip.Root disabled={narrow}>
-			<Tooltip.Trigger render={children} />
-			<Tooltip.Portal>
-				<Tooltip.Positioner>
-					<Tooltip.Popup>{label}</Tooltip.Popup>
-				</Tooltip.Positioner>
-			</Tooltip.Portal>
-		</Tooltip.Root>
 	);
 }
 
