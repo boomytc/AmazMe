@@ -9,9 +9,7 @@
 // place; with none, the slot goes), the control. Back and Next (`TourNav`), Back left and Next right: out of a talk in
 // the tour's bar, around its presses; in the session under the card. The lockup, the map and the card carry view
 // transition names: a step change (`morph`) glides them. The tour's bar (`TourBar`), End the tour in it: out of a talk
-// right under the card's room; before the first ask on the make step and on the anywhere step the frame keeps the same
-// room, unseen, the session or the phone in its middle, so the bar stands where it stands on every other step; else
-// at the window's bottom.
+// under the card on a page, at the foot of the window for the session and phone.
 
 import { Button, ButtonLink } from "@earendil-works/elanor-react";
 import { HomeApp } from "@earendil-works/pi-roam/v1/home";
@@ -70,19 +68,7 @@ export function TourFrame({ step, layout, box, card, bar }: TourFrameProps) {
 			data-tour-frame={step}
 		>
 			{talking ? null : <Head />}
-			{alone ? (
-				// The page's room (its head and the box's and card's room, unseen), the session or the phone in its middle:
-				// the tour's bar under it stands where Back and Next stand on every other step.
-				<div className={styles.room}>
-					<div aria-hidden="true" className={styles.roomHead} data-tour-room-head="" inert>
-						<Head />
-					</div>
-					<div className={styles.roomRest} />
-					{body}
-				</div>
-			) : (
-				body
-			)}
+			{body}
 			{bar}
 		</div>
 	);

@@ -399,10 +399,8 @@
  * kept for a fixed one), clear of the window's controls and its rounded foot in an app's window (the host bridge's
  * insets). The box and the card share one room (`.body`, below): the tallest box (the session nested in Global, the
  * session and agent steps) comes with a short card, the tallest card (the provider step's, taller on a phone's narrow
- * column) with a short box, so the room is that step's: Global's box before the session (`--box-room`) and its card
- * (`--card-room`). The block's height, and with it Back and Next, stays put from step to step; a taller step (more
- * providers, a larger text) pushes them down. Before the first ask on the make step and on the anywhere step the frame
- * keeps the same block (`.room`, below). */
+ * column) with a short box. The preferred room keeps Back and Next stable when space permits.
+ * On short screens, give up unused room before scrolling. */
 .tour {
 	--box-room: 8.75rem;
 	--card-room: 23rem;
@@ -425,14 +423,12 @@
 	padding-block-end: var(--safe-area-inset-bottom, 0px);
 }
 
-/* The room: the box at its top (it stays put from step to step, the card under it following it down as it grows), the
- * room left over under the card. Never shrunk by the tour's column: a step taller than the window scrolls past the bar
- * instead of ending under it. */
+/* Let the card shrink only as far as its contents, keeping them reachable above the sticky bar. */
 .tour:not([data-talking]) .body {
-	flex-shrink: 0;
+	flex: 0 1 var(--body-room);
+	min-block-size: min-content;
 	align-content: start;
 	row-gap: var(--rows-gap);
-	min-block-size: var(--body-room);
 }
 
 /* Under 64rem the box nearer the card. */
@@ -459,7 +455,7 @@
 	padding-inline: max(var(--semantic-dimension-space-padding-large), calc((100% - 1500px) / 2));
 }
 
-/* The session beside the box (not alone: `.room`, below, keeps the page's block). */
+/* The session beside the box. */
 .tour[data-talking]:not([data-asking]) {
 	padding-block: var(--semantic-dimension-space-padding-large) var(--bar-room);
 	overflow: hidden;
@@ -506,49 +502,21 @@
 	overflow: auto;
 }
 
-/* Before the first ask on the make step (the session alone, in a centred column) and on the anywhere step (the phone):
- * the page's block, the head and the box's and card's room kept but unseen (`.roomHead`, `.roomRest`), the session or
- * the phone in their middle, so the tour's bar under them stands where Back and Next stand on the other steps. Scrolls
- * in a window too short for it, as out of a talk. */
-.room {
-	display: grid;
-	flex-shrink: 0;
-	grid-template-columns: minmax(0, 1fr);
-	row-gap: var(--semantic-dimension-space-gap-medium);
-	inline-size: 100%;
-}
-
-.roomHead {
-	grid-area: 1 / 1;
-	visibility: hidden;
-}
-
-/* Unseen: no lockup gliding to or from it on a step change. */
-.roomHead .logo {
-	view-transition-name: none;
-}
-
-.roomRest {
-	grid-area: 2 / 1;
-	block-size: var(--body-room);
-}
-
-.tour[data-asking] .room > .body {
-	grid-area: 1 / 1 / 3 / 2;
-	align-self: center;
+/* Centre the intro and composer in the space left by the bar and safe areas. The intrinsic height
+ * includes the recent transcript and a growing draft, so the tour scrolls only when they no longer fit. */
+.tour[data-asking]:not([data-phone]) .body {
+	flex: 1 0 auto;
+	align-content: center;
 	grid-template-columns: minmax(0, 760px);
 	grid-template-rows: auto;
 }
 
-/* The anywhere step: a phone (onboarding-app.module.css draws it), the card filling it, sized to the room: the body
- * takes the room's whole height and gives none of its own (a size container: the phone reads its height). */
-.tour[data-phone] .room > .body {
-	align-self: stretch;
+/* The phone preview sizes itself to the available height and scrolls the sheet inside it. */
+.tour[data-phone] .body {
 	grid-template-columns: auto;
 	container-type: size;
 }
 
-/* The phone in the middle on a narrow screen too, where the column is the screen's width. */
 .tour[data-phone] .panel {
 	justify-content: center;
 }
@@ -564,7 +532,7 @@
 }
 
 @media (max-width: 900px) {
-	.tour[data-talking] .body {
+	.tour[data-talking]:not([data-asking]) .body {
 		grid-template-columns: minmax(0, 1fr);
 		grid-template-rows: auto minmax(0, 1fr);
 	}
