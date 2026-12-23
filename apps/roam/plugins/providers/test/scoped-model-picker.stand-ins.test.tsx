@@ -173,7 +173,7 @@ describe("scoped model picker & per-model thinking memory", () => {
 		await waitFor(() => assert.equal(visibleModels().length, 4));
 	});
 
-	it("remembers per-model thinking level in localStorage and clamps via levelRunAt on switch", async () => {
+	it("remembers per-model thinking level in localStorage and clamps via levelRunAt on switch", async (testContext) => {
 		page = await pageStandIns(
 			{
 				as: { person: anna, name: "Anna" },
@@ -182,13 +182,27 @@ describe("scoped model picker & per-model thinking memory", () => {
 			},
 			context,
 		);
+		// A Mac host must keep the same application menus as the browser.
+		const previous = Object.getOwnPropertyDescriptor(window, "webkit");
+		Object.defineProperty(window, "webkit", {
+			configurable: true,
+			value: { messageHandlers: { piHost: { postMessage() {} } } },
+		});
+		testContext.after(() => {
+			if (previous) Object.defineProperty(window, "webkit", previous);
+			else Reflect.deleteProperty(window, "webkit");
+		});
 		page.render(<Harness />);
 		await waitFor(() => assert.ok(document.querySelector("[data-providers-model-trigger]") !== null));
 
 		// 1. Pick sonnet (unseen reasoning model) -> defaults to "high".
 		await page.user.click(at("[data-providers-model-trigger]"));
-		await waitFor(() => assert.ok(document.querySelector('[data-providers-model="sonnet"]') !== null));
-		await page.user.click(at('[data-providers-model="sonnet"]'));
+		await waitFor(() =>
+			assert.ok(
+				document.querySelector('[data-providers-models][data-open] [data-providers-model="sonnet"]') !== null,
+			),
+		);
+		await page.user.click(at('[data-providers-models][data-open] [data-providers-model="sonnet"]'));
 		await waitFor(() => assert.equal(at("[data-choice]").textContent, `${providerA}/sonnet/high`));
 
 		// 2. Manually change sonnet thinking level to "xhigh" -> persisted per model.
@@ -207,14 +221,22 @@ describe("scoped model picker & per-model thinking memory", () => {
 
 		// 3. Switch to gpt-pro (supports only ["low", "medium"], unseen -> default "high" clamps to "medium").
 		await page.user.click(at("[data-providers-model-trigger]"));
-		await waitFor(() => assert.ok(document.querySelector('[data-providers-model="gpt-pro"]') !== null));
-		await page.user.click(at('[data-providers-model="gpt-pro"]'));
+		await waitFor(() =>
+			assert.ok(
+				document.querySelector('[data-providers-models][data-open] [data-providers-model="gpt-pro"]') !== null,
+			),
+		);
+		await page.user.click(at('[data-providers-models][data-open] [data-providers-model="gpt-pro"]'));
 		await waitFor(() => assert.equal(at("[data-choice]").textContent, `${providerB}/gpt-pro/medium`));
 
 		// 4. Switch back to sonnet -> restores remembered "xhigh"!
 		await page.user.click(at("[data-providers-model-trigger]"));
-		await waitFor(() => assert.ok(document.querySelector('[data-providers-model="sonnet"]') !== null));
-		await page.user.click(at('[data-providers-model="sonnet"]'));
+		await waitFor(() =>
+			assert.ok(
+				document.querySelector('[data-providers-models][data-open] [data-providers-model="sonnet"]') !== null,
+			),
+		);
+		await page.user.click(at('[data-providers-models][data-open] [data-providers-model="sonnet"]'));
 		await waitFor(() => assert.equal(at("[data-choice]").textContent, `${providerA}/sonnet/xhigh`));
 	});
 
