@@ -5,7 +5,7 @@ import { type ConversationKey, conversationId, conversationKey } from "@earendil
 import { type ConversationId, defineDoc, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import type { Outcome } from "@earendil-works/pi-roam/v1/worker/subagents";
 import { persisted } from "./compat.ts";
-import { type Board, type Member, type Post, SwarmLink } from "./swarm.ts";
+import { type Board, type LinkData, type Member, type Post, SwarmLink } from "./swarm.ts";
 
 // Keep completed boards out of the live subscription. Load one on demand when replaying an older run.
 export const SwarmArchive = defineDoc<{ runs: Board[] }>({
@@ -31,10 +31,34 @@ export function requireBoard(board: Board | undefined, id?: number): Board {
 		throw invalid("args", "No matching swarm. Start one or refresh the board.");
 	return board;
 }
+
+/** Use short public titles in the transcript, leaving full worker instructions on the board. */
+export function linkData(board: Board, planned?: readonly Pick<Member, "name" | "task" | "title">[]): LinkData {
+	const people = planned ?? board.members.slice(0, board.initialSize);
+	const data: LinkData = { id: board.id };
+	if (planned) data.pending = true;
+	if (people.length) {
+		data.brief = {
+			goal: excerpt(board.goal, 180),
+			assignments: people.map(({ name, title, task }) => ({
+				name,
+				title: excerpt(title?.trim() || task.trim().split("\n", 1)[0]!, 100),
+			})),
+		};
+	}
+	return data;
+}
+
+function excerpt(text: string, max: number) {
+	const line = text.trim().replace(/\s+/g, " ");
+	const characters = Array.from(line);
+	return characters.length > max ? `${characters.slice(0, max).join("")}…` : line;
+}
+
 /** The final position of the link and the terminal board phase must survive a restart together. */
 export async function finishBoard(tx: Tx, board: Board) {
 	board.phase = "finished";
-	await tx.appendEntry(SwarmLink, conversationId(board.coordinator), { data: { id: board.id } });
+	await tx.appendEntry(SwarmLink, conversationId(board.coordinator), { data: linkData(board) });
 }
 
 export function requireLive(board: Board) {

@@ -19,7 +19,11 @@ import { persisted } from "./compat.ts";
 
 // An entry without a model message keeps the board link in history without adding a turn.
 export const SwarmResult = persisted.id("swarm-result");
-export type LinkData = { id: number; pending?: boolean };
+export type LinkData = {
+	id: number;
+	pending?: boolean;
+	brief?: { goal: string; assignments: { name: string; title: string }[] };
+};
 export const SwarmLink = persisted.entry<LinkData>("swarm-link");
 export const MemberState = oneOf("working", "waiting", "blocked", "done", "failed", "stopped");
 export const Member = obj({
@@ -74,6 +78,7 @@ export const Board = obj({
 	title: str(),
 	goal: str(),
 	phase: oneOf("live", "pausing", "paused", "finished"),
+	initialSize: opt(int()),
 	members: arr(Member),
 	posts: arr(Post),
 });

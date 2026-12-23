@@ -115,6 +115,8 @@ for (const scheme of ["dark", "light"] as const)
 					0,
 				);
 				await browser.wait('document.querySelector("[data-swarm-status=live] [data-flying]")!==null');
+				assert.equal(await browser.evaluate('document.querySelectorAll("[data-swarm-brief] li").length'), 4);
+				assert.match(await browser.text("[data-swarm-brief]"), /Review the desktop build/);
 				await browser.wait(
 					'Array.from(document.querySelectorAll("[data-transcript-answer]")).some(el=>el.textContent.includes("Reports received."))',
 				);
@@ -335,6 +337,8 @@ it("a Swarm link reopens the archived run without replacing the current board", 
 				`document.querySelector('[data-swarm-open="2"]').parentElement.querySelector("[data-swarm-status]")!==null`,
 			),
 		);
+		assert.match(await browser.text('[data-swarm-brief="1"]'), /Review the first draft/);
+		assert.match(await browser.text('[data-swarm-brief="2"]'), /Review the second draft/);
 		await browser.click('[data-swarm-open="1"]');
 		await browser.wait(
 			'document.querySelector("[data-swarm=finished] [data-swarm-view]")?.textContent.includes("First review")',
@@ -428,6 +432,8 @@ it("finish freezes one Swarm link before the final summary across reload", { ski
 			);
 			assert.equal(await browser.evaluate('document.querySelectorAll("[data-transcript-user=subagent]").length'), 0);
 			assert.equal(await browser.evaluate('document.querySelectorAll("[data-transcript-activity]").length'), 1);
+			assert.equal(await browser.evaluate('document.querySelectorAll("[data-swarm-brief]").length'), 1);
+			assert.match(await browser.text("[data-swarm-brief]"), /Check notes.*reader.*Review notes/s);
 			if (!reload) await browser.screenshot(`${SHOTS}/swarm-complete.png`);
 		}
 		await browser.click("[data-transcript-activity]");

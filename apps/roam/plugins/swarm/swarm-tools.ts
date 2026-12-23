@@ -26,6 +26,7 @@ import {
 	type Assignment,
 	enlist,
 	finishBoard,
+	linkData,
 	requireBoard,
 	requireLive,
 	SwarmArchive,
@@ -176,16 +177,18 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 						id: (doc.current?.id ?? 0) + 1,
 						coordinator,
 						goal,
-						title: args.title ?? goal.slice(0, 60),
+						title: args.title?.trim() || goal.slice(0, 60),
 						phase: "live",
 						members: [],
 						posts: [],
 					};
-					await tx.appendEntry(SwarmLink, api.conversationId, { data: { id: doc.current.id, pending: true } });
+					await tx.appendEntry(SwarmLink, api.conversationId, { data: linkData(doc.current, workers) });
 				}
 				const b = requireBoard(doc.current);
 				active(team, b);
 				requireLive(b);
+				// Members are appended in launch order. Later additions belong only on the board.
+				if (action === "add") b.initialSize ??= b.members.length;
 				// A failed launch may have reserved the alias before the member could join.
 				if (b.worktrees) {
 					const retry = new Set(workers.map((w) => w.name));
@@ -218,7 +221,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 					channel,
 					...(thread ? { thread } : {}),
 					...(description ? { description } : {}),
-					...(title ? { title } : {}),
+					...(title?.trim() ? { title: title.trim() } : {}),
 				};
 				try {
 					const tree = workspace === "inherit" ? undefined : await prepare(access, await board(ctx), name);

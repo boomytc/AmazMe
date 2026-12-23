@@ -265,9 +265,23 @@ function RunStatus({ session, id }: { session: SessionId; id: number }) {
 export function SwarmEntry({ entry, session }: EntryRendererProps<LinkData>) {
 	const side = useSessionSide();
 	const w = useWords();
-	if (!side) return null;
+	const brief = entry.data.brief;
+	const plan = brief && (
+		<div className={css.brief} data-swarm-brief={entry.data.id}>
+			{brief.goal}
+			<ol>
+				{brief.assignments.map(({ name, title }) => (
+					<li key={name}>
+						<code>{name}</code> {title}
+					</li>
+				))}
+			</ol>
+		</div>
+	);
+	if (!side) return plan ?? null;
 	return (
 		<>
+			{plan}
 			<button
 				type="button"
 				data-swarm-open={entry.data.id}

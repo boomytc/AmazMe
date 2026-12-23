@@ -55,8 +55,8 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 				title: "Test",
 				goal: "verify",
 				workers: [
-					{ name: "check", task: "test it" },
-					{ name: "review", task: "read it", channel: "qa" },
+					{ name: "check", title: "Test changes", task: "test it" },
+					{ name: "review", task: "read it\nInternal instructions", channel: "qa" },
 				],
 			});
 		if (text.includes("you are @check")) return say("[done] checked");
@@ -86,6 +86,8 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 			);
 		if (text.includes("@check confirm")) return say("[done] cross-channel");
 		if (text.includes("@review again")) return say("[done] again");
+		if (text.includes("add-helper")) return swarm({ action: "add", workers: [{ name: "helper", task: "assist" }] });
+		if (text.includes("you are @helper")) return say("[done] assisted");
 		if (text.includes("finish-team")) return swarm({ action: "finish", summary: "verified" });
 		return say("ack");
 	};
@@ -134,6 +136,8 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 	assert.equal(sent?.channel, "qa");
 	assert.deepEqual(sent?.targets, ["check"]);
 	assert.equal(visiblePosts(relay!, "check", sent!.seq - 1, true)[0]?.text, "@check confirm");
+	await h.ask("add-helper", ctx);
+	await eventually(read, (b) => b?.members[2]?.state === "done");
 	await h.ask("finish-team", ctx);
 	assert.equal((await read())!.phase, "finished");
 	await h.ask("start-team", ctx);
@@ -168,9 +172,20 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 	const links = (await root.entries({ order: "ascending" }, 200, undefined, ctx)).items.filter(
 		(entry) => entry.kind === SwarmLink.kind,
 	);
+	const brief = {
+		goal: "verify",
+		assignments: [
+			{ name: "check", title: "Test changes" },
+			{ name: "review", title: "read it" },
+		],
+	};
 	assert.deepEqual(
-		links.map((entry) => entry.data),
-		[{ id: 1, pending: true }, { id: 1 }, { id: 2, pending: true }],
+		links.map(({ data }) => data),
+		[
+			{ id: 1, pending: true, brief },
+			{ id: 1, brief },
+			{ id: 2, pending: true, brief },
+		],
 	);
 	assert.ok(links.every((entry) => entry.model === undefined));
 	assert.deepEqual(h.errors, []);
@@ -253,10 +268,14 @@ it("a launch without Git access leaves no phantom workers or active run and can 
 	const markers = (await root.entries({ order: "ascending" }, 100, undefined, ctx)).items.filter(
 		(item) => item.kind === SwarmLink.kind,
 	);
-	assert.deepEqual(
-		markers.map((marker) => marker.data),
-		[{ id: 1, pending: true }, { id: 1 }],
+	assert.equal(markers.length, 2);
+	assert.ok(
+		markers[0]!.data &&
+			typeof markers[0]!.data === "object" &&
+			"pending" in markers[0]!.data &&
+			markers[0]!.data.pending,
 	);
+	assert.deepEqual(markers[1]!.data, { id: 1 });
 	assert.equal(failed?.members.length, 0);
 	assert.equal(failed?.posts.at(-1)?.kind, "alert");
 	assert.match(failed!.posts.at(-1)!.text, /review/);

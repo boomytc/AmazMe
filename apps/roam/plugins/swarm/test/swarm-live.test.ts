@@ -165,7 +165,10 @@ it(
 				const transcript = (await root.entries({ order: "ascending" }, 100, undefined, ctx)).items;
 				const closed = transcript.findLastIndex((entry) => entry.kind === SwarmLink.kind);
 				assert.ok(closed >= 0);
-				assert.deepEqual(transcript[closed]!.data, { id: board.id });
+				const link = transcript[closed]!.data;
+				assert.ok(link && typeof link === "object" && "id" in link && "brief" in link && link.brief);
+				assert.equal(link.id, board.id);
+				assert.ok(!("pending" in link));
 				const reply = transcript
 					.slice(closed + 1)
 					.flatMap((entry) => entry.model ?? [])
