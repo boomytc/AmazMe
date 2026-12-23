@@ -1,7 +1,7 @@
 // The native desktop exercises the real session contract with an isolated worker and a local test provider.
 
 import assert from "node:assert/strict";
-import { readFile, symlink, writeFile } from "node:fs/promises";
+import { symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -253,13 +253,8 @@ it("only exposes a document when the corresponding write succeeded", () => {
 });
 
 it("uses Ghostty mouse modes, styled UTF16 spans and local selection fallback", async () => {
-	const { Ghostty } = await import("../plugins/terminals/ghostty.ts");
-	const { desktopFrame, pointerBytes } = await import("../scripts/desktop-terminal.ts");
-	const vt = (
-		await Ghostty.load(
-			await readFile(new URL("../plugins/terminals/vendor/ghostty/ghostty-vt.wasm", import.meta.url)),
-		)
-	).terminal({ cols: 50, rows: 6, scrollback: 50 });
+	const { desktopFrame, pointerBytes, terminalEngine } = await import("../scripts/desktop-terminal.ts");
+	const vt = (await terminalEngine()).terminal({ cols: 50, rows: 6, scrollback: 50 });
 	try {
 		const event = (action: string, key: string) =>
 			pointerBytes(vt, JSON.stringify([action, key, 3, 2, 9, 18, false, false, 1]))

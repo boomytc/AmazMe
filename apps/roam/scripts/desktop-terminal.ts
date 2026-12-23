@@ -101,6 +101,12 @@ export function pointerBytes(vt: VtTerminal, data: string) {
 	return packets;
 }
 let decoder: Promise<Ghostty> | undefined;
+export function terminalEngine() {
+	decoder ??= readFile(new URL("../plugins/terminals/vendor/ghostty/ghostty-vt.wasm", import.meta.url)).then((bytes) =>
+		Ghostty.load(bytes),
+	);
+	return decoder;
+}
 export function terminalPane(
 	client: Host<PiRoamPrincipal>,
 	ctx: Context,
@@ -216,10 +222,7 @@ export function terminalPane(
 				return;
 			}
 			if (cmd.op !== "attachterm" && cmd.op !== "startterm") throw new Error("command");
-			decoder ??= readFile(new URL("../plugins/terminals/vendor/ghostty/ghostty-vt.wasm", import.meta.url)).then(
-				(bytes) => Ghostty.load(bytes),
-			);
-			const ghostty = await decoder;
+			const ghostty = await terminalEngine();
 			const { url } = await terms.attach({ terminal }, scope);
 			const targetUrl = new URL(url, origin);
 			if (!origin || targetUrl.origin !== origin || targetUrl.pathname !== attachPath(session, terminal))
