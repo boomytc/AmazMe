@@ -15,6 +15,7 @@ pub enum Tab {
     Result,
     Tools,
     Document(u32),
+    Console(u32),
 }
 impl Tab {
     pub fn name(self) -> &'static str {
@@ -22,6 +23,7 @@ impl Tab {
             Self::Chat => "对话",
             Self::Files => "文件",
             Self::Terminal => "终端",
+            Self::Console(_) => "终端",
             Self::Changes => "变更",
             Self::History => "分支",
             Self::Settings => "设置",
@@ -32,7 +34,10 @@ impl Tab {
         }
     }
     pub fn temporary(self) -> bool {
-        matches!(self, Self::Document(_) | Self::Result | Self::Tools)
+        matches!(
+            self,
+            Self::Document(_) | Self::Console(_) | Self::Result | Self::Tools
+        )
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]

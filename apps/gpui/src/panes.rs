@@ -17,6 +17,54 @@ fn prompt(kind: &'static str, id: &str, value: &str, title: &str) -> Action {
     Prompt(kind, id.to_owned(), value.to_owned(), title.to_owned())
 }
 impl Desk {
+    pub(super) fn console_pane(&self, key: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
+        use Action::*;
+        let Some(t) = self.consoles.get(&key) else {
+            return col();
+        };
+        let mut bar = row()
+            .gap_1()
+            .child(
+                item(
+                    "new-terminal",
+                    "新建",
+                    Term("startterm", String::new()),
+                    p,
+                    cx,
+                )
+                .aria_label("新建终端"),
+            )
+            .child(item("smaller", "−", Zoom(-1), p, cx).aria_label("缩小终端文字"))
+            .child(item("larger", "＋", Zoom(1), p, cx).aria_label("放大终端文字"))
+            .child(flex());
+        if !t.connected {
+            if t.ended {
+                bar = bar.child("已结束")
+            } else {
+                bar = bar.child(item(
+                    "retry-terminal",
+                    "重新连接",
+                    Term("attachterm", t.id.clone()),
+                    p,
+                    cx,
+                ))
+            }
+        } else {
+            bar = bar.child(item(
+                "rename-term",
+                "重命名",
+                prompt("renameterm", &t.id, &t.name, "重命名终端"),
+                p,
+                cx,
+            ));
+        }
+        bar = bar.child(item("end", "结束", Term("endterm", t.id.clone()), p, cx));
+        col()
+            .size_full()
+            .p_1()
+            .child(bar)
+            .child(flex().min_h_0().child(t.surface.view.clone()))
+    }
     pub(super) fn pane(
         &self,
         pane: Pane,
@@ -79,25 +127,6 @@ impl Desk {
         }
         if pane == Pane::Search {
             bar = bar.child(button("dismiss-search", "关闭", Intent::Close, p, cx));
-        }
-        if pane == Pane::Terminal {
-            bar = bar
-                .child(item("smaller", "−", Zoom(-1), p, cx).aria_label("缩小终端文字"))
-                .child(item("larger", "＋", Zoom(1), p, cx).aria_label("放大终端文字"))
-                .child(item(
-                    "rename-term",
-                    "重命名",
-                    prompt("renameterm", &t.terminal, "", "重命名终端"),
-                    p,
-                    cx,
-                ))
-                .child(item(
-                    "end",
-                    "结束",
-                    Term("endterm", t.terminal.clone()),
-                    p,
-                    cx,
-                ));
         }
         if !matches!(pane, Pane::Settings | Pane::Home | Pane::File) {
             body = body.child(bar);
@@ -577,7 +606,7 @@ impl Desk {
                     ));
                 }
             }
-            Pane::Terminal => return body.child(flex().min_h_0().child(self.console.view.clone())),
+            Pane::Terminal => unreachable!("per-terminal surface"),
             Pane::Settings => {
                 let mut themes = row().gap_1().child(flex().child("外观"));
                 for (i, title) in ["系统", "浅色", "深色"].into_iter().enumerate() {

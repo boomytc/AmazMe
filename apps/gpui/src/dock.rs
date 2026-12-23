@@ -66,18 +66,13 @@ impl Dock {
         let anchor = self.anchor.take().filter(|a| self.tree.has(*a));
         self.tree.open(tab, anchor, ratio);
     }
-    pub fn page(&self, tab: Tab, tools: &Tools) -> Pane {
+    pub fn page(&self, tab: Tab) -> Pane {
         match tab {
             Tab::Chat | Tab::Result => Pane::None,
             Tab::Files => Pane::Files,
             Tab::Document(_) => Pane::File,
-            Tab::Terminal => {
-                if tools.terminal.is_empty() {
-                    Pane::Terminals
-                } else {
-                    Pane::Terminal
-                }
-            }
+            Tab::Terminal => Pane::Terminals,
+            Tab::Console(_) => Pane::Terminal,
             Tab::Changes => self.pages.get(&tab).copied().unwrap_or(Pane::Changes),
             Tab::History => self.pages.get(&tab).copied().unwrap_or(Pane::History),
             Tab::Settings => self.pages.get(&tab).copied().unwrap_or(Pane::Settings),
@@ -88,7 +83,7 @@ impl Dock {
     fn tab(pane: Pane) -> Option<Tab> {
         Some(match pane {
             Pane::Files => Tab::Files,
-            Pane::Terminals | Pane::Terminal => Tab::Terminal,
+            Pane::Terminals => Tab::Terminal,
             Pane::Changes | Pane::Patch | Pane::Revisions => Tab::Changes,
             Pane::History | Pane::Agent => Tab::History,
             Pane::Settings | Pane::Providers => Tab::Settings,
@@ -313,7 +308,7 @@ impl Desk {
                 }
                 Tab::History if !self.book.active.is_empty() => json!({"op":"history","id":id}),
                 Tab::Changes if !self.book.active.is_empty() => json!({"op":"changes","id":id}),
-                Tab::Terminal if !self.book.active.is_empty() && self.tools.terminal.is_empty() => {
+                Tab::Terminal if !self.book.active.is_empty() => {
                     json!({"op":"terminals","id":id})
                 }
                 _ => continue,
@@ -358,12 +353,12 @@ impl Desk {
         self.schedule_save(cx);
         cx.notify()
     }
-    fn select_tab(&mut self, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
+    pub fn select_tab(&mut self, tab: Tab, w: &mut Window, cx: &mut Context<Self>) {
         if !self.dock.tree.has(tab) {
             return;
         }
         self.dock.tree.activate(tab);
-        let pane = self.dock.page(tab, &self.tools);
+        let pane = self.dock.page(tab);
         self.tools.pane = pane;
         self.dock.presented = pane;
         if let Tab::Document(id) = tab
@@ -371,8 +366,10 @@ impl Desk {
         {
             self.tools.preview = doc.clone()
         }
-        if tab == Tab::Terminal && pane == Pane::Terminal {
-            w.focus(&self.console.view.focus_handle(cx), cx)
+        if let Tab::Console(key) = tab
+            && let Some(t) = self.consoles.get(&key)
+        {
+            w.focus(&t.surface.view.focus_handle(cx), cx)
         } else if tab == Tab::Files {
             w.focus(&self.surface.view.focus_handle(cx), cx)
         } else if tab == Tab::Chat || tab == Tab::Result {
@@ -389,7 +386,7 @@ impl Desk {
         self.dock.pages.remove(&tab);
         self.dock.tree.close(tab);
         match tab {
-            Tab::Terminal => self.stop_viewer(),
+            Tab::Console(key) => self.stop_viewer(key),
             Tab::Result => {
                 self.book.edit().close();
                 self.dock.result = false;

@@ -143,6 +143,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             desk.act(Intent::Tool(Action::Go(Pane::Terminals)), w, cx);
             desk.notice(
                 Notice::Attached {
+                    name: String::new(),
                     id: "one".into(),
                     terminal: "a".into(),
                 },
@@ -151,6 +152,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             );
             desk.notice(
                 Notice::Screen {
+                    style: String::new(),
                     id: "one".into(),
                     terminal: "a".into(),
                     text: "$ ".into(),
@@ -164,10 +166,10 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
         }
         13 => {
             require(
-                desk.tools.connected && desk.console.focused(),
+                desk.consoles[&1].connected && desk.consoles[&1].surface.focused(),
                 "terminal focus",
             );
-            desk.console.insert("测试");
+            desk.consoles[&1].surface.insert("测试");
             desk.act(Intent::Tool(Action::Zoom(1)), w, cx);
             desk.notice(
                 Notice::Detached {
@@ -179,7 +181,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
                 cx,
             );
             require(
-                desk.tools.connected && desk.tools.prefs.terminal == 14,
+                desk.consoles[&1].connected && desk.tools.prefs.terminal == 14,
                 "terminal isolation and zoom",
             );
         }
@@ -292,9 +294,32 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             require(desk.book.edit().attachments.is_empty(), "remove attachment");
         }
         25 => {
-            desk.act(Intent::Tool(Action::Go(Pane::Terminals)), w, cx);
+            require(
+                desk.consoles.is_empty(),
+                "branch drops old terminal viewers",
+            );
+            desk.attached("a".into(), "保留".into(), w, cx);
+            desk.notice(
+                Notice::Screen {
+                    id: "one".into(),
+                    terminal: "a".into(),
+                    style: String::new(),
+                    text: "$ ".into(),
+                    row: 0,
+                    column: 2,
+                    ended: false,
+                },
+                w,
+                cx,
+            );
+            desk.input(32 + 14, String::new(), w, cx);
+            require(
+                desk.dock.tree.focus == Tab::Console(2),
+                "stale responder cannot refocus",
+            );
             desk.notice(
                 Notice::Attached {
+                    name: String::new(),
                     id: "one".into(),
                     terminal: "b".into(),
                 },
@@ -302,14 +327,33 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
                 cx,
             );
         }
-        26 => desk.notice(
-            Notice::Terminals {
-                id: "one".into(),
-                items: vec![],
-            },
-            w,
-            cx,
-        ),
+        26 => {
+            require(
+                desk.consoles.len() == 2 && desk.consoles[&3].surface.focused(),
+                "independent terminal focus",
+            );
+            if w.viewport_size().width >= px(840.) {
+                require(
+                    desk.dock.visible(Tab::Console(2)) && desk.dock.visible(Tab::Console(3)),
+                    "two visible terminals",
+                )
+            }
+            desk.notice(
+                Notice::Terminals {
+                    id: "one".into(),
+                    items: vec![Item {
+                        id: "a".into(),
+                        name: "保留".into(),
+                    }],
+                },
+                w,
+                cx,
+            );
+            require(
+                desk.consoles.len() == 1 && desk.consoles[&2].connected,
+                "closing only the selected terminal",
+            );
+        }
         27 => require(
             desk.editor.focused(),
             "closing a terminal restores keyboard shortcuts",
@@ -466,7 +510,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
 pub fn start(w: &Window, cx: &mut Context<Desk>) {
     cx.spawn_in(w, async move |this, cx| {
         for step in 0..=52 {
-            let ms = if matches!(step, 0 | 4 | 7 | 10 | 11 | 13 | 14 | 18) {
+            let ms = if matches!(step, 0 | 4 | 7 | 10 | 11 | 13 | 14 | 18 | 26) {
                 480
             } else {
                 100

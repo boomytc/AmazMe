@@ -30,6 +30,8 @@ fn main() {
     swift.arg("host/Composer.swift");
     println!("cargo:rerun-if-changed=host/Surface.swift");
     swift.arg("host/Surface.swift");
+    println!("cargo:rerun-if-changed=host/TerminalStyle.swift");
+    swift.arg("host/TerminalStyle.swift");
     assert!(
         swift.status().unwrap().success(),
         "failed to build AppKit composer"

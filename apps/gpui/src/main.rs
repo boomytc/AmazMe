@@ -1,3 +1,4 @@
+mod consoles;
 mod dock;
 use amazme_gpui::layout::{Edge, Rect, Tab};
 use dock::{Dock, Drag, Edit};
@@ -82,7 +83,8 @@ struct Desk {
     book: Book,
     editor: Editor,
     surface: surface::Surface,
-    console: surface::Surface,
+    consoles: std::collections::BTreeMap<u32, consoles::Console>,
+    next_console: u32,
     dock: Dock,
     keys: gpui::FocusHandle,
     tools: Tools,
@@ -114,6 +116,20 @@ struct Desk {
     copied: Option<Instant>,
 }
 impl Desk {
+    fn reserve(view: &gpui::NativeView) {
+        view.reserve_action::<FocusInput>();
+        view.reserve_action::<Results>();
+        view.reserve_action::<Quit>();
+        view.reserve_action::<PaneKeys>();
+        view.reserve_action::<PreviousPage>();
+        view.reserve_action::<NextPage>();
+        view.reserve_action::<History>();
+        view.reserve_action::<Find>();
+        view.reserve_action::<Files>();
+        view.reserve_action::<Settings>();
+        view.reserve_action::<Terminals>();
+        view.reserve_action::<ToolsMenu>();
+    }
     fn new(test: bool, w: &mut Window, cx: &mut Context<Self>) -> Self {
         let (tx, rx) = async_channel::unbounded();
         assert!(SIGNALS.set(tx).is_ok());
@@ -121,28 +137,10 @@ impl Desk {
         editor.view.reserve_action::<OpenFiles>();
         editor.view.reserve_action::<InsertText>();
         editor.view.reserve_action::<NewChat>();
-        editor.view.reserve_action::<FocusInput>();
-        editor.view.reserve_action::<Results>();
-        editor.view.reserve_action::<Quit>();
         let surface = surface::Surface::new(w, cx);
-        let console = surface::Surface::new(w, cx);
-        console.view.reserve_action::<FocusInput>();
-        console.view.reserve_action::<Results>();
-        console.view.reserve_action::<Quit>();
-        for view in [&surface.view, &editor.view, &console.view] {
-            view.reserve_action::<PaneKeys>();
-            view.reserve_action::<PreviousPage>();
-            view.reserve_action::<NextPage>();
-            view.reserve_action::<History>();
-            view.reserve_action::<Find>();
-            view.reserve_action::<Files>();
-            view.reserve_action::<Settings>();
-            view.reserve_action::<Terminals>();
-            view.reserve_action::<ToolsMenu>();
+        for view in [&surface.view, &editor.view] {
+            Self::reserve(view)
         }
-        surface.view.reserve_action::<FocusInput>();
-        surface.view.reserve_action::<Results>();
-        surface.view.reserve_action::<Quit>();
         let job = cx.spawn_in(w, async move |this, cx| {
             while let Ok(signal) = rx.recv().await {
                 if this
@@ -158,7 +156,8 @@ impl Desk {
             book: Book::default(),
             editor,
             surface,
-            console,
+            consoles: Default::default(),
+            next_console: 0,
             dock: Dock::default(),
             keys: cx.focus_handle(),
             tools: Tools::default(),
@@ -559,7 +558,10 @@ impl Desk {
     fn act(&mut self, intent: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if self.editor.marked()
             || (self.surface.focused() && self.surface.marked())
-            || (self.console.focused() && self.console.marked())
+            || self
+                .consoles
+                .values()
+                .any(|t| t.surface.focused() && t.surface.marked())
         {
             return;
         }

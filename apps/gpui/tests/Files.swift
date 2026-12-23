@@ -1,8 +1,15 @@
 // Only files in our fresh sandbox are used. Restore the item via the exact result from trashItem.
-import Foundation
+import AppKit
 
 @main struct Files {
 	@MainActor static func main() throws {
+		let painted = TerminalStyle(runs: [[4, 3, 0x112233, 0x445566, 9]], offset: 0, mouse: true, arrows: false).paint(
+			"🙂中文ABC", .monospacedSystemFont(ofSize: 13, weight: .regular), .black)
+		precondition(
+			painted.attribute(.foregroundColor, at: 4, effectiveRange: nil) as? NSColor == panelColor(0x112233))
+		precondition(
+			painted.attribute(.backgroundColor, at: 4, effectiveRange: nil) as? NSColor == panelColor(0x445566))
+		precondition(painted.attribute(.underlineStyle, at: 4, effectiveRange: nil) != nil)
 		let fm = FileManager.default
 		let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(
 			"desktop-files-" + UUID().uuidString)

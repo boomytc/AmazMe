@@ -50,7 +50,7 @@ impl Desk {
                 .child(
                     button(
                         ("tab", id),
-                        self.dock.title(tab),
+                        self.tab_title(tab),
                         Intent::Layout(Edit::Select(tab)),
                         p,
                         cx,
@@ -92,7 +92,7 @@ impl Desk {
                         p,
                         cx,
                     )
-                    .aria_label(format!("关闭{}", self.dock.title(tab)))
+                    .aria_label(format!("关闭{}", self.tab_title(tab)))
                     .w(px(20.))
                     .px_0()
                     .text_color(color(&p.secondary)),
@@ -154,7 +154,7 @@ impl Desk {
             }
         } else {
             for &item in &group.tabs {
-                entries.push((self.dock.title(item), Edit::Select(item)))
+                entries.push((self.tab_title(item), Edit::Select(item)))
             }
             if group.tabs.len() > 1 {
                 entries.push(("向右拆分".into(), Edit::Split(tab, Edge::Right)));
@@ -237,7 +237,7 @@ impl Desk {
         let show_strip = self.bands();
         for (index, g) in self.dock.plan.groups.iter().enumerate() {
             let tab = g.active;
-            let page = self.dock.page(tab, &self.tools);
+            let page = self.dock.page(tab);
             let mut area = col().size_full().overflow_hidden().bg(color(&p.canvas));
             if show_strip {
                 area = area.child(self.band(g, index, p, cx))
@@ -254,6 +254,7 @@ impl Desk {
                     .child(flex().min_h_0().child(self.work(p, cx)))
                     .child(div().px_3().pb_2().child(self.composer(p, cx))),
                 Tab::Result => self.work(p, cx),
+                Tab::Console(key) => self.console_pane(key, p, cx),
                 _ => self.pane(page, doc, p, cx),
             };
             let surface = flex()

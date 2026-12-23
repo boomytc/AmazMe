@@ -138,10 +138,14 @@ pub enum Notice {
         items: Vec<Item>,
     },
     Attached {
+        #[serde(default)]
+        name: String,
         id: String,
         terminal: String,
     },
     Screen {
+        #[serde(default)]
+        style: String,
         id: String,
         terminal: String,
         text: String,
@@ -208,8 +212,7 @@ pub struct Tools {
     pub inbox: Vec<Card>,
     pub providers: Vec<Item>,
     pub terms: Vec<Item>,
-    pub terminal: String,
-    pub connected: bool,
+
     pub result: Option<&'static str>,
     pub mark: Option<(String, u64)>,
     dialog: Option<(u64, String, String, String)>,
@@ -226,30 +229,16 @@ impl Desk {
             self.book.active.clone()
         }
     }
-    fn stream(&self, mut cmd: Value) {
-        if self.tools.terminal.is_empty() || !self.connected {
-            return;
-        }
-        cmd["id"] = json!(self.book.active);
-        cmd["terminal"] = json!(self.tools.terminal);
-        if let Some(link) = &self.link {
-            link.send(cmd);
-        }
-    }
-    pub fn stop_viewer(&mut self) {
-        if !self.tools.terminal.is_empty() {
-            self.stream(json!({"op":"detach"}))
-        }
-        self.tools.terminal.clear();
-        self.tools.connected = false;
-    }
     pub fn dismiss_tools(&mut self) {
         self.tools.pane = Pane::None;
         self.tools.dialog = None;
         self.tools.result = None;
     }
     pub fn reset_tools(&mut self) {
-        self.stop_viewer();
+        for (key, t) in std::mem::take(&mut self.consoles) {
+            t.surface.expose(false, 0);
+            self.dock.tree.close(Tab::Console(key))
+        }
         self.dismiss_tools();
         self.tools.folder = Folder::default();
         self.tools.preview = Preview::default();
@@ -263,12 +252,7 @@ impl Desk {
         self.tools.file_query.clear();
     }
     fn activate_surface(&self, w: &mut Window, cx: &mut Context<Self>) {
-        let view = if self.tools.pane == Pane::Terminal {
-            &self.console.view
-        } else {
-            &self.surface.view
-        };
-        w.focus(&view.focus_handle(cx), cx);
+        w.focus(&self.surface.view.focus_handle(cx), cx);
     }
     fn dialog(&mut self, kind: &str, id: String, value: &str, title: &str) {
         if self.tools.dialog.is_some() {
@@ -309,9 +293,7 @@ impl Desk {
     }
     pub fn input(&mut self, kind: i32, text: String, w: &mut Window, cx: &mut Context<Self>) {
         match kind {
-            1 | 2 if self.tools.connected && self.dock.visible(Tab::Terminal) => {
-                self.stream(json!({"op":if kind==1{"keys"}else{"paste"},"text":text}))
-            }
+            n if n >= 32 => self.console_input(n, text, w, cx),
             10 if self.tools.pane == Pane::Search => {
                 self.tools.filter = text.trim().to_owned();
                 self.tools.cursor = None;
@@ -374,13 +356,6 @@ impl Desk {
                 }
             }
             4 => self.act(Intent::Close, w, cx),
-            5 if !self.tools.terminal.is_empty() => {
-                if let Some((cols, rows)) = text.split_once(' ')
-                    && let (Ok(cols), Ok(rows)) = (cols.parse::<usize>(), rows.parse::<usize>())
-                {
-                    self.stream(json!({"op":"resize","cols":cols,"rows":rows}));
-                }
-            }
             6..=9 => {
                 let Some((epoch, owner, kind_name, id)) = self.tools.dialog.take() else {
                     return;
@@ -501,35 +476,9 @@ impl Desk {
                 self.tools.pane = Pane::Settings;
             }
             Providers { items } => self.tools.providers = items,
-            Terminals { id, items }
-                if self.book.active == id && matches!(view, Pane::Terminals | Pane::Terminal) =>
-            {
-                self.stop_viewer();
-                self.tools.pane = Pane::Terminals;
-                self.tools.terms = items;
-                if view == Pane::Terminal && !self.dock.visible(Tab::Chat) {
-                    self.dock.tree.activate(Tab::Chat);
-                    self.tools.pane = Pane::None;
-                }
-                self.focus(w, cx);
-            }
-            Terminals { id, items }
-                if self.book.active == id
-                    && self.dock.tree.has(Tab::Terminal)
-                    && self.tools.terminal.is_empty() =>
-            {
-                self.tools.terms = items
-            }
-            Attached { id, terminal } if self.book.active == id => {
-                self.tools.terminal = terminal;
-                if view != Pane::Terminals {
-                    self.stop_viewer();
-                    return;
-                }
-                self.tools.pane = Pane::Terminal;
-                self.tools.connected = false;
-                self.console.terminal(self.tools.prefs.terminal);
-                self.activate_surface(w, cx)
+            Terminals { id, items } if id == self.book.active => self.terminal_list(items, w, cx),
+            Attached { id, terminal, name } if id == self.book.active => {
+                self.attached(terminal, name, w, cx)
             }
             Screen {
                 id,
@@ -537,28 +486,30 @@ impl Desk {
                 text,
                 row,
                 column,
+                style,
                 ended,
-            } if id == self.book.active && terminal == self.tools.terminal => {
-                self.tools.connected = !ended;
-                self.console.display(&text, row, column)
+            } if id == self.book.active => {
+                if let Some(t) = self.consoles.values_mut().find(|t| t.id == terminal) {
+                    t.connected = !ended;
+                    t.ended = ended;
+                    t.surface.display(&text, row, column, &style)
+                }
             }
             Detached {
                 id,
                 terminal,
                 ended,
-            } if id == self.book.active && terminal == self.tools.terminal => {
-                self.tools.connected = false;
-                self.tools.result = Some(if ended {
-                    "已结束"
-                } else {
-                    "连接已断开"
-                })
+            } if id == self.book.active => {
+                if let Some(t) = self.consoles.values_mut().find(|t| t.id == terminal) {
+                    t.connected = false;
+                    t.ended = ended;
+                }
             }
             Job {
                 id,
                 terminal,
                 program,
-            } if id == self.book.active && terminal == self.tools.terminal => {
+            } if id == self.book.active && self.consoles.values().any(|t| t.id == terminal) => {
                 let title = if program.is_empty() {
                     "结束正在运行的进程？".into()
                 } else {
@@ -606,11 +557,6 @@ impl Desk {
         match action {
             Go(pane) => {
                 self.sheet = Panel::None;
-                if pane==Pane::Terminals&&!self.tools.terminal.is_empty() && self.tools.pane!=Pane::Terminal{
-                    self.tools.pane=Pane::Terminal;
-                    self.dock.presented=Pane::None;
-                    self.activate_surface(w,cx);return
-                }
                 self.dock.presented=Pane::None;
                 self.tools.pane = pane;
                 self.focus(w, cx);
@@ -633,7 +579,6 @@ impl Desk {
             }
             Back if matches!(self.tools.pane,Pane::Patch|Pane::Revisions)=>self.tools.pane=Pane::Changes,
             Back if self.tools.pane==Pane::Agent=>self.tools.pane=Pane::History,
-            Back if self.tools.pane==Pane::Terminal=>{self.stop_viewer();self.tool(Go(Pane::Terminals),w,cx)},
             Back => self.tool(
                 Go(match self.tools.pane {
                     Pane::File => Pane::Files,
@@ -686,7 +631,11 @@ impl Desk {
             Prompt(name, target, value, title) => self.dialog(name, target, &value, &title),
             Reply(target, text) => self.request(json!({"op":"answer","id":target,"text":text})),
             Decline(target) => self.request(json!({"op":"decline","id":target})),
-            Term(op, terminal) => self.request(json!({"op":op,"id":id,"terminal":terminal})),
+            Term(op,terminal)=>{
+if op=="attachterm" && let Some((&key,_))=self.consoles.iter().find(|(_,t)| t.id==terminal&&t.connected){
+ self.select_tab(Tab::Console(key),w,cx)
+}else{self.request(json!({"op":op,"id":id,"terminal":terminal}))}
+},
             Theme(theme) => self.tools.prefs.theme = theme,
             Motion => self.tools.prefs.still = !self.tools.prefs.still,
             Font(delta) => {
@@ -696,8 +645,8 @@ impl Desk {
             Zoom(delta) => {
                 self.tools.prefs.terminal =
                     (self.tools.prefs.terminal as i32 + delta).clamp(10, 24) as usize;
-                self.console.zoom(self.tools.prefs.terminal);
-                self.activate_surface(w, cx)
+                for t in self.consoles.values(){t.surface.zoom(self.tools.prefs.terminal)}
+self.select_tab(self.dock.tree.focus,w,cx)
             }
             DefaultModel => self
                 .request(json!({"op":"default","id":self.book.parent,"model":self.book.selected})),

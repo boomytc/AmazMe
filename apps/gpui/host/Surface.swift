@@ -15,14 +15,97 @@ private func send(_ report: Report, _ kind: Int32, _ text: String = "") {
 private final class SurfaceText: NSTextView {
 	var report: Report?
 	var terminal = false
+	var route: Int32 = 0
+	var trackingMouse = false
+	var alternateWheel = false
+	var firstRow = 0
+	var cell = NSSize(width: 8, height: 16)
+	private var held: String?
+	private var wheel: CGFloat = 0
+	private var tracking: NSTrackingArea?
+	override func updateTrackingAreas() {
+		super.updateTrackingAreas()
+		if let tracking {
+			removeTrackingArea(tracking)
+			self.tracking = nil
+		}
+		if terminal {
+			let area = NSTrackingArea(
+				rect: .zero, options: [.activeInKeyWindow, .mouseMoved, .inVisibleRect], owner: self, userInfo: nil)
+			addTrackingArea(area)
+			tracking = area
+		}
+	}
+	private func pointer(_ e: NSEvent, _ action: String, _ button: String, _ count: Int = 1) {
+		guard let report else { return }
+		let point = convert(e.locationInWindow, from: nil)
+		let col = Int(floor((point.x - textContainerOrigin.x - (textContainer?.lineFragmentPadding ?? 0)) / cell.width))
+		let row = Int(floor((point.y - textContainerOrigin.y) / cell.height)) - firstRow
+		let values: [Any] = [
+			action, button, col, row, Int(cell.width.rounded()), Int(cell.height.rounded()),
+			e.modifierFlags.contains(.control), e.modifierFlags.contains(.option), count,
+		]
+		if let bytes = try? JSONSerialization.data(withJSONObject: values) {
+			send(report, route + 13, String(decoding: bytes, as: UTF8.self))
+		}
+	}
+	private func down(_ e: NSEvent, _ button: String) -> Bool {
+		guard trackingMouse, !e.modifierFlags.contains(.shift) else { return false }
+		window?.makeFirstResponder(self)
+		held = button
+		pointer(e, "press", button)
+		return true
+	}
+	private func drag(_ e: NSEvent) -> Bool {
+		guard let held else { return false }
+		pointer(e, "motion", held)
+		return true
+	}
+	private func up(_ e: NSEvent) -> Bool {
+		guard let held else { return false }
+		pointer(e, "release", held)
+		self.held = nil
+		return true
+	}
+	override func mouseDown(with e: NSEvent) { if !down(e, "left") { super.mouseDown(with: e) } }
+	override func rightMouseDown(with e: NSEvent) { if !down(e, "right") { super.rightMouseDown(with: e) } }
+	override func otherMouseDown(with e: NSEvent) { if !down(e, "middle") { super.otherMouseDown(with: e) } }
+	override func mouseDragged(with e: NSEvent) { if !drag(e) { super.mouseDragged(with: e) } }
+	override func rightMouseDragged(with e: NSEvent) { if !drag(e) { super.rightMouseDragged(with: e) } }
+	override func otherMouseDragged(with e: NSEvent) { if !drag(e) { super.otherMouseDragged(with: e) } }
+	override func mouseUp(with e: NSEvent) { if !up(e) { super.mouseUp(with: e) } }
+	override func rightMouseUp(with e: NSEvent) { if !up(e) { super.rightMouseUp(with: e) } }
+	override func otherMouseUp(with e: NSEvent) { if !up(e) { super.otherMouseUp(with: e) } }
+	override func mouseMoved(with e: NSEvent) {
+		if trackingMouse && !e.modifierFlags.contains(.shift) {
+			pointer(e, "motion", "none")
+		} else {
+			super.mouseMoved(with: e)
+		}
+	}
+	override func scrollWheel(with e: NSEvent) {
+		guard (trackingMouse || alternateWheel) && !e.modifierFlags.contains(.shift) else {
+			super.scrollWheel(with: e)
+			return
+		}
+		wheel += e.scrollingDeltaY / (e.hasPreciseScrollingDeltas ? cell.height : 1)
+		let rows = Int(wheel)
+		wheel -= CGFloat(rows)
+		if rows != 0 { pointer(e, "press", rows > 0 ? "wheelUp" : "wheelDown", min(10, abs(rows))) }
+	}
+	override func becomeFirstResponder() -> Bool {
+		let ok = super.becomeFirstResponder()
+		if ok, terminal, let report { send(report, route + 14) }
+		return ok
+	}
 	private var confirming = false
 	override func didChangeText() {
 		super.didChangeText()
-		if !terminal, !hasMarkedText(), let report { send(report, 10, string) }
+		if !terminal, !hasMarkedText(), let report { send(report, route + 10, string) }
 	}
 	override func keyDown(with event: NSEvent) {
 		if !terminal, !hasMarkedText(), let report, [125, 126].contains(event.keyCode) {
-			send(report, event.keyCode == 125 ? 11 : 12)
+			send(report, route + (event.keyCode == 125 ? 11 : 12))
 			return
 		}
 		confirming = hasMarkedText()
@@ -42,9 +125,9 @@ private final class SurfaceText: NSTextView {
 			121: escape + "[6~", 117: escape + "[3~",
 		]
 		if let code = codes[event.keyCode] {
-			send(report, 1, code)
+			send(report, route + 1, code)
 		} else if event.modifierFlags.contains(.control), let text = event.characters {
-			send(report, 1, text)
+			send(report, route + 1, text)
 		} else {
 			super.keyDown(with: event)
 		}
@@ -60,27 +143,28 @@ private final class SurfaceText: NSTextView {
 			unmarkText()
 			textStorage?.replaceCharacters(in: marked, with: "")
 		}
-		if !text.isEmpty { send(report, 1, text) }
+		if !text.isEmpty { send(report, route + 1, text) }
 	}
 	override func paste(_ sender: Any?) {
 		guard terminal, let report else {
 			super.paste(sender)
 			return
 		}
-		if let text = NSPasteboard.general.string(forType: .string) { send(report, 2, text) }
+		if let text = NSPasteboard.general.string(forType: .string) { send(report, route + 2, text) }
 	}
 	override func cut(_ sender: Any?) { if terminal { copy(sender) } else { super.cut(sender) } }
 	override func insertNewline(_ sender: Any?) {
 		guard !confirming, !hasMarkedText(), let report else { return }
-		if terminal { send(report, 1, "\r") } else { send(report, 3, string) }
+		if terminal { send(report, route + 1, "\r") } else { send(report, route + 3, string) }
 	}
 	override func cancelOperation(_ sender: Any?) {
-		if hasMarkedText() { super.cancelOperation(sender) } else if let report { send(report, 4) }
+		if hasMarkedText() { super.cancelOperation(sender) } else if let report { send(report, route + 4) }
 	}
 }
 
 @MainActor
 private final class Surface: NSScrollView {
+	var style: TerminalStyle?
 	let text = SurfaceText(frame: NSRect(x: 0, y: 0, width: 320, height: 32))
 	var lastSize = ""
 	override var acceptsFirstResponder: Bool { true }
@@ -135,14 +219,21 @@ private final class Surface: NSScrollView {
 		else { return }
 		let width = ("M" as NSString).size(withAttributes: [.font: font]).width
 		let line = text.layoutManager?.defaultLineHeight(for: font) ?? 18
+		text.cell = NSSize(width: width, height: line)
 		let dimensions = "\(max(16,Int((contentSize.width-16)/width))) \(max(4,Int((contentSize.height-10)/line)))"
 		if lastSize != dimensions {
 			lastSize = dimensions
-			send(report, 5, dimensions)
+			send(report, text.route + 5, dimensions)
 		}
 	}
 	func configure(_ label: String, terminal: Bool, size: Int) {
 		text.terminal = terminal
+		if terminal {
+			text.textContainer?.lineFragmentPadding = 0
+			text.textContainer?.lineBreakMode = .byClipping
+			text.textContainerInset = NSSize(width: 8, height: 5)
+			text.updateTrackingAreas()
+		}
 		text.setAccessibilityLabel(label)
 		text.font = terminal ? .monospacedSystemFont(ofSize: CGFloat(size), weight: .regular) : .systemFont(ofSize: 15)
 		text.string = ""
@@ -169,10 +260,22 @@ private final class Surface: NSScrollView {
 			index = lines.prefix(row).reduce(0) { $0 + $1.utf16.count + 1 } + min(column, lines[row].utf16.count)
 			full = lines.joined(separator: "\n")
 		}
-		text.string = full
+		let base = text.font ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
+		let painted =
+			style?.paint(full, base, backgroundColor)
+			?? NSAttributedString(string: full, attributes: [.font: base, .foregroundColor: NSColor.labelColor])
+		text.textStorage?.setAttributedString(painted)
+		text.typingAttributes = [.font: base, .foregroundColor: NSColor.labelColor]
+		text.firstRow = style?.offset ?? 0
+		text.trackingMouse = style?.mouse ?? false
+		text.alternateWheel = style?.arrows ?? false
 		let range = keep ? selection : NSRange(location: index, length: 0)
 		text.setSelectedRange(range)
-		if follow && !keep { text.scrollRangeToVisible(range) }
+		if follow && !keep {
+			text.layoutManager?.ensureLayout(for: text.textContainer!)
+			contentView.scroll(to: NSPoint(x: 0, y: max(0, text.bounds.height - contentSize.height)))
+			reflectScrolledClipView(contentView)
+		}
 	}
 }
 
@@ -190,7 +293,10 @@ public func surfaceEdit(
 	let value = String(decoding: UnsafeBufferPointer(start: bytes, count: n), as: UTF8.self)
 	switch action {
 	case 0: Unmanaged<Surface>.fromOpaque(raw).release()
-	case 1, 2: surface.configure(value, terminal: action == 2, size: column)
+	case 11: surface.style = try? JSONDecoder().decode(TerminalStyle.self, from: Data(value.utf8))
+	case 1, 2:
+		surface.text.route = Int32(row) * 32
+		surface.configure(value, terminal: action == 2, size: column)
 	case 3: surface.display(value, row: row, column: column)
 	case 4: return surface.text.hasMarkedText()
 	case 5: surface.text.insertNewline(nil)

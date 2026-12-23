@@ -58,10 +58,11 @@ impl Surface {
         self.edit(1, label, 0, 0);
         self.edit(7, query, 0, 0);
     }
-    pub fn terminal(&self, size: usize) {
-        self.edit(2, "终端", 0, size);
+    pub fn terminal(&self, key: u32, label: &str, size: usize) {
+        self.edit(2, label, key as isize, size);
     }
-    pub fn display(&self, text: &str, row: isize, column: usize) {
+    pub fn display(&self, text: &str, row: isize, column: usize, style: &str) {
+        self.edit(11, style, 0, 0);
         self.edit(3, text, row, column);
     }
     pub fn marked(&self) -> bool {

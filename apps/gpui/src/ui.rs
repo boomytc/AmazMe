@@ -544,8 +544,11 @@ impl Render for Desk {
             self.surface.search("搜索文件", &self.tools.file_query);
         }
         self.tools.searching = search;
-        let terminal =
-            self.dock.visible(Tab::Terminal) && !self.tools.terminal.is_empty() && !search;
+        let terminal = self
+            .consoles
+            .keys()
+            .any(|key| self.dock.visible(Tab::Console(*key)))
+            && !search;
         let exposed = (search || file_field) && (wide || !history);
         let panel = usize::from_str_radix(&p.panel, 16).unwrap();
         let background = usize::from_str_radix(&p.hover, 16).unwrap();
@@ -556,8 +559,14 @@ impl Render for Desk {
             }
             self.editor.panel(panel, composer);
             self.surface.expose(exposed, background);
-            self.console.expose(terminal, panel);
+
             self.surfaces = Some((composer, exposed, terminal, panel, background));
+        }
+        for (key, t) in &self.consoles {
+            t.surface.expose(
+                terminal && self.dock.visible(Tab::Console(*key)) && (wide || !history),
+                panel,
+            );
         }
         let chat = self
             .dock
@@ -813,12 +822,12 @@ impl Render for Desk {
             }))
             .on_action(|_: &Minimize, w, _| w.minimize_window())
             .on_action(cx.listener(|this, _: &Undo, _, _| {
-                if !this.surface.focused() && !this.console.focused() {
+                if !this.surface.focused() && !this.consoles.values().any(|t| t.surface.focused()) {
                     this.editor.undo(false)
                 }
             }))
             .on_action(cx.listener(|this, _: &Redo, _, _| {
-                if !this.surface.focused() && !this.console.focused() {
+                if !this.surface.focused() && !this.consoles.values().any(|t| t.surface.focused()) {
                     this.editor.undo(true)
                 }
             }))
