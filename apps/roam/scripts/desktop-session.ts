@@ -34,6 +34,7 @@ import { ModelProviderModels } from "../plugins/providers/own.ts";
 import { saidOf, textOf } from "../plugins/transcript/content.ts";
 import { type QueuedInput, showsQueuedInput } from "../plugins/transcript/live-store.ts";
 import { attachments, filePane } from "./desktop-files.ts";
+import type { FormInput } from "./desktop-forms.ts";
 import { desktopInbox } from "./desktop-inbox.ts";
 import { desktopLogin } from "./desktop-login.ts";
 import { review } from "./desktop-review.ts";
@@ -47,6 +48,7 @@ type Command = {
 	op: string;
 	method?: string;
 	prompt?: string;
+	form?: FormInput;
 	path?: string;
 	paths?: string[];
 	mode?: "followUp" | "steer";
@@ -409,13 +411,14 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 		switch (cmd.op) {
 			case "inbox":
 				if (inbox) return inbox.refresh();
-				inbox = await desktopInbox(client, ctx, emit);
+				inbox = await desktopInbox(client, ctx, emit, login);
 				break;
 			case "answer":
 			case "decline":
-			case "grant":
+			case "reviewrequest":
+			case "complete":
 				if (!inbox) throw new Error("no inbox");
-				return inbox.answer(id, cmd.op, cmd.text);
+				return inbox.answer(id, cmd.op, cmd.text, cmd.form);
 			case "providers":
 				emit({ event: "providers", items: await login.providers() });
 				break;
@@ -439,8 +442,7 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 			case "logincancel":
 				return login.cancel(id);
 			case "loginsave":
-				await login.save(id);
-				emit({ event: "saved" });
+				if (!(await login.save(id))) emit({ event: "saved" });
 				await loadModels(current?.id ?? parent, current ? "own" : "new");
 				break;
 			case "search": {

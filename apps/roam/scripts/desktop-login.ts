@@ -149,6 +149,7 @@ export async function desktopLogin(client: Host<PiRoamPrincipal>, ctx: Context, 
 		await current.target.save(current.id);
 		owned = undefined;
 		emit({ event: "login", step: null });
+		return current.target.request;
 	}
 	return {
 		providers,

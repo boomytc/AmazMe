@@ -87,6 +87,23 @@ pub struct Branches {
     pub busy: bool,
 }
 
+#[derive(serde::Serialize, Deserialize)]
+pub struct FormOption {
+    pub id: String,
+    pub name: String,
+    pub field: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub method: String,
+}
+#[derive(serde::Serialize, Deserialize)]
+pub struct Form {
+    pub id: String,
+    pub options: Vec<FormOption>,
+    pub name: String,
+    pub renewal: Option<Value>,
+}
 #[derive(Deserialize)]
 pub struct Provider {
     pub id: String,
@@ -96,6 +113,8 @@ pub struct Provider {
 }
 #[derive(Deserialize)]
 pub struct LoginStep {
+    #[serde(default)]
+    pub request: String,
     pub id: String,
     pub status: String,
     pub name: String,
@@ -153,6 +172,7 @@ pub enum Notice {
     Login {
         step: Option<Box<LoginStep>>,
     },
+    Requestform(Form),
     Providers {
         items: Vec<Provider>,
     },
@@ -192,6 +212,8 @@ pub enum Notice {
 #[derive(Clone)]
 pub enum Action {
     Go(Pane),
+    ReviewRequest(String),
+    CompleteRequest(String, String),
     LoginStart(String, String),
     LoginAnswer(String, String, String),
     LoginFinish(String),
@@ -239,6 +261,7 @@ pub struct Tools {
     pub limit: usize,
     pub hidden: bool,
     pub inbox: Vec<Card>,
+    pub form: Option<Form>,
     pub providers: Vec<Provider>,
     pub login: Option<Box<LoginStep>>,
     pub terms: Vec<Item>,
@@ -257,6 +280,13 @@ impl Desk {
             self.book.parent.clone()
         } else {
             self.book.active.clone()
+        }
+    }
+    pub fn drop_login(&mut self) {
+        if let Some(s) = self.tools.login.take()
+            && let Some(link) = &self.link
+        {
+            link.send(json!({"op":"logincancel","id":s.id}));
         }
     }
     pub fn dismiss_tools(&mut self) {
@@ -405,7 +435,16 @@ impl Desk {
                         "filename" | "mkdir" => {
                             json!({"op":if kind_name=="mkdir"{"mkdir"}else{"newfile"},"id":owner,"path":self.tools.folder.folder,"text":text,"hidden":self.tools.hidden})
                         }
-                        "grant" => json!({"op":"grant","id":id}),
+                        "grant" | "make" => {
+                            if !self.tools.inbox.iter().any(|c| c.id == id && c.available) {
+                                self.error = Some("请求已结束");
+                                return;
+                            }
+                            let Ok(form) = serde_json::from_str::<Value>(&text) else {
+                                return;
+                            };
+                            json!({"op":"complete","id":id,"form":form})
+                        }
                         "forceend" | "renameterm" => {
                             json!({"op":kind_name,"id":owner,"terminal":id,"text":text})
                         }
@@ -507,7 +546,34 @@ impl Desk {
                 self.dialog(&action, String::new(), &path, &title)
             }
             Hits { query, hits } if query == self.tools.query => self.tools.hits = hits,
-            Inbox { items } => self.tools.inbox = items,
+            Inbox { items } => {
+                if self
+                    .tools
+                    .form
+                    .as_ref()
+                    .is_some_and(|f| !items.iter().any(|c| c.id == f.id && c.available))
+                {
+                    self.tools.form = None;
+                }
+                if self.pending.as_deref() != Some("loginsave")
+                    && self.tools.login.as_ref().is_some_and(|s| {
+                        !s.request.is_empty()
+                            && !items.iter().any(|c| c.id == s.request && c.available)
+                    })
+                {
+                    self.drop_login();
+                }
+                self.tools.inbox = items;
+            }
+            Requestform(form)
+                if self
+                    .tools
+                    .inbox
+                    .iter()
+                    .any(|c| c.id == form.id && c.available) =>
+            {
+                self.tools.form = Some(form)
+            }
             Inboxerror => self.error = Some("无法刷新请求"),
             Saved => {
                 self.tools.result = Some("已保存");
@@ -516,6 +582,15 @@ impl Desk {
             Providers { items } => self.tools.providers = items,
             Login { step } => {
                 self.tools.login = step;
+                if self.tools.login.as_ref().is_some_and(|s| {
+                    !self.dock.tree.has(if s.request.is_empty() {
+                        Tab::Settings
+                    } else {
+                        Tab::Inbox
+                    })
+                }) {
+                    self.drop_login();
+                }
             }
             Terminals { id, items } if id == self.book.active => self.terminal_list(items, w, cx),
             Attached { id, terminal, name } if id == self.book.active => {
@@ -596,6 +671,8 @@ impl Desk {
         }
         let preferences = matches!(action, Theme(_) | Font(_) | Zoom(_) | Motion);
         match action {
+            ReviewRequest(target)=>self.request(json!({"op":"reviewrequest","id":target})),
+            CompleteRequest(target,choice)=>self.request(json!({"op":"complete","id":target,"form":{"choice":choice}})),
             LoginStart(provider,method)=>self.request(json!({"op":"loginstart","id":provider,"method":method})),
             LoginAnswer(attempt,prompt,text)=>self.request(json!({"op":"loginanswer","id":attempt,"prompt":prompt,"text":text})),
             LoginFinish(attempt)=>self.request(json!({"op":"loginsave","id":attempt})),

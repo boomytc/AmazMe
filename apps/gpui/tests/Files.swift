@@ -3,6 +3,9 @@ import AppKit
 
 @main struct Files {
 	@MainActor static func main() throws {
+		precondition(
+			RequestForm.durationIndex(nil) == 1 && RequestForm.durationIndex(0) == 5
+				&& RequestForm.durationIndex(900000) == 0)
 		let painted = TerminalStyle(runs: [[4, 3, 0x112233, 0x445566, 9]], offset: 0, mouse: true, arrows: false).paint(
 			"🙂中文ABC", .monospacedSystemFont(ofSize: 13, weight: .regular), .black)
 		precondition(

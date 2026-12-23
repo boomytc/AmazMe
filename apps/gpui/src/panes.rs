@@ -17,6 +17,87 @@ fn prompt(kind: &'static str, id: &str, value: &str, title: &str) -> Action {
     Prompt(kind, id.to_owned(), value.to_owned(), title.to_owned())
 }
 impl Desk {
+    fn login_controls(&self, s: &tools::LoginStep, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let mut list = col().flex_none().gap_1();
+        list = list.child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(s.name.clone()),
+        );
+        for note in &s.notes {
+            list = list.child(paragraph(note))
+        }
+        for (i, link) in s.links.iter().enumerate() {
+            list = list.child(item(
+                ("signin-link", i),
+                format!("打开 {}", link.name),
+                LoginLink(s.id.clone(), link.id.clone()),
+                p,
+                cx,
+            ));
+        }
+        if !s.code.is_empty() {
+            list = list.child(row().child(flex().child(s.code.clone())).child(button(
+                "copy-code",
+                "复制设备码",
+                Intent::Copy(s.code.clone()),
+                p,
+                cx,
+            )));
+        }
+        match s.status.as_str() {
+            "done" => {
+                list = list.child(item(
+                    "login-save",
+                    "保存登录",
+                    LoginFinish(s.id.clone()),
+                    p,
+                    cx,
+                ))
+            }
+            "ended" => list = list.child(paragraph(&s.error)),
+            _ if s.kind == "select" => {
+                list = list.child(paragraph(&s.label));
+                for (i, option) in s.options.iter().enumerate() {
+                    list = list.child(item(
+                        ("login-choice", i),
+                        option.name.clone(),
+                        LoginAnswer(s.id.clone(), s.prompt.clone(), option.id.clone()),
+                        p,
+                        cx,
+                    ))
+                }
+            }
+            _ if !s.prompt.is_empty() => {
+                let (field, title) = match s.kind.as_str() {
+                    "secret" => ("secret", "输入密钥"),
+                    "manual_code" => ("code", "输入授权码"),
+                    _ => ("logintext", "填写登录信息"),
+                };
+                list = list.child(item(
+                    "login-input",
+                    title,
+                    prompt(field, &s.prompt, "", &s.label),
+                    p,
+                    cx,
+                ))
+            }
+            _ if s.notes.is_empty() && s.links.is_empty() => list = list.child("正在等待登录…"),
+            _ => {}
+        }
+        list = list.child(item(
+            "cancel-login",
+            if s.status == "ended" {
+                "重新选择登录方式"
+            } else {
+                "取消登录"
+            },
+            LoginCancel(s.id.clone()),
+            p,
+            cx,
+        ));
+        list
+    }
     pub(super) fn console_pane(&self, key: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
         use Action::*;
         let Some(t) = self.consoles.get(&key) else {
@@ -644,85 +725,17 @@ impl Desk {
             }
             Pane::Providers => {
                 if let Some(s) = &t.login {
-                    list = list.child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(s.name.clone()),
-                    );
-                    for note in &s.notes {
-                        list = list.child(paragraph(note))
-                    }
-                    for (i, link) in s.links.iter().enumerate() {
+                    if s.request.is_empty() {
+                        list = list.child(self.login_controls(s, p, cx))
+                    } else {
                         list = list.child(item(
-                            ("signin-link", i),
-                            format!("打开 {}", link.name),
-                            LoginLink(s.id.clone(), link.id.clone()),
+                            "resume-login",
+                            "继续处理登录请求",
+                            Go(Pane::Inbox),
                             p,
                             cx,
-                        ));
+                        ))
                     }
-                    if !s.code.is_empty() {
-                        list = list.child(row().child(flex().child(s.code.clone())).child(button(
-                            "copy-code",
-                            "复制设备码",
-                            Intent::Copy(s.code.clone()),
-                            p,
-                            cx,
-                        )));
-                    }
-                    match s.status.as_str() {
-                        "done" => {
-                            list = list.child(item(
-                                "login-save",
-                                "保存登录",
-                                LoginFinish(s.id.clone()),
-                                p,
-                                cx,
-                            ))
-                        }
-                        "ended" => list = list.child(paragraph(&s.error)),
-                        _ if s.kind == "select" => {
-                            list = list.child(paragraph(&s.label));
-                            for (i, option) in s.options.iter().enumerate() {
-                                list = list.child(item(
-                                    ("login-choice", i),
-                                    option.name.clone(),
-                                    LoginAnswer(s.id.clone(), s.prompt.clone(), option.id.clone()),
-                                    p,
-                                    cx,
-                                ))
-                            }
-                        }
-                        _ if !s.prompt.is_empty() => {
-                            let (field, title) = match s.kind.as_str() {
-                                "secret" => ("secret", "输入密钥"),
-                                "manual_code" => ("code", "输入授权码"),
-                                _ => ("logintext", "填写登录信息"),
-                            };
-                            list = list.child(item(
-                                "login-input",
-                                title,
-                                prompt(field, &s.prompt, "", &s.label),
-                                p,
-                                cx,
-                            ))
-                        }
-                        _ if s.notes.is_empty() && s.links.is_empty() => {
-                            list = list.child("正在等待登录…")
-                        }
-                        _ => {}
-                    }
-                    list = list.child(item(
-                        "cancel-login",
-                        if s.status == "ended" {
-                            "重新选择登录方式"
-                        } else {
-                            "取消登录"
-                        },
-                        LoginCancel(s.id.clone()),
-                        p,
-                        cx,
-                    ))
                 } else {
                     for (i, provider) in t.providers.iter().enumerate() {
                         let label = if provider.method == "api_key" {
@@ -750,7 +763,14 @@ impl Desk {
             }
             Pane::Inbox => {
                 for (i, card) in t.inbox.iter().enumerate() {
+                    let summary = format!(
+                        "{}，{}，{}，{}",
+                        card.description, card.asker, card.place, card.why
+                    );
                     let mut group = col()
+                        .id(("request-group", i))
+                        .role(Role::Group)
+                        .aria_label(summary)
                         .flex_none()
                         .gap_2()
                         .py_2()
@@ -786,33 +806,104 @@ impl Desk {
                                     ));
                                 }
                             }
-                            "elevation" => {
-                                group = group.child(item(
-                                    ("grant", i),
-                                    "允许一小时",
-                                    prompt(
-                                        "grant",
-                                        &card.id,
-                                        "",
-                                        &format!(
-                                            "允许 {} 在“{}”获得一小时管理员权限？",
-                                            card.asker, card.place
-                                        ),
-                                    ),
-                                    p,
-                                    cx,
-                                ))
+                            "elevation" | "mcp" | "make" => {
+                                if let Some(s) = t.login.as_ref().filter(|s| s.request == card.id) {
+                                    group = group.child(self.login_controls(s, p, cx));
+                                } else if let Some(f) = t.form.as_ref().filter(|f| f.id == card.id)
+                                {
+                                    if f.options.is_empty() {
+                                        group = group.child(item(
+                                            ("retry-request", i),
+                                            "重新检查可用选项",
+                                            ReviewRequest(card.id.clone()),
+                                            p,
+                                            cx,
+                                        ))
+                                    } else if card.kind == "elevation" {
+                                        let title = format!("允许 {} 获得管理员权限？", card.asker);
+                                        group = group.child(item(
+                                            ("permission", i),
+                                            "选择范围和时长",
+                                            prompt(
+                                                "grant",
+                                                &card.id,
+                                                &serde_json::to_string(f).unwrap(),
+                                                &title,
+                                            ),
+                                            p,
+                                            cx,
+                                        ))
+                                    } else {
+                                        for (j, op) in f.options.iter().enumerate() {
+                                            let (label, action) = if op.field == "connected"
+                                                || op.field == "mcp"
+                                            {
+                                                (
+                                                    if op.field == "connected" {
+                                                        format!("确认已连接 {}", op.name)
+                                                    } else {
+                                                        format!("登录 {}", op.name)
+                                                    },
+                                                    CompleteRequest(card.id.clone(), op.id.clone()),
+                                                )
+                                            } else {
+                                                let label = if op.field == "login" {
+                                                    format!(
+                                                        "添加 {} {}",
+                                                        op.name,
+                                                        if op.method == "api_key" {
+                                                            "API 密钥"
+                                                        } else {
+                                                            "登录"
+                                                        }
+                                                    )
+                                                } else {
+                                                    format!("创建{}", op.name)
+                                                };
+                                                let spec = json!({"option":op,"name":f.name});
+                                                (
+                                                    label.clone(),
+                                                    prompt(
+                                                        "make",
+                                                        &card.id,
+                                                        &spec.to_string(),
+                                                        &label,
+                                                    ),
+                                                )
+                                            };
+                                            group = group.child(item(
+                                                ("request-option", j),
+                                                label,
+                                                action,
+                                                p,
+                                                cx,
+                                            ))
+                                        }
+                                    }
+                                } else {
+                                    group = group.child(item(
+                                        ("review-request", i),
+                                        match card.kind.as_str() {
+                                            "elevation" => "查看授权范围",
+                                            "make" => "选择要创建的资源",
+                                            "mcp" => "查看登录方式",
+                                            _ => "查看请求",
+                                        },
+                                        ReviewRequest(card.id.clone()),
+                                        p,
+                                        cx,
+                                    ))
+                                }
                             }
-                            _ => group = group.child("请在网页版完成此请求"),
+                            _ => group = group.child("此请求需要在网页中处理"),
                         }
                     }
-                    list = list.child(group.child(item(
-                        ("decline", i),
-                        "拒绝",
-                        Decline(card.id.clone()),
-                        p,
-                        cx,
-                    )));
+                    list = list.child(
+                        group.child(
+                            item(("decline", i), "拒绝", Decline(card.id.clone()), p, cx)
+                                .aria_label(format!("拒绝{}", card.description)),
+                        ),
+                    );
                 }
                 if t.inbox.is_empty() && self.pending.is_none() {
                     list = list.child("暂无待处理请求")

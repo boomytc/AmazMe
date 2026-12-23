@@ -5,7 +5,7 @@ import Quartz
 public typealias Report = @convention(c) (Int32, UnsafePointer<UInt8>, Int) -> Void
 
 @MainActor
-private func send(_ report: Report, _ kind: Int32, _ text: String = "") {
+func send(_ report: Report, _ kind: Int32, _ text: String = "") {
 	text.utf8CString.withUnsafeBytes {
 		report(kind, $0.baseAddress!.assumingMemoryBound(to: UInt8.self), $0.count - 1)
 	}
@@ -375,6 +375,10 @@ enum LocalAction {
 extension Composer {
 	func operation(_ action: String, path: String, title: String, report: @escaping Report) throws {
 		guard let window, window.attachedSheet == nil else { throw CocoaError(.featureUnsupported) }
+		if action == "grant" || action == "make" {
+			try RequestForm.present(in: window, action: action, spec: path, title: title, report: report)
+			return
+		}
 		let source = URL(fileURLWithPath: path)
 		if action == "quicklook" {
 			try LocalAction.preview(LocalAction.checked(source), in: window)
@@ -401,7 +405,6 @@ extension Composer {
 		case "trash":
 			label = "移入废纸篓"
 			_ = try LocalAction.checked(source)
-		case "grant": label = "允许一小时"
 		case "forceend": label = "结束进程"
 		case "renamefile":
 			field.stringValue = source.lastPathComponent
@@ -448,13 +451,13 @@ extension Composer {
 			alert.window.initialFirstResponder = editor
 		default: throw CocoaError(.featureUnsupported)
 		}
-		if !["trash", "grant", "forceend", "editfile", "newfile"].contains(action) {
+		if !["trash", "forceend", "editfile", "newfile"].contains(action) {
 			alert.accessoryView = field
 			alert.window.initialFirstResponder = field
 		}
 		let confirm = alert.addButton(withTitle: label)
 		let cancel = alert.addButton(withTitle: "取消")
-		if ["trash", "forceend", "grant"].contains(action) {
+		if ["trash", "forceend"].contains(action) {
 			confirm.keyEquivalent = ""
 			cancel.keyEquivalent = "\r"
 		}

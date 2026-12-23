@@ -386,11 +386,17 @@ impl Desk {
         self.dock.pages.remove(&tab);
         self.dock.tree.close(tab);
         match tab {
-            Tab::Settings => {
-                if let Some(s) = self.tools.login.take()
-                    && let Some(link) = &self.link
+            Tab::Settings | Tab::Inbox => {
+                if self
+                    .tools
+                    .login
+                    .as_ref()
+                    .is_some_and(|s| s.request.is_empty() == (tab == Tab::Settings))
                 {
-                    link.send(json!({"op":"logincancel","id":s.id}));
+                    self.drop_login();
+                }
+                if tab == Tab::Inbox {
+                    self.tools.form = None
                 }
             }
             Tab::Console(key) => self.stop_viewer(key),

@@ -10,11 +10,14 @@ import {
 	createHost,
 	type PiRoamPrincipal,
 	Question,
+	SessionRequestWrites,
 	sessionOf,
 	type WorkspaceId,
 	webSocketLink,
 } from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { DocumentKind } from "@earendil-works/pi-roam/v1/markdown-documents";
+import { type McpServerId, McpServerKind } from "@earendil-works/pi-roam/v1/mcp";
 import { raiseAsServer, Things } from "@earendil-works/pi-roam/v1/server";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import {
@@ -25,8 +28,11 @@ import {
 	thingsStore,
 } from "@earendil-works/pi-roam/v1/testing";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
+import { ThingRequest } from "@earendil-works/pi-roam/v1/worker";
 import { desktop, messageRows } from "../scripts/desktop-session.ts";
 import { LINK_PROTOCOL, TOKEN_PROTOCOL } from "../src/app.ts";
+import { AskElevation } from "../src/things/request-builtins.ts";
+import { browse, oauthMcp } from "./mcp/oauth-server.ts";
 
 it("native client signs in, sends once, switches, resumes and archives its own session (slow)", async (t) => {
 	const server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
@@ -143,6 +149,82 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	await assert.rejects(bridge.command({ op: "grant", id: raised.request }));
 	await bridge.command({ op: "answer", id: raised.request, text: "继续" });
 	await assert.rejects(bridge.command({ op: "answer", id: raised.request, text: "继续" }));
+	const session = sessionOf(id as WorkspaceId);
+	const ask = async (type: string, input: Record<string, string>, invocation: string) =>
+		server.host.root(
+			async (ctx) => {
+				const writes = await ctx.get(SessionRequestWrites, { session });
+				return writes.raise(
+					{
+						type,
+						workspace: id as WorkspaceId,
+						input,
+						why: "验证请求表单",
+						origin: { conversation: "1", toolCall: `form_${invocation}` },
+						invocation,
+					},
+					ctx,
+				);
+			},
+			context,
+			{ principal: { kind: "worker", session } },
+		);
+	const permission = await ask(AskElevation.name, {}, "1001");
+	const creation = await ask(ThingRequest.name, { kind: DocumentKind.name }, "1002");
+	await bridge.command({ op: "inbox" });
+	await bridge.command({ op: "reviewrequest", id: permission.request });
+	const grants = latest("requestform")?.options as { id: string }[];
+	assert.ok(grants.some((v) => v.id === id));
+	await assert.rejects(
+		bridge.command({ op: "complete", id: permission.request, form: { choice: "stale", minutes: 60 } }),
+	);
+	await assert.rejects(bridge.command({ op: "complete", id: permission.request, form: { choice: id, minutes: -1 } }));
+	await bridge.command({ op: "complete", id: permission.request, form: { choice: id, minutes: 15 } });
+	await assert.rejects(bridge.command({ op: "complete", id: permission.request, form: { choice: id, minutes: 15 } }));
+	await bridge.command({ op: "reviewrequest", id: creation.request });
+	const makes = latest("requestform")?.options as { id: string }[];
+	assert.ok(makes.some((v) => v.id === DocumentKind.name));
+	await assert.rejects(
+		bridge.command({ op: "complete", id: creation.request, form: { name: " ", choice: DocumentKind.name } }),
+	);
+	await bridge.command({
+		op: "complete",
+		id: creation.request,
+		form: { name: "创建测试", choice: DocumentKind.name, value: "内容" },
+	});
+	await assert.rejects(
+		bridge.command({ op: "complete", id: creation.request, form: { name: "重复", choice: DocumentKind.name } }),
+	);
+	const fake = await oauthMcp();
+	t.after(() => fake.close());
+	const target = (await (
+		await thingsStore(server.host, context)
+	).make(
+		{
+			kind: McpServerKind.name,
+			name: "测试连接",
+			workspace,
+			input: { transport: { kind: "http", url: fake.url } },
+			by: { kind: "person", person: by.person },
+		},
+		context,
+	)) as McpServerId;
+	const signIn = await ask("pi.mcp.sign-in", { server: target, workspace }, "1003");
+	await bridge.command({ op: "inbox" });
+	const mcpChoice = () => (latest("requestform")?.options as { field: string; id: string }[])[0];
+	await bridge.command({ op: "reviewrequest", id: signIn.request });
+	assert.equal(mcpChoice()?.field, "mcp");
+	await bridge.command({ op: "complete", id: signIn.request, form: { choice: mcpChoice().id } });
+	const link = () => (latest("login")?.step as { links: { id: string }[] } | null)?.links[0]?.id;
+	for (let n = 0; n < 100 && !link(); n++) await sleep(40);
+	assert.equal(new URL(link()!).origin, new URL(fake.url).origin);
+	const redirect = await browse(link()!);
+	assert.ok(redirect);
+	await bridge.command({ op: "loginanswer", id: login()!.id, prompt: login()!.prompt, text: redirect });
+	for (let n = 0; n < 100 && login()?.status !== "done"; n++) await sleep(40);
+	assert.equal(login()?.status, "done");
+	await bridge.command({ op: "loginsave", id: login()!.id });
+	await assert.rejects(bridge.command({ op: "reviewrequest", id: signIn.request }));
 	await bridge.command({ op: "startterm", id });
 	const terminal = latest("attached")?.terminal as string;
 	assert.ok(terminal);
