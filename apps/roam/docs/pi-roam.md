@@ -1,7 +1,8 @@
 # Pi Roam
 
-What Pi and Pi Roam are and how they fit together: a Pi, its places and things, roles, sessions and their agents,
-apps, and plugins. Start here for any question about Pi or Pi Roam itself.
+What Pi and Pi Roam are and how AmazMe uses their architecture for a personal workspace on this device.
+The following upstream concepts also describe optional features. Sharing, remote machines and Radius are
+outside the default personal workflow.
 
 Pi Roam is an experimental agentic operating system and platform by Earendil Inc. Each person runs their own Pi, a
 server on their own machine, which people and agents use together from a browser, on desktop and phone.
@@ -62,8 +63,8 @@ Pi Roam (their Pi). Pi Roam is the product and platform.
   with Pi Roam; their names start with `pi.`, reserved for them. Others come from sources the owner adds
   (an npm package, a git repository, a folder: `pi-roam plugin install <source>`, or Add plugin on the Plugins page) and
   from the owner's plugin folders on This device: the Pi's own
-  `~/.config/pi/server/<name>/plugins/` and the family folder's `~/.config/pi/plugins/`, which every Pi of the machine
-  loads (one folder per plugin). Of two plugins with one name there, the Pi's own wins.
+  `~/.config/amazme/server/<name>/plugins/` and the family folder's `~/.config/amazme/plugins/`, which each AmazMe instance
+  normally loads (one folder per plugin). Of two plugins with one name there, the Pi's own wins.
 - With Work on This device, agents can edit plugins and load the changes with `pi__control__plugins__apply`. A new
   plugin is made with `pi__control__plugins__new`; the built-in
   `pi.markdown-documents` is a model to read; `pi:writing-plugins` is the path from nothing to a shared plugin, `pi:plugins` and

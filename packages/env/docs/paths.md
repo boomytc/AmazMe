@@ -1,46 +1,35 @@
-# Where Pi's tools keep their files
+# AmazMe storage locations
 
-Every Pi tool (Pi Roam, pi-env, the Mac app) puts each kind of file where its platform expects it: Apple's folders on
-macOS, the XDG base directories on Linux, `%LOCALAPPDATA%` on Windows; on macOS and Windows the config is in
-`~/.config/pi`, the XDG default. Going against a platform's conventions costs in ways the tools can't control (backups of caches and logs,
-cleaners and uninstallers that miss the files, logs missing from Console); handling the differences is code the tools
-own.
-
-This table is the one statement of the layout. Pi Roam (`apps/roam/src/files.ts`) and pi-env (`daemon/src/paths.rs`,
-`src/paths.ts`) implement it, and their tests check them against the shared fixture
-[`platform-paths.json`](platform-paths.json). Nothing else hardcodes a path: docs,
-scripts and agents ask the tool (`pi-roam paths`, `pi-env paths`). Three rows are outside the fixture: the agents' files
-(Pi Roam's prompt and mcp plugins, read on the machine the agents work on), the Mac app's own files (the app) and the
-command-line install (pi.dev's installer, `apps/roam/docs/install.md`). The uploads are in the fixture, computed by
-pi-env's client alone (`src/paths.ts`, for Pi Roam's machine kinds); the daemon only reports what places them.
+The [server](../../../apps/roam/src/files.ts), [environment client](../src/paths.ts) and
+[daemon](../daemon/src/paths.rs) use the directories in [the shared test fixture](platform-paths.json).
+For the current instance, run `node --conditions=source apps/roam/src/bin.ts paths` from the project root.
+The Mac runtime, device policy and agent configuration are listed separately from the fixture.
 
 ## The layout
 
-A Pi is one person's Pi Roam server; `<name>` is its name, `default` unless chosen. A folder named after a Pi uses the
-name exactly (Pi names are lower case). Only the family folders follow the platform's spelling (`Pi` in Apple's
-folders and in `%LOCALAPPDATA%`, `pi` in the XDG ones and in `~/.config`); every folder the tools name below them is
-lower case on every system (`pis`, `server`, `env`, `tools`, `uploads`, Windows' `logs` and `cache`, the Mac app's
-`runtime`), so a name never depends on the platform and code that builds or recognises a path needs no system's case.
+A Pi in the upstream documentation corresponds to an AmazMe instance. Its name is `default` unless specified
+with `--pi <name>`. The family folder is `AmazMe` in Apple's Library and Windows local app data, and
+`amazme` under XDG and `.config`. These locations are independent of a Pi Roam installation.
 
 | What | macOS | Linux and Android | Windows |
 | --- | --- | --- | --- |
-| Config any Pi tool may read, the config family folder (`plugins/` every Pi loads) | `~/.config/pi` | `$XDG_CONFIG_HOME/pi` | `%USERPROFILE%\.config\pi` |
-| The agents' files (`AGENTS.md`, `mcp.json`, `skills/`, `prompts/`), on every machine the agents work on | `~/.config/pi` | `~/.config/pi` | `%USERPROFILE%\.config\pi` |
-| A Pi's own config (`pi.json`, `mcp.json`, `plugins/`) | `~/.config/pi/server/<name>` | `$XDG_CONFIG_HOME/pi/server/<name>` | `%USERPROFILE%\.config\pi\server\<name>` |
-| The machine's device policy (read only by Pi's tools; each file also from `<stem>.d/*.json`) | `/Library/Application Support/Pi/<file>`; for `pi.json` then the managed preferences `com.earendil.pi`, key `Policy` | `/etc/pi/<file>` | for `pi.json` only the registry value `HKLM\SOFTWARE\Policies\Pi\Policy` (a REG_SZ) |
-| A Pi's data (stores, sign-ins, sockets) | `~/Library/Application Support/Pi/pis/<name>` | `$XDG_DATA_HOME/pi/pis/<name>` | `%LOCALAPPDATA%\Pi\pis\<name>` |
-| A Pi's state (its log, `logs/server.log`) | `~/Library/Logs/Pi/pis/<name>` | `$XDG_STATE_HOME/pi/pis/<name>` | `%LOCALAPPDATA%\Pi\logs\pis\<name>` |
-| A Pi's cache (Node's compile cache) | `~/Library/Caches/Pi/pis/<name>` | `$XDG_CACHE_HOME/pi/pis/<name>` | `%LOCALAPPDATA%\Pi\cache\pis\<name>` |
-| pi-env's data (enrollment, credentials, installed binary) | `~/Library/Application Support/Pi/env` | `~/.local/share/pi/env` | `%LOCALAPPDATA%\Pi\env` |
-| pi-env's state (`agent.log`, `status.json`) | `~/Library/Logs/Pi/env` | `~/.local/state/pi/env` | `%LOCALAPPDATA%\Pi\logs\env` |
-| The pi-env binary deployed over SSH | `~/Library/Application Support/Pi/tools` | `~/.local/share/pi/tools` | `%LOCALAPPDATA%\Pi\tools` |
-| The uploads (files the composer attaches, images the agents make), one folder per session, on every machine the agents work on | `~/Library/Application Support/Pi/uploads/<session>` | `~/.local/share/pi/uploads/<session>` | `%LOCALAPPDATA%\Pi\uploads\<session>` |
-| The Mac app's own files | `~/Library/Application Support/Pi/runtime`, `…/backups` | no app | no app yet |
-| The command-line install (Node, pi-env, Pi Roam's builds) | `~/Library/Application Support/Pi/install` | `$XDG_DATA_HOME/pi/install` (none on Android) | none yet |
+| Shared plugin root | `~/.config/amazme/plugins` | `$XDG_CONFIG_HOME/amazme/plugins` | `%USERPROFILE%\.config\amazme\plugins` |
+| Shared agent files (`AGENTS.md`, `skills/`, `prompts/`) | `~/.config/pi` | `~/.config/pi` | `%USERPROFILE%\.config\pi` |
+| Machine MCP configuration | `~/.config/amazme/mcp.json` | `~/.config/amazme/mcp.json` | `%USERPROFILE%\.config\amazme\mcp.json` |
+| Instance configuration (`pi.json`, `mcp.json`, `plugins/`) | `~/.config/amazme/server/<name>` | `$XDG_CONFIG_HOME/amazme/server/<name>` | `%USERPROFILE%\.config\amazme\server\<name>` |
+| The machine's device policy (read only by Pi's tools; each file also from `<stem>.d/*.json`) | `/Library/Application Support/AmazMe/<file>`; for `pi.json` then the managed preferences `app.amazingboom.amazme`, key `Policy` | `/etc/amazme/<file>` | for `pi.json` only the registry value `HKLM\SOFTWARE\Policies\AmazMe\Policy` (a REG_SZ) |
+| A Pi's data (stores, sign-ins, sockets) | `~/Library/Application Support/AmazMe/pis/<name>` | `$XDG_DATA_HOME/amazme/pis/<name>` | `%LOCALAPPDATA%\AmazMe\pis\<name>` |
+| A Pi's state (its log, `logs/server.log`) | `~/Library/Logs/AmazMe/pis/<name>` | `$XDG_STATE_HOME/amazme/pis/<name>` | `%LOCALAPPDATA%\AmazMe\logs\pis\<name>` |
+| A Pi's cache (Node's compile cache) | `~/Library/Caches/AmazMe/pis/<name>` | `$XDG_CACHE_HOME/amazme/pis/<name>` | `%LOCALAPPDATA%\AmazMe\cache\pis\<name>` |
+| pi-env's data (enrollment, credentials, installed binary) | `~/Library/Application Support/AmazMe/env` | `~/.local/share/amazme/env` | `%LOCALAPPDATA%\AmazMe\env` |
+| pi-env's state (`agent.log`, `status.json`) | `~/Library/Logs/AmazMe/env` | `~/.local/state/amazme/env` | `%LOCALAPPDATA%\AmazMe\logs\env` |
+| The pi-env binary deployed over SSH | `~/Library/Application Support/AmazMe/tools` | `~/.local/share/amazme/tools` | `%LOCALAPPDATA%\AmazMe\tools` |
+| The uploads (files the composer attaches, images the agents make), one folder per session, on every machine the agents work on | `~/Library/Application Support/AmazMe/uploads/<session>` | `~/.local/share/amazme/uploads/<session>` | `%LOCALAPPDATA%\AmazMe\uploads\<session>` |
+| The Mac app's own files | `~/Library/Application Support/AmazMe/runtime`, `…/backups` | no app | no app yet |
 
 - **The variables.** On Linux and Android each `XDG_*_HOME` that is an absolute path moves its kind; unset, empty or
   relative, its default is used (`~/.config`, `~/.local/share`, `~/.local/state`, `~/.cache`). On Windows the same
-  holds for `LOCALAPPDATA` (default `<home>\AppData\Local`); the config is `.config\pi` in the home, one tree with
+  holds for `LOCALAPPDATA` (default `<home>\AppData\Local`); the config is `.config\amazme` in the home, one tree with
   macOS's and Linux's default, made with its parents in one make. macOS reads no variable: an app started from Finder does not see a shell's
   variables, and the Mac app and `pi-roam` in Terminal must find one Pi in one place. Every other POSIX system follows
   Linux.
@@ -60,21 +49,12 @@ lower case on every system (`pis`, `server`, `env`, `tools`, `uploads`, Windows'
 - **A Pi's plugin sources** live in its data: `plugin-sources/` (one link per source, a plugin root) and
   `plugin-copies/` (the fetched copies, outside every root), both private; `pi-roam paths` names them `sources` and
   `copies`.
-- **Config folders by reach.** What a person writes lives in the config family folder. What every Pi reads is at
-  its top (`plugins/`); the agents' files are in `~/.config/pi`, the family folder's default place (below); what one
-  tool reads alone is in that tool's folder: a Pi's own in `server/<name>`, pi-env's in `env` (planned: it reads no
-  config). `server` holds the Pis' folders alone. A Pi reads its own folder, then the family folder. Folders of entries
-  combine, an entry of one name taken from the most specific folder that has it, as a whole file is: every Pi loads
-  the plugins of both plugin roots, of two with one name its own (the other is shadowed: listed apart, no problem;
-  Chord's roots in a stack). `pi.json` is read from the Pi's own folder only (and the device policy's, above); a key at
-  several levels would take the most specific `pi.json`, whole (planned, with the first such key). `--dir` reads no
-  shared folder. The config holds no data and no secret: it is the part a person may keep in a dotfiles repository.
-- **The agents' files** are read through the environment of the machine the agents work on (on another machine,
-  pi-env's daemon there), always in `~/.config/pi` in its home (`%USERPROFILE%\.config\pi` on Windows): the home is
-  what every login shell, `ssh` command and service manager agrees on, as for pi-env's own folders. Where
-  `XDG_CONFIG_HOME` names another folder than `~/.config`, a Linux machine's Pi reads its own config and its plugins
-  there and its agents' files in `~/.config/pi`.
-- **The Pis of a machine** are the folders with a Pi's name in the Pis' data folder (`…/Pi/pis`, `…/pi/pis`). The
+- **Plugin roots.** An instance loads its own plugins before the shared AmazMe plugins. With `--dir`, only the
+  instance root is used. The instance reads its own `pi.json` and the device policy.
+- **Agent files.** Agent instructions, skills and prompts can be shared with Pi tools. Machine MCP configuration
+  stays in `~/.config/amazme/mcp.json` on the machine where the session works, independent of XDG overrides.
+  Project `.pi/mcp.json` files are disabled by default.
+- **The Pis of a machine** are the folders with a Pi's name in the Pis' data folder (`…/AmazMe/pis`, `…/amazme/pis`). The
   vault's key folders (`.<name>.secrets-key-*`) lie beside a Pi's data folder there.
 - **The `pis`, `server` and `env` levels** keep each tool's folders apart under the family folder: a Pi may be named
   `env` or `tools`.
@@ -87,7 +67,7 @@ lower case on every system (`pis`, `server`, `env`, `tools`, `uploads`, Windows'
 - **The console host** a Windows daemon runs terminals with (`conpty.dll` and `OpenConsole.exe`, embedded in the
   daemon) is written on first use to `conpty-<content hash>` in the Tools folder, the daemon's own or a deployed one's.
 - **Not in the layout yet:** the coding agent's `~/.pi/agent`.
-- On macOS everything but the settings, logs and caches is one tree, `~/Library/Application Support/Pi/`. Time
+- On macOS everything but the settings, logs and caches is one tree, `~/Library/Application Support/AmazMe/`. Time
   Machine skips `~/Library/Logs` and `~/Library/Caches`.
 
 ## Short links for long socket paths
@@ -95,7 +75,7 @@ lower case on every system (`pis`, `server`, `env`, `tools`, `uploads`, Windows'
 A Pi's server and its supervisor are reached through socket files in its data folder (`server.sock`,
 `supervisor.sock`). A socket's path may be at most 103 bytes on macOS and 108 on Linux, and Application Support paths
 are long. When a socket path is longer, Pi Roam binds and connects through a short link: a symbolic link to the data
-folder, named by the first 16 hex digits of the SHA-256 of the data folder's real path, in a folder `pi` of
+folder, named by the first 16 hex digits of the SHA-256 of the data folder's real path, in a folder `amazme` of
 
 - macOS: the per-user temporary folder (`getconf DARWIN_USER_TEMP_DIR`, private to the user, emptied at boot, its
   daily cleanup never removes links);
@@ -104,19 +84,3 @@ folder, named by the first 16 hex digits of the SHA-256 of the data folder's rea
 The socket file stays in the data folder and stays the lock; the link holds no state, and any process of the user
 remakes it. A program that can bind or connect with a longer address (the Mac app's `CommandChannel`) uses the socket
 path itself.
-
-## Moving from the old layout
-
-The old places were `~/.pi/p4/<name>` (a Pi, every kind in one folder), `~/.pi/env` (pi-env) and `~/.pi/p4/uploads` (the
-uploads, not moved: a transcript's mention of an older upload names its old path, which stays readable there). A Pi of
-the old layout is moved by hand (Pi Roam's README). A machine enrolled with pi-env in `~/.pi/env` keeps it
-([agent.md](agent.md)). The pi-env binaries under `~/.pi/mobile/tools` on remote machines are left; a deploy puts the
-next one in the Tools folder. The agents' files in `~/.pi/p4` (`AGENTS.md`, `mcp.json`, `skills/`, `prompts/`) move by
-hand to `~/.config/pi` on each machine, and a Pi's config on Windows from `%APPDATA%\Pi` to `%USERPROFILE%\.config\pi`,
-every Pi stopped.
-
-The names below the family folders were Title Case on macOS and Windows before (`Pis`, `Env`, `Tools`, `Runtime`, and on
-Windows `Pi\Logs` and `Pi\Cache`); they are lower case now on every system. macOS's and Windows' file systems ignore
-case by default, so the existing folders are found under their new names and nothing moves; their names on disk keep the
-old case until removed. Only a case-sensitive volume (APFS or a Windows folder made so) needs them renamed by hand,
-every Pi stopped.

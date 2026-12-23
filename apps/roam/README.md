@@ -1,4 +1,10 @@
-# Pi Roam
+# AmazMe server and web workspace
+
+Start with the [AmazMe guide](../../README.md) for the local app, personal defaults and data locations.
+This reference uses upstream Pi Roam terminology for the compatible API and optional plugins.
+Here `pi-roam` means the CLI **from this checkout**. Run `./start.sh server` at the repository root,
+or use `node --conditions=source apps/roam/src/bin.ts paths` for the examples below, replacing `paths`
+with the desired arguments. A globally installed command may address a separate Pi Roam installation.
 
 One Pi per person: a server on your machine with a worker per session, and the command `pi-roam` that runs it, built on
 Chord and Durable, to the target API (`docs/target-api.md`). This is its base (the server, the session workers, the
@@ -41,22 +47,22 @@ pi-roam plugin check-updates|sources [--json]
                         every plugin source with its version and state; check-updates asks their registries first
 ```
 
-`--pi <name>` names a Pi; without an option it is the default Pi, named `default`, on port 8799. A Pi keeps each kind
+`--pi <name>` names a Pi; without an option it is the default Pi, named `default`, on port 8899. A Pi keeps each kind
 of file where its system puts it (the layout every Pi tool shares:
 [pi-env's docs/paths.md](../../packages/env/docs/paths.md)); `pi-roam paths [--pi <name>] [--json]` says where:
 
 | What | macOS | Linux |
 | --- | --- | --- |
-| config: `pi.json`, `plugins/` (what you write) | `~/.config/pi/server/<name>` | `$XDG_CONFIG_HOME/pi/server/<name>` |
-| data: its stores, sign-ins and sockets (the data directory); `plugin-sources/` and `plugin-copies/` (`sources`, `copies`) | `~/Library/Application Support/Pi/pis/<name>` | `$XDG_DATA_HOME/pi/pis/<name>` |
-| state: `logs/server.log` | `~/Library/Logs/Pi/pis/<name>` | `$XDG_STATE_HOME/pi/pis/<name>` |
-| cache: Node's compile cache | `~/Library/Caches/Pi/pis/<name>` | `$XDG_CACHE_HOME/pi/pis/<name>` |
+| config: `pi.json`, `plugins/` (what you write) | `~/.config/amazme/server/<name>` | `$XDG_CONFIG_HOME/amazme/server/<name>` |
+| data: its stores, sign-ins and sockets (the data directory); `plugin-sources/` and `plugin-copies/` (`sources`, `copies`) | `~/Library/Application Support/AmazMe/pis/<name>` | `$XDG_DATA_HOME/amazme/pis/<name>` |
+| state: `logs/server.log` | `~/Library/Logs/AmazMe/pis/<name>` | `$XDG_STATE_HOME/amazme/pis/<name>` |
+| cache: Node's compile cache | `~/Library/Caches/AmazMe/pis/<name>` | `$XDG_CACHE_HOME/amazme/pis/<name>` |
 
 On Linux (and every other POSIX system but macOS) an `XDG_*` variable that is an absolute path moves its kind; unset,
 its default is `~/.config`, `~/.local/share`, `~/.local/state` or `~/.cache`. On macOS no variable is read (an app
 started from Finder does not see a shell's variables, and the command and the Mac app must find a Pi in one place).
-Every Pi also loads the plugins of `~/.config/pi/plugins` (the config family folder, which every Pi tool may read);
-of two plugins with one name, the Pi's own loads and the other is listed as a problem on the Plugins page (Chord's
+Instances also load plugins from the shared AmazMe configuration folder (`~/.config/amazme/plugins` by default).
+Of two plugins with one name, the Pi's own loads and the other is listed as a problem on the Plugins page (Chord's
 discovery reports every copy it leaves out). The agents' files (`AGENTS.md`, `skills/`, `prompts/`) are in
 `~/.config/pi` in the home of every machine the agents work on, on Linux too (`%USERPROFILE%\.config\pi` on
 Windows). Machine MCP servers use `~/.config/amazme/mcp.json`. AmazMe does not import or start servers from Pi’s machine file. `--dir <path>` keeps all of a Pi in one directory (its log in `logs/`,
@@ -78,16 +84,16 @@ the default takes a free port at its first start and keeps it in its data direct
 the port for one start.
 
 **Config files** (`pi.json`, and the files plugins declare: `mcp.json`, `models.json`, `keybindings.json`) are read
-from the Pi's config folder and from the machine's device policy: `/etc/pi/<file>` then `/etc/pi/<stem>.d/*.json` on
-Linux, `/Library/Application Support/Pi/…` and the managed preferences `com.earendil.pi` (key `Policy`, for
-`pi.json`) on macOS, the registry value `HKLM\SOFTWARE\Policies\Pi\Policy` on Windows. Device policy files must be
+from the Pi's config folder and from the machine's device policy: `/etc/amazme/<file>` then `/etc/amazme/<stem>.d/*.json` on
+Linux, `/Library/Application Support/AmazMe/…` and the managed preferences `app.amazingboom.amazme` (key `Policy`, for
+`pi.json`) on macOS, the registry value `HKLM\SOFTWARE\Policies\AmazMe\Policy` on Windows. Device policy files must be
 root's (macOS: also the `admin` group's) and writable by nobody else, every link and folder on the way included. A
 device policy `pi.json` that doesn't read or validate refuses the start, with the file, the place in it and why. Its
 `plugins` section says which plugins load (`ownFolder`, `sources`, `allowSources`, `required`, `deny`; target §28): it
 is read at each start, so an edit applies at the next restart (the Plugins page says what would change). An admin's
 folder source must be root's alone on its whole path. The device policy's npm and git sources are installed at the
 start, before anything loads: the first start with a new one needs the network, and with none (and no earlier copy) it
-fails, saying which. NixOS writes the file with `environment.etc."pi/pi.json".text = builtins.toJSON { … };`.
+fails, saying which. NixOS writes the file with `environment.etc."amazme/pi.json".text = builtins.toJSON { … };`.
 Admins replace files atomically (a rename, a link swap, as NixOS and home-manager do): an edit seen half-written is
 waited out for half a second, never longer. `pi.json`, `keybindings.json` and `models.json` take `//` comments and
 trailing commas.
@@ -95,12 +101,8 @@ trailing commas.
 A session that names no folder works in This device's home folder: the server user's home (`os.homedir()`, so `$HOME`
 on POSIX systems, `%USERPROFILE%` on Windows). Folders keep their machine's spelling (`/home/anna`, `C:\Users\anna`).
 
-A Pi of the earlier layout (`~/.pi/p4/<name>`) is not moved for you: stop it, then move `pi.json` and `plugins/` to its
-config directory, `logs/` to its state directory, the vault's key folders (`~/.pi/p4/.<name>.secrets-key-*`) beside
-its data directory, and the rest to its data directory itself, as `pi-roam paths --pi <name>` names them; its cache can
-go. The Mac app then signs in once more (it keeps its website data per data directory). The agents' files in
-`~/.pi/p4` (`AGENTS.md`, `skills/`, `prompts/`) move by hand too, to `~/.config/pi` on each machine the
-agents work on.
+AmazMe leaves existing Pi Roam data in place. Use a new instance for a local backup restore.
+The default restore prompt asks for the folder on this device.
 
 The command talks to its Pi's server over a socket in the data directory (`server.sock`; the directory is private),
 not over HTTP, and sends no token: the trust boundary is the OS user. Every process of the owner's user may stop or
