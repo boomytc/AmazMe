@@ -3,6 +3,7 @@
  * the titlebar area, so the window's own buttons never cover its title or its close button (ERNDL-1209). */
 
 .modal {
+	border-radius: var(--semantic-dimension-radius-large);
 	--sheet-gutter: calc(
 		var(--semantic-dimension-space-padding-xxx-large) -
 		var(--semantic-dimension-border-width-default)

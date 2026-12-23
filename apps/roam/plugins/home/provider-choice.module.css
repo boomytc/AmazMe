@@ -32,6 +32,8 @@
 }
 
 .card {
+	/* biome-ignore lint/correctness/noUnknownProperty: corner-shape is newer than Biome's property list. */
+	corner-shape: var(--amazme-corner-shape);
 	--openrouter: light-dark(#7624f4, #9b6bff);
 	/* The lit cards' one glow under them, Radius's filter and OpenRouter's shadow alike: 10px low, 8px in, 24px soft. */
 	/* The head's start inset and its mark's width: the fold's ways start where the name does. */
@@ -46,6 +48,12 @@
 	border-radius: var(--semantic-dimension-radius-medium);
 	background: var(--semantic-color-background-canvas);
 	color: var(--semantic-color-text-primary);
+}
+
+.card::after,
+.head {
+	/* biome-ignore lint/correctness/noUnknownProperty: match the card's focus ring and hit area. */
+	corner-shape: inherit;
 }
 
 .head {

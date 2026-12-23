@@ -24,6 +24,11 @@
 	border-start-end-radius: var(--semantic-dimension-radius-large);
 }
 
+.modal,
+.confirmModal {
+	border-radius: var(--semantic-dimension-radius-large);
+}
+
 .modal {
 	display: flex;
 	flex-direction: column;

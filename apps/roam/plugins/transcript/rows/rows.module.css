@@ -180,7 +180,10 @@
 
 /* No press travel on a message's bubble while a press opens nothing (Ramiz's, p3: the message menu is a later step). */
 .bubble {
+	/* biome-ignore lint/correctness/noUnknownProperty: corner-shape is newer than Biome's property list. */
+	corner-shape: var(--amazme-corner-shape);
 	--semantic-dimension-travel-press: 0;
+	border-radius: var(--semantic-dimension-radius-medium);
 }
 
 .saidText,

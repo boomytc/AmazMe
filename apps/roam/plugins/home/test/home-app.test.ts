@@ -341,6 +341,13 @@ describe("the home app", { skip: BROWSER_SKIP }, () => {
 				for (const reload of [false, true]) {
 					if (reload) await browser.reload();
 					await browser.wait(shown(tile("coding")));
+					assert.equal(
+						await browser.evaluate(
+							`getComputedStyle(document.querySelector(${JSON.stringify(tile("coding"))})).borderRadius`,
+						),
+						"12px",
+						"the app tile uses the card radius",
+					);
 					assert.equal(await browser.evaluate(present('[data-home-view="skip"]:not([inert])')), true);
 					assert.equal(await browser.evaluate(present("[data-home-intro]")), false);
 					assert.equal(await browser.evaluate(seen('[data-home-brand="amazme"] [data-wordmark] svg')), true);

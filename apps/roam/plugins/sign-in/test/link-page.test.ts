@@ -204,6 +204,13 @@ describe("an invite link's page", { skip: BROWSER_SKIP }, () => {
 				const height = await browser.evaluate<number>(
 					`document.querySelector(${JSON.stringify(target)}).getBoundingClientRect().height`,
 				);
+				assert.equal(
+					await browser.evaluate(
+						`getComputedStyle(document.querySelector(${JSON.stringify(target)})).borderRadius`,
+					),
+					"8px",
+					`${target} uses the control radius without the main page stylesheet`,
+				);
 				assert.ok(height >= 48, `${target}: ${height}`);
 			}
 			await browser.click("#name");

@@ -1,0 +1,37 @@
+/* The same scale for Elanor and plugin CSS. Keep full circles and edge-to-edge surfaces as drawn. */
+:root {
+	--semantic-dimension-radius-small: var(--primitive-dimension-200);
+	--semantic-dimension-radius-medium: var(--primitive-dimension-300);
+	--amazme-dimension-radius-panel: var(--primitive-dimension-400);
+	--semantic-dimension-radius-large: var(--primitive-dimension-500);
+	/* biome-ignore lint/correctness/noUnknownFunction: soften the transition without flattening small corners. */
+	--amazme-corner-shape: superellipse(1.35);
+}
+
+/* Small glyph-sized controls need a discernible straight edge. */
+:where(kbd, code, [role="checkbox"]) {
+	--semantic-dimension-radius-small: var(--primitive-dimension-100);
+}
+
+/* An anchored popup surrounds its rows with one inset. A Select with a separate list gives
+ * the popup role=presentation. Leave the positioner and inline lists alone. */
+:where([data-side]):is(
+		[role="menu"],
+		[role="dialog"],
+		[role="listbox"],
+		[role="presentation"]:has(> [role="listbox"])
+	) {
+	border-radius: calc(var(--semantic-dimension-radius-small) + var(--semantic-dimension-space-padding-x-small));
+}
+
+/* Only nonzero corners take a shape. Older engines retain the circular arcs. */
+:where([role="dialog"], [data-side], [data-composer-field], [data-reveal-border]) {
+	/* biome-ignore lint/correctness/noUnknownProperty: corner-shape is newer than Biome's property list. */
+	corner-shape: var(--amazme-corner-shape);
+}
+
+/* Dropdown outlines and nested dialog scrims sit directly over their parent. */
+:where([role="dialog"], [data-side])::after {
+	/* biome-ignore lint/correctness/noUnknownProperty: corner-shape is newer than Biome's property list. */
+	corner-shape: inherit;
+}

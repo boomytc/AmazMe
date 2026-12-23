@@ -2,6 +2,7 @@
 
 /* Its one column as wide as the dialog, never its content's least width: the field's chips shrink within it. */
 .popup {
+	border-radius: var(--amazme-dimension-radius-panel);
 	grid-template-columns: minmax(0, 1fr);
 }
 

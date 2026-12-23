@@ -58,7 +58,7 @@ async function opened(viewport: Viewport, colorScheme: "light" | "dark" = "light
 	const plan = await makeDocument("Deploy plan");
 	const here = await piSettings(page);
 	await page.open(here);
-	await page.browser.wait(`document.querySelector("[data-account]") !== null`);
+	await page.browser.wait(`document.querySelector("[data-title-bar-home]") !== null`);
 	return { page, here, session, checklist, plan };
 }
 
@@ -104,8 +104,8 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 		for (const colorScheme of ["light", "dark"] as const)
 			it(`mod+K opens it over the page, Escape closes it, the focus back where it was (${name}, ${colorScheme})`, async () => {
 				const { browser } = (await opened(viewport, colorScheme)).page;
-				// The focus on the account's link as the menu opens: it goes back there.
-				await browser.evaluate(`document.querySelector("[data-account]").focus()`);
+				// The focus on the Home link as the menu opens: it goes back there.
+				await browser.evaluate(`document.querySelector("[data-title-bar-home]").focus()`);
 				await press(browser, KEY_K, await modOf(browser));
 				await browser.wait(OPEN);
 				await browser.settled("[data-command-menu]");
@@ -113,6 +113,14 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 					await browser.evaluate(
 						`document.querySelector("[data-command-menu]").checkVisibility({ visibilityProperty: true, opacityProperty: true })`,
 					),
+				);
+				assert.deepEqual(
+					await browser.evaluate(`(() => {
+						const frame = getComputedStyle(document.querySelector("[data-command-menu]"));
+						return [frame.borderTopLeftRadius, frame.borderBottomLeftRadius];
+					})()`),
+					name === "phone" ? ["20px", "0px"] : ["16px", "16px"],
+					"only the phone drawer meets the bottom edge",
 				);
 				await browser.screenshot(`${SHOTS}commands-menu-${name}-${colorScheme}.png`);
 				if (name === "phone") {
@@ -164,7 +172,7 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 				await browser.screenshot(`${SHOTS}commands-go-to-${name}-${colorScheme}.png`);
 				await browser.escape();
 				await browser.wait(CLOSED);
-				await browser.wait(`document.activeElement?.hasAttribute("data-account") === true`);
+				await browser.wait(`document.activeElement?.hasAttribute("data-title-bar-home") === true`);
 				assert.deepEqual(browser.errors, []);
 			});
 
@@ -257,7 +265,7 @@ describe("the command menu", { skip: BROWSER_SKIP }, () => {
 			assert.equal(await browser.evaluate(NONE), true, "Pi's Settings face");
 			await opening.open(`/at/w/${session}?app=pi.coding.app`);
 			await browser.wait(`document.querySelector("[data-coding-app]") !== null`);
-			await browser.wait(`document.querySelector("[data-title-bar] [data-account]") !== null`);
+			await browser.wait(`document.querySelector("[data-title-bar]") !== null`);
 			assert.equal(await browser.evaluate(NONE), true, "the coding app");
 			assert.deepEqual(browser.errors, []);
 		});

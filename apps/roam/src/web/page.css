@@ -6,6 +6,7 @@
 @import "@earendil-works/elanor-react/elanor.min.css";
 @import "@earendil-works/elanor-markdown/markdown.css";
 @import "katex/dist/katex.min.css" layer(katex);
+@import "./corners.css";
 
 /* The page signed out (signed-out.tsx), in a browser too old for it (too-old.tsx) or with no root (no-root.tsx):
  * Elanor's empty state kept off the window's edges on a phone. */

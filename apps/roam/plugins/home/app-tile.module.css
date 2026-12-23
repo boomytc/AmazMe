@@ -5,6 +5,8 @@
  * until pointed at. Elanor's tokens, the logo's among them. */
 
 .tile {
+	/* biome-ignore lint/correctness/noUnknownProperty: corner-shape is newer than Biome's property list. */
+	corner-shape: var(--amazme-corner-shape);
 	--cell: 0.4375rem;
 	position: relative;
 	display: flex;

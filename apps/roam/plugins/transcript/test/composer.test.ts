@@ -343,6 +343,33 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 			});
 			after(() => closing(w?.world));
 
+			it("keeps Send's lower corner aligned with the field at both text sizes", async () => {
+				await w.show();
+				await w.world.shows("[data-composer-send]");
+				assert.deepEqual(
+					await w.world.page.browser.evaluate(`(() => {
+						const field = document.querySelector("[data-composer-field]");
+						const send = field.querySelector("[data-composer-send]");
+						const corner = element => parseFloat(getComputedStyle(element).borderBottomRightRadius);
+						const root = document.documentElement.style;
+						const original = root.fontSize;
+						try {
+							return ["100%", "125%"].map(size => {
+								root.fontSize = size;
+								const inset = field.getBoundingClientRect().bottom - send.getBoundingClientRect().bottom;
+								return [corner(field), corner(send) + inset];
+							});
+						} finally {
+							root.fontSize = original;
+						}
+					})()`),
+					[
+						[16, 16],
+						[20, 20],
+					],
+				);
+			});
+
 			it("Enter sends and empties the field; Shift+Enter adds a line; an input method's Enter never sends", async () => {
 				await w.show();
 				await w.world.shows("[data-composer] [data-message]");

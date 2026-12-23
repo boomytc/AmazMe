@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { BROWSER_SKIP, ids, type OpenedPage, openPage, PHONE } from "@earendil-works/pi-roam/v1/testing";
 
-import { type HistoryMove, historyMoves, LOOKS, recordHistory } from "../../../test/page-tools.ts";
+import { DESKTOP_LIGHT, type HistoryMove, historyMoves, LOOKS, recordHistory } from "../../../test/page-tools.ts";
 
 /** The picker page's plugin. */
 const PICKER_PAGE = fileURLToPath(new URL("../../../test/plugins/providers-picker/", import.meta.url));
@@ -92,6 +92,38 @@ async function pickerPage(look: (typeof LOOKS)[number]): Promise<OpenedPage> {
 }
 
 describe("the model picker", { skip: BROWSER_SKIP }, () => {
+	it("keeps the model and level popups concentric with their rows and their overlaid border", async () => {
+		const page = await pickerPage(DESKTOP_LIGHT);
+		const { browser } = page;
+		try {
+			for (const [trigger, popup] of [
+				[MODEL, MODELS],
+				[LEVEL, "[data-providers-levels]"],
+			] as const) {
+				await browser.click(trigger);
+				await browser.settled(`${popup} [role="option"]`);
+				assert.deepEqual(
+					await browser.evaluate(`(() => {
+						const box = document.querySelector("${popup}");
+						const row = box.querySelector('[role="option"]');
+						const frame = getComputedStyle(box);
+						const border = getComputedStyle(box, "::after");
+						const shape = frame.getPropertyValue("corner-shape");
+						const supported = CSS.supports("corner-shape", "superellipse(1.35)");
+						return [frame.borderRadius, getComputedStyle(row).borderRadius,
+							border.borderRadius, border.getPropertyValue("corner-shape") === shape,
+							!supported || shape.startsWith("superellipse(")];
+					})()`),
+					["12px", "8px", "12px", true, true],
+					popup,
+				);
+				if (trigger === MODEL) await browser.click(`${MODELS} [data-providers-model="sonnet"]`);
+			}
+		} finally {
+			await page.close(context);
+		}
+	});
+
 	it("centres checks on short and wrapped model rows in the same column as No model", async () => {
 		const page = await pickerPage({ viewport: PHONE, colorScheme: "light" });
 		const { browser } = page;

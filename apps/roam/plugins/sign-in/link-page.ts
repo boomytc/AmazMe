@@ -225,7 +225,7 @@ label { font: var(--semantic-typography-ui-label); }
 input, button, #open {
 	box-sizing: border-box;
 	min-block-size: var(--semantic-dimension-size-x-large);
-	border-radius: var(--semantic-dimension-radius-small);
+	border-radius: var(--primitive-dimension-200);
 	font: var(--semantic-typography-ui-primary);
 	padding-inline: var(--semantic-dimension-space-control-padding-inline-small);
 }

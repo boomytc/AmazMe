@@ -354,7 +354,7 @@ describe("the person's own modal route", { skip: BROWSER_SKIP }, () => {
 		);
 	});
 
-	it("shows the profile as rows: the name typed in place, Escape there taking the edit back alone, the groups", async () => {
+	it("shows the profile as rows with an editable name and hides groups in local-first mode", async () => {
 		await chromePage("anna", async (page, { pi, A, person }, writes) => {
 			const kids = await writes.store((store, ctx) =>
 				store.makeGroup({ name: "Kids", managedBy: { kind: "people" } }, ctx),
@@ -364,8 +364,16 @@ describe("the person's own modal route", { skip: BROWSER_SKIP }, () => {
 			);
 			const profile = meOver(pathTo([pi, A], "/settings"), "profile");
 			await page.open(profile);
-			await page.browser.wait(`document.querySelector("[data-me-groups]")?.textContent === "GroupsKids"`);
 			const field = `document.querySelector("[data-me-name-field]")`;
+			await page.browser.wait(`${field} !== null`);
+			assert.equal(await page.browser.evaluate('document.querySelector("[data-me-groups]") === null'), true);
+			assert.deepEqual(
+				await page.browser.evaluate(`[document.querySelector('[data-me="modal"]'), ${field}].map(
+					element => getComputedStyle(element).borderRadius
+				)`),
+				["20px", "8px"],
+				"the settings window and its input use distinct corners",
+			);
 			// Escape in the field takes the edit back, the modal route staying.
 			await page.browser.click("[data-me-name-field]");
 			await page.browser.wait(`${field} === document.activeElement`);
