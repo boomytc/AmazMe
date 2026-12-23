@@ -50,3 +50,12 @@ export type ConversationCommandsProps = { readonly session: SessionId };
  * the host's `useOpenConversation`, so the host renders it inside its opener. Draws nothing.
  */
 export const ConversationCommands = subagentsWeb.component<ConversationCommandsProps>("conversation-commands");
+
+/** A board may take over its own agents, leaving the normal picker for the remaining rows. */
+export type AgentBarProps = {
+	session: SessionId;
+	rows: readonly import("@earendil-works/pi-roam/v1/sessions").SubagentRow[];
+	open: import("@earendil-works/pi-roam/v1/web/transcript").OpenConversation;
+};
+export type RosterProps = AgentBarProps & { BuiltIn: import("react").ComponentType<AgentBarProps> };
+export const AgentRoster = subagentsWeb.component<RosterProps>("roster");

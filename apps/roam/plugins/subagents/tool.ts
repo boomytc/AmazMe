@@ -66,6 +66,7 @@ import {
 	topLevel,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { PlaceInput, placeOf } from "@earendil-works/pi-roam/v1/worker/sessions";
+import type { AgentActions, AgentRuntime } from "./contract.worker.ts";
 import { MAIN_NAME, REPLY_TOOL, SUBAGENTS_NAMESPACE, subagentTool } from "./names.ts";
 import { answeredAt, ended, type Outcome } from "./outcome.ts";
 import {
@@ -182,9 +183,25 @@ const ListOutput = obj({
  * The subagent tools for the session's `objects`, over `sources`, their carriers `Carrier`'s: behind code mode, each
  * named under the kind's namespace (`subagentTool`); spawn, update and stop the main agent's (`scope: "main"`).
  */
-export function subagentTools(objects: SessionObjects, sources: SubagentSources, Carrier: ReturnType<typeof carrier>) {
+export function subagentTools(
+	objects: SessionObjects,
+	sources: SubagentSources,
+	Carrier: ReturnType<typeof carrier>,
+	runtime?: AgentRuntime,
+) {
 	const at = (api: ToolExecutionApi, context: Context): Call => ({ api, objects, sources, Carrier, context });
+	const actions: AgentActions = {
+		async launch(api, ctx, args, hooks) {
+			await spawn(at(api, ctx), args, hooks);
+		},
+		async update(api, ctx, args) {
+			await updateAgent(at(api, ctx), args);
+		},
+	};
 	return [
+		...(runtime
+			? Array.from(sources.extensions?.value?.values() ?? [], ({ value }) => value.tools(runtime, actions)).flat()
+			: []),
 		defineTool({
 			name: subagentTool("spawn"),
 			description:
@@ -342,7 +359,7 @@ function missing(tick: string): never {
  * Spawns a subagent (see the file's head): answers its name, conversation and the tools it got; with `wait` or `once`
  * (a script's), what its task came to.
  */
-async function spawn(call: Call, args: Static<typeof SpawnArgs>) {
+async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Parameters<AgentActions["launch"]>[3]) {
 	const { api, sources, context } = call;
 	const { name, task, model, location, tools, wait, once, schema } = args;
 	const waits = wait === true || once === true;
@@ -389,7 +406,9 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>) {
 			at === undefined
 				? await tx.createConversation(ownership)
 				: await tx.forkConversation(api.conversationId, at, ownership);
+		if (hooks) await hooks.register(tx, conversationKey(child.id));
 		const first: CarrierInput = {
+			...(hooks ? { delivery: hooks.delivery } : {}),
 			to: child.id,
 			name,
 			text: task,
@@ -421,6 +440,7 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>) {
 	} catch (error) {
 		// Never a subagent on a choice A refused (target §9): its conversation and carrier end with the anchor.
 		await open(call).durable.abortTask(made.anchor, context);
+		if (hooks) await api.commit((tx) => hooks.rollback(tx, key), context);
 		throw error;
 	}
 	// A script's waiting call: its carrier submits the task once A's registration applied, and answers.
@@ -438,8 +458,10 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>) {
 		const note = `It never ran: the model ${model.model} of provider ${model.provider} isn't available here; the task was not sent.`;
 		return { value: { name, conversation: key, tools: given, note }, conversation: key };
 	}
-	const child = (await api.conversation(made.conversation, context))!;
-	await child.submit(messageDraft(task, author, requestOf(made.carrier, 1), made.carrier), context);
+	if (!hooks) {
+		const child = (await api.conversation(made.conversation, context))!;
+		await child.submit(messageDraft(task, author, requestOf(made.carrier, 1), made.carrier), context);
+	}
 	const uncached = fork && (model !== undefined || tools !== undefined);
 	const value = {
 		name,

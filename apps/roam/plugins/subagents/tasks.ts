@@ -21,7 +21,13 @@ import {
 	until,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import { conversationId, conversationKey, type InputAuthor, inputDraft } from "@earendil-works/pi-roam/v1/harness";
+import {
+	conversationId,
+	conversationKey,
+	type DrawnEntry,
+	type InputAuthor,
+	inputDraft,
+} from "@earendil-works/pi-roam/v1/harness";
 import {
 	type ConversationId,
 	chord,
@@ -37,13 +43,9 @@ import {
 	type TaskRuntime,
 	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
-import type {
-	KnownSettings,
-	OpenHarness,
-	SessionObjects,
-	SessionSettings,
-} from "@earendil-works/pi-roam/v1/worker/harness";
+import type { KnownSettings, SessionObjects } from "@earendil-works/pi-roam/v1/worker/harness";
 import { StopsDoc } from "@earendil-works/pi-roam/v1/worker/sessions";
+import type { AgentRoutes, AgentRuntime, Delivery } from "./contract.worker.ts";
 import { type Outcome, outcomeOf, reportAuthor } from "./outcome.ts";
 import { subagentsPlugin } from "./plugin.ts";
 
@@ -52,9 +54,8 @@ import { subagentsPlugin } from "./plugin.ts";
  * open harness, and the session's objects as the parts are given them (each give a new value: a holding back after a
  * hand-over, which a one-shot's archive waits for).
  */
-export type SubagentSources = {
-	readonly settings: RegistryValue<SessionSettings | undefined | null>;
-	readonly harness: RegistryValue<OpenHarness | undefined>;
+export type SubagentSources = AgentRuntime["sources"] & {
+	readonly extensions?: RegistryValue<AgentRoutes>;
 	readonly given: NativeWatchable<SessionObjects | undefined>;
 };
 
@@ -116,6 +117,7 @@ export type CarrierInput = {
 	readonly author: InputAuthor;
 	/** A spawn's task: submitted once A's registration is in the settings and applied. */
 	readonly first: boolean;
+	readonly delivery?: Delivery;
 	/** A script's waiting call's: answered, not reported; `reply`: a schema's, asked once more; `archive`: a one-shot. */
 	readonly waits?: { readonly reply: boolean; readonly archive: boolean };
 	/** The subagent that sent it, which its report goes back to; absent: the main agent's (main as A names it then). */
@@ -174,6 +176,8 @@ export function carrier(sources: SubagentSources) {
 				const { to, text, author } = task.input;
 				const target = (await runtime.conversation(to, context))!;
 				return runtime.commit(async (tx) => {
+					const route = routeOf(sources, task.input);
+					if (route && !(await route.extension?.accepts(tx, to, route.token))) return done(null);
 					await target.admit(tx, messageDraft(text, author, requestOf(runtime.taskId, 1), runtime.taskId, 1));
 					return sleepOn(1);
 				}, context);
@@ -203,8 +207,10 @@ export function carrier(sources: SubagentSources) {
 					// The main agent's stop silences only what its abort ended: an answer that won the race is reported.
 					const stopped = settled.status === "unanswered" && settled.reason === "aborted";
 					const outcome = quiet && stopped ? undefined : await news(tx, to, senderKey(task.input), settled);
-					if (outcome !== undefined)
-						await conversation.admit(tx, delivered(report(to, task.input.name, outcome), back, runtime.now()));
+					if (outcome !== undefined) {
+						const draft = await completion(sources, tx, task.input, back.id, outcome, runtime.now());
+						if (draft) await conversation.admit(tx, delivered(draft, back, runtime.now()));
+					}
 					return done(null);
 				}, context);
 			},
@@ -311,7 +317,8 @@ async function endUnsent(
 	const back = await sender(sources, input, context);
 	const conversation = (await runtime.conversation(back.id, context))!;
 	return runtime.commit(async (tx) => {
-		await conversation.admit(tx, delivered(report(input.to, input.name, outcome), back, runtime.now()));
+		const draft = await completion(sources, tx, input, back.id, outcome, runtime.now());
+		if (draft) await conversation.admit(tx, delivered(draft, back, runtime.now()));
 		return done(null);
 	}, context);
 }
@@ -390,9 +397,9 @@ export function messageDraft(
  * The report of `outcome` of subagent `name` (conversation `to`) to the main conversation: an input by the subagent, a
  * steer (it reaches a busy main agent at its next step), kept through its Stop.
  */
-export function report(to: ConversationId, name: string, outcome: Outcome) {
+export function report(to: ConversationId, name: string, outcome: Outcome, drawn?: DrawnEntry) {
 	return {
-		...inputDraft(reportAuthor(to, name, outcome), outcome.text, []),
+		...inputDraft(reportAuthor(to, name, outcome), outcome.text, [], drawn),
 		whenBusy: "steer" as const,
 	};
 }
@@ -431,4 +438,26 @@ export async function runCarriers(tx: Tx, conversation: ConversationId): Promise
 		if (notify !== undefined) carriers.push(notify.taskId);
 	}
 	return carriers;
+}
+
+function routeOf(sources: SubagentSources, input: CarrierInput) {
+	const routes = sources.extensions?.value;
+	if (input.delivery) return { extension: routes?.get(input.delivery.owner)?.value, token: input.delivery.token };
+	for (const { value: extension } of routes?.values() ?? []) {
+		const token = extension.legacy?.(input);
+		if (token !== undefined) return { extension, token };
+	}
+}
+async function completion(
+	sources: SubagentSources,
+	tx: Tx,
+	input: CarrierInput,
+	back: ConversationId,
+	outcome: Outcome,
+	now: number,
+) {
+	const route = routeOf(sources, input);
+	if (!route) return report(input.to, input.name, outcome);
+	const result = await route.extension?.complete(tx, input.to, route.token, back, outcome, now);
+	if (result) return report(input.to, input.name, outcome, result.drawn);
 }

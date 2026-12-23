@@ -9,7 +9,7 @@
 // session's work ending meanwhile ends the follower's work. Anchors no registry row names (a spawn cut off between its
 // Durable conversation and A's row) are ended when the harness opens.
 
-import { type Context, contribute, defineFacet, until, withTicks } from "@earendil-works/pi-roam/v1";
+import { type Context, collectedByKey, contribute, defineFacet, until, withTicks } from "@earendil-works/pi-roam/v1";
 import { type ConversationKey, conversationId, MANAGE } from "@earendil-works/pi-roam/v1/harness";
 import { defineExtension, LiveDoc } from "@earendil-works/pi-roam/v1/worker";
 import {
@@ -27,6 +27,7 @@ import {
 import { emptyQueue, stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { agentTools } from "./agent-tools.ts";
 import { type SubagentToolsId, SubagentToolsKind } from "./contract.ts";
+import { type AgentExtension, AgentExtensions, type AgentRuntime, SubagentRuntime } from "./contract.worker.ts";
 import { endOrphans } from "./orphans.ts";
 import { subagentsPlugin } from "./plugin.ts";
 import { Anchor, carrier } from "./tasks.ts";
@@ -35,13 +36,30 @@ import { gatedTool } from "./tool-gate.ts";
 
 export default defineFacet((host, self) => {
 	agentTools(self);
+	host.serve(AgentExtensions, {
+		compose: (table, { report }) => collectedByKey<AgentExtension>(table, (x) => x.key, report),
+	});
+	host.serve(SubagentRuntime, { compose: (table) => table[0]?.value });
 	contribute(host, subagentsPlugin.id("subagents"), (self) => {
 		const settings = self.registry(SessionSettings);
 		const harness = self.registry(SessionHarness);
 		/** The session's objects as the parts were given them last (each give a new value: what a one-shot's archive waits for). */
 		const given = self.writable<SessionObjects | undefined>(undefined);
-		const sources = { settings, harness, given };
+		const extensions = self.registry(AgentExtensions);
+		const sources = { settings, harness, given, extensions };
 		const Carrier = carrier(sources);
+		let enabled = () => false;
+		const runtime: AgentRuntime = {
+			sources,
+			enabled: () => enabled(),
+			enqueue: (tx, owner, request) =>
+				tx.createTask(
+					Carrier,
+					{ ...request, first: false },
+					{ ownership: { kind: "conversation" }, conversationId: owner, background: true },
+				),
+		};
+		self.contribute(SubagentRuntime, runtime);
 		self.contribute(HarnessPlugins, [
 			defineExtension({ name: subagentsPlugin.id("tasks"), tasks: [Anchor, Carrier] }),
 		]);
@@ -59,6 +77,10 @@ export default defineFacet((host, self) => {
 			const nearest = things.at(-1);
 			nearestNow = nearest?.thing;
 			const use = nearest === undefined ? undefined : withTicks(nearest.ref, "use");
+			enabled = () =>
+				nearest !== undefined &&
+				nearest.ref.state.value.kind === "live" &&
+				withTicks(nearest.ref, "use")?.enabled.value === true;
 			if (nearest === undefined || use === undefined) return { effect };
 			const managed = managedPart(use.disabled.value);
 			const again = againAll(
@@ -67,7 +89,7 @@ export default defineFacet((host, self) => {
 			);
 			if (!use.enabled.value) return { effect, ...managed, again };
 			return {
-				tools: subagentTools(objects, sources, Carrier).map((tool) => gatedTool(tool, nearest, inEffect)),
+				tools: subagentTools(objects, sources, Carrier, runtime).map((tool) => gatedTool(tool, nearest, inEffect)),
 				effect,
 				...managed,
 				again,

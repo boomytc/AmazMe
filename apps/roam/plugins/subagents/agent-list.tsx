@@ -65,7 +65,15 @@ type Open = (conversation: ConversationKey) => void;
  * The list: the subagents by group, the archived ones' fold; a row's press opens its subagent (`onOpen`). A's refusal
  * or failure says why.
  */
-export function AgentList({ session, onOpen }: { readonly session: SessionId; readonly onOpen: Open }) {
+export function AgentList({
+	session,
+	onOpen,
+	visible,
+}: {
+	readonly session: SessionId;
+	readonly onOpen: Open;
+	visible?: readonly SubagentRow[];
+}) {
 	const hold = useSessionAgent(session, LIST_READ);
 	switch (hold.kind) {
 		case "loading":
@@ -75,18 +83,20 @@ export function AgentList({ session, onOpen }: { readonly session: SessionId; re
 		case "failed":
 			return <ErrorLine text={hold.error} />;
 		case "ready":
-			return <Listed held={hold.held} onOpen={onOpen} session={session} />;
+			return <Listed visible={visible} held={hold.held} onOpen={onOpen} session={session} />;
 	}
 }
 
 /** The list over A as it reads it (see `AgentList`). */
 function Listed({
+	visible,
 	session,
 	held,
 	onOpen,
 }: {
 	readonly session: SessionId;
 	readonly held: SessionAgent<typeof LIST_READ>;
+	visible: readonly SubagentRow[] | undefined;
 	readonly onOpen: Open;
 }) {
 	const { t } = useMessages(messages);
@@ -104,7 +114,11 @@ function Listed({
 		[archiver, run],
 	);
 	const { subagents, conversations, main } = held.data;
-	const ordered = useMemo(() => byWork(subagents.rows), [subagents]);
+	const ordered = useMemo(() => {
+		if (!visible || visible === subagents.rows) return byWork(subagents.rows);
+		const ids = new Set(visible.map((row) => row.conversation));
+		return byWork(subagents.rows.filter((row) => ids.has(row.conversation)));
+	}, [subagents, visible]);
 	const mainRow = useMemo(() => conversations.rows.find((row) => row.conversation === main), [conversations, main]);
 	const [query, setQuery] = useState("");
 	const groups = useMemo(

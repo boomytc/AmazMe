@@ -14,12 +14,18 @@ import { Chip } from "@earendil-works/elanor-react";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import type { SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
-import { Popover, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
+import { Popover, useComponent, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
-import { type OpenConversation, useOpenConversation, WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
+import {
+	type OpenConversation,
+	useOpenConversation,
+	useSessionSide,
+	WorkingMark,
+} from "@earendil-works/pi-roam/v1/web/transcript";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentList } from "./agent-list.tsx";
 import { type Group, groupOf } from "./agents.ts";
+import { AgentRoster } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./subagents.module.css";
 
@@ -27,12 +33,18 @@ import styles from "./subagents.module.css";
 export function SubagentsBarView({ session }: { readonly session: SessionId }) {
 	const hold = useSessionAgent(session, BAR_READ);
 	const open = useOpenConversation();
+	const side = useSessionSide();
+	const Roster = useComponent(AgentRoster);
 	// Nothing while A loads, is refused or failed (a quiet line: the session's header says why), with no subagent left
 	// unarchived, or where nothing opens one.
 	if (hold.kind !== "ready" || open === undefined) return null;
 	const { subagents } = hold.held.data;
 	if (subagents.rows.length === 0) return null;
-	return <Bar open={open} rows={subagents.rows} session={session} />;
+	return side && Roster ? (
+		<Roster session={session} rows={subagents.rows} open={open} BuiltIn={Bar} />
+	) : (
+		<Bar open={open} rows={subagents.rows} session={session} />
+	);
 }
 
 /** What the summary reads of A: its subagents not archived. */
@@ -99,7 +111,7 @@ function Bar({
 						>
 							{/* The list's name alone: the chip under it says the counts, the groups say them again. */}
 							<Popover.Title className={styles.trayTitle}>{t("listTitle")}</Popover.Title>
-							<AgentList onOpen={onOpen} session={session} />
+							<AgentList visible={rows} onOpen={onOpen} session={session} />
 						</Popover.Popup>
 					</Popover.Positioner>
 				</Popover.Portal>
