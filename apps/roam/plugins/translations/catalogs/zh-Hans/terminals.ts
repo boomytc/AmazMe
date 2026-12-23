@@ -45,7 +45,7 @@ export const catalog = {
 		running: "运行中",
 		watching: "仅查看",
 		watchingWhy: "只有能编辑此会话的用户才能在其终端中输入。",
-		noKept: "此 Pi 没有在此机器上运行的终端。",
+		noKept: "当前实例没有在此机器上运行的终端。",
 		keptInSessions: "会话中的终端",
 		keptLost: "不属于会话的终端",
 		keptUnnamed: "未命名终端",

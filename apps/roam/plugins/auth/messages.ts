@@ -52,24 +52,25 @@ export const messages = authPlugin.messages({
 		wholeAddress: "Paste the whole address your browser ended on.",
 		otherAddress: "That address is from another page. Paste the address your browser ended on after signing in.",
 		portTaken: (provider: string) =>
-			`Another attempt to sign in to ${provider} is still waiting on this Pi. Finish or cancel it, then try again.`,
+			`Another attempt to sign in to ${provider} is still waiting on this instance. Finish or cancel it, then try again.`,
 		notEnterprise:
 			"That isn't a GitHub Enterprise address. Try again with an address like company.ghe.com, or leave it empty.",
 		codeRanOut: "The code ran out before you signed in. Try again for a new code.",
 		clockDrift: (provider: string) =>
-			`The code ran out before ${provider} confirmed you signed in. Check this Pi's clock, then try signing in again.`,
+			`The code ran out before ${provider} confirmed you signed in. Check your system clock, then try signing in again.`,
 		declined: (provider: string) => `Signing in to ${provider} was declined. Try signing in again.`,
 		cancelled: "Signing in was canceled.",
 		slowAnswer: (provider: string) => `${provider} took too long to answer. Try signing in again.`,
 		noCodeSignIn: (provider: string) =>
 			`${provider} doesn't let you sign in with a code here. Sign in with your browser instead.`,
 		noApiKey: (provider: string) =>
-			`${provider} gave Pi no API key. Finish setting up your account there, then try again.`,
+			`${provider} gave AmazMe no API key. Finish setting up your account there, then try again.`,
 		notAccepted: (provider: string) => `${provider} didn't let you sign in. Try signing in again.`,
 		notCompleted: (provider: string) => `Signing in to ${provider} didn't finish. Try signing in again.`,
 		refused: (provider: string) => `${provider} refused to sign you in.`,
-		notUnderstood: (provider: string) => `${provider} answered in a way Pi doesn't understand. Try again later.`,
-		unreachable: (provider: string) => `Pi couldn't reach ${provider}. Check this Pi's connection, then try again.`,
+		notUnderstood: (provider: string) => `${provider} answered in a way AmazMe doesn't understand. Try again later.`,
+		unreachable: (provider: string) =>
+			`AmazMe couldn't reach ${provider}. Check your network connection and try again.`,
 		expired: "Signing in took too long.",
 		stopped: "Signing in was interrupted. Try signing in again.",
 		noAttempt: "That attempt to sign in isn't yours, was used, or ran out. Try signing in again.",

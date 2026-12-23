@@ -71,7 +71,7 @@ describe("the docs tools' page on stand-ins", () => {
 		const p = await open(["read"]);
 		p.render(<ThingPart part="Settings" readOnly={false} thing={docs} workspace={pi} />);
 		await waitFor(() => assert.equal(document.querySelectorAll("[data-switch]").length, 3, "the rows drawn"));
-		assert.match(document.body.textContent ?? "", /documentation for Pi Roam and its plugins/);
+		assert.match(document.body.textContent ?? "", /documentation for AmazMe and its plugins/);
 		assert.deepEqual(rows(), [
 			["list", "List docs and summaries", true],
 			["read", "Read docs and sections", false],

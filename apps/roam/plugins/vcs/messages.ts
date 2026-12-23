@@ -17,7 +17,7 @@ export const messages = vcsPlugin.messages({
 		loading: "Loading…",
 		refresh: "Refresh",
 		nowhere: "This conversation works in no folder, so it has no changes to show.",
-		noRepository: (folder: string) => `${folder} is in no repository this Pi can read.`,
+		noRepository: (folder: string) => `${folder} is in no repository this instance can read.`,
 		noBackend: "No version control plugin is turned on: turn on Git in Plugins.",
 		/** The comparison target beside the branch: feature → main. */
 		branchBase: (base: string) => `→ ${base}`,

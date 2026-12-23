@@ -23,7 +23,7 @@ export const messages = thingsPlugin.messages({
 		targetNamesTooMany: "Too many names asked at once.",
 		catchingUp: "This was just updated. Try again in a moment.",
 		// A restore under way (`restores.ts`): the Pi takes no change until it is done.
-		restoreInProgress: "A restore is in progress: Pi takes no changes until it is done.",
+		restoreInProgress: "A restore is in progress: AmazMe takes no changes until it is done.",
 		restoreUnderway: "A restore is already under way.",
 		// A failure with no words of its own that can't be made text either (`useErrorText`): a call still says it failed.
 		unknownError: "Something went wrong.",
@@ -59,8 +59,8 @@ export const messages = thingsPlugin.messages({
 		ownersOnly: "Only an owner can do this.",
 		ownerNotRemoved: "Owners can't be removed here.",
 		personPluginManaged: "This person is managed by a plugin.",
-		personLocallyManaged: "This person is managed in Pi.",
-		machineOwnerStays: "This Pi's own owner stays an owner: the owner link signs in as them.",
+		personLocallyManaged: "This person is managed in AmazMe.",
+		machineOwnerStays: "This instance's own owner stays an owner: the owner link signs in as them.",
 		fromAboveOnly: "Only inherited things can be disabled or enabled here.",
 		// Target §11: a workspace whose agents hold a role outside it stays Private until those rows are gone.
 		staysPrivate: "This stays Private while its agents have a role outside it.",
@@ -95,7 +95,7 @@ export const messages = thingsPlugin.messages({
 		keptArchived: "This is archived. Restore it to use it again.",
 		fixedStays: "This belongs to its workspace: it can't be removed or moved.",
 		// A thing kept from a config file (`kept.ts`): removed or moved only by editing the file, worded by its layer.
-		keptStaysPi: (file: string) => `Set in this Pi's ${file}. Edit the file to change or remove it.`,
+		keptStaysPi: (file: string) => `Set in this instance's ${file}. Edit the file to change or remove it.`,
 		keptStaysAdmin: (file: string) => `Set by this machine's administrator in ${file}.`,
 		keptStaysOrganization: (file: string) => `Set by your organization in ${file}.`,
 		// A keeper's write decided from a state of its config file that changed meanwhile: the newer state decides.
@@ -152,7 +152,7 @@ export const messages = thingsPlugin.messages({
 		policyWorkspaceKind: "Workspace kinds can't be restricted.",
 		policyNotRestrictable: "This kind can't be restricted.",
 		// A seeded kind's values and lock from the files (`policy-values.ts`), value-free.
-		policyValueNotSeeded: "Values and locks are only for a kind Pi keeps one thing of.",
+		policyValueNotSeeded: "Values and locks are only for a kind AmazMe keeps one thing of.",
 		policyNoSuchField: "This kind has no such field.",
 		policyFieldInvalid: "Not a valid value for this field.",
 		policyNoLock: "This kind takes values, no lock.",

@@ -16,8 +16,8 @@ export const messages = signInPlugin.messages({
 		signingIn: "Signing in…",
 		linkUsed: "This link is used up or expired.",
 		stillSignedIn: (name: string) => `You're already signed in as ${name}.`,
-		nextTime: (address: string) => `Next time, open Pi at ${address}: this browser stays signed in.`,
-		continueToPi: "Continue to Pi",
+		nextTime: (address: string) => `Next time, open AmazMe at ${address}: this browser stays signed in.`,
+		continueToPi: "Continue to AmazMe",
 		yourName: "Your name",
 		yourNameHint: "The name the others here see.",
 		join: "Join",
@@ -28,13 +28,13 @@ export const messages = signInPlugin.messages({
 		refusedGroupGone: "The group this link adds you to is gone. Ask whoever sent it for a new link.",
 		linkFailed: "Something went wrong. Reload the page to try again.",
 		ownerNotSignedOut: "Owners can't be signed out here.",
-		noAccess: (owner: string) => `You don't have access to this Pi. Ask ${owner} to share it with you.`,
-		relayedSignInFailed: "Couldn't sign you in to this Pi. Reload to try again.",
+		noAccess: (owner: string) => `You don't have access to this instance. Ask ${owner} to share it with you.`,
+		relayedSignInFailed: "Couldn't sign you in to this instance. Reload to try again.",
 		signInAnotherDevice: "Sign in another device",
 		signInAnotherBrowser: "Sign in another browser on this device",
 		deviceLinkHint: "A one-time link signs one more browser or device in as you. Open it there, or scan its QR code.",
 		deviceLinkHere:
-			"A one-time link signs one more browser in as you, on this device only: this Pi has no host name other devices reach.",
+			"A one-time link signs one more browser in as you, on this device only: this instance has no host name other devices reach.",
 		newDeviceLink: "Make a new link",
 		deviceLinkOpen: (until: number) =>
 			`Open this link on the other device before ${formatTime(until, UNTIL)}. It works once; a new link replaces it.`,
@@ -45,6 +45,6 @@ export const messages = signInPlugin.messages({
 		deviceLinkExpired: "The link expired. Make a new one.",
 		copy: "Copy",
 		linkNoAddress:
-			"A sign-in link needs this Pi's own address, and this page comes through a relay. Give the Pi a public address, or make the link where Pi runs.",
+			"A sign-in link needs this instance's own address, and this page comes through a relay. Give the instance a public address, or make the link where AmazMe runs.",
 	},
 });

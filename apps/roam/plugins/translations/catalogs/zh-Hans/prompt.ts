@@ -20,7 +20,7 @@ export const catalog = {
 		saved: "已保存",
 		agentsFilesTitle: "AGENTS.md 文件",
 		agentsFilesNote:
-			"Pi 按顺序将文件加入提示词：每台机器先加入一次 ~/.config/pi 中的文件，再从上级文件夹依次加入，直到工作文件夹。",
+			"AmazMe 按顺序将文件加入提示词：每台机器先加入一次 ~/.config/pi 中的文件，再从上级文件夹依次加入，直到工作文件夹。",
 		agentsFilesReading: "正在读取…",
 		agentsFilesNone: "此处没有适用的 AGENTS.md 文件。",
 		agentsFilesFailed: "无法读取 AGENTS.md 文件。",
@@ -29,7 +29,7 @@ export const catalog = {
 		agentsFilesNowhere: "此会话不在任何机器上工作。",
 		agentsFilesSession: "此会话的文件",
 		agentsFilesNew: "新会话的文件",
-		serverGlobal: "此 Pi 所在机器的主目录",
+		serverGlobal: "AmazMe 所在设备的主目录",
 		machineGlobal: "会话所在机器的主目录",
 		workingFolder: "工作文件夹及其上级",
 		skillsTitle: "技能",

@@ -90,8 +90,8 @@ export const catalog = {
 		linkNotThere: (path: string) => `${path} 不存在。`,
 		linkPartial: "文件夹很大：搜索可能有所遗漏。",
 		uploadPlace: "上传",
-		unavailable: "Pi 无法读取",
-		notRead: "Pi 未能读取",
+		unavailable: "AmazMe 无法读取",
+		notRead: "AmazMe 未能读取",
 		mentionFolder: "提及此文件夹",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

@@ -164,7 +164,7 @@ it("checks only the members of each group and drops extra holds after the group 
 		);
 		w.show();
 		await waitFor(() =>
-			assert.equal(document.querySelector("[data-message]")?.getAttribute("aria-placeholder"), "Message Pi…"),
+			assert.equal(document.querySelector("[data-message]")?.getAttribute("aria-placeholder"), "Message AmazMe…"),
 		);
 		assert.deepEqual(checked.sort(), [
 			"empty:0",

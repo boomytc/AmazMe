@@ -129,7 +129,7 @@ export const catalog = {
 		changedMeanwhile: "在此期间已更改：请重新加载。",
 		signInAtAddress: "请在其设置中为其网址登录。",
 		checkModelId: (model: string) => `模型的 ID 必须为 ${model}。`,
-		keptField: (file: string) => `在此 Pi 的 ${file} 中设置：如需更改，请编辑该文件。`,
+		keptField: (file: string) => `在当前实例的 ${file} 中设置：如需更改，请编辑该文件。`,
 		keyInFile: (file: string) => `其密钥在 ${file} 中设置：无需在此登录。`,
 		keeperWaiting: "暂时无法加载其提供商：已保持原样。",
 		keptPending: "其在 models.json 中的记录当前未生效：运行 pi-roam config check 查看详情。",

@@ -2,7 +2,7 @@
 // `editor-rows.ts`) on page stand-ins, off a Mac (Ctrl), a test plugin's commands declared and the Pi's file's change
 // contributed as `KeyRules` would: what the person changed is summed up above the commands (nothing when nothing is);
 // every command is listed under its plugin's title, by title, with its keys, their args and where each comes from
-// unless a default (From this Pi, Yours), the keys past three folded, a key also on another command says so, and a person's entry for a command no plugin declares has a
+// unless a default (From this instance, Yours), the keys past three folded, a key also on another command says so, and a person's entry for a command no plugin declares has a
 // row of its own in a group last; an owner is told how the Pi's file stands (broken, entries skipped); the search
 // reads titles, or a key pressed; + records a key (two steps within a second) while the dispatcher runs nothing, with
 // its args picked from the defaults' (one over a default of the same key replacing it),
@@ -225,7 +225,7 @@ describe("the keys editor", () => {
 			"New terminalCtrl+TYoursCtrl+Shift+TAlso on: Clear screenReset",
 			"the person's key first, the default after (saying nothing of where); the shared key says where else",
 		);
-		assert.ok(rowOf(Find.id).startsWith("FindCtrl+FFrom this Pi"), rowOf(Find.id));
+		assert.ok(rowOf(Find.id).startsWith("FindCtrl+FFrom this instance"), rowOf(Find.id));
 		assert.ok(rowOf(Save.id).startsWith("Save allCtrl+SFrom device policy"), rowOf(Save.id));
 		assert.ok(rowOf("acme.gone.cmd").startsWith("acme.gone.cmdReset"), rowOf("acme.gone.cmd"));
 		assert.equal(found('[data-key-reset="acme.gone.cmd"]').ariaLabel, "Reset shortcuts for acme.gone.cmd");

@@ -118,7 +118,7 @@ export const messages = controlPlugin.messages({
 		// Its tools kind's title in Settings (`switchesPage`).
 		toolsTitle: "Plugin tools",
 		// Its tools kind's Settings (`switchesPage`): the note, what hiding it means, a row per switch.
-		toolsNote: "Agents can change what runs on this Pi. These tools require Work access on This device.",
+		toolsNote: "Agents can change what runs on this instance. These tools require Work access on This device.",
 		toolsHidden: "Disabled here: agents here and below get no plugin tools.",
 		groupRuntime: "Server and diagnostics",
 		groupPlugins: "Installed plugins",
@@ -135,7 +135,7 @@ export const messages = controlPlugin.messages({
 		toolSources: "List plugin sources",
 		toolCheckUpdates: "Check for updates",
 		toolInstall: "Install plugins",
-		toolInstallLine: "Their server code runs with access to all of Pi.",
+		toolInstallLine: "Their server code runs with access to all of AmazMe.",
 		toolRemove: "Remove plugin sources",
 		toolRemoveLine: "Stops the plugins but keeps their data.",
 		toolUpdate: "Update plugins",

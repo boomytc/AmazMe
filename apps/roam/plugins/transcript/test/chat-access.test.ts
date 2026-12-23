@@ -32,10 +32,10 @@ describe("chat in the main composer", { skip: BROWSER_SKIP }, () => {
 			// The agent thing's Viewer overrides the inherited Participant.
 			await w.store((s, ctx) => s.setRole({ workspace, thing, party, role: "viewer", source: BY, by: BY }, ctx));
 			await browser.wait(`${MODE} === undefined`);
-			assert.equal(await browser.evaluate(PLACEHOLDER), "Message Pi…");
+			assert.equal(await browser.evaluate(PLACEHOLDER), "Message AmazMe…");
 			await w.store((s, ctx) => s.unsetRole({ workspace, thing, party }, ctx));
 			await browser.wait(`${MODE} === "on"`);
-			assert.equal(await browser.evaluate(PLACEHOLDER), "Message the people here… @Pi asks Pi");
+			assert.equal(await browser.evaluate(PLACEHOLDER), "Message people here… Mention @Pi to ask AmazMe");
 			await w.store((s, ctx) => s.unsetRole({ workspace: w.p3, party }, ctx));
 			await browser.wait(`${MODE} === undefined`);
 			noErrors(w);

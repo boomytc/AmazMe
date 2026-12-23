@@ -38,13 +38,13 @@ it("without Search, the rail and keyboard still offer commands and sessions acro
 		context,
 	);
 	try {
-		await page.screen.findByRole("button", { name: "Search Pi" });
+		await page.screen.findByRole("button", { name: "Search AmazMe" });
 		await openMenu(page, "New session");
 		const commands = menuRows();
 		assert.ok(!commands.includes("Search messages…"));
 		await page.user.keyboard("{Escape}");
 		await waitFor(menuClosed);
-		await page.user.click(page.screen.getByRole("button", { name: "Search Pi" }));
+		await page.user.click(page.screen.getByRole("button", { name: "Search AmazMe" }));
 		const input = await waitFor(() => {
 			const field = document.querySelector<HTMLInputElement>("[data-command-menu] input");
 			assert.ok(field && field === document.activeElement);

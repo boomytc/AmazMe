@@ -37,7 +37,7 @@ export const catalog = {
 		workEnded: "此会话的工作已结束：会话已被归档或移除。",
 		noRecent: "只有用户才有最近使用的文件夹。",
 		noModelYet: "使用 ChatGPT、Claude、Copilot 或 API 密钥登录，即可开始会话。",
-		noModelMember: "尚无模型。需由此 Pi 的所有者登录模型提供商。",
+		noModelMember: "尚无模型。需由当前实例的所有者登录模型提供商。",
 		signIn: "登录",
 		defaultsNote: "新会话会继承这些默认值。现有会话保留各自的设置。",
 		folderRow: "文件夹",

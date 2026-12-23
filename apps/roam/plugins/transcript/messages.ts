@@ -174,14 +174,14 @@ export const messages = transcriptPlugin.messages({
 		detailLevel: (level: number): string =>
 			level === 1 ? "Answers only" : level === 2 ? "Standard" : level === 3 ? "With thinking" : "Every step",
 		message: "Message",
-		placeholder: "Message Pi…",
+		placeholder: "Message AmazMe…",
 		placeholderTo: (name: string) => `Message ${name}…`,
 		// The composer's field in chat mode: its messages go to the people here.
-		placeholderChat: "Message the people here… @Pi asks Pi",
+		placeholderChat: "Message people here… Mention @Pi to ask AmazMe",
 		// Chat mode's switch beside Attach (`chat-toggle.tsx`): its name, and its tooltip on and off.
 		chatMode: "Chat mode",
-		chatModeOn: "Chat mode on: messages go to the people here. Mention @Pi to ask Pi.",
-		chatModeOff: "Chat mode off: messages go to Pi.",
+		chatModeOn: "Chat mode on: messages go to the people here. Mention @Pi to ask AmazMe.",
+		chatModeOff: "Chat mode off: messages go to AmazMe.",
 		// Below a chat message in the transcript: said to the people here, not to Pi.
 		chatMessage: "Chat",
 		// Above the composer's field while some model is offered here and none is chosen.
@@ -195,13 +195,13 @@ export const messages = transcriptPlugin.messages({
 		steer: "Steer",
 		queue: "Queue",
 		// Send's menu with chat mode: the message the other way from the mode's.
-		sendToPi: "Send to Pi",
+		sendToPi: "Send to AmazMe",
 		sendToPeople: "Send to people",
 		stop: "Stop",
 		/** The composer's keys as the keys editor lists them (`composer-keys.ts`). */
 		sendCommand: "Send message",
 		queueCommand: "Queue message",
-		sendOtherCommand: "Send to Pi in chat mode, to people otherwise",
+		sendOtherCommand: "Send to AmazMe in chat mode, to people otherwise",
 		chatModeCommand: "Turn chat mode on or off",
 		stopCommand: "Stop the agent",
 		// The command menu's commands (`menu-commands.tsx`).
@@ -231,8 +231,8 @@ export const messages = transcriptPlugin.messages({
 		// Said after the words a type's own chip shows, which name it first: what it is.
 		mentionOpensAfter: (what: string) => `, ${what}`,
 		mentionOpensAfterWarned: (what: string, warning: string) => `, ${what}: ${warning}`,
-		unavailable: "Pi can't read this",
-		notRead: "Pi couldn't read this",
+		unavailable: "AmazMe can't read this",
+		notRead: "AmazMe couldn't read this",
 		pasted: "Pasted",
 		pastedText: "pasted text",
 		lines: (count: number) => `${count} lines`,

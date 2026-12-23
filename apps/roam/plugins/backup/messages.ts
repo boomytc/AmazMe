@@ -14,7 +14,7 @@ export const messages = backupPlugin.messages({
 	en: {
 		kindTitle: "Backup",
 		tickManage: "Manage",
-		enabled: "Back up this Pi",
+		enabled: "Back up this instance",
 		// Under the switch while backups are off: they can't be turned on yet.
 		enabledSoon: "Coming soon: backups can't be turned on yet.",
 		where: "Where backups go",
@@ -59,17 +59,17 @@ export const messages = backupPlugin.messages({
 		useRadius: "Back up to your Radius account",
 		radiusSetup: "Sign in under Global → Radius connection to back up here.",
 		radiusOwner: "An owner must sign in under Global → Radius connection to back up here.",
-		restoreWhy: "Restore a Pi from its backup",
+		restoreWhy: "Restore AmazMe from a backup",
 		restoreFolder: "A folder",
 		restoreOnMachine:
-			"A backup folder is on one of this Pi's machines. If it's on a machine you skipped, add that machine first.",
+			"A backup folder is on one of the machines connected to this instance. If it's on a machine you skipped, add that machine first.",
 		restoreOnlyThisDevice:
 			"Only this device is connected. If the backup is on another computer, add it first with Add a machine.",
 		restoreMachineReady: "Ready",
 		restoreMachineUnavailable: "Unavailable",
 		restoreAddMachine: "Add a machine",
 		restoreWhose: "Whose backup?",
-		restoreNone: "There is no Pi's backup there.",
+		restoreNone: "No AmazMe backup found in this folder.",
 		/** Below the machine: when it last backed up (`days` before today, in the reader's zone) and its sessions. */
 		restoreDetails: (at: number | null, days: number, sessions: number) =>
 			`${
@@ -81,48 +81,50 @@ export const messages = backupPlugin.messages({
 							? `Last backed up yesterday ${formatTime(at, CLOCK)}`
 							: `Last backed up ${formatTime(at, WHEN)}`
 			} · ${sessions === 1 ? "1 session" : `${formatNumber(sessions)} sessions`}`,
-		restoreUnnamed: "A Pi",
+		restoreUnnamed: "Unnamed instance",
 		restoreKey: "Recovery key",
-		restoreKeyNote: "Optional: the old Pi's recovery key keeps its logins. Without it, you sign in to each again.",
+		restoreKeyNote:
+			"Optional: the previous instance's recovery key keeps its logins. Without it, you sign in to each again.",
 		restoreKeyShow: "Show",
 		restoreKeyHide: "Hide",
-		restoreKeyWrong: "That key doesn't open this backup's logins. Nothing changed: this Pi is still new.",
+		restoreKeyWrong: "That key doesn't open this backup's logins. This instance is unchanged.",
 		restoreBack: "Back",
-		restoreDone: "Restoring your Pi… This page reloads once it's ready.",
-		radiusSignedOut: "This Pi isn't signed in to Radius now.",
-		radiusOtherOrganization: "This Pi is signed in to another Radius organization than the one its backups are in.",
+		restoreDone: "Restoring AmazMe… This page reloads once it's ready.",
+		radiusSignedOut: "This instance isn't signed in to Radius now.",
+		radiusOtherOrganization:
+			"This instance is signed in to another Radius organization than the one its backups are in.",
 		noTargetType: (type: string) => `There is no backup target of type ${type} here.`,
 		badTargetSettings: (reason: string) => `These settings don't fit the backup target: ${reason}`,
 		machineUnavailable: "The machine of this folder isn't reachable now.",
 		folderMissing: (path: string) => `The folder ${path} isn't there now (a drive or share not connected?).`,
 		notAFolder: (path: string) => `${path} isn't a folder.`,
-		noAccess: (path: string) => `Pi may not write in ${path}.`,
+		noAccess: (path: string) => `AmazMe may not write in ${path}.`,
 		notAbsolute: (path: string) => `${path} isn't a full path: start it at the top of the machine's file system.`,
-		insidePiData: "A backup may not go inside Pi's own data folder.",
+		insidePiData: "A backup may not go inside the AmazMe data folder.",
 		noTarget: "Choose where backups go first.",
-		notNewPi: "This Pi isn't new: a restore would replace what is in it.",
+		notNewPi: "This instance already has data. Restore into a new instance to avoid overwriting it.",
 		noBackupThere: (device: string) => `There is no backup of ${device} here.`,
 		restoring: "A restore is already under way.",
 		uploadFailed: "The upload failed.",
-		stoppedDiverged: "Another Pi continued this session first: the backup's history isn't this session's.",
+		stoppedDiverged: "Another instance continued this session first: the backup's history isn't this session's.",
 		stoppedBehind: "This session lost changes its backup already holds.",
 		stoppedRefused: "The backup target refused an upload.",
 		invalidTarget: "The backup target can't be used until you change it.",
 		catchUpFailed: "This session couldn't be backed up for 7 days. Opening it tries again.",
-		restoreCancelled: "The restore was canceled. Nothing changed: this Pi is still new.",
-		restoreFailed: "The restore failed. Nothing changed: this Pi is still new.",
-		restoreStaged: "The restore is done: Pi restarts into it.",
-		restoreReloaded: "The restore stopped: the backup plugin was reloaded. Nothing changed: this Pi is still new.",
+		restoreCancelled: "The restore was canceled. This instance is unchanged.",
+		restoreFailed: "The restore failed. This instance is unchanged.",
+		restoreStaged: "Restore complete. AmazMe will restart with the restored data.",
+		restoreReloaded: "The restore stopped: the backup plugin was reloaded. This instance is unchanged.",
 		restoreStuck:
-			"The restore failed after marking the restored Pi, and the mark couldn't be removed. Pi takes no changes now, and its next start may become the restored Pi.",
+			"The restore failed and its marker could not be removed. AmazMe has paused writes and may load the backup on the next start.",
 		restorePulling: (done: number, total: number) =>
 			total === 0
-				? "Restoring your Pi…"
-				: `Restoring your Pi… ${formatNumber(done)} of ${formatNumber(total)} sessions`,
+				? "Restoring AmazMe…"
+				: `Restoring AmazMe… ${formatNumber(done)} of ${formatNumber(total)} sessions`,
 		restoreElsewhere: "Changes made elsewhere during the restore aren't kept.",
 		restoreCancel: "Cancel",
 		notSupervised:
-			"Nothing would start this Pi again after the restore: it runs in the foreground (pi-roam server). Start it with pi-roam start, then restore.",
+			"A foreground server cannot restart after a restore. Stop it, start AmazMe with ./start.sh server, then restore.",
 	},
 });
 

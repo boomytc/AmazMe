@@ -11,11 +11,11 @@ export const messages = secretsPlugin.messages({
 		accessDenied: "You don't have access to this saved value.",
 		vaultFailed: "The saved value couldn't be accessed. Try again.",
 		recoveryKeyWrong: "That key doesn't open this backup's logins.",
-		noRecoveryKey: "This Pi's logins are kept in a vault with its own key: there is no recovery key to show.",
+		noRecoveryKey: "This instance's logins are kept in a vault with its own key: there is no recovery key to show.",
 		recoveryKey: "Recovery key",
 		recoveryKeyShow: "Show",
 		recoveryKeyWhy:
-			"Your logins are encrypted with this key, which is never in a backup. Keep it somewhere safe: restoring this Pi needs it to bring your logins back.",
+			"Your logins are encrypted with this key, which is never in a backup. Keep it somewhere safe: restoring this instance needs it to bring your logins back.",
 		recoveryKeyCopy: "Copy",
 		recoveryKeyCopied: "Copied",
 		vault: "Vault",
@@ -32,18 +32,19 @@ export const messages = secretsPlugin.messages({
 		currentVault: "Current vault",
 		fileVault: "File vault",
 		macKeychainVault: "macOS Keychain",
-		macKeychainPrompt: "If macOS asks for access, respond on the Mac running Pi.",
+		macKeychainPrompt: "If macOS asks for access, respond on the Mac running AmazMe.",
 		macKeychainUnavailable: "This server can't read the macOS Keychain that holds this vault's key.",
-		restoreNeedsFileVault: "Finish any vault change and switch this Pi to File vault before restoring a backup.",
+		restoreNeedsFileVault:
+			"Finish any vault change and switch this instance to File vault before restoring a backup.",
 		vaultUnavailable: "The current vault is unavailable.",
 		vaultLoading: "Loading vault settings…",
 		vaultChanged: "The vault changed in another window. Review the current vault and try again.",
-		vaultPluginHelp: "Create a compatible vault plugin and reload this Pi to see it here.",
+		vaultPluginHelp: "Create a compatible vault plugin and reload this instance to see it here.",
 		vaultChangeNotice: (destination: string) =>
-			`Pi will create a new key in ${destination} and re-encrypt all saved secrets. Keep the old key for existing backups.`,
+			`AmazMe will create a new key in ${destination} and re-encrypt all saved secrets. Keep the old key for existing backups.`,
 		// The same notice when the new key goes to the macOS Keychain.
 		keychainChangeNotice: (destination: string) =>
-			`Pi will create a new key in ${destination} and re-encrypt all saved secrets. Keep the old key for existing backups and the Keychain item for future restores.`,
+			`AmazMe will create a new key in ${destination} and re-encrypt all saved secrets. Keep the old key for existing backups and the Keychain item for future restores.`,
 		migrateQuestion: "Migrate vault?",
 		rotateQuestion: "Rotate key?",
 		migrate: "Migrate vault",

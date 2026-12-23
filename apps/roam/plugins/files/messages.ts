@@ -123,9 +123,9 @@ export const messages = filesPlugin.messages({
 		/** A file mention's chip: the place of a file uploaded from the browser. */
 		uploadPlace: "Upload",
 		/** A file mention's chip, composing: the agent can't read the file. */
-		unavailable: "Pi can't read this",
+		unavailable: "AmazMe can't read this",
 		/** A file mention's chip, sent: the agent couldn't read the file. */
-		notRead: "Pi couldn't read this",
+		notRead: "AmazMe couldn't read this",
 		/** The first item of a path completion's step: the folder being listed, mentioned itself. */
 		mentionFolder: "Mention this folder",
 	},

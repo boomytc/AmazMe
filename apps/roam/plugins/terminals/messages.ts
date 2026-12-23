@@ -64,7 +64,7 @@ export const messages = terminalsPlugin.messages({
 		watching: "Watching only",
 		watchingWhy: "Only people who can edit this session type in its terminals.",
 		/** A machine's terminals in its Settings. */
-		noKept: "No terminal of this Pi runs on this machine.",
+		noKept: "No terminal of this instance runs on this machine.",
 		keptInSessions: "Terminals in sessions",
 		keptLost: "Terminals not in a session",
 		keptUnnamed: "A terminal",

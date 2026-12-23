@@ -18,7 +18,7 @@ export const catalog = {
 		loading: "加载中…",
 		refresh: "刷新",
 		nowhere: "此对话不在任何文件夹中工作，因此没有可显示的更改。",
-		noRepository: (folder: string) => `${folder} 不在此 Pi 可读取的任何仓库中。`,
+		noRepository: (folder: string) => `${folder} 不在当前实例可读取的任何仓库中。`,
 		noBackend: "没有启用版本控制插件：请在“插件”中启用 Git。",
 		branchBase: (base: string) => `→ ${base}`,
 		detached: "分离头指针",

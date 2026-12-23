@@ -7,7 +7,7 @@ export const messages = docsPlugin.messages({
 	en: {
 		kindTitle: "Docs",
 		// Its tools kind's Settings (`switchesPage`): the note, what hiding it means, a row per switch.
-		toolsNote: "Agents can look up documentation for Pi Roam and its plugins.",
+		toolsNote: "Agents can look up documentation for AmazMe and its plugins.",
 		toolsHidden: "Disabled here: agents here and below get no docs tools.",
 		toolList: "List docs and summaries",
 		toolRead: "Read docs and sections",

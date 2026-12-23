@@ -208,7 +208,7 @@ it("restores with the old Pi's recovery key when typed, and without one when the
 
 it("says a backup's last time is not known where the target kept none", async (t) => {
 	const { page } = await choices(t, [{ device: EARLIER, name: null, backedUpAt: null, sessions: 2 }]);
-	assert.ok(page.screen.getByRole("button", { name: "A Pi Last backup not known · 2 sessions" }));
+	assert.ok(page.screen.getByRole("button", { name: "Unnamed instance Last backup not known · 2 sessions" }));
 });
 
 it("offers the same way back to the source picker when there are no backups", async (t) => {
@@ -299,7 +299,7 @@ it("shows how far a restore is with Cancel, and a cancelled one says so above th
 		assert.ok(found !== null);
 		return found.textContent;
 	});
-	assert.equal(shownProgress, "Restoring your Pi… 3 of 7 sessions");
+	assert.equal(shownProgress, "Restoring AmazMe… 3 of 7 sessions");
 	assert.match(document.querySelector('[data-backup-restore="pulling"]')?.textContent ?? "", /Changes made elsewhere/);
 	await page.user.click(document.querySelector<HTMLElement>("[data-backup-restore-cancel]")!);
 	await waitFor(() => assert.ok(document.querySelector("[data-backup-restore-radius]") !== null, "the steps again"));
@@ -351,7 +351,7 @@ it("says a stuck restore holds the Pi, with no steps to try again", async (t) =>
 		assert.ok(card !== null);
 		return card.textContent ?? "";
 	});
-	assert.match(said, /the mark couldn't be removed/);
+	assert.match(said, /marker could not be removed.*paused writes/);
 	assert.match(said, /mark sync failed/);
 	assert.ok(document.querySelector("[data-backup-restore-radius]") === null, "no steps to try again");
 });
@@ -427,7 +427,7 @@ it("looks in a second folder picked while the first one's look is out, and offer
 	t.after(() => page.close(context));
 	page.render(<RestoreCard />);
 	const folder = await page.screen.findByRole("button", { name: "a" });
-	assert.equal(page.screen.queryByRole("button", { name: "Your Radius account" }), null);
+	assert.ok(page.screen.queryByRole("button", { name: "Your Radius account" }) === null);
 	await page.user.click(folder);
 	await waitFor(() => assert.equal(looked.length, 1));
 	await page.user.click(page.screen.getByRole("button", { name: "b" }));

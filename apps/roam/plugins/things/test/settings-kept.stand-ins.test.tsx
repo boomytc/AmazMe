@@ -108,7 +108,7 @@ describe("a kept thing's Settings on stand-ins", () => {
 			await waitFor(() =>
 				assert.deepEqual(line(), {
 					layer: "pi",
-					text: "Set in this Pi's mcp.json. Edit the file to change or remove it.",
+					text: "Set in this instance's mcp.json. Edit the file to change or remove it.",
 				}),
 			);
 			for (const absent of ["[data-things-delete]", "[data-things-move-open]"])
@@ -135,7 +135,7 @@ describe("a kept thing's Settings on stand-ins", () => {
 			for (const absent of ["[data-things-row-move]", "[data-things-row-delete]"])
 				assert.ok(document.querySelector(`${actions} ${absent}`) === null, `no ${absent}`);
 			const text = document.querySelector(actions)?.textContent ?? "";
-			const note = /Set in this Pi's mcp\.json\. Edit the file to change or remove it\./;
+			const note = /Set in this instance's mcp\.json\. Edit the file to change or remove it\./;
 			if (viewport.phone) assert.match(text, note, "the sheet repeats the note");
 			else assert.doesNotMatch(text, note, "the quick menu shows only actions");
 			// The bare row: a manager's Move is no action on a kept thing, so it has no ⋯.

@@ -16,7 +16,7 @@ export const messages = homePlugin.messages({
 		// The three phrases above, in their order, joined as this language writes them (or reordered): the code draws each
 		// phrase in a box of its own.
 		tagline: (phrases: readonly string[]) => phrases.join(" "),
-		heroLabel: (line: string) => `Pi Roam: ${line}`,
+		heroLabel: (line: string) => `AmazMe: ${line}`,
 		localFirstTagline: "Local-first personal AI coding workspace",
 		localFirstHeroLabel: (line: string) => `AmazMe: ${line}`,
 		coding: "Coding",
@@ -36,7 +36,7 @@ export const messages = homePlugin.messages({
 		pickProvider: "Pick a model provider",
 		signInRadius: "Sign in to Radius",
 		signInOpenRouter: "Sign in with OpenRouter",
-		radiusWhy: "Extend your Pi with further capabilities, control and efficiency.",
+		radiusWhy: "Connect other devices and access your workspace remotely.",
 		radiusPoints: "Inference, Roaming, Multiplayer.",
 		pointInference: "Inference",
 		pointRoaming: "Roaming",
@@ -57,7 +57,7 @@ export const messages = homePlugin.messages({
 		global: "Global",
 		continue: "Continue",
 		radius: "Radius",
-		openAnywhere: "Open this Pi from anywhere",
+		openAnywhere: "Open this instance from anywhere",
 		openAnywhereHint: "Through Radius, from any browser. You can turn it off any time.",
 		backupsOfPi: "Workspace backups",
 		on: "On",
@@ -76,6 +76,6 @@ export const messages = homePlugin.messages({
 		addMoreProviders: "Add more providers",
 		backToModels: "Back to Models",
 		guestLead: "Open what's shared with you in an app",
-		guestNothing: "Nothing on this Pi is shared with you yet.",
+		guestNothing: "Nothing on this instance is shared with you yet.",
 	},
 });

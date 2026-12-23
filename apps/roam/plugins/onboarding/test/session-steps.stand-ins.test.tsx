@@ -483,7 +483,7 @@ describe("the session steps", () => {
 			await waitFor(() =>
 				assert.match(
 					document.querySelector("[data-tour-tip]")?.textContent ?? "",
-					/^Any session in Pi Roam can be shared with anyone\./,
+					/^With sharing enabled, you can invite others to a session\./,
 				),
 			);
 			await waitFor(() => assert.ok(pressable("data-tour-not-now")));

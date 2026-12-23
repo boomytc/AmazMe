@@ -150,7 +150,7 @@ export const messages = providersPlugin.messages({
 		changedMeanwhile: "Changed meanwhile: reload.",
 		signInAtAddress: "Sign in for its address in its Settings.",
 		checkModelId: (model: string) => `The model's id must be ${model}.`,
-		keptField: (file: string) => `Set in this Pi's ${file}: edit the file to change it.`,
+		keptField: (file: string) => `Set in this instance's ${file}: edit the file to change it.`,
 		keyInFile: (file: string) => `Its key is set in ${file}: no sign-in here.`,
 		keeperWaiting: "Its provider can't be loaded now: kept as it was.",
 		keptPending: "Its entry in models.json isn't in force now: see `pi-roam config check`.",

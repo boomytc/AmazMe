@@ -81,7 +81,7 @@ describe("Add plugin", () => {
 			"Collaborative polls in any workspace.",
 			"Requires pi.files (on)",
 			"Requires acme.base (off)",
-			"Its server code runs on the server's machine with access to all of this Pi's data.",
+			"Its server code runs on the server's machine with access to all of this instance's data.",
 		])
 			assert.ok(text.includes(said), `the preview says ${said}`);
 		assert.deepEqual(stand.calls, [{ method: "lookUp", args: { source: "npm:@acme/polls" } }]);

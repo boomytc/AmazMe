@@ -19,7 +19,7 @@ export const messages = promptPlugin.messages({
 		saved: "Saved",
 		agentsFilesTitle: "AGENTS.md files",
 		agentsFilesNote:
-			"Pi adds files to the prompt in order: ~/.config/pi once per machine, then parent folders down to the working folder.",
+			"AmazMe adds files to the prompt in order: ~/.config/pi once per machine, then parent folders down to the working folder.",
 		agentsFilesReading: "Reading…",
 		agentsFilesNone: "No AGENTS.md files apply here.",
 		agentsFilesFailed: "The AGENTS.md files couldn't be read.",
@@ -29,7 +29,7 @@ export const messages = promptPlugin.messages({
 		agentsFilesSession: "Files for this session",
 		agentsFilesNew: "Files for new sessions",
 		// The home folder's file (~/.config/pi), on each machine: not "global", which names the top place.
-		serverGlobal: "Home folder on this Pi's machine",
+		serverGlobal: "Home folder on the machine running AmazMe",
 		machineGlobal: "Home folder on the session's machine",
 		workingFolder: "Working folder and parents",
 		skillsTitle: "Skills",

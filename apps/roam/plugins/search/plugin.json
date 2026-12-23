@@ -2,6 +2,6 @@
 	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
 	"name": "pi.search",
 	"title": "Session search",
-	"description": "Search over the sessions' transcripts, from an index kept beside the Pi's data.",
+	"description": "Search conversation history using a local index stored beside your AmazMe data.",
 	"icon": "search"
 }

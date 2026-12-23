@@ -112,15 +112,15 @@ export const page = thingsPlugin.messages(
 			hiddenHere: (count: number) => `Disabled here (${count})`,
 			showHere: "Enable",
 			showHereNamed: (name: string, source: string) => `Enable: ${name} (${source})`,
-			thisPi: "This Pi",
+			thisPi: "This instance",
 			ownersOnly: "owners only",
 			noneFoundHere: "Nothing matches.",
-			topFixed: "The top of this Pi: it can't be moved or archived.",
+			topFixed: "The top of this instance: it can't be moved or archived.",
 			// A fixed thing's Settings line when its workspace kind words none (target §8, "Things a workspace is made
 			// with").
 			fixedLine: "Part of this workspace: it can't be removed or moved.",
 			// A kept thing's line (target §8, "Kept things"), by the layer of its config file's entry.
-			keptPi: (file: string) => `Set in this Pi's ${file}. Edit the file to change or remove it.`,
+			keptPi: (file: string) => `Set in this instance's ${file}. Edit the file to change or remove it.`,
 			keptAdmin: (file: string) => `Set by this machine's administrator in ${file}.`,
 			keptOrganization: (file: string) => `Set by your organization in ${file}.`,
 			// A thing device policy holds back (target §4, "Device policy"): a manager's row says why, beside Delete.
@@ -205,7 +205,7 @@ export const page = thingsPlugin.messages(
 			groupNone: "None",
 			createLink: "Create link",
 			inviteLinkAgain: "Its row under Share by link shows it again.",
-			inviteLinkLocal: "This link works only on this device: this Pi has no address others can reach.",
+			inviteLinkLocal: "This link works only on this device: this instance has no address others can reach.",
 			inviteLink: "The invite link",
 			inviteLinkFor: (note: string) => `The invite link (${note})`,
 			copy: "Copy",
@@ -222,7 +222,7 @@ export const page = thingsPlugin.messages(
 			shareOf: (name: string) => `Share ${name}`,
 			peopleWithAccess: "People with access",
 			shareByLink: "Share by link",
-			shareByLinkNote: "For people not in this Pi yet: anyone with the link joins with its role.",
+			shareByLinkNote: "For people not in this instance yet: anyone with the link joins with its role.",
 			inviteByLink: (name: string) => (name === "" ? "Invite someone new by link" : `Invite “${name}” by link`),
 			newGroupNamed: (name: string) => (name === "" ? "New group" : `New group “${name}”`),
 			addPeople: "Add access",
@@ -247,7 +247,7 @@ export const page = thingsPlugin.messages(
 			pickerAgentScope: "Access applies to this session's main agent and subagents.",
 			clearRecipientSearch: "Clear recipient search",
 			addAgentPrivate:
-				"Pi makes this session Private to limit who can use the agents' new access. Only Admins keep inherited access.",
+				"AmazMe makes this session Private to limit who can use the agents' new access. Only Admins keep inherited access.",
 			inviteLinkOpen: "Invite link",
 			// Use inherited, with the role from above and where it is set (`useInheritedAbove` while that place loads).
 			useInheritedFrom: (role: string, place: string) => `Use inherited (${role} from ${place})`,
@@ -318,7 +318,7 @@ export const page = thingsPlugin.messages(
 			revokePeopleGroupLine: (names: readonly string[], group: string) =>
 				`${LIST.format(names)} ${names.length === 1 ? "loses" : "lose"} only what this link added (its role, the ${group} membership): what they have otherwise stays.`,
 			revokeGoesLine: (names: readonly string[]) =>
-				`${LIST.format(names)} came in only through this link and ${names.length === 1 ? "is" : "are"} removed from this Pi, ${names.length === 1 ? "their" : "with their"} sign-ins ended.`,
+				`${LIST.format(names)} came in only through this link and ${names.length === 1 ? "is" : "are"} removed from this instance, ${names.length === 1 ? "their" : "with their"} sign-ins ended.`,
 			// A row's sheet on a place's Settings face (`thing-row-sheet.tsx`, `share-rows.tsx`).
 			open: "Open",
 			hideHere: "Disable here",
@@ -339,7 +339,7 @@ export const page = thingsPlugin.messages(
 			roleIn: (role: string, place: string) => `${role} in ${place}`,
 			notHere: "Not here",
 			removeNote: (name: string) =>
-				`Removes the role here; ${name} stays in the Pi, with whatever they have elsewhere.`,
+				`Removes the role here; ${name} stays in the instance, with whatever they have elsewhere.`,
 			removeThingNote: (name: string) => `Removes the role on this thing; ${name} keeps what they have elsewhere.`,
 			notHereNote: (name: string, place: string, from: string) =>
 				`${name} stops coming in to ${place} and keeps ${from}.`,
@@ -353,7 +353,7 @@ export const page = thingsPlugin.messages(
 			allLinksLine: "Open links by place, soonest to expire first.",
 			noLinksYet: "No open invite links. Create one in Share.",
 			allPeople: "All people",
-			allPeopleLine: "Manage access and sign-ins for this Pi.",
+			allPeopleLine: "Manage access and sign-ins for this instance.",
 			noPeopleYet: "Nobody but the owners yet.",
 			noRoles: "No roles",
 			rolesCount: (role: string, count: number) => (count === 1 ? `${role}` : `${role} · +${count - 1}`),
@@ -367,14 +367,14 @@ export const page = thingsPlugin.messages(
 			roleOnThing: (place: string, thing: string) => `${thing} in ${place}`,
 			removeFromPlace: (name: string, place: string) => `Remove ${name} from ${place}?`,
 			removeFromPlaceText: (name: string) =>
-				`Removes the role there; ${name} stays in this Pi with whatever they have elsewhere.`,
+				`Removes the role there; ${name} stays in this instance with whatever they have elsewhere.`,
 			endSignIns: "End sign-ins",
 			endSignInsTitle: (name: string) => `End ${name}'s sign-ins?`,
 			endSignInsText: (name: string) =>
-				`Every device signed in as ${name} is signed out at once. They stay in this Pi and can sign in again through an invite link.`,
+				`Every device signed in as ${name} is signed out at once. They stay in this instance and can sign in again through an invite link.`,
 			endSignInsAct: "End sign-ins",
-			removeFromPi: "Remove from this Pi",
-			removeFromPiTitle: (name: string) => `Remove ${name} from this Pi?`,
+			removeFromPi: "Remove from this instance",
+			removeFromPiTitle: (name: string) => `Remove ${name} from this instance?`,
 			removeFromPiText: (name: string) =>
 				`${name}'s roles and group memberships go, their open invite links are revoked and their sign-ins end. What they made stays, and so do the roles they gave others.`,
 			removeAct: "Remove",
@@ -382,7 +382,7 @@ export const page = thingsPlugin.messages(
 			revokeDirectAccess: "Revoke direct access",
 			revokeDirectAccessTitle: (name: string) => `Revoke direct access for ${name}?`,
 			revokeDirectAccessText: (provider: string) =>
-				`This removes the roles given to them directly across this Pi, on single things too. They may still have access through groups. Manage synced memberships in ${provider}.`,
+				`This removes the roles given to them directly across this instance, on single things too. They may still have access through groups. Manage synced memberships in ${provider}.`,
 			managedRosterPerson: (provider: string) => `Managed by ${provider}. Change organization membership there.`,
 			managedRosterGroup: (provider: string) => `Managed by ${provider}. Change this group and its members there.`,
 			ownerNotManaged: "Owners can't be removed or signed out. Remove them as owner first.",
@@ -456,7 +456,7 @@ export const page = thingsPlugin.messages(
 			addMember: "Add member",
 			// The group page's Delete question.
 			deleteGroupText: (name: string, members: number) =>
-				`${members === 0 ? `Nobody is in ${name}.` : members === 1 ? `Its member leaves ${name} and stays in this Pi.` : `Its ${members} members leave ${name} and stay in this Pi.`} The roles and open invite links of ${name} go. This can't be undone.`,
+				`${members === 0 ? `Nobody is in ${name}.` : members === 1 ? `Its member leaves ${name} and stays in this instance.` : `Its ${members} members leave ${name} and stay in this instance.`} The roles and open invite links of ${name} go. This can't be undone.`,
 			// The reader's account rows (`account-rows.tsx`): Pi's Settings face's You group, their own page, their own
 			// party sheet's way there.
 			account: "Account",
