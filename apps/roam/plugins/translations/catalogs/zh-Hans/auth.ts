@@ -25,6 +25,7 @@ export const catalog = {
 		pasteEndedOn: "粘贴浏览器最终停留的网址",
 		pasteReturn: (address: string) =>
 			`登录后，浏览器会显示一个无法加载的页面（${address}）。请复制该页面的网址并粘贴到此处。`,
+		apiKey: "API 密钥",
 		chooseMethod: "你想如何登录？",
 		withBrowser: "使用浏览器登录",
 		pasteCode: "改为粘贴验证码",

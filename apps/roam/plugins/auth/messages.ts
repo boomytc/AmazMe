@@ -28,6 +28,7 @@ export const messages = authPlugin.messages({
 			`After signing in, your browser shows a page that can't load (${address}). Copy that page's address and paste it here.`,
 		// pi-ai's questions, choices and notes in the person's words (`pi-ai-texts.ts`, a `Said`: each takes the provider's
 		// name or nothing).
+		apiKey: "API key",
 		chooseMethod: "How do you want to sign in?",
 		withBrowser: "Sign in with your browser",
 		pasteCode: "Paste a code instead",

@@ -25,6 +25,7 @@ export const catalog = {
 		pasteEndedOn: "最後に表示されたページのアドレスを貼り付け",
 		pasteReturn: (address: string) =>
 			`サインイン後、ブラウザーに読み込めないページ（${address}）が表示されます。そのページのアドレスをコピーして、ここに貼り付けてください。`,
+		apiKey: "APIキー",
 		chooseMethod: "どの方法でサインインしますか？",
 		withBrowser: "ブラウザーでサインイン",
 		pasteCode: "代わりにコードを貼り付け",

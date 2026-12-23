@@ -25,6 +25,7 @@ export const catalog = {
 		pasteEndedOn: "Collez l’adresse de la page d’arrivée",
 		pasteReturn: (address: string) =>
 			`Après la connexion, votre navigateur affiche une page qui ne se charge pas (${address}). Copiez l’adresse de cette page et collez-la ici.`,
+		apiKey: "Clé d’API",
 		chooseMethod: "Comment voulez-vous vous connecter ?",
 		withBrowser: "Se connecter avec votre navigateur",
 		pasteCode: "Coller plutôt un code",

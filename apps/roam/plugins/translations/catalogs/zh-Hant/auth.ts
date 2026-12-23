@@ -26,6 +26,7 @@ export const catalog = {
 		pasteEndedOn: "貼上您最後停留頁面的網址",
 		pasteReturn: (address: string) =>
 			`登入後，您的瀏覽器會顯示一個無法載入的頁面（${address}）。請複製該頁面的網址並貼到這裡。`,
+		apiKey: "API 金鑰",
 		chooseMethod: "您要如何登入？",
 		withBrowser: "使用瀏覽器登入",
 		pasteCode: "改為貼上授權碼",

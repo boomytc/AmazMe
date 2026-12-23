@@ -25,6 +25,7 @@ export const catalog = {
 		pasteEndedOn: "마지막으로 열린 주소 붙여넣기",
 		pasteReturn: (address: string) =>
 			`로그인하면 브라우저에 열리지 않는 페이지(${address})가 표시됩니다. 그 페이지의 주소를 복사해 여기에 붙여넣으세요.`,
+		apiKey: "API 키",
 		chooseMethod: "어떤 방법으로 로그인할까요?",
 		withBrowser: "브라우저로 로그인",
 		pasteCode: "대신 코드 붙여넣기",

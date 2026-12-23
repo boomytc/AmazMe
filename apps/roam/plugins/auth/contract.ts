@@ -62,6 +62,7 @@ type ByProvider = {
  * (`pi-ai-texts.ts`), and why an attempt ended.
  */
 const SAID_KEYS = [
+	"apiKey",
 	"chooseMethod",
 	"enterpriseAddress",
 	"pasteProviderCode",

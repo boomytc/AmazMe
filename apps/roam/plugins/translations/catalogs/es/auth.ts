@@ -25,6 +25,7 @@ export const catalog = {
 		pasteEndedOn: "Pega la dirección en la que terminaste",
 		pasteReturn: (address: string) =>
 			`Después de iniciar sesión, tu navegador muestra una página que no carga (${address}). Copia la dirección de esa página y pégala aquí.`,
+		apiKey: "Clave de API",
 		chooseMethod: "¿Cómo quieres iniciar sesión?",
 		withBrowser: "Iniciar sesión con tu navegador",
 		pasteCode: "Pegar un código",

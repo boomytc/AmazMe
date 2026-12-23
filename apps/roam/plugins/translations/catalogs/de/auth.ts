@@ -25,6 +25,7 @@ export const catalog = {
 		pasteEndedOn: "Füge die Adresse ein, auf der du gelandet bist",
 		pasteReturn: (address: string) =>
 			`Nach der Anmeldung zeigt dein Browser eine Seite, die nicht lädt (${address}). Kopiere die Adresse dieser Seite und füge sie hier ein.`,
+		apiKey: "API-Schlüssel",
 		chooseMethod: "Wie möchtest du dich anmelden?",
 		withBrowser: "Mit dem Browser anmelden",
 		pasteCode: "Stattdessen einen Code einfügen",

@@ -64,6 +64,7 @@ export type FailureRule = {
 
 /** The questions pi-ai's flows ask (a prompt's message). */
 export const QUESTIONS: readonly QuestionRule[] = [
+	{ said: [/^Enter [A-Za-z0-9][A-Za-z0-9 .()/_-]* API key$/], as: "apiKey" },
 	{
 		said: ["Select Anthropic login method:", "Select OpenAI Codex login method:", "Sign in to Radius:"],
 		as: "chooseMethod",

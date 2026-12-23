@@ -29,6 +29,14 @@ const A = "auth/oauth/";
 
 /** Every site, by flow. */
 export const SITES: readonly Site[] = [
+	{
+		file: "auth/helpers.ts",
+		source: 'type: "secret", message: `Enter ${name}`',
+		with: [["providers/deepseek.ts", 'envApiKeyAuth("DeepSeek API key", ["DEEPSEEK_API_KEY"])']],
+		said: "Enter DeepSeek API key",
+		kind: "question",
+		key: "apiKey",
+	},
 	// Anthropic.
 	{
 		file: `${A}anthropic.ts`,
