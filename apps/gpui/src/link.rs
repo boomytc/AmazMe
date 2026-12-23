@@ -15,7 +15,23 @@ pub struct Link {
 }
 impl Link {
     pub fn open(events: Sender<Signal>, epoch: u64) -> io::Result<Self> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../roam");
+        let exe = std::env::current_exe()?;
+        let contents = exe
+            .parent()
+            .and_then(Path::parent)
+            .ok_or(io::ErrorKind::NotFound)?;
+        let (root, script) = if contents.ends_with("Contents") {
+            (contents.join("Resources"), "scripts/desktop.mjs")
+        } else {
+            // Direct cargo run from the crate directory.
+            (
+                std::env::current_dir()?.join("../roam"),
+                "scripts/desktop.ts",
+            )
+        };
+        if !root.join(script).is_file() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         let node = std::env::var_os("AMAZME_NODE")
             .map(Into::into)
             .or_else(|| {
@@ -35,7 +51,7 @@ impl Link {
             .args([
                 "--conditions=source",
                 "--disable-warning=ExperimentalWarning",
-                "scripts/desktop.ts",
+                script,
             ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

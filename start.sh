@@ -80,7 +80,7 @@ cmd_gpui() {
 	local action="${1:-run}"
 	if (( $# > 1 )); then return 2; fi
 	case "$action" in
-		check|build) "$ROOT_DIR/apps/gpui/build.sh" "$action"; return ;;
+		check|build) ensure_node; AMAZME_NODE="$NODE_BIN" "$ROOT_DIR/apps/gpui/build.sh" "$action"; return ;;
 		run|--build) ;;
 		*) echo "Usage: ./start.sh gpui [--build|build|check]" >&2; return 2 ;;
 	esac
@@ -91,7 +91,7 @@ cmd_gpui() {
 	fi
 	local app="$ROOT_DIR/apps/gpui/build/AmazMe GPUI.app"
 	if [[ ! -d "$app" || "$action" == --build ]]; then
-		"$ROOT_DIR/apps/gpui/build.sh" build
+		AMAZME_NODE="$NODE_BIN" "$ROOT_DIR/apps/gpui/build.sh" build
 	fi
 	if [[ -n "$AMAZME_PORT_SET" ]]; then
 		run_roam start --port "$AMAZME_PORT" >/dev/null
