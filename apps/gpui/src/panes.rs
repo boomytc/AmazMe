@@ -1,6 +1,7 @@
 //! Use the same keyboard, target and focus treatment as conversation controls.
 use super::*;
 use crate::tools::Action::*;
+use gpui::{MouseButton, MouseDownEvent};
 use std::path::Path;
 fn item(
     id: impl Into<ElementId>,
@@ -98,53 +99,187 @@ impl Desk {
         ));
         list
     }
-    pub(super) fn console_pane(&self, key: u32, p: &Palette, cx: &mut Context<Self>) -> Div {
-        use Action::*;
-        let Some(t) = self.consoles.get(&key) else {
-            return col();
+    pub(super) fn console_pane(
+        &self,
+        tab: Tab,
+        bounds: Rect,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let current = if let Tab::Console(k) = tab {
+            self.consoles.get(&k)
+        } else {
+            None
         };
-        let mut bar = row()
-            .gap_1()
-            .child(
+        let compact = bounds.w < 500.;
+        let expanded = compact && self.tools.switcher == Some(tab);
+        let new = || Term("startterm", String::new());
+        let mut main = col().flex_1().h_full();
+        let mut footer = row()
+            .h(px(28.))
+            .px_2()
+            .gap_2()
+            .border_t_1()
+            .border_color(color(&p.stroke))
+            .text_size(px(12.))
+            .text_color(color(&p.secondary));
+        if let Some(t) = current {
+            main = main.child(flex().min_h_0().child(t.surface.view.clone()));
+            footer = footer
+                .child(
+                    div()
+                        .truncate()
+                        .min_w_0()
+                        .child(format!("本机  {}", t.folder)),
+                )
+                .child(if t.ended {
+                    "已退出"
+                } else if t.connected {
+                    "运行中"
+                } else {
+                    "未连接"
+                });
+            if !t.connected {
+                let (label, op) = if t.ended {
+                    ("在此重新启动", "restartterm")
+                } else {
+                    ("重新连接", "attachterm")
+                };
+                footer = footer.child(
+                    item("retry-term", label, Term(op, t.id.clone()), p, cx)
+                        .h_full()
+                        .px_1(),
+                );
+            }
+        } else {
+            main =
+                main.justify_center()
+                    .items_center()
+                    .child(item("start", "新建终端", new(), p, cx));
+        }
+        let mut head = row().px_1().h(px(32.));
+        if compact {
+            head = head.child(
                 item(
-                    "new-terminal",
-                    "新建",
-                    Term("startterm", String::new()),
+                    "switch-term",
+                    current.map_or("终端", |t| &t.name).to_owned(),
+                    Switch(tab),
                     p,
                     cx,
                 )
-                .aria_label("新建终端"),
-            )
-            .child(item("smaller", "−", Zoom(-1), p, cx).aria_label("缩小终端文字"))
-            .child(item("larger", "＋", Zoom(1), p, cx).aria_label("放大终端文字"))
-            .child(flex());
-        if !t.connected {
-            if t.ended {
-                bar = bar.child("已结束")
-            } else {
-                bar = bar.child(item(
-                    "retry-terminal",
-                    "重新连接",
-                    Term("attachterm", t.id.clone()),
-                    p,
-                    cx,
-                ))
-            }
-        } else {
-            bar = bar.child(item(
-                "rename-term",
-                "重命名",
-                prompt("renameterm", &t.id, &t.name, "重命名终端"),
-                p,
-                cx,
-            ));
+                .aria_label("切换终端")
+                .child("⌄"),
+            );
         }
-        bar = bar.child(item("end", "结束", Term("endterm", t.id.clone()), p, cx));
+        head = head
+            .child(flex())
+            .child(item("new-terminal", "＋", new(), p, cx).aria_label("新建终端"));
+        let mut list = col().id("terminals").overflow_y_scroll().flex_1().px_1();
+        for (i, r) in self.tools.terms.iter().enumerate() {
+            let selected = current.is_some_and(|t| t.id == r.id);
+            let ended = r.ended || self.consoles.values().any(|t| t.id == r.id && t.ended);
+            let rename = prompt("renameterm", &r.id, &r.name, "重命名终端");
+            let label = if ended { "移除" } else { "结束" };
+            list = list.child(
+                row()
+                    .rounded(px(6.))
+                    .when(selected, |v| v.bg(color(&p.hover)))
+                    .child(
+                        item(
+                            ("show-term", i),
+                            r.name.clone(),
+                            Term("attachterm", r.id.clone()),
+                            p,
+                            cx,
+                        )
+                        .aria_selected(selected)
+                        .flex_1()
+                        .px_1()
+                        .text_size(px(13.))
+                        .when(ended, |v| v.text_color(color(&p.secondary)))
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |d, _ev: &MouseDownEvent, w, cx| {
+                                d.tool(rename.clone(), w, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        item(("kill-term", i), "×", Term("endterm", r.id.clone()), p, cx)
+                            .aria_label(format!("{label}{}", r.name))
+                            .w(px(24.))
+                            .px_1(),
+                    ),
+            );
+        }
+        if compact {
+            return col()
+                .size_full()
+                .child(head)
+                .when(expanded, |v| v.child(list))
+                .when(!expanded, |v| v.child(main).child(footer));
+        }
+        let max = bounds.w / 2.;
+        let right = bounds.x + bounds.w;
+        let width = self.tools.term_width.unwrap_or(192.).clamp(64., max);
+        let ink = color(&p.focus);
+        let divider = div()
+            .id("term-width")
+            .role(Role::Splitter)
+            .aria_label("调整终端列表宽度")
+            .aria_numeric_value(width as f64)
+            .focusable()
+            .tab_stop(true)
+            .cursor_col_resize()
+            .w(px(5.))
+            .h_full()
+            .flex_none()
+            .hover(move |v| v.bg(ink))
+            .focus_visible(move |v| v.bg(ink))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |d, ev: &MouseDownEvent, _, cx| {
+                    if ev.click_count >= 2 {
+                        d.tools.term_width = None
+                    } else {
+                        d.dock.drag = Some(Drag::TermList {
+                            initial: d.tools.term_width,
+                            right,
+                            max,
+                        })
+                    }
+                    cx.notify()
+                }),
+            )
+            .on_key_down(cx.listener(move |d, e: &KeyDownEvent, _, cx| {
+                let delta = match e.keystroke.key.as_str() {
+                    "left" => 12.,
+                    "right" => -12.,
+                    _ => return,
+                };
+                d.tools.term_width = Some((width + delta).clamp(64., max));
+                cx.notify();
+                cx.stop_propagation()
+            }));
+        let side = col()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .border_l_1()
+            .border_color(color(&p.stroke))
+            .child(head)
+            .child(list);
         col()
             .size_full()
-            .p_1()
-            .child(bar)
-            .child(flex().min_h_0().child(t.surface.view.clone()))
+            .child(
+                row()
+                    .flex_1()
+                    .min_h_0()
+                    .child(main)
+                    .child(divider)
+                    .child(side),
+            )
+            .child(footer)
     }
     pub(super) fn pane(
         &self,
@@ -665,30 +800,21 @@ impl Desk {
                     list = list.child(paragraph(detail))
                 }
             }
-            Pane::Terminals => {
-                if !self.book.active.is_empty() {
-                    list = list.child(item(
-                        "open-terminal",
-                        "新建终端",
-                        Term("startterm", String::new()),
-                        p,
-                        cx,
-                    ))
-                } else {
-                    list = list.child("在会话中打开终端")
-                }
-                for (i, term) in t.terms.iter().enumerate() {
-                    list = list.child(item(
-                        ("terminal", i),
-                        term.name.clone(),
-                        Term("attachterm", term.id.clone()),
-                        p,
-                        cx,
-                    ));
-                }
-            }
-            Pane::Terminal => unreachable!("per-terminal surface"),
+            Pane::Terminals | Pane::Terminal => unreachable!("per-terminal surface"),
             Pane::Settings => {
+                list = list.child(
+                    row()
+                        .gap_1()
+                        .child(flex().child("终端字号"))
+                        .child(
+                            item("term-smaller", "−", Zoom(-1), p, cx).aria_label("缩小终端文字"),
+                        )
+                        .child(t.prefs.terminal.to_string())
+                        .child(
+                            item("term-larger", "＋", Zoom(1), p, cx).aria_label("放大终端文字"),
+                        ),
+                );
+
                 let mut themes = row().gap_1().child(flex().child("外观"));
                 for (i, title) in ["系统", "浅色", "深色"].into_iter().enumerate() {
                     themes = themes.child(

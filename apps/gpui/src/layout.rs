@@ -20,7 +20,7 @@ pub enum Tab {
 impl Tab {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Chat => "对话",
+            Self::Chat => "聊天",
             Self::Files => "文件",
             Self::Terminal => "终端",
             Self::Console(_) => "终端",
@@ -28,7 +28,7 @@ impl Tab {
             Self::History => "分支",
             Self::Settings => "设置",
             Self::Inbox => "收件箱",
-            Self::Result => "结果",
+            Self::Result => "产物",
             Self::Tools => "内容",
             Self::Document(_) => "预览",
         }
@@ -123,7 +123,13 @@ impl Rect {
 }
 impl Group {
     pub fn slot(&self) -> f32 {
-        ((self.bounds.w - 64.).max(1.) / self.tabs.len().max(1) as f32).min(134.)
+        ((self.bounds.w - 64.).max(1.) / self.tabs.len().max(1) as f32).min(
+            match self.tabs.as_slice() {
+                [Tab::Chat] => 74.,
+                [Tab::Console(_) | Tab::Terminal] => 104.,
+                _ => 134.,
+            },
+        )
     }
     pub fn target(&self, x: f32, y: f32) -> Edge {
         let r = self.bounds;

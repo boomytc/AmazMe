@@ -183,9 +183,13 @@ pub enum Notice {
     Saved,
     Terminals {
         id: String,
-        items: Vec<Item>,
+        items: Vec<TermRow>,
     },
     Attached {
+        #[serde(default)]
+        folder: String,
+        #[serde(default)]
+        replaces: String,
         #[serde(default)]
         name: String,
         id: String,
@@ -244,8 +248,15 @@ pub enum Action {
     Inspect(&'static str, String),
     Diff(String, String),
     Patch(String),
+    Switch(Tab),
     Zoom(i32),
     Refresh,
+}
+#[derive(Deserialize)]
+pub struct TermRow {
+    pub id: String,
+    pub name: String,
+    pub ended: bool,
 }
 #[derive(Default)]
 pub struct Tools {
@@ -268,7 +279,10 @@ pub struct Tools {
     pub form: Option<Form>,
     pub providers: Vec<Provider>,
     pub login: Option<Box<LoginStep>>,
-    pub terms: Vec<Item>,
+    pub terms: Vec<TermRow>,
+    pub term_width: Option<f32>,
+    pub switcher: Option<Tab>,
+    pub kill: Option<(String, Tab)>,
     pub opening: Option<(Tab, Pane, bool)>,
 
     pub result: Option<&'static str>,
@@ -309,6 +323,8 @@ impl Desk {
         self.tools.preview = Preview::default();
         self.tools.terms.clear();
         self.tools.opening = None;
+        self.tools.switcher = None;
+        self.tools.kill = None;
         self.tools.changes = Changes::default();
         self.tools.history = Branches::default();
         self.tools.patch.clear();
@@ -609,9 +625,13 @@ impl Desk {
                 }
             }
             Terminals { id, items } if id == self.book.active => self.terminal_list(items, w, cx),
-            Attached { id, terminal, name } if id == self.book.active => {
-                self.attached(terminal, name, w, cx)
-            }
+            Attached {
+                id,
+                terminal,
+                name,
+                folder,
+                replaces,
+            } if id == self.book.active => self.attached(terminal, name, folder, replaces, w, cx),
             Screen {
                 id,
                 terminal,
@@ -643,7 +663,7 @@ impl Desk {
                 program,
             } if id == self.book.active
                 && !self.dock.folded
-                && matches!(self.dock.tree.focus,Tab::Console(k) if self.consoles.get(&k).is_some_and(|t|t.id==terminal)) =>
+                && self.tools.kill.take() == Some((terminal.clone(), self.dock.tree.focus)) =>
             {
                 let title = if program.is_empty() {
                     "结束正在运行的进程？".into()
@@ -698,6 +718,14 @@ impl Desk {
             LoginCancel(attempt)=>self.request(json!({"op":"logincancel","id":attempt})),
             LoginLink(attempt,url)=>{
                 if self.tools.login.as_ref().is_some_and(|s|s.id==attempt&&s.status=="working"&&s.links.iter().any(|l|l.id==url)){cx.open_url(&url)}
+            }
+            Go(Pane::Terminals) if !self.consoles.is_empty()=>{
+                self.sheet=Panel::None;
+                self.dock.folded=false;
+                self.dock.anchor=None;
+                let key=*self.consoles.keys().next_back().unwrap();
+                self.select_tab(Tab::Console(key),w,cx);
+                self.request(json!({"op":"terminals","id":id}));
             }
             Go(pane) => {
                 self.sheet = Panel::None;
@@ -776,11 +804,14 @@ impl Desk {
             Prompt(name, target, value, title) => self.dialog(name, target, &value, &title),
             Reply(target, text) => self.request(json!({"op":"answer","id":target,"text":text})),
             Decline(target) => self.request(json!({"op":"decline","id":target})),
+            Switch(tab)=>self.tools.switcher=if self.tools.switcher==Some(tab){None}else{Some(tab)},
             Term(op,terminal)=> {
+                self.tools.switcher=None;
+                if op=="endterm"{self.tools.kill=Some((terminal.clone(),self.dock.tree.focus));}
                 if op=="attachterm" && let Some((&key,_))=self.consoles.iter().find(|(_,t)| t.id==terminal&&t.connected){
                     self.select_tab(Tab::Console(key),w,cx)
                 }else if !self.book.active.is_empty(){
-                    if matches!(op,"attachterm"|"startterm"){
+                    if matches!(op,"attachterm"|"startterm"|"restartterm"){
                         self.sheet=Panel::None;
                         if self.tools.pane==Pane::Search{ self.dismiss_tools(); }
                         self.tools.opening=Some(self.console_origin());

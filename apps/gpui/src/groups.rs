@@ -254,7 +254,7 @@ impl Desk {
                     .child(flex().min_h_0().child(self.work(p, cx)))
                     .child(div().px_3().pb_2().child(self.composer(p, cx))),
                 Tab::Result => self.work(p, cx),
-                Tab::Console(key) => self.console_pane(key, p, cx),
+                Tab::Console(_) | Tab::Terminal => self.console_pane(tab, g.bounds, p, cx),
                 _ => self.pane(page, doc, p, cx),
             };
             let surface = flex()
@@ -377,7 +377,7 @@ impl Desk {
             .when(
                 matches!(
                     self.dock.drag,
-                    Some(Drag::Rail(_))
+                    Some(Drag::Rail(_) | Drag::TermList { .. })
                         | Some(Drag::Divider(amazme_gpui::layout::Handle {
                             vertical: false,
                             ..

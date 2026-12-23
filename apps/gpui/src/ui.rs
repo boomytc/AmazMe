@@ -564,7 +564,10 @@ impl Render for Desk {
         }
         for (key, t) in &self.consoles {
             t.surface.expose(
-                terminal && self.dock.visible(Tab::Console(*key)) && (wide || !history),
+                terminal
+                    && self.dock.visible(Tab::Console(*key))
+                    && self.tools.switcher != Some(Tab::Console(*key))
+                    && (wide || !history),
                 panel,
             );
         }

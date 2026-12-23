@@ -143,6 +143,8 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             desk.act(Intent::Tool(Action::Go(Pane::Terminals)), w, cx);
             desk.notice(
                 Notice::Attached {
+                    folder: "~".into(),
+                    replaces: String::new(),
                     name: String::new(),
                     id: "one".into(),
                     terminal: "a".into(),
@@ -298,7 +300,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
                 desk.consoles.is_empty(),
                 "branch drops old terminal viewers",
             );
-            desk.attached("a".into(), "保留".into(), w, cx);
+            desk.attached("a".into(), "保留".into(), "~".into(), String::new(), w, cx);
             desk.notice(
                 Notice::Screen {
                     id: "one".into(),
@@ -319,6 +321,8 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             );
             desk.notice(
                 Notice::Attached {
+                    folder: "~".into(),
+                    replaces: String::new(),
                     name: String::new(),
                     id: "one".into(),
                     terminal: "b".into(),
@@ -336,12 +340,27 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
                 require(
                     desk.dock.visible(Tab::Console(2)) && desk.dock.visible(Tab::Console(3)),
                     "two visible terminals",
+                );
+                let bounds = |tab| {
+                    desk.dock
+                        .plan
+                        .groups
+                        .iter()
+                        .find(|g| g.active == tab)
+                        .unwrap()
+                        .bounds
+                };
+                let (a, b) = (bounds(Tab::Console(2)), bounds(Tab::Console(3)));
+                require(
+                    a.x < b.x && (a.y - b.y).abs() < 1.,
+                    "horizontal terminal pair",
                 )
             }
             desk.notice(
                 Notice::Terminals {
                     id: "one".into(),
-                    items: vec![Item {
+                    items: vec![tools::TermRow {
+                        ended: false,
                         id: "a".into(),
                         name: "保留".into(),
                     }],
@@ -529,7 +548,14 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             desk.act(Intent::Tool(Action::Go(Pane::Settings)), w, cx);
         }
         55 => {
-            desk.attached("late".into(), "迟到的终端".into(), w, cx);
+            desk.attached(
+                "late".into(),
+                "迟到的终端".into(),
+                "~".into(),
+                String::new(),
+                w,
+                cx,
+            );
             require(
                 desk.dock.visible(Tab::Settings)
                     && desk.consoles.is_empty()

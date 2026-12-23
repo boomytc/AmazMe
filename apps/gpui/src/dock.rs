@@ -27,6 +27,11 @@ pub enum Drag {
     },
     Divider(Handle),
     Rail(usize),
+    TermList {
+        initial: Option<f32>,
+        right: f32,
+        max: f32,
+    },
 }
 #[derive(Default)]
 pub struct Dock {
@@ -64,7 +69,18 @@ impl Dock {
     pub fn show(&mut self, tab: Tab, ratio: f32) {
         self.folded = false;
         let anchor = self.anchor.take().filter(|a| self.tree.has(*a));
-        self.tree.open(tab, anchor, ratio);
+        let below = matches!(tab, Tab::Terminal | Tab::Console(_))
+            && !self.tree.has(tab)
+            && !matches!(anchor, Some(Tab::Terminal | Tab::Console(_)));
+        if below {
+            let first = !self.tree.split();
+            self.tree.open(tab, Some(Tab::Chat), ratio);
+            if self.tree.relocate(tab, Tab::Chat, Edge::Bottom) && first {
+                self.tree.resize(&[], 0.66);
+            }
+        } else {
+            self.tree.open(tab, anchor, ratio);
+        }
     }
     pub fn page(&self, tab: Tab) -> Pane {
         match tab {
@@ -318,13 +334,18 @@ impl Desk {
         }
     }
     pub fn move_drag(&mut self, x: f32, y: f32) {
-        if matches!(self.dock.drag, Some(Drag::Rail(_))) {
+        if let Some(Drag::TermList { right, max, .. }) = self.dock.drag {
+            self.tools.term_width = Some((right - x).clamp(64., max));
+        } else if matches!(self.dock.drag, Some(Drag::Rail(_))) {
             self.tools.prefs.rail = x.clamp(192., 420.) as usize
         } else {
             self.dock.drag_to(x, y)
         }
     }
     pub fn cancel_drag(&mut self) {
+        if let Some(Drag::TermList { initial, .. }) = self.dock.drag {
+            self.tools.term_width = initial;
+        }
         if let Some(Drag::Rail(width)) = self.dock.drag {
             self.tools.prefs.rail = width
         }
