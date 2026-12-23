@@ -718,7 +718,7 @@ describe("the transcript on page stand-ins", () => {
 		await waitFor(() =>
 			assert.deepEqual(
 				[...document.querySelectorAll("[data-transcript-activity] [data-current]")].map((each) => each.textContent),
-				["Probed once, 1 step", "Used lookup 2 times, 2 steps, 1 failed"],
+				["Probed once", "Used lookup 2 times, 2 steps, 1 failed"],
 			),
 		);
 		const current = () =>

@@ -102,6 +102,7 @@ export function ActivityRow(props: {
 		);
 	if (!going) {
 		const failed = statuses.filter(callFailed).length;
+		const count = steps.length + streaming.length;
 		// Thinking is named only when it is all the run did: nearly every model thinks before it acts (the spec's).
 		const words =
 			calls.length === 0
@@ -116,7 +117,7 @@ export function ActivityRow(props: {
 		items.push(
 			<Ticker.Item key="done" value="done">
 				{words}
-				<Extra>{t("steps", steps.length + streaming.length)}</Extra>
+				{count > 1 && <Extra>{t("steps", count)}</Extra>}
 				{failed === 0 ? null : <Extra negative>{t("failures", failed)}</Extra>}
 			</Ticker.Item>,
 		);
@@ -414,12 +415,14 @@ function RunTime({ from, to }: { readonly from: number | undefined; readonly to:
 	useEffect(() => {
 		if (to !== undefined) return;
 		const write = () => {
-			if (element.current !== null) element.current.textContent = t("elapsed", seconds(Date.now() - start));
+			const elapsed = seconds(Date.now() - start);
+			if (element.current !== null) element.current.textContent = elapsed ? t("elapsed", elapsed) : "";
 		};
 		write();
 		const timer = setInterval(write, 1000);
 		return () => clearInterval(timer);
 	}, [start, to, t]);
+	if (to !== undefined && to - start < 1000) return null;
 	return <span ref={element}>{to === undefined ? null : t("elapsed", seconds(to - start))}</span>;
 }
 

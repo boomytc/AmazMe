@@ -94,20 +94,22 @@ function sameCards(kept: Built["cards"], cards: ReadonlyMap<string, TableItem<To
 /** The transcript and the steps panel must see the same boundaries between runs. */
 export function usePresentedRows(rows: readonly Row[], detail: Detail, reveal?: EntryId, busy = false) {
 	const side = useSessionSide() !== undefined;
+	// Keep a one-line activity preview where the full steps can be opened.
+	const compactActivity = side && detail <= 2;
 	const renderers = useRegistry(EntryRenderers);
 	const [cache] = useState(() => new RowCache<Row>());
 	const summaries = useMemo(
 		() =>
 			new Set(
-				side && detail <= 2
+				compactActivity
 					? Array.from(renderers?.values() ?? [], (r) => r.value.summarizes).filter((kind) => kind !== undefined)
 					: [],
 			),
-		[side, detail, renderers],
+		[compactActivity, renderers],
 	);
 	return useMemo(
-		() => presentEntries(rows, renderers, summaries, reveal, side, busy, cache),
-		[rows, renderers, summaries, reveal, side, busy, cache],
+		() => ({ ...presentEntries(rows, renderers, summaries, reveal, side, busy, cache), compactActivity }),
+		[rows, renderers, summaries, reveal, side, busy, cache, compactActivity],
 	);
 }
 
@@ -176,7 +178,6 @@ export function presentEntries(
 		following,
 		progress: progress.size ? progress : undefined,
 		active: open.size > 0,
-		compactActivity: start !== undefined && summaries.size > 0,
 	};
 }
 
