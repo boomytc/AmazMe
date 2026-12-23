@@ -18,14 +18,16 @@ import {
 	type SessionObjects,
 	WORKSPACE_FROM,
 } from "@earendil-works/pi-roam/v1/worker/harness";
-import { McpFilesId, McpFilesKind, McpFilesSwitches, SomeFilesSwitches } from "./files-kind.ts";
+import { MACHINE_FILE, McpFilesId, McpFilesKind, McpFilesSwitches, SomeFilesSwitches } from "./files-kind.ts";
 
 /** Where an MCP files thing's id comes from, as the tools' descriptions say it. */
 const FILES_FROM = `\`files\` from ${agentTool(Workspace.name, "things")} or a make's answer`;
 
 /** What the switches mean, as the tools' descriptions say it. */
 const SWITCHES_NOTE =
-	"Switches: `machineFile` (the machine's own ~/.config/pi/mcp.json), `projectFile` (the working folder's " +
+	"Switches: `machineFile` (the machine's own " +
+	MACHINE_FILE +
+	"), `projectFile` (the working folder's " +
 	".pi/mcp.json: its programs start as soon as a session works there).";
 
 /** The MCP files kind's tools for the agents, as `thingTools` takes them. */

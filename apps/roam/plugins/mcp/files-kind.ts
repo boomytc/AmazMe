@@ -25,9 +25,11 @@ import { McpAlias, McpServerKey, McpUrl } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { mcpPlugin } from "./plugin.ts";
 
+export const MACHINE_FILE = "~/.config/amazme/mcp.json";
+
 /** An MCP files thing's switches, each saying whether its file's servers run (also what Pi's takes from the files). */
 export const SWITCHES = {
-	/** The machine's own file, `~/.config/pi/mcp.json` on the session's machine. */
+	/** The machine's own file, `~/.config/amazme/mcp.json` on the session's machine. */
 	machineFile: bool(),
 	/** The project's file, `.pi/mcp.json` in the working folder. */
 	projectFile: bool(),

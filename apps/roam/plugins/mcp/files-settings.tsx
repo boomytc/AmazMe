@@ -35,7 +35,7 @@ import {
 import { memo, useCallback, useMemo, useState } from "react";
 import type { McpServerKey, McpStatus } from "./contract.ts";
 import { McpFileStatus, type PlaceStatus } from "./file-status.ts";
-import { FIRST_SWITCHES, type McpFilesId, McpFilesKind, type McpFilesSwitches } from "./files-kind.ts";
+import { FIRST_SWITCHES, MACHINE_FILE, type McpFilesId, McpFilesKind, type McpFilesSwitches } from "./files-kind.ts";
 import { messages } from "./messages.ts";
 import { MCP_FILES_FLOW } from "./own.ts";
 import { ConnectionNotice, StatusLine, ToolList } from "./server-settings.tsx";
@@ -43,7 +43,7 @@ import { SignInRow } from "./sign-in-row.tsx";
 
 /** Source labels stay the same in the make form and in Settings. The paths are on the session's machine. */
 const SWITCHES = ["machineFile", "projectFile"] as const;
-const PATHS = { machineFile: "~/.config/pi/mcp.json", projectFile: ".pi/mcp.json" };
+const PATHS = { machineFile: MACHINE_FILE, projectFile: ".pi/mcp.json" };
 
 /** What the make form hands over. */
 type Props = MakeProps<McpFilesSwitches>;

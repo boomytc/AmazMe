@@ -38,7 +38,7 @@ import {
 	sameServer,
 } from "./file-config.ts";
 import { type FileAuth, FileServerRun } from "./file-server.ts";
-import type { McpFilesId, McpFilesSwitches } from "./files-kind.ts";
+import { MACHINE_FILE, type McpFilesId, type McpFilesSwitches } from "./files-kind.ts";
 import { serverKey } from "./own.ts";
 
 /** A running watcher (Durable's `FileWatcher`). */
@@ -673,9 +673,6 @@ const OFF: PlaceState = { kind: "off" };
 
 /** Nothing runs: no environment at the location. */
 const NO_MACHINE: PlaceState = { kind: "noMachine" };
-
-/** The machine's own file, before `~` is resolved there (the AGENTS.md files' global folder). */
-const MACHINE_FILE = "~/.config/pi/mcp.json";
 
 /** The largest file read: an `mcp.json` file is a few entries; a larger one is refused, never read whole. */
 const MAX_FILE_BYTES = 256 * 1024;

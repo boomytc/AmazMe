@@ -44,11 +44,11 @@ describe("an mcp.json server under a lock, across a reload of the mcp worker fac
 			// This device resolves `~` with the home of the process.
 			process.env.HOME = join(folder, "home");
 			const pids = join(folder, "pids");
-			await mkdir(join(folder, "home/.config/pi"), { recursive: true });
+			await mkdir(join(folder, "home/.config/amazme"), { recursive: true });
 			await mkdir(pids);
 			await mkdir(join(folder, "work"));
 			const fake = { command: process.execPath, args: [PROGRAM, "--pids", pids] };
-			await writeFile(join(folder, "home/.config/pi/mcp.json"), JSON.stringify({ mcpServers: { fake } }));
+			await writeFile(join(folder, "home/.config/amazme/mcp.json"), JSON.stringify({ mcpServers: { fake } }));
 			const e = await kindE2E(["mcp"], context, [TEST_MODEL_PROVIDER], {
 				leaveOut: harnessBuiltIns(),
 				bases: "installed",

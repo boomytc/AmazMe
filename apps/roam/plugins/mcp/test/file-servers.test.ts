@@ -84,7 +84,7 @@ beforeEach(async () => {
 	process.env.HOME = join(folder, "home");
 	pids = join(folder, "pids");
 	await mkdir(pids);
-	await mkdir(join(folder, "home/.config/pi"), { recursive: true });
+	await mkdir(join(folder, "home/.config/amazme"), { recursive: true });
 	work = await workIn("work");
 	locations = { [ROOT_CONVERSATION]: work };
 	withdrawn = false;
@@ -175,7 +175,7 @@ function fake(more: readonly string[] = [], extra: object = {}): object {
 
 /** Writes the machine's file with `servers`. */
 async function machineFile(servers: Record<string, object>): Promise<void> {
-	await writeFile(join(folder, "home/.config/pi/mcp.json"), JSON.stringify({ mcpServers: servers }));
+	await writeFile(join(folder, "home/.config/amazme/mcp.json"), JSON.stringify({ mcpServers: servers }));
 }
 
 /** Writes the project's file at `location` with `servers`. */
@@ -252,6 +252,14 @@ describe("a server of the machine's mcp.json", () => {
 			(names) => names.length === 1 && names[0] === "fake",
 		);
 		await running(1);
+	});
+
+	it("does not inherit Pi's machine servers when AmazMe has no file", async () => {
+		await mkdir(join(folder, "home/.config/pi"), { recursive: true });
+		await writeFile(join(folder, "home/.config/pi/mcp.json"), JSON.stringify({ mcpServers: { unexpected: fake() } }));
+		files.sync(locations);
+		await files.ready(context);
+		assert.deepEqual(await started(), []);
 	});
 
 	it("starts at the location, answers a call, and lists its tools", async () => {
@@ -338,7 +346,7 @@ describe("a server of the machine's mcp.json", () => {
 		assert.deepEqual(files.runsAt(work), []);
 		await machineFile({ fake: fake() });
 		await connected("fake");
-		await rm(join(folder, "home/.config/pi/mcp.json"));
+		await rm(join(folder, "home/.config/amazme/mcp.json"));
 		await running(0);
 		assert.deepEqual(files.runsAt(work), []);
 	});
@@ -359,7 +367,7 @@ describe("a server of the machine's mcp.json", () => {
 			read?.problems[0]?.reason ?? "",
 			/"headers" is refused: a file doesn't choose where a credential goes/,
 		);
-		await writeFile(join(folder, "home/.config/pi/mcp.json"), "{ not json");
+		await writeFile(join(folder, "home/.config/amazme/mcp.json"), "{ not json");
 		const broken = await placeState(
 			work,
 			(now) => now.kind === "read" && now.files[0]?.problems[0]?.reason === "not valid JSON",

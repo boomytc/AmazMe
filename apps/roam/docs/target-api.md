@@ -2623,7 +2623,7 @@ which a watchdog kills when the worker dies without its close; on Windows only w
 
 - **mcp.json** (`pi.mcp.files`, the mcp plugin; an `override` kind seeded in Pi, its title and the seeded thing
   "mcp.json"): while the agents hold one with Read, the servers of two `mcp.json` files run at each location
-  the session's conversations work at, on the session's worker: the machine's own `~/.config/pi/mcp.json` (`machineFile`,
+  the session's conversations work at, on the session's worker: the machine's own `~/.config/amazme/mcp.json` (`machineFile`,
   on unless set) and the project's `.pi/mcp.json` in the working folder (`projectFile`, off unless set: a folder's file
   starts programs as soon as a session works there). A stdio entry runs as a program started through
   `MachineProcesses`; an entry by URL (`url`) speaks Streamable HTTP through `MachineFetches` at the location, so its
