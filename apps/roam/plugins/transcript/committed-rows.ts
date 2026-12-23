@@ -156,14 +156,18 @@ export function presentEntries(
 			hidden.add(link);
 		}
 	}
-	// The closing marker can arrive while the final answer is still streaming.
-	// Don't restore actions on the prompt until that answer or the end of the run.
-	const start = open.values().next().value?.start ?? awaitingSummary;
+	// A tool may open a task midway through a turn or park between runs. Keep the
+	// current prompt protected through both the initial request and final synthesis.
+	const start = open.values().next().value?.start ?? awaitingSummary ?? (busy ? rows.length : undefined);
 	if (start !== undefined) {
 		for (let i = rows.length - 1; i >= 0; i--) {
 			const row = rows[i]!;
-			if (row.kind === "gap" && i < start) break;
-			if (row.kind === "user" && inputAuthor(row.entry)?.kind === "person") {
+			if (
+				i < start &&
+				(row.kind === "gap" || (row.kind === "marker" && row.marks !== "compacted") || row.kind === "failed")
+			)
+				break;
+			if (row.kind === "user" && (row.entry.kind === "pi.user" || inputAuthor(row.entry)?.kind === "person")) {
 				progress.add(row.key);
 				if (i < start) break;
 			}

@@ -125,9 +125,13 @@ export function mountOverlay(label: string, hint: string): () => void {
 				!composer.hasAttribute("data-popup-open")
 			) {
 				const latest = st.snapshot?.turns.at(-1);
+				const transcript = views[0]?.querySelector(`[data-transcript="${CSS.escape(String(st.conversation))}"]`);
 				if (
 					latest &&
-					!views[0]?.querySelector(`[data-row-key="e:${latest.userEntryId}"] [data-transcript-progress]`)
+					st.snapshot?.conversation === st.conversation &&
+					!st.snapshot?.busy &&
+					transcript &&
+					!transcript.hasAttribute("data-transcript-running")
 				) {
 					e.preventDefault();
 					openRewindDialog({ kind: "edit", turn: latest });

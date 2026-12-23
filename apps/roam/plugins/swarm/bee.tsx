@@ -24,7 +24,6 @@ export function Bee({
 		<svg
 			data-bee={name}
 			data-command-icon="original"
-			data-message-shape="pill"
 			data-flying={flying || undefined}
 			width={size}
 			height={size * 0.75}

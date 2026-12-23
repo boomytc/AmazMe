@@ -101,6 +101,16 @@ it(
 		await browser.wait('document.querySelector("[data-reveal-entry] .pi-rewind-icon-btn") !== null');
 		await browser.wait("document.querySelector('[data-reveal-entry] [aria-label=\"Copy message\"]') !== null");
 		await browser.wait('document.querySelector("[data-reveal-entry]").getBoundingClientRect().top > 0');
+		const bar = 'document.querySelector("[data-reveal-entry] [data-transcript-actions]")';
+		const opacity = `getComputedStyle(${bar}).opacity`;
+		await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
+		await browser.wait(`${opacity} === "0"`);
+		await browser.evaluate(`${bar}.querySelector("button").focus()`);
+		await browser.wait(`${opacity} === "1"`);
+		await browser.evaluate("document.activeElement.blur()");
+		const box = await browser.box("[data-reveal-entry] p");
+		await browser.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x + 4, y: box.y + 4 });
+		await browser.wait(`${opacity} === "1"`);
 		await browser.click("[data-reveal-entry] .pi-rewind-icon-btn");
 		await browser.wait('document.querySelector(".pi-rewind-dialog") !== null');
 

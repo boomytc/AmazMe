@@ -943,6 +943,16 @@ describe("plugin entries that follow a turn", () => {
 		const items = [prompt(), output(), prompt(), start, output(), entry(kind, undefined, { id: 1 }), output()];
 		return committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
 	}
+	it("protects only the running prompt before any plugin starts and restores it on stop or reply", () => {
+		const rows = fixture().slice(0, 4);
+		const show = (input: readonly Row[], busy: boolean) =>
+			presentEntries(input, undefined, new Set(), undefined, true, busy).progress;
+		assert.deepEqual(show(rows, true), new Set([rows[3]!.key]));
+		assert.equal(show(rows, false), undefined);
+		assert.equal(show(rows.slice(0, 3), true), undefined);
+		assert.equal(show([...rows, STOPPED], true), undefined);
+	});
+
 	it("leaves completed turns and the shared cache intact while a link follows progress", () => {
 		const rows = fixture();
 		const active = presentEntries(rows.slice(0, 6), renderers, new Set(), undefined, true);

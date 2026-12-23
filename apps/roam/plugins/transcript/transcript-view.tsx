@@ -541,6 +541,7 @@ function Conversation(
 									className={styles.transcript}
 									aria-label={t("sessionView")}
 									data-transcript={conversation}
+									data-transcript-running={busy || active || undefined}
 									onCopy={copyWithMentions}
 								>
 									{pending ? <Text role="status">{t("findingMessage")}</Text> : null}
