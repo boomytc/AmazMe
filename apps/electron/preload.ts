@@ -94,10 +94,21 @@ function navigation() {
 				height: `${rect.height}px`,
 			});
 	});
+	// Electron computes app-region: var(...) as none. Use literal values on the surfaces
+	// marked by Chrome, Coding and Layout. The transparent shared header must not cover tabs.
 	const bar = new CSSStyleSheet();
 	bar.replaceSync(
-		`[data-top-bar],[data-top-bar] *{-webkit-app-region:var(--app-region,no-drag)}
-		[data-top-bar] :is(${INTERACTIVE},[draggable=true]){--app-region:no-drag;-webkit-app-region:no-drag}`,
+		`[data-top-bar]:not([data-top-bar="row"]),
+		[data-coding-title-row],
+		[data-title-row="up"] [data-pane-tabs][data-top-band],
+		[data-title-row="down"] { app-region: drag }
+
+		/* When bands move down, only the layout's empty top padding is a title bar. */
+		[data-title-row="down"] > * { app-region: no-drag }
+		:is([data-top-bar], [data-pane-tabs][data-top-band]) :is(${INTERACTIVE}, [draggable=true], [data-pane-tab]) {
+			--app-region: no-drag;
+			app-region: no-drag;
+		}`,
 	);
 	document.adoptedStyleSheets = [...document.adoptedStyleSheets, bar];
 }
