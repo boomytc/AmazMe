@@ -86,8 +86,12 @@ export interface OAuthPageOptions {
 	details?: string;
 }
 
-/** Renders the OAuth landing page with Pi's logo and the given texts. */
-export function oauthPageHtml(options: OAuthPageOptions): string {
+/** Renders the OAuth landing page with an optional monochrome 80 × 80 logo path. */
+export function oauthPageHtml(options: OAuthPageOptions, markPath?: string): string {
+	const logo =
+		markPath === undefined
+			? LOGO_SVG
+			: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" aria-hidden="true"><path fill="currentColor" d="${escapeHtml(markPath)}"/></svg>`;
 	const title = escapeHtml(options.title);
 	const heading = escapeHtml(options.heading);
 	const message = escapeHtml(options.message);
@@ -104,7 +108,7 @@ export function oauthPageHtml(options: OAuthPageOptions): string {
 </head>
 <body>
   <main>
-    <div class="logo">${LOGO_SVG}</div>
+    <div class="logo">${logo}</div>
     <h1>${heading}</h1>
     <p>${message}</p>
     ${details ? `<div class="details">${details}</div>` : ""}

@@ -17,6 +17,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { HttpRequest, ListenAddress } from "@earendil-works/chord/http";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { PluginScript, RolloutHost, RolloutResult } from "@earendil-works/chord/plugins";
+import { type OAuthPageOptions, oauthPageHtml as renderOAuthPage } from "@earendil-works/pi-ai/utils/oauth-page";
 import type { PiRoamPrincipal } from "../../app.ts";
 import type { AppliedFolder, AppliedIdentity } from "../../applied-plugins.ts";
 import type { ServerConfig } from "../../config/config-file.ts";
@@ -26,6 +27,7 @@ import type { NameScope, PluginRows } from "../../plugin-rows.ts";
 import type { PluginSources } from "../../plugin-sources/plugin-sources.ts";
 import type { StartCheck } from "../../start-check.ts";
 import type { Session } from "./index.ts";
+import { AMAZME_MARK } from "./shared/amazme-mark.ts";
 import type { FolderPath, PluginName, SessionId, SignInId } from "./shared/ids.ts";
 import type { MadePlugin, NewPluginArgs } from "./shared/new-plugin.ts";
 import type { PluginOrigin } from "./shared/plugin-manifest.ts";
@@ -96,7 +98,10 @@ export { getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/
 export { personalizeOpenRouterCatalog } from "@earendil-works/pi-ai/providers/openrouter-user-models";
 // The page a browser lands on after an OAuth redirect, as pi-ai's own sign-ins show it: Auth's callback and every other
 // return a plugin serves look the same.
-export { OAUTH_PAGE_STYLE, type OAuthPageOptions, oauthPageHtml } from "@earendil-works/pi-ai/utils/oauth-page";
+export { OAUTH_PAGE_STYLE, type OAuthPageOptions } from "@earendil-works/pi-ai/utils/oauth-page";
+export function oauthPageHtml(options: OAuthPageOptions): string {
+	return renderOAuthPage(options, AMAZME_MARK);
+}
 export * from "@earendil-works/pi-durable";
 // Durable's environments, for server code that works with a machine's files (a machine's host, the backup's folder
 // target and its data directory).

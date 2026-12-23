@@ -1,7 +1,7 @@
 // Rebuild the checked-in app and web assets with Node and rsvg-convert (librsvg).
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { AMAZME_MARK } from "../apps/roam/src/api/v1/web/amazme-mark.ts";
+import { AMAZME_MARK } from "../apps/roam/src/api/v1/shared/amazme-mark.ts";
 
 const root = new URL("../apps/", import.meta.url);
 const asset = (file) => new URL(file, root);

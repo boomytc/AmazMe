@@ -364,7 +364,7 @@ describe("managed MCP HTTPS sign-in", () => {
 		);
 	});
 
-	it("says Pi received the reply, not that it signed in, when the exchange after it fails", async (test) => {
+	it("says AmazMe received the reply, not that it signed in, when the exchange after it fails", async (test) => {
 		const w = await setup(test);
 		await w.pi.host.root(
 			async (ctx) => {
@@ -376,7 +376,7 @@ describe("managed MCP HTTPS sign-in", () => {
 				assert.equal(answer.status, 200);
 				assert.match(
 					answer.body,
-					/Pi received the reply\. You can close this tab and go back to Pi to finish signing in\./,
+					/AmazMe received the reply\. You can close this tab and return to AmazMe to finish signing in\./,
 				);
 				assert.doesNotMatch(answer.body, /Signed in/);
 				const ended = await until(

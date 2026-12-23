@@ -51,6 +51,6 @@ AmazMe 沿用 `~/.config/pi/` 下的 `AGENTS.md`、`skills/` 和 `prompts/`，�
 
 ## 开发
 
-运行 `./start.sh check` 和 `./start.sh test` 检查代码并执行测试。图标的 A 路径在 [amazme-mark.ts](apps/roam/src/api/v1/web/amazme-mark.ts) 中，安装 librsvg 后运行 `node scripts/brand-icons.mjs` 可重新生成原生与 Web 资源。
+运行 `./start.sh check` 和 `./start.sh test` 检查代码并执行测试。图标的 A 路径在 [amazme-mark.ts](apps/roam/src/api/v1/shared/amazme-mark.ts) 中，安装 librsvg 后运行 `node scripts/brand-icons.mjs` 可重新生成原生与 Web 资源。
 
 参见 [macOS 客户端](apps/roam-mac/README.md)、[服务与插件](apps/roam/README.md) 和 [跨平台目录](packages/env/docs/paths.md)。本仓库基于 Earendil 的 Pi Roam 1.11.0，保留插件 API、包名和内部路由。上游文档中的可选功能可能在个人模式下关闭。版权与许可见 [MIT 许可证](LICENSE)。
