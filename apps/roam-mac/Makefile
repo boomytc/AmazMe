@@ -1,4 +1,4 @@
-# Builds the Debug Pi Roam Dev.app (the dev variant) and runs it in the foreground against a Pi Roam server from this
+# Builds the Debug AmazMe Dev.app (the dev variant) and runs it in the foreground against a Pi Roam server from this
 # checkout. See README.md.
 #
 #   make run          start the default Pi in the background unless it runs, then the app (Ctrl-C quits the app)
@@ -14,7 +14,7 @@ REPO_ROOT := $(abspath $(CHECKOUT)/../..)
 NODE ?= $(or $(PI_ROAM_NODE),$(wildcard /opt/homebrew/opt/node@26/bin/node),node)
 PI ?=
 
-APP_BIN := build/dd/Build/Products/Debug/Pi Roam Dev.app/Contents/MacOS/Pi Roam Dev
+APP_BIN := build/dd/Build/Products/Debug/AmazMe Dev.app/Contents/MacOS/AmazMe Dev
 PI_ROAM = cd "$(CHECKOUT)" && $(NODE) --conditions=source --disable-warning=ExperimentalWarning src/bin.ts
 PI_ARGS = $(if $(PI),--pi "$(PI)")
 

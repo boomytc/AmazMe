@@ -67,7 +67,8 @@ import Testing
 
 	@Test func eachSourceIsItsHeaderThenItsLineThenItsPisASeparatorOnlyBetweenSourcesInEveryMenu() async throws {
 		let expected = [
-			"This Mac", "default", "dev", "—", "Loading", "Looking for Pis…", "—", "Failed", "Couldn't list the Pis.",
+			"This Mac", "default", "dev", "—", "Loading", "Looking for local instances…", "—", "Failed",
+			"Couldn't list the local instances.",
 			"old",
 		]
 		for (pick, menu) in Self.menus(windowPi: .local(name: "none")) {
@@ -135,7 +136,7 @@ import Testing
 				], "\(menu)")
 			let old = try #require(drawn.items.first { $0.title == "old" })
 			#expect(!old.isEnabled, "\(menu)")
-			#expect(old.subtitle == "This app can't show this Pi.", "\(menu)")
+			#expect(old.subtitle == "This app can't show this instance.", "\(menu)")
 			#expect(drawn.items.first { $0.title == "dev" }?.isEnabled == true, "\(menu)")
 		}
 	}

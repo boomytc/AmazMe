@@ -6,6 +6,12 @@
      updater (Updater.swift). -->
 <plist version="1.0">
 <dict>
+	<!-- The interface catalogs live in the embedded PiKit resource bundle. -->
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+	</array>
 	<!-- The channel's appcast and its EdDSA public key: the channel is fixed per build (ERNDL-1218). -->
 	<key>SUFeedURL</key>
 	<string>$(PI_FEED_URL)</string>

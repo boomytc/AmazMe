@@ -69,9 +69,9 @@ import Testing
 	}
 
 	@Test func theCommandThatStartsItIsPiRoamByName() {
-		#expect(Pi.ID.defaultPi.command == "pi-roam")
-		#expect(Pi.ID.local(name: "dev").command == "pi-roam --pi dev")
-		#expect(Pi.ID.local(name: "a-1_b").command == "pi-roam --pi a-1_b")
+		#expect(Pi.ID.defaultPi.command == "./start.sh server")
+		#expect(Pi.ID.local(name: "dev").command == "./start.sh server --pi dev")
+		#expect(Pi.ID.local(name: "a-1_b").command == "./start.sh server --pi a-1_b")
 		// A name Pi Roam does not take (a restored value) makes no command.
 		for name in ["_x", "-x", "x; rm -rf ~", String(repeating: "a", count: 33), ""] {
 			#expect(Pi.ID.local(name: name).command == nil, "\(name)")

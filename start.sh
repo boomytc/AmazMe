@@ -112,6 +112,21 @@ cmd_dev() {
 	exec "$NODE_BIN" --conditions=source --disable-warning=ExperimentalWarning "$ROAM_BIN" server --port "$AMAZME_PORT" "$@"
 }
 
+# Command printed by the native shell for a local instance in a source checkout.
+cmd_server() {
+	ensure_node
+	local instance="default"
+	if [[ "${1:-}" == "--pi" && $# -ge 2 ]]; then
+		instance="$2"
+		shift 2
+	fi
+	case "${1:-start}" in
+		start|status|stop) [[ $# -le 1 ]] || return 2 ;;
+		*) echo "Usage: ./start.sh server [--pi name] [start|status|stop]" >&2; return 2 ;;
+	esac
+	run_roam "${1:-start}" --pi "$instance"
+}
+
 cmd_build() {
 	ensure_node
 	echo "Building workspace packages and apps/roam..."
@@ -194,6 +209,7 @@ Usage: ./start.sh [command] [options]
 
 Commands:
   run [--build]   Ensure Node >= 26.15.1, start AmazMe server (port 8899), build AmazMe Dev.app if missing (or --build), and launch it (default)
+  server [--pi name] [start|status|stop]   Manage a single AmazMe server without opening the app
   dev             Run AmazMe server in the foreground on port 8899
   build           Build workspace packages, apps/roam, and AmazMe Dev.app
   check           Run Biome, TypeScript, machine-path checks, and swift-format strict lint
@@ -209,6 +225,7 @@ if (( $# > 0 )); then shift; fi
 case "$cmd" in
 	run) cmd_run "$@" ;;
 	dev) cmd_dev "$@" ;;
+	server) cmd_server "$@" ;;
 	build) cmd_build "$@" ;;
 	check) cmd_check "$@" ;;
 	test) cmd_test "$@" ;;

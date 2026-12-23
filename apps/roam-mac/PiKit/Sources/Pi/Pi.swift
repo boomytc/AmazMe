@@ -135,15 +135,15 @@ extension Pi.ID {
 		}
 	}
 
-	/// The command that starts it in Terminal: `pi-roam` for the default Pi, else `pi-roam --pi <name>`; none for a
+	/// The command that starts it in Terminal: `./start.sh server` for the default instance, else `./start.sh server --pi <name>`; none for a
 	/// name Pi Roam does not take (a value restored from another version, say), which Pi Roam would refuse, and none
 	/// for a Radius Pi, which runs elsewhere.
 	///
 	/// A name Pi Roam takes needs no quoting: it holds nothing the shell reads.
 	var command: String? {
 		switch self {
-		case .local(Pi.defaultName): "pi-roam"
-		case .local(let name) where Pi.isPiName(name): "pi-roam --pi \(name)"
+		case .local(Pi.defaultName): "./start.sh server"
+		case .local(let name) where Pi.isPiName(name): "./start.sh server --pi \(name)"
 		case .local, .radius: nil
 		}
 	}

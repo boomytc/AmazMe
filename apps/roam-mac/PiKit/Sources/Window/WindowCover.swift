@@ -16,7 +16,7 @@ import SwiftUI
 /// words proposed there). While the window waits for the Pi, it says where the app's start of it is (ERNDL-1198,
 /// decision 4, owner 2026-12-09; the words proposals until ERNDL-1213): the app's move to Applications, the runtime's
 /// copy, the start, and a failed start with its reason, Try Again and Show Log; a Pi that does not answer after a start
-/// or with none under way gets Start Pi, as does one the person stopped or left switched off (after "Stopping Pi…"
+/// or with none under way gets Start Pi, as does one the person stopped or left switched off (after "Stopping AmazMe…"
 /// while its stop runs); a build that carries no runtime says how to start one. A named Pi before any start of it, or
 /// in a build that starts none, says what the directory says of its state (`NamedPiLine`): stopped with Start Pi
 /// (ERNDL-1220), or with the command that starts it and Copy in a build without a runtime; Reload, which asks it at
@@ -46,7 +46,7 @@ struct Cover: View {
 			VStack(spacing: 12) {
 				if state.isLoading { ProgressView().controlSize(.small) }
 				if case .signedOut = state {
-					Text("Signed out of Pi", bundle: .module)
+					Text("Signed out of AmazMe", bundle: .module)
 					Button(String(localized: "Sign In", bundle: .module), action: signIn)
 				}
 				if case .waitingForPi = state {
@@ -81,7 +81,7 @@ struct Cover: View {
 	private static func words(for trouble: WindowState.Reason) -> String {
 		switch trouble {
 		case .crashed: String(localized: "The page stopped working.", bundle: .module)
-		case .unreachable: String(localized: "Pi isn't reachable.", bundle: .module)
+		case .unreachable: String(localized: "AmazMe isn't reachable.", bundle: .module)
 		case .signInRefused: String(localized: "Couldn't sign in.", bundle: .module)
 		case .notReady: String(localized: "The page isn't responding.", bundle: .module)
 		}
@@ -100,25 +100,25 @@ private struct LocalPiLine: View {
 			EmptyView()
 		case .copying:
 			ProgressView().controlSize(.small)
-			Text("Setting up Pi…", bundle: .module)
+			Text("Setting up AmazMe…", bundle: .module)
 		case .warming, .starting:
 			ProgressView().controlSize(.small)
-			Text("Starting Pi…", bundle: .module)
+			Text("Starting AmazMe…", bundle: .module)
 		case .attached, .started:
-			Text("Pi isn't answering.", bundle: .module)
-			if let start { Button(String(localized: "Start Pi", bundle: .module), action: start) }
+			Text("AmazMe isn't answering.", bundle: .module)
+			if let start { Button(String(localized: "Start AmazMe", bundle: .module), action: start) }
 		case .stopping:
 			ProgressView().controlSize(.small)
-			Text("Stopping Pi…", bundle: .module)
+			Text("Stopping AmazMe…", bundle: .module)
 		case .stopped:
 			if let start {
-				Text("Pi isn't running.", bundle: .module)
-				Button(String(localized: "Start Pi", bundle: .module), action: start)
+				Text("AmazMe isn't running.", bundle: .module)
+				Button(String(localized: "Start AmazMe", bundle: .module), action: start)
 			} else {
-				Text("Start a Pi with pi-roam to see it here.", bundle: .module)
+				Text("Run ./start.sh server from the AmazMe project folder.", bundle: .module)
 			}
 		case .failed(let failure):
-			Text("Pi didn't start.", bundle: .module)
+			Text("AmazMe didn't start.", bundle: .module)
 			Text(verbatim: failure.reason)
 				.font(.caption)
 				.foregroundStyle(.secondary)
@@ -132,7 +132,7 @@ private struct LocalPiLine: View {
 				}
 			}
 		case .unavailable:
-			Text("Start a Pi with pi-roam to see it here.", bundle: .module)
+			Text("Run ./start.sh server from the AmazMe project folder.", bundle: .module)
 		}
 	}
 
@@ -271,7 +271,7 @@ private struct NamedLine: View {
 		if case .starting = line { ProgressView().controlSize(.small) }
 		Text(line.words)
 		if case .stopped = line, let start {
-			Button(String(localized: "Start Pi", bundle: .module), action: start)
+			Button(String(localized: "Start AmazMe", bundle: .module), action: start)
 		} else if case .stopped(_, let command?) = line {
 			HStack {
 				Text(verbatim: command)

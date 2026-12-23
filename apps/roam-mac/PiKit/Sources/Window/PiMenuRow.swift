@@ -104,7 +104,7 @@ struct PiMenuRow: View {
 
 	/// The line of a Pi the app cannot show, which says why its row is disabled: such a Pi runs (Radius knows its page
 	/// only while it is online).
-	private static let cannotShow = LocalizedStringResource("This app can't show this Pi.", bundle: #bundle)
+	private static let cannotShow = LocalizedStringResource("This app can't show this instance.", bundle: #bundle)
 
 	/// Whether the row opens its Pi, `switched` whether it has a switch: a Pi the app can show, but for a stopped Pi
 	/// with no switch, the Radius account's while it is offline, which opens nowhere (its row disabled).
@@ -171,7 +171,7 @@ struct PiSwitch: View {
 		}
 	}
 
-	/// The switch's help in a build that starts no Pi: the command that switches it in Terminal, `pi-roam [--pi
+	/// The switch's help in a build that starts no Pi: the command that switches it in Terminal, `./start.sh server [--pi
 	/// <name>]` to start it, with `stop` to stop it; none where the app starts it.
 	static func help(_ id: Pi.ID, on: Bool, canStart: Bool) -> String? {
 		guard !canStart, let command = id.command else { return nil }

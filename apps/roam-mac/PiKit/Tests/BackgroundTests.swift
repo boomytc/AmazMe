@@ -128,7 +128,7 @@ import Testing
 
 	@Test func theQuestionsAlertHasKeepRunningFirstThenStopAndTheCheckbox() {
 		let alert = BackgroundAlert.alert()
-		#expect(alert.messageText == "Keep Pi servers running?")
+		#expect(alert.messageText == "Keep AmazMe servers running?")
 		#expect(alert.buttons.map(\.title) == ["Keep Running", "Stop"])
 		#expect(alert.showsSuppressionButton)
 		#expect(alert.suppressionButton?.title == "Don't ask again")

@@ -69,8 +69,8 @@ struct PiMenuContent: View {
 		let pis = directory.pis(of: source)
 		Section(source.title) {
 			switch source.listing {
-			case .loading: Text("Looking for Pis…", bundle: .module)
-			case .failed: Text("Couldn't list the Pis.", bundle: .module)
+			case .loading: Text("Looking for local instances…", bundle: .module)
+			case .failed: Text("Couldn't list the local instances.", bundle: .module)
 			case .signedOut(let signIn):
 				Button(String(localized: "Sign In to \(source.title)…", bundle: .module)) { BrowserSignIn.app(signIn) }
 			case .loaded, .notEnabled, .unavailable: EmptyView()
@@ -154,7 +154,7 @@ struct PiMenuLabel: View {
 				PiStateDot(state: pi.state)
 			}
 			.labelStyle(.titleAndIcon)
-			if !pi.showable { Text("This app can't show this Pi.", bundle: .module) }
+			if !pi.showable { Text("This app can't show this instance.", bundle: .module) }
 		case .subtitle:
 			Text(verbatim: pi.name)
 				// The item's help (its tooltip, measured), which VoiceOver reads: the state of a running Pi too, which
@@ -169,7 +169,7 @@ struct PiMenuLabel: View {
 	///
 	/// A Pi the app cannot show runs (Radius knows its page only while it is online): its line is that one.
 	static func line(of pi: Pi) -> LocalizedStringResource? {
-		guard pi.showable else { return LocalizedStringResource("This app can't show this Pi.", bundle: #bundle) }
+		guard pi.showable else { return LocalizedStringResource("This app can't show this instance.", bundle: #bundle) }
 		switch pi.state {
 		case .running, .unknown: return nil
 		// A key of its own: "Starting" is the state's word, which would make the same symbol.

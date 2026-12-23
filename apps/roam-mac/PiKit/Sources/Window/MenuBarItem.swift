@@ -235,8 +235,8 @@ final class MenuBarItem: NSObject, NSMenuDelegate {
 		var items: [NSMenuItem] = []
 		let line: String? =
 			switch source.listing {
-			case .loading: String(localized: "Looking for Pis…", bundle: .module)
-			case .failed: String(localized: "Couldn't list the Pis.", bundle: .module)
+			case .loading: String(localized: "Looking for local instances…", bundle: .module)
+			case .failed: String(localized: "Couldn't list the local instances.", bundle: .module)
 			case .loaded, .signedOut, .notEnabled, .unavailable: nil
 			}
 		if let line {

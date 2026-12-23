@@ -255,7 +255,7 @@ final class MainAppLoginItem: LoginItem {
 	}
 }
 
-/// The question as an alert of its own: "Keep Pi servers running?", Keep Running (Return) or Stop, and the checkbox
+/// The question as an alert of its own: "Keep AmazMe servers running?", Keep Running (Return) or Stop, and the checkbox
 /// that stops the asking.
 @MainActor
 enum BackgroundAlert {
@@ -266,9 +266,9 @@ enum BackgroundAlert {
 	/// checkbox.
 	static func alert() -> NSAlert {
 		let alert = NSAlert()
-		alert.messageText = String(localized: "Keep Pi servers running?", bundle: .module)
+		alert.messageText = String(localized: "Keep AmazMe servers running?", bundle: .module)
 		alert.informativeText = String(
-			localized: "Your agents keep working, and you can reach your Pis from your other devices.", bundle: .module)
+			localized: "Your agents can keep working on this Mac after you quit the app.", bundle: .module)
 		alert.addButton(withTitle: String(localized: "Keep Running", bundle: .module))
 		alert.addButton(withTitle: String(localized: "Stop", bundle: .module))
 		alert.showsSuppressionButton = true

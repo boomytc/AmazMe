@@ -1,37 +1,20 @@
-# Pi Roam for macOS
+# AmazMe for macOS
 
-The macOS app of Pi Roam, `Pi Roam.app` (and its dev variant, `Pi Roam Dev.app`: "Variants", below): native windows that
-show the page of a Pi running on this Mac, or of one of the Radius account the default Pi is signed in to, each signed
-in as its owner, with the window buttons, Back and Forward, Home and the Pi switcher floating over the page and the page
-told where they are (its safe areas); File > New Window opens another, the switcher switches a window to another of this
-Mac's Pis or of the account's. The plan and the decisions are in ERNDL-1084 ("macOS app: skeleton") and, for several
-Pis, ERNDL-1693. SwiftUI with SwiftUI's `WebView`, macOS 26.2 or newer (the first with WebKit 26.2, whose Navigation API
-Pi Roam's page needs), Apple Silicon only.
+AmazMe uses SwiftUI and WebKit on Apple Silicon with macOS 26.2 or newer.
+The menu bar, Dock and window picker show local instances. The app follows the system
+language for English and Simplified Chinese. The workspace has its own language setting.
 
 ## Build and run
 
-Start a Pi from this checkout (in `apps/roam`, with Node 26.15.1 or newer: `node --conditions=source
---disable-warning=ExperimentalWarning src/bin.ts`), then:
+From the [repository root](../../README.md), run `./start.sh run --build`. The Debug product
+is `apps/roam-mac/build/dd/Build/Products/Debug/AmazMe Dev.app`. It uses the checkout and
+Node 26.15.1 or newer. Use `./start.sh server` before launching the scheme directly in Xcode.
+For another instance use `./start.sh server --pi <name>` and select it in the window menu.
+The default instance stores its data under `~/Library/Application Support/AmazMe/pis/default`.
 
-```sh
-cd apps/roam-mac
-xcodebuild -scheme Pi -derivedDataPath build/dd build      # build/dd/Build/Products/Debug/Pi Roam Dev.app
-open "build/dd/Build/Products/Debug/Pi Roam Dev.app"
-```
-
-Or `make run`: it builds the app, starts the default Pi from this checkout unless it runs and runs the app in the
-foreground; `make run PI=<name>` starts the Pi of that name instead, which the window's switcher lists; `make stop`
-stops the Pi. Or `open Pi.xcodeproj` and run. A new window shows the default Pi (its data directory
-`~/Library/Application Support/Pi/pis/default`, where Pi Roam on macOS keeps it: `packages/env/docs/paths.md`; no
-variable moves it); the window's switcher and the Dock's menu list this Mac's other Pis, as `pi-roam list --json` gives
-them, and the Pis of the Radius account the default Pi is signed in to ("Several Pis", below). To show the Pis of
-another home, launch the app with `CFFIXED_USER_HOME=<home>`: every `pi-roam` the app runs gets its home folder as
-`HOME`. A Debug build carries no runtime and starts no Pi: while none answers, it waits, and its window says to start
-one with `pi-roam`, a named Pi's cover the command that starts it. It lists the Pis with its checkout's `pi-roam`, from
-source (after `npm ci --ignore-scripts && npm run build` at the root), on the first Node on the login shell's `PATH`,
-else Homebrew's. The packaged app starts its own default Pi, and a named Pi when the person picks it ("Starting the Pi",
-below). The menu bar item and what happens once the windows are closed: "The menu bar item" and "In the background",
-below.
+The `Pi` scheme and PiKit module names are retained for compatibility. The notes after the
+local test commands describe upstream Pi Roam internals and historical release tooling.
+Use the root scripts for AmazMe development.
 
 ## Test
 

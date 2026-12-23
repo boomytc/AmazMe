@@ -4,7 +4,7 @@
 // app cannot show: their rows are disabled. A Pi of This Mac's switch: while the app's start runs it shows on, while
 // its stop runs off, and otherwise whether something runs the Pi as the directory saw it (running, starting, not
 // answering: on; stopped, unknown: off). In a build that starts no Pi its help is the command that switches it in
-// Terminal, `pi-roam [--pi <name>]` to start it and with `stop` to stop it; where the app starts Pis, it has none. And
+// Terminal, `./start.sh server [--pi <name>]` to start it and with `stop` to stop it; where the app starts Pis, it has none. And
 // what a row and its switch say of its Pi, shown and read as VoiceOver reads them (below).
 
 import AppKit
@@ -71,9 +71,9 @@ import Testing
 	}
 
 	@Test func inABuildThatStartsNoPiTheHelpIsTheCommandThatSwitchesIt() {
-		#expect(PiSwitch.help(.local(name: "dev"), on: false, canStart: false) == "pi-roam --pi dev")
-		#expect(PiSwitch.help(.local(name: "dev"), on: true, canStart: false) == "pi-roam --pi dev stop")
-		#expect(PiSwitch.help(.defaultPi, on: true, canStart: false) == "pi-roam stop")
+		#expect(PiSwitch.help(.local(name: "dev"), on: false, canStart: false) == "./start.sh server --pi dev")
+		#expect(PiSwitch.help(.local(name: "dev"), on: true, canStart: false) == "./start.sh server --pi dev stop")
+		#expect(PiSwitch.help(.defaultPi, on: true, canStart: false) == "./start.sh server stop")
 		#expect(PiSwitch.help(.defaultPi, on: false, canStart: true) == nil)
 	}
 }

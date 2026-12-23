@@ -131,15 +131,15 @@ import Testing
 
 	/// Every failure of the start, and the reason the cover says for it.
 	private static let reasons: [(failure: LocalPiFailure, reason: String)] = [
-		(.copy, "Pi's files couldn't be set up."),
-		(.node, "Pi's Node couldn't run."),
-		(.notSpawned, "Pi's start command couldn't be run."),
-		(.timedOut, "Pi took too long to start."),
+		(.copy, "AmazMe's files couldn't be set up."),
+		(.node, "AmazMe's Node couldn't run."),
+		(.notSpawned, "AmazMe's start command couldn't be run."),
+		(.timedOut, "AmazMe took too long to start."),
 		(
 			.roam(line: "pi-roam: it exited; see /tmp/server.log", log: URL(filePath: "/tmp/server.log")),
 			"pi-roam: it exited; see /tmp/server.log"
 		),
-		(.roam(line: nil, log: nil), "Pi stopped while starting, without saying why."),
+		(.roam(line: nil, log: nil), "AmazMe stopped while starting, without saying why."),
 	]
 
 	@Test(arguments: reasons)

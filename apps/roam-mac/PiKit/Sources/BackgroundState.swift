@@ -8,7 +8,7 @@
 // does not answer: `pisOn`):
 //
 // - **None on**: closing the last window quits the app (`terminate`), and a quit just quits.
-// - **Some on**: the app asks "Keep Pi servers running?" (`ask`) when the last window closes and when the person quits
+// - **Some on**: the app asks "Keep AmazMe servers running?" (`ask`) when the last window closes and when the person quits
 //   (Quit, ⌘Q, in the app menu and in the menu bar item's menu: `quitChosen`; a quit the person did not choose there,
 //   as the system's at logout, an update's restart or the move to Applications, is never asked and leaves the Pis
 //   running). Keep Running leaves them on: a closed last window leaves the app running with no Dock icon
