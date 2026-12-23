@@ -19,6 +19,7 @@ npm run build
 
 | 目的 | 在仓库根目录运行 |
 | --- | --- |
+| 打开 [GPUI 并排工作台](apps/roam-mac/GPUI.md)，需安装 Rustup | `./start.sh gpui` |
 | 仅启动默认服务，获取浏览器登录链接 | `./start.sh server` |
 | 在前台调试服务 | `./start.sh dev` |
 | 查看客户端、服务与端口 | `./start.sh status` |
