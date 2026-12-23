@@ -37,7 +37,7 @@ import { active, checkChannel, pause, postMessage, resume, waitForBoard } from "
 import { manageWorkspace, owned, prepare, serial } from "./swarm-workspaces.ts";
 
 const Worker = obj({
-	workspace: opt(oneOf("inherit", "share", "worktree")),
+	workspace: opt(oneOf("inherit", "share", "worktree", "branch", "clone")),
 	name: Channel,
 	role: opt(str({ max: 80 })),
 	task: Message,
@@ -96,7 +96,7 @@ function status(b: Board, team: AgentRuntime) {
 		worktrees: b.worktrees ?? [],
 		members: b.members.map(({ name, role, task, channel, conversation, state }) => ({
 			name,
-			workspace: owned(b, name) ? "worktree" : "inherit",
+			workspace: owned(b, name)?.kind ?? (owned(b, name) ? "worktree" : "inherit"),
 			role,
 			model:
 				settings.conversations.get(conversation)?.model ?? settings.conversations.get(b.coordinator)?.model ?? null,
@@ -110,7 +110,7 @@ function status(b: Board, team: AgentRuntime) {
 
 function brief(a: Assignment, goal: string, roster: string, tree?: Workspace) {
 	const checkout = tree
-		? `Your independent Git worktree is ${tree.path}, branch ${tree.branch}, based on ${tree.base}. Work only there. The coordinator's uncommitted changes are excluded. Verify the work and commit only your assigned changes on this branch before reporting [done]. Report commit id and tests if available. Respect user limits on commands; the coordinator can inspect the head independently. Never push, switch branches, remove worktrees or merge into the coordinator checkout.`
+		? `Your independent Git ${tree.kind ?? "worktree"} is ${tree.path}, branch ${tree.branch}, based on ${tree.base}. Work only there. The coordinator's uncommitted changes are excluded. Verify the work and commit only your assigned changes on this branch before reporting [done]. Report commit id and tests if available. Respect user limits on commands; the coordinator can inspect the head independently. Never push, switch branches, remove worktrees or merge into the coordinator checkout.`
 		: "Other members may edit the same checkout.";
 	return `Swarm #${a.id}: you are @${a.name}, ${a.role} in #${a.channel}. Goal: ${goal}
 Team: ${roster}. Your assignment: ${a.task}
@@ -224,7 +224,15 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 					...(title?.trim() ? { title: title.trim() } : {}),
 				};
 				try {
-					const tree = workspace === "inherit" ? undefined : await prepare(access, await board(ctx), name);
+					const tree =
+						workspace === "inherit"
+							? undefined
+							: await prepare(
+									access,
+									await board(ctx),
+									name,
+									workspace === "branch" || workspace === "clone" ? "clone" : "worktree",
+								);
 					if (tree) options.location = { machine: tree.machine, folder: tree.folder };
 					await launch(
 						api,
@@ -346,7 +354,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 			name: `${prefix}swarm`,
 			scope: "main",
 			description:
-				"Manage an explicitly requested swarm. start needs goal and workers [{name, task, role?, channel?, thread?, description?, title?, model?, context?, location?, workspace?}]. Lowercase slugs. Workers run concurrently and report automatically. add takes workers. kill, channel and model take name. workspace: inherit (default) or worktree (isolated Git worktree). inspect with name, verify the worktree, merge with name and inspected head. cleanup, kill and finish only remove clean integrated trees. Never push.",
+				"Manage an explicitly requested swarm. start needs goal and workers [{name, task, role?, channel?, thread?, description?, title?, model?, context?, location?, workspace?}]. Lowercase slugs. Workers run concurrently and report automatically. add takes workers. kill, channel and model take name. workspace: inherit (default) worktree or clone (independent Git metadata, alias branch). inspect with name, verify the worktree, merge with name and inspected head. cleanup, kill and finish only remove clean integrated trees. Never push.",
 			parameters: Manage,
 			structuredOutputSchema: unknown(),
 			execute: async (args, api, ctx) =>

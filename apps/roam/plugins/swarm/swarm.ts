@@ -55,6 +55,7 @@ export const Post = obj({
 export type Post = Static<typeof Post>;
 // Only the worker creates these coordinates. A tool request can name a member, never a path or ref to remove.
 export const Workspace = obj({
+	kind: opt(oneOf("clone", "worktree")),
 	name: str(),
 	machine: str(),
 	root: str(),

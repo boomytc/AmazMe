@@ -52,9 +52,9 @@ async function save({ open, ctx }: Access, id: number, w: Workspace, event?: str
 	}, ctx);
 }
 
-export async function prepare(a: Access, b: Board, name: string) {
+export async function prepare(a: Access, b: Board, name: string, kind: "clone" | "worktree" = "worktree") {
 	const { loc, env } = await access(a, b);
-	const w = await planWorkspace(env, loc.machine, loc.folder, name, a.ctx);
+	const w = await planWorkspace(env, loc.machine, loc.folder, name, a.ctx, kind);
 	// Record the exact generated path before creating a ref or touching the working directory.
 	await a.open.durable.commit(async (tx) => {
 		const board = requireBoard((await tx.doc(SwarmDoc)).current, b.id);

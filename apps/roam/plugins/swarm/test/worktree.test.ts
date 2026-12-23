@@ -1,7 +1,7 @@
 // Real repositories exercise the worktree lifecycle without touching the checkout that runs the tests.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
@@ -151,113 +151,161 @@ it("dirty files, ignored secrets and a changed target are preserved", async (t) 
 	assert.equal(readFileSync(join(w.path, ".env"), "utf8"), "local");
 });
 
-it("the worker really runs in its linked checkout and the coordinator can land and finish after restart", async (t) => {
-	const root = repo(t);
-	const server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, ctx);
-	const one = await server.host.get(OneThing, { kind: ThisDevice.name }, ctx);
-	const machine = (await until(one.thing, (v) => v !== "", ctx)) as MachineId;
-	one.release();
-	const plugins = ["swarm", "subagents", "tools", "prompt", "mentions", "environments"].map((name) =>
-		fileURLToPath(new URL(`../../${name}/`, import.meta.url)),
-	);
-	const h = await testHarness(
-		server,
-		{ plugins, location: { machine, folder: ids.folder(join(root, "lib")) }, settings: "agent thing" },
-		ctx,
-	);
-	t.after(async () => {
-		try {
-			await h.close(ctx);
-		} finally {
-			await server.close(ctx);
-		}
-	});
-	const read = async () => (await (await h.harness(ctx)).durable.snapshot(SwarmDoc, ctx))?.current;
-	let command: object = {
-		action: "start",
-		goal: "Write a file",
-		workers: [{ name: "writer", task: "Change the file", workspace: "share" }],
-	};
-	const step: FauxResponseFactory = (req) => {
-		const last = req.messages.at(-1)!;
-		const text = JSON.stringify(last.content);
-		if (text.includes("run-management"))
-			return fauxAssistantMessage(
-				[
-					fauxToolCall("codemode", {
-						code: `return await tools.pi__subagents__tools__swarm(${JSON.stringify(command)})`,
-					}),
-				],
-				{ stopReason: "toolUse" },
-			);
-		if (text.includes("you are @writer"))
-			return fauxAssistantMessage(
-				[
-					fauxToolCall("bash", {
-						command: "test -f shared && printf written > authored && git add authored && git commit -qm authored",
-					}),
-				],
-				{ stopReason: "toolUse" },
-			);
-		return fauxAssistantMessage([fauxText("[done] ok")]);
-	};
-	h.respond(Array.from({ length: 40 }, () => step));
-	const ask = async (args: object) => {
-		command = args;
-		await h.ask("run-management", ctx);
-		return h.results().findLast((r) => r.tool === "codemode");
-	};
-	const start = await ask(command);
-	const tree = (await read())?.worktrees?.[0];
-	assert.ok(tree, start?.text);
-	assert.equal(tree.error, undefined, start?.text);
-	const current = await eventually(read, (b) => b?.members[0]?.state === "done");
-	assert.ok(current);
-	assert.equal(existsSync(join(root, "lib/authored")), false);
-	assert.equal(readFileSync(join(tree.folder, "authored"), "utf8"), "written");
-	await h.restart(ctx);
-	const early = await ask({ action: "finish" });
-	assert.match(early!.text, /Unmerged/);
-	assert.equal((await read())?.phase, "live");
-	const inspected = await ask({ action: "inspect", name: "writer" });
-	const head = (await read())?.worktrees?.[0]?.head;
-	assert.equal(head, git(tree.path, "rev-parse", "HEAD"), inspected?.text);
-	const merged = await ask({ action: "merge", name: "writer", head });
-	assert.equal((await read())?.worktrees?.[0]?.state, "merged", merged?.text);
-	// Simulate losing Archive between the permission check and the write on the session.
-	const open = await h.harness(ctx);
-	const interrupted = Object.create(open, {
-		objects: {
-			value: {
-				agent: {
-					granted: new Set(["archive"]),
-					archiveAgent: async () => {
-						throw new Error("archive interrupted");
+for (const workspace of ["share", "branch"] as const)
+	it(`worker runs in its ${workspace} checkout and the coordinator can land and finish after restart`, async (t) => {
+		const root = repo(t);
+		const server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, ctx);
+		const one = await server.host.get(OneThing, { kind: ThisDevice.name }, ctx);
+		const machine = (await until(one.thing, (v) => v !== "", ctx)) as MachineId;
+		one.release();
+		const plugins = ["swarm", "subagents", "tools", "prompt", "mentions", "environments"].map((name) =>
+			fileURLToPath(new URL(`../../${name}/`, import.meta.url)),
+		);
+		const h = await testHarness(
+			server,
+			{ plugins, location: { machine, folder: ids.folder(join(root, "lib")) }, settings: "agent thing" },
+			ctx,
+		);
+		t.after(async () => {
+			try {
+				await h.close(ctx);
+			} finally {
+				await server.close(ctx);
+			}
+		});
+		const read = async () => (await (await h.harness(ctx)).durable.snapshot(SwarmDoc, ctx))?.current;
+		let command: object = {
+			action: "start",
+			goal: "Write a file",
+			workers: [{ name: "writer", task: "Change the file", workspace }],
+		};
+		const step: FauxResponseFactory = (req) => {
+			const last = req.messages.at(-1)!;
+			const text = JSON.stringify(last.content);
+			if (text.includes("run-management"))
+				return fauxAssistantMessage(
+					[
+						fauxToolCall("codemode", {
+							code: `return await tools.pi__subagents__tools__swarm(${JSON.stringify(command)})`,
+						}),
+					],
+					{ stopReason: "toolUse" },
+				);
+			if (text.includes("you are @writer"))
+				return fauxAssistantMessage(
+					[
+						fauxToolCall("bash", {
+							command:
+								"test -f shared && printf written > authored && git add authored && git commit -qm authored",
+						}),
+					],
+					{ stopReason: "toolUse" },
+				);
+			return fauxAssistantMessage([fauxText("[done] ok")]);
+		};
+		h.respond(Array.from({ length: 40 }, () => step));
+		const ask = async (args: object) => {
+			command = args;
+			await h.ask("run-management", ctx);
+			return h.results().findLast((r) => r.tool === "codemode");
+		};
+		const start = await ask(command);
+		const tree = (await read())?.worktrees?.[0];
+		assert.ok(tree, start?.text);
+		assert.equal(tree.kind, workspace === "branch" ? "clone" : "worktree");
+		assert.equal(tree.error, undefined, start?.text);
+		const current = await eventually(read, (b) => b?.members[0]?.state === "done");
+		assert.ok(current);
+		assert.equal(existsSync(join(root, "lib/authored")), false);
+		assert.equal(readFileSync(join(tree.folder, "authored"), "utf8"), "written");
+		await h.restart(ctx);
+		const early = await ask({ action: "finish" });
+		assert.match(early!.text, /Unmerged/);
+		assert.equal((await read())?.phase, "live");
+		const inspected = await ask({ action: "inspect", name: "writer" });
+		const head = (await read())?.worktrees?.[0]?.head;
+		assert.equal(head, git(tree.path, "rev-parse", "HEAD"), inspected?.text);
+		const merged = await ask({ action: "merge", name: "writer", head });
+		assert.equal((await read())?.worktrees?.[0]?.state, "merged", merged?.text);
+		// Simulate losing Archive between the permission check and the write on the session.
+		const open = await h.harness(ctx);
+		const interrupted = Object.create(open, {
+			objects: {
+				value: {
+					agent: {
+						granted: new Set(["archive"]),
+						archiveAgent: async () => {
+							throw new Error("archive interrupted");
+						},
 					},
 				},
 			},
-		},
+		});
+		await assert.rejects(
+			h.host.root(
+				async (scope) => manageWorkspace({ open: interrupted, ctx, scope }, (await read())!, "writer", "cleanup"),
+				ctx,
+			),
+			/archive interrupted/,
+		);
+		assert.equal(existsSync(tree.path), false);
+		const pending = (await read())!;
+		assert.equal(pending.worktrees?.[0]?.operation, "cleanup");
+		assert.deepEqual(targetsOf("@all", pending), ["coordinator"]);
+		assert.deepEqual(targetsOf("@writer", pending), ["writer"]);
+		await h.restart(ctx);
+		const finish = await ask({ action: "finish", summary: "verified" });
+		assert.equal((await read())?.phase, "finished", finish?.text);
+		const finished = (await read())!;
+		assert.equal(finished.worktrees?.[0]?.state, "removed");
+		assert.deepEqual(targetsOf("@all", finished), ["coordinator"]);
+		assert.equal(readFileSync(join(root, "lib/authored"), "utf8"), "written");
+		assert.equal(existsSync(tree.path), false);
+		assert.equal(git(root, "branch", "--format=%(refname:short)"), "main");
+		assert.deepEqual(h.errors, []);
 	});
-	await assert.rejects(
-		h.host.root(
-			async (scope) => manageWorkspace({ open: interrupted, ctx, scope }, (await read())!, "writer", "cleanup"),
-			ctx,
-		),
-		/archive interrupted/,
-	);
-	assert.equal(existsSync(tree.path), false);
-	const pending = (await read())!;
-	assert.equal(pending.worktrees?.[0]?.operation, "cleanup");
-	assert.deepEqual(targetsOf("@all", pending), ["coordinator"]);
-	assert.deepEqual(targetsOf("@writer", pending), ["writer"]);
-	await h.restart(ctx);
-	const finish = await ask({ action: "finish", summary: "verified" });
-	assert.equal((await read())?.phase, "finished", finish?.text);
-	const finished = (await read())!;
-	assert.equal(finished.worktrees?.[0]?.state, "removed");
-	assert.deepEqual(targetsOf("@all", finished), ["coordinator"]);
-	assert.equal(readFileSync(join(root, "lib/authored"), "utf8"), "written");
-	assert.equal(existsSync(tree.path), false);
+
+it("isolates Git metadata and refs and integrates only the inspected clone commit", async (t) => {
+	const root = repo(t);
+	const w = await planWorkspace(env, "machine", root, "writer", ctx, "clone");
+	await createWorkspace(env, w, ctx);
+	assert.equal(git(w.path, "remote"), "");
+	assert.equal(git(w.path, "rev-parse", "--absolute-git-dir"), join(w.path, ".git"));
+	assert.equal(existsSync(join(w.path, ".git/objects/info/alternates")), false);
+	w.head = commit(w.path, "proof", "independent");
+	assert.equal(git(root, "branch", "--list", w.branch), "");
+	await assert.rejects(operate(env, w, "cleanup", ctx), /Unmerged/);
+	assert.equal((await operate(env, w, "inspect", ctx)).head, w.head);
+	const changed = commit(w.path, "proof", "again");
+	await assert.rejects(operate(env, w, "merge", ctx, w.head), /changed/);
+	w.head = (await operate(env, w, "inspect", ctx)).head!;
+	assert.equal(w.head, changed);
+	assert.equal((await operate(env, w, "merge", ctx, w.head)).state, "merged");
+	git(w.path, "branch", "keep");
+	await assert.rejects(operate(env, w, "cleanup", ctx), /refs retained/);
+	git(w.path, "branch", "-d", "keep");
+	writeFileSync(join(w.path, ".env"), "preserved");
+	await assert.rejects(operate(env, w, "cleanup", ctx), /ignored/);
+	rmSync(join(w.path, ".env"));
+	assert.equal((await operate(env, w, "cleanup", ctx)).state, "removed");
+	assert.equal(existsSync(w.path), false);
+	assert.equal(readFileSync(join(root, "proof"), "utf8"), "again");
 	assert.equal(git(root, "branch", "--format=%(refname:short)"), "main");
-	assert.deepEqual(h.errors, []);
+});
+
+it("a moved clone is not mistaken for a completed cleanup", async (t) => {
+	const root = repo(t);
+	const w = await planWorkspace(env, "machine", root, "writer", ctx, "clone");
+	await createWorkspace(env, w, ctx);
+	const moved = join(root, "..", "moved");
+	renameSync(w.path, moved);
+	await assert.rejects(operate(env, { ...w, state: "ready" }, "cleanup", ctx), /missing or moved/);
+	assert.equal(git(moved, "rev-parse", "HEAD"), w.base);
+	renameSync(moved, w.path);
+	mkdirSync(join(w.path, "scratch"));
+	await assert.rejects(operate(env, w, "cleanup", ctx), /retained/);
+	assert.equal(git(w.path, "status", "--porcelain"), "");
+	assert.equal(readFileSync(join(w.path, "lib/shared"), "utf8"), "initial");
+	rmSync(join(w.path, "scratch"), { recursive: true });
+	assert.equal((await operate(env, w, "cleanup", ctx)).state, "removed");
 });

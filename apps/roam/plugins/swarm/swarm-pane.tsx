@@ -28,6 +28,7 @@ import {
 } from "./swarm.ts";
 
 const en = {
+	clone: "Independent clone",
 	launch: "Open the Swarm UI",
 	inProgress: "Swarm is running",
 	wrappingUp: "Waiting for the final summary",
@@ -113,6 +114,7 @@ const en = {
 	resumed: "Resumed",
 };
 const zh: typeof en = {
+	clone: "独立克隆",
 	launch: "打开 Swarm 面板",
 	inProgress: "Swarm 正在运行",
 	wrappingUp: "等待最终总结",
@@ -457,6 +459,7 @@ function WorktreeCard({ b, tree, control }: { b: Board; tree: Workspace; control
 		<details className={css.tree} data-worktree={tree.state}>
 			<summary title={tree.branch}>
 				<span>
+					{tree.kind === "clone" && `${w.clone} · `}
 					{tree.branch.slice(0, -28)} → {target}
 				</span>
 				<small>{tree.error ? w.retained : w[tree.state]}</small>

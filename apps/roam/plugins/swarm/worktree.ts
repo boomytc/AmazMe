@@ -47,6 +47,7 @@ export async function planWorkspace(
 	folder: string,
 	name: string,
 	ctx: Context,
+	kind: "worktree" | "clone" = "worktree",
 ): Promise<Workspace> {
 	const [root, prefix, target, base, dirty, ...extra] = await run(
 		env,
@@ -75,6 +76,7 @@ if test -n "$changes"; then echo dirty; else echo clean; fi`,
 	const nonce = crypto.randomUUID();
 	const path = `${root}.amazme-${nonce}`;
 	return {
+		kind,
 		name,
 		machine,
 		root,
@@ -105,6 +107,7 @@ ref=${quote(`refs/heads/${w.branch}`)}
 base=${quote(w.base)}
 target=${quote(w.target)}
 worker=${quote(w.name)}
+isolated=${w.kind === "clone" ? "yes" : "no"}
 test "$(git rev-parse --show-toplevel)" = "$root" || fail 'Coordinator repository changed'
 test "$(git symbolic-ref -q HEAD)" = "$target" || fail 'Switch back to the original coordinator branch'
 targetHead=$(git rev-parse --verify HEAD)
@@ -119,7 +122,20 @@ export async function createWorkspace(env: ExecutionEnv, w: Workspace, ctx: Cont
 		coordinates(w) +
 			`
 test ! -e "$wt" && test ! -L "$wt" || fail 'Workspace path already exists'
-git worktree add --no-track -b ${quote(w.branch)} -- "$wt" "$base"
+if test "$isolated" = yes; then
+ git clone --no-local --no-checkout --no-tags --single-branch -- "$root" "$wt" >&2
+ git -C "$wt" remote set-head origin -d
+ git -C "$wt" remote remove origin
+ test "$(git -C "$wt" rev-parse HEAD)" = "$base" || fail 'Source changed during clone'
+ git -C "$wt" branch -m "\${ref#refs/heads/}"
+ git -C "$wt" checkout --quiet "\${ref#refs/heads/}"
+ git -C "$wt" config --local amazme.swarm-owner "$ref"
+ for key in user.name user.email; do
+  if value=$(git config --get "$key"); then git -C "$wt" config --local "$key" "$value"; fi
+ done
+else
+ git worktree add --no-track -b ${quote(w.branch)} -- "$wt" "$base"
+fi
 test "$(cd ${quote(w.folder)} && git rev-parse --show-toplevel)" = "$wt" || fail 'The session subfolder is missing at HEAD'
 `,
 		ctx,
@@ -153,21 +169,32 @@ idle() {
  done
 }
 if test -e "$wt" || test -L "$wt"; then
- test -d "$wt" && test ! -L "$wt" && test -f "$wt/.git" || fail 'Unexpected workspace path'
+ test -d "$wt" && test ! -L "$wt" && test ! -L "$wt/.git" || fail 'Unexpected workspace path'
  test "$(child rev-parse --show-toplevel)" = "$wt" || fail 'Workspace moved'
- test "$(child rev-parse --path-format=absolute --git-common-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" || fail 'Workspace repository changed'
+ if test "$isolated" = yes; then
+  test -d "$wt/.git" && test "$(child rev-parse --path-format=absolute --git-common-dir)" = "$wt/.git" && test "$(child config --local --get amazme.swarm-owner)" = "$ref" || fail 'Clone ownership changed'
+ else
+  test -f "$wt/.git" && test "$(child rev-parse --path-format=absolute --git-common-dir)" = "$(git rev-parse --path-format=absolute --git-common-dir)" || fail 'Workspace repository changed'
+ fi
  test "$(child symbolic-ref -q HEAD)" = "$ref" || fail 'Worker branch changed or detached'
  idle "$wt"
  changes=$(child status --porcelain --untracked-files=all --ignore-submodules=none)
  test -z "$changes" || fail 'Worker has uncommitted files. Commit or review them in the worktree first.'
 else
  test "$action" = cleanup || fail 'Workspace directory missing'
+ if test "$isolated" = yes; then
+  ${w.operation === "cleanup" || w.state === "preparing" ? "echo removed; exit 0" : "fail 'Clone missing or moved. Restore it before cleanup.'"}
+ fi
  list=$(git worktree list --porcelain)
  if printf '%s\\n' "$list" | grep -Fx -e "worktree $wt" -e "branch $ref" >/dev/null; then fail 'Workspace missing or moved. Check git worktree list.'; fi
  if ! git show-ref --verify --quiet "$ref"; then echo removed;exit 0;fi
 fi
-if git symbolic-ref -q "$ref" >/dev/null; then fail 'Worker ref is symbolic'; fi
-tip=$(git rev-parse --verify "$ref")
+workerGit() { if test "$isolated" = yes; then child "$@"; else git "$@"; fi; }
+if workerGit symbolic-ref -q "$ref" >/dev/null; then fail 'Worker ref is symbolic'; fi
+tip=$(workerGit rev-parse --verify "$ref")
+if test "$isolated" = yes; then
+ git fetch --no-tags --no-write-fetch-head --no-recurse-submodules -- "$wt" "$tip" >&2
+fi
 git merge-base --is-ancestor "$base" "$tip" || fail 'Worker history no longer contains the assigned base'
 state=ready
 if git merge-base --is-ancestor "$tip" "$targetHead"; then state=merged; fi
@@ -182,7 +209,7 @@ if test "$action" = merge; then
    tree=$(git merge-tree --write-tree "$targetHead" "$tip") || { printf '%s\\n' "$tree" >&2; fail 'Merge conflict or unsupported merge-tree. Resolve on the worker branch and inspect again.'; }
    landing=$(git commit-tree "$tree" -p "$targetHead" -p "$tip" -m "Merge swarm worker $worker into \${target#refs/heads/}")
   fi
-  test "$(git symbolic-ref -q HEAD)" = "$target" && test "$(git rev-parse HEAD)" = "$targetHead" && test "$(git rev-parse "$ref")" = "$tip" || fail 'Branch changed during merge'
+  test "$(git symbolic-ref -q HEAD)" = "$target" && test "$(git rev-parse HEAD)" = "$targetHead" && test "$(workerGit rev-parse "$ref")" = "$tip" || fail 'Branch changed during merge'
   git merge --ff-only --no-autostash --no-overwrite-ignore "$landing" >&2
   git merge-base --is-ancestor "$tip" HEAD || fail 'Could not verify landed commit'
   state=merged
@@ -191,17 +218,40 @@ fi
 if test "$action" = cleanup; then
  test "$state" = merged || fail 'Unmerged commits retained. Inspect and merge before cleanup.'
  if test -d "$wt"; then
-  list=$(git worktree list --porcelain)
-  test "$(printf '%s\\n' "$list" | grep -Fxc -e "branch $ref")" -eq 1 || fail 'Worker branch still checked out elsewhere.'
+  if test "$isolated" = yes; then
+   test "$(child for-each-ref --format='%(refname)')" = "$ref" || fail 'Extra clone refs retained'
+   test "$(child worktree list --porcelain | grep -c '^worktree ')" = 1 || fail 'Clone has other worktrees'
+   test ! -e "$wt/.git/modules" && test ! -e "$wt/.git/worktrees" || fail 'Clone contains nested repositories'
+   # Git status does not report empty directories. Check before removing any indexed files.
+   empty=$(find "$wt" -path "$wt/.git" -prune -o -type d -empty -print)
+   test -z "$empty" || fail 'Extra clone directories retained'
+   objects=$(child fsck --no-progress --unreachable --no-reflogs) || fail 'Clone verification failed'
+   test -z "$objects" || fail 'Unreachable clone objects retained'
+  else
+   list=$(git worktree list --porcelain)
+   test "$(printf '%s\\n' "$list" | grep -Fxc -e "branch $ref")" -eq 1 || fail 'Worker branch still checked out elsewhere.'
+  fi
   files=$(child status --porcelain --ignored=matching --untracked-files=all --ignore-submodules=none)
   test -z "$files" || fail 'Worker has local or ignored files. Review them before cleanup.'
   test "$(child rev-parse HEAD)" = "$tip" && test "$(child symbolic-ref -q HEAD)" = "$ref" || fail 'Worker changed during cleanup'
-  git worktree remove -- "$wt" >&2
+  if test "$isolated" = yes; then
+   git merge-base --is-ancestor "$tip" "$target" || fail 'Target changed during cleanup'
+   test "$(child config --local --get amazme.swarm-owner)" = "$ref" && test ! -L "$wt" || fail 'Clone changed during cleanup'
+   # Only indexed files may be removed. Preserve any unexpected content beside .git.
+   child rm -q -r --ignore-unmatch -- .
+   test -z "$(find "$wt" -mindepth 1 -maxdepth 1 ! -name .git -print)" || fail 'Extra clone files retained'
+   rm -rf -- "$wt/.git"
+   rmdir "$wt"
+  else
+   git worktree remove -- "$wt" >&2
+  fi
  fi
- list=$(git worktree list --porcelain)
- if printf '%s\\n' "$list" | grep -Fx -e "branch $ref" >/dev/null; then fail 'Worker branch still checked out elsewhere.'; fi
- git merge-base --is-ancestor "$tip" "$target" || fail 'Target changed during cleanup'
- git update-ref --no-deref -d "$ref" "$tip"
+ if test "$isolated" = no; then
+  list=$(git worktree list --porcelain)
+  if printf '%s\\n' "$list" | grep -Fx -e "branch $ref" >/dev/null; then fail 'Worker branch still checked out elsewhere.'; fi
+  git merge-base --is-ancestor "$tip" "$target" || fail 'Target changed during cleanup'
+  git update-ref --no-deref -d "$ref" "$tip"
+ fi
  state=removed
 fi
 printf '%s\\n' "$state" "$tip"
