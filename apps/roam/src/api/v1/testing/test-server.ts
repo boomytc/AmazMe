@@ -364,6 +364,8 @@ const BASE_TEST_PLUGINS = [TEST_MODEL_PROVIDER, TEST_PLACES];
 
 /** What a test's server starts with. */
 export type TestServerOptions = {
+	/** AmazMe personal workspace, with local tools and no remote plugins by default. */
+	readonly personal?: boolean;
 	/**
 	 * The plugins under test: their directories (a relative one from the working directory), loaded beside the built-in
 	 * plugins from a root of their own; one that is missing or fails to load fails the start.
@@ -605,6 +607,7 @@ async function startTestServer(
 				// writes.
 				version: version(),
 				worker: WORKER,
+				personal: options.personal === true,
 				workerIdleMs: idleMs,
 				...(recorder === undefined ? {} : { telemetry: recorder }),
 				memo: MEMO,

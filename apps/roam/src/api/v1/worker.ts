@@ -118,6 +118,8 @@ export {
 
 /** A session worker's process values, for plugins: what only the base has. */
 export type WorkerRuntime = {
+	/** AmazMe personal workspace, with local tools and no remote plugins by default. */
+	readonly personal?: boolean;
 	/** The session's id. */
 	readonly session: SessionId;
 	readonly host: Host<PiRoamPrincipal>;

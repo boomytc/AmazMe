@@ -20,8 +20,7 @@ export const messages = harnessPlugin.messages({
 			"Where a person made them Admin, agents can switch these tools on or off, including ones turned off here.",
 		placesTitle: "Places and things",
 		// The places and things tools' Settings (`switchesPage`): the note, what hiding it means, a row per switch.
-		placesNote:
-			"Agents can find, rename, move, archive or delete places and things. They can show things to people in the session, ask questions or request a role. Where they are Admin, they can disable inherited things, grant roles and create invite links and groups.",
+		placesNote: "Agents can find, organize and remove workspace items, ask questions and request permissions.",
 		placesAccess: "Roles and privacy",
 		placesLinks: "Invite links",
 		placesMembership: "Groups",

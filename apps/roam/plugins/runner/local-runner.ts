@@ -258,6 +258,7 @@ export class LocalRunner implements WorkerRunner {
 			dir,
 			lock,
 			idleMs: runtime.workerIdleMs,
+			personal: runtime.personal === true,
 			// Beside Node's compile cache (`node`), as the server keeps its own facets' code.
 			codeCache: join(runtime.cacheDir, "v8"),
 			scripts,

@@ -39,6 +39,16 @@ const NOTHING: SwitchInputs = {
 };
 
 describe("which source decides", () => {
+	it("defaults remote plugins off for personal workspaces while preserving providers and explicit choices", () => {
+		const inputs = { ...NOTHING, personal: true };
+		for (const name of ["pi.radius", "pi.ssh", "pi.public-address"]) {
+			const key = ids.plugin(name);
+			const listed = [plugin(name)];
+			assert.equal(selected(selectionOf(listed, inputs).get(key)!), false);
+			assert.equal(selected(selectionOf(listed, { ...inputs, switches: new Map([[key, true]]) }).get(key)!), true);
+		}
+		assert.equal(selected(selectionOf([plugin("pi.providers")], inputs).get(ids.plugin("pi.providers"))!), true);
+	});
 	const x = ids.plugin("acme.x");
 	const plugins = [plugin("acme.x")];
 	const switchOf = (inputs: Partial<SwitchInputs>) => selectionOf(plugins, { ...NOTHING, ...inputs }).get(x);

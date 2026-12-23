@@ -153,6 +153,8 @@ import thingsServerFacet from "./things/server.ts";
 
 /** What the server's start takes. */
 export type ServerOptions = {
+	/** AmazMe personal workspace, with local tools and no remote plugins by default. */
+	readonly personal?: boolean;
 	/** The Pi's directories (`files.ts`): each opened private at the start; the server's own files in `data`. */
 	readonly dirs: PiDirs;
 	/** This device's home folder (`~` there): `os.homedir()` unless given. */
@@ -529,6 +531,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 		const hook = new SelectionHook(
 			judged,
 			{
+				personal: options.personal === true,
 				denied: deniedOf(policy),
 				file: fileSwitchesOf(options.config.boot),
 				switches: stored.switches,
@@ -704,6 +707,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			store,
 			sessions: recovery.handle,
 			worker: options.worker,
+			personal: options.personal === true,
 			workerIdleMs: options.workerIdleMs ?? IDLE_MS,
 			// Through the observed `scripts` until the workers' baseline is recorded: a first set whose requester went
 			// before it was recorded (Chord finishes it in its own context) is recorded by the next take.

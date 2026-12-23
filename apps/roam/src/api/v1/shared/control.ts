@@ -31,6 +31,7 @@ export type ToWorker =
 			readonly lock: string;
 			/** How long it idles before it stops itself. */
 			readonly idleMs: number;
+			readonly personal?: boolean;
 			/** Where the facets' compiled code is kept (Chord's `CodeCache`), the server's own too. */
 			readonly codeCache: string;
 			readonly scripts: readonly PluginScript[];

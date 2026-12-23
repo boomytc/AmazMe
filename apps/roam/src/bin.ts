@@ -501,6 +501,7 @@ async function startedServer(
 			// Pi Roam's own plugins; a release's change only by an upgrade, which restarts: installed. The rest of the
 			// roots (the device policy's, the sources', the owner's two, `PiDirs.plugins`) come from the policy and the
 			// dirs.
+			personal: true,
 			shipped: [{ path: PLUGINS }],
 			...(INSTALLED ? { installed: true } : {}),
 			// A checkout's bases are recorded for an apply's answer (this script is the server's own code); a release's not.

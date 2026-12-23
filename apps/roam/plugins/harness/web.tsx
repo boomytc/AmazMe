@@ -33,7 +33,7 @@ import { messages } from "./messages.ts";
 import { MOVE_CARD, MOVE_TOOL } from "./move-card.ts";
 import { OPEN_CARD } from "./open-card.tsx";
 import { OPEN_TOOL } from "./open-shown.ts";
-import { PLACES_SWITCHES, PlacesToolsKind } from "./places-kind.ts";
+import { PERSONAL_PLACES, PLACES_SWITCHES, PlacesToolsKind } from "./places-kind.ts";
 import { REMOVE_CARD, REMOVE_TOOL } from "./remove-card.ts";
 import { RENAME_CARD, RENAME_TOOL } from "./rename-card.ts";
 import {
@@ -70,6 +70,7 @@ export default defineFacet((_host, self) => {
 		title: messages.message("placesTitle"),
 		icon: FolderIcon,
 		switches: PLACES_SWITCHES,
+		personalSwitches: PERSONAL_PLACES,
 		note: messages.message("placesNote"),
 		hiddenLine: messages.message("placesHidden"),
 		labels: {

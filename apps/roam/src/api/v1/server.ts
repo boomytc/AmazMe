@@ -378,6 +378,8 @@ export { SessionAccess } from "./shared/session-access.ts";
 
 /** The server's process values, for plugins: what only the base has. */
 export type ServerRuntime = {
+	/** AmazMe personal workspace, with local tools and no remote plugins by default. */
+	readonly personal?: boolean;
 	/**
 	 * The config files (target §28): `pi.json`'s state, a declared file's state and follow by its definition, the fence
 	 * and reports by its name, reconciliation, `check` and the reports `pi-roam config` shows.

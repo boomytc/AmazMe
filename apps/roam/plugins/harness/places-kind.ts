@@ -9,20 +9,7 @@ import type { IdOf } from "@earendil-works/pi-roam/v1";
 import { harnessPlugin } from "./plugin.ts";
 import { toolSwitches } from "./tool-switches.ts";
 
-/** The places and things tools' switches, in the order Settings shows them: each the last part of its tool's name. */
-export const PLACES_SWITCHES = [
-	"things",
-	"workspaces",
-	"open",
-	"rename",
-	"remove",
-	"archive",
-	"restore",
-	"archived",
-	"move",
-	"preview_move",
-	"hide",
-	"show_things",
+const COLLABORATION_SWITCHES = [
 	"roles",
 	"candidates",
 	"set_role",
@@ -42,6 +29,23 @@ export const PLACES_SWITCHES = [
 	"remove_group",
 	"add_member",
 	"remove_member",
+] as const;
+
+/** The places and things tools' switches, in the order Settings shows them: each the last part of its tool's name. */
+export const PLACES_SWITCHES = [
+	"things",
+	"workspaces",
+	"open",
+	"rename",
+	"remove",
+	"archive",
+	"restore",
+	"archived",
+	"move",
+	"preview_move",
+	"hide",
+	"show_things",
+	...COLLABORATION_SWITCHES,
 	"ask",
 	"ask_elevation",
 	"drop_elevation",
@@ -50,6 +54,10 @@ export const PLACES_SWITCHES = [
 	"requests",
 	"withdraw",
 ] as const;
+
+// Keep the persisted switch schema stable even when the personal workspace omits whole tool families.
+const collaboration = new Set<string>(COLLABORATION_SWITCHES);
+export const PERSONAL_PLACES = PLACES_SWITCHES.filter((name) => !collaboration.has(name));
 
 /** The places and things tools: one switch per tool; Use gives the agents those switched on. */
 export const PlacesToolsKind = harnessPlugin.thing("places", toolSwitches(PLACES_SWITCHES, "Places and things"));

@@ -18,10 +18,12 @@ import {
 } from "./api/v1/shared/plugin-state.ts";
 import type { ConfigState, LayerRead } from "./config/config-file.ts";
 import { configOrigin } from "./config/config-origin.ts";
-import type { PiConfig } from "./config/pi-config.ts";
+import { PERSONAL_DEFAULT_OFF, type PiConfig } from "./config/pi-config.ts";
 
 /** What the rule reads besides the manifests: the required set, the denied, the Pi's file and the app's switches. */
 export type SwitchInputs = {
+	/** AmazMe personal workspace, with local tools and no remote plugins by default. */
+	readonly personal?: boolean;
 	/** The required set for this discovery, each with why. */
 	readonly required: ReadonlyMap<PluginName, RequiredWhy>;
 	/** The device policy's `deny`, each with the source that denies it; fixed at the start. */
@@ -116,7 +118,8 @@ function switchOf(name: PluginName, manifest: PluginManifest, inputs: SwitchInpu
 	if (lock !== undefined) return { kind: "locked", ...lock };
 	const app = inputs.switches.get(name);
 	if (app !== undefined) return { kind: "free", on: app, from: "app" };
-	return { kind: "free", on: manifest.default === "on", from: "default" };
+	const remote = inputs.personal && PERSONAL_DEFAULT_OFF.has(name);
+	return { kind: "free", on: !remote && manifest.default === "on", from: "default" };
 }
 
 /** What locks `name` on or off, if anything does: the device policy's deny, the base, the Pi's file. */

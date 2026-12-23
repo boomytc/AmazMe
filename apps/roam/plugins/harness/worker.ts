@@ -6,7 +6,7 @@ import { PLACES_NAMESPACE, placesTools, serveAgentTools, WORKSPACE_TOOLS } from 
 import { codemodePart, codemodeTools } from "./codemode-tools.ts";
 import { onlyContribution, pluginsByName, runSettings } from "./compose.ts";
 import { HarnessPlugins, HarnessSettings, HeldThings, SessionHarness, SessionSettings } from "./contract.worker.ts";
-import { PLACES_SWITCHES, PlacesToolsKind } from "./places-kind.ts";
+import { PERSONAL_PLACES, PLACES_SWITCHES, PlacesToolsKind } from "./places-kind.ts";
 import { harnessPlugin } from "./plugin.ts";
 import { harnessRuntime } from "./runtime.ts";
 import { serveShownThings } from "./shown-things.ts";
@@ -25,15 +25,25 @@ export default defineFacet((host, self) => {
 	serveAgentTools(host);
 	// The places and things tools read the session (`WorkerRuntime`): a facet's setup only contributes, so they come
 	// from a host-lifetime object of their own.
-	contribute(host, harnessPlugin.id("places"), (self) =>
-		switchedTools(self, PlacesToolsKind, placesTools(self.registry(WorkerRuntime).value.session), PLACES_NAMESPACE),
-	);
+	contribute(host, harnessPlugin.id("places"), (self) => {
+		const { session, personal } = self.registry(WorkerRuntime).value;
+		const namespace = personal
+			? {
+					name: WORKSPACE_TOOLS,
+					description:
+						"Find and organize local workspaces and their contents. Ask the user questions or request approval.",
+					instructions:
+						"Use workspaces for workspace IDs and things for item IDs. Omit workspace to use this session.",
+				}
+			: PLACES_NAMESPACE;
+		switchedTools(self, PlacesToolsKind, placesTools(session, personal), namespace);
+		switchesTools(self, PlacesToolsKind, {
+			description: `Places and things tools: which tools of \`${WORKSPACE_TOOLS}\` the agents at and below their place get.`,
+			names: personal ? PERSONAL_PLACES : PLACES_SWITCHES,
+			seed: "Places and things",
+		});
+	});
 	serveShownThings(host);
 	codemodePart(self);
 	codemodeTools(self);
-	switchesTools(self, PlacesToolsKind, {
-		description: `Places and things tools: which tools of \`${WORKSPACE_TOOLS}\` the agents at and below their place get.`,
-		names: PLACES_SWITCHES,
-		seed: "Places and things",
-	});
 });

@@ -217,6 +217,7 @@ async function open(
 		store,
 		dir: message.dir,
 		idleMs: message.idleMs,
+		personal: message.personal === true,
 		images,
 		codemode: { worker: CODEMODE_WORKER },
 		close,

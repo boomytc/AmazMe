@@ -193,6 +193,7 @@ export async function testHarness(
 	const followed = options.settings === "agent thing";
 	if (followed) await agentModel(server, place.session, settings.model!, context);
 	const at = {
+		personal: runtime.value.personal === true,
 		server: server.host,
 		session: place.session,
 		dir,
@@ -488,6 +489,7 @@ async function startWorker(
 		readonly server: Host<PiRoamPrincipal>;
 		readonly session: SessionId;
 		readonly dir: string;
+		readonly personal: boolean;
 		readonly fixture: Facet<PiRoamPrincipal>;
 		readonly errors: HostError[];
 	},
@@ -511,6 +513,7 @@ async function startWorker(
 	};
 	try {
 		const runtime = workerRuntime({
+			personal: at.personal,
 			session,
 			host,
 			store,

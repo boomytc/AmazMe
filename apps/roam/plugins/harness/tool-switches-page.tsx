@@ -20,6 +20,7 @@ import {
 	useOverriddenStart,
 	useWatch,
 } from "@earendil-works/pi-roam/v1/web";
+import { useLocalFirst } from "@earendil-works/pi-roam/v1/web/things";
 import { type ComponentType, Fragment, useState } from "react";
 import { ManageRow } from "./manage-row.tsx";
 import { messages } from "./messages.ts";
@@ -43,6 +44,7 @@ export type SwitchesPage<N extends string> = {
 	readonly note: MessageData;
 	readonly hiddenLine: MessageData;
 	readonly switches: readonly N[];
+	readonly personalSwitches?: readonly N[];
 	readonly labels: Readonly<Record<N, SwitchLabel>>;
 	/** The row used to collect a selection for Make. */
 	readonly makeRow?: typeof CheckRow;
@@ -62,7 +64,8 @@ export function switchesPage<N extends string>(self: FacetSelf, Kind: AnyKind, p
 	if (groups.some((group) => group.heading !== undefined)) {
 		groups.push({ heading: messages.message("switchesSelection"), rows: [] });
 	}
-	const words: Words = { note: page.note, groups };
+	const personal = page.personalSwitches && new Set<string>(page.personalSwitches);
+	const words: Words = { note: page.note, groups, personal };
 	thingPage(self, Kind, {
 		title: page.title,
 		icon: page.icon,
@@ -77,7 +80,11 @@ export function switchesPage<N extends string>(self: FacetSelf, Kind: AnyKind, p
 }
 
 /** The page's words: the kind's note and a row per switch, in order. */
-type Words = { readonly note: MessageData; readonly groups: readonly Group[] };
+type Words = {
+	readonly note: MessageData;
+	readonly groups: readonly Group[];
+	personal: ReadonlySet<string> | undefined;
+};
 type Group = { readonly heading?: MessageData; readonly rows: Tool[] };
 type Tool = { readonly name: string; readonly label: MessageData; readonly line?: MessageData };
 
@@ -201,14 +208,20 @@ function Switches({
 	readonly mode: Mode;
 }) {
 	const text = useMessageText();
-	return words.groups.map(({ heading, rows }, index) => (
+	const visible = useLocalFirst() ? words.personal : undefined;
+	const groups = visible
+		? words.groups
+				.map((group) => ({ ...group, rows: group.rows.filter((row) => visible.has(row.name)) }))
+				.filter((group, index) => group.rows.length || index === words.groups.length - 1)
+		: words.groups;
+	return groups.map(({ heading, rows }, index) => (
 		<Fragment key={rows[0]?.name ?? MANAGE}>
 			{heading === undefined ? null : <RowHeading>{text(heading)}</RowHeading>}
 			<RowList data={{ "data-switches": "" }}>
 				{rows.map((tool) => (
 					<Choice key={tool.name} mode={mode} off={off} tool={tool} />
 				))}
-				{index === words.groups.length - 1 ? <Choice mode={mode} off={off} /> : null}
+				{index === groups.length - 1 ? <Choice mode={mode} off={off} /> : null}
 			</RowList>
 		</Fragment>
 	));

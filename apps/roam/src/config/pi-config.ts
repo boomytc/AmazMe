@@ -19,6 +19,9 @@ import {
 import { type ConfigDisplay, segmentsOf, shownPointer, shownValue } from "./display.ts";
 import { codeOf } from "./walk.ts";
 
+/** Personal profile defaults, below explicit plugin switches and managed policy. */
+export const PERSONAL_DEFAULT_OFF: ReadonlySet<string> = new Set(["pi.radius", "pi.ssh", "pi.public-address"]);
+
 /** A device policy matcher in the file's shape: an address prefix, or a program with its arguments and folder. */
 export const FileMatcher = union([
 	obj({ url: str() }),

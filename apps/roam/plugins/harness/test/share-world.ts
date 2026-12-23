@@ -55,8 +55,8 @@ export type ShareWorld = {
 };
 
 /** Starts a test's world (see the file's head). */
-export async function shareWorld(): Promise<ShareWorld> {
-	const t = await testServer({ plugins: [TEST_PLACES, TEST_MODEL_PROVIDER, AGENT_KIT] }, context);
+export async function shareWorld(personal = false): Promise<ShareWorld> {
+	const t = await testServer({ personal, plugins: [TEST_PLACES, TEST_MODEL_PROVIDER, AGENT_KIT] }, context);
 	const h = await testHarness(t, { plugins: [TEST_PLACES] }, context);
 	const owner = await machineOwner(t, context);
 	const pi = await t.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);

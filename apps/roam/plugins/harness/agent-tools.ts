@@ -217,7 +217,7 @@ export const PLACES_NAMESPACE = {
 };
 
 /** The tools of `pi__things__workspace` for session `session`'s agents, in the order the switches list them. */
-export function placesTools(session: SessionId): CodeModeTool[] {
+export function placesTools(session: SessionId, personal = false): CodeModeTool[] {
 	return [
 		things(session),
 		workspaces(),
@@ -230,9 +230,7 @@ export function placesTools(session: SessionId): CodeModeTool[] {
 		moveTool(),
 		previewMoveTool(),
 		...hideTools(session),
-		...shareTools(session),
-		...inviteTools(session),
-		...groupTools(session),
+		...(personal ? [] : [...shareTools(session), ...inviteTools(session), ...groupTools(session)]),
 		...requestTools(session),
 	];
 }
