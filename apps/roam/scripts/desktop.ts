@@ -61,17 +61,19 @@ async function run() {
 	});
 	client.connect(webSocketLink(socket), { principal: { kind: "server" } }, context);
 	await client.load([], context);
-	const bridge = await desktop(client, context, emit);
+	const bridge = await desktop(client, context, emit, origin);
 	emit({ event: "ready" });
 	const input = createInterface({ input: process.stdin });
 	try {
 		for await (const line of input) {
+			let stream = false;
 			try {
 				const command = JSON.parse(line);
+				stream = ["keys", "paste", "resize", "detach"].includes(command.op);
 				await bridge.command(command);
-				emit({ event: "done", op: command.op });
+				if (!stream) emit({ event: "done", op: command.op });
 			} catch {
-				emit({ event: "failed" });
+				emit({ event: stream ? "termerror" : "failed" });
 			}
 		}
 	} finally {

@@ -18,9 +18,11 @@ import {
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
+import { CredentialSignIn, flowOf } from "@earendil-works/pi-roam/v1/auth";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import { SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { BUILT_IN_PROVIDERS, builtInKindOf, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { SessionSearch } from "@earendil-works/pi-roam/v1/search";
 import {
 	AgentConversation,
 	AgentKind,
@@ -29,14 +31,28 @@ import {
 } from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-roam/v1/web";
 import { ModelProviderModels } from "../plugins/providers/own.ts";
-
 import { saidOf } from "../plugins/transcript/content.ts";
+import { filePane } from "./desktop-files.ts";
+import { desktopInbox } from "./desktop-inbox.ts";
+import { terminalPane } from "./desktop-terminal.ts";
 
 type Client = Host<PiRoamPrincipal>;
 type Output = (event: Record<string, unknown>) => void;
 type Message = { id: string; role: string; text: string; title?: string };
 type Choice = ModelChoice & { name: string; levels: readonly string[] };
-type Command = { op: string; id?: string; text?: string; model?: ModelChoice; before?: number };
+type Command = {
+	op: string;
+	path?: string;
+	terminal?: string;
+	limit?: number;
+	hidden?: boolean;
+	cols?: number;
+	rows?: number;
+	id?: string;
+	text?: string;
+	model?: ModelChoice;
+	before?: number;
+};
 function record(v: unknown): Record<string, unknown> {
 	return v !== null && typeof v === "object" ? (v as Record<string, unknown>) : {};
 }
@@ -127,7 +143,7 @@ async function catalog(client: Client, workspace: WorkspaceId, agents: "own" | "
 		return choices;
 	}, ctx);
 }
-async function preset(client: Client, workspace: WorkspaceId, ctx: Context) {
+async function defaults(client: Client, workspace: WorkspaceId, ctx: Context, change?: ModelChoice) {
 	return client.root(async (scope) => {
 		const list = await scope.get(ThingsList, { workspace, kind: SessionDefaultsKind.name, from: "" });
 		const row = (await until(list.list, () => true, scope)).rows.findLast((x) => !x.hidden);
@@ -135,7 +151,12 @@ async function preset(client: Client, workspace: WorkspaceId, ctx: Context) {
 		const thing = idOf(SessionDefaultsKind, row);
 		if (!thing) return;
 		const defaults = await scope.get(SessionDefaultsKind.contract, { workspace, thing });
-		return withTicks(defaults, "read")?.defaults.value.model;
+		if (change) {
+			const edit = withTicks(defaults, "edit");
+			if (!edit) throw new Error("denied");
+			return edit.setFields({ model: change }, scope);
+		}
+		return withTicks(defaults, "read")?.defaults.value;
 	}, ctx);
 }
 async function conversation(client: Client, id: SessionId, ctx: Context, emit: Output) {
@@ -174,6 +195,14 @@ async function conversation(client: Client, id: SessionId, ctx: Context, emit: O
 			return {
 				id,
 				model,
+				get location() {
+					return agent.location.value;
+				},
+				async compact() {
+					const configure = withTicks(feed, "configure");
+					if (!configure) throw new Error("configure");
+					await configure.compact({}, ctx);
+				},
 				async submit(text: string, requestId: string) {
 					const send = withTicks(feed, "send");
 					if (!send) throw new Error("send");
@@ -217,7 +246,10 @@ async function conversation(client: Client, id: SessionId, ctx: Context, emit: O
 	}
 }
 
-export async function desktop(client: Client, ctx: Context, emit: Output) {
+export async function desktop(client: Client, ctx: Context, emit: Output, origin = "") {
+	const terminal = terminalPane(client, ctx, origin, emit);
+	const files = filePane(client, ctx, emit);
+	let inbox: Awaited<ReturnType<typeof desktopInbox>> | undefined;
 	const root = await client.get(Workspace, { workspace: PI_WORKSPACE }, ctx);
 	let place = root;
 	let current: Awaited<ReturnType<typeof conversation>> | undefined;
@@ -226,7 +258,7 @@ export async function desktop(client: Client, ctx: Context, emit: Output) {
 	const screen = uuidv7();
 	async function loadModels(workspace: WorkspaceId, agents: "own" | "new") {
 		choices = await catalog(client, workspace, agents, withAbortSignal(AbortSignal.timeout(20000), ctx));
-		const model = current?.model ?? (agents === "new" ? await preset(client, workspace, ctx) : undefined);
+		const model = current?.model ?? (agents === "new" ? (await defaults(client, workspace, ctx))?.model : undefined);
 		emit({ event: "models", models: choices, model });
 	}
 	const children = await follow(root.children, ctx, ({ rows }) => {
@@ -253,6 +285,8 @@ export async function desktop(client: Client, ctx: Context, emit: Output) {
 	async function select(id: SessionId | undefined) {
 		if (id === current?.id) return;
 		const next = id ? await conversation(client, id, ctx, emit) : undefined;
+		terminal.detach();
+		files.reset();
 		await current?.close();
 		current = next;
 		emit({ event: "selected", id: id ?? "", model: current?.model });
@@ -266,6 +300,139 @@ export async function desktop(client: Client, ctx: Context, emit: Output) {
 	async function command(cmd: Command) {
 		const id = cmd.id ?? "";
 		switch (cmd.op) {
+			case "inbox":
+				if (inbox) return inbox.refresh();
+				inbox = await desktopInbox(client, ctx, emit);
+				break;
+			case "answer":
+			case "decline":
+			case "grant":
+				if (!inbox) throw new Error("no inbox");
+				return inbox.answer(id, cmd.op, cmd.text);
+			case "providers": {
+				await client.root(async (scope) => {
+					const sign = await scope.get(CredentialSignIn, {});
+					const flows = await until(sign.flows, () => true, scope);
+					const items = BUILT_IN_PROVIDERS.filter((p) => {
+						const kind = builtInKindOf(p.providerType);
+						return (
+							kind && flows.some((f) => f.flow === flowOf(kind) && f.methods.some((m) => m.method === "api_key"))
+						);
+					}).map((p) => ({ id: p.providerType, name: p.name }));
+					emit({ event: "providers", items });
+				}, ctx);
+				break;
+			}
+			case "addprovider": {
+				const value = cmd.text?.trim();
+				const provider = BUILT_IN_PROVIDERS.find((p) => p.providerType === id);
+				const kind = builtInKindOf(id);
+				const make = withTicks(root, "make");
+				if (!value || !provider || !kind || !make) throw new Error("provider");
+				await client.root(
+					async (scope) => {
+						const sign = await scope.get(CredentialSignIn, {});
+						const previous = await until(sign.attempt, () => true, scope);
+						if (previous?.status === "working") throw new Error("busy");
+						const attempt = await sign.start({ flow: flowOf(kind), method: "api_key" }, scope);
+						try {
+							const step = await until(
+								sign.attempt,
+								(v) => v?.attempt === attempt && (v.status !== "working" || !!v.prompt),
+								scope,
+							);
+							if (step?.status !== "working" || step.prompt?.type !== "secret") throw new Error("prompt");
+							const prompt = step.prompt.prompt;
+							await sign.answer({ prompt, value }, scope);
+							const result = await until(
+								sign.attempt,
+								(v) =>
+									v?.attempt !== attempt ||
+									v.status !== "working" ||
+									(!!v.prompt && v.prompt.prompt !== prompt),
+								scope,
+							);
+							if (result?.attempt !== attempt || result.status !== "done") throw new Error("login");
+							await make.makeThing({ kind: kind.name, name: provider.name, input: { attempt } }, scope);
+						} catch (error) {
+							await sign.cancel({ attempt }, scope).catch(() => {});
+							throw error;
+						}
+					},
+					withAbortSignal(AbortSignal.timeout(30000), ctx),
+				);
+				await loadModels(current?.id ?? parent, current ? "own" : "new");
+				emit({ event: "saved" });
+				break;
+			}
+			case "search": {
+				if (!cmd.text?.trim()) throw new Error("query");
+				const query = cmd.text.trim().slice(0, 200);
+				const hits = await client.root(async (scope) => {
+					const index = await scope.get(SessionSearch, {});
+					return index.search({ query, limit: Math.min(cmd.limit ?? 20, 100) }, scope);
+				}, ctx);
+				emit({
+					event: "hits",
+					query,
+					hits: hits.map((hit) => ({
+						id: hit.session,
+						name: hit.place.title,
+						parent: hit.place.path.at(-1)?.workspace ?? root.info.value.workspace,
+						snippet: hit.snippet,
+						entry: hit.entry,
+					})),
+				});
+				break;
+			}
+			case "rename": {
+				if (!id || !cmd.text?.trim() || (id !== current?.id && id !== parent)) throw new Error("stale");
+				const name = cmd.text.trim();
+				await client.root(async (scope) => {
+					const held = await scope.get(Workspace, { workspace: id as WorkspaceId });
+					const rename = withTicks(held, "rename");
+					if (!rename) throw new Error("denied");
+					await rename.setName({ name }, scope);
+				}, ctx);
+				break;
+			}
+			case "default": {
+				if (id !== parent) throw new Error("stale");
+				const model = chosen(cmd.model);
+				if (!(await defaults(client, parent, ctx, model))) throw new Error("defaults");
+				emit({ event: "saved" });
+				break;
+			}
+			case "files":
+			case "readfile":
+			case "mkdir":
+			case "findfile":
+			case "native":
+			case "newfile": {
+				if (id !== (current?.id ?? parent)) throw new Error("stale");
+				const start = current ? null : (await defaults(client, parent, ctx))?.location;
+				return files.command(
+					current?.id ?? parent,
+					current ? current.location : start?.kind === "folder" ? start.location : null,
+					cmd,
+				);
+			}
+			case "compact":
+				if (!current || current.id !== id) throw new Error("stale");
+				await current.compact();
+				break;
+			case "terminals":
+			case "startterm":
+			case "attachterm":
+			case "endterm":
+			case "forceend":
+			case "renameterm":
+			case "resize":
+			case "keys":
+			case "paste":
+			case "detach":
+				if (!current || current.id !== id) throw new Error("stale");
+				return terminal.command(current.id, current.location, cmd);
 			case "create":
 			case "project": {
 				let target = id;
@@ -280,6 +447,7 @@ export async function desktop(client: Client, ctx: Context, emit: Output) {
 				}
 				const next = target ? await client.get(Workspace, { workspace: target as WorkspaceId }, ctx) : root;
 				await select(undefined);
+				files.reset();
 				await listing.stop();
 				if (place !== root) place.release();
 				place = next;
@@ -352,8 +520,11 @@ export async function desktop(client: Client, ctx: Context, emit: Output) {
 	return {
 		command,
 		async close() {
+			terminal.detach();
+			files.reset();
 			await current?.close();
 			await listing.stop();
+			await inbox?.close();
 			await children.stop();
 			if (place !== root) place.release();
 			root.release();

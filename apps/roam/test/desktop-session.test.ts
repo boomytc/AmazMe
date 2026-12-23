@@ -1,9 +1,22 @@
 // The native desktop exercises the real session contract with an isolated worker and a local test provider.
+
 import assert from "node:assert/strict";
+import { symlink, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { it } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import {
+	BACKGROUND_CONTEXT as context,
+	createHost,
+	type PiRoamPrincipal,
+	Question,
+	sessionOf,
+	type WorkspaceId,
+	webSocketLink,
+} from "@earendil-works/pi-roam/v1";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import { raiseAsServer, Things } from "@earendil-works/pi-roam/v1/server";
+import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
 import {
 	owner,
 	TEST_MODEL_PROVIDER,
@@ -13,6 +26,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { desktop, messageRows } from "../scripts/desktop-session.ts";
+import { LINK_PROTOCOL, TOKEN_PROTOCOL } from "../src/app.ts";
 
 it("native client signs in, sends once, switches, resumes and archives its own session (slow)", async (t) => {
 	const server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
@@ -21,8 +35,23 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	const workspace = (await thingsStore(server.host, context)).pi;
 	await testModelProvider(server, { workspace, by, script: ["一条回复"] }, context);
 	const events: Record<string, unknown>[] = [];
-	const bridge = await desktop(await server.client(by, context), context, (e) => events.push(e));
-	t.after(() => bridge.close());
+	const { token } = await server.host.root(
+		async (ctx) =>
+			(await ctx.get(SignIns, {})).issue(
+				{ person: by.person, name: by.name, provider: "test", subject: by.person, label: "test", kind: "browser" },
+				ctx,
+			),
+		context,
+	);
+	const client = createHost<PiRoamPrincipal>({ onError: () => {}, readyTimeout: 10000 });
+	const socket = new WebSocket(`ws://127.0.0.1:${server.port}/chord`, [LINK_PROTOCOL, TOKEN_PROTOCOL + token]);
+	client.connect(webSocketLink(socket), { principal: { kind: "server" } }, context);
+	await client.load([], context);
+	const bridge = await desktop(client, context, (e) => events.push(e), `http://127.0.0.1:${server.port}`);
+	t.after(async () => {
+		await bridge.close();
+		await client.close(context);
+	});
 	const latest = (name: string) => events.findLast((e) => e.event === name);
 	const model = (latest("models")?.models as ModelChoice[])[0];
 	assert.ok(model);
@@ -46,6 +75,54 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	await bridge.command({ op: "open", id });
 	assert.equal(latest("selected")?.id, id);
 	assert.equal(rows()?.at(-1)?.text, "一条回复");
+	await bridge.command({ op: "rename", id, text: "查找会话" });
+	await bridge.command({ op: "search", text: "一条回复" });
+	assert.ok((latest("hits")?.hits as { id: string }[]).some((x) => x.id === id));
+	await bridge.command({ op: "inbox" });
+	assert.deepEqual(latest("inbox")?.items, []);
+	await assert.rejects(bridge.command({ op: "grant", id: "missing" }));
+	await bridge.command({ op: "default", id: workspace, model });
+	assert.ok(latest("saved"));
+	await bridge.command({ op: "providers" });
+	assert.ok((latest("providers")?.items as { id: string }[]).some((p) => p.id === "deepseek"));
+	await assert.rejects(bridge.command({ op: "addprovider", id: "unknown", text: "test" }));
+	const raised = await server.host.root(
+		async (ctx) =>
+			raiseAsServer(
+				await ctx.get(Things, {}),
+				Question,
+				{
+					workspace: id as WorkspaceId,
+					input: { question: "是否继续？", choices: ["继续", "取消"] },
+					why: "测试",
+					by: { kind: "agent", session: sessionOf(id as WorkspaceId) },
+					to: [by.person],
+				},
+				ctx,
+			),
+		context,
+	);
+	await bridge.command({ op: "inbox" });
+	await assert.rejects(bridge.command({ op: "grant", id: raised.request }));
+	await bridge.command({ op: "answer", id: raised.request, text: "继续" });
+	await assert.rejects(bridge.command({ op: "answer", id: raised.request, text: "继续" }));
+	await bridge.command({ op: "startterm", id });
+	const terminal = latest("attached")?.terminal as string;
+	assert.ok(terminal);
+	const waitFor = async (ok: () => boolean) => {
+		for (let i = 0; i < 200 && !ok(); i++) await sleep(50);
+		assert.ok(ok());
+	};
+	await waitFor(() => !!latest("screen"));
+	await bridge.command({ op: "terminals", id });
+	assert.ok((latest("terminals")?.items as { id: string }[]).some((r) => r.id === terminal));
+	await bridge.command({ op: "resize", id, terminal, cols: 61, rows: 16 });
+	await bridge.command({ op: "keys", id, terminal, text: "echo AMAZME-$((3+4))\r" });
+	await waitFor(() => String(latest("screen")?.text).includes("AMAZME-7"));
+	await bridge.command({ op: "detach", id });
+	await assert.rejects(bridge.command({ op: "keys", id, terminal, text: "x" }));
+	await bridge.command({ op: "attachterm", id, terminal });
+	await bridge.command({ op: "endterm", id, terminal });
 	await bridge.command({ op: "archive", id });
 	await bridge.command({ op: "archives" });
 	assert.ok((latest("archives")?.sessions as { id: string }[]).some((x) => x.id === id));
@@ -53,7 +130,25 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	await assert.rejects(bridge.command({ op: "create", text: "../secret" }));
 	await bridge.command({ op: "create", text: server.home });
 	assert.notEqual(latest("sessions")?.parent, workspace);
+	const project = latest("sessions")?.parent as string;
+	await writeFile(join(server.home, "demo.txt"), "中文内容");
+	await symlink("demo.txt", join(server.home, "alias.txt"));
+	await bridge.command({ op: "files", id: project });
+	const path = join(String(latest("directory")?.folder), "demo.txt");
+	assert.equal(latest("directory")?.local, true);
+	await bridge.command({ op: "readfile", id: project, path });
+	assert.equal(latest("file")?.text, "中文内容");
+	await bridge.command({ op: "native", id: project, path, text: "trash" });
+	assert.equal(latest("native")?.path, path);
+	await assert.rejects(
+		bridge.command({ op: "native", id: project, path: join(server.home, "alias.txt"), text: "trash" }),
+	);
+	await assert.rejects(bridge.command({ op: "files", id: project, path: "/" }));
+	await assert.rejects(bridge.command({ op: "mkdir", id: project, text: "../escape" }));
+	await bridge.command({ op: "mkdir", id: project, text: "新目录" });
+	assert.ok((latest("directory")?.items as { name: string }[]).some((i) => i.name === "新目录"));
 	await bridge.command({ op: "project", id: "" });
+	await assert.rejects(bridge.command({ op: "native", id: project, path, text: "trash" }));
 	assert.equal(latest("sessions")?.parent, workspace);
 });
 
