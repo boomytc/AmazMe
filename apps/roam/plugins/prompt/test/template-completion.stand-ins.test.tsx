@@ -138,14 +138,14 @@ describe("the prompt templates' `/` completion on stand-ins", () => {
 
 		it(`offers no templates where no prompt templates setting is in effect (${look})`, async () => {
 			const { page: p } = await open(viewport, "session", { templatesHidden: true });
-			await type(p, "/re");
+			// Check the template names without depending on which native commands match a fuzzy prefix.
+			await type(p, "/rev");
 			await waitFor(() =>
 				assert.ok(
 					document.querySelector("[data-suggestions]:not([data-stale])")?.textContent?.includes("Nothing found"),
-					"nothing found",
 				),
 			);
-			assert.ok(document.querySelector("[data-suggestion]") === null, "no template offered");
+			assert.ok(item("review") === null && item("revise") === null);
 		});
 	}
 

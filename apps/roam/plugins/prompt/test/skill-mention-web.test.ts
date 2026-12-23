@@ -209,11 +209,11 @@ const LOOKS: readonly { readonly name: string; readonly viewport: Viewport }[] =
 ];
 
 /** The same unboxed command appears in the editor and in the sent message. */
-async function expectSkill(w: MentionWorld, container: string) {
+async function expectSkill(w: MentionWorld, container: string, command = "/review") {
 	const { browser } = w.page;
 	const selector = `${container} [data-mention-type="pi.prompt.skill"]`;
 	await browser.wait(`document.querySelector('${selector} svg') !== null`);
-	assert.equal(await browser.text(selector), "/review");
+	assert.equal(await browser.text(selector), command);
 	const style = await browser.evaluate(`(() => {
 		const chip = document.querySelector('${selector}');
 		const look = getComputedStyle(chip);
@@ -252,3 +252,25 @@ describe("a skill command", { skip: BROWSER_SKIP }, () => {
 		});
 	}
 });
+
+for (const look of LOOKS)
+	it(
+		`offers and sends the built-in interview without a local skill (${look.name})`,
+		{ skip: BROWSER_SKIP },
+		async () => {
+			const w = await mentionWorld(look.viewport, (path) => address(path), SESSION_FIELD);
+			try {
+				const { browser } = w.page;
+				await typeIn(w, SESSION_FIELD, "/grill");
+				await pick(w, "grill-me");
+				await expectSkill(w, SESSION_FIELD, "/grill-me");
+				await typeIn(w, SESSION_FIELD, "Plan the export");
+				await browser.click("[data-composer-send]");
+				await expectSkill(w, "[data-transcript-user]", "/grill-me");
+				assert.match(await browser.text("[data-transcript-user]"), /Plan the export/);
+				noErrors(w);
+			} finally {
+				await w.close();
+			}
+		},
+	);

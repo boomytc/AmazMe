@@ -18,6 +18,9 @@ of a message. Each is a configuration a place sets for the sessions below it.
 - **Prompt templates** (`pi.prompt.templates`, a configuration): two switches, Home folder templates and Project templates,
   for the templates a person picks with `/`. Seeded at Global; Override here. Templates never reach the agents' prompt.
 - **Skill commands**: `/name` loads the skill inline for the agent through `pi.prompt.skill`. Older skill chips still work.
+- **Design interviews**. Use `/grill-me` with a goal. The built-in command uses workspace questions to explore one
+  decision at a time. The first choice is a recommendation. A write-in supplies a different answer, Skip leaves a
+  decision open, and End interview cancels. A local skill with the same name remains available as `/skill:grill-me`.
 - For each kind, Read (Viewer) shows it and gives it to the agents holding it; Edit (people at Editor, agents at Admin)
   changes it. Making one needs the same rungs.
 

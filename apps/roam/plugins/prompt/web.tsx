@@ -1,7 +1,14 @@
 // The prompt plugin's web facet: its kinds' page entries and Settings parts, the skill and template `/` completions.
 
 import { collectedByKey, defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import { BuildIcon, DescriptionIcon, DraftIcon, EditSquareIcon, thingPage } from "@earendil-works/pi-roam/v1/web";
+import {
+	BuildIcon,
+	ChatBubbleIcon,
+	DescriptionIcon,
+	DraftIcon,
+	EditSquareIcon,
+	thingPage,
+} from "@earendil-works/pi-roam/v1/web";
 import { AgentsFilesMake, AgentsFilesSettings, FILE_SWITCHES } from "./agents-files-form.tsx";
 import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "./contract.ts";
 import { type NativeSkill, SkillPages } from "./contract.web.ts";
@@ -18,6 +25,16 @@ export default defineFacet((host, self) => {
 	host.serve(SkillPages, {
 		compose: (table, { report }) => collectedByKey<NativeSkill>(table, (skill) => skill.name, report),
 	});
+	self.contribute(SkillPages, [
+		{
+			name: "grill-me",
+			icon: ChatBubbleIcon,
+			hint: (locale) =>
+				locale?.startsWith("zh")
+					? "逐题澄清需求与设计取舍，每题提供建议"
+					: "Explore design decisions one question at a time, with a recommendation",
+		},
+	]);
 	thingPage(self, InstructionsKind, {
 		title: messages.message("kindTitle"),
 		icon: EditSquareIcon,

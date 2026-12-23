@@ -33,6 +33,7 @@ import { SlashRewrites } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { agentTools } from "./agent-tools.ts";
 import { AgentsFilesKind, InstructionsKind, SkillsKind, TemplatesKind } from "./contract.ts";
 import { type NativeSkill, SkillPrompts } from "./contract.worker.ts";
+import { grillMe } from "./grill-me.ts";
 import { AgentsLoads } from "./loads.ts";
 import { promptPlugin } from "./plugin.ts";
 import { projectContextSections } from "./project-context.ts";
@@ -45,6 +46,7 @@ export default defineFacet((host, self) => {
 	host.serve(SkillPrompts, {
 		compose: (table, { report }) => collectedByKey<NativeSkill>(table, (skill) => skill.name, report),
 	});
+	self.contribute(SkillPrompts, [grillMe]);
 	// The facet's loads (a reload's facet has its own): the part reads them, an object of their own follows the open
 	// harness for them (a registry is read from an object's `self`).
 	// Reads only files by their full paths: its working folder is never used.
