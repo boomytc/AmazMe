@@ -42,6 +42,7 @@ import {
 	standInConfig,
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
+import { browse, type OAuthMcp, oauthMcp } from "../../../test/mcp/oauth-server.ts";
 import type { Person } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
 import { type McpServerId, McpServerKind, type McpStatus, type McpTransport } from "../contract.ts";
@@ -51,7 +52,6 @@ import { mcpPlugin } from "../plugin.ts";
 import mcpServer from "../server.ts";
 import { McpSignIns } from "../sign-ins.ts";
 import { McpStore } from "../store.ts";
-import { browse, type OAuthMcp, oauthMcp } from "./oauth-server.ts";
 
 /** The secrets plugin's records' owner on the things store: its name. */
 const SECRETS_OWNER = ids.plugin("pi.secrets");

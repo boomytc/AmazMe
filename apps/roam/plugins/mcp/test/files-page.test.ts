@@ -44,10 +44,10 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { address } from "../../../test/coding-area.ts";
+import { oauthMcp } from "../../../test/mcp/oauth-server.ts";
 import { press } from "../../../test/page-tools.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { type McpFilesId, McpFilesKind } from "../files-kind.ts";
-import { oauthMcp } from "./oauth-server.ts";
 
 /** The fake server as a program. */
 const PROGRAM = fileURLToPath(new URL("./stdio-server.ts", import.meta.url));

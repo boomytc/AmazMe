@@ -30,12 +30,12 @@ import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-r
 import { OAUTH_CALLBACK_PATH as CALLBACK, CredentialSignIns } from "@earendil-works/pi-roam/v1/server/auth";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { owner, person, type TestServer, testServer, within } from "@earendil-works/pi-roam/v1/testing";
+import { browse, oauthMcp } from "../../../test/mcp/oauth-server.ts";
 import { onlyBuiltIns } from "../../../test/support.ts";
 import { kindE2E } from "../../../test/things/kind-e2e.ts";
 import { eventually } from "../../../test/until.ts";
 import { McpServerKind } from "../contract.ts";
 import { OAUTH, OAUTH_LOOPBACK } from "../own.ts";
-import { browse, oauthMcp } from "./oauth-server.ts";
 
 const ORIGIN = "https://pi.example.test";
 const OTHER_ORIGIN = "https://another.example.test";

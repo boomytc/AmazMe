@@ -23,12 +23,12 @@ import {
 	SHOTS,
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
+import { browse, oauthMcp } from "../../../test/mcp/oauth-server.ts";
 import { LOOKS, THINGS_PROBE } from "../../../test/page-tools.ts";
 import { eventually } from "../../../test/until.ts";
 import { type McpServerId, McpServerKind, type McpTransport } from "../contract.ts";
 import { McpStore } from "../store.ts";
 import { httpMcp } from "./http-server.ts";
-import { browse, oauthMcp } from "./oauth-server.ts";
 
 /** The page's person. */
 function personOf(w: PageWorld) {

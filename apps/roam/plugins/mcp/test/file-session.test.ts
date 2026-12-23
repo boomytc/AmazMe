@@ -39,6 +39,7 @@ import {
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { browse, oauthMcp } from "../../../test/mcp/oauth-server.ts";
 import { harnessBuiltIns } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
 import { McpServerKind } from "../contract.ts";
@@ -46,7 +47,6 @@ import { McpFileStatus, type PlaceStatus } from "../file-status.ts";
 import { type McpFilesId, McpFilesKind } from "../files-kind.ts";
 import { McpFilesStore } from "../files-store.ts";
 import { httpMcp } from "./http-server.ts";
-import { browse, oauthMcp } from "./oauth-server.ts";
 
 /** The mcp plugin's folder and the environments plugin's: their worker facets are the session's. */
 const MCP = fileURLToPath(new URL("../", import.meta.url));

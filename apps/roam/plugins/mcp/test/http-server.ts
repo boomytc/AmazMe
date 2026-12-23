@@ -7,7 +7,7 @@
 
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { type FakeState, type FakeTool, FIRST_TOOLS, respond } from "./fake-tools.ts";
+import { type FakeState, type FakeTool, FIRST_TOOLS, respond } from "../../../test/mcp/fake-tools.ts";
 
 /** A running fake server: its address, how it answers, its end. */
 export type HttpMcp = {

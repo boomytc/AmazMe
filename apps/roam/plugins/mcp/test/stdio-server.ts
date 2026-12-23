@@ -13,7 +13,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type FakeState, FIRST_TOOLS, respond } from "./fake-tools.ts";
+import { type FakeState, FIRST_TOOLS, respond } from "../../../test/mcp/fake-tools.ts";
 
 const pid = process.argv.indexOf("--pid");
 if (pid !== -1) writeFileSync(process.argv[pid + 1]!, String(process.pid));

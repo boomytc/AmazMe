@@ -40,6 +40,7 @@ import {
 	standInConfig,
 	within,
 } from "@earendil-works/pi-roam/v1/testing";
+import { browse, type OAuthMcp, oauthMcp } from "../../../test/mcp/oauth-server.ts";
 import { BoxConnects, connectedBoxes, TestBox } from "../../../test/test-machine.ts";
 import type { Person } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
@@ -50,7 +51,6 @@ import { McpFilesStore } from "../files-store.ts";
 import { serverKey } from "../own.ts";
 import { mcpPlugin } from "../plugin.ts";
 import mcpServer from "../server.ts";
-import { browse, type OAuthMcp, oauthMcp } from "./oauth-server.ts";
 
 /** The secrets plugin's records' owner on the things store: its name. */
 const SECRETS_OWNER = ids.plugin("pi.secrets");
