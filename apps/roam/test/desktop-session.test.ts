@@ -100,7 +100,29 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	assert.ok(latest("saved"));
 	await bridge.command({ op: "providers" });
 	assert.ok((latest("providers")?.items as { id: string }[]).some((p) => p.id === "deepseek"));
-	await assert.rejects(bridge.command({ op: "addprovider", id: "unknown", text: "test" }));
+	await assert.rejects(bridge.command({ op: "loginstart", id: "unknown", method: "api_key" }));
+	const login = () => latest("login")?.step as { id: string; prompt: string; kind: string; status: string } | null;
+	await bridge.command({ op: "loginstart", id: "deepseek", method: "api_key" });
+	for (let n = 0; n < 100 && !login()?.prompt; n++) await sleep(30);
+	assert.equal(login()?.kind, "secret");
+	const pending = login()!;
+	await assert.rejects(bridge.command({ op: "loginsave", id: pending.id }));
+	await assert.rejects(bridge.command({ op: "loginanswer", id: pending.id, prompt: "old", text: "test" }));
+	await bridge.command({ op: "logincancel", id: pending.id });
+	assert.equal(login(), null);
+	await bridge.command({ op: "loginstart", id: "deepseek", method: "api_key" });
+	for (let n = 0; n < 100 && !login()?.prompt; n++) await sleep(30);
+	assert.notEqual(login()?.id, pending.id);
+	await assert.rejects(bridge.command({ op: "logincancel", id: pending.id }));
+	const saving = login()!;
+	const value = "desktop-credential-fixture";
+	await bridge.command({ op: "loginanswer", id: saving.id, prompt: saving.prompt, text: value });
+	for (let n = 0; n < 100 && login()?.status !== "done"; n++) await sleep(30);
+	assert.equal(login()?.status, "done");
+	await bridge.command({ op: "loginsave", id: saving.id });
+	await assert.rejects(bridge.command({ op: "loginsave", id: saving.id }));
+	assert.equal(login(), null);
+	assert.equal(JSON.stringify(events).includes(value), false);
 	const raised = await server.host.root(
 		async (ctx) =>
 			raiseAsServer(
@@ -259,4 +281,29 @@ it("uses Ghostty mouse modes, styled UTF16 spans and local selection fallback", 
 	} finally {
 		vt.free();
 	}
+});
+
+it("only exposes allowed browser links and the outstanding device-code step", async () => {
+	const { loginView } = await import("../scripts/desktop-login.ts");
+	const view = loginView(
+		{
+			status: "working",
+			attempt: "test",
+			prompt: {
+				type: "select",
+				prompt: "question",
+				said: { kind: "known", key: "chooseMethod" },
+				options: [{ option: "manual", label: { kind: "known", key: "pasteCode" } }],
+			},
+			notices: [
+				{ type: "auth_url", url: "file:///tmp/blocked" },
+				{ type: "auth_url", url: "https://bad:password@example.org/" },
+				{ type: "device_code", verificationUri: "https://example.org/login", userCode: "DEVICE" },
+			],
+		} as unknown as import("@earendil-works/pi-roam/v1/auth").Attempt,
+		{ name: "示例", method: "oauth" },
+	);
+	assert.equal(view.options[0]?.name, "改为粘贴验证码");
+	assert.equal(view.code, "DEVICE");
+	assert.deepEqual(view.links, [{ id: "https://example.org/login", name: "example.org" }]);
 });

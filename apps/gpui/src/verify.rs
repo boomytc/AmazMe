@@ -497,6 +497,26 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
                 "cancel restores sidebar without closing any tab",
             );
         }
+        52 => {
+            desk.act(Intent::Tool(Action::Go(Pane::Providers)), w, cx);
+            let step = json!({"event":"login","step":{"id":"attempt","status":"working","name":"示例","kind":"select","label":"登录方式","options":[{"id":"browser","name":"浏览器登录"}],"links":[{"id":"https://example.org/","name":"example.org"}],"notes":[],"code":"CODE","error":"","prompt":"method"}});
+            desk.notice(serde_json::from_value(step).unwrap(), w, cx);
+        }
+        53 => {
+            require(
+                desk.tools
+                    .login
+                    .as_ref()
+                    .is_some_and(|s| s.options.len() == 1 && s.code == "CODE")
+                    && desk.dock.visible(Tab::Settings),
+                "login steps on settings tab",
+            );
+            desk.edit_layout(Edit::Close(Tab::Settings), w, cx);
+            require(
+                desk.tools.login.is_none(),
+                "closing login clears device code",
+            )
+        }
         _ => {
             println!(
                 "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX, search, terminal focus, file preview, changes, branches, attachments, queue, reconnect isolation and tab layout"
@@ -509,7 +529,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
 
 pub fn start(w: &Window, cx: &mut Context<Desk>) {
     cx.spawn_in(w, async move |this, cx| {
-        for step in 0..=52 {
+        for step in 0..=54 {
             let ms = if matches!(step, 0 | 4 | 7 | 10 | 11 | 13 | 14 | 18 | 26) {
                 480
             } else {

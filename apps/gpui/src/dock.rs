@@ -386,6 +386,13 @@ impl Desk {
         self.dock.pages.remove(&tab);
         self.dock.tree.close(tab);
         match tab {
+            Tab::Settings => {
+                if let Some(s) = self.tools.login.take()
+                    && let Some(link) = &self.link
+                {
+                    link.send(json!({"op":"logincancel","id":s.id}));
+                }
+            }
             Tab::Console(key) => self.stop_viewer(key),
             Tab::Result => {
                 self.book.edit().close();

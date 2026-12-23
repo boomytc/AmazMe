@@ -10,7 +10,7 @@ use std::{
 };
 
 pub struct Link {
-    writer: mpsc::Sender<Value>,
+    writer: Option<mpsc::Sender<Value>>,
     child: Child,
 }
 impl Link {
@@ -85,14 +85,27 @@ impl Link {
             }
             let _ = events.send_blocking(Signal::Disconnected(epoch));
         });
-        Ok(Self { writer, child })
+        Ok(Self {
+            writer: Some(writer),
+            child,
+        })
     }
     pub fn send(&self, message: Value) -> bool {
-        self.writer.send(message).is_ok()
+        self.writer
+            .as_ref()
+            .is_some_and(|tx| tx.send(message).is_ok())
     }
 }
 impl Drop for Link {
     fn drop(&mut self) {
+        // EOF lets the service cancel this window's login and release its watchers.
+        self.writer.take();
+        for _ in 0..30 {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

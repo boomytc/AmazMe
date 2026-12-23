@@ -18,7 +18,6 @@ import {
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
-import { CredentialSignIn, flowOf } from "@earendil-works/pi-roam/v1/auth";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { BUILT_IN_PROVIDERS, builtInKindOf, SessionModels } from "@earendil-works/pi-roam/v1/providers";
@@ -36,6 +35,7 @@ import { saidOf, textOf } from "../plugins/transcript/content.ts";
 import { type QueuedInput, showsQueuedInput } from "../plugins/transcript/live-store.ts";
 import { attachments, filePane } from "./desktop-files.ts";
 import { desktopInbox } from "./desktop-inbox.ts";
+import { desktopLogin } from "./desktop-login.ts";
 import { review } from "./desktop-review.ts";
 import { terminalPane } from "./desktop-terminal.ts";
 
@@ -45,6 +45,8 @@ type Message = { id: string; role: string; text: string; title?: string };
 type Choice = ModelChoice & { name: string; levels: readonly string[] };
 type Command = {
 	op: string;
+	method?: string;
+	prompt?: string;
 	path?: string;
 	paths?: string[];
 	mode?: "followUp" | "steer";
@@ -352,6 +354,7 @@ async function conversation(client: Client, id: SessionId, ctx: Context, emit: O
 
 export async function desktop(client: Client, ctx: Context, emit: Output, origin = "") {
 	const terminal = terminalPane(client, ctx, origin, emit);
+	const login = await desktopLogin(client, ctx, emit);
 	const files = filePane(client, ctx, emit);
 	let inbox: Awaited<ReturnType<typeof desktopInbox>> | undefined;
 	const root = await client.get(Workspace, { workspace: PI_WORKSPACE }, ctx);
@@ -413,62 +416,33 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 			case "grant":
 				if (!inbox) throw new Error("no inbox");
 				return inbox.answer(id, cmd.op, cmd.text);
-			case "providers": {
-				await client.root(async (scope) => {
-					const sign = await scope.get(CredentialSignIn, {});
-					const flows = await until(sign.flows, () => true, scope);
-					const items = BUILT_IN_PROVIDERS.filter((p) => {
-						const kind = builtInKindOf(p.providerType);
-						return (
-							kind && flows.some((f) => f.flow === flowOf(kind) && f.methods.some((m) => m.method === "api_key"))
-						);
-					}).map((p) => ({ id: p.providerType, name: p.name }));
-					emit({ event: "providers", items });
-				}, ctx);
+			case "providers":
+				emit({ event: "providers", items: await login.providers() });
 				break;
-			}
-			case "addprovider": {
-				const value = cmd.text?.trim();
+			case "loginstart": {
 				const provider = BUILT_IN_PROVIDERS.find((p) => p.providerType === id);
 				const kind = builtInKindOf(id);
 				const make = withTicks(root, "make");
-				if (!value || !provider || !kind || !make) throw new Error("provider");
-				await client.root(
-					async (scope) => {
-						const sign = await scope.get(CredentialSignIn, {});
-						const previous = await until(sign.attempt, () => true, scope);
-						if (previous?.status === "working") throw new Error("busy");
-						const attempt = await sign.start({ flow: flowOf(kind), method: "api_key" }, scope);
-						try {
-							const step = await until(
-								sign.attempt,
-								(v) => v?.attempt === attempt && (v.status !== "working" || !!v.prompt),
-								scope,
-							);
-							if (step?.status !== "working" || step.prompt?.type !== "secret") throw new Error("prompt");
-							const prompt = step.prompt.prompt;
-							await sign.answer({ prompt, value }, scope);
-							const result = await until(
-								sign.attempt,
-								(v) =>
-									v?.attempt !== attempt ||
-									v.status !== "working" ||
-									(!!v.prompt && v.prompt.prompt !== prompt),
-								scope,
-							);
-							if (result?.attempt !== attempt || result.status !== "done") throw new Error("login");
-							await make.makeThing({ kind: kind.name, name: provider.name, input: { attempt } }, scope);
-						} catch (error) {
-							await sign.cancel({ attempt }, scope).catch(() => {});
-							throw error;
-						}
+				if (!provider || !kind || !make || !cmd.method) throw new Error("provider");
+				await login.start({
+					provider: id,
+					name: provider.name,
+					method: cmd.method,
+					save: async (attempt) => {
+						await make.makeThing({ kind: kind.name, name: provider.name, input: { attempt } }, ctx);
 					},
-					withAbortSignal(AbortSignal.timeout(30000), ctx),
-				);
-				await loadModels(current?.id ?? parent, current ? "own" : "new");
-				emit({ event: "saved" });
+				});
 				break;
 			}
+			case "loginanswer":
+				return login.respond(id, cmd.prompt ?? "", cmd.text ?? "");
+			case "logincancel":
+				return login.cancel(id);
+			case "loginsave":
+				await login.save(id);
+				emit({ event: "saved" });
+				await loadModels(current?.id ?? parent, current ? "own" : "new");
+				break;
 			case "search": {
 				if (!cmd.text?.trim()) throw new Error("query");
 				const query = cmd.text.trim().slice(0, 200);
@@ -665,6 +639,7 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 			files.reset();
 			await current?.close();
 			await listing.stop();
+			await login.close();
 			await inbox?.close();
 			await children.stop();
 			if (place !== root) place.release();

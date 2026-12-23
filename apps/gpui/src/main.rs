@@ -190,6 +190,7 @@ impl Desk {
         };
         cx.on_app_quit(|desk, _| {
             desk.save();
+            desk.link.take();
             async {}
         })
         .detach();
@@ -337,6 +338,7 @@ impl Desk {
                 self.submitted = None;
                 self.reset_tools();
                 self.tools.inbox.clear();
+                self.tools.login = None;
                 self.error = Some("连接已断开，请重新连接")
             }
             Signal::Service(n, event) if self.epoch == n => self.event(event, w, cx),
@@ -381,7 +383,9 @@ impl Desk {
             Event::Failed => {
                 self.restoring = None;
                 self.error = Some(match self.pending.as_deref() {
-                    Some("addprovider") => "添加失败，请检查密钥或登录方式",
+                    Some("loginstart") => "无法开始登录，请检查是否有其他登录正在进行",
+                    Some("loginanswer" | "logincancel") => "登录步骤已更新，请重新查看",
+                    Some("loginsave") => "登录未保存，请检查授权并重试",
                     Some("answer" | "grant" | "decline") => "请求已更新，请重新查看",
                     Some("files" | "mkdir" | "readfile" | "native" | "findfile" | "newfile") => {
                         "无法访问文件，请检查路径和权限"

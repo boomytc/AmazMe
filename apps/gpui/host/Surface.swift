@@ -386,7 +386,8 @@ extension Composer {
 		}
 		let alert = NSAlert()
 		alert.messageText = title
-		let field: NSTextField = action == "secret" ? NSSecureTextField(frame: .zero) : NSTextField(frame: .zero)
+		let field: NSTextField =
+			["secret", "code"].contains(action) ? NSSecureTextField(frame: .zero) : NSTextField(frame: .zero)
 		field.frame = NSRect(x: 0, y: 0, width: 300, height: 26)
 		field.setAccessibilityLabel(title)
 		var original: Data?
@@ -394,8 +395,9 @@ extension Composer {
 		var label = "确定"
 		switch action {
 		case "secret":
-			label = "添加供应商"
+			label = "继续"
 			field.placeholderString = "API 密钥"
+		case "code", "logintext": label = "继续"
 		case "trash":
 			label = "移入废纸篓"
 			_ = try LocalAction.checked(source)

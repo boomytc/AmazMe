@@ -643,19 +643,109 @@ impl Desk {
                 }
             }
             Pane::Providers => {
-                for (i, provider) in t.providers.iter().enumerate() {
+                if let Some(s) = &t.login {
+                    list = list.child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(s.name.clone()),
+                    );
+                    for note in &s.notes {
+                        list = list.child(paragraph(note))
+                    }
+                    for (i, link) in s.links.iter().enumerate() {
+                        list = list.child(item(
+                            ("signin-link", i),
+                            format!("打开 {}", link.name),
+                            LoginLink(s.id.clone(), link.id.clone()),
+                            p,
+                            cx,
+                        ));
+                    }
+                    if !s.code.is_empty() {
+                        list = list.child(row().child(flex().child(s.code.clone())).child(button(
+                            "copy-code",
+                            "复制设备码",
+                            Intent::Copy(s.code.clone()),
+                            p,
+                            cx,
+                        )));
+                    }
+                    match s.status.as_str() {
+                        "done" => {
+                            list = list.child(item(
+                                "login-save",
+                                "保存登录",
+                                LoginFinish(s.id.clone()),
+                                p,
+                                cx,
+                            ))
+                        }
+                        "ended" => list = list.child(paragraph(&s.error)),
+                        _ if s.kind == "select" => {
+                            list = list.child(paragraph(&s.label));
+                            for (i, option) in s.options.iter().enumerate() {
+                                list = list.child(item(
+                                    ("login-choice", i),
+                                    option.name.clone(),
+                                    LoginAnswer(s.id.clone(), s.prompt.clone(), option.id.clone()),
+                                    p,
+                                    cx,
+                                ))
+                            }
+                        }
+                        _ if !s.prompt.is_empty() => {
+                            let (field, title) = match s.kind.as_str() {
+                                "secret" => ("secret", "输入密钥"),
+                                "manual_code" => ("code", "输入授权码"),
+                                _ => ("logintext", "填写登录信息"),
+                            };
+                            list = list.child(item(
+                                "login-input",
+                                title,
+                                prompt(field, &s.prompt, "", &s.label),
+                                p,
+                                cx,
+                            ))
+                        }
+                        _ if s.notes.is_empty() && s.links.is_empty() => {
+                            list = list.child("正在等待登录…")
+                        }
+                        _ => {}
+                    }
                     list = list.child(item(
-                        ("provider", i),
-                        provider.name.clone(),
-                        prompt(
-                            "secret",
-                            &provider.id,
-                            "",
-                            &format!("添加 {}", provider.name),
-                        ),
+                        "cancel-login",
+                        if s.status == "ended" {
+                            "重新选择登录方式"
+                        } else {
+                            "取消登录"
+                        },
+                        LoginCancel(s.id.clone()),
                         p,
                         cx,
-                    ));
+                    ))
+                } else {
+                    for (i, provider) in t.providers.iter().enumerate() {
+                        let label = if provider.method == "api_key" {
+                            "API 密钥"
+                        } else if provider.browser {
+                            "浏览器登录"
+                        } else {
+                            "登录"
+                        };
+                        list = list.child(
+                            item(
+                                ("provider", i),
+                                provider.name.clone(),
+                                LoginStart(provider.id.clone(), provider.method.clone()),
+                                p,
+                                cx,
+                            )
+                            .aria_label(format!("{} {}", provider.name, label))
+                            .w_full()
+                            .child(flex())
+                            .child(div().text_color(color(&p.secondary)).child(label)),
+                        );
+                    }
                 }
             }
             Pane::Inbox => {

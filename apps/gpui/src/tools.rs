@@ -88,6 +88,27 @@ pub struct Branches {
 }
 
 #[derive(Deserialize)]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    pub method: String,
+    pub browser: bool,
+}
+#[derive(Deserialize)]
+pub struct LoginStep {
+    pub id: String,
+    pub status: String,
+    pub name: String,
+    pub kind: String,
+    pub label: String,
+    pub options: Vec<Item>,
+    pub links: Vec<Item>,
+    pub notes: Vec<String>,
+    pub code: String,
+    pub error: String,
+    pub prompt: String,
+}
+#[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Notice {
     Returned {
@@ -129,8 +150,11 @@ pub enum Notice {
         items: Vec<Card>,
     },
     Inboxerror,
+    Login {
+        step: Option<Box<LoginStep>>,
+    },
     Providers {
-        items: Vec<Item>,
+        items: Vec<Provider>,
     },
     Saved,
     Terminals {
@@ -168,6 +192,11 @@ pub enum Notice {
 #[derive(Clone)]
 pub enum Action {
     Go(Pane),
+    LoginStart(String, String),
+    LoginAnswer(String, String, String),
+    LoginFinish(String),
+    LoginCancel(String),
+    LoginLink(String, String),
     Back,
     Search,
     More,
@@ -210,7 +239,8 @@ pub struct Tools {
     pub limit: usize,
     pub hidden: bool,
     pub inbox: Vec<Card>,
-    pub providers: Vec<Item>,
+    pub providers: Vec<Provider>,
+    pub login: Option<Box<LoginStep>>,
     pub terms: Vec<Item>,
 
     pub result: Option<&'static str>,
@@ -379,7 +409,15 @@ impl Desk {
                         "forceend" | "renameterm" => {
                             json!({"op":kind_name,"id":owner,"terminal":id,"text":text})
                         }
-                        "secret" => json!({"op":"addprovider","id":id,"text":text}),
+                        "secret" | "code" | "logintext" => {
+                            let Some(step) = &self.tools.login else {
+                                return;
+                            };
+                            if step.prompt != id {
+                                return;
+                            }
+                            json!({"op":"loginanswer","id":step.id,"prompt":id,"text":text})
+                        }
                         "answer" | "rename" => json!({"op":kind_name,"id":id,"text":text}),
                         _ => return,
                     };
@@ -476,6 +514,9 @@ impl Desk {
                 self.tools.pane = Pane::Settings;
             }
             Providers { items } => self.tools.providers = items,
+            Login { step } => {
+                self.tools.login = step;
+            }
             Terminals { id, items } if id == self.book.active => self.terminal_list(items, w, cx),
             Attached { id, terminal, name } if id == self.book.active => {
                 self.attached(terminal, name, w, cx)
@@ -555,6 +596,13 @@ impl Desk {
         }
         let preferences = matches!(action, Theme(_) | Font(_) | Zoom(_) | Motion);
         match action {
+            LoginStart(provider,method)=>self.request(json!({"op":"loginstart","id":provider,"method":method})),
+            LoginAnswer(attempt,prompt,text)=>self.request(json!({"op":"loginanswer","id":attempt,"prompt":prompt,"text":text})),
+            LoginFinish(attempt)=>self.request(json!({"op":"loginsave","id":attempt})),
+            LoginCancel(attempt)=>self.request(json!({"op":"logincancel","id":attempt})),
+            LoginLink(attempt,url)=>{
+                if self.tools.login.as_ref().is_some_and(|s|s.id==attempt&&s.status=="working"&&s.links.iter().any(|l|l.id==url)){cx.open_url(&url)}
+            }
             Go(pane) => {
                 self.sheet = Panel::None;
                 self.dock.presented=Pane::None;
@@ -577,6 +625,7 @@ impl Desk {
                     _ => {}
                 }
             }
+            Back if self.tools.pane==Pane::Providers && self.tools.login.is_some()=>self.request(json!({"op":"logincancel","id":self.tools.login.as_ref().unwrap().id})),
             Back if matches!(self.tools.pane,Pane::Patch|Pane::Revisions)=>self.tools.pane=Pane::Changes,
             Back if self.tools.pane==Pane::Agent=>self.tools.pane=Pane::History,
             Back => self.tool(
