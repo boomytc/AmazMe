@@ -56,8 +56,8 @@ fn line(
 }
 impl Desk {
     pub(super) fn toolbar(&self, p: &Palette, wide: bool, cx: &mut Context<Self>) -> Div {
-        let back = self.navigation.can(false);
-        let next = self.navigation.can(true);
+        let back = self.tools.page != Page::Coding || self.navigation.can(false);
+        let next = self.tools.forward.is_some() || self.navigation.can(true);
         let capsule = || {
             row()
                 .rounded_full()
@@ -67,8 +67,6 @@ impl Desk {
                 .border_1()
                 .border_color(color(&p.stroke))
         };
-        let result = !self.dock.folded && self.dock.tree.tabs().len() > 1;
-        let active = self.book.sessions.iter().find(|s| s.id == self.book.active);
         row()
             .h(px(self.design.metrics.bar))
             .pl(px(95.))
@@ -88,44 +86,11 @@ impl Desk {
                             .when(!next, |b| b.opacity(0.3).cursor_default().tab_stop(false)),
                     ),
             )
-            .child(
-                capsule()
-                    .child(pict("home", "首页", BRAND, Intent::New, p, cx))
-                    .child(
-                        button(
-                            "instance",
-                            "",
-                            Intent::Tool(Action::Go(Pane::Settings)),
-                            p,
-                            cx,
-                        )
-                        .aria_label("本机设置")
-                        .gap_1()
-                        .px_1()
-                        .child(div().size(px(9.)).rounded_full().bg(if self.connected {
-                            rgb(0x34c759)
-                        } else {
-                            color(&p.secondary)
-                        }))
-                        .child("default")
-                        .child(icon(DOWN, 14., &p.secondary)),
-                    ),
-            )
+            .child(capsule().child(pict("home", "首页", BRAND, Intent::Page(Page::Home), p, cx)))
             .child(
                 flex()
                     .h_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .window_control_area(gpui::WindowControlArea::Drag)
-                    .when_some(active.filter(|_| wide), |d, s| {
-                        d.child(
-                            div()
-                                .truncate()
-                                .text_color(color(&p.secondary))
-                                .child(s.name.clone()),
-                        )
-                    }),
+                    .window_control_area(gpui::WindowControlArea::Drag),
             )
             .when(!wide, |b| {
                 b.child(pict(
@@ -136,14 +101,6 @@ impl Desk {
                     p,
                     cx,
                 ))
-            })
-            .when(result, |b| {
-                b.child(
-                    button("workspace", "收起工作区", Intent::Results, p, cx).aria_expanded(true),
-                )
-            })
-            .when(self.dock.folded, |b| {
-                b.child(button("unfold", "展开工作区", Intent::Results, p, cx))
             })
     }
     pub(super) fn sidebar(&self, p: &Palette, collapsed: bool, cx: &mut Context<Self>) -> Div {
@@ -160,18 +117,12 @@ impl Desk {
             cx,
         )
         .aria_expanded(!collapsed);
-        let inbox = pict(
-            "inbox",
-            "收件箱",
-            INBOX,
-            Intent::Tool(Action::Go(Pane::Inbox)),
-            p,
-            cx,
-        )
-        .aria_selected(self.tools.pane == Pane::Inbox)
-        .when(!self.tools.inbox.is_empty(), |v| {
-            v.bg(color(&p.hover)).aria_label("有待处理请求")
-        });
+        let inbox = pict("inbox", "收件箱", INBOX, Intent::Page(Page::Inbox), p, cx)
+            .aria_selected(self.tools.page == Page::Inbox)
+            .when(!self.tools.inbox.is_empty(), |v| {
+                v.bg(color(&p.hover))
+                    .aria_label(format!("收件箱，{} 个请求待处理", self.tools.inbox.len()))
+            });
         let things = pict(
             "things",
             "显示内容",
@@ -184,11 +135,14 @@ impl Desk {
             "settings",
             "设置",
             SETTINGS,
-            Intent::Tool(Action::Go(Pane::Settings)),
+            Intent::Page(Page::Settings),
             p,
             cx,
         )
-        .aria_selected(self.tools.pane == Pane::Settings);
+        .aria_selected(matches!(
+            self.tools.page,
+            Page::Settings | Page::Providers | Page::Create
+        ));
         let base = col()
             .size_full()
             .bg(color(&p.canvas))

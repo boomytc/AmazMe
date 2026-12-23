@@ -300,8 +300,8 @@ impl Desk {
                 .unwrap_or("文件"),
             Pane::File => &doc.unwrap_or(&t.preview).name,
             Pane::Terminals | Pane::Terminal => "终端",
-            Pane::Inbox => "待处理请求",
-            Pane::Providers => "添加模型供应商",
+            Pane::Inbox => "收件箱",
+            Pane::Providers => "添加提供商",
             Pane::Settings => "设置",
             Pane::Changes => "版本变更",
             Pane::Revisions => "选择版本",
@@ -323,9 +323,19 @@ impl Desk {
                 ),
                 |b| {
                     b.child(
-                        item("back", "‹", Back, p, cx)
-                            .text_size(px(22.))
-                            .aria_label("返回"),
+                        button(
+                            "back",
+                            "‹",
+                            if t.page != Page::Coding {
+                                Intent::Navigate(false)
+                            } else {
+                                Intent::Tool(Back)
+                            },
+                            p,
+                            cx,
+                        )
+                        .text_size(px(22.))
+                        .aria_label("返回"),
                     )
                 },
             )
@@ -348,7 +358,7 @@ impl Desk {
             body = body.child(bar);
         }
         if let Some(note) = t.result
-            && pane == t.pane
+            && (pane == t.pane || t.page != Page::Coding)
         {
             body = body.child(
                 row()
@@ -838,7 +848,16 @@ impl Desk {
                             .aria_selected(t.prefs.still)
                             .when(t.prefs.still, |b| b.child("✓")),
                     )
-                    .child(item("providers", "添加模型供应商", Go(Pane::Providers), p, cx).mt_3());
+                    .child(
+                        button(
+                            "providers",
+                            "添加提供商",
+                            Intent::Page(Page::Providers),
+                            p,
+                            cx,
+                        )
+                        .mt_3(),
+                    );
                 if let Some(model) = &self.book.selected {
                     list = list.child(item(
                         "default",
@@ -1048,7 +1067,7 @@ impl Desk {
                     );
                 }
                 if t.inbox.is_empty() && self.pending.is_none() {
-                    list = list.child("暂无待处理请求")
+                    list = list.child("全部处理完毕")
                 }
             }
             Pane::None => {}

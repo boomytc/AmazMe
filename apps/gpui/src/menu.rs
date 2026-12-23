@@ -94,7 +94,7 @@ pub fn menus(cx: &mut App) {
             MenuItem::action("文件", Files),
             MenuItem::action("终端", Terminals),
             MenuItem::action("新建终端", NewTerminal),
-            MenuItem::action("工作区", Results),
+            MenuItem::action("切换分区显示", Results),
             MenuItem::action("输入消息", FocusInput),
             MenuItem::action("最小化", Minimize),
             MenuItem::action("关闭窗口", Close),

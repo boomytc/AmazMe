@@ -2,6 +2,8 @@
 mod chrome;
 #[path = "groups.rs"]
 mod groups;
+#[path = "pages.rs"]
+mod pages;
 use super::*;
 #[path = "panes.rs"]
 mod panes;
@@ -327,7 +329,7 @@ impl Desk {
                                     .text_size(px(12.))
                                     .child(button(
                                         ("result", i),
-                                        "在工作区打开",
+                                        "打开产物",
                                         Intent::Show(page),
                                         p,
                                         cx,
@@ -430,7 +432,14 @@ impl Desk {
         let Some(s) = self.book.current() else {
             return col();
         };
-        let Some(page) = &s.page else { return col() };
+        let Some(page) = &s.page else {
+            return col()
+                .size_full()
+                .justify_center()
+                .items_center()
+                .text_color(color(&p.secondary))
+                .child("暂无产物");
+        };
         let bar = row()
             .w_full()
             .gap_1()
@@ -494,6 +503,7 @@ impl Render for Desk {
         let dt = now - self.last;
         self.last = now;
         let reduced = self.tools.prefs.still || self.editor.reduced();
+        let coding = self.tools.page == Page::Coding;
         let search = self.tools.pane == Pane::Search;
         let results = !self.dock.folded && self.dock.tree.split();
         let history = self.sheet == Panel::History;
@@ -530,7 +540,7 @@ impl Render for Desk {
             h: f32::from(w.viewport_size().height) - self.design.metrics.bar,
         };
         self.dock.arrange(bounds, narrow, self.slide.amount);
-        if !search {
+        if coding && !search {
             self.hydrate_tab()
         }
         let p = self.design.palette(matches!(
@@ -539,20 +549,22 @@ impl Render for Desk {
         ));
         let active = self.book.current();
         let empty = active.is_none_or(|s| s.rows.is_empty() && !s.busy && s.fragment.is_empty());
-        let file_field = self.dock.visible(Tab::Files);
+        let file_field = coding && self.dock.visible(Tab::Files);
         if file_field && !search && self.tools.searching {
             self.surface.search("搜索文件", &self.tools.file_query);
         }
         self.tools.searching = search;
-        let terminal = self
-            .consoles
-            .keys()
-            .any(|key| self.dock.visible(Tab::Console(*key)))
+        let terminal = coding
+            && self
+                .consoles
+                .keys()
+                .any(|key| self.dock.visible(Tab::Console(*key)))
             && !search;
         let exposed = (search || file_field) && (wide || !history);
         let panel = usize::from_str_radix(&p.panel, 16).unwrap();
         let background = usize::from_str_radix(&p.hover, 16).unwrap();
-        let composer = !search && (self.dock.visible(Tab::Chat) || self.dock.visible(Tab::Result));
+        let composer =
+            coding && !search && (self.dock.visible(Tab::Chat) || self.dock.visible(Tab::Result));
         if self.surfaces != Some((composer, exposed, terminal, panel, background)) {
             if !composer && !exposed && !terminal && self.sheet == Panel::None {
                 w.focus(&self.keys, cx)
@@ -658,8 +670,8 @@ impl Render for Desk {
         } else if self.book.models.is_empty() {
             main = main.child(row().justify_center().child(button(
                 "add-provider",
-                "添加模型供应商",
-                Intent::Tool(Action::Go(Pane::Providers)),
+                "添加提供商",
+                Intent::Page(Page::Providers),
                 p,
                 cx,
             )));
@@ -731,6 +743,8 @@ impl Render for Desk {
         }
         if !wide && history {
             body = body.child(main)
+        } else if !search && !coding {
+            body = body.child(self.global_page(bounds.w, p, cx))
         } else if !search {
             body = self.panes(body, main, p, cx)
         }
@@ -787,7 +801,7 @@ impl Render for Desk {
                 this.act(Intent::Tool(Action::Go(Pane::Home)), w, cx)
             }))
             .on_action(cx.listener(|this, _: &Settings, w, cx| {
-                this.act(Intent::Tool(Action::Go(Pane::Settings)), w, cx)
+                this.act(Intent::Page(Page::Settings), w, cx)
             }))
             .on_action(cx.listener(|this, _: &Find, w, cx| {
                 this.act(Intent::Tool(Action::Go(Pane::Search)), w, cx)

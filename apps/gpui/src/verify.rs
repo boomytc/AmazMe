@@ -397,10 +397,17 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
             desk.surface.submit();
         }
         30 => require(
-            desk.tools.pane == Pane::Settings,
-            "keyboard command menu selection",
+            desk.tools.page == Page::Settings && !desk.dock.tree.has(Tab::Settings),
+            "settings command leaves session tabs intact",
         ),
         31 => {
+            desk.act(Intent::Page(Page::Settings), w, cx);
+            require(
+                desk.tools.page == Page::Coding,
+                "settings toggle restores coding",
+            );
+            desk.tool(Action::Go(Pane::Settings), w, cx);
+            desk.sync_layout(true);
             desk.edit_layout(Edit::CloseGroup(Tab::Settings, false), w, cx);
             desk.edit_layout(Edit::Open(Tab::Settings, Pane::Inbox), w, cx);
         }

@@ -46,8 +46,19 @@ enum Panel {
     Thinking,
     Projects,
 }
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+enum Page {
+    #[default]
+    Coding,
+    Home,
+    Inbox,
+    Settings,
+    Create,
+    Providers,
+}
 #[derive(Clone)]
 enum Intent {
+    Page(Page),
     Layout(Edit),
     Tool(Action),
     Navigate(bool),
@@ -563,6 +574,35 @@ impl Desk {
             self.option_scroll.scroll_to_item(index);
         }
     }
+    fn visit(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.page != page {
+            self.drop_login();
+            self.tools.form = None;
+            self.tools.result = None;
+        }
+        self.cancel_drag();
+        self.sheet = Panel::None;
+        self.tools.page = page;
+        if self.tools.pane == Pane::Search {
+            self.tools.pane = self.dock.page(self.dock.tree.focus);
+        }
+        if page == Page::Coding {
+            self.tools.previous.clear();
+            if self.dock.folded {
+                self.focus(w, cx)
+            } else {
+                self.select_tab(self.dock.tree.focus, w, cx)
+            }
+        } else {
+            w.focus(&self.keys, cx);
+            match page {
+                Page::Inbox => self.request(json!({"op":"inbox"})),
+                Page::Providers => self.request(json!({"op":"providers"})),
+                _ => {}
+            }
+        }
+        cx.notify()
+    }
     fn act(&mut self, intent: Intent, w: &mut Window, cx: &mut Context<Self>) {
         if self.editor.marked()
             || (self.surface.focused() && self.surface.marked())
@@ -574,7 +614,52 @@ impl Desk {
             return;
         }
         let id = self.book.active.clone();
+        let page = self.tools.page;
+        if matches!(
+            intent,
+            Intent::Open(_)
+                | Intent::Project(_)
+                | Intent::New
+                | Intent::Focus
+                | Intent::Show(_)
+                | Intent::Results
+                | Intent::Create
+                | Intent::Tool(
+                    Action::Go(
+                        Pane::Files | Pane::Terminals | Pane::Changes | Pane::History | Pane::Home
+                    ) | Action::Term(..)
+                        | Action::Jump(_)
+                )
+        ) {
+            self.tools.forward = None;
+            if page != Page::Coding {
+                self.visit(Page::Coding, w, cx);
+            }
+        }
         match intent {
+            Intent::Page(target) => {
+                self.tools.forward = None;
+                if target == page && matches!(target, Page::Inbox | Page::Settings) {
+                    self.visit(Page::Coding, w, cx)
+                } else if target != page {
+                    self.tools.previous.push(page);
+                    self.visit(target, w, cx)
+                }
+            }
+            Intent::Navigate(true) if self.tools.forward.is_some() => {
+                let next = self.tools.forward.take().unwrap();
+                self.tools.previous.push(page);
+                self.visit(next, w, cx)
+            }
+            Intent::Close | Intent::Navigate(false)
+                if page != Page::Coding
+                    && self.sheet == Panel::None
+                    && self.tools.pane != Pane::Search =>
+            {
+                self.tools.forward = Some(page);
+                let target = self.tools.previous.pop().unwrap_or_default();
+                self.visit(target, w, cx)
+            }
             Intent::Layout(edit) => self.edit_layout(edit, w, cx),
             Intent::Close if self.dock.drag.is_some() || self.dock.menu.is_some() => {
                 self.edit_layout(Edit::Cancel, w, cx)

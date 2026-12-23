@@ -3,6 +3,8 @@ use amazme_gpui::layout::*;
 use std::collections::HashMap;
 #[derive(Clone)]
 pub enum Edit {
+    Artifacts,
+    NewItem,
     Select(Tab),
     Close(Tab),
     Keep(Tab),
@@ -244,12 +246,16 @@ impl Desk {
         let key = self.book.key();
         if self.dock.key != key || self.resume.is_some() && !self.dock.init {
             self.save_layout();
-            let tree = self
+            let mut tree = self
                 .resume
                 .as_ref()
                 .and_then(|s| s.layouts.get(&key))
                 .cloned()
                 .unwrap_or_default();
+            // Older builds persisted global destinations in individual session layouts.
+            for tab in [Tab::Inbox, Tab::Settings] {
+                tree.close(tab)
+            }
             self.dock = Dock {
                 key,
                 reload: tree.tabs(),
@@ -438,6 +444,22 @@ impl Desk {
         use Edit::*;
         self.dock.menu = None;
         match edit {
+            NewItem => self.act(Intent::Page(Page::Create), w, cx),
+            Artifacts => {
+                if !self.dock.tree.has(Tab::Result) {
+                    let page = self.book.edit();
+                    if let Some(result) = page
+                        .page
+                        .clone()
+                        .or_else(|| page.rows.iter().rev().find_map(|r| r.page(true)))
+                    {
+                        page.show(result)
+                    }
+                    self.dock.show(Tab::Result, self.split.ratio);
+                }
+                self.dock.folded = false;
+                self.select_tab(Tab::Result, w, cx);
+            }
             Select(t) => self.select_tab(t, w, cx),
             Close(t) => {
                 self.close_tab(t);

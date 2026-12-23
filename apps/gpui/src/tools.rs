@@ -260,6 +260,9 @@ pub struct TermRow {
 }
 #[derive(Default)]
 pub struct Tools {
+    pub page: Page,
+    pub previous: Vec<Page>,
+    pub forward: Option<Page>,
     pub pane: Pane,
     pub changes: Changes,
     pub history: Branches,
@@ -348,12 +351,9 @@ impl Desk {
         let mut commands = vec![
             ("新建会话".into(), Intent::New),
             ("文件".into(), Intent::Tool(Action::Go(Pane::Files))),
-            ("设置".into(), Intent::Tool(Action::Go(Pane::Settings))),
-            ("收件箱".into(), Intent::Tool(Action::Go(Pane::Inbox))),
-            (
-                "添加模型供应商".into(),
-                Intent::Tool(Action::Go(Pane::Providers)),
-            ),
+            ("设置".into(), Intent::Page(Page::Settings)),
+            ("收件箱".into(), Intent::Page(Page::Inbox)),
+            ("添加提供商".into(), Intent::Page(Page::Providers)),
         ];
         if !self.book.active.is_empty() {
             commands.extend([
@@ -608,18 +608,28 @@ impl Desk {
             }
             Inboxerror => self.error = Some("无法刷新请求"),
             Saved => {
+                if self.tools.page == Page::Providers {
+                    self.visit(Page::Settings, w, cx)
+                } else if self.tools.page == Page::Coding {
+                    self.tools.pane = Pane::Settings;
+                }
                 self.tools.result = Some("已保存");
-                self.tools.pane = Pane::Settings;
             }
             Providers { items } => self.tools.providers = items,
             Login { step } => {
                 self.tools.login = step;
                 if self.tools.login.as_ref().is_some_and(|s| {
-                    !self.dock.tree.has(if s.request.is_empty() {
-                        Tab::Settings
-                    } else {
-                        Tab::Inbox
-                    })
+                    self.tools.page
+                        != if s.request.is_empty() {
+                            Page::Providers
+                        } else {
+                            Page::Inbox
+                        }
+                        && !self.dock.tree.has(if s.request.is_empty() {
+                            Tab::Settings
+                        } else {
+                            Tab::Inbox
+                        })
                 }) {
                     self.drop_login();
                 }
@@ -834,6 +844,7 @@ self.select_tab(self.dock.tree.focus,w,cx)
             DefaultModel => self
                 .request(json!({"op":"default","id":self.book.parent,"model":self.book.selected})),
             Compact => self.request(json!({"op":"compact","id":id})),
+            Refresh if self.tools.page==Page::Inbox=> self.request(json!({"op":"inbox"})),
             Refresh => self.tool(Go(self.tools.pane), w, cx),
             Export=>self.request(json!({"op":"export","id":id})),
             Inspect(op,target)=>self.request(json!({"op":op,"id":id,"text":target})),

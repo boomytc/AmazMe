@@ -114,18 +114,20 @@ impl Desk {
                 .px_0(),
             )
             .child(flex())
-            .child(
-                button(
-                    ("more-tabs", index),
-                    "…",
-                    Intent::Layout(Edit::Menu(g.active, false)),
-                    p,
-                    cx,
+            .when(g.tabs.len() > 1 || g.active != Tab::Chat, |b| {
+                b.child(
+                    button(
+                        ("more-tabs", index),
+                        "…",
+                        Intent::Layout(Edit::Menu(g.active, false)),
+                        p,
+                        cx,
+                    )
+                    .aria_label("标签页操作")
+                    .w(px(30.))
+                    .px_0(),
                 )
-                .aria_label("标签页操作")
-                .w(px(30.))
-                .px_0(),
-            )
+            })
     }
     fn tab_menu(
         &self,
@@ -137,13 +139,13 @@ impl Desk {
     ) -> Div {
         let mut entries: Vec<(String, Edit)> = vec![];
         if add {
+            if !self.book.active.is_empty() {
+                entries.push(("产物".into(), Edit::Artifacts));
+            }
             for (title, pane) in [
                 ("文件", Pane::Files),
                 ("终端", Pane::Terminals),
-                ("版本变更", Pane::Changes),
-                ("对话分支", Pane::History),
-                ("设置", Pane::Settings),
-                ("收件箱", Pane::Inbox),
+                ("更改", Pane::Changes),
             ] {
                 if self.book.active.is_empty()
                     && matches!(pane, Pane::Terminals | Pane::Changes | Pane::History)
@@ -152,6 +154,16 @@ impl Desk {
                 }
                 entries.push((title.into(), Edit::Open(tab, pane)));
             }
+            for t in self
+                .dock
+                .tree
+                .tabs()
+                .into_iter()
+                .filter(|t| matches!(t, Tab::Document(_)) && *t != tab)
+            {
+                entries.push((self.tab_title(t), Edit::Select(t)))
+            }
+            entries.push(("新建…".into(), Edit::NewItem));
         } else {
             for &item in &group.tabs {
                 entries.push((self.tab_title(item), Edit::Select(item)))
@@ -172,7 +184,7 @@ impl Desk {
                 ))
             }
             if tab != Tab::Chat {
-                entries.push(("关闭标签页".into(), Edit::Close(tab)))
+                entries.push(("关闭".into(), Edit::Close(tab)))
             }
             if group.tabs.len() > 1 && !group.tabs.contains(&Tab::Chat) {
                 entries.push(("关闭全部标签页".into(), Edit::CloseAll(tab)))
@@ -216,7 +228,11 @@ impl Desk {
         }
         placed(
             Rect {
-                x: (r.x + r.w - 202.).max(r.x),
+                x: if add {
+                    r.x + (group.tabs.len() as f32 * group.slot()).min((r.w - 202.).max(0.))
+                } else {
+                    (r.x + r.w - 202.).max(r.x)
+                },
                 y: r.y + BAR,
                 w: 200.,
                 h,

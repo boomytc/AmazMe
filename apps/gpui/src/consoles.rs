@@ -43,7 +43,9 @@ impl Desk {
     ) {
         // A late response may create a job, but it must never move input away from another tab.
         if let Some(from) = self.tools.opening.take()
-            && (from != self.console_origin() || self.sheet != Panel::None)
+            && (self.tools.page != Page::Coding
+                || from != self.console_origin()
+                || self.sheet != Panel::None)
         {
             if !self.tools.terms.iter().any(|row| row.id == id) {
                 self.tools.terms.push(tools::TermRow {
@@ -179,7 +181,10 @@ impl Desk {
         let Some(t) = self.consoles.get(&k) else {
             return;
         };
-        if !self.dock.visible(Tab::Console(k)) || self.tools.pane == Pane::Search {
+        if self.tools.page != Page::Coding
+            || !self.dock.visible(Tab::Console(k))
+            || self.tools.pane == Pane::Search
+        {
             return;
         }
         let kind = code % 32;
