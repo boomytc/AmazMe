@@ -1,0 +1,14 @@
+{
+	"name": "@amazme/desktop",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"test": "node --conditions=source --test test/*.test.mjs",
+		"build": "node build.mjs",
+		"check": "biome check --error-on-warnings . && tsc -p ."
+	},
+	"devDependencies": {
+		"electron": "45.8.2"
+	}
+}

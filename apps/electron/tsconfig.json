@@ -1,0 +1,4 @@
+{
+	"extends": "../roam/tsconfig.json",
+	"include": ["*.ts", "../roam/src/api/v1/web/css.d.ts"]
+}

@@ -12,13 +12,13 @@
 		"build:packages": "cd packages/telemetry && npm run build && cd ../schema && npm run build && cd ../codemode && npm run build && cd ../mcp && npm run build && cd ../chord && npm run build && cd ../ai && npm run build:offline && cd ../durable && npm run build && cd ../env && npm run build",
 		"build": "npm run build:packages && npm --prefix apps/roam run build",
 		"build:offline": "npm run build:packages && npm --prefix apps/roam run build",
-		"check": "node scripts/biome-check.mjs && tsc --noEmit && npm --prefix apps/roam run check",
+		"check": "node scripts/biome-check.mjs && tsc --noEmit && npm --prefix apps/roam run check && npm --prefix apps/electron run check",
 		"check:roam": "npm --prefix apps/roam run check",
 		"format": "node scripts/biome-check.mjs --write && npm --prefix apps/roam run format",
 		"generate:models": "npm --prefix packages/ai run generate-models",
 		"hydrate:model-data": "npm --prefix packages/ai run hydrate-model-data",
 		"check:model-data": "npm --prefix packages/ai run check:model-data",
-		"test": "npm --prefix apps/roam test",
+		"test": "npm --prefix apps/roam test && npm --prefix apps/electron test",
 		"test:roam": "npm --prefix apps/roam test"
 	},
 	"devDependencies": {
