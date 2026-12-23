@@ -500,11 +500,13 @@ export type EntryRendererProps<D extends JsonValue> = {
 };
 
 /** One entry kind's renderer, as `EntryRenderers` keeps it. */
-export type EntryRendererEntry = {
+export type EntryRendererEntry<D extends JsonValue = JsonValue> = {
 	/** Completed detail entries covered by this side view at compact transcript levels. */
 	readonly summarizes?: string;
+	/** Only the latest entry for a key is shown. Pending entries follow the live tail until settled. */
+	readonly placement?: (data: D) => { key: string; pending: boolean };
 	readonly kind: string;
-	readonly component: ComponentType<EntryRendererProps<JsonValue>>;
+	readonly component: ComponentType<EntryRendererProps<D>>;
 };
 
 /** Every entry kind's renderer, by kind (the first by plugin name wins a kind; a second is reported). */
@@ -520,13 +522,12 @@ export function entryRenderer<D extends JsonValue>(
 	self: FacetSelf,
 	entry: Entry<D>,
 	Render: ComponentType<EntryRendererProps<D>>,
-	options?: Pick<EntryRendererEntry, "summarizes">,
+	options?: Pick<EntryRendererEntry<D>, "summarizes" | "placement">,
 ): void {
 	// A renderer is picked by its entry's kind, which types its data (Durable's `defineEntry<D>`): the registry keeps
 	// it erased.
-	collect(self, EntryRenderers, [
-		{ ...options, kind: entry.kind, component: Render as EntryRendererEntry["component"] },
-	]);
+	const registration: EntryRendererEntry<D> = { ...options, kind: entry.kind, component: Render };
+	collect(self, EntryRenderers, [registration as EntryRendererEntry]);
 }
 
 /** A tool call's state: live from Durable's slots, then from its result entry. */

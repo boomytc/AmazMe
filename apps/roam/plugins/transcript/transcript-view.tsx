@@ -34,7 +34,7 @@ import { Arrivals } from "./arrivals.ts";
 import { type Standalone, standaloneTools } from "./cards.ts";
 import column from "./column.module.css";
 import { InColumn } from "./column.tsx";
-import { sharedRows } from "./committed-rows.ts";
+import { presentEntries, sharedRows } from "./committed-rows.ts";
 import {
 	EntryRenderers,
 	type Quote,
@@ -373,21 +373,30 @@ function Conversation(
 	const standalone = useMemo(() => standaloneTools(cards), [cards]);
 	const [detail] = usePreference(DetailLevel);
 	// Shared with the steps view at the same level: one build per commit.
-	const side = useSessionSide();
+	const busy = useSyncExternalStore(useSliceSubscribe(model.live, "busy"), () => model.live.get("busy"));
+	const side = useSessionSide() !== undefined;
 	const renderers = useRegistry(EntryRenderers);
 	const summaries = useMemo(
-		() => new Set(Array.from(renderers?.values() ?? [], (r) => r.value.summarizes).filter(Boolean)),
-		[renderers],
+		() =>
+			new Set(
+				side && detail <= 2
+					? Array.from(renderers?.values() ?? [], (r) => r.value.summarizes).filter((kind) => kind !== undefined)
+					: [],
+			),
+		[side, detail, renderers],
 	);
-	const compact = side !== undefined && detail <= 2 && summaries.size > 0;
-	const committed = useMemo(() => {
-		const rows = sharedRows(model, items, cards, session, detail, revealEntry);
-		// The side view already shows these reports. Filter before virtual layout so they leave no blank rows.
-		if (!compact) return rows;
-		const duplicate = (row: (typeof rows)[number]) =>
-			row.kind === "entry" && summaries.has(row.entry.kind) && row.entry.id !== revealEntry;
-		return rows.some(duplicate) ? rows.filter((row) => !duplicate(row)) : rows;
-	}, [model, items, cards, session, detail, revealEntry, compact, summaries]);
+	const { committed, following, progress, active } = useMemo(
+		() =>
+			presentEntries(
+				sharedRows(model, items, cards, session, detail, revealEntry),
+				renderers,
+				summaries,
+				revealEntry,
+				side,
+				busy,
+			),
+		[model, items, cards, session, detail, revealEntry, renderers, summaries, side, busy],
+	);
 	const revealRow = useMemo(() => {
 		if (revealEntry === undefined) return undefined;
 		const row = committed.find((row) => messageEntry(row) === revealEntry);
@@ -435,7 +444,6 @@ function Conversation(
 	const last = committed.at(-1)!;
 	const tail = useTail(model.live, keys, last, standalone, detail);
 	useArrivals(model, session, committed, cards);
-	const busy = useSyncExternalStore(useSliceSubscribe(model.live, "busy"), () => model.live.get("busy"));
 	// Whether the streaming answer has words: a boolean, so a token renders nothing here.
 	const answering = useSyncExternalStore(useSliceSubscribe(model.live, "answer"), () => {
 		const answer = model.live.get("answer");
@@ -452,8 +460,8 @@ function Conversation(
 			tail.length === 0 && current === line
 				? committed
 				: [...committed.slice(0, index), current, ...committed.slice(index + 1), ...tail];
-		return handed.length === 0 ? shown : [...shown, ...handed.map(handedRow)];
-	}, [committed, index, line, current, tail, handed]);
+		return handed.length === 0 && !following.length ? shown : [...shown, ...handed.map(handedRow), ...following];
+	}, [committed, index, line, current, tail, handed, following]);
 	// The host's callbacks, read when used (an answer shown, a press): a new function each render of the host re-renders
 	// no row. Written after each commit: a render React drops never reaches them.
 	const host = useRef(props);
@@ -511,7 +519,16 @@ function Conversation(
 	const mentions = useKnownMentions(session, conversation, items);
 	// One per shown conversation: `Conversation` is keyed by it.
 	const [paths] = useState(() => new PathMentions());
-	const renderRow = useCallback((row: AnyRow, visit: object | undefined) => <RowView row={row} expand={visit} />, []);
+	const renderRow = useCallback(
+		(row: AnyRow, visit: object | undefined) => (
+			<RowView
+				row={row}
+				expand={visit}
+				progress={row.kind === "streaming" ? active : (progress?.has(row.key) ?? false)}
+			/>
+		),
+		[active, progress],
+	);
 	const { overlap } = useAction(props.feed);
 	const onEarlier = useCallback(() => model.loadEarlier(overlap), [model, overlap]);
 	const restoreAnchor = useCallback(

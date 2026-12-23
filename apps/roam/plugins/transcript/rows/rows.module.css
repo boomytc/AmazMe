@@ -235,6 +235,14 @@
 	tab-size: 2;
 }
 
+.answer[data-transcript-progress] [data-transcript-markdown] :is(p, li) {
+	line-height: 1.45;
+}
+
+.answer[data-transcript-progress] [data-transcript-markdown] :is(p, ol, ul) + :is(p, ol, ul) {
+	margin-block-start: 6px;
+}
+
 .answer :is(th, td) {
 	overflow-wrap: normal;
 }
@@ -255,6 +263,13 @@
 
 .alone [data-transcript-markdown] > :first-child {
 	padding-block-start: calc((var(--semantic-dimension-size-large) - 1lh) / 2);
+}
+
+.alone[data-transcript-progress] {
+	min-block-size: 24px;
+}
+.alone[data-transcript-progress] [data-transcript-markdown] > :first-child {
+	padding-block-start: 0;
 }
 
 /* Arriving while its line was on screen, it fades in over a copy of the line fading out (`Handover`). */

@@ -3,9 +3,10 @@
 
 import type { EntryId } from "@earendil-works/pi-durable";
 import type { SessionId, TableItem } from "@earendil-works/pi-roam/v1";
+import { inputAuthor } from "@earendil-works/pi-roam/v1/harness";
 import type { TranscriptItem } from "@earendil-works/pi-roam/v1/web";
 import { resultPlacement, standaloneTools } from "./cards.ts";
-import type { ToolCardEntry } from "./contract.web.ts";
+import type { EntryRendererEntry, ToolCardEntry } from "./contract.web.ts";
 import type { ConversationModel } from "./conversation-model.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
 import { RowCache } from "./row-cache.ts";
@@ -87,4 +88,68 @@ export function sharedRows(
 /** Whether `kept` (a build's cards, held weakly) is `cards`: none both, or the same map, not collected since. */
 function sameCards(kept: Built["cards"], cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined): boolean {
 	return cards === undefined ? kept === undefined : kept?.deref() === cards;
+}
+
+/** Present a plugin's progress and closing entries as one link. Keep the shared rows intact:
+ * the steps view and the run's streaming handover rely on the original turn boundaries. */
+export function presentEntries(
+	rows: readonly Row[],
+	renderers: ReadonlyMap<string, TableItem<EntryRendererEntry>> | undefined,
+	summaries: ReadonlySet<string>,
+	reveal: EntryId | undefined,
+	side: boolean,
+	busy = false,
+) {
+	const following: Row[] = [];
+	const hidden = new Set<Row>();
+	const progress = new Set<string>();
+	const open = new Map<string, { link: Extract<Row, { kind: "entry" }>; start: number }>();
+	let awaitingSummary: number | undefined;
+	if (renderers?.size) {
+		for (const [index, row] of rows.entries()) {
+			if (row.kind === "gap" || row.kind === "user" || (row.kind === "answer" && row.final))
+				awaitingSummary = undefined;
+			if (row.kind === "answer" && open.size) progress.add(row.key);
+			if (row.kind !== "entry") continue;
+			const { kind, id, data } = row.entry;
+			if (summaries.has(kind) && id !== reveal) hidden.add(row);
+			const placement = renderers.get(kind)?.value.placement?.(data ?? null);
+			if (!placement) continue;
+			const key = `${kind}:${placement.key}`;
+			const prior = open.get(key);
+			if (prior) {
+				// A deep link must retain its scroll target without rendering a second copy.
+				hidden.add(prior.link.entry.id === reveal ? row : prior.link);
+				open.delete(key);
+				if (busy && !placement.pending) awaitingSummary = prior.start;
+			}
+			if (placement.pending) open.set(key, { link: row, start: index });
+		}
+	}
+	for (const { link } of open.values()) {
+		if (side && link.entry.id !== reveal) {
+			following.push(link);
+			hidden.add(link);
+		}
+	}
+	// The closing marker can arrive while the final answer is still streaming.
+	// Don't restore actions on the prompt until that answer or the end of the run.
+	const start = open.values().next().value?.start ?? awaitingSummary;
+	if (start !== undefined) {
+		for (let i = rows.length - 1; i >= 0; i--) {
+			const row = rows[i]!;
+			if (row.kind === "gap" && i < start) break;
+			if (row.kind === "user" && inputAuthor(row.entry)?.kind === "person") {
+				progress.add(row.key);
+				if (i < start) break;
+			}
+			if (i < start && row.kind === "answer" && row.final) break;
+		}
+	}
+	return {
+		committed: hidden.size ? rows.filter((row) => !hidden.has(row)) : rows,
+		following,
+		progress: progress.size ? progress : undefined,
+		active: open.size > 0,
+	};
 }

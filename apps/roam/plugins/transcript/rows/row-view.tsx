@@ -22,8 +22,10 @@ import { UserRow } from "./user-row.tsx";
 export const RowView = memo(function RowView({
 	row,
 	expand,
+	progress = false,
 }: {
 	readonly row: AnyRow;
+	readonly progress?: boolean;
 	readonly expand?: object | undefined;
 }) {
 	switch (row.kind) {
@@ -32,10 +34,10 @@ export const RowView = memo(function RowView({
 		case "gap":
 			return <GapRow gap={row.gap} />;
 		case "user":
-			return <UserRow entry={row.entry} expand={expand} />;
+			return <UserRow progress={progress} entry={row.entry} expand={expand} />;
 		case "answer":
 		case "streaming":
-			return <AnswerRow row={row} />;
+			return <AnswerRow progress={progress} row={row} />;
 		case "activity":
 			return (
 				<ActivityRow line={row.key} steps={row.steps} state={row.state} after={false} answeredAt={row.answeredAt} />

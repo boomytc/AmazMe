@@ -26,7 +26,15 @@ import { TranscriptCopy } from "./transcript-actions.tsx";
  * A user entry's message: an input entry's by its author, a `pi.user` as Durable's own, a chat message (chat mode) by its
  * person, marked as said to the people here.
  */
-export function UserRow({ entry, expand }: { readonly entry: EntryRecord; readonly expand?: object | undefined }) {
+export function UserRow({
+	entry,
+	expand,
+	progress = false,
+}: {
+	readonly progress?: boolean;
+	readonly entry: EntryRecord;
+	readonly expand?: object | undefined;
+}) {
 	const senders = use(SendersContext);
 	const labels = useMessageLabels();
 	const { author, content, mentions } = saidOf(entry, entry.model?.[0]?.content);
@@ -34,6 +42,7 @@ export function UserRow({ entry, expand }: { readonly entry: EntryRecord; readon
 	return (
 		<UserMessage
 			expand={expand}
+			progress={progress}
 			footer={entry.kind === ChatEntry.kind ? labels.chat : undefined}
 			sender={sender}
 			text={textOf(content)}
@@ -72,6 +81,7 @@ export function UserMessage(props: {
 	readonly images?: ReactNode;
 	readonly sentAt?: EpochMs | undefined;
 	readonly pending?: boolean;
+	readonly progress?: boolean;
 	readonly footer?: string | undefined;
 	/** A note in the bubble where a sent message's time goes (a queued run's "Queued (steer)"). */
 	readonly note?: string | undefined;
@@ -107,7 +117,7 @@ export function UserMessage(props: {
 		[expand],
 	);
 	const own = sender.kind === "reader";
-	const copy = !props.pending && (own || sender.kind === "person") && props.text !== "";
+	const copy = !props.progress && !props.pending && (own || sender.kind === "person") && props.text !== "";
 	const hasActions = copy || actions !== undefined;
 	// Trust boundary: a stored entry may lack its time, and an invalid date throws in `toISOString`.
 	const sent = props.sentAt === undefined || !Number.isFinite(props.sentAt) ? undefined : time(props.sentAt);
@@ -164,6 +174,7 @@ export function UserMessage(props: {
 			aria-roledescription={labels.role}
 			time={sent?.label}
 			pending={props.pending}
+			data-transcript-progress={props.progress || undefined}
 			data-transcript-user={own ? "own" : sender.kind}
 		>
 			<Message.Bubble className={styles.bubble}>{content}</Message.Bubble>

@@ -65,7 +65,7 @@ export function mountOverlay(label: string, hint: string): () => void {
 				(scope?.getAttribute("data-transcript-session") ?? scope?.getAttribute("data-coding-session")) !==
 					String(session) ||
 				row?.closest("[data-transcript]")?.getAttribute("data-transcript") !== String(conversation) ||
-				bubble.matches("[data-pending]") ||
+				bubble.matches("[data-pending],[data-transcript-progress]") ||
 				bubble.querySelector("[data-transcript-action],[data-transcript-note]")
 			) {
 				clearBar(bubble);
@@ -125,7 +125,10 @@ export function mountOverlay(label: string, hint: string): () => void {
 				!composer.hasAttribute("data-popup-open")
 			) {
 				const latest = st.snapshot?.turns.at(-1);
-				if (latest) {
+				if (
+					latest &&
+					!views[0]?.querySelector(`[data-row-key="e:${latest.userEntryId}"] [data-transcript-progress]`)
+				) {
 					e.preventDefault();
 					openRewindDialog({ kind: "edit", turn: latest });
 				}
@@ -145,7 +148,7 @@ export function mountOverlay(label: string, hint: string): () => void {
 	};
 
 	const observer = new MutationObserver(scheduleSync);
-	observer.observe(document.body, { childList: true, subtree: true });
+	observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ["data-transcript-progress"] });
 	const unsub = subscribeRewind(scheduleSync);
 	sync();
 

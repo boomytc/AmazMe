@@ -26,7 +26,7 @@ import { ActionTip, keepFocus, TranscriptCopy } from "./transcript-actions.tsx";
  * live slice); `alone`, the key of the run's line it stands in place of. A committed answer that mounts so is written
  * in only when it came while the transcript showed (its reveal kept since).
  */
-export function AnswerRow({ row }: { readonly row: AnswerRowOf }) {
+export function AnswerRow({ row, progress = false }: { readonly row: AnswerRowOf; readonly progress?: boolean }) {
 	const partial = useStreamingAnswer(row);
 	const { shown, quote, reveals } = useTranscript();
 	// SAFETY: a committed answer's entry holds its assistant message; the live answer is the JSON form of one.
@@ -45,7 +45,8 @@ export function AnswerRow({ row }: { readonly row: AnswerRowOf }) {
 			text={text}
 			writing={!committed}
 			answeredAt={answerTime(message.timestamp)}
-			final={committed && row.final}
+			final={committed && row.final && !progress}
+			progress={progress}
 			reveal={reveal}
 			alone={row.alone}
 			onQuote={!committed || quote === undefined ? undefined : () => quote({ kind: "answer", key, markdown: text })}
@@ -77,6 +78,7 @@ function Answer(props: {
 	readonly writing: boolean;
 	readonly answeredAt: EpochMs;
 	readonly final: boolean;
+	readonly progress: boolean;
 	readonly reveal: Reveal | undefined;
 	readonly alone: string | undefined;
 	/** Quotes the answer into the host's composer (a finished answer's footer action). */
@@ -102,6 +104,7 @@ function Answer(props: {
 		<article
 			ref={root}
 			className={alone === undefined ? styles.answer : `${styles.answer} ${styles.alone}`}
+			data-transcript-progress={props.progress || undefined}
 			data-transcript-answer={props.final ? "final" : "note"}
 			data-transcript-alone={alone === undefined ? undefined : ""}
 			data-handover={handover === undefined ? undefined : ""}

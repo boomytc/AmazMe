@@ -8,11 +8,13 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import type { TableItem } from "@earendil-works/pi-roam/v1";
 import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
 import { CODEMODE_TOOL, type Standalone } from "../cards.ts";
-import type { NestedCall } from "../contract.web.ts";
+import { presentEntries } from "../committed-rows.ts";
+import type { EntryRendererEntry, NestedCall } from "../contract.web.ts";
 import { RowIndex } from "../list/row-index.ts";
 import { RowCache } from "../row-cache.ts";
 import {
@@ -894,3 +896,63 @@ const STOPPED = {
 	entry: { model: [{ timestamp: 4 }] },
 	marks: "stopped",
 } as unknown as Row;
+
+describe("plugin entries that follow a turn", () => {
+	const kind = "example.task";
+	const renderers = new Map([
+		[
+			kind,
+			{
+				plugin: "example",
+				value: {
+					kind,
+					component: () => null,
+					placement: (data) => {
+						assert.ok(data && typeof data === "object" && "id" in data);
+						return { key: String(data.id), pending: data.pending === true };
+					},
+				},
+			} as TableItem<EntryRendererEntry>,
+		],
+	]);
+	const prompt = () =>
+		entry(
+			INPUT_ENTRY,
+			{ role: "user", content: [{ type: "text", text: "start" }], timestamp: id },
+			{ author: { kind: "person" } },
+		);
+	const output = () => assistant([{ type: "text", text: "Update" }]);
+	function fixture() {
+		const start = entry(kind, undefined, { id: 1, pending: true });
+		const items = [prompt(), output(), prompt(), start, output(), entry(kind, undefined, { id: 1 }), output()];
+		return committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2);
+	}
+	it("leaves completed turns and the shared cache intact while a link follows progress", () => {
+		const rows = fixture();
+		const active = presentEntries(rows.slice(0, 6), renderers, new Set(), undefined, true);
+		assert.deepEqual(active.following, [rows[4]]);
+		assert.deepEqual(active.progress, new Set([rows[3]!.key, rows[5]!.key]));
+		assert.deepEqual(kinds(active.committed), ["edge", "user", "answer", "user", "answer"]);
+		const settling = presentEntries(rows.slice(0, 7), renderers, new Set(), undefined, true, true);
+		assert.deepEqual(settling.progress, active.progress);
+		assert.equal(settling.active, false);
+		const closed = presentEntries(rows, renderers, new Set(), undefined, true, true);
+		assert.equal(closed.active, false);
+		assert.deepEqual(closed.progress, new Set([rows[5]!.key]));
+		assert.deepEqual(closed.following, []);
+		assert.deepEqual(closed.committed.slice(-2), [rows[6], rows[7]]);
+		assert.equal(rows.length, 8);
+		assert.equal(presentEntries(rows, undefined, new Set(), undefined, true).committed, rows);
+	});
+	it("keeps a single addressable link when navigating to its original entry", () => {
+		const rows = fixture();
+		const first = rows[4]!;
+		assert.ok(first.kind === "entry");
+		const visit = presentEntries(rows, renderers, new Set(), first.entry.id, true);
+		assert.deepEqual(
+			visit.committed.filter((r) => r.kind === "entry"),
+			[first],
+		);
+		assert.equal(visit.active, false);
+	});
+});
