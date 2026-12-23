@@ -303,6 +303,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 				if (!m) throw invalid("args", "Provide a valid member name");
 				if (action === "kill") {
 					m.state = "stopped";
+					m.notified = false;
 					m.generation++;
 					write(current, "coordinator", `Stopped @${m.name}`, "event", Date.now(), m.channel, [m.name]).state =
 						"stopped";

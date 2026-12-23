@@ -112,6 +112,10 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 	assert.equal((await read())!.posts.filter((p) => p.kind === "alert").length, 1);
 	await pause(team, 1, ctx);
 	assert.equal((await read())!.phase, "paused");
+	assert.equal(
+		(await read())!.members.some((m) => m.notified),
+		false,
+	);
 	const author = { kind: "conversation" as const, conversation: first!.coordinator, name: "main" };
 	await assert.rejects(postMessage(team, 1, author, "@review again", "main", ctx));
 	await resume(team, 1, author, ctx);
@@ -138,7 +142,16 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 	await eventually(read, (b) => b?.members[1]?.state === "waiting");
 	await postMessage(team, 2, author, "@review slow", "main", ctx);
 	await running.promise;
+	// Active generation can legitimately outlast the board monitor's threshold.
+	const beforePoll = (await read())!;
+	await monitor(team, ctx, Date.now() + 200000);
 	const live = (await read())!;
+	assert.equal(
+		live.posts.some((p) => p.kind === "alert"),
+		false,
+	);
+	assert.equal(live.members[1]?.notified, false);
+	assert.equal(live.members[1]?.last, beforePoll.members[1]?.last);
 	const waiting = waitForBoard(await h.harness(ctx), live, "coordinator", live.posts.length, true, ctx);
 	await pause(team, 2, ctx);
 	await stopped.promise;

@@ -9,17 +9,26 @@ import {
 	until,
 } from "@earendil-works/pi-roam/v1";
 import { conversationId, type InputAuthor, inputDraft } from "@earendil-works/pi-roam/v1/harness";
-import { admitBySessionAccess, type Tx } from "@earendil-works/pi-roam/v1/worker";
+import { admitBySessionAccess, LiveDoc, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { type AgentRuntime, SubagentRuntime } from "@earendil-works/pi-roam/v1/worker/subagents";
 import { swarmPlugin } from "./plugin.ts";
-import { agentName, type Board, canMessage, type Member, SwarmSession, targetsOf, visiblePosts } from "./swarm.ts";
+import {
+	agentName,
+	type Board,
+	canMessage,
+	type Member,
+	SwarmResult,
+	SwarmSession,
+	targetsOf,
+	visiblePosts,
+} from "./swarm.ts";
 import { requireBoard, requireLive, SwarmArchive, SwarmDoc, write } from "./swarm-doc.ts";
 import { manageWorkspace, managing, owned, serial } from "./swarm-workspaces.ts";
 
-function messageDraft(text: string, author: InputAuthor, requestId: string) {
-	return { ...inputDraft(author, text, []), requestId, whenBusy: "steer" as const };
+function messageDraft(text: string, author: InputAuthor, requestId: string, drawn?: Parameters<typeof inputDraft>[3]) {
+	return { ...inputDraft(author, text, [], drawn), requestId, whenBusy: "steer" as const };
 }
 export function active(team: AgentRuntime, board: Board) {
 	const settings = team.sources.settings.value;
@@ -108,7 +117,10 @@ export async function pause(team: AgentRuntime, id: number, ctx: Context) {
 		if (b.phase === "paused" || b.phase === "finished") return [];
 		if (b.phase === "live") {
 			b.phase = "pausing";
-			for (const m of b.members) m.generation++;
+			for (const m of b.members) {
+				m.generation++;
+				m.notified = false;
+			}
 		}
 		return b.members
 			.filter((m) => m.state === "working" || m.state === "blocked" || m.state === "waiting")
@@ -158,23 +170,47 @@ export async function monitor(team: AgentRuntime, ctx: Context, now = Date.now()
 		if (!managing(open)) await serial(open, () => pause(team, board.id, ctx));
 		return;
 	}
-	const stale = (m: Member) =>
-		!m.notified && now - m.last >= 180000 && ["working", "waiting", "blocked"].includes(m.state);
-	if (board.phase !== "live" || !board.members.some(stale)) return;
+	const due = (m: Member) =>
+		(m.notified || now - m.last >= 180000) && (m.state === "working" || m.state === "waiting");
+	if (board.phase !== "live" || !board.members.some(due)) return;
 	const main = await open.durable.conversation(conversationId(board.coordinator), ctx);
 	await open.durable.commit(async (tx) => {
 		const b = (await tx.doc(SwarmDoc)).current;
 		if (!b || b.id !== board.id || b.phase !== "live") return;
-		const names = b.members.filter(stale);
+		// A quiet board is normal during a generation, tool call or compaction. Read the
+		// run and update its warning in one transaction, including recovery after restart.
+		const idle: Member[] = [];
+		let working = false;
+		for (const member of b.members) {
+			if (!due(member)) {
+				if (member.state === "working") working = true;
+				continue;
+			}
+			const live = await tx.doc(LiveDoc, conversationId(member.conversation));
+			if (live.run || live.compactions?.length) {
+				working = true;
+				if (member.notified) member.notified = false;
+			} else idle.push(member);
+		}
+		// A dependent may legitimately wait for a busy peer. Polling never changes the
+		// last message time used to order the team in the pane.
+		const names = idle.filter((member) => {
+			if (member.state === "waiting" && working) {
+				if (member.notified) member.notified = false;
+				return false;
+			}
+			return !member.notified;
+		});
 		if (!names.length) return;
 		for (const m of names) m.notified = true;
 		const p = write(b, "system", names.map((m) => m.name).join(", "), "alert", now, "main", ["coordinator"]);
 		await main!.admit(
 			tx,
 			messageDraft(
-				`Swarm: no board update in 3 minutes from ${p.text}. Check progress before intervening.`,
+				`Swarm: no active run or update in 3 minutes from ${p.text}. Check progress before intervening.`,
 				{ kind: "conversation", conversation: b.coordinator, name: "Swarm monitor" },
 				`swarm:${b.id}:${p.seq}`,
+				{ kind: SwarmResult, data: { id: b.id } },
 			),
 		);
 	}, ctx);

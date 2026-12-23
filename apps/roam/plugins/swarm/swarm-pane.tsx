@@ -891,7 +891,7 @@ function Message({ p, jump }: { p: Post; jump?: (seq: number) => void }) {
 				</div>
 				<div className={css.content} data-fold={long && !expanded}>
 					<div ref={ref}>
-						{p.kind === "alert" ? `${w.alert} · ` : ""}
+						{p.kind === "alert" && p.targets.includes("coordinator") ? `${w.alert} · ` : ""}
 						{text.split(/(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|#\d+)/g).map((part, i) => {
 							if (i % 2 === 0) return part;
 							const key = `${p.seq}-${i}`;
@@ -1034,7 +1034,7 @@ function Overview({ b, open, describe }: { b: Board; open: Open; describe: (memb
 					))}
 			</details>
 			{workers
-				.filter((m) => m.notified || m.state === "blocked" || m.state === "failed")
+				.filter((m) => (m.notified && b.phase === "live") || m.state === "blocked" || m.state === "failed")
 				.map((m) => (
 					<p key={m.name} className={css.error}>
 						@{m.name} · {m.notified ? w.alert : w[m.state]}
