@@ -1416,6 +1416,7 @@ extension OnScreen {
 					window.contentView = NSHostingView(rootView: WebView(model.page))
 					try await loaded(model, pi)
 					try await ready(model)
+					try await until("the page is shown before downloading") { model.state.isShown }
 					let shown = model.state
 					// Links the page made and never put in its document, as Pi Roam's picture viewers and its keys'
 					// export do, each clicked once the one before was saved: a navigation asked for meanwhile replaces
@@ -1465,11 +1466,13 @@ extension OnScreen {
 				try await running(pi, downloads: downloads) { model, window in
 					try await loaded(model, pi)
 					try await ready(model)
+					try await until("the page is shown before downloading") { model.state.isShown }
 					let shown = model.state
 					// The web view is in no window: the page's file is none, and the page stays.
 					_ = try await model.page.callJavaScript("location.href = '/attachment'")
-					try await until("the Pi answered the file") {
-						pi.pages.contains("/attachment") && !model.page.isLoading
+					// WebKit can clear isLoading before the model receives the cancelled navigation.
+					try await until("the file request settled on the same page") {
+						pi.pages.contains("/attachment") && !model.page.isLoading && model.state == shown
 					}
 					#expect(downloads.items.isEmpty)
 					#expect(model.state == shown && model.page.url?.path() == "/", "the page stays")
