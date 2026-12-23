@@ -18,9 +18,11 @@ import css from "./swarm.module.css";
 import {
 	type Board,
 	canMessage,
+	displayState,
 	type LinkData,
 	type Member,
 	type Post,
+	runStatus,
 	SwarmSession,
 	type Workspace,
 } from "./swarm.ts";
@@ -245,19 +247,12 @@ function RunStatus({ session, id }: { session: SessionId; id: number }) {
 	const w = useWords();
 	const b = hold.kind === "ready" ? hold.held.data.board.current : undefined;
 	if (!b || b.id !== id || b.phase === "finished") return null;
-	const live = b.phase === "live";
-	const working = !b.members.length || b.members.some((m) => m.state === "working" && !m.notified);
-	const idle = b.members.some((m) => m.notified)
-		? "waiting"
-		: (["blocked", "waiting", "failed", "stopped"] as const).find((state) =>
-				b.members.some((m) => m.state === state),
-			);
-	const moving = live && (working || !idle);
-	const text = !live ? w[b.phase] : working ? w.inProgress : idle ? w[idle] : w.wrappingUp;
+	const status = runStatus(b);
+	const moving = status === "inProgress" || status === "wrappingUp";
 	return (
 		<output className={css.runStatus} data-swarm-status={b.phase} data-animated={moving || undefined}>
 			<Bee size={21} flying={moving} sleeping={!moving} />
-			<span>{text}</span>
+			<span>{w[status]}</span>
 		</output>
 	);
 }
@@ -363,6 +358,7 @@ export function SwarmPaneView({ session, route }: SidePartProps<number | undefin
 					{held.data.board.history.length > 0 ? (
 						<select
 							className={css.history}
+							title={b.title}
 							value={id}
 							aria-label={words.history}
 							disabled={busy}
@@ -378,7 +374,9 @@ export function SwarmPaneView({ session, route }: SidePartProps<number | undefin
 							))}
 						</select>
 					) : (
-						<strong>{b.title}</strong>
+						<strong title={b.title} className={b.title === b.goal ? css.fullGoal : undefined}>
+							{b.title}
+						</strong>
 					)}
 					{b.phase === "live" && stop ? (
 						<button
@@ -814,9 +812,9 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 }
 
 type Open = ReturnType<typeof useOpenConversation>;
-function MemberLine({ m, open, paused }: { m: Member; open: Open; paused: boolean }) {
+function MemberLine({ m, open, phase }: { m: Member; open: Open; phase: Board["phase"] }) {
 	const w = useWords();
-	const state = paused && m.state === "working" ? "paused" : m.state;
+	const state = displayState(phase, m.state);
 	return (
 		<div className={css.line}>
 			<button type="button" disabled={!open} title={w.open} onClick={() => open?.(m.conversation)}>
@@ -870,17 +868,9 @@ function MemberRow({
 }) {
 	const w = useWords();
 	const name = m?.name ?? "coordinator";
-	const post = b.posts.findLast((p) => p.agent === name);
-	const active = m?.state === "working" && b.phase === "live";
-	const state = !m
-		? w.coordinator
-		: active
-			? w.working
-			: m.state === "done"
-				? m.role
-				: m.state === "working"
-					? w[b.phase]
-					: w[m.state];
+	const post = b.posts.findLast((p) => p.agent === name && p.kind !== "assignment");
+	const state = m && displayState(b.phase, m.state);
+	const active = state === "working";
 	const body = current ?? post?.text ?? b.goal;
 	return (
 		<button
@@ -894,8 +884,8 @@ function MemberRow({
 			<span className={css.column}>
 				<span className={css.line}>
 					<strong>@{name}</strong>
-					<span className={css.role} data-state={m?.state}>
-						{state}
+					<span className={css.role} data-state={state}>
+						{!m || !state ? w.coordinator : state === "done" ? m.role : w[state]}
 					</span>
 					<small className={css.meta}>
 						{model}
@@ -903,9 +893,9 @@ function MemberRow({
 					</small>
 				</span>
 				{active && m && <small className={css.clip}>{m.title ?? m.task}</small>}
-				<span className={m ? css.clip : css.excerpt}>
-					{active && m && body === m.task && !m.title ? w.working : body}
-				</span>
+				{(!active || !m || body !== (m.title ?? m.task)) && (
+					<span className={m ? css.clip : css.excerpt}>{body}</span>
+				)}
 			</span>
 		</button>
 	);
@@ -968,7 +958,7 @@ function Message({ p, jump }: { p: Post; jump?: (seq: number) => void }) {
 		</article>
 	);
 }
-function threads(workers: Member[], w: typeof en) {
+function threads(workers: Member[], w: typeof en, phase: Board["phase"] = "live") {
 	return Array.from(
 		Map.groupBy(workers, (m) => m.channel),
 		([room, team]) => {
@@ -976,15 +966,16 @@ function threads(workers: Member[], w: typeof en) {
 			const running = team.find((m) => m.state === "working");
 			const state = running?.state ?? team.find((m) => m.state !== "done")?.state ?? "done";
 			const title = team.find((m) => m.thread)?.thread ?? (room === "main" ? w.tasks : room.replaceAll("-", " "));
-			const description =
-				team.find((m) => m.description)?.description ?? team.map((m) => m.title ?? m.task).join(" · ");
-			return { room, team, done, running, state, title, description };
+			const description = team.find((m) => m.description)?.description;
+			return { room, team, done, running, state: displayState(phase, state), title, description };
 		},
 	);
 }
 function TaskLine({ m, b, open, body }: { m: Member; b: Board; open: Open; body: string }) {
 	const w = useWords();
-	const working = b.phase === "live" && m.state === "working";
+	const state = displayState(b.phase, m.state);
+	const title = m.title ?? m.task;
+	const status = state !== m.state ? w[state] : body.replace(/^\[done\]\s*/i, "").trim();
 
 	return (
 		<button
@@ -996,16 +987,14 @@ function TaskLine({ m, b, open, body }: { m: Member; b: Board; open: Open; body:
 		>
 			{m.state === "done" ? (
 				<span className={css.tick}>✓</span>
-			) : working ? (
+			) : state === "working" ? (
 				<span className={css.spinner} />
 			) : (
-				<span className={css.state} data-state={m.state} />
+				<span className={css.state} data-state={state} />
 			)}
 			<span className={css.column}>
-				<strong className={css.excerpt}>{m.title ?? m.task}</strong>
-				<small className={css.clip}>
-					{body === m.task && !m.title ? w[m.state] : body.replace(/^\[done\]\s*/i, "")}
-				</small>
+				<strong className={css.excerpt}>{title}</strong>
+				<small className={css.clip}>{status && status !== title ? status : w[state]}</small>
 			</span>
 			<span className={css.pill}>
 				<Bee name={m.name} size={22} />
@@ -1031,21 +1020,24 @@ function Overview({ b, open, describe }: { b: Board; open: Open; describe: (memb
 	const done = workers.filter((m) => m.state === "done").length;
 	const paused = b.phase !== "live";
 	const running = paused ? [] : workers.filter((m) => m.state === "working");
-	const groups = threads(workers, w).sort(
+	const groups = threads(workers, w, b.phase).sort(
 		(a, c) => Number(!!c.running) - Number(!!a.running) || Number(a.state === "done") - Number(c.state === "done"),
 	);
+	// A lone channel slug adds no context to the expandable task summary.
+	const showGroups = groups.length > 1 || workers.some((m) => m.thread?.trim() || m.description?.trim());
 	const remaining = groups.filter((g) => g.state !== "done").length;
 	const ordered = b.members.toSorted(
 		(a, c) => Number(c.state === "working") - Number(a.state === "working") || c.last - a.last,
 	);
-	const lead = b.posts.findLast((p) => p.agent === "coordinator");
+	const lead = b.posts.findLast((p) => p.agent === "coordinator" && p.kind !== "assignment");
 	return (
 		<>
-			<section className={css.goal}>
-				<div className={css.label}>{w.goal}</div>
-				<strong>{b.title}</strong>
-				{b.title !== b.goal && <p>{b.goal}</p>}
-			</section>
+			{b.title !== b.goal && (
+				<section className={css.goal}>
+					<div className={css.label}>{w.goal}</div>
+					<p>{b.goal}</p>
+				</section>
+			)}
 			{running.length > 0 && (
 				<section className={css.running}>
 					<div className={css.line}>
@@ -1076,7 +1068,9 @@ function Overview({ b, open, describe }: { b: Board; open: Open; describe: (memb
 						{done} {w.of} {workers.length}
 					</strong>{" "}
 					{w.tasksDone}
-					<small>{remaining > 0 && `${remaining} ${remaining === 1 ? w.thread : w.remaining}`}</small>
+					<small>
+						{groups.length > 1 && remaining > 0 && `${remaining} ${remaining === 1 ? w.thread : w.remaining}`}
+					</small>
 				</summary>
 				{workers
 					.toSorted((a, c) => c.last - a.last)
@@ -1091,43 +1085,44 @@ function Overview({ b, open, describe }: { b: Board; open: Open; describe: (memb
 						@{m.name} · {m.notified ? w.alert : w[m.state]}
 					</p>
 				))}
-			<h3>{w.threads}</h3>
-			{groups.map(({ room, team, done: n, state, title, description, running: current }) => (
-				<details key={room} className={css.thread} data-state={state}>
-					<summary>
-						<span className={css.line}>
-							<span className={css.state} data-state={state} />
-							<strong title={title}>{title}</strong>
-							<small>{state === "working" ? (paused ? w.paused : w.moving) : w[state]}</small>
-							<span className={css.progress}>
-								<span style={{ width: `${(100 * n) / team.length}%` }} />
+			{showGroups && <h3 data-swarm-threads="">{w.threads}</h3>}
+			{showGroups &&
+				groups.map(({ room, team, done: n, state, title, description, running: current }) => (
+					<details key={room} className={css.thread} data-state={state}>
+						<summary>
+							<span className={css.line}>
+								<span className={css.state} data-state={state} />
+								<strong title={title}>{title}</strong>
+								<small>{state === "working" ? w.moving : w[state]}</small>
+								<span className={css.progress}>
+									<span style={{ width: `${(100 * n) / team.length}%` }} />
+								</span>
+								<small>
+									{n}/{team.length}
+								</small>
 							</span>
-							<small>
-								{n}/{team.length}
-							</small>
-						</span>
-						<span className={css.excerpt}>{description}</span>
-						{current && !paused && (
-							<span className={css.clip}>
-								<b>{w.now}</b> {describe(current)}
-							</span>
-						)}
-					</summary>
-					{team.map((m) => (
-						<div key={m.name} className={css.task}>
-							<MemberLine m={m} open={open} paused={paused} />
-							<p>{m.task}</p>
-							{activity(b, m) !== m.task && <p>{activity(b, m)}</p>}
-						</div>
-					))}
-				</details>
-			))}
+							{description && description !== title && <span className={css.excerpt}>{description}</span>}
+							{current && !paused && groups.length > 1 && (
+								<span className={css.clip}>
+									<b>{w.now}</b> {describe(current)}
+								</span>
+							)}
+						</summary>
+						{team.map((m) => (
+							<div key={m.name} className={css.task}>
+								<MemberLine m={m} open={open} phase={b.phase} />
+								<p>{m.task}</p>
+								{activity(b, m) !== m.task && <p>{activity(b, m)}</p>}
+							</div>
+						))}
+					</details>
+				))}
 			<h3>{w.team}</h3>
 			<div className={css.queen}>
 				<Avatar name="coordinator" size={78} rest={paused || !running.length} />
 				<div className={css.column}>
 					<strong>{w.coordinator}</strong>
-					<span className={css.clip}>{lead?.text ?? b.goal}</span>
+					{lead && <span className={css.clip}>{lead.text}</span>}
 				</div>
 			</div>
 			<div className={css.team}>

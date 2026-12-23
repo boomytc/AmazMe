@@ -22,7 +22,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { SubagentRuntime } from "@earendil-works/pi-roam/v1/worker/subagents";
 import { eventually } from "../../../test/until.ts";
-import { SwarmLink, targetsOf, visiblePosts } from "../swarm.ts";
+import { displayState, runStatus, SwarmLink, targetsOf, visiblePosts } from "../swarm.ts";
 import { SwarmArchive, SwarmDoc } from "../swarm-doc.ts";
 import { monitor, pause, postMessage, resume, waitForBoard } from "../swarm-runtime.ts";
 
@@ -159,6 +159,10 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 	const waiting = waitForBoard(await h.harness(ctx), live, "coordinator", live.posts.length, true, ctx);
 	await pause(team, 2, ctx);
 	await stopped.promise;
+	const paused = (await read())!;
+	assert.equal(runStatus(paused), "paused");
+	assert.equal(displayState(paused.phase, paused.members[1]!.state), "paused");
+	assert.equal(displayState(paused.phase, paused.members[0]!.state), "done");
 	assert.notEqual((await waiting).phase, "live");
 	await resume(team, 2, author, ctx);
 	const final = await eventually(read, (b) => b?.members[1]?.state === "done");
@@ -277,6 +281,7 @@ it("a launch without Git access leaves no phantom workers or active run and can 
 	);
 	assert.deepEqual(markers[1]!.data, { id: 1 });
 	assert.equal(failed?.members.length, 0);
+	assert.equal(runStatus({ ...failed!, phase: "live" }), "failed");
 	assert.equal(failed?.posts.at(-1)?.kind, "alert");
 	assert.match(failed!.posts.at(-1)!.text, /review/);
 	await h.restart(ctx);

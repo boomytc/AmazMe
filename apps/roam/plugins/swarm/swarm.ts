@@ -114,6 +114,22 @@ export const SwarmSession = persisted.remote("swarm", {
 	},
 });
 
+export function displayState(phase: Board["phase"], state: Member["state"]) {
+	return phase !== "live" && state === "working" ? phase : state;
+}
+
+export function runStatus(b: Board) {
+	if (b.phase !== "live") return b.phase;
+	if (!b.members.length) return b.posts.some((post) => post.kind === "alert") ? "failed" : "inProgress";
+	if (b.members.some((m) => m.state === "working" && !m.notified)) return "inProgress";
+	if (b.members.some((m) => m.notified)) return "waiting";
+	return (
+		(["blocked", "waiting", "failed", "stopped"] as const).find((state) =>
+			b.members.some((m) => m.state === state),
+		) ?? "wrappingUp"
+	);
+}
+
 export function agentName(id: number, alias: string) {
 	return `swarm-${id}-${alias}`;
 }

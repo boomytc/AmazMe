@@ -117,6 +117,7 @@ for (const scheme of ["dark", "light"] as const)
 				await browser.wait('document.querySelector("[data-swarm-status=live] [data-flying]")!==null');
 				assert.equal(await browser.evaluate('document.querySelectorAll("[data-swarm-brief] li").length'), 4);
 				assert.match(await browser.text("[data-swarm-brief]"), /Review the desktop build/);
+				assert.equal(await browser.evaluate('document.querySelectorAll("[data-swarm-threads]").length'), 1);
 				await browser.wait(
 					'Array.from(document.querySelectorAll("[data-transcript-answer]")).some(el=>el.textContent.includes("Reports received."))',
 				);
@@ -274,7 +275,7 @@ it("worktree controls inspect, land and remove a real member branch", { skip: BR
 		await browser.click(`${host.root} [data-message]`);
 		await browser.call("Input.insertText", { text: "/swarm Prepare release notes in a worktree" });
 		await browser.click(`${host.root} [data-composer-send]`);
-		await browser.wait('document.querySelector("[data-swarm]")?.textContent.includes("1/1")');
+		await browser.wait('document.querySelector("[data-tasks] summary")?.textContent.includes("1 of 1")');
 		assert.equal(existsSync(join(root, "notes.md")), false);
 		await browser.click("[data-swarm-tab=members]");
 		await browser.click("[data-worktree] > summary");
@@ -341,11 +342,11 @@ it("a Swarm link reopens the archived run without replacing the current board", 
 		assert.match(await browser.text('[data-swarm-brief="2"]'), /Review the second draft/);
 		await browser.click('[data-swarm-open="1"]');
 		await browser.wait(
-			'document.querySelector("[data-swarm=finished] [data-swarm-view]")?.textContent.includes("First review")',
+			'document.querySelector("[data-swarm=finished] header option:checked")?.textContent==="First review"',
 		);
 		await browser.click('[data-swarm-open="2"]');
 		await browser.wait(
-			'document.querySelector("[data-swarm=live] [data-swarm-view]")?.textContent.includes("Second review")',
+			'document.querySelector("[data-swarm=live] header option:checked")?.textContent==="Second review"',
 		);
 		assert.equal(await browser.evaluate('document.querySelectorAll("[data-swarm]").length'), 1);
 		// Even a matching name does not make an ordinary subagent part of an archived team.
@@ -393,7 +394,7 @@ it("finish freezes one Swarm link before the final summary across reload", { ski
 					"Evidence.\n[done] Ready.",
 					"OK.",
 					callAnswer("codemode", {
-						code: 'await tools.pi__subagents__tools__swarm({action:"start",goal:"Check notes",workers:[{name:"reader",task:"Review notes"}]});return await tools.pi__subagents__tools__swarm_wait({since:1})',
+						code: 'await tools.pi__subagents__tools__swarm({action:"start",goal:"Check notes",workers:[{name:"reader",task:"Review notes",channel:"review"}]});return await tools.pi__subagents__tools__swarm_wait({since:1})',
 					}),
 					callAnswer("codemode", {
 						code: 'return await tools.pi__subagents__tools__swarm({action:"finish",summary:"Checks complete"})',
@@ -434,6 +435,8 @@ it("finish freezes one Swarm link before the final summary across reload", { ski
 			assert.equal(await browser.evaluate('document.querySelectorAll("[data-transcript-activity]").length'), 1);
 			assert.equal(await browser.evaluate('document.querySelectorAll("[data-swarm-brief]").length'), 1);
 			assert.match(await browser.text("[data-swarm-brief]"), /Check notes.*reader.*Review notes/s);
+			await browser.wait('document.querySelector("[data-swarm=finished] [data-tasks]")!==null');
+			assert.equal(await browser.evaluate('document.querySelectorAll("[data-swarm-threads]").length'), 0);
 			if (!reload) await browser.screenshot(`${SHOTS}/swarm-complete.png`);
 		}
 		await browser.click("[data-transcript-activity]");
