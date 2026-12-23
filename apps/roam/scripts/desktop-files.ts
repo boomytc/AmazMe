@@ -1,4 +1,6 @@
 // Authorize every folder and file against the current workspace. Native operations require local Use.
+import { openAsBlob } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import {
@@ -11,8 +13,10 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/pi-roam/v1";
 import { Machine, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
-import { Files, FolderListing } from "@earendil-works/pi-roam/v1/files";
+import { FILES_UPLOAD_MAX, Files, FolderListing } from "@earendil-works/pi-roam/v1/files";
 import type { Location } from "@earendil-works/pi-roam/v1/harness";
+import { MENTIONS_MAX, mentionPart } from "@earendil-works/pi-roam/v1/mentions";
+import { FileMention } from "../plugins/files/file-mention.ts";
 
 export function below(root: string, file: string) {
 	const rel = relative(root, file);
@@ -126,4 +130,44 @@ export function filePane(client: Host<PiRoamPrincipal>, ctx: Context, emit: (eve
 			last = undefined;
 		},
 	};
+}
+
+// Land only files explicitly chosen in the system picker. The worker receives ordinary file mentions.
+export async function attachments(
+	client: Host<PiRoamPrincipal>,
+	ctx: Context,
+	origin: string,
+	workspace: WorkspaceId,
+	location: Location | null,
+	paths: string[],
+) {
+	if (!paths.length) return [];
+	if (paths.length > MENTIONS_MAX || !origin) throw new Error("attachment count");
+	return client.root(async (scope) => {
+		const devices = await scope.get(ThingsList, { workspace, kind: ThisDevice.name, from: "" });
+		const row = (await until(devices.list, () => true, scope)).rows.at(-1);
+		const machine = row && idOf(Machine, row);
+		if (!machine || (location && machine !== location.machine)) throw new Error("local attachments only");
+		const files = await scope.get(Files, { workspace, machine });
+		const parts = [];
+		for (const path of paths) {
+			const meta = await lstat(path);
+			if (!isAbsolute(path) || !meta.isFile() || meta.size > FILES_UPLOAD_MAX) throw new Error("file");
+			const name = basename(path);
+			const body = await openAsBlob(path);
+			const target = await files.attach({ name }, scope);
+			const address = new URL(target.url, origin);
+			if (address.origin !== origin) throw new Error("origin");
+			const result = await fetch(address, {
+				method: "PUT",
+				body,
+				redirect: "error",
+				signal: AbortSignal.timeout(120000),
+			});
+			await result.body?.cancel();
+			if (result.status !== 200) throw new Error("upload");
+			parts.push(mentionPart(FileMention, { machine, path: target.path }, name), "\n");
+		}
+		return parts;
+	}, ctx);
 }

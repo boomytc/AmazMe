@@ -95,6 +95,9 @@ impl Editor {
     pub fn insert(&self, text: &str) {
         self.edit(13, text, (0, 0));
     }
+    pub fn choose_files(&self) {
+        self.edit(15, "", (0, 0));
+    }
     pub fn attach(&self) {
         self.edit(2, "", (0, 0));
     }

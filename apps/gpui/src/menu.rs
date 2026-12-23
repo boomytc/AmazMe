@@ -2,14 +2,17 @@ use gpui::{App, KeyBinding, actions};
 actions!(
     workspace,
     [
-        Find, Settings, Terminals, Files, ToolsMenu, Results, NewChat, History, FocusInput, Next,
-        Previous, Dismiss, Quit, Cut, Copy, Paste, SelectAll, Undo, Redo, Close, Minimize
+        OpenFiles, InsertText, Find, Settings, Terminals, Files, ToolsMenu, Results, NewChat,
+        History, FocusInput, Next, Previous, Dismiss, Quit, Cut, Copy, Paste, SelectAll, Undo,
+        Redo, Close, Minimize
     ]
 );
 
 pub fn menus(cx: &mut App) {
     use gpui::{Menu, MenuItem, OsAction};
     cx.bind_keys([
+        KeyBinding::new("cmd-o", OpenFiles, None),
+        KeyBinding::new("cmd-shift-o", InsertText, None),
         KeyBinding::new("cmd-shift-f", Find, None),
         KeyBinding::new("cmd-,", Settings, None),
         KeyBinding::new("cmd-shift-e", Files, None),
@@ -37,6 +40,10 @@ pub fn menus(cx: &mut App) {
             MenuItem::action("设置…", Settings),
             MenuItem::Separator,
             MenuItem::action("退出 AmazMe", Quit),
+        ]),
+        Menu::new("文件").items([
+            MenuItem::action("添加附件…", OpenFiles),
+            MenuItem::action("插入文本文件…", InsertText),
         ]),
         Menu::new("编辑").items([
             MenuItem::action("撤销", Undo),

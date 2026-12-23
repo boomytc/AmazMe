@@ -156,6 +156,20 @@ final class Composer: NSScrollView {
 		editor.measure()
 		editor.needsDisplay = true
 	}
+	func chooseFiles() {
+		guard let window, window.attachedSheet == nil else { return }
+		let panel = NSOpenPanel()
+		panel.allowsMultipleSelection = true
+		panel.prompt = "添加附件"
+		panel.beginSheetModal(for: window) { [weak self] response in
+			guard let self, response == .OK,
+				let data = try? JSONEncoder().encode(
+					panel.urls.map { $0.resolvingSymlinksInPath().path(percentEncoded: false) })
+			else { return }
+			self.chosenFolder = String(decoding: data, as: UTF8.self)
+			self.editor.notify?(7)
+		}
+	}
 	func attach() {
 		guard let window, window.attachedSheet == nil else { return }
 		let panel = NSOpenPanel()
@@ -261,6 +275,7 @@ public func edit(
 		}
 		for child in root.accessibilityChildren() as? [NSObject] ?? [] { visit(child) }
 		return buttons.isSuperset(of: ["会话", "新建", "发送消息", "另存为", "固定", "收起工作区"])
+	case 15: view.chooseFiles()
 	case 14:
 		view.drawsBackground = true
 		view.backgroundColor = panelColor(start)

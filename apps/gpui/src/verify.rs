@@ -31,6 +31,7 @@ fn sample(files: bool) -> Event {
         });
     }
     Event::View {
+        queued: Vec::new(),
         id: "one".into(),
         rows,
         busy: !files,
@@ -243,9 +244,53 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
                 "switch clears previous branch but keeps unsent draft",
             );
         }
+        23 => {
+            desk.book.edit().attachments.push("草稿.png".into());
+            desk.book.edit().busy = true;
+            desk.book.edit().queued = vec![PendingMessage {
+                item: 1,
+                text: "排队追问".into(),
+            }];
+            desk.notice(
+                Notice::Returned {
+                    id: "one".into(),
+                    items: vec![PendingMessage {
+                        item: 2,
+                        text: "已停止".into(),
+                    }],
+                },
+                w,
+                cx,
+            );
+        }
+        24 => {
+            require(desk.book.edit().returned.len() == 1, "returned input");
+            desk.notice(
+                Notice::Withdrawn {
+                    id: "two".into(),
+                    text: "忽略".into(),
+                },
+                w,
+                cx,
+            );
+            desk.notice(
+                Notice::Withdrawn {
+                    id: "one".into(),
+                    text: "排队追问".into(),
+                },
+                w,
+                cx,
+            );
+            require(
+                desk.editor.read().text == "内容\n排队追问",
+                "withdraw keeps draft",
+            );
+            desk.act(Intent::RemoveFile("草稿.png".into()), w, cx);
+            require(desk.book.edit().attachments.is_empty(), "remove attachment");
+        }
         _ => {
             println!(
-                "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX, search, terminal focus, file preview, changes, branches and reconnect isolation"
+                "PASS native composition, focus, session drafts, automatic split, interrupted motion, AX, search, terminal focus, file preview, changes, branches, attachments, queue and reconnect isolation"
             );
             std::process::exit(0)
         }
@@ -255,7 +300,7 @@ fn exercise(step: usize, desk: &mut Desk, w: &mut Window, cx: &mut Context<Desk>
 
 pub fn start(w: &Window, cx: &mut Context<Desk>) {
     cx.spawn_in(w, async move |this, cx| {
-        for step in 0..=23 {
+        for step in 0..=25 {
             let ms = if matches!(step, 0 | 4 | 7 | 10 | 11 | 13 | 14 | 18) {
                 480
             } else {

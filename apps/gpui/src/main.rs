@@ -61,6 +61,11 @@ enum Intent {
     Save,
     Send,
     Attach,
+    RemoveFile(String),
+    InsertText,
+    Queue(bool),
+    Withdraw(u64),
+    Take(u64),
     Choose(Model),
     Retry,
     Focus,
@@ -102,6 +107,8 @@ impl Desk {
         let (tx, rx) = async_channel::unbounded();
         assert!(SIGNALS.set(tx).is_ok());
         let editor = Editor::new(report, w, cx);
+        editor.view.reserve_action::<OpenFiles>();
+        editor.view.reserve_action::<InsertText>();
         editor.view.reserve_action::<NewChat>();
         editor.view.reserve_action::<History>();
         editor.view.reserve_action::<FocusInput>();
@@ -280,6 +287,21 @@ impl Desk {
                 self.remember();
                 self.request(json!({"op":"create","text":self.editor.folder()}))
             }
+            Signal::Editor(7) => {
+                if let Ok(paths) = serde_json::from_str::<Vec<String>>(&self.editor.folder()) {
+                    let files = &mut self.book.edit().attachments;
+                    for path in paths {
+                        if files.len() >= 100 {
+                            self.error = Some("一次最多添加 100 个附件");
+                            break;
+                        }
+                        if !files.contains(&path) {
+                            files.push(path);
+                        }
+                    }
+                }
+                self.focus(w, cx);
+            }
             Signal::Editor(5) => self.error = Some("保存失败，请选择其他位置"),
             Signal::Disconnected(n) if self.epoch == n => {
                 self.connected = false;
@@ -401,7 +423,9 @@ impl Desk {
                 }
                 if self.pending.as_deref() == Some("send") {
                     self.book.edit().draft.clear();
+                    let files = std::mem::take(&mut self.book.edit().attachments);
                     self.book.active = id;
+                    self.book.edit().attachments = files;
                 } else {
                     self.remember();
                     self.book.active = id;
@@ -414,6 +438,9 @@ impl Desk {
                 self.focus(w, cx)
             }
             Event::Sent { id } => {
+                if id == self.book.active && self.submitted.is_some() {
+                    self.book.edit().attachments.clear();
+                }
                 if id == self.book.active
                     && self
                         .submitted
@@ -431,6 +458,7 @@ impl Desk {
                 self.book.pages.entry(id).or_default().prepend(rows, before)
             }
             Event::View {
+                queued,
                 id,
                 rows,
                 busy,
@@ -441,6 +469,7 @@ impl Desk {
                 let session = self.book.pages.entry(id).or_default();
                 let follow = self.history.max_offset().y + self.history.offset().y < px(40.);
                 let last = session.page.as_ref().map(|r| r.source.clone());
+                session.queued = queued;
                 session.merge(rows, busy, fragment, before);
                 if active && follow {
                     self.history.scroll_to_bottom()
@@ -636,7 +665,16 @@ impl Desk {
                     self.editor.save(&p.body)
                 }
             }
-            Intent::Attach => self.editor.attach(),
+            Intent::Attach if self.pending.is_none() => self.editor.choose_files(),
+            Intent::Attach => {}
+            Intent::RemoveFile(path) => {
+                if self.pending.is_none() {
+                    self.book.edit().attachments.retain(|p| p != &path)
+                }
+            }
+            Intent::InsertText => self.editor.attach(),
+            Intent::Take(item) => self.request(json!({"op":"take","id":id,"item":item})),
+            Intent::Withdraw(item) => self.request(json!({"op":"withdraw","id":id,"item":item})),
             Intent::Choose(m) => {
                 if id.is_empty() {
                     self.book.selected = Some(m)
@@ -646,14 +684,15 @@ impl Desk {
                 self.sheet = Panel::None;
                 self.focus(w, cx)
             }
-            Intent::Send => {
+            Intent::Send | Intent::Queue(_) => {
                 if self.pending.is_some() || !self.connected || self.offline {
                     return;
                 }
                 let text = self.editor.read().text;
-                if self.book.edit().busy {
+                let files = self.book.edit().attachments.clone();
+                if self.book.edit().busy && matches!(intent, Intent::Send) {
                     self.request(json!({"op":"stop","id":id}));
-                } else if !text.trim().is_empty() {
+                } else if !text.trim().is_empty() || !files.is_empty() {
                     if self.book.selected.is_none() {
                         self.error = Some("请先选择模型");
                         cx.notify();
@@ -664,10 +703,12 @@ impl Desk {
                         self.dismiss_tools();
                     }
                     self.submitted = Some(text.clone());
-                    self.book.edit().new_turn();
+                    if !self.book.edit().busy {
+                        self.book.edit().new_turn();
+                    }
                     self.sheet = Panel::None;
                     self.request(
-                        json!({"op":"send","id":id,"text":text,"model":self.book.selected}),
+                        json!({"op":"send","id":id,"text":text,"paths":files,"mode":if matches!(intent,Intent::Queue(true)){"steer"}else{"followUp"},"model":self.book.selected}),
                     );
                 }
                 self.focus(w, cx)

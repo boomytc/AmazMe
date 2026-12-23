@@ -33,7 +33,7 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	t.after(() => server.close(context));
 	const by = await owner(server, context);
 	const workspace = (await thingsStore(server.host, context)).pi;
-	await testModelProvider(server, { workspace, by, script: ["一条回复"] }, context);
+	await testModelProvider(server, { workspace, by, script: ["一条回复", "附件已收到"] }, context);
 	const events: Record<string, unknown>[] = [];
 	const { token } = await server.host.root(
 		async (ctx) =>
@@ -149,6 +149,15 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	await assert.rejects(bridge.command({ op: "keys", id, terminal, text: "x" }));
 	await bridge.command({ op: "attachterm", id, terminal });
 	await bridge.command({ op: "endterm", id, terminal });
+	const attachment = join(server.home, "附件.txt");
+	await writeFile(attachment, "这是附件的内容");
+	await assert.rejects(bridge.command({ op: "send", id, paths: [server.home], text: "拒绝目录" }));
+	await assert.rejects(bridge.command({ op: "withdraw", id, item: 9999 }));
+	assert.deepEqual(latest("returned")?.items, []);
+	await assert.rejects(bridge.command({ op: "take", id, item: 9999 }));
+	await bridge.command({ op: "send", id, paths: [attachment], text: "请阅读", mode: "followUp" });
+	await waitFor(() => !!rows()?.some((r) => r.role === "user" && r.text.includes("@附件.txt")));
+	assert.ok(!rows()?.some((r) => r.text.includes("这是附件的内容")));
 	await bridge.command({ op: "archive", id });
 	await bridge.command({ op: "archives" });
 	assert.ok((latest("archives")?.sessions as { id: string }[]).some((x) => x.id === id));

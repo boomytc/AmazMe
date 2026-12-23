@@ -90,6 +90,14 @@ pub struct Branches {
 #[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Notice {
+    Returned {
+        id: String,
+        items: Vec<PendingMessage>,
+    },
+    Withdrawn {
+        id: String,
+        text: String,
+    },
     Changes(Changes),
     Patch {
         path: String,
@@ -323,11 +331,27 @@ impl Desk {
         use Notice::*;
         let view = self.tools.pane;
         match e {
+            Returned { id, items } => self.book.pages.entry(id).or_default().returned = items,
+            Withdrawn { id, text } if id == self.book.active => {
+                let draft = self.editor.read().text;
+                let content = if draft.is_empty() {
+                    text
+                } else {
+                    format!("{draft}\n{text}")
+                };
+                self.editor
+                    .replace(&content, (content.encode_utf16().count(), 0));
+                self.changed();
+                self.schedule_save(cx);
+                self.focus(w, cx)
+            }
             History(snapshot) if view == Pane::History => self.tools.history = snapshot,
             Branch { id } if id == self.book.active => {
                 self.reset_tools();
                 self.tools.mark = None;
+                let files = std::mem::take(&mut self.book.edit().attachments);
                 *self.book.edit() = Session::default();
+                self.book.edit().attachments = files;
                 self.remember();
                 self.history = ScrollHandle::new();
             }

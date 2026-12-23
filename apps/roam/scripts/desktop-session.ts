@@ -32,8 +32,9 @@ import {
 } from "@earendil-works/pi-roam/v1/sessions";
 import type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-roam/v1/web";
 import { ModelProviderModels } from "../plugins/providers/own.ts";
-import { saidOf } from "../plugins/transcript/content.ts";
-import { filePane } from "./desktop-files.ts";
+import { saidOf, textOf } from "../plugins/transcript/content.ts";
+import { type QueuedInput, showsQueuedInput } from "../plugins/transcript/live-store.ts";
+import { attachments, filePane } from "./desktop-files.ts";
 import { desktopInbox } from "./desktop-inbox.ts";
 import { review } from "./desktop-review.ts";
 import { terminalPane } from "./desktop-terminal.ts";
@@ -45,6 +46,9 @@ type Choice = ModelChoice & { name: string; levels: readonly string[] };
 type Command = {
 	op: string;
 	path?: string;
+	paths?: string[];
+	mode?: "followUp" | "steer";
+	item?: number;
 	folder?: string;
 	terminal?: string;
 	limit?: number;
@@ -177,9 +181,17 @@ async function conversation(client: Client, id: SessionId, ctx: Context, emit: O
 			if (!read) throw new Error("read");
 			const settings = await until(agent.settings, () => true, ctx);
 			const model = settings.rows.find((s) => s.conversation === main)?.model ?? agent.model.value;
+			const send = withTicks(feed, "send");
+			let queued: { item: number; text: string }[] = [];
 			const watch = await follow(read.view, ctx, (raw) => {
 				const value = raw as ConversationView | null;
 				if (!value) return;
+				const queue = value.docs["pi.inbox"] as { items?: QueuedInput[] } | undefined;
+				queued = (queue?.items ?? []).filter(showsQueuedInput).map((item) => {
+					const text =
+						item.entry && item.content ? textOf(saidOf(item.entry as EntryRecord, item.content).content) : "";
+					return { item: item.id, text: text || "待发送消息" };
+				});
 				const live = value.docs["pi.live"] as LiveState | undefined;
 				const fragment =
 					live?.generation?.message?.content
@@ -190,14 +202,27 @@ async function conversation(client: Client, id: SessionId, ctx: Context, emit: O
 					event: "view",
 					id,
 					rows: messageRows(value.entries),
+					queued,
 					busy: !!live?.run,
 					fragment,
 					before: value.before,
 				});
 			});
+			let returned: { item: number; text: string }[] = [];
+			const returns = send
+				? await follow(send.returned, ctx, (rows) => {
+						returned = (rows ?? []).map((r) => ({ item: r.item, text: r.said }));
+						emit({ event: "returned", id, items: returned });
+					})
+				: undefined;
 			return {
 				id,
 				model,
+				async take(item: number) {
+					const message = returned.find((m) => m.item === item);
+					if (!send || !message) throw new Error("stale return");
+					if (await send.take({ item }, ctx)) emit({ event: "withdrawn", id, text: message.text });
+				},
 				get location() {
 					return agent.location.value;
 				},
@@ -275,10 +300,16 @@ async function conversation(client: Client, id: SessionId, ctx: Context, emit: O
 					if (!configure) throw new Error("configure");
 					await configure.compact({}, ctx);
 				},
-				async submit(text: string, requestId: string) {
-					const send = withTicks(feed, "send");
+				async withdraw(item: number) {
+					const message = queued.find((m) => m.item === item);
+					if (!send || !message) throw new Error("stale queue");
+					if ((await send.withdraw({ item }, ctx)) === "withdrawn")
+						emit({ event: "withdrawn", id, text: message.text });
+				},
+				async submit(text: string, requestId: string, origin: string, paths: string[], mode: "steer" | "followUp") {
 					if (!send) throw new Error("send");
-					await send.submit({ parts: [text], whenBusy: "followUp", requestId }, ctx);
+					const files = await attachments(client, ctx, origin, id, agent.location.value, paths);
+					await send.submit({ parts: [...files, text], whenBusy: mode, requestId }, ctx);
 				},
 				async stop() {
 					const stop = withTicks(feed, "stop");
@@ -303,6 +334,7 @@ async function conversation(client: Client, id: SessionId, ctx: Context, emit: O
 					});
 				},
 				async close() {
+					await returns?.stop();
 					await watch.stop();
 					feed.release();
 					agent.release();
@@ -558,8 +590,19 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 				await loadModels(current?.id ?? parent, current ? "own" : "new");
 				break;
 			}
+			case "take":
+				if (current?.id !== id || !cmd.item) throw new Error("stale");
+				await current.take(cmd.item);
+				break;
+			case "withdraw":
+				if (current?.id !== id || !cmd.item) throw new Error("stale");
+				await current.withdraw(cmd.item);
+				break;
 			case "send": {
-				if ((current?.id ?? "") !== id || !cmd.text?.trim() || cmd.text.length > 1000000) throw new Error("stale");
+				const paths = cmd.paths ?? [];
+				const text = cmd.text ?? "";
+				if ((current?.id ?? "") !== id || (!text.trim() && !paths.length) || text.length > 1000000)
+					throw new Error("stale");
 				if (!current) {
 					const make = withTicks(place, "make");
 					if (!make) throw new Error("make");
@@ -573,7 +616,7 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 					);
 					await select(sessionOf(made.workspace));
 				}
-				await current!.submit(cmd.text, uuidv7());
+				await current!.submit(text, uuidv7(), origin, paths, cmd.mode ?? "followUp");
 				emit({ event: "sent", id: current!.id });
 				break;
 			}

@@ -25,6 +25,11 @@ pub struct Model {
     #[serde(default)]
     pub levels: Vec<String>,
 }
+#[derive(Debug, Deserialize, Clone)]
+pub struct PendingMessage {
+    pub item: u64,
+    pub text: String,
+}
 #[derive(Debug, Deserialize)]
 #[serde(tag = "event", rename_all = "lowercase")]
 pub enum Event {
@@ -57,6 +62,8 @@ pub enum Event {
         id: String,
     },
     View {
+        #[serde(default)]
+        queued: Vec<PendingMessage>,
         id: String,
         rows: Vec<Row>,
         busy: bool,
@@ -129,6 +136,9 @@ impl Row {
 }
 #[derive(Default)]
 pub struct Session {
+    pub attachments: Vec<String>,
+    pub queued: Vec<PendingMessage>,
+    pub returned: Vec<PendingMessage>,
     pub rows: Vec<Row>,
     pub busy: bool,
     pub fragment: String,

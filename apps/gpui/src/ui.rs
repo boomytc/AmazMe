@@ -337,10 +337,16 @@ impl Desk {
     fn composer(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
         let m = &self.design.metrics;
         let busy = self.book.current().is_some_and(|s| s.busy);
-        let enabled = self.connected && self.pending.is_none() && (busy || self.filled);
+        let files = self
+            .book
+            .current()
+            .map(|s| s.attachments.as_slice())
+            .unwrap_or_default();
+        let ready = self.filled || !files.is_empty();
+        let enabled = self.connected && self.pending.is_none() && (busy || ready);
         let mut controls = row().gap_1().text_size(px(13.)).child(
             button("attach", "＋", Intent::Attach, p, cx)
-                .aria_label("插入文本文件")
+                .aria_label("添加附件")
                 .text_size(px(20.)),
         );
         if let Some(model) = &self.book.selected {
@@ -387,6 +393,38 @@ impl Desk {
             .rounded(px(2. * m.radius))
             .border_1()
             .border_color(color(&p.stroke))
+            .when(!files.is_empty(), |el| {
+                let mut attachments = row().id("attachments").w_full().overflow_x_scroll().gap_1();
+                for (i, path) in files.iter().enumerate() {
+                    let name = std::path::Path::new(path)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    attachments = attachments.child(
+                        button(
+                            ("attached", i),
+                            name.to_string(),
+                            Intent::RemoveFile(path.clone()),
+                            p,
+                            cx,
+                        )
+                        .aria_label(format!("移除附件 {name}"))
+                        .text_size(px(12.))
+                        .bg(color(&p.hover))
+                        .child("×"),
+                    );
+                }
+                el.child(attachments)
+            })
+            .when(busy && ready, |el| {
+                el.child(
+                    row()
+                        .justify_end()
+                        .gap_1()
+                        .child(button("steer", "立即追问", Intent::Queue(true), p, cx))
+                        .child(button("queue", "排队发送", Intent::Queue(false), p, cx)),
+                )
+            })
             .child(
                 div()
                     .mx_2()
@@ -484,6 +522,34 @@ impl Desk {
                             "{}  {}",
                             if r.role == "user" { "我" } else { "AmazMe" },
                             r.text
+                        )),
+                );
+            }
+            for (i, message) in s.returned.iter().enumerate() {
+                list = list.child(
+                    row()
+                        .w_full()
+                        .child(flex().truncate().child(message.text.clone()))
+                        .child(button(
+                            ("take", i),
+                            "恢复到草稿",
+                            Intent::Take(message.item),
+                            p,
+                            cx,
+                        )),
+                );
+            }
+            for (i, pending) in s.queued.iter().enumerate() {
+                list = list.child(
+                    row()
+                        .w_full()
+                        .child(flex().truncate().child(pending.text.clone()))
+                        .child(button(
+                            ("withdraw", i),
+                            "撤回",
+                            Intent::Withdraw(pending.item),
+                            p,
+                            cx,
                         )),
                 );
             }
@@ -704,7 +770,15 @@ impl Render for Desk {
             let count = self.option_count();
             self.options.resize_with(count, || cx.focus_handle());
             let height = f32::from(w.viewport_size().height) - self.design.metrics.bar;
-            let editor = 92. + (self.lines - 1) as f32 * 21.;
+            let attachments = active.is_some_and(|s| !s.attachments.is_empty());
+            let editor = 92.
+                + (self.lines - 1) as f32 * 21.
+                + if attachments { 40. } else { 0. }
+                + if active.is_some_and(|s| s.busy) && (attachments || self.filled) {
+                    40.
+                } else {
+                    0.
+                };
             let y = if center {
                 (height + editor) * 0.5 - if compact { 8. } else { 52. }
             } else {
@@ -829,6 +903,10 @@ impl Render for Desk {
             .on_action(cx.listener(|this, _: &Terminals, w, cx| {
                 this.act(Intent::Tool(Action::Go(Pane::Terminals)), w, cx)
             }))
+            .on_action(cx.listener(|this, _: &OpenFiles, w, cx| this.act(Intent::Attach, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &InsertText, w, cx| this.act(Intent::InsertText, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &NewChat, w, cx| this.act(Intent::New, w, cx)))
             .on_action(cx.listener(|this, _: &History, w, cx| {
                 this.act(Intent::Panel(Panel::History), w, cx)
