@@ -170,7 +170,7 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 	);
 	assert.deepEqual(
 		links.map((entry) => entry.data),
-		[{ id: 1 }, { id: 2 }],
+		[{ id: 1, pending: true }, { id: 1 }, { id: 2, pending: true }],
 	);
 	assert.ok(links.every((entry) => entry.model === undefined));
 	assert.deepEqual(h.errors, []);
@@ -249,6 +249,14 @@ it("a launch without Git access leaves no phantom workers or active run and can 
 	const read = async () => (await (await h.harness(ctx)).durable.snapshot(SwarmDoc, ctx))?.current;
 	const failed = await read();
 	assert.equal(failed?.phase, "finished");
+	const root = await (await h.harness(ctx)).durable.root(ctx);
+	const markers = (await root.entries({ order: "ascending" }, 100, undefined, ctx)).items.filter(
+		(item) => item.kind === SwarmLink.kind,
+	);
+	assert.deepEqual(
+		markers.map((marker) => marker.data),
+		[{ id: 1, pending: true }, { id: 1 }],
+	);
 	assert.equal(failed?.members.length, 0);
 	assert.equal(failed?.posts.at(-1)?.kind, "alert");
 	assert.match(failed!.posts.at(-1)!.text, /review/);

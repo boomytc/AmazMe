@@ -19,6 +19,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing";
 import { loadProvider } from "@earendil-works/pi-roam/v1/worker";
 import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
+import { SwarmLink } from "../swarm.ts";
 import { SwarmDoc } from "../swarm-doc.ts";
 
 it(
@@ -102,10 +103,12 @@ it(
 					}
 			return result;
 		};
-		h.respond(Array.from({ length: isolated ? 30 : 18 }, () => step));
+		const handoff = !isolated && process.env.AMAZME_SWARM_HANDOFF === "1";
+		// Handoffs can spend a second full turn on verification before the coordinator closes the board.
+		const limit = isolated || handoff ? 30 : 18;
+		h.respond(Array.from({ length: limit }, () => step));
 		const { person } = await owner(server, ctx);
 		const harness = await h.harness(ctx);
-		const handoff = !isolated && process.env.AMAZME_SWARM_HANDOFF === "1";
 		const text = isolated
 			? `/swarm 在此临时仓库用两个独立 Git worktree，分别派 alpha 和 beta 作为作者。只允许各自用 bash 原样执行指定的单条命令，不要 cd，不读其他文件，命令最后会输出完整提交号，无需再运行其它命令。alpha 的命令是 \`${commands[0]}\`，beta 的命令是 \`${commands[1]}\`。协调者禁止调用 bash（包括通过 codemode），第一步直接 return await tools.pi__subagents__tools__swarm({action:"start",...})，后续都用 tools.pi__subagents__tools__ 前缀直接调用 swarm 系列工具，不要用别名。核对两位成员各自 inspect 的文件和提交，依次合入到当前分支，finish 清理，最后把文件中两个数字的和写入结束摘要和最终答复。不推送。`
 			: handoff
@@ -160,18 +163,27 @@ it(
 				assert.match(board.posts.at(-1)!.text, /614/);
 				const root = await harness.durable.root(ctx);
 				const transcript = (await root.entries({ order: "ascending" }, 100, undefined, ctx)).items;
-				const reply = transcript.flatMap((entry) => entry.model ?? []).findLast((m) => m.role === "assistant");
+				const closed = transcript.findLastIndex((entry) => entry.kind === SwarmLink.kind);
+				assert.ok(closed >= 0);
+				assert.deepEqual(transcript[closed]!.data, { id: board.id });
+				const reply = transcript
+					.slice(closed + 1)
+					.flatMap((entry) => entry.model ?? [])
+					.findLast((m) => m.role === "assistant");
 				assert.equal(reply?.stopReason, "stop");
 				assert.match(JSON.stringify(reply.content), /614/);
 				assert.deepEqual(h.errors, []);
 				t.diagnostic(`${requests} DeepSeek requests, ${board.posts.length} board posts, final answer verified`);
 				return;
 			}
-			if (!board) {
+			if (!board || requests >= limit) {
 				break;
 			}
 			await new Promise((resolve) => setTimeout(resolve, 500));
 		}
-		assert.fail(`Did not finish after ${requests} model requests`);
+		const last = (await harness.durable.snapshot(SwarmDoc, ctx))?.current;
+		assert.fail(
+			`Did not finish after ${requests} model requests (limit ${limit}). Phase ${last?.phase}, states ${last?.members.map((m) => m.state)}, posts ${last?.posts.map((p) => p.kind)}`,
+		);
 	},
 );

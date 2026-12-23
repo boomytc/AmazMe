@@ -15,10 +15,20 @@ import { Bee, honey } from "./bee.tsx";
 import { SwarmOpened, SwarmPane, SwarmSeen } from "./contract.web.ts";
 import { messages } from "./labels.ts";
 import css from "./swarm.module.css";
-import { type Board, canMessage, type Member, type Post, SwarmSession, type Workspace } from "./swarm.ts";
+import {
+	type Board,
+	canMessage,
+	type LinkData,
+	type Member,
+	type Post,
+	SwarmSession,
+	type Workspace,
+} from "./swarm.ts";
 
 const en = {
 	launch: "Open the Swarm UI",
+	inProgress: "Swarm is running",
+	wrappingUp: "Waiting for the final summary",
 	running: "Running",
 	thinking: "Thinking",
 	compacting: "Compacting context",
@@ -102,6 +112,8 @@ const en = {
 };
 const zh: typeof en = {
 	launch: "打开 Swarm 面板",
+	inProgress: "Swarm 正在运行",
+	wrappingUp: "等待最终总结",
 	running: "运行中",
 	thinking: "思考中",
 	compacting: "正在压缩上下文",
@@ -228,20 +240,45 @@ export function Puzzle() {
 		</svg>
 	);
 }
-export function SwarmEntry({ entry }: EntryRendererProps<{ id: number }>) {
+function RunStatus({ session, id }: { session: SessionId; id: number }) {
+	const hold = useHeld(SwarmSession, { session }, read);
+	const w = useWords();
+	const b = hold.kind === "ready" ? hold.held.data.board.current : undefined;
+	if (!b || b.id !== id || b.phase === "finished") return null;
+	const live = b.phase === "live";
+	const working = !b.members.length || b.members.some((m) => m.state === "working" && !m.notified);
+	const idle = b.members.some((m) => m.notified)
+		? "waiting"
+		: (["blocked", "waiting", "failed", "stopped"] as const).find((state) =>
+				b.members.some((m) => m.state === state),
+			);
+	const moving = live && (working || !idle);
+	const text = !live ? w[b.phase] : working ? w.inProgress : idle ? w[idle] : w.wrappingUp;
+	return (
+		<output className={css.runStatus} data-swarm-status={b.phase} data-animated={moving || undefined}>
+			<Bee size={21} flying={moving} sleeping={!moving} />
+			<span>{text}</span>
+		</output>
+	);
+}
+
+export function SwarmEntry({ entry, session }: EntryRendererProps<LinkData>) {
 	const side = useSessionSide();
 	const w = useWords();
 	if (!side) return null;
 	return (
-		<button
-			type="button"
-			data-swarm-open={entry.data.id}
-			className={css.shortcut}
-			onClick={() => side.open(SwarmPane, entry.data.id)}
-		>
-			<Puzzle />
-			{w.launch}
-		</button>
+		<>
+			<button
+				type="button"
+				data-swarm-open={entry.data.id}
+				className={css.shortcut}
+				onClick={() => side.open(SwarmPane, entry.data.id)}
+			>
+				<Puzzle />
+				{w.launch}
+			</button>
+			{entry.data.pending && <RunStatus session={session} id={entry.data.id} />}
+		</>
 	);
 }
 export function SwarmPaneView({ session, route }: SidePartProps<number | undefined>) {

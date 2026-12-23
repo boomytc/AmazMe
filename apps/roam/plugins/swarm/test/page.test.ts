@@ -42,7 +42,7 @@ for (const scheme of ["dark", "light"] as const)
 		{ skip: BROWSER_SKIP },
 		async () => {
 			const w = await codingWorld(
-				scheme === "dark" ? { ...DESKTOP, width: 1510, height: 990 } : DESKTOP,
+				scheme === "dark" ? { ...DESKTOP, width: 1510, height: 990 } : { ...DESKTOP, height: 800 },
 				scheme,
 				"owner",
 				[ANSWER],
@@ -84,8 +84,10 @@ for (const scheme of ["dark", "light"] as const)
 							callAnswer("codemode", {
 								code: `return await tools.pi__subagents__tools__swarm(${JSON.stringify(args)})`,
 							}),
-							"Reports received.",
-							"All set.",
+							scheme === "light"
+								? `Reports received.\n\n${args.workers.map((m) => `**${m.role} · @${m.name}**\n\n${m.task}\n\n${m.description ?? "I’ll cross-check the results against the release checklist."}`).join("\n\n")}`
+								: "Reports received.",
+							"I’ll consolidate the findings before the final release decision.",
 							"Ready.",
 							"OK.",
 						],
@@ -111,6 +113,46 @@ for (const scheme of ["dark", "light"] as const)
 				assert.equal(
 					await browser.evaluate('document.querySelectorAll("[data-transcript-user=subagent]").length'),
 					0,
+				);
+				await browser.wait('document.querySelector("[data-swarm-status=live] [data-flying]")!==null');
+				await browser.wait(
+					'Array.from(document.querySelectorAll("[data-transcript-answer]")).some(el=>el.textContent.includes("Reports received."))',
+				);
+				await frames(browser, 35);
+				await browser.wait('document.querySelector("[data-transcript-user=own][data-transcript-progress]")!==null');
+				assert.equal(
+					await browser.evaluate(
+						'document.querySelectorAll("[data-transcript-progress] :is([data-transcript-answer-foot],[data-transcript-actions],.pi-rewind-user-controls)").length',
+					),
+					0,
+				);
+				assert.ok(
+					await browser.evaluate(
+						'document.querySelector("[data-transcript-answer][data-transcript-progress]")!==null',
+					),
+				);
+				assert.ok(
+					await browser.evaluate(
+						'document.querySelector("[data-transcript-answer=final] [data-transcript-answer-foot]")!==null',
+					),
+				);
+				if (scheme === "light") {
+					// A long progress message must not strand the live link above or outside the viewport.
+					await browser.wait(`(()=>{
+						const status=document.querySelector("[data-swarm-status]");
+						const scroller=status?.closest("[data-transcript-scroller]");
+						return scroller && scroller.scrollHeight>scroller.clientHeight && status.getBoundingClientRect().top>=scroller.getBoundingClientRect().top && status.getBoundingClientRect().bottom<=scroller.getBoundingClientRect().bottom+1;
+					})()`);
+				}
+				assert.ok(
+					await browser.evaluate(
+						`Array.from(document.querySelectorAll("[data-transcript-answer]")).every(el=>el.getBoundingClientRect().bottom <= document.querySelector("[data-swarm-open]").getBoundingClientRect().top)`,
+					),
+				);
+				assert.ok(
+					await browser.evaluate(
+						'document.querySelector("[data-swarm-status]").getBoundingClientRect().top > document.querySelector("[data-swarm-open]").getBoundingClientRect().bottom',
+					),
 				);
 				await browser.screenshot(`${SHOTS}/swarm-overview-${scheme}.png`);
 				await browser.click("[data-swarm-open]");
@@ -157,6 +199,11 @@ for (const scheme of ["dark", "light"] as const)
 				await browser.click("[data-swarm-tab=board]");
 				await browser.click("[data-swarm] header button");
 				await browser.wait('document.querySelector("[data-swarm=paused]")!==null');
+				await browser.wait('document.querySelector("[data-swarm-status=paused]")!==null');
+				assert.equal(
+					await browser.evaluate('document.querySelectorAll("[data-swarm-status] [data-flying]").length'),
+					0,
+				);
 				await browser.click("[data-swarm] header button");
 				await browser.wait('document.querySelector("[data-swarm=live]")!==null');
 				await browser.click("[data-swarm-tab=members]");
@@ -282,6 +329,12 @@ it("a Swarm link reopens the archived run without replacing the current board", 
 		await browser.call("Input.insertText", { text: "/swarm Review two drafts in sequence" });
 		await browser.click(`${host.root} [data-composer-send]`);
 		await browser.wait('document.querySelectorAll("[data-swarm-open]").length===2');
+		await browser.wait('document.querySelectorAll("[data-swarm-status]").length===1');
+		assert.ok(
+			await browser.evaluate(
+				`document.querySelector('[data-swarm-open="2"]').parentElement.querySelector("[data-swarm-status]")!==null`,
+			),
+		);
 		await browser.click('[data-swarm-open="1"]');
 		await browser.wait(
 			'document.querySelector("[data-swarm=finished] [data-swarm-view]")?.textContent.includes("First review")',
@@ -313,6 +366,65 @@ it("a Swarm link reopens the archived run without replacing the current board", 
 			await browser.evaluate('document.querySelectorAll("[data-subagents-list] [data-subagents-row]").length'),
 			1,
 		);
+		assert.deepEqual(browser.errors, []);
+		assert.deepEqual(server.errors, []);
+	} finally {
+		await w.close();
+	}
+});
+
+it("finish freezes one Swarm link before the final summary across reload", { skip: BROWSER_SKIP }, async () => {
+	const w = await codingWorld(DESKTOP, "light", "owner", [ANSWER]);
+	try {
+		const { browser, server } = w.page;
+		const provider = await testModelProvider(
+			server,
+			{
+				workspace: w.pi,
+				by: await owner(server, context),
+				script: [
+					"[done] Ready.",
+					"OK.",
+					callAnswer("codemode", {
+						code: 'await tools.pi__subagents__tools__swarm({action:"start",goal:"Check notes",workers:[{name:"reader",task:"Review notes"}]});return await tools.pi__subagents__tools__swarm_wait({since:1})',
+					}),
+					callAnswer("codemode", {
+						code: 'return await tools.pi__subagents__tools__swarm({action:"finish",summary:"Checks complete"})',
+					}),
+					"Final review summary.",
+				],
+			},
+			context,
+		);
+		const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
+		await asAgents(server.host, w.deployFix, (agent, ctx) => agent.setModel!({ model }, ctx), context);
+		await answer(w, w.deployFix, 1000);
+		await answer(w, w.deployFix, 2000);
+		await w.page.open(host.address(w));
+		await browser.wait(`document.querySelector("${host.root} [data-composer]")!==null`);
+		await browser.click(`${host.root} [data-message]`);
+		await browser.call("Input.insertText", { text: "/swarm Check notes" });
+		await browser.click(`${host.root} [data-composer-send]`);
+		for (const reload of [false, true]) {
+			if (reload) await browser.call("Page.reload", {});
+			await browser.wait(
+				'Array.from(document.querySelectorAll("[data-transcript-answer]")).some(el=>el.textContent.includes("Final review summary."))',
+			);
+			await browser.wait(
+				'document.querySelectorAll("[data-swarm-open]").length===1 && !document.querySelector("[data-swarm-status]")',
+			);
+			await browser.wait(
+				'Array.from(document.querySelectorAll("[data-transcript-answer=final]")).some(el=>el.textContent.includes("Final review summary.")&&el.querySelector("[data-transcript-answer-foot]"))',
+			);
+			await browser.wait('document.querySelector("[data-transcript-user=own] [data-transcript-actions]")!==null');
+			await frames(browser, 36);
+			assert.ok(
+				await browser.evaluate(
+					'document.querySelector("[data-swarm-open]").getBoundingClientRect().bottom < Array.from(document.querySelectorAll("[data-transcript-answer]")).find(el=>el.textContent.includes("Final review summary.")).getBoundingClientRect().top',
+				),
+			);
+			if (!reload) await browser.screenshot(`${SHOTS}/swarm-complete.png`);
+		}
 		assert.deepEqual(browser.errors, []);
 		assert.deepEqual(server.errors, []);
 	} finally {

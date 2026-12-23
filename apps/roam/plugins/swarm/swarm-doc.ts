@@ -1,11 +1,11 @@
 // Durable swarm state and the atomic join and completion records written by carriers.
 
 import { invalid } from "@earendil-works/pi-roam/v1";
-import { type ConversationKey, conversationKey } from "@earendil-works/pi-roam/v1/harness";
+import { type ConversationKey, conversationId, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { type ConversationId, defineDoc, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import type { Outcome } from "@earendil-works/pi-roam/v1/worker/subagents";
 import { persisted } from "./compat.ts";
-import type { Board, Member, Post } from "./swarm.ts";
+import { type Board, type Member, type Post, SwarmLink } from "./swarm.ts";
 
 // Keep completed boards out of the live subscription. Load one on demand when replaying an older run.
 export const SwarmArchive = defineDoc<{ runs: Board[] }>({
@@ -31,6 +31,12 @@ export function requireBoard(board: Board | undefined, id?: number): Board {
 		throw invalid("args", "No matching swarm. Start one or refresh the board.");
 	return board;
 }
+/** The final position of the link and the terminal board phase must survive a restart together. */
+export async function finishBoard(tx: Tx, board: Board) {
+	board.phase = "finished";
+	await tx.appendEntry(SwarmLink, conversationId(board.coordinator), { data: { id: board.id } });
+}
+
 export function requireLive(board: Board) {
 	if (board.phase !== "live") throw invalid("args", `Swarm is ${board.phase}`);
 }

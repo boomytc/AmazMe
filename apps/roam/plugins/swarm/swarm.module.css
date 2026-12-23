@@ -1012,3 +1012,26 @@
 	font-weight: 600;
 	text-overflow: ellipsis;
 }
+
+.runStatus {
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	margin-block-start: 4px;
+	min-height: 20px;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+@media (prefers-reduced-motion: no-preference) {
+	.runStatus[data-animated] span {
+		animation: breathe 1.8s ease-in-out alternate infinite;
+	}
+}
+@keyframes breathe {
+	from {
+		opacity: 0.68;
+	}
+	to {
+		opacity: 1;
+	}
+}

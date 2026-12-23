@@ -22,7 +22,16 @@ import { PlaceInput, stopConversation } from "@earendil-works/pi-roam/v1/worker/
 import { type AgentActions, type AgentRuntime, SUBAGENTS_NAMESPACE } from "@earendil-works/pi-roam/v1/worker/subagents";
 import { swarmPlugin } from "./plugin.ts";
 import { agentName, type Board, Channel, Message, SwarmLink, visiblePosts, type Workspace } from "./swarm.ts";
-import { type Assignment, enlist, requireBoard, requireLive, SwarmArchive, SwarmDoc, write } from "./swarm-doc.ts";
+import {
+	type Assignment,
+	enlist,
+	finishBoard,
+	requireBoard,
+	requireLive,
+	SwarmArchive,
+	SwarmDoc,
+	write,
+} from "./swarm-doc.ts";
 import { active, checkChannel, pause, postMessage, resume, waitForBoard } from "./swarm-runtime.ts";
 import { manageWorkspace, owned, prepare, serial } from "./swarm-workspaces.ts";
 
@@ -172,7 +181,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 						members: [],
 						posts: [],
 					};
-					await tx.appendEntry(SwarmLink, api.conversationId, { data: { id: doc.current.id } });
+					await tx.appendEntry(SwarmLink, api.conversationId, { data: { id: doc.current.id, pending: true } });
 				}
 				const b = requireBoard(doc.current);
 				active(team, b);
@@ -252,7 +261,9 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 					const b = requireBoard((await tx.doc(SwarmDoc)).current, run.id);
 					write(b, "system", errors.join("\n"), "alert", Date.now());
 					// An empty failed launch must not block a fresh start. Retain the board while Git needs attention.
-					if (!b.members.length && !b.worktrees?.some((tree) => tree.state !== "removed")) b.phase = "finished";
+					if (!b.members.length && !b.worktrees?.some((tree) => tree.state !== "removed")) {
+						await finishBoard(tx, b);
+					}
 				}, ctx);
 			}
 			return { ...status(await board(ctx), team), errors };
@@ -290,7 +301,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 						current.members.some((m) => m.state === "working" || m.state === "waiting" || m.state === "blocked")
 					)
 						throw invalid("args", "Resolve unfinished tasks or kill their workers first");
-					current.phase = "finished";
+					await finishBoard(tx, current);
 					write(current, "coordinator", args.summary ?? "finished", "event", Date.now());
 					return;
 				}

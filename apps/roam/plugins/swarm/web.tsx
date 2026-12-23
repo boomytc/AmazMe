@@ -40,6 +40,9 @@ export default defineFacet((_host, self) => {
 			component: SwarmPaneView,
 		}),
 	]);
-	entryRenderer(self, SwarmLink, SwarmEntry, { summarizes: SwarmResult });
+	entryRenderer(self, SwarmLink, SwarmEntry, {
+		summarizes: SwarmResult,
+		placement: ({ id, pending }) => ({ key: String(id), pending: pending === true }),
+	});
 	self.contribute(Translations, messages.translations);
 });
