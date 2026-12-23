@@ -757,6 +757,33 @@ describe("a folder's watch on this machine", () => {
 	});
 
 	it(
+		"catches a same-turn edit on macOS before the first poll, unless closed",
+		{ skip: process.platform !== "darwin" },
+		async () => {
+			const file = join(root, ".zshrc");
+			await writeFile(file, "export A=1\n");
+			const changed = Promise.withResolvers<void>();
+			const calls: string[] = [];
+			const { watchFile } = systemWatchDeps();
+			const closed = watchFile(file, () => calls.push("closed"));
+			const live = watchFile(file, () => {
+				calls.push("live");
+				changed.resolve();
+			});
+			assert.ok(live && closed);
+			try {
+				fsSync.writeFileSync(file, "export A=2\n");
+				closed.close();
+				await changed.promise;
+				assert.deepEqual(calls, ["live"]);
+			} finally {
+				live.close();
+				closed.close();
+			}
+		},
+	);
+
+	it(
 		"watches a file itself on macOS, telling a change written right after its watch started",
 		{ skip: process.platform !== "darwin" },
 		async () => {

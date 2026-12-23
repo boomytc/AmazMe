@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import { constants, type FSWatcher, statSync, watch } from "node:fs";
 import { open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname } from "node:path";
+import { setImmediate as turn } from "node:timers/promises";
 import { readLoginShell, type ShellRead, type ShellSetup, systemShellSetup } from "./login-shell-env.ts";
 import {
 	type RegistryHandlers,
@@ -576,13 +577,14 @@ function watchFolder(folder: string, onEvent: (event: FolderEvent) => void): Wat
  * On macOS, watches file `file` itself, its change told once (its watch is closed and started again by the caller). A
  * folder's `fs.watch` there is an FSEvents stream, which libuv starts on another thread after `fs.watch` returned, and
  * stops and starts again (from "now") whenever any watch of the process starts or closes: a change in that gap is lost,
- * so a startup file edited right after a read goes unseen. A file's `fs.watch` is a kqueue watch of its open file, in
- * place before the event loop's next turn and never restarted by another watch. `undefined` for a file missing or no
+ * so a startup file edited right after a read goes unseen. A file's kqueue watch survives other watches changing,
+ * but can miss a write before its first poll. `undefined` for a file missing or no
  * regular file (a folder's watch would be FSEvents again): the folder's watch tells it.
  */
 function watchFile(file: string, onChange: () => void): Watch | undefined {
 	try {
-		if (!statSync(file).isFile()) return undefined;
+		const before = statSync(file, { bigint: true });
+		if (!before.isFile()) return undefined;
 		let ended = false;
 		// Its change, or its error (the file removed), ends it: told either way, so its owner watches it again.
 		const end = () => {
@@ -593,6 +595,24 @@ function watchFile(file: string, onChange: () => void): Watch | undefined {
 		};
 		const watcher = watch(file, { persistent: false }, end);
 		watcher.on("error", end);
+		// Two check phases straddle a poll even when watchFile was called from an I/O callback. Compare once,
+		// including replacement by rename. A native event or a close in the meantime wins through `ended`.
+		const verify = async () => {
+			await turn();
+			await turn();
+			if (ended) return;
+			const after = await stat(file, { bigint: true }).catch(() => undefined);
+			if (
+				after === undefined ||
+				after.dev !== before.dev ||
+				after.ino !== before.ino ||
+				after.ctimeNs !== before.ctimeNs ||
+				after.mtimeNs !== before.mtimeNs ||
+				after.size !== before.size
+			)
+				end();
+		};
+		void verify();
 		return {
 			close: () => {
 				ended = true;

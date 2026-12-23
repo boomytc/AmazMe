@@ -456,6 +456,77 @@ describe("watches, events and waits that cost nothing they need not (round 1)", 
 		},
 	);
 
+	it.runIf(process.platform === "darwin")(
+		"recovers edits lost when another watcher joins or leaves the shared FSEvents stream",
+		async () => {
+			const root = await tempRoot();
+			const config = await tempRoot();
+			const file = join(root, "plugin.ts");
+			await writeFile(file, "before");
+			const { watcher, content } = watcherOf();
+			const other = watcherOf().watcher;
+			watches.deaf = true;
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+			try {
+				watcher.watchTree(root);
+				watcher.want(file);
+				await watcher.sweep(context);
+				// Let the initial settling scan finish before simulating a lost event on the original tree.
+				vi.advanceTimersByTime(1000);
+				await watcher.sweep(context);
+				other.watchDirectory(config);
+				await other.sweep(context);
+				await writeFile(file, "joined");
+				vi.advanceTimersByTime(1000);
+				await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("joined") }));
+				other.close();
+				await writeFile(file, "left");
+				vi.advanceTimersByTime(1000);
+				await waitFor(() => expect(watcher.state(file)).toEqual({ kind: "file", hash: hashOf("left") }));
+				expect(content().filter((path) => path === file)).toHaveLength(3);
+			} finally {
+				other.close();
+				watcher.close();
+				vi.useRealTimers();
+				watches.deaf = false;
+			}
+		},
+	);
+
+	it.runIf(process.platform === "darwin")(
+		"coalesces watch changes without starving earlier batches or polling after the last one",
+		async () => {
+			const [root, config] = await Promise.all([tempRoot(), tempRoot()]);
+			const { watcher, stats } = watcherOfCounted();
+			const other = watcherOf().watcher;
+			watches.deaf = true;
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+			try {
+				watcher.watchTree(root);
+				await watcher.sweep(context);
+				stats.clear();
+				// Changes closer together than the settling delay, spanning more than a batch.
+				for (let i = 0; i < 3; i++) {
+					other.watchDirectory(config);
+					await other.sweep(context);
+					other.unwatchDirectory(config);
+					vi.advanceTimersByTime(300);
+				}
+				await watcher.sweep(context);
+				expect(stats.get(root)).toBe(2); // One earlier batch and the explicit sweep.
+				vi.advanceTimersByTime(2000);
+				await watcher.sweep(context);
+				expect(stats.get(root)).toBe(4); // One trailing scan and the explicit sweep.
+				expect(vi.getTimerCount()).toBe(0);
+			} finally {
+				other.close();
+				watcher.close();
+				vi.useRealTimers();
+				watches.deaf = false;
+			}
+		},
+	);
+
 	it("reads a file wanted while a scan saw it unwanted in the next round", async () => {
 		const root = await tempRoot();
 		const { watcher } = await counted(root);

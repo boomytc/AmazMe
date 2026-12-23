@@ -36,8 +36,41 @@ export type FileWatcherOptions = {
 /** How long an event waits before its rescan: a burst (Windows gives two events per write) is one rescan. */
 const DEBOUNCE_MS = 50;
 
-/** How long after `fs.watch` returns macOS's FSEvents stream is surely live: a watch made is rescanned then. */
+// On macOS libuv restarts the loop's shared FSEvents stream when a directory watch starts or stops. Even an
+// unrelated tree can lose a pending event. Coalesce a burst into one settling scan of each still-active watcher.
 const FSEVENTS_SETTLE_MS = 500;
+const activeScans = new Set<() => void>();
+let settling: ReturnType<typeof setTimeout> | undefined;
+let batchStarted = 0;
+
+function rescanActive(): void {
+	settling = undefined;
+	for (const rescan of activeScans) rescan();
+}
+
+function streamChanged(scan: () => void, active: boolean): void {
+	if (process.platform !== "darwin") return;
+	if (active) activeScans.add(scan);
+	else activeScans.delete(scan);
+	if (activeScans.size === 0) {
+		clearTimeout(settling);
+		settling = undefined;
+		return;
+	}
+	const now = performance.now();
+	if (settling !== undefined) {
+		if (now - batchStarted < FSEVENTS_SETTLE_MS) {
+			settling.refresh();
+			return;
+		}
+		// Continuous changes cannot postpone the previous batch forever. The latest change still gets a trailing scan.
+		clearTimeout(settling);
+		rescanActive();
+	}
+	batchStarted = now;
+	settling = setTimeout(rescanActive, FSEVENTS_SETTLE_MS);
+	settling.unref();
+}
 
 /** Whether one recursive watch covers a tree (Windows' and macOS's native recursive watches). */
 const RECURSIVE = process.platform === "win32" || process.platform === "darwin";
@@ -71,8 +104,10 @@ export class FileWatcher {
 	#next = settlement();
 	#running = false;
 	#timer: ReturnType<typeof setTimeout> | undefined;
-	/** The rescans once macOS's new watches are live (`FSEVENTS_SETTLE_MS`), one per batch of watches made. */
-	readonly #settling = new Set<ReturnType<typeof setTimeout>>();
+	/** Held by the shared stream only while at least one directory is watched. */
+	readonly #rescanAll = () => {
+		for (const target of this.#snapshot.targets()) this.#request(target);
+	};
 	/** The watches, by directory. */
 	readonly #watches = new Map<string, Watch>();
 	/** The watched directories and their ancestors: an event naming one may mean a watch to make anew. */
@@ -220,8 +255,6 @@ export class FileWatcher {
 		this.#closing.abort(reason);
 		clearTimeout(this.#timer);
 		this.#timer = undefined;
-		for (const timer of this.#settling) clearTimeout(timer);
-		this.#settling.clear();
 		this.#closeWatches();
 		this.#pending.clear();
 		this.#rereads.clear();
@@ -373,8 +406,7 @@ export class FileWatcher {
 			const want = wanted.get(dir);
 			const fits = want !== undefined && want.recursive === watched.recursive && want.identity === watched.identity;
 			if (fits && !suspected(dir, suspects)) continue;
-			watched.watcher.close();
-			this.#watches.delete(dir);
+			this.#removeWatch(dir, watched.watcher);
 		}
 		const made: string[] = [];
 		for (const [dir, want] of wanted) {
@@ -387,7 +419,6 @@ export class FileWatcher {
 		// A watch made (new, or anew) after what it serves was scanned: what was written there before it is found by
 		// another scan of what it serves.
 		this.#rescanServed(made);
-		this.#settleLater(made);
 	}
 
 	/**
@@ -428,32 +459,15 @@ export class FileWatcher {
 		const watched = this.#watches.get(dir);
 		if (watched !== undefined) {
 			if (!watched.recursive && watched.identity === identity) return;
-			watched.watcher.close();
-			this.#watches.delete(dir);
+			this.#removeWatch(dir, watched.watcher);
 		}
 		if (this.#watch(dir, false, identity) === "made") this.#madeEarly([dir]);
 	}
 
-	/** Watches made before what they serve was scanned: their ways are known, and macOS settles them. */
+	/** Watches made before what they serve was scanned: their ways are known. */
 	#madeEarly(made: readonly string[]): void {
 		if (made.length === 0) return;
 		for (const way of waysOf(made)) this.#watchedWays.add(way);
-		this.#settleLater(made);
-	}
-
-	/**
-	 * macOS's FSEvents stream goes live after `fs.watch` returns, dropping what changes meanwhile (measured: about 2% of
-	 * changes made at once, none after 100 ms): one more scan of what each batch of watches `made` serves once it is live.
-	 */
-	#settleLater(made: readonly string[]): void {
-		if (made.length === 0 || process.platform !== "darwin") return;
-		const timer = setTimeout(() => {
-			this.#settling.delete(timer);
-			this.#rescanServed(made);
-		}, FSEVENTS_SETTLE_MS);
-		// Nothing to keep the process for.
-		timer.unref();
-		this.#settling.add(timer);
 	}
 
 	/** Asks for a rescan of every target a watch of one of `dirs` serves. */
@@ -509,12 +523,13 @@ export class FileWatcher {
 		// A watch that errs: out of resources, watching stops; else (its directory removed on Windows) it is closed and
 		// what it watched scanned again, which makes it anew when the directory is there.
 		watcher.on("error", (error) => {
+			if (this.#watches.get(dir)?.watcher !== watcher) return;
 			if (EXHAUSTED.has(codeOf(error))) return this.#stopWatching(error);
-			watcher.close();
-			if (this.#watches.get(dir)?.watcher === watcher) this.#watches.delete(dir);
+			this.#removeWatch(dir, watcher);
 			this.#event(dir, undefined);
 		});
 		this.#watches.set(dir, { watcher, recursive, identity });
+		streamChanged(this.#rescanAll, true);
 		return "made";
 	}
 
@@ -538,6 +553,13 @@ export class FileWatcher {
 			if (concerns(target, dir, parts) && !(skipped && target.kind === "tree")) this.#request(target);
 	}
 
+	/** A directory watch leaving the stream can affect the watches that remain. */
+	#removeWatch(dir: string, watcher: FSWatcher): void {
+		watcher.close();
+		this.#watches.delete(dir);
+		streamChanged(this.#rescanAll, this.#watches.size > 0);
+	}
+
 	/** Watching failed: reported once, every watch stops. */
 	#stopWatching(error: unknown): void {
 		if (this.#watchFailed) return;
@@ -549,6 +571,7 @@ export class FileWatcher {
 	/** Closes every watch; what was kept for renewing them goes. */
 	#closeWatches(): void {
 		for (const { watcher } of this.#watches.values()) watcher.close();
+		if (this.#watches.size > 0) streamChanged(this.#rescanAll, false);
 		this.#watches.clear();
 		this.#watchedWays = new Set();
 		this.#suspects.clear();

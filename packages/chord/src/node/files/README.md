@@ -82,8 +82,9 @@ files.close();
   lists anything (its ancestors, a recursive watch), so a change before a watch is in the listing and one after it an
   event: a watch made that way asks for no rescan. A watch on a directory gone, replaced, or named by an event is made
   anew by the reconciliation after a scan (a directory made again at once can keep its inode and birth time), and such a
-  watch asks for another scan of what it serves. On macOS every batch of watches made, either way, is followed by one
-  more scan 500 ms later (the FSEvents stream goes live after `fs.watch` returns, dropping what changes meanwhile). A
+  watch asks for another scan of what it serves. On macOS adding or closing a directory watch can interrupt delivery
+  for other directories on the same FSEvents stream. Active file watchers rescan their targets after a burst of these
+  changes settles for 500 ms, also covering earlier batches during sustained changes. No timer runs while idle. A
   watch skipped (its directory gone, no access) asks for nothing. A watch that cannot be made or errs for want of
   resources (EMFILE, ENFILE, ENOSPC) is reported once and every watch stops: sweeps and verifies still see everything,
   events no longer come. On Windows the ancestors of every tree and watched directory cannot be renamed while the
