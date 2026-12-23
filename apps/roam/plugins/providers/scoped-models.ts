@@ -10,7 +10,7 @@ import { levelRunAt, levelsShown } from "./thinking-levels.ts";
 export const SCOPED_MODELS_STORAGE_PREFIX = "amazme.scoped-models.v1:";
 
 /** Per-person storage prefix for per-model thinking level memory. */
-export const MODEL_THINKING_STORAGE_PREFIX = "amazme.model-thinking.v1:";
+export const MODEL_THINKING_STORAGE_PREFIX = "amazme.model-thinking.v2:";
 
 /** Default remembered thinking level for reasoning models with no prior manual selection. */
 export const DEFAULT_REMEMBERED_THINKING: ThinkingLevel = "high";
@@ -209,12 +209,16 @@ export function readModelThinkingMemory(
 /** Persists `level` as the last manually selected thinking level for `model` and broadcasts the updated map in-window. */
 export function writeModelThinkingLevel(
 	personKey: string,
+	provider: ProviderId,
 	model: ModelId,
 	level: ThinkingLevel,
 	storage: Storage | undefined = defaultStorage(),
 	current?: Readonly<Record<string, ThinkingLevel>>,
 ): Readonly<Record<string, ThinkingLevel>> {
-	const next = { ...(current ?? readModelThinkingMemory(personKey, storage)), [model]: level };
+	const next = {
+		...(current ?? readModelThinkingMemory(personKey, storage)),
+		[scopedModelKey(provider, model)]: level,
+	};
 	if (storage !== undefined) {
 		try {
 			storage.setItem(scopedStorageKey(MODEL_THINKING_STORAGE_PREFIX, personKey), JSON.stringify(next));
@@ -234,15 +238,17 @@ export function writeModelThinkingLevel(
 
 /**
  * Computes the thinking level to apply when switching to `model`:
- * - For reasoning models (`levelsShown` is true), resolves `memory[model.model] ?? "high"` and clamps via `levelRunAt`.
+ * - For reasoning models (`levelsShown` is true), resolves `memory[scopedModelKey(provider, model.model)] ?? "high"` and clamps via `levelRunAt`.
  * - For non-reasoning models, preserves `fallback` unchanged.
  */
 export function resolveThinkingForModel({
+	provider,
 	model,
 	providerLabel,
 	memory,
 	fallback,
 }: {
+	readonly provider: ProviderId;
 	readonly model: ModelInfo;
 	readonly providerLabel: string;
 	readonly memory: Readonly<Record<string, ThinkingLevel>>;
@@ -250,7 +256,7 @@ export function resolveThinkingForModel({
 }): ThinkingLevel {
 	const offered = { providerLabel, model };
 	if (!levelsShown(offered)) return fallback;
-	const remembered = memory[model.model] ?? DEFAULT_REMEMBERED_THINKING;
+	const remembered = memory[scopedModelKey(provider, model.model)] ?? DEFAULT_REMEMBERED_THINKING;
 	return levelRunAt(remembered, offered);
 }
 

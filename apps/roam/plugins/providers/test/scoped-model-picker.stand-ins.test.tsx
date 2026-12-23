@@ -203,7 +203,7 @@ describe("scoped model picker & per-model thinking memory", () => {
 		const savedThinking = JSON.parse(
 			localStorage.getItem(scopedStorageKey(MODEL_THINKING_STORAGE_PREFIX, anna)) ?? "{}",
 		);
-		assert.equal(savedThinking.sonnet, "xhigh");
+		assert.equal(savedThinking[scopedModelKey(providerA, "sonnet" as ModelId)], "xhigh");
 
 		// 3. Switch to gpt-pro (supports only ["low", "medium"], unseen -> default "high" clamps to "medium").
 		await page.user.click(at("[data-providers-model-trigger]"));

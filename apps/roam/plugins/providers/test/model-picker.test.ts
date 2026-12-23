@@ -182,7 +182,7 @@ describe("the model picker", { skip: BROWSER_SKIP }, () => {
 			assert.equal(await browser.evaluate(top), reduced, "filtering does not move search");
 
 			await browser.enter();
-			await browser.wait(`${CHOICE} === "a/test-249/medium" && !document.querySelector("[data-providers-models]")`);
+			await browser.wait(`${CHOICE} === "a/test-249/high" && !document.querySelector("[data-providers-models]")`);
 			await browser.size(PHONE);
 			await tap(page, trigger);
 			await browser.settled(SEARCH);
@@ -199,7 +199,7 @@ describe("the model picker", { skip: BROWSER_SKIP }, () => {
 			await browser.settled(SEARCH);
 			await browser.back();
 			await browser.wait('!document.querySelector("[data-providers-models]")');
-			assert.equal(await browser.evaluate(CHOICE), "a/test-249/medium");
+			assert.equal(await browser.evaluate(CHOICE), "a/test-249/high");
 			// At desktop width the row's button is replaced by a combobox when the sheet closes.
 			await tap(page, trigger);
 			await tap(page, SEARCH);
@@ -383,7 +383,7 @@ describe("the model picker", { skip: BROWSER_SKIP }, () => {
 					await browser.click(MODEL);
 					await browser.click(`${MODELS} [data-providers-model="sonnet"]`);
 					await browser.wait(
-						`${CHOICE} === "a/sonnet/medium" && document.querySelector(${JSON.stringify(MODELS)}) === null`,
+						`${CHOICE} === "a/sonnet/high" && document.querySelector(${JSON.stringify(MODELS)}) === null`,
 					);
 					await browser.wait(seen(LEVEL));
 					const ids = await browser.evaluate<string[]>(
@@ -395,7 +395,7 @@ describe("the model picker", { skip: BROWSER_SKIP }, () => {
 						tree.nodes.find((node) => node.role?.value === "combobox" && node.value?.value === value)?.name
 							?.value;
 					assert.equal(named("Claude Sonnet (Anthropic)"), "Model", "the model trigger's name");
-					assert.equal(named("medium"), "Thinking level", "the level trigger's name");
+					assert.equal(named("high"), "Thinking level", "the level trigger's name");
 					// Each picker on the page is a group named "Model" of its own, besides the main one's caption.
 					const pickers = await browser.evaluate<number>(
 						`document.querySelectorAll("fieldset[data-providers-picker]").length`,
@@ -454,7 +454,7 @@ describe("the model picker", { skip: BROWSER_SKIP }, () => {
 					await browser.wait(seen(SEARCH));
 					await browser.type(SEARCH, "anth/hku");
 					await browser.enter();
-					await browser.wait(`${CHOICE} === "a/haiku/medium"`);
+					await browser.wait(`${CHOICE} === "a/haiku/high"`);
 					assert.equal(await browser.evaluate(seen(model)), true, "Enter in the search left the form");
 					assert.deepEqual(browser.errors, []);
 					assert.deepEqual(page.server.errors, []);

@@ -776,10 +776,10 @@ function useModelThinkingMemory(personKey: string) {
 		};
 	}, [personKey]);
 	const setLevel = useCallback(
-		(model: ModelId, level: ThinkingLevel) => {
+		(provider: ProviderId, model: ModelId, level: ThinkingLevel) => {
 			const base =
 				latest.current.personKey === personKey ? latest.current.memory : readModelThinkingMemory(personKey);
-			const next = writeModelThinkingLevel(personKey, model, level, undefined, base);
+			const next = writeModelThinkingLevel(personKey, provider, model, level, undefined, base);
 			latest.current = { personKey, memory: next };
 			setState({ personKey, memory: next });
 		},
@@ -847,6 +847,7 @@ function useModelList({ models, value, onChange, onNone, scopedPrefs, thinkingMe
 		const same = value !== null && value.provider === next.provider && value.model === next.info.model;
 		if (!same) {
 			const thinking = resolveThinkingForModel({
+				provider: next.provider,
 				model: next.info,
 				providerLabel: next.providerLabel,
 				memory: thinkingMemory,
@@ -977,6 +978,9 @@ function ModelList({
 		);
 	return (
 		<>
+			<SearchableDropdown.InputGroup>
+				<SearchableDropdown.Input aria-label={t("search")} data-providers-search="" placeholder={t("search")} />
+			</SearchableDropdown.InputGroup>
 			{!searching && scoped.totalCount > 0 ? (
 				<div className={styles.scopedBar} data-scoped-bar="">
 					<div className={styles.scopedTabs}>
@@ -1019,9 +1023,6 @@ function ModelList({
 					</button>
 				</div>
 			) : null}
-			<SearchableDropdown.InputGroup>
-				<SearchableDropdown.Input aria-label={t("search")} data-providers-search="" placeholder={t("search")} />
-			</SearchableDropdown.InputGroup>
 			{none === undefined ? null : (
 				<button className={styles.noModel} data-providers-no-model="" onClick={none.pick} type="button">
 					{t("noModelRow")}
@@ -1105,7 +1106,7 @@ function PickLevel({
 	readonly chosen: OfferedModel | undefined;
 	readonly value: ModelChoice;
 	readonly onChange: (choice: ModelChoice) => void;
-	readonly onRememberLevel: (model: ModelId, level: ThinkingLevel) => void;
+	readonly onRememberLevel: (provider: ProviderId, model: ModelId, level: ThinkingLevel) => void;
 	readonly returnFocus: (() => void) | undefined;
 	readonly variant: ModelPickerVariant;
 }) {
@@ -1123,7 +1124,7 @@ function PickLevel({
 			}}
 			onValueChange={(next) => {
 				if (next === null || next === shown) return;
-				onRememberLevel(value.model, next);
+				onRememberLevel(value.provider, value.model, next);
 				onChange({ ...value, thinking: next });
 				focus.picked(t("pickedLevel", next));
 			}}

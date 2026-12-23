@@ -174,15 +174,17 @@ describe("scoped models persistence & view mode", () => {
 });
 
 describe("per-model thinking level memory & clamping", () => {
-	it("persists per-model thinking levels per person under amazme.model-thinking.v1:<personKey>", () => {
+	it("persists per-model thinking levels per person under amazme.model-thinking.v2:<personKey>", () => {
 		const storage = new MemoryStorage();
-		writeModelThinkingLevel("alice", "sonnet" as ModelId, "xhigh", storage);
-		writeModelThinkingLevel("alice", "gpt-5" as ModelId, "low", storage);
+		writeModelThinkingLevel("alice", providerA, "sonnet" as ModelId, "xhigh", storage);
+		writeModelThinkingLevel("alice", providerA, "gpt-5" as ModelId, "low", storage);
 
+		writeModelThinkingLevel("alice", providerB, "sonnet" as ModelId, "low", storage);
 		assert.ok(storage.getItem(scopedStorageKey(MODEL_THINKING_STORAGE_PREFIX, "alice")) !== null);
 		assert.deepEqual(readModelThinkingMemory("alice", storage), {
-			sonnet: "xhigh",
-			"gpt-5": "low",
+			"provider-a/sonnet": "xhigh",
+			"provider-b/sonnet": "low",
+			"provider-a/gpt-5": "low",
 		});
 		assert.deepEqual(readModelThinkingMemory("bob", storage), {});
 	});
@@ -197,6 +199,7 @@ describe("per-model thinking level memory & clamping", () => {
 		assert.equal(DEFAULT_REMEMBERED_THINKING, "high");
 		assert.equal(
 			resolveThinkingForModel({
+				provider: providerA,
 				model: fullReasoning,
 				providerLabel: "Anthropic",
 				memory: {},
@@ -208,6 +211,7 @@ describe("per-model thinking level memory & clamping", () => {
 		// Unseen reasoning model that caps at "medium" clamps default "high" down to "medium".
 		assert.equal(
 			resolveThinkingForModel({
+				provider: providerA,
 				model: limitedReasoning,
 				providerLabel: "Test",
 				memory: {},
@@ -219,9 +223,10 @@ describe("per-model thinking level memory & clamping", () => {
 		// Remembered level "medium" on sparse model ["low", "high", "max"] clamps to next higher ("high").
 		assert.equal(
 			resolveThinkingForModel({
+				provider: providerA,
 				model: sparseReasoning,
 				providerLabel: "Test",
-				memory: { flash: "medium" },
+				memory: { "provider-a/flash": "medium" },
 				fallback: "low",
 			}),
 			"high",
@@ -230,9 +235,10 @@ describe("per-model thinking level memory & clamping", () => {
 		// Remembered level "xhigh" restored directly when supported.
 		assert.equal(
 			resolveThinkingForModel({
+				provider: providerA,
 				model: fullReasoning,
 				providerLabel: "Anthropic",
-				memory: { sonnet: "xhigh" },
+				memory: { "provider-a/sonnet": "xhigh" },
 				fallback: "low",
 			}),
 			"xhigh",
@@ -241,9 +247,10 @@ describe("per-model thinking level memory & clamping", () => {
 		// Non-reasoning model preserves fallback unchanged.
 		assert.equal(
 			resolveThinkingForModel({
+				provider: providerA,
 				model: nonReasoning,
 				providerLabel: "Anthropic",
-				memory: { haiku: "xhigh" },
+				memory: { "provider-a/haiku": "xhigh" },
 				fallback: "medium",
 			}),
 			"medium",
