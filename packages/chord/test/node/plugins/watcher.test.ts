@@ -333,6 +333,23 @@ describe("the latched marks", () => {
 		watcher.close();
 	});
 
+	it("reconciles export-only edits after discovery but keeps real dependency changes pending", async () => {
+		const root = await realpath(await tempRoot());
+		await writePlugin(root, "a", { "worker.ts": "" }, { exports: { "./contract": "./contract.ts" } });
+		const { watcher, discover, marks } = watcherOf([root]);
+		try {
+			await discover();
+			const file = join(root, "a", "package.json");
+			await writeFile(file, JSON.stringify({ type: "module" }));
+			await discover();
+			expect((await marks()).install).toEqual([]);
+			await writeFile(file, JSON.stringify({ type: "module", dependencies: { lib: "1" } }));
+			await discover();
+			expect((await marks()).install).toEqual(["a"]);
+		} finally {
+			watcher.close();
+		}
+	});
 	it("latches the plugins an install rebuilds, and counts the bytes it read as installed", async () => {
 		const root = await realpath(await tempRoot());
 		await writePlugin(root, "a", { "worker.ts": "" }, { dependencies: {} });

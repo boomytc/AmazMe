@@ -72,6 +72,9 @@ describe("discovery: a repository of one plugin", () => {
 			dependencies,
 			external,
 			hash: hashOf(folder),
+			installHash: contentHash(
+				Buffer.from(JSON.stringify(JSON.parse(readFileSync(join(folder, "package.json"), "utf8")))),
+			),
 		});
 		const contracts = join(real, "contracts");
 		const notes = join(real, "notes");

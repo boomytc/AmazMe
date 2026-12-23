@@ -1,6 +1,6 @@
 // The plugins' packages compared with what is installed (decision "One file watcher: changed is what differs from what
-// runs"; design §21): a plugin asks for an install while the bytes of its `package.json` (with its install top's,
-// `packageHash`) are not the ones installed for it (as first found, or as its last install read them), both ways. What
+// runs"; design §21): compare the full package bytes until discovery confirms the same install inputs (including
+// the install top, ignoring only public exports and JSON formatting in the plugin manifest). What
 // is installed is kept per physical plugin: another directory under a plugin's name (a link flipped to a fresh copy,
 // another root's copy winning the name) is a new copy, its package installed as found; a first `package.json` added in
 // place is not (nothing is installed for it). The
@@ -33,7 +33,10 @@ export class PackageRecords {
 	 * What is installed for each discovered plugin, by name: its directory, and its package's hash as found there first
 	 * or as its last install read it (`undefined`: none, it had no package there).
 	 */
-	readonly #installed = new Map<string, { readonly dir: string; readonly hash: string | undefined }>();
+	readonly #installed = new Map<
+		string,
+		{ readonly dir: string; readonly hash: string | undefined; readonly installHash?: string | undefined }
+	>();
 	/** The `package.json` files of the discovered plugins: each one's own, its install top's and its repository's. */
 	#manifests: ReadonlySet<string> = new Set();
 	/** The files wanted for them: the manifests and every file and link on their way (as a read follows links). */
@@ -62,7 +65,8 @@ export class PackageRecords {
 		for (const { name, dir, package: pkg } of plugins) {
 			names.add(name);
 			const record = this.#installed.get(name);
-			if (record === undefined || record.dir !== dir) this.#installed.set(name, { dir, hash: pkg?.hash });
+			if (record === undefined || record.dir !== dir)
+				this.#installed.set(name, { dir, hash: pkg?.hash, installHash: pkg?.installHash });
 			else if (pkg === undefined && record.hash !== undefined) this.#installed.set(name, { dir, hash: undefined });
 		}
 		for (const name of this.#installed.keys()) if (!names.has(name)) this.#installed.delete(name);
@@ -77,7 +81,7 @@ export class PackageRecords {
 	installed(plugins: readonly Plugin[]): void {
 		for (const { name, dir, package: pkg } of plugins) {
 			if (pkg !== undefined && this.#installed.get(name)?.dir === dir)
-				this.#installed.set(name, { dir, hash: pkg.hash });
+				this.#installed.set(name, { dir, hash: pkg.hash, installHash: pkg.installHash });
 		}
 	}
 
@@ -98,7 +102,13 @@ export class PackageRecords {
 	 * known without one too: nothing is installed for it).
 	 */
 	asksInstall(plugin: Plugin): boolean {
-		return plugin.package !== undefined && this.#packageNow(plugin) !== this.#installed.get(plugin.name)?.hash;
+		const pkg = plugin.package;
+		if (!pkg) return false;
+		const record = this.#installed.get(plugin.name);
+		const current = this.#packageNow(plugin);
+		if (record && current === record.hash) return false;
+		// A watcher may already be ahead of discovery. Never classify unseen bytes as a metadata-only edit.
+		return current !== pkg.hash || !pkg.installHash || pkg.installHash !== record?.installHash;
 	}
 
 	/**

@@ -67,6 +67,8 @@ export type PluginPackage = {
 	readonly dependencies: readonly string[];
 	readonly external: readonly string[];
 	readonly hash: string;
+	/** Install inputs after discovery. Public exports affect module resolution, not what npm installs. */
+	readonly installHash?: string;
 };
 
 /** A plugin on disk: its name, its real directory, its root and repository, its facet files and its package. */
@@ -1188,7 +1190,12 @@ async function packageOf(
 			const top = await installTop(dir, repository, manifests);
 			const above = top === dir ? undefined : await manifests.of(top);
 			const hash = packageHash(manifest.hash, above?.kind === "read" ? above.hash : undefined);
-			return { kind: "package", package: { dir, top, dependencies: packages, external, hash } };
+			const { exports: _exports, ...inputs } = (manifest.value ?? {}) as Record<string, unknown>;
+			const installHash = packageHash(
+				contentHash(Buffer.from(JSON.stringify(inputs))),
+				above?.kind === "read" ? above.hash : undefined,
+			);
+			return { kind: "package", package: { dir, top, dependencies: packages, external, hash, installHash } };
 		}
 		if (!inside(repository, dir)) return { kind: "package", package: undefined };
 	}
