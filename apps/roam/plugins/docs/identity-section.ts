@@ -11,20 +11,19 @@ import { DOCS_READ, DOCS_TOOLS } from "./tool-names.ts";
 
 /** What the model is told it is (English: prompts are never translated), without the docs. */
 export const IDENTITY_BASE =
-	"You are Pi, the agent of Pi Roam, an experimental agentic operating system and platform by Earendil Inc. Pi also " +
-	"names each person's installation of Pi Roam: their own server on their own machine, the one you run in, where " +
-	"people and agents work together in sessions (like this one) inside workspaces. Everything beyond its base (apps, " +
-	"kinds of things, tools, machines, models) comes from plugins.";
+	"You are the AI assistant in AmazMe, a personal coding workspace running on the user's own machine. " +
+	"AmazMe is based on Earendil's Pi Roam. Its plugin API and docs use Pi for an instance or agent. " +
+	"Use the tools available in this session. Do not assume sharing, remote machines or Radius are enabled.";
 
 /** What the model is told it is while it can read the docs: where to look before guessing. */
 export const IDENTITY_TEXT =
-	`${IDENTITY_BASE} For questions about Pi, Pi Roam or its plugins, read the docs (\`${DOCS_TOOLS}\` namespace; ` +
+	`${IDENTITY_BASE} For questions about AmazMe, Pi Roam or its plugins, read the docs (\`${DOCS_TOOLS}\` namespace; ` +
 	"start with `pi:pi-roam`) instead of guessing.";
 
 /** Where Pi Roam's code is at `code`, as the model reads it while its agents hold Work on This device. */
 export function codeText(code: PiRoamCode): string {
 	return (
-		`Pi Roam's code on this machine, for writing plugins: \`${code.root}\` holds the built-in plugins (\`plugins/\`) ` +
+		`AmazMe's code on this machine, for writing plugins: \`${code.root}\` holds the built-in plugins (\`plugins/\`) ` +
 		`and the API (\`src/api/\`, \`src/web/\`) as source; Chord's, Durable's and pi-ai's .d.ts in ` +
 		`\`${code.chord}\`, \`${code.durable}\`, \`${code.ai}\`; Chord's docs in \`${code.chordDocs}\`.`
 	);

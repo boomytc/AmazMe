@@ -42,6 +42,8 @@ describe("the identity section", () => {
 	it("names the docs only while code mode and the docs' read are given", async () => {
 		assert.equal(await rendered(holding(undefined), true), IDENTITY_TEXT);
 		assert.equal(await rendered(holding(undefined), false), IDENTITY_BASE);
+		assert.match(IDENTITY_BASE, /assistant in AmazMe/);
+		assert.match(IDENTITY_BASE, /Earendil's Pi Roam/);
 	});
 
 	it("names Pi Roam's code only while the holding gives This device with Work", async () => {
