@@ -210,7 +210,8 @@ describe("the onboarding app's shell", () => {
 				as: { person: anna, name: "Anna", owner },
 				tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root", children, things },
 				serve: [models(provider), defaults(model), onboarding(tracks)],
-				builtIns: ["things"],
+				// Without Coding the page host redirects the requested app to workspace settings.
+				builtIns: ["things", "coding"],
 				facets: [{ name: "onboarding", facet: onboardingWeb }],
 				components: [
 					// The title bar's items in place: the chrome's bar is no part of this page.
@@ -416,6 +417,7 @@ describe("the onboarding app's shell", () => {
 		assert.ok(document.querySelector("[data-tour-back]") === null, "no Back");
 		assert.match(end.getAttribute("href") ?? "", /session/);
 		await tour.user.click(end);
+		await waitFor(() => assert.ok(document.querySelector("[data-coding-app]")));
 		await waitFor(() =>
 			assert.ok(
 				onboardingCalls(tour).some((call) => call.method === "finish"),
@@ -440,6 +442,7 @@ describe("the onboarding app's shell", () => {
 				"finished",
 			);
 			assert.match(location.href, new RegExp(`${session}.*coding`));
+			assert.ok(document.querySelector("[data-coding-app]"));
 		});
 	});
 
