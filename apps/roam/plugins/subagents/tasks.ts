@@ -29,6 +29,7 @@ import {
 	inputDraft,
 } from "@earendil-works/pi-roam/v1/harness";
 import {
+	type Conversation,
 	type ConversationId,
 	chord,
 	defineDoc,
@@ -207,10 +208,8 @@ export function carrier(sources: SubagentSources) {
 					// The main agent's stop silences only what its abort ended: an answer that won the race is reported.
 					const stopped = settled.status === "unanswered" && settled.reason === "aborted";
 					const outcome = quiet && stopped ? undefined : await news(tx, to, senderKey(task.input), settled);
-					if (outcome !== undefined) {
-						const draft = await completion(sources, tx, task.input, back.id, outcome, runtime.now());
-						if (draft) await conversation.admit(tx, delivered(draft, back, runtime.now()));
-					}
+					if (outcome !== undefined)
+						await admitReport(sources, tx, task.input, back, conversation, outcome, runtime.now());
 					return done(null);
 				}, context);
 			},
@@ -317,8 +316,7 @@ async function endUnsent(
 	const back = await sender(sources, input, context);
 	const conversation = (await runtime.conversation(back.id, context))!;
 	return runtime.commit(async (tx) => {
-		const draft = await completion(sources, tx, input, back.id, outcome, runtime.now());
-		if (draft) await conversation.admit(tx, delivered(draft, back, runtime.now()));
+		await admitReport(sources, tx, input, back, conversation, outcome, runtime.now());
 		return done(null);
 	}, context);
 }
@@ -448,16 +446,21 @@ function routeOf(sources: SubagentSources, input: CarrierInput) {
 		if (token !== undefined) return { extension, token };
 	}
 }
-async function completion(
+// Both unsent and completed assignments must admit the report before an extension
+// creates additional tasks. Durable cannot read submission tables after those writes.
+async function admitReport(
 	sources: SubagentSources,
 	tx: Tx,
 	input: CarrierInput,
-	back: ConversationId,
+	back: Awaited<ReturnType<typeof sender>>,
+	conversation: Pick<Conversation, "admit">,
 	outcome: Outcome,
 	now: number,
 ) {
 	const route = routeOf(sources, input);
-	if (!route) return report(input.to, input.name, outcome);
-	const result = await route.extension?.complete(tx, input.to, route.token, back, outcome, now);
-	if (result) return report(input.to, input.name, outcome, result.drawn);
+	const result = await route?.extension?.complete(tx, input.to, route.token, back.id, outcome, now);
+	if (route && !result) return;
+	const draft = report(input.to, input.name, outcome, result ? result.drawn : undefined);
+	await conversation.admit(tx, delivered(draft, back, now));
+	if (result) await result.afterAdmit?.();
 }

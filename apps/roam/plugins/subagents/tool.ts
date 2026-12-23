@@ -373,7 +373,11 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 	const holder = registryOf(settings).get(name);
 	if (holder !== undefined && settings.conversations.get(holder)?.archived !== true)
 		throw invalid("args", `subagents: ${name} exists already: send to it`);
-	const fork = args.context === "fork";
+	const source = hooks?.forkFrom;
+	if (source && !settings.conversations.has(source)) throw invalid("args", "Unknown fork source");
+	if (source && settings.conversations.get(source)?.archived) throw invalid("args", "Fork source archived");
+	const parent = source ? conversationId(source) : api.conversationId;
+	const fork = source !== undefined || args.context === "fork";
 	// Where it works, resolved as pi__sessions__session__configure resolves it (its machine left out: the caller's).
 	const place =
 		location === undefined || location === null
@@ -395,7 +399,8 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 	const allowed = tools === undefined || tools === null ? tools : recognized(tools, offers);
 	const author = mainAuthor(api, settings);
 	const made = await api.commit(async (tx) => {
-		const at = fork ? await forkPoint(tx, api.conversationId) : undefined;
+		const at = fork ? await forkPoint(tx, parent, source !== undefined) : undefined;
+		if (source && at === undefined) throw invalid("args", "No completed context to inherit");
 		const anchor = await tx.createTask(Anchor, null, {
 			ownership: { kind: "conversation" },
 			conversationId: api.conversationId,
@@ -403,9 +408,7 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 		});
 		const ownership = { ownership: { kind: "task", taskId: anchor } } as const;
 		const child =
-			at === undefined
-				? await tx.createConversation(ownership)
-				: await tx.forkConversation(api.conversationId, at, ownership);
+			at === undefined ? await tx.createConversation(ownership) : await tx.forkConversation(parent, at, ownership);
 		if (hooks) await hooks.register(tx, conversationKey(child.id));
 		const first: CarrierInput = {
 			...(hooks ? { delivery: hooks.delivery } : {}),
@@ -507,10 +510,13 @@ function mainAuthor(api: ToolExecutionApi, settings: KnownSettings): InputAuthor
 /**
  * Where a fork of conversation `caller` starts (decided: before the main agent's current turn): the newest visible entry
  * before its run's first entry (`pi.live.run.first`); none (its first turn, or a run with no `first` recorded):
- * no fork, a fresh conversation.
+ * no fork, a fresh conversation. A named idle source includes its last completed turn.
  */
-async function forkPoint(tx: Tx, caller: ConversationId): Promise<EntryId | undefined> {
-	const first = (await tx.doc(LiveDoc, caller)).run?.first;
+async function forkPoint(tx: Tx, caller: ConversationId, includeSettled = false): Promise<EntryId | undefined> {
+	const live = await tx.doc(LiveDoc, caller);
+	if (includeSettled && !live.run && !live.compactions?.length)
+		return (await tx.scanEntries({ conversationId: caller }, 1)).items[0]?.id;
+	const first = live.run?.first;
 	if (first === undefined) return undefined;
 	return (await tx.scanEntries({ conversationId: caller, maxEntryId: (first - 1) as EntryId }, 1)).items[0]?.id;
 }

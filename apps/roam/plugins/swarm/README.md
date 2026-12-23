@@ -1,7 +1,25 @@
 # Swarm
 
-Use `/swarm` to coordinate parallel assignments and review their progress in a session. The board, member roster, playback and Git worktree lifecycle belong to this plugin. The subagent runtime starts and stops conversations and delivers their reports under the existing permission checks.
+Use `/swarm` with a goal and acceptance criteria. The coordinator splits independent assignments and reviews results.
+The Swarm plugin owns the board, roster, history, workspace lifecycle and overview. The subagent runtime owns
+conversations, permission checks and delivery. Existing boards and pane links keep their identifiers.
+Use `/skill:swarm` to invoke a local skill with the same name.
 
-The stored board, entry kinds, pane routes and code-mode tool names retain their original identifiers so earlier runs and in-flight assignments can resume. A local skill of the same name remains available via `/skill:swarm`.
+## Working with a team
 
-Use `workspace: "clone"` (also `"branch"`) for an independent local Git database without a remote.
+- Set `writes: true` for authors. Readers and reviewers share the working folder. Concurrent authors get Git
+  worktrees by default. Use `workspace: "clone"` (also `"branch"`) for a separate Git database without a remote.
+  Both start at committed HEAD. Use `inspect` and review the changes before passing the inspected head to `merge`.
+  Cleanup retains unmerged work, changed branches and local files, including ignored files. These are separate
+  checkouts on the same machine. They do not sandbox processes.
+- Give an independent reviewer `dependencies: ["author"]`. A waiting reviewer wakes when the last dependency
+  finishes. For follow-up work use `add` with `fork: "member-name"` to inherit completed conversation history.
+  With a running source, the fork uses the boundary before its current turn.
+- Address one member with `@name`, a channel with `@#area`, or everyone with `@all`. Everyone receives main.
+  Set `channels` in priority order. The first channel is the default for posts. The channel actions create, list,
+  subscribe, unsubscribe and archive manage the roster. Archived channels remain readable.
+- Read pages with `read_board({since: next})`, starting at zero. Use the returned `next` cursor, including while
+  paging through busy boards. Use `channel` for explicit history or `"*"` for all channels. `swarm_wait` defaults
+  to mentions. Use `mentions_only: false` for any subscribed message. End the turn when parked.
+- When a handoff stalls, the monitor checks actual activity, missed mentions and outstanding dependencies.
+  It retries a missed handoff once, then cites the messages for the coordinator. Routine checks use no model.

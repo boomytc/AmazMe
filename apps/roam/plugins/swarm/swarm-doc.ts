@@ -4,6 +4,7 @@ import { invalid } from "@earendil-works/pi-roam/v1";
 import { type ConversationKey, conversationId, conversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { type ConversationId, defineDoc, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import type { Outcome } from "@earendil-works/pi-roam/v1/worker/subagents";
+import { consumeWait } from "./channels.ts";
 import { persisted } from "./compat.ts";
 import { type Board, type LinkData, type Member, type Post, SwarmLink } from "./swarm.ts";
 
@@ -75,12 +76,23 @@ export function write(
 ) {
 	const post: Post = { seq: board.posts.length + 1, time: now, agent, text, kind, channel, targets };
 	board.posts.push(post);
-	return post;
+	// The document owns a copy. Attach outcome metadata to that copy, never to the detached input.
+	return board.posts.at(-1)!;
 }
 
 export type Assignment = { id: number } & Pick<
 	Member,
-	"role" | "name" | "task" | "channel" | "thread" | "description" | "title"
+	| "role"
+	| "name"
+	| "task"
+	| "channel"
+	| "thread"
+	| "description"
+	| "title"
+	| "subscriptions"
+	| "fork"
+	| "writes"
+	| "dependencies"
 >;
 export async function enlist(tx: Tx, assignment: Assignment, key: ConversationKey, now: number) {
 	const board = requireBoard((await tx.doc(SwarmDoc)).current, assignment.id);
@@ -124,9 +136,13 @@ export async function recordResult(
 	const marker = /^\s*\[(done|blocked|waiting)\]/im.exec(outcome.text)?.[1]?.toLowerCase();
 	const state =
 		outcome.state !== "answered" ? outcome.state : marker === "blocked" || marker === "waiting" ? marker : "done";
-	m.state = state;
+	const reader = board.readers?.find((r) => r.name === m.name);
+	const waiting = !!reader?.wait && state === "done" && !marker;
+	m.state = waiting ? "waiting" : state;
+	if (m.state !== "waiting") consumeWait(board, m.name);
+	consumeWait(board, "coordinator");
 	m.last = now;
 	m.notified = false;
-	write(board, m.name, outcome.text, "result", now, m.channel, ["coordinator"]).state = state;
-	return board.coordinator === conversationKey(back) ? state : false;
+	write(board, m.name, outcome.text, "result", now, m.channel, ["coordinator"]).state = m.state;
+	return board.coordinator === conversationKey(back) ? { state: m.state, board } : false;
 }

@@ -35,6 +35,11 @@ export const Member = obj({
 	description: opt(str()),
 	title: opt(str()),
 	channel: str(),
+	subscriptions: opt(arr(obj({ channel: str(), since: int() }))),
+	fork: opt(str()),
+	writes: opt(bool()),
+	dependencies: opt(arr(str())),
+	retry: opt(int()),
 	state: MemberState,
 	last: int(),
 	notified: bool(),
@@ -73,6 +78,11 @@ export const Workspace = obj({
 });
 export type Workspace = Static<typeof Workspace>;
 export const Board = obj({
+	rooms: opt(arr(obj({ name: str(), topic: str(), creator: str(), archived: bool() }))),
+	readers: opt(
+		arr(obj({ name: str(), read: int(), wait: opt(obj({ since: int(), mentions: bool(), channel: opt(str()) })) })),
+	),
+	lastEscalation: opt(int()),
 	worktrees: opt(arr(Workspace)),
 	id: int(),
 	coordinator: ConversationKey,
@@ -142,32 +152,65 @@ export function canMessage(board: Board, member: Member) {
 	);
 }
 
+export function subscriptions(m: Member) {
+	return m.subscriptions ?? (m.channel === "main" ? [] : [{ channel: m.channel, since: 0 }]);
+}
+export function channelNames(b: Board) {
+	return [
+		...new Set([
+			"main",
+			...(b.rooms ?? []).map((r) => r.name),
+			...b.members.flatMap((m) => subscriptions(m).map((s) => s.channel)),
+			...b.posts.map((p) => p.channel),
+		]),
+	];
+}
+export function archived(b: Board, channel: string) {
+	return !!b.rooms?.some((r) => r.name === channel && r.archived);
+}
 export function targetsOf(text: string, board: Board): string[] {
 	const names = new Set<string>();
 	for (const match of text.matchAll(/(?:^|[^\p{L}\p{N}_.+-])@(#?[a-z][a-z0-9_-]*)(?![a-z0-9_-])/giu)) {
 		const key = match[1]!.toLowerCase();
+		if (key.startsWith("#")) {
+			const room = key.slice(1);
+			if (room === "main" || archived(board, room)) continue;
+			if (
+				board.members.some((m) => subscriptions(m).some((s) => s.channel === room)) ||
+				board.rooms?.some((r) => r.name === room)
+			)
+				names.add("coordinator");
+		}
 		if (key === "coordinator" || key === "all") names.add("coordinator");
 		for (const m of board.members) {
 			// A broadcast can still reach the rest of the team after one worker has been cleaned up.
 			// Keep an explicit address so wake can reject an unavailable recipient instead of silently redirecting it.
 			if (key !== m.name && !canMessage(board, m)) continue;
-			if (key === "all" || key === `#${m.channel}` || key === m.name || m.name.replace(/-?\d+$/, "") === key)
+			if (
+				key === "all" ||
+				subscriptions(m).some((s) => key === `#${s.channel}`) ||
+				key === m.name ||
+				m.name.replace(/-?\d+$/, "") === key
+			)
 				names.add(m.name);
 		}
 	}
 	return [...names];
 }
 
-export function visiblePosts(board: Board, agent: string, since: number, mentionsOnly = false) {
+export function visiblePosts(board: Board, agent: string, since: number, mentionsOnly = false, channel?: string) {
 	const member = board.members.find((m) => m.name === agent);
+	const rooms = member ? subscriptions(member) : [];
 	return board.posts.filter(
 		(p) =>
 			p.seq > since &&
-			(p.targets.includes(agent) ||
-				(!mentionsOnly &&
-					(agent === "coordinator" ||
-						p.channel === "main" ||
-						p.channel === member?.channel ||
-						p.agent === agent))),
+			(!mentionsOnly || p.targets.includes(agent)) &&
+			(channel
+				? channel === "*" || channel === p.channel
+				: p.targets.includes(agent) ||
+					agent === "coordinator" ||
+					p.channel === "main" ||
+					p.agent === agent ||
+					rooms.some((s) => s.channel === p.channel && s.since < p.seq)),
 	);
 }

@@ -36,6 +36,8 @@ export type AgentActions = {
 		},
 		hooks: {
 			delivery: Delivery;
+			/** A session-local source, resolved by the extension. Never supplied by a tool as an arbitrary ID. */
+			forkFrom?: ConversationKey;
 			register(tx: Tx, key: ConversationKey): Promise<void>;
 			rollback(tx: Tx, key: ConversationKey): Promise<void>;
 		},
@@ -58,7 +60,14 @@ export type AgentExtension = {
 		back: ConversationId,
 		outcome: Outcome,
 		now: number,
-	): Promise<false | { drawn?: DrawnEntry }>;
+	): Promise<
+		| false
+		| {
+				drawn?: DrawnEntry;
+				/** In the same durable transaction, after the report has read its submission tables. Only enqueue writes here. */
+				afterAdmit?: () => Promise<void>;
+		  }
+	>;
 };
 export type AgentRoutes = ReadonlyMap<string, TableItem<AgentExtension>>;
 export const AgentExtensions = subagentsPlugin.registry<readonly AgentExtension[], AgentRoutes>("extensions", {

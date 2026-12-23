@@ -13,7 +13,10 @@ import { admitBySessionAccess, LiveDoc, type Tx } from "@earendil-works/pi-roam/
 import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { type AgentRuntime, SubagentRuntime } from "@earendil-works/pi-roam/v1/worker/subagents";
+import { checkOpen, consumeWait, listeners } from "./channels.ts";
+import { readyForReview } from "./coordination.ts";
 import { swarmPlugin } from "./plugin.ts";
+import { diagnose } from "./stalls.ts";
 import {
 	agentName,
 	type Board,
@@ -36,8 +39,44 @@ export function active(team: AgentRuntime, board: Board) {
 		throw forbidden("Swarm belongs to a different main conversation");
 	return settings;
 }
-export function checkChannel(channel: string) {
-	if (!/^[a-z][a-z0-9_-]{0,39}$/.test(channel)) throw invalid("args", "Use a lowercase channel slug without #");
+export async function deliverResult(tx: Tx, team: AgentRuntime, b: Board, now: number) {
+	const p = b.posts.at(-1);
+	// A parking receipt is a state change. Broadcasting it as news makes two
+	// any-post listeners wake one another forever without a single new message.
+	if (!p || p.kind !== "result" || !team.enabled()) return;
+	if (p.state === "waiting") {
+		// A dependency may have reported while the reviewer was finishing its turn.
+		// Handle that race once, without broadcasting the waiting receipt to peers.
+		const m = b.members.find((m) => m.name === p.agent);
+		if (!m?.dependencies?.length || !canMessage(b, m)) return;
+		const result = b.posts.findLast(
+			(post) =>
+				post.seq > m.cursor && post.kind === "result" && post.state === "done" && readyForReview(b, m, post.agent),
+		);
+		if (result) {
+			const note = `Dependencies ready at #${result.seq}. Read their reports before continuing.`;
+			write(b, "system", note, "event", now, m.channel, [m.name]);
+			await wake(tx, team, b, m, note, { kind: "conversation", conversation: b.coordinator, name: "Swarm" }, now);
+		}
+		return;
+	}
+	const waiting = listeners(b, p.agent, p.channel);
+	for (const member of b.members) {
+		const ready = p.state === "done" && readyForReview(b, member, p.agent);
+		if ((!ready && !waiting.includes(member.name)) || !canMessage(b, member)) continue;
+		const row = active(team, b).conversations.get(member.conversation);
+		if (!row || row.archived || row.name !== agentName(b.id, member.name)) continue;
+		if (!p.targets.includes(member.name)) p.targets.push(member.name);
+		await wake(
+			tx,
+			team,
+			b,
+			member,
+			`Swarm result #${p.seq} from @${p.agent}. Read the board and continue your assignment.`,
+			{ kind: "conversation", conversation: b.coordinator, name: "Swarm" },
+			now,
+		);
+	}
 }
 function wake(tx: Tx, team: AgentRuntime, board: Board, m: Member, text: string, author: InputAuthor, now: number) {
 	if (!canMessage(board, m)) throw invalid("args", `Unavailable member: ${m.name}`);
@@ -55,6 +94,7 @@ function wake(tx: Tx, team: AgentRuntime, board: Board, m: Member, text: string,
 	m.notified = false;
 	m.state = "working";
 	m.cursor = board.posts.length;
+	consumeWait(board, m.name);
 	return team.enqueue(tx, conversationId(board.coordinator), {
 		to: conversationId(m.conversation),
 		name,
@@ -92,9 +132,14 @@ export async function postMessage(
 		if (!from) throw forbidden("Only swarm participants may post");
 		const member = board.members.find((m) => m.name === from);
 		const room = channel ?? member?.channel ?? "main";
-		checkChannel(room);
+		checkOpen(board, room);
+		if (/(?:^|[^\p{L}\p{N}_.+-])@#main(?![a-z0-9_-])/iu.test(text))
+			throw invalid("args", "Use @all instead of @#main");
 		const targets = targetsOf(text, board).filter((name) => name !== from);
-		if (from === "user" && !targets.length) targets.push("coordinator");
+		if (from === "user" && !targets.length && !text.includes("@#")) targets.push("coordinator");
+		for (const name of listeners(board, from, room)) if (!targets.includes(name)) targets.push(name);
+		if (targets.includes("coordinator")) consumeWait(board, "coordinator");
+		delete board.lastEscalation;
 		const now = Date.now();
 		const p = write(board, from, text, "message", now, room, targets);
 		if (member) {
@@ -103,8 +148,13 @@ export async function postMessage(
 			if (/^\[blocked\]/i.test(text)) member.state = "blocked";
 		}
 		const message = `[Swarm #${room} · ${p.seq} · @${from}] ${text}`;
-		for (const m of board.members) if (targets.includes(m.name)) await wake(tx, team, board, m, message, author, now);
+		// Durable admissions can read tables. Stage the coordinator input before creating any member tasks.
 		if (targets.includes("coordinator")) await main!.admit(tx, messageDraft(message, author, `swarm:${id}:${p.seq}`));
+		for (const m of board.members)
+			if (targets.includes(m.name)) {
+				delete m.retry;
+				await wake(tx, team, board, m, message, author, now);
+			}
 		return { seq: p.seq, targets };
 	}, ctx);
 }
@@ -117,6 +167,7 @@ export async function pause(team: AgentRuntime, id: number, ctx: Context) {
 		if (b.phase === "paused" || b.phase === "finished") return [];
 		if (b.phase === "live") {
 			b.phase = "pausing";
+			for (const reader of b.readers ?? []) delete reader.wait;
 			for (const m of b.members) {
 				m.generation++;
 				m.notified = false;
@@ -142,6 +193,7 @@ export async function resume(team: AgentRuntime, id: number, author: InputAuthor
 		active(team, b);
 		if (!team.enabled() || b.phase !== "paused") throw invalid("args", "Cannot resume this swarm");
 		b.phase = "live";
+		delete b.lastEscalation;
 		const now = Date.now();
 		write(b, "system", "resumed", "event", now);
 		for (const m of b.members)
@@ -151,7 +203,7 @@ export async function resume(team: AgentRuntime, id: number, author: InputAuthor
 					team,
 					b,
 					m,
-					`Swarm resumed. Read the board since ${m.cursor}, check existing work before continuing. Task: ${m.task}`,
+					`Swarm resumed. Read the board since ${Math.max(m.cursor, b.readers?.find((r) => r.name === m.name)?.read ?? 0)}, check existing work before continuing. Task: ${m.task}`,
 					author,
 					now,
 				);
@@ -172,7 +224,21 @@ export async function monitor(team: AgentRuntime, ctx: Context, now = Date.now()
 	}
 	const due = (m: Member) =>
 		(m.notified || now - m.last >= 180000) && (m.state === "working" || m.state === "waiting");
-	if (board.phase !== "live" || !board.members.some(due)) return;
+	if (board.phase !== "live" || managing(open)) return;
+	const unattended = (b: Board) => {
+		const recent = b.posts.at(-1);
+		return (
+			recent &&
+			now - recent.time >= 180000 &&
+			!b.lastEscalation &&
+			((recent.kind === "message" &&
+				!recent.targets.length &&
+				recent.agent !== "coordinator" &&
+				recent.seq > (b.readers?.find((r) => r.name === "coordinator")?.read ?? 0)) ||
+				b.members.some((m) => m.state === "failed" || m.state === "blocked"))
+		);
+	};
+	if (!board.members.some(due) && !unattended(board)) return;
 	const main = await open.durable.conversation(conversationId(board.coordinator), ctx);
 	await open.durable.commit(async (tx) => {
 		const b = (await tx.doc(SwarmDoc)).current;
@@ -201,13 +267,42 @@ export async function monitor(team: AgentRuntime, ctx: Context, now = Date.now()
 			}
 			return !member.notified;
 		});
-		if (!names.length) return;
+		if (working || (!names.length && !unattended(b))) return;
+		const coordinator = await tx.doc(LiveDoc, conversationId(b.coordinator));
+		if (coordinator.run || coordinator.compactions?.length) return;
+		const diagnosis = diagnose(b, names);
+		const author = { kind: "conversation", conversation: b.coordinator, name: "Swarm monitor" } as const;
+		if (diagnosis.retry) {
+			const m = diagnosis.retry;
+			const row = settings.conversations.get(m.conversation);
+			if (row && !row.archived && row.name === agentName(b.id, m.name)) {
+				const message =
+					"Check handoff #" +
+					diagnosis.source.seq +
+					" from @" +
+					diagnosis.source.agent +
+					". Read the board before continuing. Do not repeat completed work.";
+				const retry = write(b, "system", message, "event", now, m.channel, [m.name]);
+				m.retry = retry.seq;
+				await wake(tx, team, b, m, message, author, now);
+				return;
+			}
+		}
 		for (const m of names) m.notified = true;
-		const p = write(b, "system", names.map((m) => m.name).join(", "), "alert", now, "main", ["coordinator"]);
+		const last =
+			b.posts.findLast(
+				(p) =>
+					p.kind === "result" &&
+					b.members.some((m) => m.name === p.agent && (m.state === "failed" || m.state === "blocked")),
+			) ?? b.posts.at(-1);
+		const reason = diagnosis.reason || `Check #${last?.seq} from @${last?.agent} (${last?.state})`;
+		const p = write(b, "system", reason, "alert", now, "main", ["coordinator"]);
+		b.lastEscalation = p.seq;
+		consumeWait(b, "coordinator");
 		await main!.admit(
 			tx,
 			messageDraft(
-				`Swarm: no active run or update in 3 minutes from ${p.text}. Check progress before intervening.`,
+				`Swarm stalled: ${p.text}. Inspect the cited messages and dependencies, then resolve or reassign. Do not repeat a failed retry.`,
 				{ kind: "conversation", conversation: b.coordinator, name: "Swarm monitor" },
 				`swarm:${b.id}:${p.seq}`,
 				{ kind: SwarmResult, data: { id: b.id } },
@@ -293,7 +388,7 @@ export async function waitForBoard(
 		b.phase !== "live" ||
 		!b.members.some((m) => m.state === "working" && m.name !== who) ||
 		visiblePosts(b, who, since, mentionsOnly).length > 0;
-	if (shouldWake(initial)) return initial;
+	if (shouldWake(initial)) return;
 	const ready = Promise.withResolvers<void>();
 	const observation = await open.durable.observeDoc(
 		SwarmDoc,
@@ -307,7 +402,7 @@ export async function waitForBoard(
 		},
 		ctx,
 	);
-	if (!observation) return initial;
+	if (!observation) return;
 	const cancel = () => ready.resolve();
 	const timer = setTimeout(cancel, 25000);
 	ctx.abortSignal?.addEventListener("abort", cancel, { once: true });
@@ -315,7 +410,6 @@ export async function waitForBoard(
 		ctx.abortSignal?.throwIfAborted();
 		if (!shouldWake(observation.value.current)) await ready.promise;
 		ctx.abortSignal?.throwIfAborted();
-		return requireBoard((await open.durable.snapshot(SwarmDoc, ctx))?.current, initial.id);
 	} finally {
 		clearTimeout(timer);
 		ctx.abortSignal?.removeEventListener("abort", cancel);

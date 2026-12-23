@@ -16,18 +16,22 @@ import { SwarmOpened, SwarmPane, SwarmSeen } from "./contract.web.ts";
 import { messages } from "./labels.ts";
 import css from "./swarm.module.css";
 import {
+	archived,
 	type Board,
 	canMessage,
+	channelNames,
 	displayState,
 	type LinkData,
 	type Member,
 	type Post,
 	runStatus,
 	SwarmSession,
+	subscriptions,
 	type Workspace,
 } from "./swarm.ts";
 
 const en = {
+	historyOnly: "Archived",
 	clone: "Independent clone",
 	launch: "Open the Swarm UI",
 	inProgress: "Swarm is running",
@@ -114,6 +118,7 @@ const en = {
 	resumed: "Resumed",
 };
 const zh: typeof en = {
+	historyOnly: "已归档",
 	clone: "独立克隆",
 	launch: "打开 Swarm 面板",
 	inProgress: "Swarm 正在运行",
@@ -544,12 +549,14 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 		return activity(b, m);
 	}
 	const main = data?.conversations.rows.find((row) => row.conversation === data.main);
-	const channels = [...new Set(["main", ...b.members.map((m) => m.channel), ...b.posts.map((p) => p.channel)])];
+	const channels = channelNames(b);
 	const [query, search] = useState("");
 	const q = query.trim().toLowerCase();
 	const [focused, focus] = useState(0);
 	const matches = (...parts: string[]) => !q || parts.join(" ").toLowerCase().includes(q);
 
+	const matchesMember = (m: Member) =>
+		matches(`@${m.name}`, m.task, m.role, m.title ?? "", "#main", ...subscriptions(m).map((s) => `#${s.channel}`));
 	const authorCounts = new Map<string, number>();
 	if (tab === "board" && filters)
 		for (const post of b.posts) authorCounts.set(post.agent, (authorCounts.get(post.agent) ?? 0) + 1);
@@ -602,7 +609,7 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 		if (unfiltered && seen < b.posts.length) mark(b.posts.length);
 	}, [tab, unfiltered, follow, b.posts.length, mark, seen]);
 	const submit = async () => {
-		if (!send || busy || !draft?.trim()) return;
+		if (!send || busy || archived(b, channel) || !draft?.trim()) return;
 		pinned.current = true;
 		if (await send(draft, channel || "main")) setDraft(undefined);
 	};
@@ -674,6 +681,7 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 							["", ...channels].map((c) => (
 								<button type="button" key={c} aria-pressed={channel === c} onClick={() => filter(c)}>
 									{c ? `#${c}` : w.all}
+									{archived(b, c) && ` · ${w.historyOnly}`}
 								</button>
 							))}
 					</div>
@@ -722,11 +730,7 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 						)}
 						{[true, false].map((active) => {
 							const workers = b.members
-								.filter(
-									(m) =>
-										matches(`@${m.name}`, m.task, m.role, `#${m.channel}`, m.title ?? "") &&
-										(m.state === "working" && b.phase === "live") === active,
-								)
+								.filter((m) => matchesMember(m) && (m.state === "working" && b.phase === "live") === active)
 								.sort((a, c) => c.last - a.last);
 							if (!workers.length) return null;
 							return (
@@ -775,11 +779,9 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 							.map((tree) => (
 								<WorktreeCard key={tree.branch} b={b} tree={tree} control={control} />
 							))}
-						{q &&
-							!matches("@coordinator", w.coordinator, b.goal) &&
-							!b.members.some((m) => matches(`@${m.name}`, m.task, m.role, `#${m.channel}`, m.title ?? "")) && (
-								<p>{w.noMatches}</p>
-							)}
+						{q && !matches("@coordinator", w.coordinator, b.goal) && !b.members.some(matchesMember) && (
+							<p>{w.noMatches}</p>
+						)}
 					</>
 				)}
 				{tab === "graph" && <Replay b={b} open={open} />}
@@ -805,7 +807,7 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 							}
 						}}
 					/>
-					<button disabled={busy || !draft.trim()} type="button" onClick={submit}>
+					<button disabled={busy || archived(b, channel) || !draft.trim()} type="button" onClick={submit}>
 						{w.send}
 					</button>
 				</footer>
@@ -892,6 +894,8 @@ function MemberRow({
 					</span>
 					<small className={css.meta}>
 						{model}
+						{m && subscriptions(m).map((s) => ` · #${s.channel}`)}
+						{m?.fork && ` · ↳ @${m.fork}`}
 						{post && ` · #${post.seq}`}
 					</small>
 				</span>
@@ -1264,7 +1268,11 @@ function Hive({ members, posts, live, open }: { members: Member[]; posts: Post[]
 	for (const m of members) {
 		if (m.state !== "waiting" && m.state !== "blocked") continue;
 		const message = posts.findLast((p) => p.agent === m.name);
-		if (message) for (const to of message.targets) routes.push({ from: m.name, to, waiting: true });
+		const needs = m.dependencies?.filter((name) =>
+			members.some((peer) => peer.name === name && peer.state !== "done"),
+		);
+		for (const to of new Set(needs?.length ? needs : message?.targets))
+			routes.push({ from: m.name, to, waiting: true });
 	}
 	const total = members.filter((m) => m.state === "done").length;
 	function outline(count: number, all: number) {

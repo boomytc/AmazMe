@@ -7,7 +7,7 @@ import { swarmInstructions } from "./instructions.ts";
 import { swarmPlugin } from "./plugin.ts";
 import { SwarmResult } from "./swarm.ts";
 import { currentMember, type Dispatch, recordResult, SwarmDoc } from "./swarm-doc.ts";
-import { monitor, serveSwarm } from "./swarm-runtime.ts";
+import { deliverResult, monitor, serveSwarm } from "./swarm-runtime.ts";
 import { swarmTools } from "./swarm-tools.ts";
 
 function dispatch(value: unknown): value is Dispatch {
@@ -23,25 +23,33 @@ function dispatch(value: unknown): value is Dispatch {
 export default defineFacet((host, self) => {
 	serveSwarm(host);
 	self.contribute(SkillPrompts, [{ name: "swarm", instructions: swarmInstructions }]);
-	self.contribute(AgentExtensions, [
-		{
-			key: swarmPlugin.name,
-			tools: swarmTools,
-			legacy: (input) =>
-				input && typeof input === "object" && "swarm" in input && dispatch(input.swarm) ? input.swarm : undefined,
-			async accepts(tx, to, token) {
-				return dispatch(token) && !!currentMember((await tx.doc(SwarmDoc)).current, to, token);
-			},
-			async complete(tx, to, token, back, outcome, now) {
-				if (!dispatch(token)) return false;
-				const state = await recordResult(tx, to, token, back, outcome, now);
-				if (!state) return false;
-				return state === "done" ? { drawn: { kind: SwarmResult, data: { id: token.id } } } : {};
-			},
-		},
-	]);
 	contribute(host, swarmPlugin.id("monitor"), (part) => {
 		const runtime = part.registry(SubagentRuntime);
+		part.contribute(AgentExtensions, [
+			{
+				key: swarmPlugin.name,
+				tools: swarmTools,
+				legacy: (input) =>
+					input && typeof input === "object" && "swarm" in input && dispatch(input.swarm)
+						? input.swarm
+						: undefined,
+				async accepts(tx, to, token) {
+					return dispatch(token) && !!currentMember((await tx.doc(SwarmDoc)).current, to, token);
+				},
+				async complete(tx, to, token, back, outcome, now) {
+					if (!dispatch(token)) return false;
+					const result = await recordResult(tx, to, token, back, outcome, now);
+					if (!result) return false;
+					const team = runtime.value;
+					const { board, state } = result;
+					return {
+						...(state === "done" ? { drawn: { kind: SwarmResult, data: { id: token.id } } } : {}),
+						...(team ? { afterAdmit: () => deliverResult(tx, team, board, now) } : {}),
+					};
+				},
+			},
+		]);
+
 		part.onLive(async (ctx) => {
 			while (!ctx.abortSignal?.aborted) {
 				await sleep(30000, ctx);

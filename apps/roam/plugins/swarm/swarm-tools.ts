@@ -20,8 +20,10 @@ import type { ToolExecutionApi } from "@earendil-works/pi-roam/v1/worker";
 import { answered, defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
 import { PlaceInput, stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { type AgentActions, type AgentRuntime, SUBAGENTS_NAMESPACE } from "@earendil-works/pi-roam/v1/worker/subagents";
+import { changeChannel, checkChannel, checkOpen, consumeWait, readPage, rooms } from "./channels.ts";
+import { coverage, isolation, reviewer, validateDependencies, writesFiles } from "./coordination.ts";
 import { swarmPlugin } from "./plugin.ts";
-import { agentName, type Board, Channel, Message, SwarmLink, visiblePosts, type Workspace } from "./swarm.ts";
+import { agentName, type Board, Channel, Message, SwarmLink, subscriptions, type Workspace } from "./swarm.ts";
 import {
 	type Assignment,
 	enlist,
@@ -33,11 +35,15 @@ import {
 	SwarmDoc,
 	write,
 } from "./swarm-doc.ts";
-import { active, checkChannel, pause, postMessage, resume, waitForBoard } from "./swarm-runtime.ts";
+import { active, pause, postMessage, resume, waitForBoard } from "./swarm-runtime.ts";
 import { manageWorkspace, owned, prepare, serial } from "./swarm-workspaces.ts";
 
 const Worker = obj({
 	workspace: opt(oneOf("inherit", "share", "worktree", "branch", "clone")),
+	writes: opt(bool()),
+	channels: opt(arr(Channel)),
+	fork: opt(Channel),
+	dependencies: opt(arr(Channel)),
 	name: Channel,
 	role: opt(str({ max: 80 })),
 	task: Message,
@@ -67,6 +73,8 @@ const Manage = obj({
 		"resume",
 		"finish",
 	),
+	op: opt(oneOf("create", "list", "subscribe", "unsubscribe", "archive")),
+	topic: opt(str({ max: 240 })),
 	goal: opt(Message),
 	title: opt(str({ min: 1, max: 160 })),
 	workers: opt(arr(Worker)),
@@ -75,8 +83,16 @@ const Manage = obj({
 	model: opt(ModelChoice),
 	summary: opt(Message),
 });
-const Cursor = obj({ since: opt(int({ min: 0 })), mentions_only: opt(bool()) });
+const Cursor = obj({
+	channel: opt(str()),
+	status: opt(bool()),
+	since: opt(int({ min: 0 })),
+	mentions_only: opt(bool()),
+});
 const prefix = `${SUBAGENTS_NAMESPACE}__`;
+function channelsOf(w: Static<typeof Worker>) {
+	return [...new Set([...(w.channel ? [w.channel] : []), ...(w.channels ?? [])])].filter((r) => r !== "main");
+}
 function participant(b: Board, api: ToolExecutionApi) {
 	const key = conversationKey(api.conversationId);
 	if (key === b.coordinator) return "coordinator";
@@ -85,6 +101,12 @@ function participant(b: Board, api: ToolExecutionApi) {
 	return member.name;
 }
 
+function canFinish(b: Board) {
+	return (
+		(b.phase === "live" || b.phase === "paused") &&
+		b.members.every((m) => m.state === "done" || m.state === "stopped")
+	);
+}
 function status(b: Board, team: AgentRuntime) {
 	const settings = active(team, b);
 	return {
@@ -94,27 +116,39 @@ function status(b: Board, team: AgentRuntime) {
 		phase: b.phase,
 		head: b.posts.length,
 		worktrees: b.worktrees ?? [],
-		members: b.members.map(({ name, role, task, channel, conversation, state }) => ({
-			name,
-			workspace: owned(b, name)?.kind ?? (owned(b, name) ? "worktree" : "inherit"),
-			role,
-			model:
-				settings.conversations.get(conversation)?.model ?? settings.conversations.get(b.coordinator)?.model ?? null,
-			task,
-			channel,
-			conversation,
-			state,
-		})),
+		staffing: coverage(b),
+		channels: rooms(b),
+		readers: b.readers ?? [],
+		members: b.members.map((m) => {
+			const { name, role, task, channel, conversation, state } = m;
+			const tree = owned(b, name);
+			return {
+				channels: subscriptions(m).map((s) => s.channel),
+				dependencies: m.dependencies ?? [],
+				fork: m.fork ?? null,
+				name,
+				workspace: tree ? (tree.kind ?? "worktree") : "inherit",
+				role,
+				model:
+					settings.conversations.get(conversation)?.model ??
+					settings.conversations.get(b.coordinator)?.model ??
+					null,
+				task,
+				channel,
+				conversation,
+				state,
+			};
+		}),
 	};
 }
 
 function brief(a: Assignment, goal: string, roster: string, tree?: Workspace) {
 	const checkout = tree
-		? `Your independent Git ${tree.kind ?? "worktree"} is ${tree.path}, branch ${tree.branch}, based on ${tree.base}. Work only there. The coordinator's uncommitted changes are excluded. Verify the work and commit only your assigned changes on this branch before reporting [done]. Report commit id and tests if available. Respect user limits on commands; the coordinator can inspect the head independently. Never push, switch branches, remove worktrees or merge into the coordinator checkout.`
+		? `Your independent Git ${tree.kind === "clone" ? "clone" : "worktree"} is ${tree.path}, branch ${tree.branch}, based on ${tree.base}. Work only there. The coordinator's uncommitted changes are excluded. ${a.writes ? "Verify the work and commit only your assigned changes on this branch before reporting [done]. Report commit id and tests if available." : "Report your findings with evidence."} Respect user limits on commands; the coordinator can inspect the head independently. Never push, switch branches, remove worktrees or merge into the coordinator checkout.`
 		: "Other members may edit the same checkout.";
 	return `Swarm #${a.id}: you are @${a.name}, ${a.role} in #${a.channel}. Goal: ${goal}
-Team: ${roster}. Your assignment: ${a.task}
-Work only within this scope. No nested delegation. ${checkout} Coordinate using tools.${prefix}read_board({since:0}) and tools.${prefix}post_message({text:"@name ..."}). Avoid chatter. Do not send results via send or post_message. Your final text is automatically posted and delivered to the coordinator. Start your final reply with [done] and evidence, [blocked] and what is needed, or [waiting] if awaiting a dependency. A targeted mention wakes you.`;
+Team: ${roster}. Channels: ${["main", ...(a.subscriptions ?? []).map((s) => s.channel)].join(", ")}. Dependencies: ${a.dependencies?.join(", ") || "none"}. ${a.writes === false || reviewer(a) ? "Read-only assignment. Do not edit files." : ""} ${a.dependencies?.length ? "Read their results with read_board({channel:'*'}) before verifying. If incomplete reply [waiting] and name the missing members." : ""} Prior conversation is context only. Follow your new assignment and permissions. Your assignment: ${a.task}
+Work only within this scope. No nested delegation. ${checkout} Coordinate using tools.${prefix}read_board({since:0}) and tools.${prefix}post_message({text:"@name ..."}). Avoid chatter. Do not send results via send or post_message. Your final text is automatically posted and delivered to the coordinator. Start your final reply with [done] and evidence, [blocked] and what is needed, or [waiting] if awaiting a dependency. When waiting name each dependency with @name in the [waiting] reply. Use swarm_wait({since:lastSeen,mentions_only:false}) to park for any subscribed post or omit mentions_only for direct calls. A targeted mention wakes you.`;
 }
 export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions) {
 	const { sources } = team;
@@ -124,6 +158,15 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 		const { action, workers = [] } = args;
 		const coordinator = conversationKey(api.conversationId);
 		const settings = sources.settings.value;
+		if (action === "channel") {
+			return api.commit(async (tx) => {
+				const b = requireBoard((await tx.doc(SwarmDoc)).current);
+				active(team, b);
+				requireLive(b);
+				changeChannel(b, participant(b, api), args);
+				return { channels: rooms(b) };
+			}, ctx);
+		}
 		if (!settings?.known || settings.main !== coordinator)
 			throw forbidden("Only the main conversation manages a swarm");
 		if (action === "models")
@@ -140,12 +183,26 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 		if (action === "status" && !previous) return { phase: "idle" };
 		if (action === "start" || action === "add") {
 			if (!workers.length || workers.length > 12) throw invalid("args", "Provide 1–12 workers");
-			const names = new Set(action === "add" ? previous?.members.map((m) => m.name) : []);
+			const prior = action === "add" ? previous : undefined;
+			const writers =
+				workers.filter((w) => writesFiles(w)).length +
+				(prior?.members.filter((m) => m.writes && m.state === "working").length ?? 0);
+			const names = new Set(prior?.members.map((m) => m.name));
 			for (const w of workers) {
 				checkChannel(w.name);
 				if (w.workspace && w.workspace !== "inherit" && w.location !== undefined)
 					throw invalid("args", "Specify either workspace or location");
-				checkChannel(w.channel ?? "main");
+				for (const room of channelsOf(w)) prior ? checkOpen(prior, room) : checkChannel(room);
+				if (w.writes && reviewer(w)) throw invalid("args", "An independent reviewer cannot be an author");
+				if (w.fork && w.context) throw invalid("args", "Specify fork or context");
+				if (
+					w.fork &&
+					w.fork !== "coordinator" &&
+					!prior?.members.some((m) => m.name === w.fork && m.state !== "stopped")
+				)
+					throw invalid("args", "Fork from an existing member of this run");
+				if (w.location && !w.workspace && writers > 1 && writesFiles(w))
+					throw invalid("args", "Parallel authors need isolation or explicit inherit");
 				if (
 					!w.task.trim() ||
 					["all", "main", "user", "coordinator", "system"].includes(w.name) ||
@@ -154,6 +211,13 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 					throw invalid("args", `Invalid or duplicate worker: ${w.name}`);
 				names.add(w.name);
 			}
+			validateDependencies(
+				workers,
+				new Set([
+					...workers.map((w) => w.name),
+					...(prior?.members.filter((m) => m.state !== "stopped").map((m) => m.name) ?? []),
+				]),
+			);
 			if (names.size > 24) throw invalid("args", "Roster full");
 			const run = await api.commit(async (tx) => {
 				const doc = await tx.doc(SwarmDoc);
@@ -209,11 +273,23 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 					thread,
 					description,
 					title,
-					channel = "main",
-					workspace = "inherit",
+					channel: _room,
+					channels: _rooms,
+					dependencies,
+					fork,
+					writes: _writes,
+					workspace: _workspace,
 					...options
 				} = w;
+				const channels = channelsOf(w);
+				const channel = channels[0] ?? "main";
+				const parent = prior?.members.find((m) => m.name === fork);
+				if (fork === "coordinator") options.context = "fork";
 				const assignment = {
+					...(w.writes !== undefined || writesFiles(w) || reviewer(w) ? { writes: writesFiles(w) } : {}),
+					...(dependencies ? { dependencies } : {}),
+					...(fork ? { fork } : {}),
+					subscriptions: channels.map((channel) => ({ channel, since: prior?.posts.length ?? 0 })),
 					id: run.id,
 					name,
 					role,
@@ -224,15 +300,9 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 					...(title?.trim() ? { title: title.trim() } : {}),
 				};
 				try {
+					const workspace = isolation(w, writers);
 					const tree =
-						workspace === "inherit"
-							? undefined
-							: await prepare(
-									access,
-									await board(ctx),
-									name,
-									workspace === "branch" || workspace === "clone" ? "clone" : "worktree",
-								);
+						workspace === "inherit" ? undefined : await prepare(access, await board(ctx), name, workspace);
 					if (tree) options.location = { machine: tree.machine, folder: tree.folder };
 					await launch(
 						api,
@@ -243,6 +313,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 							task: brief(assignment, run.goal, [...names].join(", "), tree),
 						},
 						{
+							...(parent ? { forkFrom: parent.conversation } : {}),
 							delivery: { owner: swarmPlugin.name, token: { id: run.id, generation: 1 } },
 							register: (tx, key) => enlist(tx, assignment, key, Date.now()),
 							rollback: async (tx, key) => {
@@ -297,21 +368,16 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 			await update(api, ctx, { name, model: args.model });
 		} else if (action !== "status") {
 			if (action === "finish") {
-				if (b.members.some((m) => ["working", "waiting", "blocked"].includes(m.state)))
-					throw invalid("args", "Resolve unfinished tasks or kill their workers first");
+				if (!canFinish(b))
+					throw invalid("args", "Resolve failed or unfinished tasks, or explicitly stop their workers first");
 				for (const w of b.worktrees ?? [])
 					if (w.state !== "removed") await manageWorkspace(access, await board(ctx), w.name, "cleanup");
 			}
 			const stop = await api.commit(async (tx) => {
 				const current = requireBoard((await tx.doc(SwarmDoc)).current, b.id);
 				if (action === "finish") {
-					if (
-						current.worktrees?.some((w) => w.state !== "removed") ||
-						current.phase === "pausing" ||
-						current.phase === "finished" ||
-						current.members.some((m) => m.state === "working" || m.state === "waiting" || m.state === "blocked")
-					)
-						throw invalid("args", "Resolve unfinished tasks or kill their workers first");
+					if (current.worktrees?.some((w) => w.state !== "removed") || !canFinish(current))
+						throw invalid("args", "Resolve failed or unfinished tasks, or explicitly stop their workers first");
 					await finishBoard(tx, current);
 					write(current, "coordinator", args.summary ?? "finished", "event", Date.now());
 					return;
@@ -325,22 +391,14 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 				if (!m) throw invalid("args", "Provide a valid member name");
 				if (action === "kill") {
 					m.state = "stopped";
+					consumeWait(current, m.name);
 					m.notified = false;
 					m.generation++;
 					write(current, "coordinator", `Stopped @${m.name}`, "event", Date.now(), m.channel, [m.name]).state =
 						"stopped";
 					return m.conversation;
 				}
-				if (action === "channel" && args.channel) {
-					checkChannel(args.channel);
-					if (m.channel !== args.channel) {
-						delete m.thread;
-						delete m.description;
-						m.channel = args.channel;
-					}
-					return;
-				}
-				throw invalid("args", "Missing title or channel");
+				throw invalid("args", "Missing title");
 			}, ctx);
 			if (stop) {
 				await stopConversation(open, stop, ctx);
@@ -352,9 +410,8 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 	return [
 		defineTool({
 			name: `${prefix}swarm`,
-			scope: "main",
 			description:
-				"Manage an explicitly requested swarm. start needs goal and workers [{name, task, role?, channel?, thread?, description?, title?, model?, context?, location?, workspace?}]. Lowercase slugs. Workers run concurrently and report automatically. add takes workers. kill, channel and model take name. workspace: inherit (default) worktree or clone (independent Git metadata, alias branch). inspect with name, verify the worktree, merge with name and inspected head. cleanup, kill and finish only remove clean integrated trees. Never push.",
+				"Manage an explicitly requested swarm. start needs goal and workers [{name, task, role?, writes?, dependencies?, channel?, channels?, fork?, thread?, description?, title?, model?, context?, location?, workspace?}]. Lowercase slugs. Workers run concurrently and report automatically. add takes workers. kill and model take name. Only coordinator manages except channel list or self subscriptions. channel op create/list/archive/subscribe/unsubscribe uses channel, topic?, name?. workspace: inherit, worktree (parallel writers default), clone (isolated Git, alias branch). fork takes a current member name. inspect with name, verify the worktree, merge with name and inspected head. cleanup, kill and finish only remove clean integrated trees. Never push.",
 			parameters: Manage,
 			structuredOutputSchema: unknown(),
 			execute: async (args, api, ctx) =>
@@ -363,7 +420,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 		defineTool({
 			name: `${prefix}post_message`,
 			description:
-				"Post to the swarm board. @name, @prefix for numbered workers, @#channel, @coordinator or @all wakes recipients. Untargeted posts are passive.",
+				"Post to the swarm board. @name, @prefix for numbered workers, @#channel, @coordinator or @all wakes recipients. Use @all instead of @#main. Untargeted posts wake only any-post listeners.",
 			parameters: obj({ text: Message, channel: opt(Channel) }),
 			structuredOutputSchema: unknown(),
 			execute: async (args, api, ctx) => {
@@ -389,38 +446,53 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 				name: prefix + action,
 				description:
 					action === "read_board"
-						? "Read main and own channel messages plus mentions after since. Coordinator sees all."
-						: "Check for new messages. If parked, end the turn now. Reports and mentions automatically start your next turn; never poll.",
+						? "Read main and own channel messages plus mentions after since. Coordinator sees all. channel selects history, * all. Use next for pagination and status:true for readers."
+						: "Park for mentions by default. mentions_only:false includes any subscribed post. Pass since:next from the last page. If parked, end the turn now. Reports and mentions automatically start your next turn; never poll.",
 				parameters: Cursor,
 				structuredOutputSchema: unknown(),
-				replay: "safe",
 				execute: async (args, api, ctx) => {
-					let b = await board(ctx);
-					const who = participant(b, api);
-					if (action === "swarm_wait") {
-						b = await waitForBoard(
-							sources.harness.value!,
-							b,
-							who,
-							args.since ?? 0,
-							args.mentions_only ?? false,
-							ctx,
-						);
-						participant(b, api);
+					// Only a coordinator chaining wait and another action needs a bounded observation.
+					// The final transaction checks identity and reads through the current head before parking.
+					let run: number | undefined;
+					if (action === "swarm_wait" && !args.channel) {
+						const initial = await board(ctx);
+						run = initial.id;
+						const actor = participant(initial, api);
+						if (actor === "coordinator" && (args.since ?? 0) <= initial.posts.length)
+							await waitForBoard(
+								sources.harness.value!,
+								initial,
+								actor,
+								args.since ?? 0,
+								args.mentions_only ?? true,
+								ctx,
+							);
 					}
-					const posts = visiblePosts(b, who, args.since ?? 0, args.mentions_only).slice(0, 100);
-					return answered({
-						phase: b.phase,
-						members: b.members.map(({ name, state, channel }) => ({ name, state, channel })),
-						posts,
-						head: b.posts.length,
-						next: posts.length === 100 ? posts.at(-1)!.seq : b.posts.length,
-						parked:
-							action === "swarm_wait" &&
-							!posts.length &&
-							b.phase === "live" &&
-							b.members.some((m) => m.state === "working" && m.name !== who),
-					});
+					return answered(
+						await api.commit(async (tx) => {
+							const b = requireBoard((await tx.doc(SwarmDoc)).current, run);
+							const who = participant(b, api);
+							const page = readPage(b, who, args, action === "swarm_wait");
+							// Transaction overlays expire when the commit settles. Detach nested post and reader arrays here.
+							return {
+								...page,
+								posts: page.posts.map((p) => ({ ...p, targets: [...p.targets] })),
+								members: b.members.map((m) => ({
+									name: m.name,
+									state: m.state,
+									channel: m.channel,
+									channels: subscriptions(m).map((s) => s.channel),
+								})),
+								...(args.status
+									? {
+											readers:
+												b.readers?.map((r) => ({ ...r, ...(r.wait ? { wait: { ...r.wait } } : {}) })) ?? [],
+											channels: rooms(b),
+										}
+									: {}),
+							};
+						}, ctx),
+					);
 				},
 			}),
 		),
