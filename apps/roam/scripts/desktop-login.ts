@@ -2,7 +2,13 @@
 import type { Context } from "@earendil-works/chord/context";
 import { type Host, type PiRoamPrincipal, until } from "@earendil-works/pi-roam/v1";
 import { type Attempt, type AttemptId, CredentialSignIn, flowOf, type Said } from "@earendil-works/pi-roam/v1/auth";
-import { BUILT_IN_PROVIDERS, builtInKindOf } from "@earendil-works/pi-roam/v1/providers";
+import {
+	BUILT_IN_PROVIDERS,
+	builtInKindOf,
+	COMPATIBLE_APIS,
+	COMPATIBLE_TYPE,
+	CompatibleKind,
+} from "@earendil-works/pi-roam/v1/providers";
 import { catalog } from "../plugins/translations/catalogs/zh-Hans/auth.ts";
 
 type Output = (e: Record<string, unknown>) => void;
@@ -14,6 +20,24 @@ export type LoginTarget = {
 	provider?: string;
 	save: (id: AttemptId) => Promise<void>;
 };
+export function providerKind(id: string) {
+	return id === COMPATIBLE_TYPE ? CompatibleKind : builtInKindOf(id);
+}
+export function compatibleAddress(input?: { api?: string; value?: string }) {
+	const api = COMPATIBLE_APIS.find((item) => item === input?.api);
+	const baseUrl = input?.value?.trim();
+	if (!api || !baseUrl || baseUrl.length > 2000) throw new Error("connection");
+	const address = new URL(baseUrl);
+	if (
+		!["https:", "http:"].includes(address.protocol) ||
+		address.username ||
+		address.password ||
+		address.hash ||
+		address.search
+	)
+		throw new Error("address");
+	return { api, baseUrl };
+}
 function link(raw: string) {
 	try {
 		const url = new URL(raw);
@@ -102,8 +126,9 @@ export async function desktopLogin(client: Host<PiRoamPrincipal>, ctx: Context, 
 	});
 	async function providers() {
 		const flows = await until(sign.flows, () => true, ctx);
-		return BUILT_IN_PROVIDERS.flatMap((p) => {
-			const kind = builtInKindOf(p.providerType);
+		const list = [{ providerType: COMPATIBLE_TYPE, name: "自定义兼容端点" }, ...BUILT_IN_PROVIDERS];
+		return list.flatMap((p) => {
+			const kind = providerKind(p.providerType);
 			if (!kind) return [];
 			const methods = flows.find((f) => f.flow === flowOf(kind))?.methods;
 			return (methods ?? []).map((m) => ({
@@ -111,12 +136,13 @@ export async function desktopLogin(client: Host<PiRoamPrincipal>, ctx: Context, 
 				name: p.name,
 				method: m.method,
 				browser: !!m.browser,
+				apis: p.providerType === COMPATIBLE_TYPE ? [...COMPATIBLE_APIS] : [],
 			}));
 		});
 	}
 	async function start(target: LoginTarget) {
 		if (owned || watch.value?.status === "working") throw new Error("busy");
-		const kind = target.provider && builtInKindOf(target.provider);
+		const kind = target.provider && providerKind(target.provider);
 		let attempt: AttemptId;
 		if (target.start) attempt = await target.start();
 		else if (kind && (await providers()).some((p) => p.id === target.provider && p.method === target.method)) {

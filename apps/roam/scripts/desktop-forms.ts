@@ -16,7 +16,7 @@ import {
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
 import type { AttemptId } from "@earendil-works/pi-roam/v1/auth";
-import { builtInKindOf } from "@earendil-works/pi-roam/v1/providers";
+
 import { BoardKind } from "../plugins/canvas/contract.ts";
 import { WidgetKind } from "../plugins/html-widgets/contract.ts";
 import { DocumentKind } from "../plugins/markdown-documents/contract.ts";
@@ -24,11 +24,19 @@ import { type McpServerId, McpServerKind } from "../plugins/mcp/contract.ts";
 import { McpSignInRequest } from "../plugins/mcp/sign-in-request.ts";
 import { InstructionsKind } from "../plugins/prompt/contract.ts";
 import { AskElevation, ThingRequestForm } from "../src/things/request-builtins.ts";
-import type { desktopLogin } from "./desktop-login.ts";
+import { compatibleAddress, type desktopLogin, providerKind } from "./desktop-login.ts";
 
 type Login = Awaited<ReturnType<typeof desktopLogin>>;
-type FormOption = { id: string; name: string; field: string; value?: string; provider?: string; method?: string };
-export type FormInput = { choice: string; name?: string; value?: string; minutes?: number };
+type FormOption = {
+	id: string;
+	name: string;
+	field: string;
+	value?: string;
+	provider?: string;
+	method?: string;
+	apis?: string[];
+};
+export type FormInput = { choice: string; name?: string; value?: string; minutes?: number; api?: string };
 const times = [15, 60, 240, 1440, 10080, 0];
 export function grantOptions(rows: readonly RolePlaceRow[], row: RequestView) {
 	const asked = rows.find((r) => r.workspace === row.workspace);
@@ -122,12 +130,13 @@ export function requestForms(client: Host<PiRoamPrincipal>, ctx: Context, login:
 				choices.push({ id: f.kind, name: f.name, field: f.field, value: typeof value === "string" ? value : "" });
 			}
 			for (const p of await login.providers()) {
-				const kind = builtInKindOf(p.id);
+				const kind = providerKind(p.id);
 				if (kind && offered(kind.name))
 					choices.push({
 						id: JSON.stringify([p.id, p.method]),
 						name: p.name,
-						field: "login",
+						field: p.apis.length ? "compatible" : "login",
+						apis: p.apis,
 						provider: p.id,
 						method: p.method,
 					});
@@ -195,12 +204,13 @@ export function requestForms(client: Host<PiRoamPrincipal>, ctx: Context, login:
 		}
 		const name = form.name?.trim();
 		if (!name || name.length > NAME_MAX) throw new Error("name");
-		if (option.field === "login" && option.provider && option.method) {
-			const kind = builtInKindOf(option.provider);
+		if ((option.field === "login" || option.field === "compatible") && option.provider && option.method) {
+			const kind = providerKind(option.provider);
 			if (!kind) throw new Error("provider");
-			if (attempt) return { kind: kind.name, name, input: { attempt } };
+			const connection = option.field === "compatible" ? compatibleAddress(form) : undefined;
+			if (attempt) return { kind: kind.name, name, input: { attempt, ...(connection ? { connection } : {}) } };
 			await login.start({
-				name: option.name,
+				name: connection ? new URL(connection.baseUrl).host : option.name,
 				method: option.method,
 				request: row.request,
 				provider: option.provider,

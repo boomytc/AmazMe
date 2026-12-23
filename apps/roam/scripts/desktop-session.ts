@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { Project } from "@earendil-works/pi-roam/v1/coding";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
-import { BUILT_IN_PROVIDERS, builtInKindOf, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { COMPATIBLE_TYPE, SessionModels } from "@earendil-works/pi-roam/v1/providers";
 import { RewindSession } from "@earendil-works/pi-roam/v1/rewind";
 import { SessionSearch } from "@earendil-works/pi-roam/v1/search";
 import {
@@ -36,7 +36,7 @@ import { type QueuedInput, showsQueuedInput } from "../plugins/transcript/live-s
 import { attachments, filePane } from "./desktop-files.ts";
 import type { FormInput } from "./desktop-forms.ts";
 import { desktopInbox } from "./desktop-inbox.ts";
-import { desktopLogin } from "./desktop-login.ts";
+import { compatibleAddress, desktopLogin, providerKind } from "./desktop-login.ts";
 import { review } from "./desktop-review.ts";
 import { terminalPane } from "./desktop-terminal.ts";
 
@@ -423,16 +423,23 @@ export async function desktop(client: Client, ctx: Context, emit: Output, origin
 				emit({ event: "providers", items: await login.providers() });
 				break;
 			case "loginstart": {
-				const provider = BUILT_IN_PROVIDERS.find((p) => p.providerType === id);
-				const kind = builtInKindOf(id);
+				const provider = (await login.providers()).find((p) => p.id === id && p.method === cmd.method);
+				const kind = providerKind(id);
 				const make = withTicks(root, "make");
 				if (!provider || !kind || !make || !cmd.method) throw new Error("provider");
+				const connection = id === COMPATIBLE_TYPE ? compatibleAddress(cmd.form) : undefined;
+				const host = connection ? new URL(connection.baseUrl).host : provider.name;
+				const name = connection ? cmd.form?.name?.trim() || host : provider.name;
+				if (name.length > 200) throw new Error("name");
 				await login.start({
 					provider: id,
-					name: provider.name,
+					name: host,
 					method: cmd.method,
 					save: async (attempt) => {
-						await make.makeThing({ kind: kind.name, name: provider.name, input: { attempt } }, ctx);
+						await make.makeThing(
+							{ kind: kind.name, name, input: { attempt, ...(connection ? { connection } : {}) } },
+							ctx,
+						);
 					},
 				});
 				break;

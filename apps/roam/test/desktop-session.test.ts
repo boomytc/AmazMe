@@ -129,6 +129,18 @@ it("native client signs in, sends once, switches, resumes and archives its own s
 	await assert.rejects(bridge.command({ op: "loginsave", id: saving.id }));
 	assert.equal(login(), null);
 	assert.equal(JSON.stringify(events).includes(value), false);
+	const compatible = {
+		op: "loginstart",
+		id: "compatible",
+		method: "api_key",
+		form: { choice: "compatible", api: "openai-completions", value: "http://127.0.0.1:11434/v1" },
+	};
+	await assert.rejects(bridge.command({ ...compatible, form: { ...compatible.form, value: "file:///tmp" } }));
+	await assert.rejects(bridge.command({ ...compatible, form: { ...compatible.form, api: "unknown" } }));
+	await bridge.command(compatible);
+	for (let n = 0; n < 100 && !login()?.prompt; n++) await sleep(30);
+	assert.equal(login()?.kind, "secret");
+	await bridge.command({ op: "logincancel", id: login()!.id });
 	const raised = await server.host.root(
 		async (ctx) =>
 			raiseAsServer(

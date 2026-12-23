@@ -89,6 +89,8 @@ pub struct Branches {
 
 #[derive(serde::Serialize, Deserialize)]
 pub struct FormOption {
+    #[serde(default)]
+    pub apis: Vec<String>,
     pub id: String,
     pub name: String,
     pub field: String,
@@ -106,6 +108,8 @@ pub struct Form {
 }
 #[derive(Deserialize)]
 pub struct Provider {
+    #[serde(default)]
+    pub apis: Vec<String>,
     pub id: String,
     pub name: String,
     pub method: String,
@@ -440,6 +444,12 @@ impl Desk {
                     let cmd = match kind_name.as_str() {
                         "filename" | "mkdir" => {
                             json!({"op":if kind_name=="mkdir"{"mkdir"}else{"newfile"},"id":owner,"path":self.tools.folder.folder,"text":text,"hidden":self.tools.hidden})
+                        }
+                        "compatible" => {
+                            let Ok(form) = serde_json::from_str::<Value>(&text) else {
+                                return;
+                            };
+                            json!({"op":"loginstart","id":id,"method":"api_key","form":form})
                         }
                         "grant" | "make" => {
                             if !self.tools.inbox.iter().any(|c| c.id == id && c.available) {

@@ -6,6 +6,7 @@ import AppKit
 		let id: String
 		let name: String
 		let field: String
+		let apis: [String]?
 		let value: String
 	}
 	struct Review: Decodable {
@@ -38,6 +39,7 @@ import AppKit
 		let name = NSTextField(string: review.name)
 		let value = NSTextView()
 		let url = NSTextField()
+		let api = NSPopUpButton(frame: .zero, pullsDown: false)
 		var controls: [(String, NSView, CGFloat)] = []
 		var confirm = "创建"
 		if action == "grant", let options = review.options, !options.isEmpty {
@@ -47,10 +49,24 @@ import AppKit
 			duration.selectItem(at: durationIndex(review.renewal?.lasted))
 			controls = [("授权范围", scope, 28), ("有效期", duration, 28)]
 			confirm = "允许"
-		} else if action == "make", let option = review.option {
-			if name.stringValue.isEmpty { name.stringValue = option.name }
+		} else if ["make", "compatible"].contains(action), let option = review.option {
+			if name.stringValue.isEmpty && option.field != "compatible" { name.stringValue = option.name }
 			controls = [("名称", name, 26)]
 			switch option.field {
+			case "compatible":
+				guard let allowed = option.apis, !allowed.isEmpty else { throw CocoaError(.featureUnsupported) }
+				let names = [
+					"openai-completions": "OpenAI Chat Completions", "openai-responses": "OpenAI Responses",
+					"anthropic-messages": "Anthropic Messages", "google-generative-ai": "Google Gemini",
+					"mistral-conversations": "Mistral Conversations",
+				]
+				api.addItems(withTitles: allowed.map { names[$0] ?? $0 })
+				name.placeholderString = "默认使用主机名"
+				url.placeholderString = "https://"
+				url.stringValue = option.value
+				controls.append(("接口类型", api, 28))
+				controls.append(("服务地址", url, 26))
+				confirm = "继续登录"
 			case "url":
 				url.stringValue = option.value
 				url.placeholderString = "https://"
@@ -114,11 +130,14 @@ import AppKit
 			} else if let option = review.option {
 				reply = [
 					"choice": option.id, "name": name.stringValue,
-					"value": option.field == "url" ? url.stringValue : value.string,
+					"value": ["url", "compatible"].contains(option.field) ? url.stringValue : value.string,
 				]
 			} else {
 				send(report, 7)
 				return
+			}
+			if let allowed = review.option?.apis, allowed.indices.contains(api.indexOfSelectedItem) {
+				reply["api"] = allowed[api.indexOfSelectedItem]
 			}
 			guard let data = try? JSONSerialization.data(withJSONObject: reply) else {
 				send(report, 7)

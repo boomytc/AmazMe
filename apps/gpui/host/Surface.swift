@@ -375,7 +375,7 @@ enum LocalAction {
 extension Composer {
 	func operation(_ action: String, path: String, title: String, report: @escaping Report) throws {
 		guard let window, window.attachedSheet == nil else { throw CocoaError(.featureUnsupported) }
-		if action == "grant" || action == "make" {
+		if action == "grant" || action == "make" || action == "compatible" {
 			try RequestForm.present(in: window, action: action, spec: path, title: title, report: report)
 			return
 		}

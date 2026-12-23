@@ -738,6 +738,22 @@ impl Desk {
                     }
                 } else {
                     for (i, provider) in t.providers.iter().enumerate() {
+                        if !provider.apis.is_empty() {
+                            let spec = json!({"option":{"id":provider.id,"name":provider.name,"field":"compatible","value":"","apis":provider.apis},"name":""});
+                            list = list.child(item(
+                                ("provider", i),
+                                provider.name.clone(),
+                                prompt(
+                                    "compatible",
+                                    &provider.id,
+                                    &spec.to_string(),
+                                    &provider.name,
+                                ),
+                                p,
+                                cx,
+                            ));
+                            continue;
+                        }
                         let label = if provider.method == "api_key" {
                             "API 密钥"
                         } else if provider.browser {
