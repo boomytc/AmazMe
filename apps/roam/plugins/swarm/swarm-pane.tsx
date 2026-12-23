@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Bee, honey } from "./bee.tsx";
-import { SwarmOpened, SwarmPane, SwarmSeen } from "./contract.web.ts";
+import { OverviewDefaults, SwarmOpened, SwarmPane, SwarmSeen } from "./contract.web.ts";
 import { messages } from "./labels.ts";
 import css from "./swarm.module.css";
 import {
@@ -31,6 +31,11 @@ import {
 } from "./swarm.ts";
 
 const en = {
+	outcome: "Outcome",
+	risk: "Risk",
+	decision: "Decision needed",
+	saveDefault: "Save as default on this device",
+	restore: "Reset default",
 	historyOnly: "Archived",
 	clone: "Independent clone",
 	launch: "Open the Swarm UI",
@@ -118,6 +123,11 @@ const en = {
 	resumed: "Resumed",
 };
 const zh: typeof en = {
+	outcome: "结果",
+	risk: "风险",
+	decision: "待决定",
+	saveDefault: "存为本机默认布局",
+	restore: "恢复默认布局",
 	historyOnly: "已归档",
 	clone: "独立克隆",
 	launch: "打开 Swarm 面板",
@@ -712,7 +722,17 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 					if (pinned.current && unfiltered && unread > 0) mark(b.posts.length);
 				}}
 			>
-				{tab === "overview" && <Overview describe={describe} b={b} open={open} />}
+				{tab === "overview" && (
+					<Overview
+						jump={(seq) => {
+							go("board");
+							jump(seq);
+						}}
+						describe={describe}
+						b={b}
+						open={open}
+					/>
+				)}
 				{tab === "board" && posts.length === 0 && <p>{w.noMatches}</p>}
 				{tab === "board" &&
 					posts.map((p) => (
@@ -1010,9 +1030,23 @@ function TaskLine({ m, b, open, body }: { m: Member; b: Board; open: Open; body:
 		</button>
 	);
 }
-function Overview({ b, open, describe }: { b: Board; open: Open; describe: (member: Member) => string }) {
+function Overview({
+	b,
+	open,
+	describe,
+	jump,
+}: {
+	jump: (seq: number) => void;
+	b: Board;
+	open: Open;
+	describe: (member: Member) => string;
+}) {
 	const w = useWords();
 	const [filter, choose] = useState("");
+	const [defaults, save] = usePageSlot(OverviewDefaults);
+	const layout = b.layout ?? defaults;
+	const highlights = b.highlights;
+	const fields = (layout?.fields ?? (["result", "risk", "decision"] as const)).filter((key) => highlights?.[key]);
 	if (!b.members.length) {
 		const failure = b.posts.findLast((post) => post.kind === "alert");
 		return failure ? (
@@ -1037,54 +1071,157 @@ function Overview({ b, open, describe }: { b: Board; open: Open; describe: (memb
 		(a, c) => Number(c.state === "working") - Number(a.state === "working") || c.last - a.last,
 	);
 	const lead = b.posts.findLast((p) => p.agent === "coordinator" && p.kind !== "assignment");
+	const blocks = {
+		summary: (
+			<>
+				{(b.title !== b.goal || (layout?.sections.length === 1 && !fields.length)) && (
+					<section className={css.goal}>
+						<div className={css.label}>{w.goal}</div>
+						<p>{b.goal}</p>
+					</section>
+				)}
+
+				{highlights && fields.length > 0 && (
+					<section className={css.goal} data-highlights="">
+						{fields.map((key) => (
+							<p key={key}>
+								<strong>{key === "result" ? w.outcome : w[key]}</strong> {highlights[key]}
+							</p>
+						))}
+						{highlights.sources.map((seq) => (
+							<button type="button" key={seq} onClick={() => jump(seq)}>
+								#{seq}
+							</button>
+						))}
+					</section>
+				)}
+			</>
+		),
+		progress: (
+			<>
+				{running.length > 0 && (
+					<section className={css.running}>
+						<div className={css.line}>
+							<span className={css.state} data-state="working" />
+							<strong>{w.running}</strong> {running.length}
+						</div>
+						{running.map((m) => (
+							<TaskLine body={describe(m)} key={m.name} b={b} m={m} open={open} />
+						))}
+					</section>
+				)}
+				<details data-tasks="" className={css.summary}>
+					<summary>
+						{workers.length > 0 && done === workers.length ? (
+							<span className={css.tick}>✓</span>
+						) : (
+							<span
+								className={css.check}
+								style={{
+									background:
+										"conic-gradient(var(--green) " +
+										(100 * done) / Math.max(1, workers.length) +
+										"%,var(--amber) 0)",
+								}}
+							/>
+						)}
+						<strong>
+							{done} {w.of} {workers.length}
+						</strong>{" "}
+						{w.tasksDone}
+						<small>
+							{groups.length > 1 && remaining > 0 && `${remaining} ${remaining === 1 ? w.thread : w.remaining}`}
+						</small>
+					</summary>
+					{workers
+						.toSorted((a, c) => c.last - a.last)
+						.map((m) => (
+							<TaskLine body={describe(m)} key={m.name} b={b} m={m} open={open} />
+						))}
+				</details>
+			</>
+		),
+		threads: (
+			<>
+				{showGroups && <h3 data-swarm-threads="">{w.threads}</h3>}
+				{showGroups &&
+					groups.map(({ room, team, done: n, state, title, description, running: current }) => (
+						<details key={room} className={css.thread} data-state={state}>
+							<summary>
+								<span className={css.line}>
+									<span className={css.state} data-state={state} />
+									<strong title={title}>{title}</strong>
+									<small>{state === "working" ? w.moving : w[state]}</small>
+									<span className={css.progress}>
+										<span style={{ width: `${(100 * n) / team.length}%` }} />
+									</span>
+									<small>
+										{n}/{team.length}
+									</small>
+								</span>
+								{description && description !== title && <span className={css.excerpt}>{description}</span>}
+								{current && !paused && groups.length > 1 && (
+									<span className={css.clip}>
+										<b>{w.now}</b> {describe(current)}
+									</span>
+								)}
+							</summary>
+							{team.map((m) => (
+								<div key={m.name} className={css.task}>
+									<MemberLine m={m} open={open} phase={b.phase} />
+									<p>{m.task}</p>
+									{activity(b, m) !== m.task && <p>{activity(b, m)}</p>}
+								</div>
+							))}
+						</details>
+					))}
+			</>
+		),
+		team: (
+			<>
+				<h3>{w.team}</h3>
+				<div className={css.queen}>
+					<Avatar name="coordinator" size={78} rest={paused || !running.length} />
+					<div className={css.column}>
+						<strong>{w.coordinator}</strong>
+						{lead && (!highlights || lead.kind !== "event") && lead.text !== highlights?.result && (
+							<span className={css.clip}>{lead.text}</span>
+						)}
+					</div>
+				</div>
+				<div className={css.team}>
+					<button type="button" data-worker="" onClick={() => choose("")} aria-pressed={!filter}>
+						<span>
+							{ordered.slice(0, 3).map((m) => (
+								<Bee key={m.name} name={m.name} size={23} />
+							))}
+						</span>
+						<small>{w.all}</small>
+					</button>
+					{ordered.map((m) => {
+						const rest = paused || m.state !== "working";
+						return (
+							<button
+								key={m.name}
+								type="button"
+								data-worker={m.name}
+								title={`@${m.name} · ${activity(b, m)}`}
+								onClick={() => choose(m.name === filter ? "" : m.name)}
+								aria-pressed={m.name === filter}
+							>
+								<Avatar name={m.name} size={49} active={!rest} rest={rest} />
+								<small>@{m.name}</small>
+							</button>
+						);
+					})}
+				</div>
+			</>
+		),
+	};
+	const order = layout?.sections ?? (["summary", "progress", "threads", "team"] as const);
+	const visible = order.length === 1 && order[0] === "threads" && !showGroups ? ["progress" as const] : order;
 	return (
 		<>
-			{b.title !== b.goal && (
-				<section className={css.goal}>
-					<div className={css.label}>{w.goal}</div>
-					<p>{b.goal}</p>
-				</section>
-			)}
-			{running.length > 0 && (
-				<section className={css.running}>
-					<div className={css.line}>
-						<span className={css.state} data-state="working" />
-						<strong>{w.running}</strong> {running.length}
-					</div>
-					{running.map((m) => (
-						<TaskLine body={describe(m)} key={m.name} b={b} m={m} open={open} />
-					))}
-				</section>
-			)}
-			<details data-tasks="" className={css.summary}>
-				<summary>
-					{workers.length > 0 && done === workers.length ? (
-						<span className={css.tick}>✓</span>
-					) : (
-						<span
-							className={css.check}
-							style={{
-								background:
-									"conic-gradient(var(--green) " +
-									(100 * done) / Math.max(1, workers.length) +
-									"%,var(--amber) 0)",
-							}}
-						/>
-					)}
-					<strong>
-						{done} {w.of} {workers.length}
-					</strong>{" "}
-					{w.tasksDone}
-					<small>
-						{groups.length > 1 && remaining > 0 && `${remaining} ${remaining === 1 ? w.thread : w.remaining}`}
-					</small>
-				</summary>
-				{workers
-					.toSorted((a, c) => c.last - a.last)
-					.map((m) => (
-						<TaskLine body={describe(m)} key={m.name} b={b} m={m} open={open} />
-					))}
-			</details>
 			{workers
 				.filter((m) => (m.notified && b.phase === "live") || m.state === "blocked" || m.state === "failed")
 				.map((m) => (
@@ -1092,72 +1229,27 @@ function Overview({ b, open, describe }: { b: Board; open: Open; describe: (memb
 						@{m.name} · {m.notified ? w.alert : w[m.state]}
 					</p>
 				))}
-			{showGroups && <h3 data-swarm-threads="">{w.threads}</h3>}
-			{showGroups &&
-				groups.map(({ room, team, done: n, state, title, description, running: current }) => (
-					<details key={room} className={css.thread} data-state={state}>
-						<summary>
-							<span className={css.line}>
-								<span className={css.state} data-state={state} />
-								<strong title={title}>{title}</strong>
-								<small>{state === "working" ? w.moving : w[state]}</small>
-								<span className={css.progress}>
-									<span style={{ width: `${(100 * n) / team.length}%` }} />
-								</span>
-								<small>
-									{n}/{team.length}
-								</small>
-							</span>
-							{description && description !== title && <span className={css.excerpt}>{description}</span>}
-							{current && !paused && groups.length > 1 && (
-								<span className={css.clip}>
-									<b>{w.now}</b> {describe(current)}
-								</span>
-							)}
-						</summary>
-						{team.map((m) => (
-							<div key={m.name} className={css.task}>
-								<MemberLine m={m} open={open} phase={b.phase} />
-								<p>{m.task}</p>
-								{activity(b, m) !== m.task && <p>{activity(b, m)}</p>}
-							</div>
-						))}
-					</details>
-				))}
-			<h3>{w.team}</h3>
-			<div className={css.queen}>
-				<Avatar name="coordinator" size={78} rest={paused || !running.length} />
-				<div className={css.column}>
-					<strong>{w.coordinator}</strong>
-					{lead && <span className={css.clip}>{lead.text}</span>}
+
+			{visible.map((section) => (
+				<div key={section} data-overview-section={section} data-compact={layout?.compact || undefined}>
+					{blocks[section]}
 				</div>
-			</div>
-			<div className={css.team}>
-				<button type="button" data-worker="" onClick={() => choose("")} aria-pressed={!filter}>
-					<span>
-						{ordered.slice(0, 3).map((m) => (
-							<Bee key={m.name} name={m.name} size={23} />
-						))}
-					</span>
-					<small>{w.all}</small>
-				</button>
-				{ordered.map((m) => {
-					const rest = paused || m.state !== "working";
-					return (
-						<button
-							key={m.name}
-							type="button"
-							data-worker={m.name}
-							title={`@${m.name} · ${activity(b, m)}`}
-							onClick={() => choose(m.name === filter ? "" : m.name)}
-							aria-pressed={m.name === filter}
-						>
-							<Avatar name={m.name} size={49} active={!rest} rest={rest} />
-							<small>@{m.name}</small>
+			))}
+			{layout && (
+				<div className={css.preferences}>
+					{layout.focus && <span>{layout.focus}</span>}
+					{b.layout && JSON.stringify(b.layout) !== JSON.stringify(defaults) && (
+						<button type="button" data-save-default="" onClick={() => save(b.layout!)}>
+							{w.saveDefault}
 						</button>
-					);
-				})}
-			</div>
+					)}
+					{defaults && (
+						<button type="button" data-reset-default="" onClick={() => save(null)}>
+							{w.restore}
+						</button>
+					)}
+				</div>
+			)}
 		</>
 	);
 }

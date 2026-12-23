@@ -302,7 +302,7 @@ export async function monitor(team: AgentRuntime, ctx: Context, now = Date.now()
 		await main!.admit(
 			tx,
 			messageDraft(
-				`Swarm stalled: ${p.text}. Inspect the cited messages and dependencies, then resolve or reassign. Do not repeat a failed retry.`,
+				`Swarm stalled: ${p.text}. Inspect the cited messages and dependencies, then resolve or reassign. Do not repeat a failed retry. Update overview with the risk and evidence.`,
 				{ kind: "conversation", conversation: b.coordinator, name: "Swarm monitor" },
 				`swarm:${b.id}:${p.seq}`,
 				{ kind: SwarmResult, data: { id: b.id } },

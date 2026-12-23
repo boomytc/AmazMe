@@ -22,8 +22,19 @@ import { PlaceInput, stopConversation } from "@earendil-works/pi-roam/v1/worker/
 import { type AgentActions, type AgentRuntime, SUBAGENTS_NAMESPACE } from "@earendil-works/pi-roam/v1/worker/subagents";
 import { changeChannel, checkChannel, checkOpen, consumeWait, readPage, rooms } from "./channels.ts";
 import { coverage, isolation, reviewer, validateDependencies, writesFiles } from "./coordination.ts";
+import { closingHighlights, updateOverview } from "./overview.ts";
 import { swarmPlugin } from "./plugin.ts";
-import { agentName, type Board, Channel, Message, SwarmLink, subscriptions, type Workspace } from "./swarm.ts";
+import {
+	agentName,
+	type Board,
+	Channel,
+	Highlights,
+	Layout,
+	Message,
+	SwarmLink,
+	subscriptions,
+	type Workspace,
+} from "./swarm.ts";
 import {
 	type Assignment,
 	enlist,
@@ -58,6 +69,7 @@ const Worker = obj({
 const Manage = obj({
 	head: opt(str()),
 	action: oneOf(
+		"overview",
 		"inspect",
 		"merge",
 		"cleanup",
@@ -75,6 +87,8 @@ const Manage = obj({
 	),
 	op: opt(oneOf("create", "list", "subscribe", "unsubscribe", "archive")),
 	topic: opt(str({ max: 240 })),
+	highlights: opt(Highlights),
+	layout: opt(Layout),
 	goal: opt(Message),
 	title: opt(str({ min: 1, max: 160 })),
 	workers: opt(arr(Worker)),
@@ -119,6 +133,8 @@ function status(b: Board, team: AgentRuntime) {
 		staffing: coverage(b),
 		channels: rooms(b),
 		readers: b.readers ?? [],
+		overview: b.highlights ?? null,
+		layout: b.layout ?? null,
 		members: b.members.map((m) => {
 			const { name, role, task, channel, conversation, state } = m;
 			const tree = owned(b, name);
@@ -158,6 +174,8 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 		const { action, workers = [] } = args;
 		const coordinator = conversationKey(api.conversationId);
 		const settings = sources.settings.value;
+		if (action !== "overview" && (args.highlights || args.layout))
+			throw invalid("args", "Use action overview for highlights and layout");
 		if (action === "channel") {
 			return api.commit(async (tx) => {
 				const b = requireBoard((await tx.doc(SwarmDoc)).current);
@@ -181,6 +199,14 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 		const access = { open, ctx };
 		const previous = (await open.durable.snapshot(SwarmDoc, ctx))?.current;
 		if (action === "status" && !previous) return { phase: "idle" };
+		if (action === "overview") {
+			return api.commit(async (tx) => {
+				const b = requireBoard((await tx.doc(SwarmDoc)).current, previous?.id);
+				active(team, b);
+				updateOverview(b, args);
+				return { updated: true };
+			}, ctx);
+		}
 		if (action === "start" || action === "add") {
 			if (!workers.length || workers.length > 12) throw invalid("args", "Provide 1–12 workers");
 			const prior = action === "add" ? previous : undefined;
@@ -378,6 +404,10 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 				if (action === "finish") {
 					if (current.worktrees?.some((w) => w.state !== "removed") || !canFinish(current))
 						throw invalid("args", "Resolve failed or unfinished tasks, or explicitly stop their workers first");
+					if (args.summary?.trim()) {
+						const final = closingHighlights(current, args.summary);
+						if (final) current.highlights = final;
+					}
 					await finishBoard(tx, current);
 					write(current, "coordinator", args.summary ?? "finished", "event", Date.now());
 					return;
@@ -411,7 +441,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 		defineTool({
 			name: `${prefix}swarm`,
 			description:
-				"Manage an explicitly requested swarm. start needs goal and workers [{name, task, role?, writes?, dependencies?, channel?, channels?, fork?, thread?, description?, title?, model?, context?, location?, workspace?}]. Lowercase slugs. Workers run concurrently and report automatically. add takes workers. kill and model take name. Only coordinator manages except channel list or self subscriptions. channel op create/list/archive/subscribe/unsubscribe uses channel, topic?, name?. workspace: inherit, worktree (parallel writers default), clone (isolated Git, alias branch). fork takes a current member name. inspect with name, verify the worktree, merge with name and inspected head. cleanup, kill and finish only remove clean integrated trees. Never push.",
+				"Manage an explicitly requested swarm. start needs goal and workers [{name, task, role?, writes?, dependencies?, channel?, channels?, fork?, thread?, description?, title?, model?, context?, location?, workspace?}]. Lowercase slugs. Workers run concurrently and report automatically. add takes workers. kill and model take name. Only coordinator manages except channel list or self subscriptions. channel op create/list/archive/subscribe/unsubscribe uses channel, topic?, name?. workspace: inherit, worktree (parallel writers default), clone (isolated Git, alias branch). fork takes a current member name. overview takes highlights {result?,risk?,decision?,sources:[seq]} and/or layout {sections:[summary,progress,threads,team],compact,fields?:[result,risk,decision],focus?}. inspect with name, verify the worktree, merge with name and inspected head. cleanup, kill and finish only remove clean integrated trees. Never push.",
 			parameters: Manage,
 			structuredOutputSchema: unknown(),
 			execute: async (args, api, ctx) =>

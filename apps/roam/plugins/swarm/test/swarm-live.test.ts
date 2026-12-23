@@ -40,6 +40,7 @@ it(
 		const isolated = process.env.AMAZME_SWARM_WORKTREES === "1";
 		const cwd = isolated ? join(server.home, "checkout") : server.home;
 		const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+		if (!isolated) mkdirSync(join(cwd, ".git"));
 		if (isolated) {
 			mkdirSync(cwd);
 			git("init", "-q", "-b", "main");
@@ -78,41 +79,44 @@ it(
 			const result = await provider
 				.streamSimple(model, data, { apiKey, maxTokens: 1800, ...(opts?.signal ? { signal: opts.signal } : {}) })
 				.result();
+			if (result.stopReason === "error") t.diagnostic("DeepSeek provider request failed");
 			assert.notEqual(result.stopReason, "error", result.errorMessage);
-			if (isolated)
-				for (const part of result.content)
-					if (part.type === "toolCall") {
-						if (part.name === "bash")
-							assert.ok(
-								commands.includes(String(part.arguments.command)),
-								"Only the exact fixture commands are allowed",
-							);
-						else {
-							assert.equal(part.name, "codemode");
-							const code = String(part.arguments.code);
+			for (const part of result.content)
+				if (part.type === "toolCall") {
+					if (part.name === "bash")
+						assert.ok(
+							isolated && commands.includes(String(part.arguments.command)),
+							"Only the exact fixture commands are allowed",
+						);
+					else {
+						assert.equal(part.name, "codemode");
+						const code = String(part.arguments.code);
+						// A worker may verify arithmetic in the sandbox or look up a tool signature.
+						// Only allow access to the four Swarm tools. The test still requires the actual board effects.
+						if (isolated)
 							assert.match(
 								code,
 								/(?:\bapi|tools\.pi__subagents__tools__(swarm|swarm_wait|post_message|read_board))\s*\(/,
 							);
-							assert.doesNotMatch(
-								code,
-								/\btools\b(?!\.pi__subagents__tools__(swarm|swarm_wait|post_message|read_board)\()/,
-								"Only Swarm tools are allowed in the fixture",
-							);
-						}
+						assert.doesNotMatch(
+							code,
+							/\btools\b(?!\.pi__subagents__tools__(swarm|swarm_wait|post_message|read_board)\s*\()/,
+							"Only Swarm tools are allowed in the fixture",
+						);
 					}
+				}
 			return result;
 		};
 		const handoff = !isolated && process.env.AMAZME_SWARM_HANDOFF === "1";
 		// Handoffs can spend a second full turn on verification before the coordinator closes the board.
-		const limit = isolated || handoff ? 30 : 18;
+		const limit = isolated ? 30 : handoff ? 20 : 18;
 		h.respond(Array.from({ length: limit }, () => step));
 		const { person } = await owner(server, ctx);
 		const harness = await h.harness(ctx);
 		const text = isolated
 			? `/swarm 在此临时仓库用两个独立 Git worktree，分别派 alpha 和 beta 作为作者。只允许各自用 bash 原样执行指定的单条命令，不要 cd，不读其他文件，命令最后会输出完整提交号，无需再运行其它命令。alpha 的命令是 \`${commands[0]}\`，beta 的命令是 \`${commands[1]}\`。协调者禁止调用 bash（包括通过 codemode），第一步直接 return await tools.pi__subagents__tools__swarm({action:"start",...})，后续都用 tools.pi__subagents__tools__ 前缀直接调用 swarm 系列工具，不要用别名。核对两位成员各自 inspect 的文件和提交，依次合入到当前分支，finish 清理，最后把文件中两个数字的和写入结束摘要和最终答复。不推送。`
 			: handoff
-				? "/swarm 请启动两个成员 alpha 和 beta。alpha 独立算出 37×13，beta 独立算出 19×7。收到两份结果后，协调者必须用 post_message 在共享板上单独 @beta 让它额外复核两数之和，等它再次答复。仅做心算，不操作文件。最后协调者把总和写入看板结束摘要和最终答复。"
+				? "/swarm 请启动两个成员 alpha 和 beta。alpha 独立算出 37×13，beta 独立算出 19×7。收到两份结果后，协调者必须用 post_message 在共享板上单独 @beta 让它额外复核两数之和，等它再次答复。仅做心算，不操作文件。全部使用 tools.pi__subagents__tools__ 前缀直接调用工具，不使用别名。复核后调用 swarm 的 overview 动作，把本轮概览调整成紧凑模式，先显示结果、再显示进度，仅这两个区块。最后协调者把总和写入看板结束摘要和最终答复。"
 				: "/swarm 请启动两个成员 alpha 和 beta。alpha 独立算出 37×13，beta 独立算出 19×7。仅做心算，不要操作任何文件。收到两份结果后协调者计算两数之和，把总和写入看板结束摘要和最终答复。";
 		await h.host.root(async (context) => {
 			const expansion = await context.get(Expansion, {});
@@ -148,6 +152,8 @@ it(
 					assert.equal(git("status", "--porcelain"), "");
 				}
 				if (handoff) {
+					assert.deepEqual(board.layout?.sections, ["summary", "progress"]);
+					assert.equal(board.layout?.compact, true);
 					const followup = board.posts.find(
 						(p) => p.kind === "message" && p.agent === "coordinator" && p.targets.includes("beta"),
 					);
@@ -161,6 +167,9 @@ it(
 				}
 				assert.ok(board.members.every((m) => m.state === "done"));
 				assert.match(board.posts.at(-1)!.text, /614/);
+				assert.match(board.highlights?.result ?? "", /614/);
+				assert.ok(board.highlights?.sources.length);
+				assert.ok(!h.results().some((r) => r.text.includes("Cannot use a settled overlay")));
 				const root = await harness.durable.root(ctx);
 				const transcript = (await root.entries({ order: "ascending" }, 100, undefined, ctx)).items;
 				const closed = transcript.findLastIndex((entry) => entry.kind === SwarmLink.kind);
@@ -179,14 +188,14 @@ it(
 				t.diagnostic(`${requests} DeepSeek requests, ${board.posts.length} board posts, final answer verified`);
 				return;
 			}
-			if (!board || requests >= limit) {
+			if (!board || requests >= limit || board.members.some((m) => m.state === "failed")) {
 				break;
 			}
 			await new Promise((resolve) => setTimeout(resolve, 500));
 		}
 		const last = (await harness.durable.snapshot(SwarmDoc, ctx))?.current;
 		assert.fail(
-			`Did not finish after ${requests} model requests (limit ${limit}). Phase ${last?.phase}, states ${last?.members.map((m) => m.state)}, posts ${last?.posts.map((p) => p.kind)}`,
+			`Did not finish after ${requests} model requests (limit ${limit}). Phase ${last?.phase}, states ${last?.members.map((m) => m.state)}, posts ${last?.posts.map((p) => p.kind)}, failed tools ${h.results().filter((r) => r.isError).length}`,
 		);
 	},
 );

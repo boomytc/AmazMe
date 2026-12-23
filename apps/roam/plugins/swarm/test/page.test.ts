@@ -314,6 +314,7 @@ it("a Swarm link reopens the archived run without replacing the current board", 
 					callAnswer("codemode", {
 						code: `await ${tool}({action:"start",goal:"First review",workers:[{name:"audit",task:"Review the first draft."}]});
  await tools.pi__subagents__tools__swarm_wait({since:1});
+ await ${tool}({action:"overview",layout:{sections:["progress","summary"],compact:true,fields:["risk","result"],focus:"Evidence first"}});
  await ${tool}({action:"finish",summary:"First review finished."});return await ${tool}({action:"start",goal:"Second review",workers:[{name:"audit",task:"Review the second draft."}]})`,
 					}),
 					"Second review started.",
@@ -344,11 +345,31 @@ it("a Swarm link reopens the archived run without replacing the current board", 
 		await browser.wait(
 			'document.querySelector("[data-swarm=finished] header option:checked")?.textContent==="First review"',
 		);
+		await browser.wait('document.querySelector("[data-highlights]")?.textContent.includes("First review finished.")');
+		assert.deepEqual(
+			await browser.evaluate(
+				'Array.from(document.querySelectorAll("[data-overview-section]"),e=>e.dataset.overviewSection)',
+			),
+			["progress", "summary"],
+		);
+		await browser.click("[data-save-default]");
+		await browser.wait('document.querySelector("[data-reset-default]")!==null');
+		await browser.click("[data-highlights] button");
+		await browser.wait('document.querySelector("[data-focused=true] [data-swarm-seq]")!==null');
 		await browser.click('[data-swarm-open="2"]');
 		await browser.wait(
 			'document.querySelector("[data-swarm=live] header option:checked")?.textContent==="Second review"',
 		);
 		assert.equal(await browser.evaluate('document.querySelectorAll("[data-swarm]").length'), 1);
+		await browser.wait('document.querySelector("[data-reset-default]")!==null');
+		assert.deepEqual(
+			await browser.evaluate(
+				'Array.from(document.querySelectorAll("[data-overview-section]"),e=>e.dataset.overviewSection)',
+			),
+			["progress", "summary"],
+		);
+		await browser.click("[data-reset-default]");
+		await browser.wait('document.querySelectorAll("[data-overview-section]").length===4');
 		// Even a matching name does not make an ordinary subagent part of an archived team.
 		await server.host.root(async (ctx) => {
 			const writer = await ctx.get(TranscriptAnswer, { session: w.deployFix });

@@ -77,11 +77,26 @@ export const Workspace = obj({
 	operation: opt(oneOf("create", "inspect", "merge", "cleanup")),
 });
 export type Workspace = Static<typeof Workspace>;
+export const Layout = obj({
+	sections: arr(oneOf("summary", "progress", "threads", "team")),
+	fields: opt(arr(oneOf("result", "risk", "decision"))),
+	compact: bool(),
+	focus: opt(str({ max: 240 })),
+});
+export type Layout = Static<typeof Layout>;
+export const Highlights = obj({
+	result: opt(str({ max: 600 })),
+	risk: opt(str({ max: 400 })),
+	decision: opt(str({ max: 400 })),
+	sources: arr(int({ min: 1 })),
+});
 export const Board = obj({
 	rooms: opt(arr(obj({ name: str(), topic: str(), creator: str(), archived: bool() }))),
 	readers: opt(
 		arr(obj({ name: str(), read: int(), wait: opt(obj({ since: int(), mentions: bool(), channel: opt(str()) })) })),
 	),
+	highlights: opt(Highlights),
+	layout: opt(Layout),
 	lastEscalation: opt(int()),
 	worktrees: opt(arr(Workspace)),
 	id: int(),

@@ -23,3 +23,11 @@ Use `/skill:swarm` to invoke a local skill with the same name.
   to mentions. Use `mentions_only: false` for any subscribed message. End the turn when parked.
 - When a handoff stalls, the monitor checks actual activity, missed mentions and outstanding dependencies.
   It retries a missed handoff once, then cites the messages for the coordinator. Routine checks use no model.
+
+## Overview
+
+Ask for a change in the conversation, for example “Show risks and decisions first, with compact task progress below.
+Hide the team list.” The coordinator updates native sections through the `overview` action. Select a message number
+to see the evidence. Changes apply to this run. Use **Save as default on this device** to reuse the layout and
+field order across sessions for this person. Reset the default to restore the original view. Summaries stay on
+their own board. They reuse coordinator turns and the closing report.
