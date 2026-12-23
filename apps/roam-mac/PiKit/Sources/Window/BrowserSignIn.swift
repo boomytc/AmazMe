@@ -52,12 +52,12 @@ struct BrowserSignIn {
 	static func words(for error: any Error) -> String {
 		switch error {
 		case CommandChannelError.noPi, CommandChannelError.silent:
-			String(localized: "Pi isn't running. Start it, then try again.", bundle: .module)
+			String(localized: "AmazMe isn't running. Start it, then try again.", bundle: .module)
 		case CommandChannelError.starting:
-			String(localized: "Pi is starting. Try again in a moment.", bundle: .module)
+			String(localized: "AmazMe is starting. Try again in a moment.", bundle: .module)
 		default:
 			String(
-				localized: "This Pi can't sign in to Radius in the browser. Update it, then try again.", bundle: .module
+				localized: "Browser sign-in is unavailable. Check the Radius plugin on this instance.", bundle: .module
 			)
 		}
 	}

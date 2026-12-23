@@ -13,9 +13,9 @@ enum SignOutAlert {
 	/// The question's alert.
 	static func alert() -> NSAlert {
 		let alert = NSAlert()
-		alert.messageText = String(localized: "Sign Pi out of Radius?", bundle: .module)
+		alert.messageText = String(localized: "Sign AmazMe out of Radius?", bundle: .module)
 		alert.informativeText = String(
-			localized: "Pi disconnects from its Radius models, machines and remote access.", bundle: .module)
+			localized: "AmazMe will disconnect from Radius models, machines and remote access.", bundle: .module)
 		alert.addButton(withTitle: String(localized: "Cancel", bundle: .module))
 		alert.addButton(withTitle: String(localized: "Sign Out", bundle: .module)).hasDestructiveAction = true
 		return alert

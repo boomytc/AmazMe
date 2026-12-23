@@ -811,7 +811,7 @@
         }
       }
     },
-    "Pi isn't running. Start it, then try again.": {
+    "AmazMe isn't running. Start it, then try again.": {
       "comment": "Says in the alert of Sign In to Radius… that the default Pi, which signs in to Radius, does not run or answer",
       "extractionState": "manual",
       "localizations": {
@@ -823,7 +823,7 @@
         }
       }
     },
-    "Pi is starting. Try again in a moment.": {
+    "AmazMe is starting. Try again in a moment.": {
       "comment": "Says in the alert of Sign In to Radius… that the default Pi, which signs in to Radius, is still starting",
       "extractionState": "manual",
       "localizations": {
@@ -835,14 +835,14 @@
         }
       }
     },
-    "This Pi can't sign in to Radius in the browser. Update it, then try again.": {
+    "Browser sign-in is unavailable. Check the Radius plugin on this instance.": {
       "comment": "Says in the alert of Sign In to Radius… that the default Pi started no sign-in in the browser (an older Pi)",
       "extractionState": "manual",
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此实例无法在浏览器中登录 Radius。请更新后重试。"
+            "value": "无法在浏览器中登录。请检查当前实例的 Radius 插件。"
           }
         }
       }
@@ -1105,7 +1105,7 @@
         }
       }
     },
-    "Sign Pi out of Radius?": {
+    "Sign AmazMe out of Radius?": {
       "comment": "The confirmation of Sign Out of Radius in the menu bar item's menu",
       "extractionState": "manual",
       "localizations": {
@@ -1117,7 +1117,7 @@
         }
       }
     },
-    "Pi disconnects from its Radius models, machines and remote access.": {
+    "AmazMe will disconnect from Radius models, machines and remote access.": {
       "comment": "The confirmation of Sign Out of Radius: what signing out does",
       "extractionState": "manual",
       "localizations": {
