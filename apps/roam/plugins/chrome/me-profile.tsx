@@ -66,11 +66,11 @@ export function Profile() {
 							label={t("groups")}
 							value={groups === undefined ? "" : t("groupNames", groups)}
 						/>
-						{added?.map(({ part, component: Row }) => (
-							<Row key={part} />
-						))}
 					</>
 				)}
+				{added?.map(({ part, component: Row }) => (
+					<Row key={part} />
+				))}
 			</RowList>
 		</div>
 	);

@@ -322,6 +322,7 @@ async function opened(
 	viewport: Viewport = DESKTOP,
 	owner = false,
 	host?: PluginFacet<PiRoamPrincipal>,
+	personal = false,
 ): Promise<PageStandIns> {
 	const row = annaRow("Anna", owner);
 	page = await pageStandIns(
@@ -332,7 +333,11 @@ async function opened(
 			groups: [KIDS],
 			serve: [SIGN_INS],
 			builtIns: ["chrome", "things", "layout", "preferences", "sign-in"],
-			facets: host === undefined ? [LOCAL_FIRST_OFF, preferences] : [LOCAL_FIRST_OFF, preferences, host],
+			facets: personal
+				? [preferences]
+				: host === undefined
+					? [LOCAL_FIRST_OFF, preferences]
+					: [LOCAL_FIRST_OFF, preferences, host],
 			address,
 			viewport,
 			// A rename's and a revoke's arguments as their schemas checked them.
@@ -482,6 +487,12 @@ describe("the person's own modal route on a desktop", () => {
 		assert.equal(field.value, "Anna");
 		assert.equal(field.getAttribute("aria-label"), "Name", "the field named as its row");
 		assert.equal(field.closest("[data-me-name]")?.textContent, "Name", "in its row, after the row's label");
+	});
+
+	it("keeps contributed profile rows in personal mode while hiding membership", async () => {
+		await opened(at("profile"), DESKTOP, true, undefined, true);
+		assert.equal((await present("[data-probe-account]")).textContent, "Probe accountSettings");
+		assert.ok(document.querySelector("[data-me-role],[data-me-groups]") === null);
 	});
 
 	it("draws a plugin's row after the groups, and none for a plugin with nothing to say", async () => {
