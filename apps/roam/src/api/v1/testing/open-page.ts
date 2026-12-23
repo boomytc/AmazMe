@@ -31,6 +31,10 @@ export type OpenPageOptions = {
 	 */
 	readonly as: PagePerson | ((server: TestServer, context: Context) => Promise<PagePerson>);
 	readonly viewport: Viewport;
+	/** Pin the language of test assertions independently of the host's locale. */
+	readonly language?: string;
+	/** Start the server using the personal workspace defaults. */
+	readonly personal?: boolean;
 	/** The system's colour scheme the page sees; the browser's default (light) without it. */
 	readonly colorScheme?: "light" | "dark";
 	/** Why this test lets the page warn (`Browser.allowWarnings`): without it, each warning is one of its errors. */
@@ -58,6 +62,7 @@ export async function openPage(options: OpenPageOptions, context: Context): Prom
 	const server = await testServer(
 		{
 			plugins: options.plugins,
+			personal: options.personal === true,
 			shipped: options.shipped,
 			leaveOut: options.leaveOut,
 			builtIn: options.builtIn,
@@ -85,6 +90,9 @@ export async function openPage(options: OpenPageOptions, context: Context): Prom
 		);
 		browser = await Browser.start();
 		await browser.size(options.viewport);
+		await browser.call("Page.addScriptToEvaluateOnNewDocument", {
+			source: `Object.defineProperty(Navigator.prototype, "languages", { configurable:true, get: () => [${JSON.stringify(options.language ?? "en-US")}] })`,
+		});
 		if (options.colorScheme !== undefined) await browser.colorScheme(options.colorScheme);
 		if (options.allowWarnings !== undefined) browser.allowWarnings(options.allowWarnings);
 		const origin = `http://127.0.0.1:${server.port}`;
