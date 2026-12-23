@@ -1,8 +1,44 @@
 use std::{env, path::PathBuf, process::Command};
 
 fn main() {
+    build_host(
+        "AmazMePage",
+        &[
+            "plugin/PluginPage.swift",
+            "../roam-mac/PiKit/Sources/Pi/Pi.swift",
+            "../roam-mac/PiKit/Sources/Logger+Pi.swift",
+            "../roam-mac/PiKit/Sources/Page/Downloads.swift",
+            "../roam-mac/PiKit/Sources/Page/HostBridge.swift",
+            "../roam-mac/PiKit/Sources/Page/BridgeOutbox.swift",
+            "../roam-mac/PiKit/Sources/Page/PageDialogs.swift",
+            "../roam-mac/PiKit/Sources/Page/LocalFiles.swift",
+            "../roam-mac/PiKit/Sources/Pi/CommandChannel.swift",
+            "../roam-mac/PiKit/Sources/Pi/LocalSocket.swift",
+            "../roam-mac/PiKit/Sources/Page/Origin.swift",
+            "../roam-mac/PiKit/Sources/Page/PagePointer.swift",
+            "../roam-mac/PiKit/Sources/Page/PageRoute.swift",
+            "../roam-mac/PiKit/Sources/Page/PageSignIn.swift",
+            "../roam-mac/PiKit/Sources/Page/HostBridgeWire.swift",
+            "../roam-mac/PiKit/Sources/Window/SafeAreas.swift",
+        ],
+    );
+    if env::var_os("CARGO_FEATURE_NATIVE_PROBE").is_some() {
+        build_host(
+            "AmazMeHost",
+            &[
+                "host/Composer.swift",
+                "host/Surface.swift",
+                "host/TerminalStyle.swift",
+                "host/RequestForm.swift",
+            ],
+        );
+    }
+    println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
+    println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path");
+}
+fn build_host(name: &str, sources: &[&str]) {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let lib = "libAmazMeHost.dylib";
+    let lib = format!("lib{name}.dylib");
     let mut swift = Command::new("xcrun");
     swift
         .args([
@@ -10,7 +46,7 @@ fn main() {
             "-parse-as-library",
             "-emit-library",
             "-module-name",
-            "AmazMeHost",
+            name,
             "-swift-version",
             "6",
             "-enable-upcoming-feature",
@@ -22,35 +58,25 @@ fn main() {
             "-Xlinker",
             "-install_name",
             "-Xlinker",
-            "@rpath/libAmazMeHost.dylib",
+            &format!("@rpath/{lib}"),
             "-o",
         ])
-        .arg(out.join(lib));
-    println!("cargo:rerun-if-changed=host/Composer.swift");
-    swift.arg("host/Composer.swift");
-    println!("cargo:rerun-if-changed=host/Surface.swift");
-    swift.arg("host/Surface.swift");
-    println!("cargo:rerun-if-changed=host/TerminalStyle.swift");
-    swift.arg("host/TerminalStyle.swift");
-    println!("cargo:rerun-if-changed=host/RequestForm.swift");
-    swift.arg("host/RequestForm.swift");
-    assert!(
-        swift.status().unwrap().success(),
-        "failed to build AppKit composer"
-    );
+        .arg(out.join(&lib));
+    for source in sources {
+        println!("cargo:rerun-if-changed={source}");
+        swift.arg(source);
+    }
+    assert!(swift.status().unwrap().success(), "failed to build {name}");
     println!("cargo:rustc-link-search=native={}", out.display());
-    println!("cargo:rustc-link-lib=dylib=AmazMeHost");
-    println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path/../Frameworks");
     // Make the library discoverable by cargo run and the local bundler.
     std::fs::copy(
-        out.join(lib),
+        out.join(&lib),
         out.ancestors()
             .find(|path| path.ends_with("build"))
             .unwrap()
             .parent()
             .unwrap()
-            .join(lib),
+            .join(&lib),
     )
     .unwrap();
-    println!("cargo:rustc-link-arg=-Wl,-rpath,@executable_path");
 }

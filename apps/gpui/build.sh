@@ -1,10 +1,10 @@
 #!/bin/bash
-# Build the native workspace without the SwiftUI binary, its assets or WebKit.
+# GPUI hosts the local app's plugin page. Only the offline regression suite needs the native prototype.
 set -euo pipefail
 cd "$(dirname "$0")"
 case "$1" in build|check) ;; *) exit 2 ;; esac
 export CARGO_TARGET_DIR="$PWD/target"
-cargo build --locked
+cargo build --locked --bin amazme-desktop
 mkdir -p build
 stage="$(mktemp -d "$PWD/build/native.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
@@ -12,39 +12,34 @@ bundle="AmazMe GPUI.app"
 contents="$stage/$bundle/Contents"
 mkdir -p "$contents"/{MacOS,Frameworks,Resources}
 cp Info.plist "$contents/"
-# The signed app must run against its own protocol version, even if the checkout changes.
-resources="$contents/Resources"
-ghostty="plugins/terminals/vendor/ghostty"
-mkdir -p "$resources/scripts" "$resources/$ghostty" "$resources/licenses"
-cp "../roam/$ghostty"/{ghostty-vt.wasm,LICENSE} "$resources/$ghostty/"
-cp ../../LICENSE "$resources/licenses/AmazMe"
-for package in @codemirror/state @marijn/find-cluster-break articulated partial-json sparse-array-rled; do
-    cp "../../node_modules/$package/LICENSE" "$resources/licenses/${package##*/}"
-done
-../../node_modules/.bin/esbuild ../roam/scripts/desktop.ts --bundle --platform=node --format=esm \
-    --conditions=source --target=node26 --log-level=warning --legal-comments=eof \
-    --banner:js='import {createRequire as makeRequire} from "node:module"; const require=makeRequire(import.meta.url);' \
-    --outfile="$resources/scripts/desktop.mjs"
-"${AMAZME_NODE:-node}" --check "$resources/scripts/desktop.mjs"
-cp target/debug/amazme-gpui "$contents/MacOS/AmazMe GPUI"
-cp target/debug/libAmazMeHost.dylib "$contents/Frameworks/"
+mkdir -p "$contents/MacOS" "$contents/Frameworks" "$contents/Resources/licenses"
+cp ../../LICENSE "$contents/Resources/licenses/AmazMe"
+cp target/debug/amazme-desktop "$contents/MacOS/AmazMe GPUI"
+cp target/debug/libAmazMePage.dylib "$contents/Frameworks/"
 xcrun actool --platform macosx --minimum-deployment-target 26.0 --target-device mac \
     --app-icon AppIconDev --output-partial-info-plist "$stage/icon.plist" \
     --compile "$contents/Resources" "$(cd ../roam-mac/App && pwd)/AppIconDev.icon" >/dev/null
-codesign -fs - "$contents/Frameworks/libAmazMeHost.dylib"
+codesign -fs - "$contents/Frameworks/libAmazMePage.dylib"
 codesign -fs - "$stage/$bundle"
 codesign --verify --deep --strict "$stage/$bundle"
 if [[ "$1" == check ]]; then
     cargo fmt --check
-    cargo clippy --locked --all-targets -- -D warnings
-    cargo test --locked
-    xcrun swift-format lint --strict --configuration ../roam-mac/.swift-format host/*.swift tests/*.swift
+    cargo clippy --locked --features native-probe --all-targets -- -D warnings
+    cargo test --locked --features native-probe
+    xcrun swift-format lint --strict --configuration ../roam-mac/.swift-format host/*.swift plugin/*.swift tests/*.swift
     xcrun swiftc -parse-as-library -swift-version 6 host/*.swift tests/Files.swift -o "$stage/files"
     "$stage/files"
+    cargo build --locked --features native-probe --bin amazme-gpui
+    probe="$stage/Native Probe.app"
+    cp -R "$stage/$bundle" "$probe"
+    cp target/debug/amazme-gpui "$probe/Contents/MacOS/AmazMe GPUI"
+    cp target/debug/libAmazMeHost.dylib "$probe/Contents/Frameworks/"
+    codesign -fs - "$probe/Contents/Frameworks/libAmazMeHost.dylib"
+    codesign -fs - "$probe"
     for width in wide narrow; do
         args=(--self-test)
         if [[ "$width" == narrow ]]; then args+=(--narrow); fi
-        open -nFW "$stage/$bundle" --stdout "$stage/$width.out" --stderr "$stage/$width.err" --args "${args[@]}"
+        open -nFW "$probe" --stdout "$stage/$width.out" --stderr "$stage/$width.err" --args "${args[@]}"
         if ! grep '^PASS ' "$stage/$width.out"; then
             cat "$stage/$width.err" >&2
             exit 1

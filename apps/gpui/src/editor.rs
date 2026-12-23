@@ -1,5 +1,6 @@
 use gpui::{App, NativeView, Window};
 use std::{ffi::c_void, ptr::NonNull};
+#[link(name = "AmazMeHost")]
 unsafe extern "C" {
     fn am_create(report: extern "C" fn(i32)) -> *mut c_void;
     fn am_release(ptr: *mut c_void);
