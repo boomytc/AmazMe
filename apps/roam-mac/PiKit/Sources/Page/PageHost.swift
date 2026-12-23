@@ -39,12 +39,13 @@ final class PageHost {
 
 	/// The page of the Pi whose data store is `storeID`, a link to another site going to `open`, its downloads to
 	/// `downloads`.
-	init(storeID: UUID, downloads: Downloads?, open: @escaping @MainActor (URL) -> Void) {
+	init(storeID: UUID, downloads: Downloads?, route: Pi.Route? = nil, open: @escaping @MainActor (URL) -> Void) {
 		var configuration = WebPage.Configuration()
 		store = WKWebsiteDataStore(forIdentifier: storeID)
 		configuration.websiteDataStore = store
 		self.downloads = downloads
 		bridge = HostBridge(configuration: &configuration)
+		LocalFiles.install(on: configuration.userContentController, route: route, dialogs: dialogs)
 		navigation = PageNavigation(open: open)
 		page = WebPage(configuration: configuration, navigationDecider: navigation, dialogPresenter: dialogs)
 		// In every configuration and both variants (`com.earendil.pi-roam.dev`, `com.earendil.pi-roam`); tying it to

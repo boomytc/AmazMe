@@ -24,9 +24,14 @@ final class PageDialogs: WebPage.DialogPresenting {
 	///
 	/// None before the app connected.
 	var origin: URL? {
-		didSet { piOrigin = origin.flatMap(Origin.init) }
+		didSet {
+			if oldValue != origin { cancelOpen() }
+			piOrigin = origin.flatMap(Origin.init)
+		}
 	}
-	private var piOrigin: Origin?
+	private(set) var piOrigin: Origin?
+	/// Invalidates queued and in-flight file selections when this document leaves.
+	private(set) var document = UUID()
 
 	/// The page's dialogs open now, each a sheet on `parent`, the newest last: a file chooser does not hold the page's
 	/// script, which may show a dialog meanwhile (Astra, review round 24).
@@ -101,7 +106,7 @@ final class PageDialogs: WebPage.DialogPresenting {
 	}
 
 	/// The answer of `sheet` on `parent`, which `begin` shows; open until then.
-	private func opened(
+	func opened(
 		_ sheet: NSWindow, on parent: NSWindow, _ begin: () async -> NSApplication.ModalResponse
 	) async -> NSApplication.ModalResponse {
 		open.append((sheet, parent))
@@ -112,6 +117,7 @@ final class PageDialogs: WebPage.DialogPresenting {
 	/// Answers the dialogs open now with cancel, the one on top first: their document is gone (another one replaced
 	/// it, its process ended) or left the window.
 	func cancelOpen() {
+		document = UUID()
 		let dialogs = open
 		open = []
 		for dialog in dialogs.reversed() { dialog.parent.endSheet(dialog.sheet, returnCode: .cancel) }

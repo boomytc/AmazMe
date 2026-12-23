@@ -70,7 +70,7 @@ final class PiWindowModel {
 		self.refreshPis = refreshPis
 		// Made once, for the connection and the store alike.
 		let (connection, storeID) = route.connection()
-		host = PageHost(storeID: storeID, downloads: downloads, open: open)
+		host = PageHost(storeID: storeID, downloads: downloads, route: route, open: open)
 		pageModel = PageModel(
 			WindowMachine(route: shown), connection: connection, storeID: storeID, outbox: host.bridge.outbox)
 		pointer = PagePointer { [outbox = host.bridge.outbox] at, ask in outbox.sendPointer(at: at, ask: ask) }
