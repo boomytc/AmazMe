@@ -35,8 +35,14 @@ export function useRailWidth(sidebar: { readonly current: HTMLElement | null }):
 	// The splitter says the width laid out: the default's, or one the stylesheet clamped.
 	useLayoutEffect(() => {
 		const element = sidebar.current;
-		if (element !== null) setMeasured(Math.round(element.getBoundingClientRect().width));
-	});
+		if (!element) return;
+		const measure = () => setMeasured(Math.round(element.getBoundingClientRect().width));
+		measure();
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(measure);
+		observer.observe(element, { box: "border-box" });
+		return () => observer.disconnect();
+	}, [sidebar]);
 	return {
 		width: dragged ?? kept ?? undefined,
 		measured,
@@ -54,7 +60,7 @@ export function useRailWidth(sidebar: { readonly current: HTMLElement | null }):
 				handle.removeEventListener("pointermove", move);
 				handle.removeEventListener("pointerup", end);
 				handle.removeEventListener("pointercancel", end);
-				keep(Math.max(0, start + (ended.clientX - from)));
+				if (ended.type === "pointerup") keep(Math.min(560, Math.max(0, start + (ended.clientX - from))));
 				setDragged(undefined);
 			};
 			handle.addEventListener("pointermove", move);

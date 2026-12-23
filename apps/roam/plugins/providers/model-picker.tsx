@@ -622,6 +622,7 @@ function PickModel({
 			>
 				<ModelTrigger
 					aria-label={t("model")}
+					aria-description={chosen?.model.name ?? selection.value?.model}
 					data-providers-model-trigger=""
 					data-providers-picker="pick"
 					ref={rowTrigger ?? focus.trigger}

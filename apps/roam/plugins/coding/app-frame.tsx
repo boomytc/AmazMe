@@ -247,6 +247,8 @@ function DesktopSidebar({
 					aria-label={t("resizeRail")}
 					aria-orientation="vertical"
 					aria-valuemin={0}
+					aria-valuemax={560}
+					aria-valuetext={`${width.measured} px`}
 					aria-valuenow={width.measured}
 					className={styles.splitter}
 					data-coding-splitter=""

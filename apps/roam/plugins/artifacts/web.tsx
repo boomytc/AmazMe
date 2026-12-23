@@ -137,7 +137,10 @@ function Panel({ session }: { session: SessionId }) {
 					placeholder={t("placeholder")}
 				/>
 			)}
-			<div className="ba-list" key={`${tab}-${adding}`}>
+			<div className="ba-list" key={`${tab}-${adding}`} data-all={tab === 0 && !adding ? "" : undefined}>
+				{tab === 0 && !adding && (
+					<div className="ba-combined">{query.trim() ? t("noResults") : t("noArtifacts")}</div>
+				)}
 				{tab !== 2 && !adding && (
 					<Contents
 						session={session}

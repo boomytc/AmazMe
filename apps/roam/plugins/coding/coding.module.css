@@ -32,7 +32,8 @@
 }
 
 .sidebar {
-	inline-size: var(--rail-width, calc(18rem + var(--semantic-dimension-space-padding-x-large)));
+	inline-size: var(--rail-width, 240px);
+	max-inline-size: min(560px, 50vw);
 	gap: 0;
 	/* The rail's actions start level with the session tabs. */
 	padding-block: 0 var(--semantic-dimension-space-padding-x-large);

@@ -37,7 +37,9 @@ export const style = `
 [data-pi-artifacts] [data-things-row]>span:first-child svg,[data-pi-artifacts] .ba-tile svg{width:20px;height:20px}
 [data-pi-artifacts] [data-artifact-thing]:has(.ba-instruction){background:var(--mild)}
 [data-pi-artifacts] .ba-list:has([data-artifact-file],[data-artifact-thing]) .ba-empty{display:none}
-[data-pi-artifacts] .ba-empty{padding:12px 10px;color:var(--secondary)}
+[data-pi-artifacts] .ba-combined,[data-pi-artifacts] [data-all] .ba-empty{display:none}
+[data-pi-artifacts] [data-all]:has(> .ba-empty):has(.pi-artifacts-local > .ba-empty):not(:has([data-artifact-file],[data-artifact-thing])) .ba-combined{display:block}
+[data-pi-artifacts] :is(.ba-combined,.ba-empty){padding:12px 10px;color:var(--secondary)}
 [data-pi-artifacts] .ba-remove{display:grid;gap:6px;padding-top:8px;border-top:1px solid var(--edge)}
 [data-pi-artifacts] :is(.ba-details,.ba-remove){padding:10px;margin:0 8px 6px 10px;border-top:1px solid var(--edge);color:var(--secondary)}
 [data-pi-artifacts] .ba-details button{float:right;margin:-5px -10px 0 6px}
