@@ -13,6 +13,7 @@ import { waitFor } from "@testing-library/dom";
 import { useState } from "react";
 import { type SessionSide, SessionSideProvider } from "../contract.web.ts";
 import { LiveStore } from "../live-store.ts";
+import { Reveals } from "../reveals.ts";
 import { ActivityRow, NO_STEPS } from "../rows/activity-row.tsx";
 import type { CallRef, Step } from "../rows.ts";
 import { useRunShown, useShowRun } from "../steps-shown.ts";
@@ -90,6 +91,40 @@ function callStep(at: number, done: boolean): Step {
 }
 
 describe("a run's line", () => {
+	it("keeps thinking in the step list without expanding the preview during a compact task", async () => {
+		const { live, flush } = liveStore();
+		live.set(docs([{ type: "thinking", thinking: "Inspect the change." }]));
+		flush();
+		const shared = {
+			model: { live },
+			session: ids.session("session"),
+			conversation: ids.conversation("1"),
+			reveals: new Reveals(new Set()),
+		} as unknown as TranscriptShared;
+		const page = await pageStandIns({}, context);
+		try {
+			for (const compact of [false, true]) {
+				page.render(
+					<TranscriptContext value={shared}>
+						<ActivityRow
+							compact={compact}
+							line="act"
+							steps={NO_STEPS}
+							state="going"
+							after={false}
+							answeredAt={undefined}
+						/>
+					</TranscriptContext>,
+				);
+				await waitFor(() => assert.equal(!!document.querySelector("[data-transcript-thought]"), !compact));
+				assert.ok(document.querySelector("[data-transcript-activity]"));
+			}
+			assert.deepEqual(page.errors, []);
+		} finally {
+			await page.close(context);
+		}
+	});
+
 	it("a token of one streaming call's arguments renders that call's words alone", async () => {
 		const { live, flush } = liveStore();
 		live.set(docs(PARTS));

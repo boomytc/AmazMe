@@ -176,6 +176,7 @@ export function presentEntries(
 		following,
 		progress: progress.size ? progress : undefined,
 		active: open.size > 0,
+		compactActivity: start !== undefined && summaries.size > 0,
 	};
 }
 

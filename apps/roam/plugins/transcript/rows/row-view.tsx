@@ -40,11 +40,25 @@ export const RowView = memo(function RowView({
 			return <AnswerRow progress={progress} row={row} />;
 		case "activity":
 			return (
-				<ActivityRow line={row.key} steps={row.steps} state={row.state} after={false} answeredAt={row.answeredAt} />
+				<ActivityRow
+					compact={progress}
+					line={row.key}
+					steps={row.steps}
+					state={row.state}
+					after={false}
+					answeredAt={row.answeredAt}
+				/>
 			);
 		case "working":
 			return (
-				<ActivityRow line={row.key} steps={NO_STEPS} state={row.state} after={row.after} answeredAt={undefined} />
+				<ActivityRow
+					compact={progress}
+					line={row.key}
+					steps={NO_STEPS}
+					state={row.state}
+					after={row.after}
+					answeredAt={undefined}
+				/>
 			);
 		case "call":
 			return <CallRow call={row.call} />;

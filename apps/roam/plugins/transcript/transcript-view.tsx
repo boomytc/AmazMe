@@ -367,7 +367,7 @@ function Conversation(
 	const [detail] = usePreference(DetailLevel);
 	// Shared with the steps view at the same level: one build per commit.
 	const busy = useSyncExternalStore(useSliceSubscribe(model.live, "busy"), () => model.live.get("busy"));
-	const { committed, following, progress, active, summaries } = usePresentedRows(
+	const { committed, following, progress, active, summaries, compactActivity } = usePresentedRows(
 		sharedRows(model, items, cards, session, detail, revealEntry),
 		detail,
 		revealEntry,
@@ -500,10 +500,16 @@ function Conversation(
 			<RowView
 				row={row}
 				expand={visit}
-				progress={row.kind === "streaming" ? active : (progress?.has(row.key) ?? false)}
+				progress={
+					row.kind === "activity" || row.kind === "working"
+						? compactActivity && row.state === "going"
+						: row.kind === "streaming"
+							? active
+							: (progress?.has(row.key) ?? false)
+				}
 			/>
 		),
-		[active, progress],
+		[active, compactActivity, progress],
 	);
 	const { overlap } = useAction(props.feed);
 	const onEarlier = useCallback(() => model.loadEarlier(overlap), [model, overlap]);

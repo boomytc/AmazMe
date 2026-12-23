@@ -55,6 +55,7 @@ export const NO_STEPS: readonly Step[] = [];
  */
 export function ActivityRow(props: {
 	readonly line: string;
+	readonly compact?: boolean;
 	readonly steps: readonly Step[];
 	readonly state: RunState;
 	readonly after: boolean;
@@ -120,7 +121,7 @@ export function ActivityRow(props: {
 			</Ticker.Item>,
 		);
 	}
-	const thought = going ? newestThought(steps, streaming) : undefined;
+	const thought = going && !props.compact ? newestThought(steps, streaming) : undefined;
 	// The run is named by its first step (`stepId`), the streaming one's until it is committed.
 	const first = steps[0];
 	const run = first !== undefined ? stepId(first) : streaming[0] === undefined ? undefined : streamingId(streaming[0]);
