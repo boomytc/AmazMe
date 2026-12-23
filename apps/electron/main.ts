@@ -23,6 +23,7 @@ import { desktopMenu } from "./menu.ts";
 import { permissions } from "./permissions.ts";
 import { areas, external, page, trusted } from "./policy.ts";
 import { connect } from "./service.ts";
+import { titlebar } from "./titlebar.ts";
 import { openLink, readLayout, routeOf, type Saved, saveLayout, visibleBounds } from "./windows.ts";
 
 app.setPath("userData", join(homedir(), "Library", "Application Support", "AmazMe", "Electron"));
@@ -89,6 +90,9 @@ async function retry(win: BrowserWindow | undefined, saved: Saved, rest: Saved[]
 	if (result.response === 0) void launch(saved, rest);
 	else if (!windows.size && !layout.tray) app.quit();
 }
+function canvas() {
+	return nativeTheme.shouldUseDarkColors ? "#1b1b1b" : "#fcfcfc";
+}
 function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, saved: Saved, rest: Saved[]) {
 	const bounds = saved.bounds ? visibleBounds(saved.bounds, screen.getDisplayMatching(saved.bounds).workArea) : {};
 	const win = new BrowserWindow({
@@ -99,7 +103,7 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, save
 		minHeight: 320,
 		show: false,
 		title: app.name,
-		backgroundColor: nativeTheme.shouldUseDarkColors ? "#1b1b1b" : "#fbfbfb",
+		backgroundColor: canvas(),
 		titleBarStyle: "hidden",
 		trafficLightPosition: { x: 19, y: 19 },
 		webPreferences: {
@@ -137,12 +141,13 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, save
 	win.on("unmaximize", remember);
 	const drag = dragBridge(win, origin, send);
 	let pointer = 0;
+	let barStart = titlebar(win.getContentBounds().width).end;
 	wc.on("before-mouse-event", (_event, mouse) => {
 		if (!ready() || host.covered) return;
-		if (mouse.type === "mouseMove" && mouse.y < 52 && mouse.x >= 228) {
+		if (mouse.type === "mouseMove" && mouse.y < 52 && mouse.x >= barStart) {
 			overBar = true;
 			send({ kind: "pointer", version: VERSION, ask: ++pointer, at: { x: mouse.x, y: mouse.y } });
-		} else if (pointer && (mouse.type === "mouseLeave" || mouse.y >= 52 || mouse.x < 228) && overBar) {
+		} else if (pointer && (mouse.type === "mouseLeave" || mouse.y >= 52 || mouse.x < barStart) && overBar) {
 			overBar = false;
 			send({ kind: "pointer", version: VERSION, ask: ++pointer, at: null });
 		}
@@ -286,6 +291,7 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, save
 		}
 	});
 	win.on("resize", () => {
+		barStart = titlebar(win.getContentBounds().width).end;
 		if (!login && sequence) update({ kind: "values-changed" });
 	});
 	win.on("close", remember);
@@ -334,6 +340,9 @@ if (app.requestSingleInstanceLock()) {
 		if (!layout.tray && !recovering.size && !starting) app.quit();
 	});
 	void app.whenReady().then(() => {
+		nativeTheme.on("updated", () => {
+			for (const win of windows.keys()) if (!win.isDestroyed()) win.setBackgroundColor(canvas());
+		});
 		const originFor = (wc: WebContents) => {
 			const win = BrowserWindow.fromWebContents(wc);
 			return win ? windows.get(win)?.origin() : undefined;

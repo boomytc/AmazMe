@@ -12,6 +12,7 @@ import {
 	permissionPrompt,
 	trusted,
 } from "../policy.ts";
+import { NARROW, titlebar } from "../titlebar.ts";
 
 const origin = localOrigin(8899);
 test("use only the local service, excluding Pi Roam", () => {
@@ -88,7 +89,12 @@ test("file actions require known verbs and absolute local paths", () => {
 		assert.equal(fileRequest(value), undefined);
 });
 test("the window reserves one row and sends valid geometry to the shared plugin host", () => {
-	for (const width of [460, 800, 1409]) {
+	assert.ok(areas(460).titlebarArea.width >= 256);
+	assert.equal(areas(1409).titlebarArea.x, 228);
+	for (const width of [460, NARROW, NARROW + 1, 800, 1409]) {
+		const bar = titlebar(width);
+		assert.ok(bar.arrow >= 32 && bar.home >= 32);
+		assert.equal(bar.left + bar.buttons + 8, areas(width).titlebarArea.x);
 		const values = areas(width);
 		assert.equal(values.titlebarArea.x + values.titlebarArea.width, width);
 		for (const region of values.regions) assert.ok(region.x + region.width <= values.titlebarArea.x);

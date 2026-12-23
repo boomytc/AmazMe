@@ -3,6 +3,7 @@ import { INTERACTIVE } from "../roam/plugins/host-bridge/controls.ts";
 import { HANDLER, HOST_EVENT } from "../roam/plugins/host-bridge/spec/wire.ts";
 import { AMAZME_MARK } from "../roam/src/api/v1/shared/amazme-mark.ts";
 import { SIGN_IN_STORAGE, SIGNED_IN_PATH } from "../roam/src/app.ts";
+import { NARROW, titlebar } from "./titlebar.ts";
 
 async function authorize() {
 	const token = localStorage.getItem(SIGN_IN_STORAGE);
@@ -31,17 +32,22 @@ function navigation() {
 	container.setAttribute("aria-label", "导航");
 	const root = container.attachShadow({ mode: "closed" });
 	const sheet = new CSSStyleSheet();
+	const metrics = (width: number) => {
+		const { left, arrow, home, gap, height, end } = titlebar(width);
+		return `:host{width:${end}px;gap:${gap}px;padding-left:${left}px}button{width:${arrow}px;height:${height - 2}px}div:last-child button{width:${home}px}`;
+	};
 	sheet.replaceSync(`
- :host{position:fixed;inset:0 auto auto 0;width:228px;height:51px;display:flex;align-items:center;gap:7px;padding-left:95px;box-sizing:border-box;z-index:10;app-region:drag;color-scheme:light dark}
+ :host{position:fixed;inset:0 auto auto 0;height:52px;display:flex;align-items:center;box-sizing:border-box;z-index:10;app-region:drag;color-scheme:inherit}
  div,button{display:flex;align-items:center;justify-content:center}
- div{border-radius:22px;border:1px solid light-dark(#d8d8d8,#454545);background:light-dark(#f9f9f9,#292929);box-shadow:inset 0 1px light-dark(#fff,#333),0 2px 5px #00000006;app-region:no-drag;overflow:hidden}
- button{background:none;width:36px;height:35px;padding:0;border:0;color:light-dark(#181818,#fafafa);border-radius:18px}
+ div{border-radius:22px;border:1px solid var(--semantic-color-border-secondary,light-dark(#d8d8d8,#454545));background:var(--semantic-color-background-surface,light-dark(#f9f9f9,#292929));box-shadow:inset 0 1px light-dark(#fff,#333),0 2px 5px #00000006;app-region:no-drag;overflow:hidden}
+ button{background:none;padding:0;border:0;color:var(--semantic-color-icon-primary,light-dark(#181818,#fafafa));border-radius:18px}
  @media (prefers-reduced-motion:no-preference){button{transition:background-color 110ms ease-out}}
  button:focus-visible{outline:2px solid Highlight;outline-offset:-3px}
- button:hover:enabled{background:light-dark(#e6e6e6,#444)}
- button:active:enabled{background:light-dark(#dadada,#555)}
+ button:hover:enabled{background:var(--semantic-color-background-fill-ghost-neutral-hover,light-dark(#e6e6e6,#444))}
+ button:active:enabled{background:var(--semantic-color-background-fill-ghost-neutral-active,light-dark(#dadada,#555))}
  button:disabled{opacity:.32}
- div:last-child button{width:40px}
+ ${metrics(NARROW + 1)}
+ @media (max-width:${NARROW}px){${metrics(NARROW)}}
  span{width:1px;height:20px;background:light-dark(#ccc,#555)}
  `);
 	root.adoptedStyleSheets = [sheet];

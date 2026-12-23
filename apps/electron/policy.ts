@@ -1,6 +1,7 @@
 import { isAbsolute, normalize } from "node:path";
 import type { Values } from "../roam/plugins/host-bridge/spec/schemas.ts";
 import { SIGNED_IN_PATH } from "../roam/src/app.ts";
+import { titlebar } from "./titlebar.ts";
 
 export function localOrigin(port: number) {
 	if (!Number.isInteger(port) || port <= 0 || port > 65535 || port === 8799) throw new Error("Invalid AmazMe port");
@@ -52,13 +53,14 @@ export function fileRequest(value: unknown) {
 	if (path && (action === "save" || action === "preview" || action === "reveal")) return { action, path } as const;
 }
 export function areas(width: number): Values {
+	const { left, buttons, height, end } = titlebar(width);
 	return {
 		insets: { top: 52, right: 0, bottom: 0, left: 0 },
-		titlebarArea: { x: 228, y: 0, width: Math.max(0, width - 228), height: 52 },
+		titlebarArea: { x: end, y: 0, width: Math.max(0, width - end), height: 52 },
 		titlebarAreaInsetRight: 0,
 		regions: [
 			{ id: "window-controls", x: 0, y: 0, width: 90, height: 52 },
-			{ id: "navigation", x: 95, y: 7, width: 125, height: 37 },
+			{ id: "navigation", x: left, y: Math.floor((52 - height) / 2), width: buttons, height },
 		],
 	};
 }
