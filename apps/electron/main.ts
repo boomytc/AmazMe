@@ -17,6 +17,7 @@ import { type HostMessage, readPageMessage } from "../roam/plugins/host-bridge/s
 import { VERSION } from "../roam/plugins/host-bridge/spec/wire.ts";
 import { SIGNED_IN_PATH } from "../roam/src/app.ts";
 import { downloads } from "./downloads.ts";
+import { dragBridge } from "./drag.ts";
 import { files } from "./files.ts";
 import { desktopMenu } from "./menu.ts";
 import { permissions } from "./permissions.ts";
@@ -134,6 +135,7 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, save
 	win.on("resized", remember);
 	win.on("maximize", remember);
 	win.on("unmaximize", remember);
+	const drag = dragBridge(win, origin, send);
 	let pointer = 0;
 	wc.on("before-mouse-event", (_event, mouse) => {
 		if (!ready() || host.covered) return;
@@ -146,6 +148,18 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, save
 		}
 	});
 	let overBar = false;
+	wc.ipc.on("cancel-drag", (e) => {
+		if (valid(e)) drag.cancel();
+	});
+	wc.ipc.on("own-drop", (e, kind, x, y) => {
+		if (!valid(e) || !ready() || !Number.isFinite(x) || !Number.isFinite(y)) return;
+		const at = { x: Math.max(0, x), y: Math.max(0, y) };
+		if (kind === "drop") send({ kind: "drop", version: VERSION, at });
+		else send({ kind: "over", version: VERSION, at: kind === "leave" ? null : at });
+	});
+	wc.on("did-start-navigation", (event) => {
+		if (event.isMainFrame && !event.isSameDocument) drag.cancel();
+	});
 	wc.on("did-finish-load", () => {
 		if (!login && page(wc.getURL(), origin)) controls();
 	});
@@ -184,7 +198,8 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, save
 		for (const message of host.take(event)) {
 			sequence = message.sequence;
 			const data = { version: VERSION, sequence, values: areas(win.getContentBounds().width) } as const;
-			if (message.kind === "hello") send({ ...data, kind: "hello", capabilities: ["route", "signIn", "pointer"] });
+			if (message.kind === "hello")
+				send({ ...data, kind: "hello", capabilities: ["route", "signIn", "pointer", "fileDrag"] });
 			else send({ ...data, kind: "values" });
 		}
 	}
@@ -217,6 +232,9 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, save
 			nativeTheme.themeSource = m.kind === "hello" ? m.appearance : m.preference;
 		if (host.signedOut) return void failed();
 		if (m.kind === "pointer" && m.ask === pointer) wc.send("hit", m.control);
+		if (m.kind === "drag" && ready() && !host.covered) void drag.start(m.files);
+		if (m.kind === "download") drag.answer(m.ask, m.url);
+		if (m.kind === "bye" || m.kind === "hello") drag.cancel();
 		if (m.kind === "ready" && !host.covered) {
 			clearTimeout(timeout);
 			if (!revealed) {
@@ -273,6 +291,7 @@ function openWindow({ origin, owner }: Awaited<ReturnType<typeof connect>>, save
 	win.on("close", remember);
 	win.on("closed", () => {
 		clearTimeout(timeout);
+		drag.cancel();
 		windows.delete(win);
 		if (!revealed) starting = false;
 		if (windows.size) save();
