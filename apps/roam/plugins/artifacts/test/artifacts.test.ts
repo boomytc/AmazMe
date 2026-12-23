@@ -1,9 +1,9 @@
 // Unit and integration tests for pi.artifacts manifest, delivery validation, and SQLite reference guard.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, it } from "node:test";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
@@ -17,7 +17,7 @@ import { BY } from "../../../test/things/kind-server.ts";
 import { checkSessionReferences } from "../guard.ts";
 import { artifactsPlugin } from "../plugin.ts";
 import { validDelivery } from "../register.worker.ts";
-import { fingerprintOwned, inspectOwned } from "../trash.ts";
+import { fingerprintOwned, inspectOwned, trashOwned } from "../trash.ts";
 
 it(
 	"checks a real scratch file and refuses changes, links and Git folders before cleanup",
@@ -38,6 +38,41 @@ it(
 			await mkdir(join(root, ".git"));
 			await assert.rejects(fingerprintOwned(root, "report.txt"), /Git/);
 			assert.equal(await readFile(file, "utf8"), "other session");
+		} finally {
+			await rm(tmp, { recursive: true, force: true });
+		}
+	},
+);
+
+it(
+	"moves only the verified scratch file into macOS Trash and restores the same file",
+	{ skip: process.platform !== "darwin" || process.env.AMAZME_LIVE_TRASH !== "1" },
+	async () => {
+		const tmp = await realpath(await mkdtemp(join(tmpdir(), "amazme-trash-")));
+		try {
+			const root = join(tmp, "scratch", crypto.randomUUID());
+			await mkdir(root, { recursive: true, mode: 0o700 });
+			const name = `AmazMe 验收 ${crypto.randomUUID()}.txt`;
+			const file = join(root, name);
+			const sibling = join(root, "keep.txt");
+			await writeFile(file, "first");
+			await writeFile(sibling, "keep");
+			const stale = await fingerprintOwned(root, name);
+			const text = crypto.randomUUID();
+			await writeFile(file, text);
+			await assert.rejects(trashOwned(root, name, stale), /已保留原件/);
+			const original = await lstat(file);
+			const mark = await fingerprintOwned(root, name);
+			const receipt = await trashOwned(root, name, mark);
+			assert.equal(dirname(receipt), join(userInfo().homedir, ".Trash"));
+			assert.equal(basename(receipt).slice(17), name);
+			const moved = await lstat(receipt);
+			assert.deepEqual([moved.dev, moved.ino], [original.dev, original.ino]);
+			assert.equal(await readFile(receipt, "utf8"), text);
+			await assert.rejects(lstat(file), { code: "ENOENT" });
+			await rename(receipt, file);
+			assert.equal(await readFile(file, "utf8"), text);
+			assert.equal(await readFile(sibling, "utf8"), "keep");
 		} finally {
 			await rm(tmp, { recursive: true, force: true });
 		}

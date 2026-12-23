@@ -9,7 +9,7 @@ const execute = promisify(execFile);
 // with POSIX dir_fd calls and libSystem, not shell interpolation or mv's fallback
 // to copying/deleting. There is deliberately no environment override for Trash.
 const helper = `
-import ctypes, fcntl, hashlib, json, os, pwd, stat, struct, sys, unicodedata
+import ctypes, fcntl, hashlib, json, os, pwd, stat, struct, subprocess, sys, unicodedata
 
 op, folder, name, expected = sys.argv[1:]
 uid = os.getuid()
@@ -105,27 +105,40 @@ def run():
         require(fingerprint == expected, '文件在托管后发生变化，已保留原件')
     if op == 'trash':
         trash = pwd.getpwuid(uid).pw_dir + '/.Trash'
-        dst = directory(trash)
-        require(os.fstat(dst).st_dev == ss.st_dev and not os.path.samestat(ss, os.fstat(dst)), '仅支持本机同卷废纸篓')
-        # A randomized leaf also avoids relying on permission to list Trash.
+        # macOS can allow trashing a file while denying a directory handle on ~/.Trash.
+        # Never enumerate Trash. Check the destination volume before moving anything.
+        dst = os.lstat(trash)
+        require(stat.S_ISDIR(dst.st_mode) and dst.st_uid == uid and not (dst.st_mode & 0o022)
+                and dst.st_dev == ss.st_dev and not os.path.samestat(ss, dst), '仅支持本机同卷废纸篓')
+        require(os.access('/usr/bin/trash', os.X_OK), '系统移入废纸篓命令不可用')
         target = os.urandom(8).hex() + '-' + name
+        receipt = os.path.join(trash, target)
         checkdir(src, folder, True)
-        checkdir(dst, trash)
         require(before == at(src, name))
-        move(src, name, dst, target)
+        # Reserve a unique leaf with RENAME_EXCL. Keep the original descriptor locked,
+        # and use the pinned directory as the system tool's working directory.
+        os.fchdir(src)
+        move(src, name, src, target)
         try:
-            # Rename changes ctime. Recheck the identity and full contents, and
-            # undo an unexpected race only if the source name is still free.
-            after, current = digest(fd, dst, target)
-            require(before[0] == after[0] and content == current)
+            staged, current = digest(fd, src, target)
+            require(staged[0] == before[0] and current == content)
             checkdir(src, folder, True)
-            checkdir(dst, trash)
+            require(os.path.samestat(dst, os.lstat(trash)) and staged == at(src, target))
+            subprocess.run(['/usr/bin/trash', './' + target], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+            # Only confirm the exact same inode and contents at our own destination.
+            after, current = digest(fd, None, receipt)
+            require(before[0] == after[0] and content == current and not exists(src, target))
         except Exception:
+            if not exists(src, target):
+                raise ValueError('无法核实移动结果，请检查废纸篓和工作目录：' + target)
             try:
-                move(dst, target, src, name)
-            except OSError:
-                raise ValueError('文件发生竞争，未覆盖原路径。请检查废纸篓：' + target)
-            raise ValueError('文件发生竞争，已回退移动，请重新确认')
+                require(os.path.samestat(os.fstat(fd), os.lstat(target)))
+                move(src, target, src, name)
+            except (OSError, ValueError):
+                raise ValueError('未覆盖原路径，请检查工作目录中的文件：' + target)
+            raise ValueError('移动失败，已还原文件。请解除托管后重新确认')
+        return {'fingerprint':fingerprint,'size':before[0][5],'receipt':receipt}
     return {'fingerprint':fingerprint,'size':before[0][5]}
 
 try:
@@ -152,7 +165,7 @@ async function owned(op: "fingerprint" | "inspect" | "trash", folder: string, na
 		(op !== "fingerprint" && !/^[a-f0-9]{64}$/.test(expected))
 	)
 		throw new Error("需要本机 macOS 会话临时目录中的直接子文件和有效指纹");
-	let result: { error?: string; fingerprint: string; size: number };
+	let result: { error?: string; fingerprint: string; size: number; receipt?: string };
 	try {
 		const { stdout } = await execute(
 			"/usr/bin/python3",
@@ -182,6 +195,8 @@ export async function inspectOwned(folder: string, name: string, fingerprint: st
 	return (await owned("inspect", folder, name, fingerprint)).size;
 }
 
-export async function trashOwned(folder: string, name: string, fingerprint: string): Promise<void> {
-	await owned("trash", folder, name, fingerprint);
+export async function trashOwned(folder: string, name: string, fingerprint: string): Promise<string> {
+	const { receipt } = await owned("trash", folder, name, fingerprint);
+	if (!receipt) throw new Error("无法核实移动结果，请检查废纸篓");
+	return receipt;
 }
