@@ -33,7 +33,7 @@ import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readlink, realpath, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it, type TestContext } from "node:test";
+import { afterEach, describe, it, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context, type PluginName, type PluginsPolicy } from "@earendil-works/pi-roam/v1";
 import { type ListedState, ServerRuntime, type SourcesListing } from "@earendil-works/pi-roam/v1/server";
 import { type TestServer, testServer } from "@earendil-works/pi-roam/v1/testing";
@@ -54,6 +54,20 @@ import {
 } from "./plugin-sources/sources-server.ts";
 import { onlyBuiltIns } from "./support.ts";
 import { eventually } from "./until.ts";
+
+// afterEach runs before the case's t.after hooks remove the folders the server still writes to.
+const servers = new WeakMap<TestContext, TestServer[]>();
+
+function closeAfterCase(t: TestContext, server: TestServer): void {
+	const running = servers.get(t) ?? [];
+	running.push(server);
+	servers.set(t, running);
+}
+
+afterEach(async (t) => {
+	if (!("assert" in t)) return;
+	for (const server of servers.get(t)?.reverse() ?? []) await server.close(context);
+});
 
 /** A folder of the case's own (real path, private), removed after it. */
 async function folder(t: TestContext, prefix: string): Promise<string> {
@@ -89,7 +103,7 @@ async function started(t: TestContext, at: { readonly dataDir: string; readonly 
 		{ dataDir: at.dataDir, admin: { folder: at.admin }, leaveOut: onlyBuiltIns(), bases: "installed" },
 		context,
 	);
-	t.after(() => server.close(context));
+	closeAfterCase(t, server);
 	return server;
 }
 
@@ -336,7 +350,7 @@ describe("the admin's installed sources", () => {
 		);
 		await policy(at.admin, { sources: [`${repository.source}@heads/absent`] });
 		const second = await first.restart(context);
-		t.after(() => second.close(context));
+		closeAfterCase(t, second);
 		assert.ok((await rowOf(second, "acme.gittools")) !== undefined, "its earlier copy serves");
 	});
 
@@ -429,7 +443,7 @@ describe("the admin's installed sources", () => {
 		});
 		await policy(at.admin, { sources: [`${repository.source}@${repository.head()}`] });
 		const second = await first.restart(context);
-		t.after(() => second.close(context));
+		closeAfterCase(t, second);
 		const [source] = (await readyListing(second)).sources;
 		assert.equal(
 			source?.running?.kind === "git" ? source.running.commit : undefined,
@@ -466,7 +480,7 @@ describe("the admin's installed sources", () => {
 		);
 		assert.match(result.changes[0]?.outcome.kind === "refused" ? result.changes[0].outcome.why : "", /acme\.absent/);
 		const second = await first.restart(context);
-		t.after(() => second.close(context));
+		closeAfterCase(t, second);
 		assert.deepEqual((await readyListing(second)).sources[0]?.running, view?.running);
 	});
 
@@ -839,7 +853,7 @@ describe("the owner's sources", () => {
 			assert.deepEqual(await running(server), ["ana.plugin"]);
 			await policy(at.admin, rule);
 			const again = await server.restart(context);
-			t.after(() => again.close(context));
+			closeAfterCase(t, again);
 			const listed = await listing((await runtimeOf(again)).plugins.sources);
 			assert.equal(listed.sources[0]?.admitted, false, "listed, not admitted");
 			const row = (await runtimeOf(again)).plugins
@@ -887,7 +901,7 @@ describe("the owner's sources", () => {
 		assert.deepEqual(before.rows.find(({ name }) => name === "ana.off")?.on, off);
 		await policy(at.admin, { allowSources: [] });
 		server = await server.restart(context);
-		t.after(() => server.close(context));
+		closeAfterCase(t, server);
 		const refused = await state();
 		assert.deepEqual(refused.running, [], "neither runs while refused");
 		assert.deepEqual(
@@ -934,7 +948,7 @@ describe("an owner's source the device policy doesn't admit", () => {
 		});
 		await policy(at.admin, { sources: [request(admin.source, admin.head())], allowSources: [] });
 		const server = await first.restart(context);
-		t.after(() => server.close(context));
+		closeAfterCase(t, server);
 		const [only, owner] = (await readyListing(server)).sources;
 		assert.equal(owner?.admitted, false, "the owner's source is listed, not admitted");
 		assert.deepEqual(only?.running, v1?.running, "the start puts back v1");
@@ -956,7 +970,7 @@ describe("an owner's source the device policy doesn't admit", () => {
 		const { changes } = await sources.submit([{ kind: "update", staged: next }], context);
 		assert.equal(changes[0]?.outcome.kind, "refused", "the publication's check refuses the update before its commit");
 		const again = await server.restart(context);
-		t.after(() => again.close(context));
+		closeAfterCase(t, again);
 		assert.deepEqual((await readyListing(again)).sources[0]?.running, running, "v1 still serves at the next start");
 	});
 });
@@ -990,7 +1004,7 @@ describe("attribution by listing", () => {
 		assert.equal(added.changes[0]?.outcome.kind, "installed", JSON.stringify(added));
 		await broken(mine);
 		const second = await first.restart(context);
-		t.after(() => second.close(context));
+		closeAfterCase(t, second);
 		assert.ok((await rowOf(second, "acme.one")) !== undefined, "the device policy's plugin loads");
 		assert.deepEqual(
 			await problemsOf(second),
@@ -1036,7 +1050,7 @@ describe("attribution by listing", () => {
 		const [listed] = (await readyListing(first)).sources;
 		await plugin(join(at.dataDir, "plugins", listed!.repository), "ana.copy");
 		const second = await first.restart(context);
-		t.after(() => second.close(context));
+		closeAfterCase(t, second);
 		assert.ok((await rowOf(second, "acme.one")) !== undefined, "the device policy's plugin loads");
 		const copy = join(at.dataDir, "plugins", listed!.repository);
 		assert.deepEqual(await problemsOf(second), [`${copy}: plugin "${listed!.repository}" is in ${one} already`]);
@@ -1076,7 +1090,7 @@ describe("attribution by listing", () => {
 		assert.equal(added.changes[0]?.outcome.kind, "installed");
 		await policy(at.admin, { sources: [acme] });
 		const second = await first.restart(context);
-		t.after(() => second.close(context));
+		closeAfterCase(t, second);
 		const { problems } = await followed((await runtimeOf(second)).plugins.discovery, () => true);
 		assert.deepEqual(
 			problems.map(({ root, error }) => ({ root, overlaps: /overlaps plugin/.test(error) })),
@@ -1188,7 +1202,7 @@ describe("the last device policy file removed", () => {
 		};
 		assert.deepEqual(await entries(server), [["/plugins/ownFolder", "next-start", false, true]]);
 		const again = await server.restart(context);
-		t.after(() => again.close(context));
+		closeAfterCase(t, again);
 		assert.deepEqual(await entries(again), []);
 	});
 });
