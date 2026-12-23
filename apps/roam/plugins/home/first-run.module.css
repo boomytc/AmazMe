@@ -28,6 +28,8 @@
 
 /* The returning Home's hero: unseen, keeping its room for the welcome. */
 .room {
+	/* Keep the returning greeting centred in the original lockup's space across brands. */
+	min-block-size: min(calc(9.2 * var(--lock)), 24dvh);
 	visibility: hidden;
 }
 
