@@ -71,7 +71,7 @@ with `--pi <name>`. The family folder is `AmazMe` in Apple's Library and Windows
 - On macOS everything but the settings, logs and caches is one tree, `~/Library/Application Support/AmazMe/`. Time
   Machine skips `~/Library/Logs` and `~/Library/Caches`.
 
-## Short links for long socket paths
+## Short paths for sockets
 
 A Pi's server and its supervisor are reached through socket files in its data folder (`server.sock`,
 `supervisor.sock`). A socket's path may be at most 103 bytes on macOS and 108 on Linux, and Application Support paths
@@ -85,3 +85,7 @@ folder, named by the first 16 hex digits of the SHA-256 of the data folder's rea
 The socket file stays in the data folder and stays the lock; the link holds no state, and any process of the user
 remakes it. A program that can bind or connect with a longer address (the Mac app's `CommandChannel`) uses the socket
 path itself.
+
+On macOS, kept terminals use the system’s per-user temporary folder when the socket path under
+`TMPDIR` would exceed 103 bytes. The daemon keeps the same scope and holder identifiers, so a
+connection using the default temporary folder can reattach to the terminal. See [Where holders live](protocol.md#where-holders-live).
