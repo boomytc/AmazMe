@@ -1160,7 +1160,14 @@
 .dockLine {
 	--dock-control-room: 11rem;
 
-	display: flex;
+	display: var(--coding-dock-controls, none);
+	position: absolute;
+	/* 8px above the composer, as the dock's own gap. */
+	inset-block-end: calc(100% + var(--semantic-dimension-space-gap-small));
+	inset-inline: 0;
+	z-index: 3;
+	isolation: isolate;
+	pointer-events: none;
 	flex-wrap: wrap;
 	align-items: center;
 	justify-content: flex-end;
@@ -1168,7 +1175,6 @@
 	min-inline-size: 0;
 }
 
-.dockLine:not(:has([data-coding-here], [data-subagents-bar])),
 .dockStart:not(:has([data-subagents-bar])) {
 	display: none;
 }
@@ -1180,16 +1186,6 @@
  * (`dock.module.css`). */
 .dockLine + [data-composer] {
 	padding-block-start: 0;
-}
-
-.dockLine:has([data-coding-here], [data-subagents-bar]) {
-	position: absolute;
-	/* 8px above the composer, as the dock's own gap. */
-	inset-block-end: calc(100% + var(--semantic-dimension-space-gap-small));
-	inset-inline: 0;
-	z-index: 3;
-	isolation: isolate;
-	pointer-events: none;
 }
 
 .dockLine > * {
@@ -1210,7 +1206,9 @@
 	pointer-events: none;
 }
 
-.conversation:has(.dockLine :is([data-coding-here], [data-subagents-bar])) {
+/* Show the controls and reserve their space together, even when only Take back is available. */
+.conversation:has(.dockLine :is([data-coding-here], [data-subagents-bar], [data-coding-elevated])) {
+	--coding-dock-controls: flex;
 	--transcript-dock-overlap: calc(
 		var(--semantic-dimension-size-small) +
 		2 *
