@@ -864,7 +864,8 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   labeled Close button (`plugins/things/sheet-frame.tsx`). A phone sheet only as tall as its content uses Elanor's
   `Drawer` with `Drawer.Backdrop` and a drag handle. Use `useSheet` for Back and let the drawer handle outside presses,
   swipes, Escape and focus (`plugins/things/row-sheet.tsx`). For form fields wrap the portal in
-  `Drawer.VirtualKeyboardProvider` and keep the drawer above the keyboard (`plugins/home/act.tsx`).
+  `Drawer.VirtualKeyboardProvider` except on Android, where refocusing a field can dismiss the Paste menu.
+  Keep the drawer above the keyboard (`plugins/home/act.tsx`).
 - **A question before an act**: a row's act asks in place, `ConfirmPopover {
   trigger, title, text, act, onConfirm, data? }`, a popover beside the row's act button (`trigger`) at its start, at
   every width, so it covers its own row's words and never another row's act (`plugins/things/confirm-popover.tsx`; a
