@@ -1,6 +1,6 @@
 // The session side pane for a swarm, including its searchable board and optional views.
 
-import type { Context, SessionId } from "@earendil-works/pi-roam/v1";
+import { type Context, type SessionId, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import { SearchIcon, useAction, useComponent, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { RosterProps } from "@earendil-works/pi-roam/v1/web/subagents";
@@ -10,7 +10,7 @@ import {
 	useOpenConversation,
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bee, honey } from "./bee.tsx";
 import { SwarmDraft, SwarmGraph, SwarmOpened, SwarmOverview, SwarmPane, SwarmSeen, threads } from "./contract.web.ts";
 import { useWords } from "./labels.ts";
@@ -132,24 +132,19 @@ export function SwarmPaneView({ session, route }: SidePartProps<number | undefin
 	const wanted = route.value;
 	const history = wanted !== undefined && current && wanted !== current.id;
 	const b = history ? (archive?.session === session && archive.run.id === wanted ? archive.run : undefined) : current;
-	const loadArchive = useEffectEvent(async (source: SessionId, id: number, signal: AbortSignal) => {
-		const access = held?.can.read;
-		if (!access) return;
-		const result = await overlap(async (ctx) => {
-			const previous = await access.history({ id }, ctx);
-			if (!signal.aborted) show({ session: source, run: previous });
-			return null;
-		});
-		if (!signal.aborted && result.kind === "failed") setError(result.error);
-	});
-	useEffect(() => {
-		if (!history || !wanted) return;
-		const controller = new AbortController();
-		setError("");
-		void loadArchive(session, wanted, controller.signal);
-		return () => controller.abort();
-	}, [history, wanted, session]);
+	const access = held?.can.read;
 	const [error, setError] = useState("");
+	useEffect(() => {
+		setError("");
+		if (!history || !wanted || !access) return;
+		const controller = new AbortController();
+		void overlap((ctx) => access.history({ id: wanted }, withAbortSignal(controller.signal, ctx))).then((result) => {
+			if (controller.signal.aborted) return;
+			if (result.kind === "failed") setError(result.error);
+			else show({ session, run: result.value });
+		});
+		return () => controller.abort();
+	}, [history, wanted, session, access, overlap]);
 	async function run(fn: (ctx: Context) => Promise<null>) {
 		setError("");
 		const result = await write(fn);
@@ -340,50 +335,57 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 	const scroll = useRef<HTMLDivElement>(null);
 	const pinned = useRef(true);
 	const open = useOpenConversation();
-	const channels = tab === "board" && (draft || filters) ? channelNames(b) : [];
+	const needChannels = tab === "board" && (!!draft || filters);
+	const channels = useMemo(() => (needChannels ? channelNames(b) : []), [needChannels, b]);
 	const [query, search] = useState("");
 	const q = query.trim().toLowerCase();
 	const [focused, focus] = useState(0);
-	const matches = (...parts: string[]) => !q || parts.join(" ").toLowerCase().includes(q);
+	const matches = useCallback((...parts: string[]) => !q || parts.join(" ").toLowerCase().includes(q), [q]);
 
-	const authorCounts = new Map<string, number>();
-	const targets = new Set<string>();
-	if (tab === "board" && filters)
-		for (const post of b.posts) {
-			authorCounts.set(post.agent, (authorCounts.get(post.agent) ?? 0) + 1);
-			for (const target of post.targets) targets.add(target);
-		}
+	const { authorCounts, targets } = useMemo(() => {
+		const authorCounts = new Map<string, number>();
+		const targets = new Set<string>();
+		if (tab === "board" && filters)
+			for (const post of b.posts) {
+				authorCounts.set(post.agent, (authorCounts.get(post.agent) ?? 0) + 1);
+				for (const target of post.targets) targets.add(target);
+			}
+		return { authorCounts, targets };
+	}, [tab, filters, b.posts]);
 	const unfiltered = !channel && !from && !to && !q;
 	const unread = b.posts.length - seen;
-	const posts =
-		tab !== "board"
-			? []
-			: unfiltered
-				? b.posts
-				: b.posts.filter(
-						(p) =>
-							(!channel || p.channel === channel) &&
-							(!from || p.agent === from) &&
-							(!to || p.targets.includes(to)) &&
-							(!q ||
-								matches(p.text, `@${p.agent}`, `#${p.seq}`, `#${p.channel}`, ...p.targets.map((t) => `@${t}`))),
-					);
-	const firstNew = divider > 0 ? (unfiltered ? divider + 1 : posts.find((p) => p.seq > divider)?.seq) : undefined;
-	function jump(seq: number) {
-		if (seq < 1 || seq > b.posts.length) return;
+	const jump = useCallback((seq: number) => {
 		search("");
 		filter("");
 		setFrom("");
 		setTo("");
 		pinned.current = false;
-		setFocusedPost(seq);
-	}
-	function setFocusedPost(seq: number) {
 		focus(seq);
 		requestAnimationFrame(() =>
 			scroll.current?.querySelector(`[data-swarm-seq="${seq}"]`)?.scrollIntoView({ block: "center" }),
 		);
-	}
+	}, []);
+	// Editing a draft leaves the existing messages and their expansion state alone.
+	const rows = useMemo(() => {
+		if (tab !== "board") return null;
+		const posts = unfiltered
+			? b.posts
+			: b.posts.filter(
+					(p) =>
+						(!channel || p.channel === channel) &&
+						(!from || p.agent === from) &&
+						(!to || p.targets.includes(to)) &&
+						(!q ||
+							matches(p.text, `@${p.agent}`, `#${p.seq}`, `#${p.channel}`, ...p.targets.map((t) => `@${t}`))),
+				);
+		const firstNew = divider > 0 ? (unfiltered ? divider + 1 : posts.find((p) => p.seq > divider)?.seq) : undefined;
+		return posts.map((p) => (
+			<div key={p.seq} data-focused={focused === p.seq} data-new={divider > 0 && p.seq > divider}>
+				{p.seq === firstNew && <div className={css.divider}>{w.new}</div>}
+				<Message p={p} jump={jump} />
+			</div>
+		));
+	}, [tab, unfiltered, b.posts, channel, from, to, q, matches, divider, focused, jump, w.new]);
 	function go(next: Tab, room = draft?.channel ?? "") {
 		if (next === "board") {
 			setDivider(seen);
@@ -525,6 +527,7 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 						control={control}
 						matches={matches}
 						jump={(seq) => {
+							if (seq < 1 || seq > b.posts.length) return;
 							go("board");
 							jump(seq);
 						}}
@@ -538,14 +541,7 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 						}
 					/>
 				)}
-				{tab === "board" && posts.length === 0 && <p>{w.noMatches}</p>}
-				{tab === "board" &&
-					posts.map((p) => (
-						<div key={p.seq} data-focused={focused === p.seq} data-new={divider > 0 && p.seq > divider}>
-							{p.seq === firstNew && <div className={css.divider}>{w.new}</div>}
-							<Message p={p} jump={jump} />
-						</div>
-					))}
+				{rows?.length === 0 ? <p>{w.noMatches}</p> : rows}
 				{tab === "graph" && Graph && <Graph board={b} open={open} Bee={Bee} Message={Message} />}
 			</div>
 			{tab === "board" && send && draft !== undefined && (
@@ -790,7 +786,7 @@ function MemberRow({
 	);
 }
 const postTime = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });
-function Message({ p, jump }: { p: Post; jump?: (seq: number) => void }) {
+const Message = memo(function Message({ p, jump }: { p: Post; jump?: (seq: number) => void }) {
 	const w = useWords();
 	const text =
 		p.kind === "event" && (p.text === "paused" || p.text === "resumed" || p.text === "finished") ? w[p.text] : p.text;
@@ -846,7 +842,7 @@ function Message({ p, jump }: { p: Post; jump?: (seq: number) => void }) {
 			</div>
 		</article>
 	);
-}
+});
 function TaskLine({ m, b, open, body }: { m: Member; b: Board; open: Open; body: string }) {
 	const w = useWords();
 	const state = displayState(b.phase, m.state);
