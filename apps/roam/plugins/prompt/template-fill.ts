@@ -96,11 +96,8 @@ async function templatesAt(
 		if (isChordError(error, "forbidden")) return [];
 		throw error;
 	}
-	const status = await until(list.status, (value) => value !== "reading", ctx);
-	if (status !== "found") return [];
-	// A snapshot of the list, inside this call: a watch follows it until the value comes.
-	const templates = await until(list.templates, () => true, ctx);
-	return offeredTemplates(templates.rows, switches);
+	const looked = await until(list.looked, ({ kind }) => kind !== "reading", ctx);
+	return looked.kind === "found" ? offeredTemplates(looked.templates, switches) : [];
 }
 
 /** Keep the prefix and its chips as-is. Only the template arguments are rearranged. */

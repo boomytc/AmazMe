@@ -18,8 +18,9 @@ import { TemplatesKind } from "./contract.ts";
 import { SkillPages } from "./contract.web.ts";
 import { matchingTemplates, offeredTemplates } from "./found-search.ts";
 import { messages } from "./messages.ts";
+import type { Switches } from "./offered.ts";
 import { promptPlugin } from "./plugin.ts";
-import { TemplatesList } from "./templates-list.ts";
+import { type FoundTemplates, TemplatesList } from "./templates-list.ts";
 
 /** Contributes the `/` completion of prompt templates to the composer. */
 export function templateCompletion(self: FacetSelf): void {
@@ -48,10 +49,10 @@ export function useTemplates(workspace: WorkspaceId, at: Pick<At, "machine" | "f
 	const { t } = useMessages(messages);
 	const switches = useSwitchesInEffect(workspace, TemplatesKind);
 	const params = switches.kind === "ready" ? { workspace, machine: at.machine, folder: at.folder } : undefined;
-	const hold = useHeld(TemplatesList, params, TEMPLATES);
-	const data = hold.kind === "ready" ? hold.held.data : undefined;
+	const hold = useHeld(TemplatesList, params, LOOKED);
+	const looked = hold.kind === "ready" ? hold.held.data.looked : undefined;
 	const pages = useRegistry(SkillPages);
-	const list = useListed(hold, data?.status, data?.templates.rows, switches, offeredTemplates, t("templatesFailed"));
+	const list = useListed(hold, looked, switches, offeredOf, t("templatesFailed"));
 	return useMemo(
 		() =>
 			list.kind === "ready" && pages?.size
@@ -61,5 +62,8 @@ export function useTemplates(workspace: WorkspaceId, at: Pick<At, "machine" | "f
 	);
 }
 
-/** What the source reads of the list: how the look stands, and the templates. */
-const TEMPLATES = ["status", "templates"] as const;
+/** The templates of a find that `switches` offer. */
+const offeredOf = ({ templates }: FoundTemplates, switches: Switches) => offeredTemplates(templates, switches);
+
+/** What the source reads of the list: its look. */
+const LOOKED = ["looked"] as const;

@@ -10,9 +10,10 @@ import { SkillsKind } from "./contract.ts";
 import { SkillPages, type SkillsByName } from "./contract.web.ts";
 import { ITEMS_MAX, matchingSkills, offeredSkills, skillCommands } from "./found-search.ts";
 import { messages } from "./messages.ts";
+import type { Switches } from "./offered.ts";
 import { promptPlugin } from "./plugin.ts";
 import { SkillMention } from "./skill-mention.ts";
-import { SkillsList } from "./skills-list.ts";
+import { type FoundSkills, SkillsList } from "./skills-list.ts";
 import { useTemplates } from "./template-completion.tsx";
 
 export function skillMentionPage(self: FacetSelf): void {
@@ -53,10 +54,10 @@ function ListedSkills(props: ListedProps<TextItem>) {
 	const { scope, at } = props;
 	const pages = useRegistry(SkillPages);
 	const { t } = useMessages(messages);
-	const hold = useHeld(SkillsList, { workspace: scope.workspace, machine: at.machine, folder: at.folder }, SKILLS);
-	const data = hold.kind === "ready" ? hold.held.data : undefined;
+	const hold = useHeld(SkillsList, { workspace: scope.workspace, machine: at.machine, folder: at.folder }, LOOKED);
+	const looked = hold.kind === "ready" ? hold.held.data.looked : undefined;
 	const switches = useSwitchesInEffect(scope.workspace, SkillsKind);
-	const skills = useListed(hold, data?.status, data?.skills.rows, switches, offeredSkills, t("skillsFailed"));
+	const skills = useListed(hold, looked, switches, offeredOf, t("skillsFailed"));
 	const templates = useTemplates(scope.workspace, at);
 	const commands = useMemo(() => {
 		if (skills.kind !== "ready") return skills;
@@ -70,7 +71,11 @@ function ListedSkills(props: ListedProps<TextItem>) {
 	return null;
 }
 
-const SKILLS = ["status", "skills"] as const;
+/** The skills of a find that `switches` offer. */
+const offeredOf = ({ skills }: FoundSkills, switches: Switches) => offeredSkills(skills, switches);
+
+/** What the source reads of the list: its look. */
+const LOOKED = ["looked"] as const;
 
 function withNative(
 	items: readonly TextItem[],

@@ -24,7 +24,7 @@ export type Where = {
 };
 
 /** The files at `at`, in prompt order (see the file's head); rejects when a machine can't answer. */
-export async function foundFiles(at: Where, context: Context): Promise<readonly FoundFile[]> {
+export async function foundFiles(at: Where, context: Context): Promise<FoundFile[]> {
 	const globalOn = async (fs: ExecutionEnv, source: "serverGlobal" | "machineGlobal") => {
 		const picked = answered(await globalInstruction(fs, context));
 		return picked ? [{ fs, source, ...picked }] : [];
