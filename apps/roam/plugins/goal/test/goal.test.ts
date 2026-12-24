@@ -11,6 +11,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { eventually } from "../../../test/until.ts";
 import { running } from "../contract.ts";
+import { teamSource } from "../dependencies.ts";
 import { Archive, Goals } from "../doc.ts";
 import { parse } from "../state.ts";
 import { setup } from "./fixture.ts";
@@ -397,7 +398,7 @@ it("parks on Swarm delivery, joins the result, closes the board and verifies the
 		return call("block", { summary: "unexpected turn" });
 	};
 	h.respond(Array.from({ length: 14 }, () => step));
-	await send("/goal /swarm choose a name");
+	await send("/goal --review standard -- /swarm choose a name");
 	try {
 		const waiting = await eventually(
 			() => open.durable.snapshot(Goals, root.id, ctx),
@@ -555,7 +556,7 @@ it("a single read-only result satisfies standard review without another model ca
 			return say("unexpected request");
 		},
 	]);
-	await send("/goal What is the word in theme.txt?");
+	await send("/goal --review standard What is the word in theme.txt?");
 	const result = (await read()).current!;
 	assert.equal(result.phase, "complete", JSON.stringify(result));
 	assert.equal(result.reviewed, undefined);
@@ -724,4 +725,125 @@ it("the live fixture permits sandbox arithmetic but refuses a nested writer befo
 	assert.match(item.receipts[0]!.summary, /481/);
 	assert.equal(item.receipts[1]?.ok, false);
 	assert.match(item.receipts[1]!.summary, /Blocked by the live goal fixture/);
+});
+
+it("new default checks complete plans without a separate request, even for multiple steps", async (t) => {
+	const { h, send, read } = await setup(t);
+	let extra = false;
+	h.respond([
+		call("plan", {
+			tasks: [
+				{ title: "First", check: "sun" },
+				{ title: "Second", check: "set" },
+			],
+		}),
+		record,
+		call("record", { task: 2, summary: "set" }),
+		submit,
+		say("sunset"),
+		() => {
+			extra = true;
+			return say("unexpected review");
+		},
+	]);
+	await send("/goal Explain the sunset");
+	const result = (await read()).current!;
+	assert.equal(result.policy.review, "quick");
+	assert.equal(result.phase, "complete");
+	assert.equal(extra, false);
+});
+it("a requested team cannot be silently skipped if its plugin is absent", async (t) => {
+	const { h, send, read } = await setup(t);
+	h.respond([plan, record, submit, say("sunset")]);
+	await send("/goal /swarm Find a name");
+	const result = (await read()).current!;
+	assert.equal(result.phase, "blocked");
+	assert.match(result.note, /unavailable/);
+});
+
+it("rechecks independent file proofs after an edit and invalidates the file that changed", async (t) => {
+	const { h, send, read, server } = await setup(t, ["tools"]);
+	for (const path of ["a", "b"]) await writeFile(join(server.home, path), "old");
+	h.respond([
+		call("plan", { tasks: ["a", "b"].map((title) => ({ title, proof: "file", check: "old" })) }),
+		call("record", { task: 1, summary: "old", files: ["a"] }),
+		call("record", { task: 2, summary: "old", files: ["b"] }),
+		fauxAssistantMessage([fauxToolCall("write", { path: "b", content: "changed" })], { stopReason: "toolUse" }),
+		call("block", { summary: "b no longer matches" }),
+	]);
+	await send("/goal Check two files");
+	const g = (await read()).current!;
+	assert.equal(g.phase, "blocked");
+	assert.equal(g.current, 2);
+	assert.equal(g.tasks[0]?.evidence?.revision, g.revision);
+	assert.notEqual(g.tasks[1]?.evidence?.revision, g.revision);
+});
+
+it("cannot cite a read that raced a write in the same tool round", async (t) => {
+	const { h, send, read, server } = await setup(t, ["tools"]);
+	await writeFile(join(server.home, "theme.txt"), "sunset");
+	const open = await h.harness(ctx);
+	const root = await open.durable.root(ctx);
+	h.respond([
+		call("plan", { tasks: [{ title: "Theme", check: "Report the final value", proof: "result" }] }),
+		fauxAssistantMessage(
+			[fauxToolCall("read", { path: "theme.txt" }), fauxToolCall("write", { path: "theme.txt", content: "rain" })],
+			{ stopReason: "toolUse" },
+		),
+		async () => {
+			const g = (await open.durable.snapshot(Goals, root.id, ctx))!.current!;
+			const proof = g.receipts.find((r) => r.tool === "read");
+			assert.ok(proof?.ok);
+			return call("record", { task: 1, summary: "old value", sources: [proof.id] });
+		},
+		call("block", { summary: "Recheck after the edit" }),
+	]);
+	await send("/goal Report theme");
+	const result = (await read()).current!;
+	assert.equal(result.phase, "blocked");
+	assert.equal(result.current, 1);
+	assert.ok(h.results().some((row) => row.isError));
+});
+
+it("uses only the requested team provider and fails closed for a duplicate command", () => {
+	const source = (command: string) => ({
+		name: command,
+		team: { command, receipt: () => undefined },
+		read: async () => undefined,
+	});
+	const team = source("swarm"),
+		other = source("other");
+	assert.equal(teamSource([team, other]), team);
+	assert.equal(teamSource([other, team]), team);
+	assert.equal(teamSource([other]), undefined);
+	assert.equal(teamSource([team, source("swarm")]), undefined);
+});
+
+it("a delivered correction invalidates a read even before it was recorded as evidence", async (t) => {
+	const { h, send, read, server } = await setup(t, ["tools"]);
+	const file = join(server.home, "theme.txt");
+	await writeFile(file, "sunset");
+	const open = await h.harness(ctx);
+	const root = await open.durable.root(ctx);
+	const correction = "I changed theme.txt. Read it again before answering.";
+	h.respond([
+		call("plan", { tasks: [{ title: "Read", check: "Current theme", proof: "result" }] }),
+		fauxAssistantMessage([fauxToolCall("read", { path: "theme.txt" })], { stopReason: "toolUse" }),
+		async () => {
+			await writeFile(file, "rain");
+			await send(correction);
+			return say("I will check");
+		},
+		async () => {
+			const g = (await open.durable.snapshot(Goals, root.id, ctx))!.current!;
+			return call("record", { task: 1, summary: "sunset", sources: [g.receipts[0]!.id] });
+		},
+		call("block", { summary: "Need new proof" }),
+	]);
+	await send("/goal Check the current theme");
+	const g = (await read()).current!;
+	assert.ok(g.amendments.includes(correction), JSON.stringify(g));
+	assert.equal(g.current, 1);
+	assert.equal(g.tasks[0]?.evidence, undefined);
+	assert.ok(h.results().some((r) => r.isError));
 });

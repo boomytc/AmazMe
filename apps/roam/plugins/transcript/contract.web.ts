@@ -782,6 +782,7 @@ export type SessionPart =
 	| { readonly slot: "header"; readonly part: string; readonly component: ComponentType<SessionPartProps> }
 	| {
 			readonly slot: "side";
+			readonly teamRun?: { readonly command: string; readonly open: (side: SessionSide, run: number) => void };
 			readonly part: string;
 			readonly title: MessageData;
 			readonly icon: ComponentType;
@@ -863,6 +864,7 @@ export type SidePlacement = "beside" | "below" | "grouped";
  * (left out: always `title`) and whether it stays mounted while hidden (left out: no).
  */
 type SideEntry<V> = {
+	readonly teamRun?: { readonly command: string; readonly value: (run: number) => V };
 	readonly token: SidePartToken<V>;
 	readonly title: MessageData;
 	readonly icon: ComponentType;
@@ -921,6 +923,14 @@ export function sidePart<V>(entry: SideEntry<V> & { readonly route?: RouteShape<
 	return {
 		slot: "side",
 		part: entry.token.part,
+		...(entry.teamRun
+			? {
+					teamRun: {
+						command: entry.teamRun.command,
+						open: (side: SessionSide, run: number) => side.open(entry.token, entry.teamRun!.value(run)),
+					},
+				}
+			: {}),
 		title: entry.title,
 		icon: entry.icon,
 		component: Hosted,

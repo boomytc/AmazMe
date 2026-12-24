@@ -54,6 +54,7 @@ export default defineFacet((host, self) => {
 		self.contribute(RunDependencies, [
 			{
 				name: subagentsPlugin.name,
+				delegates: (name) => name === subagentTool("spawn"),
 				async read(tx, conversationId) {
 					// Only reporters deliver new input. A resting anchor on its own never holds up completion.
 					for (const status of ["pending", "running", "waiting", "sleeping"] as const) {

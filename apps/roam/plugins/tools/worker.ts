@@ -95,7 +95,16 @@ function codingTool(tool: DurableTool, held: Held, inEffect: (thing: CodingTools
 			if (use.disabled.value.some((name) => name === tool.name)) {
 				throw forbidden(`tools: ${tool.name} is switched off here`);
 			}
-			return tool.execute(args, api, context);
+			const result = await tool.execute(args, api, context);
+			// Record the effect on the receipt at execution time, before the tool can be replaced or disabled.
+			if (result.kind || result.isError) return result;
+			const workspaceEffect =
+				tool.name === "read" ? "read" : tool.name === "write" || tool.name === "edit" ? "files" : undefined;
+			if (!workspaceEffect) return result;
+			return {
+				...result,
+				details: { ...(typeof result.details === "object" && result.details), workspaceEffect },
+			};
 		},
 	};
 }

@@ -16,7 +16,7 @@ import type { PersonCommand } from "@earendil-works/pi-roam/v1/worker/harness";
 import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { type Book, closed, type Goal, GoalNotice, running, valid } from "./contract.ts";
 import { goalPlugin } from "./plugin.ts";
-import { account, create, index, initial, invalidate, parse, revise, transition } from "./state.ts";
+import { account, create, index, initial, invalidate, parse, revise, transition, usable } from "./state.ts";
 
 export const Goals = defineDoc<Book>({
 	kind: goalPlugin.id("goals"),
@@ -103,7 +103,8 @@ export async function directions(tx: Tx, conversationId: ConversationId, g: Goal
 				if (/^\/goal(?:\s|$)/.test(note)) continue;
 			} else continue;
 			if (note.trim()) {
-				if (g.tasks.some((step) => valid(g, step))) invalidate(g, "Additional instructions", now);
+				if (g.tasks.some((step) => valid(g, step)) || g.receipts.some((row) => usable(g, row) && !row.operation))
+					invalidate(g, "Additional instructions", now, entry.kind === "pi.things.reply");
 				g.amendments.push(note.slice(0, 4500));
 				g.stalled = 0;
 				if (g.amendments.length > 16) g.amendments.shift();

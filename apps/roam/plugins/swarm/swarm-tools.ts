@@ -104,6 +104,26 @@ const Cursor = obj({
 	mentions_only: opt(bool()),
 });
 const prefix = `${SUBAGENTS_NAMESPACE}__`;
+/** The worker owns the tool names and the meaning of a successful board receipt. */
+export const teamRun = {
+	command: "swarm",
+	receipt(name: string, subject: unknown, success: boolean) {
+		if (name === `${prefix}swarm_wait` || name === `${prefix}read_board`)
+			return { operation: name.slice(prefix.length) };
+		if (name !== `${prefix}swarm`) return undefined;
+		const data = subject as { action?: string; run?: number; failed?: boolean; boardOnly?: boolean } | undefined;
+		return {
+			...(success && data?.action === "start" && Number.isSafeInteger(data.run) && data.run! > 0
+				? { started: data.run }
+				: {}),
+			...(data?.failed ? { failed: true } : {}),
+			...(data?.boardOnly === true ? { operation: `swarm.${data.action}` } : {}),
+		};
+	},
+};
+export function delegates(name: string, args: Readonly<Record<string, unknown>>) {
+	return name === `${prefix}swarm` && (args.action === "start" || args.action === "add");
+}
 function channelsOf(w: Static<typeof Worker>) {
 	return [...new Set([...(w.channel ? [w.channel] : []), ...(w.channels ?? [])])].filter((r) => r !== "main");
 }

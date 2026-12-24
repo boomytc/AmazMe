@@ -345,6 +345,16 @@ export type RunStatus = {
 	reports?: readonly { agent: string; seq: number; text: string }[];
 };
 export type RunDependency = {
+	/** Only explicit runs are joined by id. Other sources report deliveries for the current conversation. */
+	readonly team?: {
+		readonly command: string;
+		readonly receipt: (
+			name: string,
+			subject: unknown,
+			success: boolean,
+		) => { readonly started?: number; readonly failed?: boolean; readonly operation?: string } | undefined;
+	};
+	readonly delegates?: (name: string, args: Readonly<Record<string, unknown>>) => boolean;
 	name: string;
 	read(tx: Tx, id: ConversationId, run?: number): Promise<RunStatus | undefined>;
 };

@@ -10,7 +10,7 @@ import { swarmPlugin } from "./plugin.ts";
 import { SwarmResult } from "./swarm.ts";
 import { currentMember, type Dispatch, recordResult, SwarmArchive, SwarmDoc } from "./swarm-doc.ts";
 import { deliverResult, monitor, serveSwarm } from "./swarm-runtime.ts";
-import { swarmTools } from "./swarm-tools.ts";
+import { delegates, swarmTools, teamRun } from "./swarm-tools.ts";
 
 function dispatch(value: unknown): value is Dispatch {
 	return (
@@ -27,6 +27,8 @@ export default defineFacet((host, self) => {
 	self.contribute(RunDependencies, [
 		{
 			name: swarmPlugin.name,
+			team: teamRun,
+			delegates,
 			async read(tx, id, run) {
 				const current = (await tx.doc(SwarmDoc)).current;
 				const b =

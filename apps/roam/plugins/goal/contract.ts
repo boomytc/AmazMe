@@ -20,7 +20,9 @@ export type Phase = Static<typeof Phase>;
 export const Review = oneOf("quick", "standard", "strict");
 export const Policy = obj({ review: Review, ordered: bool(), budget: int(), rounds: int(), idle: int() });
 export type Policy = Static<typeof Policy>;
-export const defaults: Policy = { review: "standard", ordered: false, budget: 0, rounds: 64, idle: 4 };
+// Existing goals store a board number only. Its namespace is the public command, even if the provider is off.
+export const TEAM_COMMAND = "swarm";
+export const defaults: Policy = { review: "quick", ordered: false, budget: 0, rounds: 64, idle: 4 };
 
 const FileVersion = obj({ path: str(), version: str() });
 export type FileVersion = Static<typeof FileVersion>;

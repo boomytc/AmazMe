@@ -64,7 +64,11 @@ export function limit(g: Goal, now: number) {
 	return true;
 }
 export function usable(g: Goal, r: Receipt) {
-	return r.ok && (r.revision === g.revision || (!!r.operation && r.revision >= (g.sessionSince ?? g.revision)));
+	return (
+		r.ok &&
+		r.revision > 0 &&
+		(r.revision === g.revision || (!!r.operation && r.revision >= (g.sessionSince ?? g.revision)))
+	);
 }
 export function sourcesFor(g: Goal) {
 	return g.receipts

@@ -2,7 +2,6 @@
 import { uuidv7 } from "@earendil-works/pi-roam/v1";
 import { AgentConversation } from "@earendil-works/pi-roam/v1/sessions";
 import { type EntryRecord, useAction, useHeld, usePageSlot, useRegistry } from "@earendil-works/pi-roam/v1/web";
-import { SwarmPane } from "@earendil-works/pi-roam/v1/web/swarm";
 import {
 	type EntryRendererProps,
 	type SessionPartProps,
@@ -12,7 +11,17 @@ import {
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useRef, useState } from "react";
-import { type Book, closed, type Goal, GoalSession, type Policy, type Receipt, running, valid } from "./contract.ts";
+import {
+	type Book,
+	closed,
+	type Goal,
+	GoalSession,
+	type Policy,
+	type Receipt,
+	running,
+	TEAM_COMMAND,
+	valid,
+} from "./contract.ts";
 import { EditorDraft, GoalDashboard, type GoalDraft, GoalPane, HistorySelection, Seen } from "./contract.web.ts";
 import { describe, useWords } from "./labels.ts";
 import css from "./panel.module.css";
@@ -384,7 +393,10 @@ function EntryLink({ id, text, session, conversation }: SessionPartProps & { id:
 }
 function Summary({ goal: g, ...props }: SessionPartProps & { goal: Goal }) {
 	const side = useSessionSide();
-	const board = useRegistry(SessionParts)?.some((part) => part.slot === "side" && part.part === SwarmPane.part);
+	const boards = useRegistry(SessionParts)?.flatMap((part) =>
+		part.slot === "side" && part.teamRun?.command === TEAM_COMMAND ? [part.teamRun] : [],
+	);
+	const openRun = boards?.length === 1 ? boards[0]!.open : undefined;
 	const w = useWords();
 	return (
 		<section data-goal-state={g.phase}>
@@ -394,8 +406,8 @@ function Summary({ goal: g, ...props }: SessionPartProps & { goal: Goal }) {
 				<small>
 					#{g.id} · {w[g.policy.review]}
 					{g.team &&
-						(board && side ? (
-							<button type="button" onClick={() => side.open(SwarmPane, g.team)}>
+						(openRun && side ? (
+							<button type="button" onClick={() => openRun(side, g.team!)}>
 								{w.swarm} #{g.team} ↗
 							</button>
 						) : (

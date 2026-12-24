@@ -1,7 +1,8 @@
 // Evidence references actual results of this conversation. A file reference is only a version check within its work folder.
 import { type Context, invalid, pathBelow } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import type { FileVersion, Goal } from "./contract.ts";
+import { type FileVersion, type Goal, valid } from "./contract.ts";
+import type { Runtime } from "./runtime.ts";
 export async function fingerprint(env: ExecutionEnv | undefined, path: string, ctx: Context): Promise<FileVersion> {
 	if (!env) throw invalid("args", "No working folder");
 	const absolute = await env.absolutePath(path, ctx);
@@ -42,7 +43,7 @@ export async function fingerprint(env: ExecutionEnv | undefined, path: string, c
 		await reader.close(ctx);
 	}
 }
-export async function staleFile(g: Goal, env: ExecutionEnv | undefined, ctx: Context) {
+export async function staleFile(g: Pick<Goal, "tasks">, env: ExecutionEnv | undefined, ctx: Context) {
 	const seen = new Map<string, string>();
 	for (const task of g.tasks)
 		for (const file of task.evidence?.files ?? []) {
@@ -57,4 +58,31 @@ export async function staleFile(g: Goal, env: ExecutionEnv | undefined, ctx: Con
 			if (seen.get(file.path) !== file.version) return file.path;
 		}
 	return undefined;
+}
+
+// A confirmed file edit may preserve independent file-only checks, never execution receipts or ordered checks.
+// Compare actual bytes and identity, including through aliases. Final submission checks them again.
+export async function recheckedFiles(g: Goal, rt: Runtime, ctx: Context) {
+	if (g.policy.ordered) return;
+	const indices: number[] = [];
+	let env: ExecutionEnv | undefined;
+	for (const [index, step] of g.tasks.entries()) {
+		if (
+			!valid(g, step) ||
+			step.proof !== "file" ||
+			!step.evidence?.files.length ||
+			step.evidence.sources.length ||
+			step.parent !== undefined ||
+			g.tasks.some((item) => item.parent === index + 1)
+		)
+			continue;
+		try {
+			env ??= await rt.env(ctx);
+			if (!(await staleFile({ tasks: [step] }, env, ctx))) indices.push(index);
+		} catch {
+			ctx.abortSignal?.throwIfAborted();
+			return;
+		}
+	}
+	return { id: g.id, revision: g.revision, indices };
 }

@@ -25,6 +25,7 @@ export default defineFacet((_host, self) => {
 	self.contribute(SessionParts, [
 		sidePart({
 			token: SwarmPane,
+			teamRun: { command: "swarm", value: (id) => id },
 			title: messages.message("swarmTitle"),
 			icon: Puzzle,
 			route: {
