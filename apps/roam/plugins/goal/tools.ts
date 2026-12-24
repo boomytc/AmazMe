@@ -15,7 +15,7 @@ export const update = defineTool({
 	replay: "safe",
 	executionMode: "sequential",
 	description:
-		"Only for an active /goal. plan once with tasks [{title,check,proof,parent?}] (1-based). Set proof to result for executed checks, file for file deliverables, answer for prose. record a task number with summary, successful receipt IDs in sources and optional relative files. status returns all checks and current receipt IDs. submit after all checks. block with summary only for a real external blocker. wait only for a pending user answer or delegated work.",
+		"Only for an active /goal. plan once with tasks [{title,check,proof,parent?}] (1-based). Set proof to result for executed checks, file for file deliverables, answer for prose. record a task number with summary, successful receipt IDs in sources and optional relative files. status lists checks and up to 12 recent eligible receipt IDs. submit after all checks. block with summary only for a real external blocker. wait only for a pending user answer or delegated work.",
 	parameters: obj({
 		action: oneOf("plan", "record", "submit", "block", "wait", "status"),
 		tasks: opt(arr(PlanItem)),
