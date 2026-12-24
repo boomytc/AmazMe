@@ -126,7 +126,8 @@ export const RewindSession = rewindPlugin.remote("session", {
 			obj({ rows: str() }),
 		),
 		importHistory: method(obj({ chunks: arr(str()) }), obj({ count: int() })),
-		snapshot: method(obj({ conversation: ConversationKey }), RewindSnapshot),
+		// Normal transcript refreshes need only the active turns. The default includes all branch metadata.
+		snapshot: method(obj({ conversation: ConversationKey, turnsOnly: opt(bool()) }), RewindSnapshot),
 		previewRestore: method(obj({ checkpointId: str({ min: 1 }) }), RestorePreview),
 		prepareBranch: method(
 			obj({

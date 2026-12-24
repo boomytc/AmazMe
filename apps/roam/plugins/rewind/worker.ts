@@ -6,7 +6,6 @@ import {
 	defineFacet,
 	forbidden,
 	invalid,
-	type PersonId,
 	reportError,
 	until,
 } from "@earendil-works/pi-roam/v1";
@@ -55,13 +54,8 @@ import {
 import { copyHistory } from "./history-copy.ts";
 import { rewindPlugin } from "./plugin.ts";
 
-type StoredCheckpoint = {
-	id: string;
-	treeHash: string;
-	createdAt: number;
+type StoredCheckpoint = CheckpointSummary & {
 	machine: string;
-	folder: string;
-	toolName: string;
 	conversation: string;
 	userEntryId: number;
 };
@@ -96,32 +90,17 @@ function directWrite(name: string) {
 	return codingEffect(name) === "files" || name === "bash";
 }
 
-function extractUserMessage(entry: EntryRecord): {
-	isPersonUser: boolean;
-	person?: PersonId;
-	text: string;
-	hasAttachments: boolean;
-	timestamp: number;
-} {
+function personEntry(entry: EntryRecord) {
+	return (
+		entry.model?.[0]?.role === "user" &&
+		(entry.kind === "pi.user" || (entry.kind === INPUT_ENTRY && inputAuthor(entry)?.kind === "person"))
+	);
+}
+
+function extractUserMessage(entry: EntryRecord) {
 	const modelMsg = entry.model?.[0];
-	if (!modelMsg || modelMsg.role !== "user") {
-		return {
-			isPersonUser: false,
-			text: "",
-			hasAttachments: false,
-			timestamp: 0,
-		};
-	}
+	if (modelMsg?.role !== "user" || !personEntry(entry)) return;
 	const author = inputAuthor(entry);
-	const isPersonUser = entry.kind === "pi.user" || (entry.kind === INPUT_ENTRY && author?.kind === "person");
-	if (!isPersonUser) {
-		return {
-			isPersonUser: false,
-			text: "",
-			hasAttachments: false,
-			timestamp: 0,
-		};
-	}
 	const rawContent = modelMsg.content;
 	const parts = Array.isArray(rawContent)
 		? entry.kind === INPUT_ENTRY
@@ -139,7 +118,6 @@ function extractUserMessage(entry: EntryRecord): {
 	const mentions = inputMentions(entry);
 	const timestamp = typeof modelMsg.timestamp === "number" ? modelMsg.timestamp : Date.now();
 	return {
-		isPersonUser: true,
 		...(author?.kind === "person" && { person: author.person }),
 		text: texts.join("\n\n"),
 		hasAttachments: hasImages || mentions.length > 0,
@@ -147,10 +125,7 @@ function extractUserMessage(entry: EntryRecord): {
 	};
 }
 
-function extractFinalAssistant(
-	entry: EntryRecord,
-	duplicateTimes: ReadonlySet<number>,
-): { key: string; preview: string; timestamp: number } | null {
+function extractFinalAssistant(entry: EntryRecord) {
 	const msg = entry.model?.[0];
 	if (!msg || msg.role !== "assistant" || !Array.isArray(msg.content)) return null;
 	const hasToolCall = msg.content.some((p) => p && typeof p === "object" && p.type === "toolCall");
@@ -164,11 +139,8 @@ function extractFinalAssistant(
 		.filter(Boolean);
 	if (!textParts.length) return null;
 	const ts = typeof msg.timestamp === "number" ? msg.timestamp : 0;
-	const base = `a:${ts}`;
-	const key = duplicateTimes.has(ts) ? `${base}:${entry.id}` : base;
 	const joined = textParts.join(" ").replace(/\s+/g, " ");
 	return {
-		key,
 		preview: joined.length > 90 ? `${joined.slice(0, 90)}…` : joined,
 		timestamp: ts,
 	};
@@ -176,7 +148,6 @@ function extractFinalAssistant(
 
 // Durable entry ids are increasing, and committed entries are immutable. Retain only
 // timeline fields, never tool output, expanded mentions, base64 images or reasoning.
-const noDuplicates = new Set<number>();
 type FileActivity = "write" | { scripts: string[] } | { readOnly: string };
 function fileActivity(entry: EntryRecord): FileActivity | undefined {
 	const msg = entry.model?.[0];
@@ -204,7 +175,7 @@ function fileActivity(entry: EntryRecord): FileActivity | undefined {
 }
 function timelineRow(entry: EntryRecord) {
 	const extracted = extractUserMessage(entry);
-	const answer = extractFinalAssistant(entry, noDuplicates);
+	const answer = extractFinalAssistant(entry);
 	return { id: entry.id, extracted, answer, activity: fileActivity(entry) };
 }
 type TimelineRow = ReturnType<typeof timelineRow>;
@@ -214,7 +185,7 @@ function canChangeFiles(rows: TimelineRow[], start: number, end: number) {
 	const pending = new Set<string>();
 	for (let i = start; i < end; i++) {
 		const { extracted, activity } = rows[i]!;
-		if (extracted.isPersonUser && pending.size) return true;
+		if (extracted && pending.size) return true;
 		if (!activity) continue;
 		if (activity === "write") return true;
 		if ("scripts" in activity) {
@@ -248,15 +219,21 @@ function timelineReader() {
 	};
 }
 
-function toSummary(cp: StoredCheckpoint | undefined): CheckpointSummary | null {
-	if (!cp) return null;
-	return {
-		id: cp.id,
-		treeHash: cp.treeHash,
-		createdAt: cp.createdAt,
-		folder: cp.folder,
-		toolName: cp.toolName,
-	};
+// A fork may share a user entry with its source. Prefer its own checkpoint, otherwise the first inherited one.
+function checkpointsFor<T>(
+	doc: CheckpointDocState,
+	conversation: ConversationKey,
+	project: (cp: StoredCheckpoint) => T,
+) {
+	const byUser = new Map<number, T>();
+	for (const cp of Object.values(doc.byTurn))
+		if (cp.conversation === conversation || !byUser.has(cp.userEntryId)) byUser.set(cp.userEntryId, project(cp));
+	return byUser;
+}
+
+function excerpt(text: string | undefined, fallback: string) {
+	const line = text?.replace(/\s+/g, " ").trim() || fallback;
+	return line.length > 72 ? `${line.slice(0, 72)}…` : line;
 }
 
 export default defineFacet((host) => {
@@ -291,7 +268,7 @@ export default defineFacet((host) => {
 							let latestUserEntry: EntryId | undefined;
 							do {
 								const recent = await conv.entries({ order: "descending" }, 60, cursor, ctx);
-								latestUserEntry = recent.items.find((e) => extractUserMessage(e).isPersonUser)?.id;
+								latestUserEntry = recent.items.find(personEntry)?.id;
 								cursor = recent.next;
 							} while (!latestUserEntry && cursor);
 							if (!latestUserEntry) return undefined;
@@ -440,7 +417,7 @@ export default defineFacet((host) => {
 					const end = (
 						await conv.entries({ minEntryId: at as EntryId, maxEntryId: at as EntryId }, 1, undefined, ctx)
 					).items[0];
-					if (!end || !extractFinalAssistant(end, new Set())) throw invalid("args", "只能从已完成的回复创建分支");
+					if (!end || !extractFinalAssistant(end)) throw invalid("args", "只能从已完成的回复创建分支");
 					const agent = await conv.agent(ctx);
 					const location = await open.location(conversation, ctx);
 					const model = agent.model
@@ -473,33 +450,44 @@ export default defineFacet((host) => {
 				importHistory: async ({ chunks }, ctx) => {
 					if (ctx.principal?.kind !== "server") throw forbidden("仅限会话复制服务");
 					const entries: EntryRecord[] = chunks.flatMap((chunk) => JSON.parse(chunk));
-					if (!extractFinalAssistant(entries.at(-1)!, new Set())) throw invalid("args", "无效的回复边界");
+					if (!extractFinalAssistant(entries.at(-1)!)) throw invalid("args", "无效的回复边界");
 					const open = await getOpen(ctx);
 					await open.ready(ctx);
 					const root = await open.durable.root(ctx);
 					await copyHistory(open.durable, root.id, entries, ctx);
 					return { count: entries.length };
 				},
-				snapshot: async ({ conversation }, ctx) => {
+				snapshot: async ({ conversation, turnsOnly }, ctx) => {
 					const open = await getOpen(ctx);
 					const targetId = conversationId(conversation);
 					const conv = await getConversation(open, conversation, ctx);
 
 					const { ownerless, checkpoints, busy } = await open.durable.commit(async (tx) => {
 						const list: ConversationRecord[] = [];
-						let cursor: Parameters<typeof tx.scanConversations>[2];
-						do {
-							const scanned = await tx.scanConversations({}, 200, cursor);
-							list.push(...scanned.items.filter((c) => !c.owner));
-							cursor = scanned.next;
-						} while (cursor);
-						if (!list.some((c) => c.id === targetId)) throw forbidden("非顶层对话");
+						if (turnsOnly) {
+							const target = await tx.conversation(targetId);
+							if (!target || target.owner) throw forbidden("非顶层对话");
+						} else {
+							let cursor: Parameters<typeof tx.scanConversations>[2];
+							do {
+								const scanned = await tx.scanConversations({}, 200, cursor);
+								list.push(...scanned.items.filter((c) => !c.owner));
+								cursor = scanned.next;
+							} while (cursor);
+							if (!list.some((c) => c.id === targetId)) throw forbidden("非顶层对话");
+						}
 						const doc = await tx.doc(CheckpointDoc);
 						const live = await tx.doc(LiveDoc, targetId);
 						return {
 							ownerless: list,
 							checkpoints: {
-								byTurn: Object.fromEntries(Object.entries(doc.byTurn).map(([k, c]) => [k, { ...c }])),
+								byUser: checkpointsFor(doc, conversation, ({ id, treeHash, createdAt, folder, toolName }) => ({
+									id,
+									treeHash,
+									createdAt,
+									folder,
+									toolName,
+								})),
 								expiredThrough: doc.expiredThrough ?? 0,
 								hasUndoBackup: !!doc.undoBackup?.expectedTree,
 							},
@@ -507,139 +495,88 @@ export default defineFacet((host) => {
 						};
 					}, ctx);
 
-					const entriesByConv = new Map<ConversationId, TimelineRow[]>();
-					const offsets = new Map<ConversationId, Map<EntryId, number>>();
-					for (const rec of ownerless) {
+					const activeEntries = await timeline(conv, ctx);
+					const branches: BranchInfo[] = [];
+					const siblings = new Map<ConversationId, Map<EntryId | null, number>>();
+					for (const rec of ownerless.sort((a, b) => a.id - b.id)) {
 						const c = rec.id === targetId ? conv : await open.durable.conversation(rec.id, ctx);
 						if (!c) continue;
-						const rows = await timeline(c, ctx);
-						entriesByConv.set(rec.id, rows);
-						offsets.set(rec.id, new Map(rows.map((row, i) => [row.id, i])));
+						const rows = c === conv ? activeEntries : await timeline(c, ctx);
+						const users = rows.filter((r) => r.extracted);
+						const forkedAt = rec.parent?.at ?? null;
+						const last = users.at(-1)?.extracted;
+						const first = (forkedAt === null ? users[0] : users.find((r) => r.id > forkedAt))?.extracted ?? last;
+						branches.push({
+							conversation: conversationKey(rec.id),
+							parentConversation: rec.parent ? conversationKey(rec.parent.conversationId) : null,
+							forkedAt,
+							turnCount: users.length,
+							firstDiffPreview: excerpt(first?.text, "(空分支)"),
+							lastPreview: excerpt(last?.text, "(暂无消息)"),
+							createdAt: first?.timestamp ?? 0,
+						});
+						if (rec.id !== targetId) {
+							// Entry IDs are positive. A branch ending here is its own distinct successor.
+							const next = new Map<EntryId | null, number>();
+							if (!rec.parent || users.length) next.set(null, users[0]?.id ?? -rec.id);
+							for (const [i, row] of rows.entries()) next.set(row.id, rows[i + 1]?.id ?? -rec.id);
+							siblings.set(rec.id, next);
+						}
 					}
-					const activeEntries = entriesByConv.get(targetId)!;
-					const userPositions = activeEntries
-						.map((entry, entryIndex) => ({
-							entry,
-							entryIndex,
-							extracted: entry.extracted,
-						}))
-						.filter((r) => r.extracted.isPersonUser);
+					const positions: number[] = [];
 					const seen = new Set<number>();
 					const dupTimes = new Set<number>();
-					for (const { answer } of activeEntries)
+					for (const [i, { answer, extracted }] of activeEntries.entries()) {
+						if (extracted) positions.push(i);
 						if (answer) {
 							if (seen.has(answer.timestamp)) dupTimes.add(answer.timestamp);
 							seen.add(answer.timestamp);
 						}
-					// Helper to find sibling branches diverging right after `beforeEntryId` (or at root).
-					function computeForkGroup(beforeEntryId: EntryId | null): BranchGroup | null {
-						// Map distinct next-entry key -> representative conversation (preferring active conversation, else newest).
-						const repByNext = new Map<string, ConversationId>();
-						for (const rec of ownerless) {
-							const ents = entriesByConv.get(rec.id) ?? [];
-							let nextKey: string | null = null;
-							if (beforeEntryId === null) {
-								const firstUser = ents.find((e) => e.extracted.isPersonUser);
-								if (rec.parent !== undefined && !firstUser) continue;
-								nextKey = firstUser ? `e:${firstUser.id}` : `empty:${rec.id}`;
-							} else {
-								const pos = offsets.get(rec.id)?.get(beforeEntryId) ?? -1;
-								if (pos === -1) continue;
-								const next = ents[pos + 1];
-								nextKey = next ? `e:${next.id}` : `empty:${rec.id}`;
-							}
-							const existing = repByNext.get(nextKey);
-							if (
-								existing === undefined ||
-								rec.id === targetId ||
-								(existing !== targetId && rec.id > existing)
-							) {
-								repByNext.set(nextKey, rec.id);
-							}
-						}
-						if (repByNext.size <= 1) return null;
-						const convIds = [...repByNext.values()].sort((a, b) => a - b);
-						const idx = convIds.indexOf(targetId);
-						if (idx === -1) return null;
-						return {
-							index: idx,
-							total: convIds.length,
-							conversations: convIds.map((id) => conversationKey(id)),
-						};
 					}
-
-					// Helper to find a turn's checkpoint (check current conversation or any ancestor that owned userEntryId).
-					function findCheckpoint(userEntryId: number): CheckpointSummary | null {
-						const direct = checkpoints.byTurn[`${targetId}:${userEntryId}`];
-						if (direct) return toSummary(direct);
-						for (const cp of Object.values(checkpoints.byTurn)) {
-							if (cp.userEntryId === userEntryId) return toSummary(cp);
+					// Use the active conversation as the representative for its successor. Sorted siblings keep the newest elsewhere.
+					const forkGroup = (before: EntryId | null, user: EntryId): BranchGroup | null => {
+						if (!siblings.size) return null;
+						const others = new Map<number, ConversationId>();
+						for (const [id, successors] of siblings) {
+							const next = successors.get(before);
+							if (next !== undefined && next !== user) others.set(next, id);
 						}
-						return null;
-					}
-
-					const turns: TurnInfo[] = userPositions.map((u, idx) => {
-						const beforeEntryId = u.entryIndex > 0 ? activeEntries[u.entryIndex - 1]!.id : null;
-						const nextUserIndex =
-							idx + 1 < userPositions.length ? userPositions[idx + 1]!.entryIndex : activeEntries.length;
-						const afterEntryId = activeEntries[nextUserIndex - 1]!.id;
-
+						if (!others.size) return null;
+						const ids = [targetId, ...others.values()].sort((a, b) => a - b);
+						return { index: ids.indexOf(targetId), total: ids.length, conversations: ids.map(conversationKey) };
+					};
+					const turns: TurnInfo[] = positions.map((start, index) => {
+						const end = positions[index + 1] ?? activeEntries.length;
+						const { id, extracted } = activeEntries[start]!;
+						const before = activeEntries[start - 1]?.id ?? null;
 						let answerEntryId: number | null = null;
 						let answerKey: string | null = null;
 						let answerPreview = "";
-						for (let j = nextUserIndex - 1; j > u.entryIndex; j--) {
-							const cand = activeEntries[j]!.answer;
-							if (cand) {
-								answerEntryId = activeEntries[j]!.id;
-								answerKey = dupTimes.has(cand.timestamp) ? `${cand.key}:${answerEntryId}` : cand.key;
-								answerPreview = cand.preview;
-								break;
-							}
+						for (let i = end - 1; i > start; i--) {
+							const row = activeEntries[i]!;
+							if (!row.answer) continue;
+							const { timestamp, preview } = row.answer;
+							answerEntryId = row.id;
+							answerKey = dupTimes.has(timestamp) ? `a:${timestamp}:${row.id}` : `a:${timestamp}`;
+							answerPreview = preview;
+							break;
 						}
-
 						return {
-							index: idx,
-							userEntryId: u.entry.id,
-							beforeEntryId,
-							afterEntryId,
-							text: u.extracted.text,
-							hasAttachments: u.extracted.hasAttachments,
-							timestamp: u.extracted.timestamp,
+							index,
+							userEntryId: id,
+							beforeEntryId: before,
+							afterEntryId: activeEntries[end - 1]!.id,
+							text: extracted!.text,
+							hasAttachments: extracted!.hasAttachments,
+							timestamp: extracted!.timestamp,
 							answerEntryId,
 							answerKey,
 							answerPreview,
-							checkpoint: findCheckpoint(u.entry.id),
-							fileBarrier:
-								u.entry.id <= checkpoints.expiredThrough ||
-								canChangeFiles(activeEntries, u.entryIndex, nextUserIndex),
-							forkGroup: computeForkGroup(beforeEntryId),
+							checkpoint: checkpoints.byUser.get(id) ?? null,
+							fileBarrier: id <= checkpoints.expiredThrough || canChangeFiles(activeEntries, start, end),
+							forkGroup: forkGroup(before, id),
 						};
 					});
-
-					// Build branch overview list (all ownerless conversations).
-					const branches: BranchInfo[] = ownerless
-						.slice()
-						.sort((a, b) => a.id - b.id)
-						.map((rec) => {
-							const ents = entriesByConv.get(rec.id) ?? [];
-							const users = ents.map((e) => ({ e, u: e.extracted })).filter((x) => x.u.isPersonUser);
-							const forkedAt = rec.parent?.at ?? null;
-							const firstAfterFork =
-								forkedAt === null ? users[0] : (users.find((x) => x.e.id > forkedAt) ?? users.at(-1));
-							const lastUser = users.at(-1);
-							const firstText = (firstAfterFork?.u.text ?? "").replace(/\s+/g, " ").trim();
-							const lastText = (lastUser?.u.text ?? "").replace(/\s+/g, " ").trim();
-							return {
-								conversation: conversationKey(rec.id),
-								parentConversation: rec.parent ? conversationKey(rec.parent.conversationId) : null,
-								forkedAt,
-								turnCount: users.length,
-								firstDiffPreview:
-									firstText.length > 72 ? `${firstText.slice(0, 72)}…` : firstText || "(空分支)",
-								lastPreview: lastText.length > 72 ? `${lastText.slice(0, 72)}…` : lastText || "(暂无消息)",
-								createdAt: firstAfterFork?.u.timestamp ?? lastUser?.u.timestamp ?? 0,
-							};
-						});
 
 					// Check if current folder is a Git repo.
 					let gitRepo = false;
@@ -693,7 +630,7 @@ export default defineFacet((host) => {
 						const entries = await timeline(conv, ctx);
 						const pos = entries.findIndex((e) => e.id === userEntryId);
 						const entry = entries[pos];
-						if (!entry?.extracted.isPersonUser || (entries[pos - 1]?.id ?? null) !== atEntryId)
+						if (!entry?.extracted || (entries[pos - 1]?.id ?? null) !== atEntryId)
 							throw invalid("args", "消息边界已变化，请刷新");
 						if (resend && entry.extracted.person !== principal.person) throw forbidden("只能重发本人消息");
 						const { busy, cp } = await open.durable.commit(async (tx) => {
@@ -702,7 +639,7 @@ export default defineFacet((host) => {
 							if (!restoreCheckpointId) return { busy: isBusy, cp: null };
 							const doc = await tx.doc(CheckpointDoc);
 							if (userEntryId <= (doc.expiredThrough ?? 0)) throw invalid("args", "该时间点的快照已过期");
-							const byUser = new Map(Object.values(doc.byTurn).map((c) => [c.userEntryId, c]));
+							const byUser = checkpointsFor(doc, conversation, (c) => c);
 							const index = entries.findIndex((e, i) => i >= pos && byUser.has(e.id));
 							const found = index < 0 ? undefined : byUser.get(entries[index]!.id);
 							if (

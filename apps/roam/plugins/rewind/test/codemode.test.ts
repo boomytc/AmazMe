@@ -132,7 +132,17 @@ it("defers script checkpoints to the first possible write and restores across re
 			assert.equal(clean.clean, true);
 			await writeFile(path, "later change");
 			await assert.rejects(restore(turns[1]!, clean.currentTree), /文件已变化/);
-			assert.equal((await rewind.snapshot({ conversation }, context)).branches.length, 2);
+			const full = await rewind.snapshot({ conversation }, context);
+			assert.equal(full.branches.length, 2);
+			assert.deepEqual(full.turns[1]!.forkGroup?.conversations, [conversation, branch.conversation]);
+			const compact = await rewind.snapshot({ conversation, turnsOnly: true }, context);
+			assert.deepEqual(compact.branches, []);
+			assert.deepEqual(
+				compact.turns,
+				full.turns.map((turn) => ({ ...turn, forkGroup: null })),
+			);
+			assert.equal(compact.hasUndoBackup, true);
+			assert.equal(compact.gitRepo, true);
 			assert.equal(await readFile(path, "utf8"), "later change");
 			await writeFile(path, "before");
 			await rewind.undoFileRestore({}, context);
