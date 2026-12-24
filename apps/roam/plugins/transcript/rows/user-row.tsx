@@ -18,6 +18,7 @@ import { useMessageTime } from "../message-time.ts";
 import { messageParts, plainText, type QuotedLine } from "../quote-text.ts";
 import { type Sender, SendersContext, senderOf } from "../senders.ts";
 import { TranscriptContext } from "../transcript-context.ts";
+import disclosureStyles from "./elanor-disclosure.module.css";
 import { Images } from "./images.tsx";
 import styles from "./rows.module.css";
 import { TranscriptCopy } from "./transcript-actions.tsx";
@@ -150,7 +151,7 @@ export function UserMessage(props: {
 				</Message.Text>
 			) : (
 				<Message.Text
-					className={styles.saidText}
+					className={own ? `${styles.saidText} ${disclosureStyles.ownText}` : styles.saidText}
 					data-own-text={own || undefined}
 					onClick={own ? toggleOwnText : undefined}
 					ref={expand === undefined ? undefined : textRef}

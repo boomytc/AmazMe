@@ -1,0 +1,30 @@
+/* Elanor normally animates to full height, beyond the scrollable viewport. */
+.ownText[data-own-text] {
+	--semantic-transition-movement-disclosure-duration: 0ms;
+}
+
+.ownText[data-own-text] > span[aria-hidden]:first-child {
+	/* Elanor tests the last line’s midpoint. Measure five full lines so the sixth always triggers disclosure. */
+	block-size: 5lh;
+}
+
+.ownText[data-own-text][data-truncated] {
+	cursor: pointer;
+}
+
+.ownText[data-own-text][data-truncated]:not([data-expanded]) {
+	max-block-size: 5.5lh;
+	overflow: clip;
+}
+
+.ownText[data-own-text][data-expanded] {
+	max-block-size: 15.5lh;
+	overflow-y: auto;
+	overscroll-behavior-y: contain;
+}
+
+/* Keep the keyboard disclosure and the time's baseline without a second visible mouse target. */
+.ownText[data-own-text][data-truncated] + div > button:not(:focus-visible) {
+	opacity: 0;
+	pointer-events: none;
+}

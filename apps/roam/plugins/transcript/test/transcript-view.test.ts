@@ -764,6 +764,12 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				await browser.click(selector);
 				await browser.wait(`${area}.hasAttribute("data-expanded")`);
 				assert.ok(Math.abs((await lines()) - 15.5) < 0.05);
+				// The virtual list follows the end as the expanded row grows. Aim at the bubble
+				// after that movement and the compositor's hit-test region have caught up.
+				await rest(browser);
+				await browser.evaluate(`${area}.scrollIntoView({block:"nearest"})`);
+				await browser.settled(selector);
+				await frames(browser);
 				const box = await browser.box(selector);
 				await browser.call("Input.dispatchMouseEvent", {
 					type: "mouseWheel",
