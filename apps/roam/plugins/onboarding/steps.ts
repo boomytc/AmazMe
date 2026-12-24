@@ -24,7 +24,7 @@ export type StepDone =
 
 /**
  * What a step's fact can only be made after: the tour's session. No fact waits for a model provider (the session can
- * be made without one); the walk does: the provider step's gate (`GATES`) holds Next until one and a model are chosen.
+ * be made without one); the walk requires a provider first and a chat model at Session defaults.
  */
 export type Prerequisite = "session";
 
@@ -92,7 +92,7 @@ export const STEPS: StepTable = {
  */
 export const GATES: { readonly [S in TourStep]: readonly FactKey[] } = {
 	things: [],
-	provider: ["provider", "defaultsModel"],
+	provider: ["provider"],
 	machine: [],
 	defaults: ["defaultsModel"],
 	tools: [],

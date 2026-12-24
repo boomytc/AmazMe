@@ -5,8 +5,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { allow, constant, BACKGROUND_CONTEXT as context, ordered, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { ListedProvider, ModelProvider, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { constant, BACKGROUND_CONTEXT as context, type WorkspaceId } from "@earendil-works/pi-roam/v1";
 import { AgentKind, FIRST_DEFAULTS, SessionDefaultsKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import {
@@ -16,43 +15,18 @@ import {
 	type StandInPlace,
 	type StandInThing,
 	standIn,
-	standInRows,
 } from "@earendil-works/pi-roam/v1/testing/page";
 import { CodingToolsKind } from "@earendil-works/pi-roam/v1/tools";
 import { waitFor } from "@testing-library/dom";
+import { GlobalStage } from "../global-stage.tsx";
 import { type TourFacts, useTourFacts } from "../tour-facts.ts";
+import { CONNECTED_PROVIDER, models, PROVIDER } from "./chat-models.ts";
+import { GLOBAL_THINGS } from "./global-things-stand-in.tsx";
 
 const pi = ids.workspace("pi");
 const session = ids.workspace("session");
 const anna = ids.person("anna");
 const PI_KIND = ids.kind("pi.things.pi");
-const PROVIDER = ids.thing("openrouter", ModelProvider);
-
-/** The models a new session's agents get at Pi: one provider (`provider`), or none, the list whole either way. */
-function models(provider: boolean): StandIn {
-	return {
-		serve: (host) => {
-			const listed = standInRows(
-				"listed",
-				ordered(ListedProvider, { key: ["provider"], order: ["at"] }),
-				provider ? [{ provider: PROVIDER, name: "OpenRouter", at: 0 }] : [],
-			);
-			listed.serve(host);
-			host.serve(
-				SessionModels,
-				(_params, _principal, _admitted, self) => ({
-					complete: constant(true),
-					providers: constant(provider ? [PROVIDER] : []),
-					listed: listed.list(self, "listed").value,
-					definition: async () => null,
-					list: async () => [],
-					typed: async () => [],
-				}),
-				{ admit: () => constant(allow({})) },
-			);
-		},
-	};
-}
 
 /** Global's defaults as their stand-in serves them: naming a model, or not. */
 function defaults(model: boolean): StandIn {
@@ -100,6 +74,14 @@ type Drawn = ReturnType<typeof drawn>;
 
 /** The reader's facts for `tour` (its session), drawn into the page. */
 function Probe({ tour }: { readonly tour: WorkspaceId | null }) {
+	return (
+		<GlobalStage pi={pi} furthest="defaults">
+			<Facts tour={tour} />
+		</GlobalStage>
+	);
+}
+
+function Facts({ tour }: { readonly tour: WorkspaceId | null }) {
 	return <output data-facts={JSON.stringify(drawn(useTourFacts(pi, tour)))} />;
 }
 
@@ -136,14 +118,26 @@ describe("the tour's facts", () => {
 
 	/** The page at Pi holding `children`, its models and defaults as given. */
 	async function opened(
-		{ provider, model, toolsHidden = false }: { provider: boolean; model: boolean; toolsHidden?: boolean },
+		{
+			provider,
+			model,
+			toolsHidden = false,
+			catalog,
+		}: { provider: boolean; model: boolean; toolsHidden?: boolean; catalog?: string[] },
 		children: readonly StandInPlace[] = [],
 	): Promise<PageStandIns> {
 		page = await pageStandIns(
 			{
 				as: { person: anna, name: "Anna", owner: true },
-				tree: { workspace: pi, kind: PI_KIND, name: "Root", things: globalThings(toolsHidden), children },
-				serve: [models(provider), defaults(model)],
+				tree: {
+					workspace: pi,
+					kind: PI_KIND,
+					name: "Root",
+					things: [...globalThings(toolsHidden), ...(provider ? [CONNECTED_PROVIDER] : [])],
+					children,
+				},
+				components: [GLOBAL_THINGS],
+				serve: [models(provider, catalog), defaults(model)],
 			},
 			context,
 		);
@@ -154,6 +148,12 @@ describe("the tour's facts", () => {
 		const at = await opened({ provider: true, model: true });
 		at.render(<Probe tour={null} />);
 		assert.deepEqual(await settled(), { provider: true, defaultsModel: true, ...NO_SESSION });
+	});
+
+	it("counts a provider without chat models but rejects its stale default", async () => {
+		const at = await opened({ provider: true, model: true, catalog: [] });
+		at.render(<Probe tour={null} />);
+		assert.deepEqual(await settled(), { provider: true, defaultsModel: false, ...NO_SESSION });
 	});
 
 	it("reads no provider and no model, and every session fact false without a session", async () => {

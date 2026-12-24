@@ -1,14 +1,17 @@
-// What the tour reads of the reader's real Pi (`useTourFacts`, spec §3.4): whether a model reaches new sessions, whether
+// What the tour reads of the reader's real Pi (`useTourFacts`, spec §3.4): whether a provider is connected, whether
 // Global's Session defaults name a model a connected provider offers, whether the tour's session is live, whether its
 // agent lives in it and whether it was asked anything yet. Read, never stored: each fact is the page's live answer,
 // `undefined` while it is read. The step table (`steps.ts`) turns them into states.
 
 import { idOf, NO_KIND, type ThingListRow, ThingsList, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { type ProviderId, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
+import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { useHeld, useWorkspace } from "@earendil-works/pi-roam/v1/web";
+import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useNearestDefaults } from "@earendil-works/pi-roam/v1/web/sessions";
 import { useMemo } from "react";
+import { useGlobalStage } from "./global-stage.tsx";
 import type { FactValues } from "./steps.ts";
 
 /** The tour's session as the page has it: none made, being read, live with its name, or gone. */
@@ -40,21 +43,47 @@ const SESSION_READ = ["info", "activity"] as const;
 /** A things list, read by the hold so its first answer carries it. */
 const LIST = ["list"] as const;
 
-/** What the facts read of the models a new session's agents are offered: whether the list is whole, its providers. */
-const MODELS = ["complete", "providers"] as const;
+/** Only offer chat models from the providers visible in this tour. */
+export function useTourModels(pi: WorkspaceId) {
+	const { global } = useGlobalStage();
+	const offered = useSessionModels(pi, "new");
+	return useMemo(() => {
+		if (global.kind === "loading") return { kind: "loading" } as const;
+		if (offered.kind !== "ready") return offered;
+		const rows =
+			global.kind === "ready"
+				? offered.rows.filter(
+						(row) =>
+							row.models.length > 0 && global.providers.some((provider) => provider.thing === row.provider),
+					)
+				: [];
+		return { kind: "ready", rows } as const;
+	}, [global, offered]);
+}
+
+/** A saved default can outlive its provider or disappear from the provider's catalog. */
+export function availableDefault(rows: readonly ProviderRows[], choice: ModelChoice | null) {
+	return choice !== null &&
+		rows.some((row) => row.provider === choice.provider && row.models.some((info) => info.model === choice.model))
+		? choice
+		: null;
+}
 
 /**
  * The facts at Pi `pi` (its id, as `info` gave it) for the tour's session `session` (`null`: none made). The session's
  * list is held only once it is live.
  */
 export function useTourFacts(pi: WorkspaceId, session: WorkspaceId | null): TourFacts {
-	const providers = useProviders(pi);
-	const provider = providers === undefined ? undefined : providers.length > 0;
+	const { global } = useGlobalStage();
+	const provider = global.kind === "loading" ? undefined : global.kind === "ready" && global.providers.length > 0;
+	const offered = useTourModels(pi);
 	const nearest = useNearestDefaults(pi);
-	const model = nearest.kind === "ready" ? (nearest.defaults?.model ?? null) : undefined;
-	// A model of a provider since disconnected names none: the tour asks for a model anew.
 	const defaultsModel =
-		model === undefined || providers === undefined ? undefined : model !== null && providers.includes(model.provider);
+		nearest.kind === "loading" || offered.kind === "loading"
+			? undefined
+			: nearest.kind === "ready" &&
+				offered.kind === "ready" &&
+				availableDefault(offered.rows, nearest.defaults?.model ?? null) !== null;
 	const sessionHold = useWorkspace(session ?? undefined, SESSION_READ);
 	const sessionFact = useMemo((): SessionFact => {
 		if (session === null) return NO_SESSION;
@@ -95,21 +124,6 @@ export function useTourFacts(pi: WorkspaceId, session: WorkspaceId | null): Tour
 const NO_SESSION: SessionFact = { kind: "none" };
 const LOADING_SESSION: SessionFact = { kind: "loading" };
 const GONE: SessionFact = { kind: "gone" };
-
-/**
- * The providers whose models reach new sessions at `pi` (as Home's first use reads them); `undefined` while the list is
- * empty and not whole. A list that can't be read (the providers plugin off, the list failed) has none.
- */
-export function useProviders(pi: WorkspaceId): readonly ProviderId[] | undefined {
-	const list = useHeld(SessionModels, { workspace: pi, agents: "new" }, MODELS);
-	if (list.kind === "unavailable" || list.kind === "failed") return NO_PROVIDERS;
-	if (list.kind === "loading") return undefined;
-	// Read on every path, as the hold reads it (a member read and never used is warned of).
-	const { complete, providers } = list.held.data;
-	return providers.length > 0 || complete ? providers : undefined;
-}
-
-const NO_PROVIDERS: readonly ProviderId[] = [];
 
 /** A things list's rows as the facts take them: read, not readable (no rows), or still loading. */
 type Rows = readonly ThingListRow[] | "unreadable" | undefined;

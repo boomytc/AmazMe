@@ -11,8 +11,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { allow, constant, BACKGROUND_CONTEXT as context, ordered } from "@earendil-works/pi-roam/v1";
-import { ListedProvider, ModelProvider, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { AgentKind, FIRST_DEFAULTS, SessionDefaultsKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import {
@@ -22,7 +21,6 @@ import {
 	type StandInPlace,
 	type StandInThing,
 	standIn,
-	standInRows,
 	standInValue,
 } from "@earendil-works/pi-roam/v1/testing/page";
 import { componentOf, homePath, PageView, usePageView } from "@earendil-works/pi-roam/v1/web";
@@ -33,47 +31,16 @@ import { waitFor } from "@testing-library/dom";
 import { type ReactNode, useEffect } from "react";
 import { Onboarding, OnboardingApp, type TrackProgress } from "../contract.ts";
 import onboardingWeb from "../web.tsx";
+import { CONNECTED_PROVIDER, models, PROVIDER } from "./chat-models.ts";
+import { GLOBAL_THINGS } from "./global-things-stand-in.tsx";
 
 const pi = ids.workspace("pi");
 const session = ids.workspace("session");
 const anna = ids.person("anna");
-const PROVIDER = ids.thing("openrouter", ModelProvider);
-
-/** The models a new session's agents get at Pi: one provider (`provider`), or none; the list whole. */
-function models(provider: boolean): StandIn {
-	return {
-		serve: (host) => {
-			const listed = standInRows(
-				"listed",
-				ordered(ListedProvider, { key: ["provider"], order: ["at"] }),
-				provider ? [{ provider: PROVIDER, name: "OpenRouter", at: 0 }] : [],
-			);
-			listed.serve(host);
-			host.serve(
-				SessionModels,
-				(_params, _principal, _admitted, self) => ({
-					complete: constant(true),
-					providers: constant(provider ? [PROVIDER] : []),
-					listed: listed.list(self, "listed").value,
-					definition: async () => null,
-					list: async () => [],
-					typed: async () => [],
-				}),
-				{ admit: () => constant(allow({})) },
-			);
-		},
-	};
-}
 
 /** Global holding the provider (OpenRouter) and the Session defaults, as once a provider is connected. */
 const CONNECTED: readonly StandInThing[] = [
-	{
-		thing: PROVIDER,
-		kind: ids.kind("pi.providers.openrouter"),
-		name: "OpenRouter",
-		ticks: ["read", "edit"],
-		implements: ModelProvider.name,
-	},
+	CONNECTED_PROVIDER,
 	{ thing: ids.thing("defaults"), kind: SessionDefaultsKind.name, name: "Session defaults", ticks: ["read", "edit"] },
 ];
 
@@ -88,7 +55,7 @@ const LIVE: StandInPlace = {
 /** Global's defaults, naming the provider's model when `model`, else none. */
 function defaults(model: boolean): StandIn {
 	const value = model
-		? { ...FIRST_DEFAULTS, model: { provider: PROVIDER, model: ids.model("m"), thinking: "medium" as const } }
+		? { ...FIRST_DEFAULTS, model: { provider: PROVIDER, model: ids.model("claude"), thinking: "medium" as const } }
 		: FIRST_DEFAULTS;
 	return standIn(SessionDefaultsKind, () => ({
 		defaults: () => constant(value),
@@ -214,6 +181,7 @@ describe("the onboarding app's shell", () => {
 				builtIns: ["things", "coding"],
 				facets: [{ name: "onboarding", facet: onboardingWeb }],
 				components: [
+					GLOBAL_THINGS,
 					// The title bar's items in place: the chrome's bar is no part of this page.
 					componentOf(TitleBarItem, ({ children }: { readonly children: ReactNode }) => children),
 					componentOf(Hero, HeroStandIn),
@@ -359,9 +327,9 @@ describe("the onboarding app's shell", () => {
 		await waitFor(() => assert.deepEqual([shown().card, shown().next], ["provider", "waits"]));
 	});
 
-	it("keeps Next waiting on the provider step while no model is chosen", async () => {
+	it("allows a connected provider before a default is chosen", async () => {
 		await opened(at("coding", "provider"), { model: false });
-		await waitFor(() => assert.deepEqual([shown().card, shown().next], ["provider", "waits"]));
+		await waitFor(() => assert.deepEqual([shown().card, shown().next], ["provider", "goes"]));
 	});
 
 	it("lets Next go on from the provider step once a provider and a model are chosen", async () => {
@@ -371,8 +339,8 @@ describe("the onboarding app's shell", () => {
 
 	it("goes back in place to the first step whose gate doesn't hold: a step is reached only through it", async () => {
 		const tour = await opened(at("coding", "tools"), { model: false });
-		await waitFor(() => assert.equal(shown().card, "provider"));
-		assert.deepEqual(tour.log.moves.at(-1), { kind: "replace", to: at("coding", "provider") });
+		await waitFor(() => assert.equal(shown().card, "defaults"));
+		assert.deepEqual(tour.log.moves.at(-1), { kind: "replace", to: at("coding", "defaults") });
 		assert.equal(shown().next, "waits");
 	});
 

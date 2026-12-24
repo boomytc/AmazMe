@@ -1,6 +1,6 @@
 // Simplified Chinese catalog for pi.onboarding.
 
-import { formatNumber, type MessagesOf, type Translation } from "@earendil-works/pi-roam/v1";
+import type { MessagesOf, Translation } from "@earendil-works/pi-roam/v1";
 import type { messages } from "@earendil-works/pi-roam/v1/onboarding";
 
 export const catalog = {
@@ -18,15 +18,13 @@ export const catalog = {
 		onlyOwners: "只有所有者才能参加此导览。",
 		global: "全局",
 		slotLabel: "模型提供商：你正在添加的条目",
-		modelsCount: (count: number) => `${formatNumber(count)} 个模型`,
 		addProvider: "添加其他提供商",
-		providerPickModel: "选择新会话默认使用的模型。",
+		needChatProvider: "请添加支持对话的提供商，再选择新会话的默认模型。",
 		blockAgent: "Agent",
 		blockApp: "应用",
 		configureYourPi: "设置你的工作台。",
 		providerText: "为 AmazMe 选择一个模型提供商。",
-		providerAdded: "已添加第一个模型提供商。",
-		addMoreLater: "你可以随时添加更多条目。",
+		providerAdded: "已连接的模型提供商",
 		machineText: "你的模型需要一个工作的地方：这台电脑。",
 		machineName: "本设备",
 		defaultsName: "会话默认值",

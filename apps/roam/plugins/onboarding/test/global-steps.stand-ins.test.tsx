@@ -3,17 +3,16 @@
 // they were given: Global's box holds the person's own things the walk reached (each once its step is past or its thing
 // placed), lights on `places`, holds the slot while no provider is connected; the provider step shows the
 // choice, keeps it until a provider signed in here landed (the slot holding its place), places it then (at once when one
-// was there on arrival) and shows who is connected as quiet rows, a row's press opening its Settings part, Session
-// defaults' model rows under them; the compact rows write each change at once (the defaults' model and
+// was there on arrival) and shows who is connected with model counts; the compact rows write each change at once (the defaults' model and
 // folder, a coding tool, an AGENTS.md and a skills switch); nothing read is left unused.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { allow, constant, BACKGROUND_CONTEXT as context, ordered } from "@earendil-works/pi-roam/v1";
+import { constant, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import { AgentsFilesKind, SkillsKind } from "@earendil-works/pi-roam/v1/prompt";
-import { ListedProvider, ModelProvider, SessionModels } from "@earendil-works/pi-roam/v1/providers";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import { FIRST_DEFAULTS, SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import {
@@ -22,7 +21,6 @@ import {
 	type StandIn,
 	type StandInThing,
 	standIn,
-	standInRows,
 } from "@earendil-works/pi-roam/v1/testing/page";
 import { CodingToolsKind, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@earendil-works/pi-roam/v1/tools";
 import { componentOf } from "@earendil-works/pi-roam/v1/web";
@@ -31,6 +29,7 @@ import {
 	type ProviderChoiceProps,
 	ProviderSquare,
 	type ProviderSquareProps,
+	ProviderSummary,
 	SlotSquare,
 	type SlotSquareProps,
 	ThingSquare,
@@ -54,14 +53,15 @@ import { ThingsStep } from "../steps/things.tsx";
 import type { StepState, TourStep } from "../steps.ts";
 import { GlobalBox } from "../strip.tsx";
 import type { TourFacts } from "../tour-facts.ts";
+import { CONNECTED_PROVIDER, models, PROVIDER } from "./chat-models.ts";
 import { GLOBAL_THINGS } from "./global-things-stand-in.tsx";
 
 const pi = ids.workspace("pi");
 const anna = ids.person("anna");
 const PI_KIND = ids.kind("pi.things.pi");
-const OPENROUTER = ids.thing("openrouter", ModelProvider);
-const CLAUDE: ModelChoice = { provider: OPENROUTER, model: ids.model("claude"), thinking: "medium" };
-const HAIKU: ModelChoice = { provider: OPENROUTER, model: ids.model("haiku"), thinking: "low" };
+
+const CLAUDE: ModelChoice = { provider: PROVIDER, model: ids.model("claude"), thinking: "medium" };
+const HAIKU: ModelChoice = { provider: PROVIDER, model: ids.model("haiku"), thinking: "low" };
 
 /** A thing in Global the reader reads and edits. */
 function thing(id: string, kind: string, name: string, extra: Partial<StandInThing> = {}): StandInThing {
@@ -78,32 +78,6 @@ const SEEDED: readonly StandInThing[] = [
 	thing("ssh", "pi.ssh.host", "build box", { implements: ids.kind("pi.environments.machine") }),
 	thing("backup", "pi.backup.backup", "Backup"),
 ];
-
-/** OpenRouter connected in Global. */
-const CONNECTED = thing("openrouter", "pi.providers.openrouter", "OpenRouter", { implements: ModelProvider.name });
-
-/**
- * The models a new session's agents get at Pi: OpenRouter's (so the defaults' Claude is a choice), none listed, the
- * list whole (so the rows are read, empty).
- */
-const MODELS: StandIn = {
-	serve: (host) => {
-		const listed = standInRows("listed", ordered(ListedProvider, { key: ["provider"], order: ["at"] }), []);
-		listed.serve(host);
-		host.serve(
-			SessionModels,
-			(_params, _principal, _admitted, self) => ({
-				complete: constant(true),
-				providers: constant([OPENROUTER]),
-				listed: listed.list(self, "listed").value,
-				definition: async () => null,
-				list: async () => [],
-				typed: async () => [],
-			}),
-			{ admit: () => constant(allow({})) },
-		);
-	},
-};
 
 /** The kinds' stand-ins: the defaults naming Claude, bash off, every AGENTS.md and skills switch on. */
 const KINDS: readonly StandIn[] = [
@@ -287,18 +261,19 @@ describe("the Global steps", () => {
 	});
 
 	/** A page with Global holding `things`. */
-	async function opened(things: readonly StandInThing[]): Promise<PageStandIns> {
+	async function opened(things: readonly StandInThing[], catalog?: string[]): Promise<PageStandIns> {
 		page = await pageStandIns(
 			{
 				as: { person: anna, name: "Anna", owner: true },
 				tree: { workspace: pi, kind: PI_KIND, name: "Root", things },
-				serve: [MODELS, ...KINDS],
+				serve: [models(true, catalog), ...KINDS],
 				builtIns: ["things"],
 				components: [
 					componentOf(ThingSquare, SquareStandIn),
 					componentOf(ProviderSquare, ProviderStandIn),
 					componentOf(SlotSquare, SlotStandIn),
 					componentOf(ProviderChoice, ChoiceStandIn),
+					componentOf(ProviderSummary, () => <>1 decision model</>),
 					componentOf(ProviderMark, MarkStandIn),
 					componentOf(ModelPicker, PickerStandIn),
 					componentOf(LocationPicker, LocationStandIn),
@@ -327,7 +302,7 @@ describe("the Global steps", () => {
 
 	describe("Global's box", () => {
 		it("holds the own things whose steps are past, the step's own once placed, ringed", async () => {
-			await opened([...SEEDED, CONNECTED]);
+			await opened([...SEEDED, CONNECTED_PROVIDER]);
 			page?.render(
 				<Staged
 					moved={fresh()}
@@ -354,7 +329,7 @@ describe("the Global steps", () => {
 			const ANTHROPIC = thing("anthropic", "pi.providers.anthropic", "Anthropic", {
 				implements: ModelProvider.name,
 			});
-			await opened([...SEEDED, ANTHROPIC, CONNECTED]);
+			await opened([...SEEDED, ANTHROPIC, CONNECTED_PROVIDER]);
 			page?.render(
 				<Staged
 					moved={fresh()}
@@ -367,7 +342,7 @@ describe("the Global steps", () => {
 		});
 
 		it("is empty on the first step", async () => {
-			await opened([...SEEDED, CONNECTED]);
+			await opened([...SEEDED, CONNECTED_PROVIDER]);
 			page?.render(<Staged moved={fresh()} shown={{ step: "things", state: { kind: "done" } }} View={ThingsStep} />);
 			await waitFor(() => assert.ok(document.querySelector("[data-tour-box] ol") !== null, "the box"));
 			assert.deepEqual(squares(), []);
@@ -405,7 +380,7 @@ describe("the Global steps", () => {
 			current.render(view(false));
 			await press("[data-choice]");
 			// Its provider is listed and the step is Done: still the choice, the slot in place of the provider's square.
-			current.behavior.setThings(pi, [...SEEDED, CONNECTED]);
+			current.behavior.setThings(pi, [...SEEDED, CONNECTED_PROVIDER]);
 			current.render(view(true));
 			await waitFor(() => assert.ok(squares().includes("slot"), "the slot while it lands"));
 			assert.ok(document.querySelector("[data-choice]") !== null, "the choice while it lands");
@@ -419,7 +394,7 @@ describe("the Global steps", () => {
 		});
 
 		it("places a provider there on arrival at once, its row as Home's: its models' count", async () => {
-			await opened([...SEEDED, CONNECTED]);
+			await opened([...SEEDED, CONNECTED_PROVIDER]);
 			page?.render(
 				<Staged
 					moved={fresh()}
@@ -428,38 +403,25 @@ describe("the Global steps", () => {
 				/>,
 			);
 			await waitFor(() => assert.ok(document.querySelector("[data-place][data-placed]") !== null, "placed"));
-			assert.ok(
-				document.querySelector("[data-tour-connected] p") === null,
-				"no line of its own while a model is picked (the shell's)",
-			);
-			const row = document.querySelector<HTMLElement>(`[data-tour-provider="${OPENROUTER}"]`);
-			assert.equal(row?.textContent?.includes("0 models"), true, "its models' count");
+			const row = document.querySelector<HTMLElement>(`[data-tour-provider="${PROVIDER}"]`);
+			assert.ok(row?.textContent?.includes("1 decision model"));
+			assert.ok(document.querySelector("[data-picker]") === null);
 		});
 
-		it("draws Session defaults' model rows under the provider, a pick saved at once", async () => {
-			await opened([...SEEDED, CONNECTED]);
+		it("offers to add a chat provider in defaults when only tool models are available", async () => {
+			await opened([...SEEDED, CONNECTED_PROVIDER], []);
 			page?.render(
-				<Staged
-					moved={fresh()}
-					shown={{ step: "provider", state: { kind: "done" }, provider: true }}
-					View={ProviderStep}
-				/>,
+				<Staged moved={fresh()} shown={{ step: "defaults", state: { kind: "now" } }} View={DefaultsStep} />,
 			);
-			await waitFor(() =>
-				assert.equal(
-					document.querySelector<HTMLElement>("[data-tour-model] [data-picker]")?.dataset.picker,
-					"claude",
-				),
-			);
-			const before = page?.log.calls.length ?? 0;
-			await press("[data-tour-model] [data-picker]");
-			await waitFor(() => assert.deepEqual(callsSince(before), [["setFields", { model: HAIKU }]]));
+			await waitFor(() => assert.ok(document.querySelector("[data-tour-no-chat]")));
+			assert.ok(document.querySelector("[data-picker]") === null);
+			assert.ok(document.querySelector("[data-location]"));
 		});
 	});
 
 	describe("the compact rows", () => {
 		it("writes the defaults' model and folder at once", async () => {
-			await opened(SEEDED);
+			await opened([...SEEDED, CONNECTED_PROVIDER]);
 			page?.render(
 				<Staged moved={fresh()} shown={{ step: "defaults", state: { kind: "done" } }} View={DefaultsStep} />,
 			);

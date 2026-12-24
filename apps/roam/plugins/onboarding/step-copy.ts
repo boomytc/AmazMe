@@ -53,7 +53,6 @@ export const STEP_COPY: StepCopyTable = {
 		Icon: KeyIcon,
 		sentence: "providerText",
 		done: "providerAdded",
-		caption: { when: "done", text: "addMoreLater" },
 	},
 	machine: {
 		Icon: ComputerIcon,

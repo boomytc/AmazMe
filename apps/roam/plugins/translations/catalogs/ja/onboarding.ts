@@ -1,6 +1,6 @@
 // Japanese catalog for pi.onboarding.
 
-import { formatNumber, type MessagesOf, type Translation } from "@earendil-works/pi-roam/v1";
+import type { MessagesOf, Translation } from "@earendil-works/pi-roam/v1";
 import type { messages } from "@earendil-works/pi-roam/v1/onboarding";
 
 export const catalog = {
@@ -18,15 +18,14 @@ export const catalog = {
 		onlyOwners: "このツアーはオーナーだけが利用できます。",
 		global: "グローバル",
 		slotLabel: "モデルプロバイダー：追加中のアイテム",
-		modelsCount: (count: number) => `${formatNumber(count)}個のモデル`,
 		addProvider: "別のプロバイダーを追加",
-		providerPickModel: "新しいセッションで最初に使うモデルを選んでください。",
+		needChatProvider:
+			"チャットモデルを提供するプロバイダーを追加して、新しいセッションの既定のモデルを選択してください。",
 		blockAgent: "エージェント",
 		blockApp: "アプリ",
 		configureYourPi: "Piを構成しましょう。",
 		providerText: "Piが動作するにはモデルが必要です。",
-		providerAdded: "Piの最初のアイテムは、モデルプロバイダーです。",
-		addMoreLater: "アイテムはいつでも追加できます。",
+		providerAdded: "接続済みのモデルプロバイダー",
 		machineText: "モデルには作業する場所が必要です。それがこのコンピューターです。",
 		machineName: "このデバイス",
 		defaultsName: "セッションの既定値",

@@ -1,6 +1,6 @@
 // German catalog for pi.onboarding.
 
-import { formatNumber, type MessagesOf, type Translation } from "@earendil-works/pi-roam/v1";
+import type { MessagesOf, Translation } from "@earendil-works/pi-roam/v1";
 import type { messages } from "@earendil-works/pi-roam/v1/onboarding";
 
 export const catalog = {
@@ -18,15 +18,14 @@ export const catalog = {
 		onlyOwners: "Nur Eigentümer können diese Tour machen.",
 		global: "Global",
 		slotLabel: "Ein Modellanbieter: das Ding, das du hinzufügst",
-		modelsCount: (count: number) => (count === 1 ? "1 Modell" : `${formatNumber(count)} Modelle`),
 		addProvider: "Weiteren Anbieter hinzufügen",
-		providerPickModel: "Wähle das Modell, mit dem neue Sitzungen starten.",
+		needChatProvider:
+			"Füge einen Anbieter mit Chatmodell hinzu, um ein Standardmodell für neue Sitzungen auszuwählen.",
 		blockAgent: "Agent",
 		blockApp: "App",
 		configureYourPi: "Richte dein Pi ein.",
 		providerText: "Pi braucht ein Modell, um zu arbeiten.",
-		providerAdded: "Dein erstes Ding in deinem Pi: ein Modellanbieter.",
-		addMoreLater: "Du kannst jederzeit weitere Dinge hinzufügen.",
+		providerAdded: "Verbundene Modellanbieter",
 		machineText: "Dein Modell braucht einen Arbeitsplatz: diesen Computer.",
 		machineName: "Dieses Gerät",
 		defaultsName: "Sitzungsvorgaben",

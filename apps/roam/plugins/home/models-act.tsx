@@ -20,7 +20,12 @@ import {
 	useHeld,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
-import { firstOffered, shownChoice, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
+import {
+	firstOffered,
+	type SessionModelsHold,
+	shownChoice,
+	useSessionModels,
+} from "@earendil-works/pi-roam/v1/web/providers";
 import { useId, useState } from "react";
 import { useChosenModel, useMakesProviders } from "./defaults-act.tsx";
 import type { GlobalThing } from "./global-things.ts";
@@ -109,23 +114,7 @@ export function ProviderList({
 	readonly pi: WorkspaceId;
 	readonly providers: readonly GlobalThing[];
 }) {
-	const { t } = useMessages(messages);
 	const offered = useSessionModels(pi, "new");
-	const models = offered.kind === "ready" ? offered.rows : undefined;
-	// A provider can be missing while it joins or if access is refused. Only an answered list can be empty.
-	const summary = (provider: GlobalThing) => {
-		if (offered.kind === "loading") return t("loadingModels");
-		const count = models?.find((row) => row.provider === provider.thing)?.models.length;
-		if (count === undefined) return t("modelsUnavailable");
-		const Kind =
-			provider.kind === RadiusModels.name
-				? RadiusModels
-				: provider.kind === CompatibleKind.name
-					? CompatibleKind
-					: builtInModelProviders().find((kind) => kind.name === provider.kind);
-		if (Kind === undefined) return count === 0 ? t("noModels") : t("modelsCount", count);
-		return <ModelCounts Kind={Kind} pi={pi} provider={provider} chat={count} />;
-	};
 	return providers.map((provider) => (
 		<div className={rows.row} data-home-provider={provider.thing} key={provider.thing}>
 			<span aria-hidden="true" className={rows.mark}>
@@ -133,10 +122,35 @@ export function ProviderList({
 			</span>
 			<span className={rows.key}>
 				{provider.name}
-				<span className={rows.detail}>{summary(provider)}</span>
+				<span className={rows.detail}>
+					<ProviderSummary offered={offered} pi={pi} provider={provider} />
+				</span>
 			</span>
 		</div>
 	));
+}
+
+export type ProviderSummaryProps = {
+	readonly offered: SessionModelsHold;
+	readonly pi: WorkspaceId;
+	readonly provider: GlobalThing;
+};
+
+/** The same live counts and loading states in Home and the tour. */
+export function ProviderSummary({ pi, provider, offered }: ProviderSummaryProps) {
+	const { t } = useMessages(messages);
+	const models = offered.kind === "ready" ? offered.rows : undefined;
+	if (offered.kind === "loading") return t("loadingModels");
+	const count = models?.find((row) => row.provider === provider.thing)?.models.length;
+	if (count === undefined) return t("modelsUnavailable");
+	const Kind =
+		provider.kind === RadiusModels.name
+			? RadiusModels
+			: provider.kind === CompatibleKind.name
+				? CompatibleKind
+				: builtInModelProviders().find((kind) => kind.name === provider.kind);
+	if (Kind === undefined) return count === 0 ? t("noModels") : t("modelsCount", count);
+	return <ModelCounts Kind={Kind} pi={pi} provider={provider} chat={count} />;
 }
 
 const TYPED = ["typedModels"] as const;

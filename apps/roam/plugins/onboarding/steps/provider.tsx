@@ -2,13 +2,12 @@
 // reference's Claude / ChatGPT / Copilot / Other…), each signing in in place and making the provider in Global as the
 // reference's choices did. Once one is signed in, its card's mark flies into the box's slot as on Home (`GlobalStage`;
 // a phone, reduced motion or a sign-in with no card make it appear in place), the choice staying until it landed; then
-// this step places it (`stage.arrive`), at once when one was there on arrival. Placed: Home's Models card (each provider
-// with its models' count and Disconnect, Add another provider) with Session defaults' model rows: Next waits for a model
-// picked. The last provider disconnected, the step starts over at the choice.
+// this step places it (`stage.arrive`), at once when one was there on arrival. Placed: show each provider's model counts.
+// Disconnecting the last provider starts the step over.
 
 import { Button } from "@earendil-works/elanor-react";
-import { type ThingId, ThingKindsView, type WorkspaceId } from "@earendil-works/pi-roam/v1";
-import { ModelProvider, type ProviderRows } from "@earendil-works/pi-roam/v1/providers";
+import { ThingKindsView, type WorkspaceId } from "@earendil-works/pi-roam/v1";
+import { ModelProvider } from "@earendil-works/pi-roam/v1/providers";
 import {
 	AddThing,
 	ErrorLine,
@@ -27,6 +26,7 @@ import {
 	MarkFlight,
 	ProviderChoice,
 	type ProviderChoiceProps,
+	ProviderSummary,
 	type SignedIn,
 } from "@earendil-works/pi-roam/v1/web/home";
 import { ProviderMark, useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
@@ -36,7 +36,6 @@ import { messages } from "../messages.ts";
 import { fadeMs, reducedMotion } from "../motion.ts";
 import type { StepProps } from "../step-props.ts";
 import { BOX_SQUARE } from "../strip.tsx";
-import { DefaultsModelRows } from "./defaults.tsx";
 import styles from "./global-steps.module.css";
 
 /** The provider step's control (see the file's head): Global's things' hold, then the choice or who is connected. */
@@ -66,8 +65,6 @@ type ProviderProps = StepProps & {
  */
 function Provider({ pi, state, placed, providers, radius }: ProviderProps) {
 	const stage = useGlobalStage();
-	const offered = useSessionModels(providers.length > 0 ? pi : undefined, "new");
-	const models = offered.kind === "ready" ? offered.rows : undefined;
 	const [arrivedWith, setArrivedWith] = useState(providers.length > 0);
 	useLanding(stage, providers[0]);
 	usePlacing(stage, providers[0], placed, arrivedWith);
@@ -83,15 +80,14 @@ function Provider({ pi, state, placed, providers, radius }: ProviderProps) {
 		unarrive("provider");
 	}, [gone, setLanding, unarrive]);
 	if (state.kind === "loading") return null;
-	if (providers.length > 0 && (placed || arrivedWith))
-		return <Connected models={models} pi={pi} providers={providers} />;
+	if (providers.length > 0 && (placed || arrivedWith)) return <Connected pi={pi} providers={providers} />;
 	return (
 		<div className={styles.stack} data-tour-providers="">
 			{stage.landing.kind === "flying" && stage.landing.flight !== null && providers[0] !== undefined ? (
 				<MarkLanding flight={stage.landing.flight} provider={providers[0]} setLanding={setLanding} />
 			) : null}
 			<ProviderChoice
-				models={models === undefined ? undefined : countOf(models)}
+				models={undefined}
 				onSignedIn={(signedIn: SignedIn) => setLanding((was) => (was.kind === "none" ? signedOf(signedIn) : was))}
 				pi={pi}
 				radius={radius}
@@ -103,11 +99,6 @@ function Provider({ pi, state, placed, providers, radius }: ProviderProps) {
 /** A sign-in finished, its card's mark the flight's source. */
 function signedOf({ source }: SignedIn): Landing {
 	return { kind: "signed", source };
-}
-
-/** How many models the providers bring in all. */
-function countOf(rows: readonly ProviderRows[]): number {
-	return rows.reduce((sum, row) => sum + row.models.length, 0);
 }
 
 /**
@@ -199,34 +190,18 @@ function MarkLanding({
 	);
 }
 
-/**
- * Who is connected, as Home's Models card: each provider's row (its mark, name and models' count), Session defaults'
- * model rows (Next waits for a pick: what to do said above them while none is), and Add another provider (Home's Sign
- * in, for who may make one). Switching is picking another provider's model.
- */
-function Connected({
-	pi,
-	providers,
-	models,
-}: {
-	readonly pi: WorkspaceId;
-	readonly providers: readonly GlobalThing[];
-	readonly models: readonly ProviderRows[] | undefined;
-}) {
-	const { t } = useMessages(messages);
-	const held = useWorkspace(pi, NO_READ);
-	// Who may make a model provider in Pi (Present's makes, as Home's Models reads it).
-	const makes = useWatch(held.kind === "ready" ? held.held.can.present?.makes : undefined);
-	const view = useHeld(ThingKindsView, {}, KINDS);
-	const kinds = view.kind === "ready" ? view.held.data.kinds : undefined;
-	const maker = makes?.some((kind) => kinds?.[kind]?.implements === ModelProvider.name) === true;
-	const [adding, setAdding] = useState(false);
+function Connected({ pi, providers }: { readonly pi: WorkspaceId; readonly providers: readonly GlobalThing[] }) {
+	const offered = useSessionModels(pi, "new");
 	return (
 		<div className={`${styles.stack} ${styles.connected}`} data-tour-connected="">
 			<RowList data={{ "data-tour-provider-rows": "" }}>
 				{providers.map((provider) => (
 					<ValueRow
-						control={<span className={styles.count}>{t("modelsCount", modelsOf(models, provider.thing))}</span>}
+						control={
+							<span className={styles.count}>
+								<ProviderSummary offered={offered} pi={pi} provider={provider} />
+							</span>
+						}
 						data={{ "data-tour-provider": provider.thing }}
 						key={provider.thing}
 						label={
@@ -238,10 +213,22 @@ function Connected({
 					/>
 				))}
 			</RowList>
-			<DefaultsModelRows
-				lead={(model) => (model === undefined ? <p className={styles.line}>{t("providerPickModel")}</p> : null)}
-				pi={pi}
-			/>
+			<AddProvider pi={pi} />
+		</div>
+	);
+}
+
+export function AddProvider({ pi }: { readonly pi: WorkspaceId }) {
+	const { t } = useMessages(messages);
+	const held = useWorkspace(pi, NO_READ);
+	// Who may make a model provider in Pi (Present's makes, as Home's Models reads it).
+	const makes = useWatch(held.kind === "ready" ? held.held.can.present?.makes : undefined);
+	const view = useHeld(ThingKindsView, {}, KINDS);
+	const kinds = view.kind === "ready" ? view.held.data.kinds : undefined;
+	const maker = makes?.some((kind) => kinds?.[kind]?.implements === ModelProvider.name) === true;
+	const [adding, setAdding] = useState(false);
+	return (
+		<>
 			{maker ? (
 				<div className={styles.acts}>
 					<Button data-tour-sign-in="" hierarchy="secondary" onClick={() => setAdding(true)}>
@@ -257,17 +244,9 @@ function Connected({
 					workspace={pi}
 				/>
 			) : null}
-		</div>
+		</>
 	);
 }
 
-/** What Connected reads of Pi: nothing, its present methods only. */
 const NO_READ = [] as const;
-
-/** What Connected reads of the kinds: which interface each implements. */
 const KINDS = ["kinds"] as const;
-
-/** How many models `provider` offers new sessions. */
-function modelsOf(rows: readonly ProviderRows[] | undefined, provider: ThingId): number {
-	return rows?.find((row) => row.provider === provider)?.models.length ?? 0;
-}

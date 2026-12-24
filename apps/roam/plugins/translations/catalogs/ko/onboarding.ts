@@ -1,6 +1,6 @@
 // Korean catalog for pi.onboarding.
 
-import { formatNumber, type MessagesOf, type Translation } from "@earendil-works/pi-roam/v1";
+import type { MessagesOf, Translation } from "@earendil-works/pi-roam/v1";
 import type { messages } from "@earendil-works/pi-roam/v1/onboarding";
 
 export const catalog = {
@@ -18,15 +18,13 @@ export const catalog = {
 		onlyOwners: "소유자만 이 투어를 진행할 수 있습니다.",
 		global: "전역",
 		slotLabel: "모델 제공자: 추가 중인 항목",
-		modelsCount: (count: number) => `모델 ${formatNumber(count)}개`,
 		addProvider: "다른 제공자 추가",
-		providerPickModel: "새 세션이 시작할 때 사용할 모델을 선택하세요.",
+		needChatProvider: "채팅 모델을 지원하는 제공업체를 추가한 후 새 세션의 기본 모델을 선택하세요.",
 		blockAgent: "에이전트",
 		blockApp: "앱",
 		configureYourPi: "내 Pi를 구성하세요.",
 		providerText: "Pi가 작동하려면 모델이 필요합니다.",
-		providerAdded: "내 Pi의 첫 번째 항목은 모델 제공자입니다.",
-		addMoreLater: "항목은 언제든 더 추가할 수 있습니다.",
+		providerAdded: "연결된 모델 제공업체",
 		machineText: "모델에게는 작업할 곳이 필요합니다. 바로 이 컴퓨터입니다.",
 		machineName: "이 기기",
 		defaultsName: "세션 기본값",

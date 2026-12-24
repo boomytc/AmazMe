@@ -12,6 +12,7 @@ import type { BuildingLogoProps } from "./building-logo.tsx";
 import type { GlobalThingsOfProps } from "./global-things.ts";
 import type { HeroProps } from "./hero.tsx";
 import type { MarkFlightProps } from "./mark-flight.ts";
+import type { ProviderSummaryProps } from "./models-act.tsx";
 import { homePlugin } from "./plugin.ts";
 import type { ProviderChoiceProps } from "./provider-choice.tsx";
 import type { SquareGroupProps } from "./square-group.tsx";
@@ -70,6 +71,9 @@ export const BuildingLogo = homeWeb.component<BuildingLogoProps>("building-logo"
 
 /** The Pi ROAM lockup with its fitted tagline (the first run's hero). */
 export const Hero = homeWeb.component<HeroProps>("hero");
+
+/** Model counts by capability for one connected provider. */
+export const ProviderSummary = homeWeb.component<ProviderSummaryProps>("provider-summary");
 
 /** The model provider choice: Radius, OpenRouter, the common providers and All model providers, signing in in place. */
 export const ProviderChoice = homeWeb.component<ProviderChoiceProps>("provider-choice");

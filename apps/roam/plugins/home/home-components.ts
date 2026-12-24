@@ -9,6 +9,7 @@ import * as tokens from "./contract.web.ts";
 import { GlobalThingsOf } from "./global-things.ts";
 import { Hero } from "./hero.tsx";
 import { MarkFlight } from "./mark-flight.ts";
+import { ProviderSummary } from "./models-act.tsx";
 import { ProviderChoice } from "./provider-choice.tsx";
 import { SquareGroup } from "./square-group.tsx";
 import { ProviderSquare, SlotSquare, ThingSquare } from "./thing-square.tsx";
@@ -24,6 +25,7 @@ export const HOME_COMPONENTS = [
 	componentOf(tokens.Hero, Hero),
 	componentOf(tokens.BuildingLogo, BuildingLogo),
 	componentOf(tokens.ProviderChoice, ProviderChoice),
+	componentOf(tokens.ProviderSummary, ProviderSummary),
 	componentOf(tokens.GlobalThingsOf, GlobalThingsOf),
 	componentOf(tokens.MarkFlight, MarkFlight),
 ];
