@@ -274,18 +274,13 @@ function diffOf(edit: Replacement): string {
 
 /** A text's first non-empty line, trimmed (none for a text without one). */
 function firstLine(text: string): string | undefined {
-	return text
-		.split("\n")
-		.find((line) => line.trim() !== "")
-		?.trim();
+	return text.trimStart().split("\n", 1)[0]!.trimEnd() || undefined;
 }
 
 /** A text's last non-empty line, trimmed: a command's result. */
 function lastLine(text: string): string | undefined {
-	return text
-		.split("\n")
-		.findLast((line) => line.trim() !== "")
-		?.trim();
+	const end = text.trimEnd();
+	return end.slice(end.lastIndexOf("\n") + 1).trimStart() || undefined;
 }
 
 /** A command's text: its `command` argument. */

@@ -49,7 +49,7 @@ export function CodeBlock(props: CodeBlockProps) {
 		() => (open || !cut ? lines : keep === "start" ? lines.slice(0, shown) : lines.slice(-shown)),
 		[open, cut, lines, keep, shown],
 	);
-	const drawnCode = useMemo(() => drawn.join("\n"), [drawn]);
+	const drawnCode = useMemo(() => (diff === undefined ? drawn.join("\n") : ""), [drawn, diff]);
 	return (
 		<section
 			className={styles.section}

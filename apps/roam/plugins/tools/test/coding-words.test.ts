@@ -76,6 +76,10 @@ describe("bash's card", () => {
 	it("describes a success by its last line, a failure by its first, else by Durable's error", () => {
 		assert.equal(bashWords.description!(call("bash", { command: "ls" }, "a\nb\n\n")), "b");
 		assert.equal(bashWords.description!(exited("npm test", "Error: boom\nat x", 1)), "Error: boom");
+		const many = `${"first\r\n".repeat(2000)}  tail  \r\n \t`;
+		assert.equal(bashWords.description!(call("bash", {}, many)), "tail");
+		assert.equal(bashWords.description!(call("bash", {}, " \t\n\r\n")), undefined);
+		assert.equal(bashWords.description!(exited("x", `\r\n ${many}`, 1)), "first");
 		// No output of its own: Durable's error says what went wrong.
 		assert.equal(bashWords.description!(exited("false", "", 1)), "Command exited with code 1");
 		assert.equal(bashWords.description!(call("bash", { command: "true" })), undefined);
