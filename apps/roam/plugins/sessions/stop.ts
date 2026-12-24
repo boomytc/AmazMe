@@ -111,19 +111,20 @@ export async function observeReturns(
  * people's queued messages it withdrew for their senders (`ReturnsDoc`). A drawn input (a widget's send) has no words to
  * take back and is kept through a Stop anyway (`inputDraft`). It waits for the harness's parts first (a cancellation
  * then does nothing); from there it runs to its end (or the harness's close) also when `context` is cancelled:
- * `context` bounds only the wait for it.
+ * `context` bounds only the wait for it. Supply `expected` to stop only if that run is still live after the wait.
  */
 export async function stopConversation(
 	open: OpenHarness,
 	conversation: ConversationKey,
 	context: Context,
+	expected?: { first: SubmissionId | undefined; taskId: TaskId },
 ): Promise<void> {
 	// Durable's abort resumes the whole harness (see the file's head). `ready` gives way at the session's end.
 	await open.ready(context);
 	// Cancelled while it waited (also as the wait gave way): no Stop starts.
 	context.abortSignal?.throwIfAborted();
 	if (open.closing) throw workEnded();
-	const stopping = stopped(open, conversationId(conversation), BACKGROUND_CONTEXT);
+	const stopping = stopped(open, conversationId(conversation), BACKGROUND_CONTEXT, expected);
 	// A failure nobody waits for any more (the caller cancelled) is reported here; the caller gets it otherwise.
 	stopping.catch((error: unknown) => {
 		if (context.abortSignal?.aborted === true) reportError("sessions: a stop", error, BACKGROUND_CONTEXT);
@@ -137,9 +138,22 @@ export function workEnded() {
 }
 
 /** `stopConversation`'s work on conversation `id`, under the stop's own `context`. */
-async function stopped(open: OpenHarness, id: ConversationId, context: Context): Promise<void> {
-	await open.durable.commit(async (tx) => {
+async function stopped(
+	open: OpenHarness,
+	id: ConversationId,
+	context: Context,
+	expected?: Parameters<typeof stopConversation>[3],
+): Promise<void> {
+	const proceed = await open.durable.commit(async (tx) => {
 		const live = await tx.doc(LiveDoc, id);
+		if (
+			expected &&
+			(!live.run ||
+				(expected.first === undefined
+					? live.run.taskId !== expected.taskId
+					: live.run.inputs[0] !== expected.first))
+		)
+			return false;
 		const stops = await tx.doc(StopsDoc, id);
 		stops.count++;
 		await open.stopped?.(tx, id);
@@ -149,7 +163,9 @@ async function stopped(open: OpenHarness, id: ConversationId, context: Context):
 		if (submission !== undefined) stops.run = { kind: "submission", id: submission };
 		else if (run !== undefined) stops.run = { kind: "task", id: run.taskId };
 		else delete stops.run;
+		return true;
 	}, context);
+	if (!proceed) return;
 	const { withdrawn } = await (await open.durable.conversation(id, context))!.abort(context);
 	const returned = withdrawn.flatMap((item): ReturnRow[] => {
 		const author = inputAuthor(item.entry);

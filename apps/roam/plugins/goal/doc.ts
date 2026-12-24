@@ -1,5 +1,5 @@
 // One goal can drive a conversation. Inactive goals stay off its live subscription.
-import { invalid } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, invalid } from "@earendil-works/pi-roam/v1";
 import { conversationKey, inputAuthor, saidParts } from "@earendil-works/pi-roam/v1/harness";
 import {
 	type ConversationId,
@@ -137,7 +137,7 @@ export const command: PersonCommand = {
 	async run(open, target, text, draft, ctx) {
 		const cmd = parse(text),
 			id = target.id;
-		let abort = false;
+		let stopRun: Parameters<typeof stopConversation>[3];
 		const submission = await target.commit(async (tx) => {
 			const previous = await tx.submissionByRequest(id, draft.requestId);
 			if (previous) return previous.id;
@@ -178,7 +178,7 @@ export const command: PersonCommand = {
 				if (!current || (closed(current) && action === "pause")) throw invalid("args", "No open goal");
 				if (running(current)) {
 					account(current, await usage(tx, id));
-					abort = !!live.run;
+					if (live.run) stopRun = { first: live.run.inputs[0], taskId: live.run.taskId };
 				}
 				if (action === "pause") transition(current, "paused", "Paused", now);
 				else {
@@ -212,7 +212,8 @@ export const command: PersonCommand = {
 			book.current!.through = (await tx.latestEntryId(id)) ?? 0;
 			return target.admit(tx, { ...draft, whenBusy: "reject" });
 		}, ctx);
-		if (abort) await stopConversation(open, conversationKey(id), ctx);
+		// Once pause/clear is durable, closing the caller must not strand the original run.
+		if (stopRun) await stopConversation(open, conversationKey(id), BACKGROUND_CONTEXT, stopRun);
 		return submission;
 	},
 };

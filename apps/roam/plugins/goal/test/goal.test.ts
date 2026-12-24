@@ -5,14 +5,15 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { it } from "node:test";
 import type { FauxResponseFactory } from "@earendil-works/pi-ai";
-import { BACKGROUND_CONTEXT as ctx, Request, type RequestId, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as ctx, Request, type RequestId, uuidv7, withCancel } from "@earendil-works/pi-roam/v1";
+import { inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import { owner, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
-import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { fauxAssistantMessage, fauxText, fauxToolCall, LiveDoc } from "@earendil-works/pi-roam/v1/worker";
 import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { eventually } from "../../../test/until.ts";
 import { running } from "../contract.ts";
 import { teamSource } from "../dependencies.ts";
-import { Archive, Goals } from "../doc.ts";
+import { Archive, command, Goals } from "../doc.ts";
 import { parse } from "../state.ts";
 import { setup } from "./fixture.ts";
 
@@ -907,4 +908,66 @@ it("a delivered correction invalidates a read even before it was recorded as evi
 	assert.equal(g.current, 1);
 	assert.equal(g.tasks[0]?.evidence, undefined);
 	assert.ok(h.results().some((r) => r.isError));
+});
+
+it("finishes a committed cancellation after the caller leaves, and never repeats it on retry", async (t) => {
+	const { h, send, read, server } = await setup(t);
+	const entered = Promise.withResolvers<void>();
+	const stopped = Promise.withResolvers<void>();
+	h.respond([
+		(_r, options) => {
+			entered.resolve();
+			return new Promise<never>((_resolve, reject) =>
+				options?.signal?.addEventListener(
+					"abort",
+					() => {
+						stopped.resolve();
+						reject(new Error("cancelled"));
+					},
+					{ once: true },
+				),
+			);
+		},
+	]);
+	await send("/goal First");
+	await entered.promise;
+	const open = await h.harness(ctx);
+	const root = await open.durable.root(ctx);
+	const run = (await open.durable.snapshot(LiveDoc, root.id, ctx))!.run!;
+	const caller = withCancel(ctx);
+	const text = "/goal clear --id 1";
+	const author = { kind: "person", name: "Tester", person: (await owner(server, ctx)).person } as const;
+	const draft = { ...inputDraft(author, text, []), requestId: uuidv7() };
+	let stops = 0;
+	const harness = {
+		...open,
+		ready: async (context: typeof ctx) => {
+			stops++;
+			caller.cancel();
+			await open.ready(context);
+		},
+	};
+	const first = await command.run(harness, root, text, draft, caller.context);
+	await stopped.promise;
+	assert.equal((await read()).history[0]?.phase, "cancelled");
+	assert.equal(await command.run(harness, root, text, draft, ctx), first);
+	assert.equal(stops, 1);
+	const next = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	h.respond([
+		async () => {
+			next.resolve();
+			await finish.promise;
+			return say("second");
+		},
+	]);
+	await send("/goal Second --rounds 1");
+	await next.promise;
+	try {
+		await stopConversation(open, ROOT_CONVERSATION, ctx, { first: run.inputs[0], taskId: run.taskId });
+		assert.equal((await open.durable.snapshot(Goals, root.id, ctx))?.current?.phase, "active");
+	} finally {
+		finish.resolve();
+	}
+	assert.equal((await read()).current?.phase, "limited");
 });
