@@ -995,6 +995,7 @@ describe("the entry points", () => {
 			"builtInPlugin",
 			"callAnswer",
 			"callsAnswer",
+			"caseServer",
 			"hotSwapProbe",
 			"ids",
 			"kindServer",
@@ -1026,6 +1027,31 @@ describe("the entry points", () => {
 	// M2b recheck (Astra must 8, Opus): the stand-ins' seed types are most of this entry's names, and types leave no
 	// trace at run time (nor can this file import the entry: its register readies jsdom first), so its names are read
 	// from its source, type names with them, and checked against target-api's list of them.
+	it("`/v1/testing/component`: a component test's page, as target-api lists it", () => {
+		const names = pageTestingNames("component");
+		const runtime = ["closePage", "componentPage"];
+		const types = [
+			"CaseWorld",
+			"ComponentPage",
+			"ComponentPageOptions",
+			"HeldCall",
+			"MouseButton",
+			"Move",
+			"PageCall",
+			"PageCalls",
+			"PageFrames",
+			"Point",
+			"Remote",
+			"SentFrame",
+			"SentHold",
+			"User",
+		];
+		assert.deepEqual(names, { runtime, types });
+		const listed = targetApiNames("/v1/testing/component");
+		assert.deepEqual([...listed.all].sort(), [...runtime, ...types].sort(), "target-api's names");
+		assert.deepEqual([...listed.runtime].sort(), runtime, "target-api's runtime names");
+	});
+
 	it("`/v1/testing/page`: page stand-ins, their seeds' and recordings' types, as target-api lists them", () => {
 		const names = pageTestingNames();
 		const runtime = ["insertText", "pageStandIns", "standIn", "standInRows", "standInValue"];
@@ -1081,8 +1107,11 @@ describe("the entry points", () => {
 /**
  * `/v1/testing/page`'s exported names from its source (`src/api/v1/testing-page.ts`), values and types apart, sorted.
  */
-function pageTestingNames(): { readonly runtime: string[]; readonly types: string[] } {
-	const path = fileURLToPath(new URL("../src/api/v1/testing-page.ts", import.meta.url));
+function pageTestingNames(entry: "page" | "component" = "page"): {
+	readonly runtime: string[];
+	readonly types: string[];
+} {
+	const path = fileURLToPath(new URL(`../src/api/v1/testing-${entry}.ts`, import.meta.url));
 	const ast = parseAst(readFileSync(path, "utf8"), { lang: "ts" }, path);
 	const runtime: string[] = [];
 	const types: string[] = [];

@@ -7,6 +7,7 @@ import { basename, join, resolve } from "node:path";
 import {
 	type ChordStore,
 	createHost,
+	type Facet,
 	type Host,
 	memoryLinkPair,
 	type PluginFacet,
@@ -364,6 +365,8 @@ const BASE_TEST_PLUGINS = [TEST_MODEL_PROVIDER, TEST_PLACES];
 
 /** What a test's server starts with. */
 export type TestServerOptions = {
+	/** Test harness facets, such as the component document on this server's own origin. */
+	readonly facets?: readonly { readonly name: string; readonly facet: Facet<PiRoamPrincipal> }[];
 	/** AmazMe personal workspace, with local tools and no remote plugins by default. */
 	readonly personal?: boolean;
 	/**
@@ -616,6 +619,7 @@ async function startTestServer(
 				hostExports: HOST_EXPORTS,
 				facets: [
 					{ name: "pi.test-sign-in", facet: signIns.facet },
+					...(options.facets ?? []),
 					// A copy of the chrome among `shipped` serves it itself.
 					...(options.leaveOut?.includes("chrome") === true && !chromeShipped
 						? [{ name: "pi.test-locale-choice", facet: NO_LANGUAGE_PICK }]

@@ -21,7 +21,7 @@ const FACETS = [
 ] as const;
 
 describe("the test entry points in a plugin's facet", () => {
-	for (const entry of ["testing/register", "testing/page"]) {
+	for (const entry of ["testing/register", "testing/component", "testing/page"]) {
 		it(`a facet importing @earendil-works/pi-roam/v1/${entry} is refused at its build, on every host`, async (t) => {
 			const root = await mkdtemp(join(tmpdir(), "pi-roam-boundary-"));
 			t.after(() => rm(root, { recursive: true, force: true }));

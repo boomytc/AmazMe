@@ -30,6 +30,19 @@ its server's start itself.
 | `PI_ROAM_LOCAL_PI_ENV=1 npm test -- plugins/environments/test/*.test.ts` | a suite with This device wholly through pi-env's daemon |
 | `node --conditions=source --disable-warning=ExperimentalWarning plugins/<p>/test/mutations.ts --rule=<rule>` | the mutation check |
 
+## Component tests in a browser
+
+Use `@earendil-works/pi-roam/v1/testing/component` in a `.test.tsx` file to mount a component on a real
+test server. Each case starts with a fresh browser context and data directory. Call `componentPage` inside
+the case and register `afterEach(() => closePage())`. A test helper ending in `.node.ts` can use
+`caseServer()` from `/v1/testing` while the page is calling it. Imports from `/v1/testing/page` continue
+to use the existing stand-ins.
+
+Set `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN` to the Chromium executable. From `apps/roam`, run
+`npm test -- plugins/layout/test/pane-focus.component.test.tsx`. The default run reports browser components
+as skipped when the browser is disabled. The same test in a plugin package can run with
+`node --import @earendil-works/pi-roam/v1/testing/register --test test/example.component.test.tsx`.
+
 ## Running the suite
 
 `npm test` runs every test file of apps/roam (`scripts/test.ts`, its plan `scripts/test-plan.ts`), one process per

@@ -208,7 +208,15 @@ const CONTRACTS: Readonly<Record<string, string>> = {
 };
 
 /** The base's own entry points under `@earendil-works/pi-roam/v1/`, which are no plugin's. */
-const BASE_ENTRIES = new Set(["server", "worker", "web", "web/kit", "testing", "testing/register"]);
+const BASE_ENTRIES = new Set([
+	"server",
+	"worker",
+	"web",
+	"web/kit",
+	"testing",
+	"testing/component",
+	"testing/register",
+]);
 
 /**
  * `specifier` imported by `from` (both of apps/roam) as a path of apps/roam, or undefined when it is no file of

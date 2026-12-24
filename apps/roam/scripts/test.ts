@@ -11,7 +11,7 @@
 //     [--file-timeout <seconds>] [--logs <dir>] [--timings <file>] [--record] [--changed [--range <a..b>]]
 //     [--name <pattern>]... [--node-arg <arg>]...
 //
-// - files: only these (paths relative to apps/roam; a `.tsx` one is a stand-in file); default every test file.
+// - files: only these (paths relative to apps/roam; a `.tsx` importing testing/component runs in the browser pool); default every test file.
 // - --name: only the cases whose name matches one of the patterns (Node's `--test-name-pattern`, a regular expression),
 //   each file whole in one process: Node runs a case matching any name pattern, so a slow lane's pattern would widen
 //   the selection. Not with --record: the files' times would be the chosen cases'.
@@ -60,6 +60,7 @@ import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
+import { isComponentTest } from "../src/api/v1/testing/component-file.ts";
 import { installedProblems } from "../src/npm-lock.ts";
 import { browserSelection, changedFiles } from "./test-changes.ts";
 import {
@@ -271,14 +272,16 @@ function selectFiles(): {
 								cwd: ROAM,
 							}).map((file) => `./${file}`)),
 				];
-	const pageFiles = all.filter((file) => file.endsWith(".tsx"));
+	const tsx = all.filter((file) => file.endsWith(".tsx"));
+	const components = new Set(tsx.filter((file) => isComponentTest(join(ROAM, file))));
+	const pageFiles = tsx.filter((file) => !components.has(file));
 	const ts = all.filter((file) => !file.endsWith(".tsx")).sort();
 	const source = new Map(ts.map((file) => [file, readFileSync(join(ROAM, file), "utf8")]));
 	// A file with browser cases says so: it reads `BROWSER_SKIP` (or PI_ROAM_BROWSER_TESTS itself) to skip them.
 	const browser = (file: string): boolean => /BROWSER_SKIP|PI_ROAM_BROWSER_TESTS/.test(source.get(file) ?? "");
 	return {
 		files: ts.filter((file) => !browser(file)),
-		browserFiles: ts.filter(browser),
+		browserFiles: [...ts.filter(browser), ...[...components].map((file) => file.replace(/^\.\//, ""))],
 		pageFiles: pageFiles.sort(),
 		slowFiles: ts.filter((file) => hasSlowCases(source.get(file) ?? "")),
 		heavyFiles: ts.filter((file) => isHeavy(source.get(file) ?? "")),
@@ -325,7 +328,8 @@ async function runPool(jobs: readonly Job[], at: number, extra: readonly string[
 			}
 			const [job] = pending.splice(next, 1);
 			if (job.heavy) heavy++;
-			await runJob(job, extra);
+			const component = extra.length === 0 && job.files[0].endsWith(".tsx");
+			await runJob(job, component ? ["--import", "@earendil-works/pi-roam/v1/testing/register"] : extra);
 			if (!job.heavy) continue;
 			heavy--;
 			for (const wake of waiting.splice(0)) wake();
@@ -343,6 +347,8 @@ function runJob(job: Job, extra: readonly string[]): Promise<void> {
 		const marker = join(runTemp, `job-${++jobCount}`);
 		const env: NodeJS.ProcessEnv = { ...process.env, PI_ROAM_TEST_JOB: marker };
 		if (job.withoutBrowser) delete env.PI_ROAM_BROWSER_TESTS;
+		if (job.files[0].endsWith(".tsx") && extra !== PAGE_REGISTER && (!browserTests || job.withoutBrowser))
+			env.PI_ROAM_SKIP_COMPONENT = "1";
 		if (!job.args.includes("--test")) env.PI_ROAM_TEST_ENTRY = realpathSync(join(ROAM, job.files[0]));
 		// Node writes stdout and stderr synchronously to a regular file. A pipe can still have writes queued
 		// when --test-force-exit ends the process, losing the end of the report.
