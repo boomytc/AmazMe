@@ -50,6 +50,7 @@ import {
 	fauxToolCall,
 	LiveDoc,
 	ROOT_CONVERSATION_ID,
+	withChordHost,
 } from "@earendil-works/pi-roam/v1/worker";
 import { SessionHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import { StopsDoc, stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
@@ -224,6 +225,23 @@ async function registry(): Promise<ReadonlyMap<string, ConversationKey>> {
 }
 
 describe("spawning", () => {
+	it("a one-shot inheriting the caller's tools needs no catalog lookup", async () => {
+		const open = await h.harness(context);
+		const shared = await sources();
+		const tool = toolOf("spawn", open.objects!, shared, carrier(shared));
+		const api = {
+			conversationId: ROOT_CONVERSATION_ID,
+			commit: open.durable.commit.bind(open.durable),
+			waitForTask: open.durable.waitForTask.bind(open.durable),
+			details: async () => {},
+			agent: () => assert.fail("inherited tools need no catalog lookup"),
+		};
+		routed([[/Read this once/, say("read")]]);
+		const args = { name: "inheritor", task: "Read this once", once: true };
+		const result = await tool.execute(args as never, api as never, withChordHost(h.host, context));
+		assert.deepEqual(result.structuredOutput, { text: "read" });
+	});
+
 	it("registers the subagent on A, and its answer reaches the main agent as one report", async () => {
 		routed([
 			[/spawn a reviewer/, () => subagent("spawn", { name: "reviewer", task: "Review the diff" })],

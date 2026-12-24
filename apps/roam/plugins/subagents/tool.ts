@@ -196,7 +196,7 @@ export function subagentTools(
 			structuredOutputSchema: SpawnOutput,
 			subject: spawned,
 			execute: async (args, api, context) => {
-				const { value, conversation } = await spawn(at(api, context), args);
+				const { value, conversation } = (await spawn(at(api, context), args))!;
 				return resolved(value, conversation);
 			},
 		}),
@@ -384,10 +384,9 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 						).location,
 					context,
 				);
-	const offers = await offered(api, context);
-	// Omitted selectors inherit the caller's selection in the store. Resolve explicit
-	// selectors against the tools offered to this caller.
-	const allowed = tools == null ? tools : recognized(tools, offers);
+	// Inherited tools need no lookup unless the caller expects a list of grants.
+	const offers = tools == null && (waits || hooks) ? undefined : await offered(api, context);
+	const allowed = tools == null ? tools : recognized(tools, offers!);
 	const author = senderAuthor(api, settings, true);
 	const made = await api.commit(async (tx) => {
 		const at = fork ? await forkPoint(tx, parent, source !== undefined) : undefined;
@@ -455,7 +454,9 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 		context,
 	)) as KnownSettings;
 	await open(call).ready(context);
-	const given = granted(applied.conversations.get(key)?.tools ?? null, offers, false);
+	// A launch returns no grants. Its carrier checks the model and delivery token before submitting.
+	if (hooks) return;
+	const given = granted(applied.conversations.get(key)?.tools ?? null, offers!, false);
 	// Never on another model than its row names: still missing here once ready (refused meanwhile, the readiness
 	// bound passed, a kind without request code on this worker), nothing is submitted; its carrier applies the same rule
 	// and reports that the task was not sent (`tasks.ts`, `notSent`; `api.models` is read at each access).
@@ -464,10 +465,8 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 		const note = `It never ran: the model ${named.model} of provider ${named.provider} isn't available here; the task was not sent.`;
 		return { value: { name, conversation: key, tools: given, note }, conversation: key };
 	}
-	if (!hooks) {
-		const child = (await api.conversation(made.conversation, context))!;
-		await child.submit(messageDraft(made.task, author, requestOf(made.carrier, 1), made.carrier), context);
-	}
+	const child = (await api.conversation(made.conversation, context))!;
+	await child.submit(messageDraft(made.task, author, requestOf(made.carrier, 1), made.carrier), context);
 	const uncached = fork && (model !== undefined || tools !== undefined);
 	const value = {
 		name,

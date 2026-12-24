@@ -293,7 +293,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "subagents: A stores only the selectors that name something offered",
 		file: `${S}/tool.ts`,
-		find: "recognized(tools, offers);",
+		find: "recognized(tools, offers!);",
 		replace: "tools;",
 		tests: WORKER,
 		fails: "A stores only the selectors that name something offered",
