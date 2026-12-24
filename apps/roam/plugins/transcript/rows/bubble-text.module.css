@@ -1,0 +1,72 @@
+.text {
+	min-inline-size: 0;
+	-webkit-user-select: text;
+	user-select: text;
+}
+.contents > * {
+	margin-block: 0;
+}
+.contents > blockquote {
+	margin-inline: 0;
+}
+.contents > * + * {
+	margin-block-start: var(--semantic-dimension-space-gap-x-small);
+}
+
+/* Reserve exactly the time and optional status on the final line. This is not selectable text.
+   Quotes, reports and queued notes retain a separate line. */
+.text[data-inline-time] > .contents > p:last-child::after {
+	content: var(--bubble-time);
+	display: inline-block;
+	visibility: hidden;
+	white-space: nowrap;
+	font: var(--semantic-typography-ui-tertiary);
+	font-variant-numeric: tabular-nums;
+	margin-inline-start: var(--semantic-dimension-space-gap-small);
+}
+.text[data-inline-time][data-own-text] > .contents > p:last-child::after {
+	padding-inline-start: calc(var(--semantic-dimension-size-icon-small) + var(--semantic-dimension-space-gap-small));
+}
+.text[data-inline-time]:has(> .contents > p:last-child) + [data-bubble-time] {
+	position: absolute;
+	inset-block-end: var(--semantic-dimension-space-padding-medium);
+	inset-inline-end: var(--semantic-dimension-space-padding-x-large);
+}
+
+.text[data-truncated]:not([data-expanded]) {
+	max-block-size: 12lh;
+	overflow: clip;
+	mask-image: linear-gradient(to bottom, currentColor calc(100% - 1lh), transparent);
+}
+.text[data-transcript-agent-output][data-truncated]:not([data-expanded]) {
+	max-block-size: 4lh;
+}
+.text[data-own-text][data-truncated] {
+	cursor: pointer;
+}
+.text[data-own-text][data-truncated]:not([data-expanded]) {
+	max-block-size: 5.5lh;
+}
+/* A search visit must expose the hit to the transcript scroller even beyond line 16. */
+.text[data-own-text][data-expanded]:not([data-revealed]) {
+	max-block-size: 15.5lh;
+	overflow-y: auto;
+	overscroll-behavior-y: contain;
+}
+.toggle {
+	border: 0;
+	background: none;
+	padding: 0;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	cursor: pointer;
+}
+.toggle:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	border-radius: var(--semantic-dimension-radius-small);
+}
+/* The reader can click anywhere in their text, or tab to its labelled button. */
+.toggle[data-quiet]:not(:focus-visible) {
+	opacity: 0;
+	pointer-events: none;
+}

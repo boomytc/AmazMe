@@ -194,8 +194,6 @@
 		0 2px 6px #0000000d;
 }
 
-.saidText,
-.agentText,
 .saidTime,
 .answerTime {
 	-webkit-user-select: text;
@@ -435,20 +433,6 @@
 		inset-block: calc((var(--semantic-dimension-size-x-large) - 100%) / -2);
 		inset-inline: calc(var(--action-gap) / -2);
 	}
-}
-
-/*
- * Another agent's message of the session (user-row.tsx), agent output as Markdown: cut at four lines, not Elanor's
- * twelve. Elanor's `Message.Text` measures its cut against its first child, a hidden span as tall as the cut, and clips
- * its text at the same height (both `12lh` in its own rules, which these, unlayered, override); its Show more toggles
- * it as for any message.
- */
-.agentText > span[aria-hidden]:first-child {
-	block-size: 4lh;
-}
-
-.agentText[data-truncated]:not([data-expanded]) {
-	max-block-size: 4lh;
 }
 
 /* What calls made for the reader: one below the other, at the start side, as wide as a bubble at most (the spec's). */

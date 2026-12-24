@@ -8,7 +8,7 @@ import type { EpochMs } from "@earendil-works/pi-roam/v1";
 import { type MentionWhere, mentionAt } from "@earendil-works/pi-roam/v1/mentions";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
-import { Fragment, type MouseEvent, type ReactNode, use, useCallback, useMemo } from "react";
+import { Fragment, type ReactNode, use, useMemo } from "react";
 import { AnswerMarkdown } from "../answer-markdown.tsx";
 import { imagesOf, type ShownMention, saidOf, sentAtOf, textOf } from "../content.ts";
 import { SenderLine } from "../contract.web.ts";
@@ -18,21 +18,10 @@ import { useMessageTime } from "../message-time.ts";
 import { messageParts, plainText, type QuotedLine } from "../quote-text.ts";
 import { type Sender, SendersContext, senderOf } from "../senders.ts";
 import { TranscriptContext } from "../transcript-context.ts";
-import disclosureStyles from "./elanor-disclosure.module.css";
+import { BubbleText } from "./bubble-text.tsx";
 import { Images } from "./images.tsx";
 import styles from "./rows.module.css";
 import { TranscriptCopy } from "./transcript-actions.tsx";
-
-function disclosure(text: HTMLDivElement) {
-	return text.parentElement?.querySelector<HTMLButtonElement>(`button[aria-controls="${CSS.escape(text.id)}"]`);
-}
-
-function toggleOwnText(event: MouseEvent<HTMLDivElement>) {
-	const text = event.currentTarget;
-	if (!text.hasAttribute("data-truncated") || event.defaultPrevented || !window.getSelection()?.isCollapsed) return;
-	if (event.target instanceof Element && event.target.closest("button, a, [role=button]")) return;
-	disclosure(text)?.click();
-}
 
 /**
  * A user entry's message: an input entry's by its author, a `pi.user` as Durable's own, a chat message (chat mode) by its
@@ -107,25 +96,6 @@ export function UserMessage(props: {
 	const labels = useMessageLabels();
 	const time = useMessageTime();
 	const { sender, actions, expand } = props;
-	const textRef = useCallback(
-		(text: HTMLDivElement | null) => {
-			if (expand === undefined || text === null) return;
-			// Elanor owns the disclosure. Use its toggle once it measures the clamp, then leave it with the reader.
-			const open = () => {
-				const toggle = disclosure(text);
-				if (toggle === null || toggle === undefined) return false;
-				if (toggle.getAttribute("aria-expanded") === "false") toggle.click();
-				return true;
-			};
-			if (open()) return;
-			const observer = new MutationObserver(() => {
-				if (open()) observer.disconnect();
-			});
-			observer.observe(text.parentElement!, { childList: true, subtree: true });
-			return () => observer.disconnect();
-		},
-		[expand],
-	);
 	const own = sender.kind === "reader";
 	const copy = !props.progress && !props.pending && (own || sender.kind === "person") && props.text !== "";
 	const hasActions = copy || actions !== undefined;
@@ -139,30 +109,17 @@ export function UserMessage(props: {
 				<div className={styles.drawnBody} data-transcript-drawn="">
 					{props.body}
 				</div>
-			) : props.agentOutput === true ? (
-				<Message.Text
-					ref={expand === undefined ? undefined : textRef}
-					className={styles.agentText}
-					data-transcript-agent-output=""
-					showLessLabel={labels.showLess}
-					showMoreLabel={labels.showMore}
-				>
-					<AgentText text={props.text} />
-				</Message.Text>
 			) : (
-				<Message.Text
-					className={own ? `${styles.saidText} ${disclosureStyles.ownText}` : styles.saidText}
-					data-own-text={own || undefined}
-					onClick={own ? toggleOwnText : undefined}
-					ref={expand === undefined ? undefined : textRef}
-					showLessLabel={labels.showLess}
-					showMoreLabel={labels.showMore}
-				>
-					<SaidText mentions={props.mentions ?? NO_MENTIONS} text={props.text} />
-				</Message.Text>
+				<BubbleText kind={props.agentOutput ? "report" : own ? "own" : "other"} expand={expand} time={sent?.label}>
+					{props.agentOutput ? (
+						<AgentText text={props.text} />
+					) : (
+						<SaidText mentions={props.mentions ?? NO_MENTIONS} text={props.text} />
+					)}
+				</BubbleText>
 			)}
 			{sent === undefined ? null : (
-				<Message.Info>
+				<Message.Info data-bubble-time="">
 					{/* Room for the "Not sent yet" clock on the reader's own: the time doesn't shift when it goes. */}
 					{own ? <Message.Status /> : null}
 					<Message.Time className={styles.saidTime} dateTime={sent.dateTime} />

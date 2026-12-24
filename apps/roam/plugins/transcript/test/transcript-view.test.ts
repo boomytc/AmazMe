@@ -801,7 +801,16 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 					`window.getSelection().selectAllChildren(${area}.querySelector("p")); ${area}.click(); window.getSelection().removeAllRanges()`,
 				);
 				assert.equal(await read<boolean>(w, `${area}.hasAttribute("data-expanded")`), false);
-				await browser.click(selector);
+				if (look.viewport.phone) {
+					await browser.evaluate(`${area}.scrollIntoView({block:"center"})`);
+					await rest(browser);
+					await browser.settled(selector);
+					await frames(browser);
+					const box = await browser.box(selector);
+					const touchPoints = [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }];
+					await browser.call("Input.dispatchTouchEvent", { type: "touchStart", touchPoints });
+					await browser.call("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+				} else await browser.click(selector);
 				await browser.wait(`${area}.hasAttribute("data-expanded")`);
 				assert.ok(Math.abs((await lines()) - 15.5) < 0.05);
 				// The virtual list follows the end as the expanded row grows. Aim at the bubble
