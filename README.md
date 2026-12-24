@@ -70,6 +70,8 @@ AmazMe 可与 Pi Roam 并行运行。工作台语言可单独设置。正式版�
 
 「AmazMe」分组保留随附的 Goal、Swarm、Rewind 和 Artifacts。要隐藏增强视图，只需停用「我的插件」中的对应面板。自定义视图可参考[页面扩展接口](apps/roam/docs/ui-extension-points.md#amazme-session-panels)。
 
+新会话的 `/goal` 默认使用 `quick`，按验收项和证据检查结果。使用 `--review standard` 时，团队任务、多项验收或涉及文件变更等情况会触发独立审核。使用 `--review strict` 时，每次申请完成目标都要经过独立审核。已有目标及会话中保存的审核设置继续生效。
+
 ## 恢复与清理
 
 - **恢复备份**　在新实例中选择本机备份文件夹。恢复会替换整个实例。请保留原实例和备份，确认新实例的会话及文件可用后再处理旧数据。
