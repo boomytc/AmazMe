@@ -17,7 +17,7 @@ import { BY } from "../../../test/things/kind-server.ts";
 import { checkSessionReferences } from "../guard.ts";
 import { artifactsPlugin } from "../plugin.ts";
 import { validDelivery } from "../register.worker.ts";
-import { fingerprintOwned, inspectOwned, trashAdapter, trashOwned } from "../trash.ts";
+import { inspectOwned, trashAdapter, trashOwned } from "../trash.ts";
 
 it(
 	"checks a real scratch file and refuses changes, links and Git folders before cleanup",
@@ -29,14 +29,16 @@ it(
 			await mkdir(root, { recursive: true, mode: 0o700 });
 			const file = join(root, "report.txt");
 			await writeFile(file, "draft");
-			const fingerprint = await fingerprintOwned(root, "report.txt");
-			assert.equal(await inspectOwned(root, "report.txt", fingerprint), 5);
+			const { fingerprint, size } = await inspectOwned(root, "report.txt");
+			assert.equal(size, 5);
+			await assert.rejects(inspectOwned(root, "report.txt", ""));
+			assert.equal((await inspectOwned(root, "report.txt", fingerprint)).size, size);
 			await writeFile(file, "other session");
 			await assert.rejects(inspectOwned(root, "report.txt", fingerprint), /已保留原件/);
 			await symlink(file, join(root, "other.txt"));
-			await assert.rejects(fingerprintOwned(root, "other.txt"));
+			await assert.rejects(inspectOwned(root, "other.txt"));
 			await mkdir(join(root, ".git"));
-			await assert.rejects(fingerprintOwned(root, "report.txt"), /Git/);
+			await assert.rejects(inspectOwned(root, "report.txt"), /Git/);
 			assert.equal(await readFile(file, "utf8"), "other session");
 		} finally {
 			await rm(tmp, { recursive: true, force: true });
@@ -57,12 +59,12 @@ it(
 			const sibling = join(root, "keep.txt");
 			await writeFile(file, "first");
 			await writeFile(sibling, "keep");
-			const stale = await fingerprintOwned(root, name);
+			const { fingerprint: stale } = await inspectOwned(root, name);
 			const text = crypto.randomUUID();
 			await writeFile(file, text);
 			await assert.rejects(trashOwned(root, name, stale), /已保留原件/);
 			const original = await lstat(file);
-			const mark = await fingerprintOwned(root, name);
+			const { fingerprint: mark } = await inspectOwned(root, name);
 			const receipt = await trashOwned(root, name, mark);
 			assert.equal(dirname(receipt), join(userInfo().homedir, ".Trash"));
 			assert.equal(basename(receipt).slice(17), name);

@@ -18,7 +18,7 @@ import { Lifecycle } from "./lifecycle.ts";
 import { Ledger } from "./private.ts";
 import { authorize } from "./references.ts";
 import type { Delivery } from "./register.ts";
-import { fingerprintOwned, inspectOwned, trashOwned } from "./trash.ts";
+import { inspectOwned, trashOwned } from "./trash.ts";
 
 type Row = { item: Static<typeof Delivery>; mark: string };
 type Choice = Row & {
@@ -91,8 +91,9 @@ export default defineFacet((host) => {
 								if (rows.some((t) => t !== r && t.item.path === r.item.path))
 									throw Error("多个交付登记指向此路径，暂不清理");
 								x.name = verify(root, r.item);
-								x.fingerprint = r.mark || (await fingerprintOwned(root.folder, x.name));
-								x.bytes = await inspectOwned(root.folder, x.name, x.fingerprint);
+								const { fingerprint, size } = await inspectOwned(root.folder, x.name, r.mark || undefined);
+								x.fingerprint = fingerprint;
+								x.bytes = size;
 							} catch (e) {
 								x.problem = reason(e);
 							}
@@ -125,7 +126,7 @@ export default defineFacet((host) => {
 								!["adopt", "release", "trash"].includes(action)
 							)
 								throw Error("请重新预览并确认");
-							await authorize(runtime, session, principal, ctx);
+							if (paths.length > 1) await authorize(runtime, session, principal, ctx);
 							const selected = paths.map((path) => {
 								const hits = p.choices.filter((x) => x.item.path === path);
 								const x = hits[0];
@@ -138,7 +139,7 @@ export default defineFacet((host) => {
 									throw Error("选项或状态不符，请重新预览");
 								return x;
 							});
-							async function check(x: Choice) {
+							async function check(x: Choice, applying = false) {
 								if (
 									!(await list(ctx)).some(
 										(r) =>
@@ -152,14 +153,16 @@ export default defineFacet((host) => {
 								if (action === "release") return;
 								const root = await guard(runtime, session, ctx);
 								verify(root, x.item);
-								await inspectOwned(root.folder, x.name, x.fingerprint);
+								// The move verifies the original fingerprint again under an exclusive lock.
+								if (!applying || action !== "trash") await inspectOwned(root.folder, x.name, x.fingerprint);
 							}
-							for (const x of selected) await check(x);
+							// Reject invalid batches before changing their first item.
+							if (selected.length > 1) for (const x of selected) await check(x);
 							for (const x of selected) {
+								await authorize(runtime, session, principal, ctx);
+								await check(x, true);
 								if (ctx.abortSignal?.aborted || p.until < Date.now())
 									throw Error("操作已取消或预览过期，请重新检查");
-								await authorize(runtime, session, principal, ctx);
-								await check(x);
 								if (action === "trash") {
 									await trashOwned(x.item.folder, x.name, x.mark);
 									moved = true;

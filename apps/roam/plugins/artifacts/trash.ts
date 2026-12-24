@@ -28,12 +28,9 @@ async function owned(op: "fingerprint" | "inspect" | "trash", folder: string, na
 	return result;
 }
 
-export async function fingerprintOwned(folder: string, name: string): Promise<string> {
-	return (await owned("fingerprint", folder, name, "")).fingerprint;
-}
-
-export async function inspectOwned(folder: string, name: string, fingerprint: string): Promise<number> {
-	return (await owned("inspect", folder, name, fingerprint)).size;
+/** One locked read supplies both preview fields. Only a new registration may omit the original mark. */
+export function inspectOwned(folder: string, name: string, expected?: string) {
+	return expected === undefined ? owned("fingerprint", folder, name, "") : owned("inspect", folder, name, expected);
 }
 
 export async function trashOwned(folder: string, name: string, fingerprint: string): Promise<string> {
