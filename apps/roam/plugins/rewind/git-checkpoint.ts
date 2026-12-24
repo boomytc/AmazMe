@@ -1,6 +1,6 @@
 // Git tree checkpoint helpers for capturing, previewing, pinning, and restoring workspace snapshots.
 
-import { BACKGROUND_CONTEXT, type Context, pathParts, withAbortSignal } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, type Context, invalid, pathParts, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 
 import {
@@ -212,9 +212,11 @@ export async function previewTreeRestore(
 	repoRoot: string,
 	targetTree: string,
 	ctx: Context,
+	restore?: { expectedTree: string },
 ): Promise<{ currentTree: string; files: FileDiffEntry[] }> {
 	const currentTree = await captureTree(env, repoRoot, ctx);
 	if (!currentTree) throw new Error("Unable to snapshot current working tree");
+	if (restore && currentTree !== restore.expectedTree) throw invalid("args", "文件已变化，请重新预览");
 	const files = await diffTrees(env, repoRoot, currentTree, targetTree, ctx);
 	await chunks(
 		files,
@@ -277,8 +279,7 @@ mkdir -m 700 "./${owner}" || { if test "$guard" -ef .; then rmdir "$guard"; fi; 
 	if (!acquired.ok) throw new Error("Cannot acquire amazme-rewind.lock; another restore may be running");
 	let retainJournal = false;
 	try {
-		const { currentTree: backupTree, files } = await previewTreeRestore(env, repoRoot, targetTree, ctx);
-		if (backupTree !== options.expectedTree) throw new Error("Restore preview expired; preview again");
+		const { currentTree: backupTree, files } = await previewTreeRestore(env, repoRoot, targetTree, ctx, options);
 		const stage = 'export GIT_INDEX_FILE="$lock/index"\n';
 		await run(
 			`${stage}mkdir "$lock/new"

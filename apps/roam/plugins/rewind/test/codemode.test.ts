@@ -109,21 +109,32 @@ it("defers script checkpoints to the first possible write and restores across re
 				preview.files.map((f) => f.path),
 				["extra.txt", "note.txt"],
 			);
-			const restore = (turn: (typeof turns)[number]) =>
+			const restore = (turn: (typeof turns)[number], expectedTree = preview.currentTree) =>
 				rewind.prepareBranch(
 					{
 						conversation,
 						atEntryId: turn.beforeEntryId,
 						userEntryId: turn.userEntryId,
 						restoreCheckpointId: checkpointId,
-						expectedTree: preview.currentTree,
+						expectedTree,
 					},
 					context,
 				);
 			await assert.rejects(restore(turns[0]!), /快照已变化/);
+			await writeFile(path, "concurrent change");
+			await assert.rejects(restore(turns[1]!), /文件已变化/);
+			assert.equal((await rewind.snapshot({ conversation }, context)).branches.length, 1);
+			await writeFile(path, "after");
 			const branch = await restore(turns[1]!);
 			assert.notEqual(branch.conversation, conversation);
 			assert.equal(await readFile(path, "utf8"), "before");
+			const clean = await rewind.previewRestore({ checkpointId }, context);
+			assert.equal(clean.clean, true);
+			await writeFile(path, "later change");
+			await assert.rejects(restore(turns[1]!, clean.currentTree), /文件已变化/);
+			assert.equal((await rewind.snapshot({ conversation }, context)).branches.length, 2);
+			assert.equal(await readFile(path, "utf8"), "later change");
+			await writeFile(path, "before");
 			await rewind.undoFileRestore({}, context);
 			assert.equal(await readFile(path, "utf8"), "after");
 		},

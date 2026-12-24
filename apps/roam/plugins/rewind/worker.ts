@@ -722,8 +722,6 @@ export default defineFacet((host) => {
 						if (current() !== conversation) throw invalid("args", "主对话已变化");
 						let restoredFiles = 0;
 						const env = cp ? await resolveEnvForFolder(open, cp.machine, cp.folder, ctx) : null;
-						if (cp && env && (await captureTree(env, cp.folder, ctx)) !== expectedTree)
-							throw invalid("args", "文件已变化，请重新预览");
 						const currentAgent = await conv.agent(ctx);
 						const inherited = currentAgent.model
 							? {
@@ -784,7 +782,12 @@ export default defineFacet((host) => {
 									reportError("pi.rewind: retire backup", error, ctx),
 								);
 							restoredFiles = result.restoredFiles;
-						} else nextConv = await branch(ctx);
+						} else {
+							// A clean preview skips restoreTree and its locked verification.
+							if (cp && env && (await captureTree(env, cp.folder, ctx)) !== expectedTree)
+								throw invalid("args", "文件已变化，请重新预览");
+							nextConv = await branch(ctx);
+						}
 						if (!nextConv) throw new Error("Rewind branch was not created");
 						const next = conversationKey(nextConv.id);
 						for (const [key, grant] of prepared) if (grant.until < Date.now()) prepared.delete(key);

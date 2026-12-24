@@ -248,7 +248,7 @@ describe("pi.rewind git checkpoints", () => {
 				backupPin: "undo-race",
 				beforeWrite: async () => assert.fail("stale preview must not write"),
 			});
-		await assert.rejects(restore(), /preview expired/);
+		await assert.rejects(restore(), /文件已变化/);
 		const lock = join(root, ".git", "amazme-rewind.lock");
 		await mkdir(lock);
 		await assert.rejects(restore(), /another restore/);
