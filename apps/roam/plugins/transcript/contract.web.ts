@@ -166,6 +166,8 @@ export const ComposerFooterView = transcriptWeb.component<ComposerFooterViewProp
  * from the text above and its layout are its own: nothing around it adds any.
  */
 export type AnswerFootProps = {
+	/** The committed answer in the displayed conversation. A fork can show an ancestor's entry. */
+	readonly source?: { readonly session: SessionId; readonly conversation: ConversationKey; readonly entry: EntryId };
 	readonly answer: { readonly key: string; readonly markdown: string };
 	readonly time: { readonly dateTime: string; readonly label: string } | null;
 	readonly quote: (() => void) | null;

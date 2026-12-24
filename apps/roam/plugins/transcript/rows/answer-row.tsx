@@ -5,7 +5,7 @@
 
 import { IconButton, TextReveal } from "@earendil-works/elanor-react";
 import { type EpochMs, epochOf } from "@earendil-works/pi-roam/v1";
-import { type AssistantMessage, ReplyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
+import { type AssistantMessage, type EntryRecord, ReplyIcon, useMessages } from "@earendil-works/pi-roam/v1/web";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnswerMarkdown } from "../answer-markdown.tsx";
 import { answerOf } from "../content.ts";
@@ -40,6 +40,7 @@ export function AnswerRow({ row, progress = false }: { readonly row: AnswerRowOf
 	return (
 		<Answer
 			id={key}
+			entry={committed ? row.entry.id : undefined}
 			// Only a committed answer reports itself shown: a partial one shares its time, and would mark it read unwritten.
 			tracker={committed ? shown : undefined}
 			text={text}
@@ -68,6 +69,7 @@ function answerTime(timestamp: number): EpochMs {
  * one.
  */
 function Answer(props: {
+	readonly entry: EntryRecord["id"] | undefined;
 	readonly id: string;
 	readonly tracker?: ShownTracker;
 	readonly text: string;
@@ -117,8 +119,15 @@ function Answer(props: {
 					{markdown}
 				</WrittenIn>
 			)}
-			{props.final && !revealing ? (
-				<Foot id={props.id} arrived={reveal !== undefined} onQuote={props.onQuote} text={props.text} time={time} />
+			{props.final && props.entry !== undefined && !revealing ? (
+				<Foot
+					entry={props.entry}
+					id={props.id}
+					arrived={reveal !== undefined}
+					onQuote={props.onQuote}
+					text={props.text}
+					time={time}
+				/>
 			) : null}
 		</article>
 	);
@@ -129,6 +138,7 @@ function Answer(props: {
  * where `onQuote` is given, the `time` where it has one.
  */
 function Foot(props: {
+	readonly entry: EntryRecord["id"];
 	readonly id: string;
 	readonly text: string;
 	readonly time: MessageTime | undefined;
@@ -137,9 +147,11 @@ function Foot(props: {
 }) {
 	const { t } = useMessages(messages);
 	const { id, text, time, arrived, onQuote } = props;
+	const { session, conversation } = useTranscript();
 	const answer = useMemo(() => ({ key: id, markdown: text }), [id, text]);
 	return (
 		<AnswerFoot
+			source={{ session, conversation, entry: props.entry }}
 			answer={answer}
 			arrived={arrived}
 			BuiltIn={AnswerFootImpl}

@@ -2,6 +2,7 @@
 
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
+import type { AnswerFootProps } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useSyncExternalStore } from "react";
 import type { RestorePreview, RewindSnapshot, TurnInfo } from "./contract.ts";
 
@@ -62,6 +63,20 @@ function emit() {
 
 export function getRewindState(): RewindStoreState {
 	return state;
+}
+
+/** Only offer a fork in the main transcript that owns the snapshot. A side conversation can
+ * display an identical answer and even the same entry after a fork. */
+export function turnForAnswer(state: RewindStoreState, source: AnswerFootProps["source"]): TurnInfo | undefined {
+	if (
+		!source ||
+		!state.canConfigure ||
+		source.session !== state.session ||
+		source.conversation !== state.conversation ||
+		source.conversation !== state.snapshot?.conversation
+	)
+		return;
+	return state.snapshot.turns.find((turn) => turn.answerEntryId === source.entry);
 }
 
 export function subscribeRewind(fn: () => void): () => void {

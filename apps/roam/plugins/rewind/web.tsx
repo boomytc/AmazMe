@@ -37,7 +37,7 @@ import {
 	TurnHistory,
 	turnHistoryKey,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { type ReactElement, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { type ReactElement, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { type RestorePreview, RewindSession, SiblingCopy, type TurnInfo } from "./contract.ts";
 import { RewindOverlayRoot } from "./modals.tsx";
 import { mountOverlay } from "./overlay.ts";
@@ -49,6 +49,8 @@ import {
 	prefillComposerText,
 	type RewindActions,
 	showRewindToast,
+	subscribeRewind,
+	turnForAnswer,
 	useRewindState,
 } from "./store.ts";
 import { strings } from "./strings.ts";
@@ -543,14 +545,6 @@ function RewindHold() {
 	);
 }
 
-function findTurnForAnswer(turns: readonly TurnInfo[], answerKey: string, markdown: string): TurnInfo | undefined {
-	const matches = turns.filter((t) => t.answerKey === answerKey || t.answerKey?.startsWith(`${answerKey}:`));
-	if (matches.length === 1) return matches[0];
-	const text = markdown.replace(/\s+/g, " ").trim();
-	const byText = matches.filter((t) => t.answerPreview && text.startsWith(t.answerPreview.replace(/…$/, "")));
-	return byText.length === 1 ? byText[0] : undefined;
-}
-
 function FootTip({ label, children }: { label: string; children: ReactElement }) {
 	const narrow = useNarrowViewport();
 	return (
@@ -568,15 +562,12 @@ function FootTip({ label, children }: { label: string; children: ReactElement })
 function RewindAnswerFoot(props: AnswerFootProps) {
 	const { t } = useMessages(strings);
 	const { BuiltIn } = props;
-	const { snapshot, canConfigure, busyText, actions } = useRewindState();
-	const turn = useMemo(() => {
-		if (!snapshot) return undefined;
-		return findTurnForAnswer(snapshot.turns, props.answer.key, props.answer.markdown);
-	}, [snapshot, props.answer.key, props.answer.markdown]);
-
-	if (!canConfigure || !turn) {
-		return <BuiltIn {...props} />;
-	}
+	// A subagent starting refreshes the session snapshot. Only subscribe to this answer's
+	// action availability, and resolve the turn against the current snapshot on press.
+	const turn = () => turnForAnswer(getRewindState(), props.source);
+	const status = () => (turn() ? (getRewindState().busyText ? "busy" : "ready") : "hidden");
+	const availability = useSyncExternalStore(subscribeRewind, status, status);
+	if (availability === "hidden") return <BuiltIn {...props} />;
 
 	const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
 	return (
@@ -588,10 +579,13 @@ function RewindAnswerFoot(props: AnswerFootProps) {
 					<FootTip label={t("fork")}>
 						<IconButton
 							aria-label={t("fork")}
-							disabled={!!busyText}
+							disabled={availability === "busy"}
 							onPointerDown={keepFocus}
 							onMouseDown={keepFocus}
-							onClick={() => void actions?.forkFromAnswer(turn)}
+							onClick={() => {
+								const current = turn();
+								if (current) void getRewindState().actions?.forkFromAnswer(current);
+							}}
 						>
 							<CallSplitIcon />
 						</IconButton>
