@@ -20,7 +20,7 @@ import {
 	scopedModelKey,
 	scopedStorageKey,
 	toggleFavoriteModel,
-	writeModelThinkingLevel,
+	writeModelThinkingMemory,
 	writeScopedModelsPrefs,
 } from "../scoped-models.ts";
 
@@ -176,10 +176,15 @@ describe("scoped models persistence & view mode", () => {
 describe("per-model thinking level memory & clamping", () => {
 	it("persists per-model thinking levels per person under amazme.model-thinking.v2:<personKey>", () => {
 		const storage = new MemoryStorage();
-		writeModelThinkingLevel("alice", providerA, "sonnet" as ModelId, "xhigh", storage);
-		writeModelThinkingLevel("alice", providerA, "gpt-5" as ModelId, "low", storage);
-
-		writeModelThinkingLevel("alice", providerB, "sonnet" as ModelId, "low", storage);
+		writeModelThinkingMemory(
+			"alice",
+			{
+				[scopedModelKey(providerA, "sonnet" as ModelId)]: "xhigh",
+				[scopedModelKey(providerA, "gpt-5" as ModelId)]: "low",
+				[scopedModelKey(providerB, "sonnet" as ModelId)]: "low",
+			},
+			storage,
+		);
 		assert.ok(storage.getItem(scopedStorageKey(MODEL_THINKING_STORAGE_PREFIX, "alice")) !== null);
 		assert.deepEqual(readModelThinkingMemory("alice", storage), {
 			"provider-a/sonnet": "xhigh",

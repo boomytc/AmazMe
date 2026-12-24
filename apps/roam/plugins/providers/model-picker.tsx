@@ -23,7 +23,6 @@ import {
 	SmartToyIcon,
 	slotOf,
 	useHost,
-	useMe,
 	useMessages,
 	useNarrowViewport,
 	usePopup,
@@ -35,7 +34,6 @@ import {
 	type ReactNode,
 	type Ref,
 	useCallback,
-	useEffect,
 	useImperativeHandle,
 	useLayoutEffect,
 	useMemo,
@@ -53,26 +51,15 @@ import { useReturnFocus } from "./return-focus.ts";
 import {
 	countMatchingFavorites,
 	filterScopedGroups,
-	MODEL_THINKING_CHANGE_EVENT,
-	MODEL_THINKING_STORAGE_PREFIX,
-	type ModelThinkingChangeDetail,
-	readModelThinkingMemory,
-	readScopedModelsPrefs,
 	resolveScopedViewMode,
 	resolveThinkingForModel,
-	SCOPED_MODELS_CHANGE_EVENT,
-	SCOPED_MODELS_STORAGE_PREFIX,
-	type ScopedModelsChangeDetail,
-	type ScopedModelsPrefs,
 	type ScopedViewMode,
 	scopedBarLabels,
 	scopedModelKey,
-	scopedStorageKey,
 	toggleFavoriteModel,
-	writeModelThinkingLevel,
-	writeScopedModelsPrefs,
 } from "./scoped-models.ts";
 import { levelRunAt, levelsShown, offeredLevels } from "./thinking-levels.ts";
+import { type ScopedPrefsState, useModelPreferences } from "./use-model-preferences.ts";
 import { providersWeb } from "./web-plugin.ts";
 
 /** The level a model picked starts with when the choice had none (the menu's Change model… too). */
@@ -160,9 +147,7 @@ function PickGroup({
 	readonly addProvidersAt?: WorkspaceId | undefined;
 	readonly handle?: Ref<ModelPickerHandle> | undefined;
 }) {
-	const personKey = usePersonKey();
-	const scopedPrefs = useScopedModelsPrefs(personKey);
-	const thinking = useModelThinkingMemory(personKey);
+	const { scopedPrefs, thinking } = useModelPreferences();
 	return (
 		<Group state="pick" variant={variant}>
 			<PickModel
@@ -243,9 +228,7 @@ function EditableRows({
 	readonly onNone: (() => void) | undefined;
 }) {
 	const { t } = useMessages(messages);
-	const personKey = usePersonKey();
-	const scopedPrefs = useScopedModelsPrefs(personKey);
-	const thinking = useModelThinkingMemory(personKey);
+	const { scopedPrefs, thinking } = useModelPreferences();
 	return (
 		<>
 			<EditableModel
@@ -680,114 +663,6 @@ type Shown = {
 	readonly none: { readonly chosen: boolean; readonly pick: () => void } | undefined;
 	readonly scoped: ScopedControls;
 };
-
-/** Resolves a stable per-person key for localStorage persistence. */
-function usePersonKey(): string {
-	const me = useMe();
-	return me?.kind === "person" ? me.person : "anonymous";
-}
-
-/** Scoped favorites state and updater returned by `useScopedModelsPrefs`. */
-type ScopedPrefsState = {
-	readonly prefs: ScopedModelsPrefs;
-	readonly updatePrefs: (updater: (before: ScopedModelsPrefs) => ScopedModelsPrefs) => void;
-};
-
-/** Subscribes to per-person scoped model favorites in `localStorage` across all pickers on the page. */
-function useScopedModelsPrefs(personKey: string): ScopedPrefsState {
-	const [state, setState] = useState(() => ({ personKey, prefs: readScopedModelsPrefs(personKey) }));
-	const latest = useRef(state);
-	let current = state;
-	if (state.personKey !== personKey) {
-		current = { personKey, prefs: readScopedModelsPrefs(personKey) };
-		setState(current);
-	}
-	latest.current = current;
-	useEffect(() => {
-		const refresh = () => {
-			const fresh = { personKey, prefs: readScopedModelsPrefs(personKey) };
-			latest.current = fresh;
-			setState(fresh);
-		};
-		const onCustom = (event: Event) => {
-			const detail = (event as CustomEvent<ScopedModelsChangeDetail>).detail;
-			if (detail?.personKey === personKey) {
-				const next = { personKey, prefs: detail.prefs };
-				latest.current = next;
-				setState(next);
-			}
-		};
-		const expectedKey = scopedStorageKey(SCOPED_MODELS_STORAGE_PREFIX, personKey);
-		const onStorage = (event: StorageEvent) => {
-			if (event.key === null || event.key === expectedKey) refresh();
-		};
-		window.addEventListener(SCOPED_MODELS_CHANGE_EVENT, onCustom);
-		window.addEventListener("storage", onStorage);
-		return () => {
-			window.removeEventListener(SCOPED_MODELS_CHANGE_EVENT, onCustom);
-			window.removeEventListener("storage", onStorage);
-		};
-	}, [personKey]);
-	const updatePrefs = useCallback(
-		(updater: (before: ScopedModelsPrefs) => ScopedModelsPrefs) => {
-			const base = latest.current.personKey === personKey ? latest.current.prefs : readScopedModelsPrefs(personKey);
-			const next = updater(base);
-			latest.current = { personKey, prefs: next };
-			setState({ personKey, prefs: next });
-			writeScopedModelsPrefs(personKey, next);
-		},
-		[personKey],
-	);
-	return { prefs: current.prefs, updatePrefs };
-}
-
-/** Subscribes to per-person per-model thinking level memory in `localStorage`. */
-function useModelThinkingMemory(personKey: string) {
-	const [state, setState] = useState(() => ({ personKey, memory: readModelThinkingMemory(personKey) }));
-	const latest = useRef(state);
-	let current = state;
-	if (state.personKey !== personKey) {
-		current = { personKey, memory: readModelThinkingMemory(personKey) };
-		setState(current);
-	}
-	latest.current = current;
-	useEffect(() => {
-		const refresh = () => {
-			const fresh = { personKey, memory: readModelThinkingMemory(personKey) };
-			latest.current = fresh;
-			setState(fresh);
-		};
-		const onCustom = (event: Event) => {
-			const detail = (event as CustomEvent<ModelThinkingChangeDetail>).detail;
-			if (detail?.personKey === personKey) {
-				const next = { personKey, memory: detail.memory };
-				latest.current = next;
-				setState(next);
-			}
-		};
-		const expectedKey = scopedStorageKey(MODEL_THINKING_STORAGE_PREFIX, personKey);
-		const onStorage = (event: StorageEvent) => {
-			if (event.key === null || event.key === expectedKey) refresh();
-		};
-		window.addEventListener(MODEL_THINKING_CHANGE_EVENT, onCustom);
-		window.addEventListener("storage", onStorage);
-		return () => {
-			window.removeEventListener(MODEL_THINKING_CHANGE_EVENT, onCustom);
-			window.removeEventListener("storage", onStorage);
-		};
-	}, [personKey]);
-	const setLevel = useCallback(
-		(provider: ProviderId, model: ModelId, level: ThinkingLevel) => {
-			const base =
-				latest.current.personKey === personKey ? latest.current.memory : readModelThinkingMemory(personKey);
-			const next = writeModelThinkingLevel(personKey, provider, model, level, undefined, base);
-			latest.current = { personKey, memory: next };
-			setState({ personKey, memory: next });
-		},
-		[personKey],
-	);
-	return { memory: current.memory, setLevel };
-}
 
 /**
  * When a model of each provider was last chosen (ms) by the person on this device, by provider id: the picker's and the

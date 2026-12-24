@@ -15,24 +15,6 @@ export const MODEL_THINKING_STORAGE_PREFIX = "amazme.model-thinking.v2:";
 /** Default remembered thinking level for reasoning models with no prior manual selection. */
 export const DEFAULT_REMEMBERED_THINKING: ThinkingLevel = "high";
 
-/** Same-window notification event when scoped favorites change. */
-export const SCOPED_MODELS_CHANGE_EVENT = "amazme:scoped-models-changed";
-
-/** Same-window notification event when per-model thinking memory changes. */
-export const MODEL_THINKING_CHANGE_EVENT = "amazme:model-thinking-changed";
-
-/** Same-window notification payload when scoped favorites change. */
-export type ScopedModelsChangeDetail = {
-	readonly personKey: string;
-	readonly prefs: ScopedModelsPrefs;
-};
-
-/** Same-window notification payload when per-model thinking memory changes. */
-export type ModelThinkingChangeDetail = {
-	readonly personKey: string;
-	readonly memory: Readonly<Record<string, ThinkingLevel>>;
-};
-
 /** Persisted scoped favorites preferences for one person. */
 export type ScopedModelsPrefs = {
 	readonly favorites: readonly string[];
@@ -107,27 +89,22 @@ export function readScopedModelsPrefs(
 	}
 }
 
-/** Persists per-person scoped favorites to `storage` and broadcasts the updated value in-window. */
+/** The legacy record names and formats stay readable by other windows. The page slot retains unsaved changes. */
+function persist(key: string, value: unknown, storage: Storage | undefined) {
+	if (storage === undefined) return false;
+	try {
+		storage.setItem(key, JSON.stringify(value));
+		return true;
+	} catch {
+		return false;
+	}
+}
 export function writeScopedModelsPrefs(
 	personKey: string,
 	prefs: ScopedModelsPrefs,
 	storage: Storage | undefined = defaultStorage(),
-): void {
-	if (storage !== undefined) {
-		try {
-			storage.setItem(
-				scopedStorageKey(SCOPED_MODELS_STORAGE_PREFIX, personKey),
-				JSON.stringify({ favorites: prefs.favorites, preferFavorites: prefs.preferFavorites }),
-			);
-		} catch {
-			// Storage unavailable or full: keep in-memory state for this page.
-		}
-	}
-	if (typeof window !== "undefined") {
-		window.dispatchEvent(
-			new CustomEvent<ScopedModelsChangeDetail>(SCOPED_MODELS_CHANGE_EVENT, { detail: { personKey, prefs } }),
-		);
-	}
+) {
+	return persist(scopedStorageKey(SCOPED_MODELS_STORAGE_PREFIX, personKey), prefs, storage);
 }
 
 /** Returns updated preferences with `modelKey` added or removed from favorites. */
@@ -206,34 +183,12 @@ export function readModelThinkingMemory(
 	}
 }
 
-/** Persists `level` as the last manually selected thinking level for `model` and broadcasts the updated map in-window. */
-export function writeModelThinkingLevel(
+export function writeModelThinkingMemory(
 	personKey: string,
-	provider: ProviderId,
-	model: ModelId,
-	level: ThinkingLevel,
+	memory: Readonly<Record<string, ThinkingLevel>>,
 	storage: Storage | undefined = defaultStorage(),
-	current?: Readonly<Record<string, ThinkingLevel>>,
-): Readonly<Record<string, ThinkingLevel>> {
-	const next = {
-		...(current ?? readModelThinkingMemory(personKey, storage)),
-		[scopedModelKey(provider, model)]: level,
-	};
-	if (storage !== undefined) {
-		try {
-			storage.setItem(scopedStorageKey(MODEL_THINKING_STORAGE_PREFIX, personKey), JSON.stringify(next));
-		} catch {
-			// Storage unavailable or full: ignore persistence failure.
-		}
-	}
-	if (typeof window !== "undefined") {
-		window.dispatchEvent(
-			new CustomEvent<ModelThinkingChangeDetail>(MODEL_THINKING_CHANGE_EVENT, {
-				detail: { personKey, memory: next },
-			}),
-		);
-	}
-	return next;
+) {
+	return persist(scopedStorageKey(MODEL_THINKING_STORAGE_PREFIX, personKey), memory, storage);
 }
 
 /**
