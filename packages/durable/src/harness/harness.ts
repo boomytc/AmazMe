@@ -179,7 +179,7 @@ class ConversationImpl<Tool extends ToolRegistration> implements Conversation {
 
 	async abort(context: Context, options?: ConversationAbortOptions): Promise<ConversationAbortResult> {
 		this.#host.tasks.resume();
-		return this.#host.tasks.abortConversation(this.id, options?.background === true, context);
+		return this.#host.tasks.abortConversation(this.id, context, options);
 	}
 
 	async waitForIdle(context: Context): Promise<void> {
@@ -621,7 +621,7 @@ function boundConversation(
 		},
 		abort: async (context, options) => {
 			binding.check();
-			return tasks.abortConversation(id, options?.background === true, bind(context));
+			return tasks.abortConversation(id, bind(context), options);
 		},
 		waitForIdle: bound((callContext) => tasks.waitForIdle(id, callContext)),
 	};

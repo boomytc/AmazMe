@@ -1,7 +1,7 @@
-// A Stop of a conversation as Pi Roam makes it (target §9, "Subagents"): counted, then Durable's abort, which stops
-// whatever runs then. Durable records no stop on the inputs a stop ends, so a person's Stop
+// A Stop of a conversation as Pi Roam makes it (target §9, "Subagents"): counted in Durable's abort commit.
+// Durable records no stop on the inputs a stop ends, so a person's Stop
 // (`AgentConversation.abort`), an archive's (the subagents' follower), a blocking compaction's Cancel and server code's
-// (`SessionControl.stop`) count each in the conversation's `StopsDoc` first: whoever reports what a stop ended (a
+// (`SessionControl.stop`) count each in the conversation's `StopsDoc`: whoever reports what a stop ended (a
 // subagent's carriers) reports each stop once, however many inputs it ended. Durable's abort resumes the whole harness,
 // so every Stop waits for the parts to be ready first: else another conversation's pending work would run before its
 // tools are installed.
@@ -47,7 +47,7 @@ import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { messages } from "./messages.ts";
 import { sessionsPlugin } from "./plugin.ts";
 
-/** Each Pi Roam Stop is counted before its abort, with the run it stopped if one ran or failed. */
+/** Each Pi Roam Stop is counted with its abort, with the run it stopped if one ran or failed. */
 export const StopsDoc = defineDoc<{
 	count: number;
 	run?: { kind: "submission"; id: SubmissionId } | { kind: "task"; id: TaskId };
@@ -144,29 +144,30 @@ async function stopped(
 	context: Context,
 	expected?: Parameters<typeof stopConversation>[3],
 ): Promise<void> {
-	const proceed = await open.durable.commit(async (tx) => {
-		const live = await tx.doc(LiveDoc, id);
-		if (
-			expected &&
-			(!live.run ||
-				(expected.first === undefined
-					? live.run.taskId !== expected.taskId
-					: live.run.inputs[0] !== expected.first))
-		)
-			return false;
-		const stops = await tx.doc(StopsDoc, id);
-		stops.count++;
-		await open.stopped?.(tx, id);
-		const run = live.run ?? live.runFailure;
-		const submission = run?.inputs[0];
-		// Generation tasks change during tool rounds. The run's first submission stays with it.
-		if (submission !== undefined) stops.run = { kind: "submission", id: submission };
-		else if (run !== undefined) stops.run = { kind: "task", id: run.taskId };
-		else delete stops.run;
-		return true;
-	}, context);
-	if (!proceed) return;
-	const { withdrawn } = await (await open.durable.conversation(id, context))!.abort(context);
+	const conversation = (await open.durable.conversation(id, context))!;
+	const { withdrawn } = await conversation.abort(context, {
+		beforeAbort: async (tx) => {
+			const live = await tx.doc(LiveDoc, id);
+			if (
+				expected &&
+				(!live.run ||
+					(expected.first === undefined
+						? live.run.taskId !== expected.taskId
+						: live.run.inputs[0] !== expected.first))
+			)
+				return false;
+			const stops = await tx.doc(StopsDoc, id);
+			stops.count++;
+			await open.stopped?.(tx, id);
+			const run = live.run ?? live.runFailure;
+			const submission = run?.inputs[0];
+			// Generation tasks change during tool rounds. The run's first submission stays with it.
+			if (submission !== undefined) stops.run = { kind: "submission", id: submission };
+			else if (run !== undefined) stops.run = { kind: "task", id: run.taskId };
+			else delete stops.run;
+			return true;
+		},
+	});
 	const returned = withdrawn.flatMap((item): ReturnRow[] => {
 		const author = inputAuthor(item.entry);
 		if (author?.kind !== "person" || drawnInput(item.entry) !== undefined) return [];

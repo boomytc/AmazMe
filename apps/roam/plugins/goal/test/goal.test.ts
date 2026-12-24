@@ -9,7 +9,7 @@ import { BACKGROUND_CONTEXT as ctx, Request, type RequestId, uuidv7, withCancel 
 import { inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import { owner, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall, LiveDoc } from "@earendil-works/pi-roam/v1/worker";
-import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
+import { StopsDoc, stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { eventually } from "../../../test/until.ts";
 import { running } from "../contract.ts";
 import { links, teamSource } from "../dependencies.ts";
@@ -917,6 +917,65 @@ it("a delivered correction invalidates a read even before it was recorded as evi
 	assert.equal(g.current, 1);
 	assert.equal(g.tasks[0]?.evidence, undefined);
 	assert.ok(h.results().some((r) => r.isError));
+});
+
+it("a delayed goal stop cannot cancel a replacement run or withdraw its pending input", async (t) => {
+	const { h, send, read, server } = await setup(t);
+	const open = await h.harness(ctx);
+	const root = await open.durable.root(ctx);
+	const first = Promise.withResolvers<void>();
+	const second = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<void>();
+	h.respond([
+		async () => {
+			first.resolve();
+			await finish.promise;
+			return say("first");
+		},
+		async (_request, options) => {
+			second.resolve();
+			options?.signal?.addEventListener("abort", () => answer.reject(new Error("wrong run stopped")));
+			await answer.promise;
+			return say("second");
+		},
+		say("follow-up"),
+	]);
+	await send("/goal First --rounds 1");
+	await first.promise;
+	const author = { kind: "person", name: "Tester", person: (await owner(server, ctx)).person } as const;
+	const text = "/goal clear --id 1";
+	const lookup = open.durable.conversation.bind(open.durable);
+	const stopping = Promise.withResolvers<void>();
+	const resume = Promise.withResolvers<void>();
+	// The command has committed. Hold the stop just before it obtains the conversation to abort.
+	open.durable.conversation = async (...args) => {
+		open.durable.conversation = lookup;
+		stopping.resolve();
+		await resume.promise;
+		return lookup(...args);
+	};
+	const clear = command.run(open, root, text, { ...inputDraft(author, text, []), requestId: uuidv7() }, ctx);
+	try {
+		await stopping.promise;
+		finish.resolve();
+		await root.waitForIdle(ctx);
+		await send("/goal Second --rounds 1");
+		await second.promise;
+		const queued = await root.submit({ type: "input", content: "queued", whenBusy: "followUp" }, ctx);
+		resume.resolve();
+		await clear;
+		assert.equal((await open.durable.snapshot(StopsDoc, root.id, ctx))?.count ?? 0, 0);
+		assert.equal((await open.durable.snapshot(Goals, root.id, ctx))?.current?.phase, "active");
+		answer.resolve();
+		assert.equal((await queued.wait(ctx)).status, "done");
+		assert.equal((await read()).current?.phase, "limited");
+	} finally {
+		open.durable.conversation = lookup;
+		resume.resolve();
+		answer.resolve();
+		finish.resolve();
+	}
 });
 
 it("finishes a committed cancellation after the caller leaves, and never repeats it on retry", async (t) => {

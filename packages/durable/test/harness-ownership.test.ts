@@ -653,6 +653,23 @@ describe("ownership", () => {
 		await harness.close(context);
 	});
 
+	it("a conditional abort with a stale owner leaves the live scope and inbox alone without waiting", async () => {
+		const { harness, root } = await openHarness();
+		const tree = await ownedChild(root, "foreground");
+		await busy(root, tree.owner);
+		const input = await root.submit({ type: "input", content: "later" }, context);
+		const stop = (expected: TaskId) =>
+			root.abort(context, {
+				beforeAbort: async (tx) => (await tx.doc(LiveDoc, root.id)).run?.taskId === expected,
+			});
+		expect((await stop(tree.inner)).withdrawn).toEqual([]);
+		expect((await input.status(context)).status).toBe("queued");
+		expect((await status(harness, tree.owner)).status).not.toBe("terminal");
+		expect((await stop(tree.owner)).withdrawn.map((item) => item.id)).toEqual([input.id]);
+		expect((await harness.waitForTask(tree.inner, context)).state.outcome.status).toBe("aborted");
+		await harness.close(context);
+	});
+
 	it("aborts a conversation: queued inputs withdrawn, writes kept, foreground work aborted, background kept", async () => {
 		const { harness, root } = await openHarness();
 		const foreground = await ownedChild(root, "foreground");

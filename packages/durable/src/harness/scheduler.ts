@@ -53,6 +53,7 @@ import { DURABLE_TELEMETRY_SCHEMA } from "./telemetry.ts";
 import type {
 	Agent,
 	AnyTask,
+	ConversationAbortOptions,
 	ConversationAbortResult,
 	ConversationHandle,
 	HarnessInspection,
@@ -709,11 +710,13 @@ export class TaskScheduler {
 	 */
 	async abortConversation(
 		conversationId: ConversationId,
-		background: boolean,
 		context: Context,
+		options?: ConversationAbortOptions,
 	): Promise<ConversationAbortResult> {
-		const { reached, withdrawn } = await this.#session.commitWith(async (tx) => {
+		const background = options?.background === true;
+		const stopped = await this.#session.commitWith(async (tx) => {
 			await this.#published();
+			if (options?.beforeAbort && !(await options.beforeAbort(tx))) return;
 			const queued = await this.#loadScopes(true);
 			const scope: Scope = { kind: "conversation", conversation: conversationId };
 			const reached: TaskId[] = [];
@@ -731,6 +734,8 @@ export class TaskScheduler {
 			}
 			return { reached, withdrawn };
 		}, context);
+		if (!stopped) return { withdrawn: [] };
+		const { reached, withdrawn } = stopped;
 		if (background) for (const id of reached) await this.waitForTask(id, context);
 		await this.waitForIdle(conversationId, context);
 		return { withdrawn };

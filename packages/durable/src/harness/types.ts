@@ -175,6 +175,12 @@ export type ConversationAbortResult = {
 /** Options of `Conversation.abort()`. */
 export type ConversationAbortOptions = {
 	/**
+	 * Check the current run in the abort transaction, before marking any task or withdrawing inputs.
+	 * Return false to skip both the abort and its idle wait. Read through tx only. A successful check
+	 * may also update documents in this commit, for example to record the run being stopped.
+	 */
+	readonly beforeAbort?: (tx: Tx) => boolean | Promise<boolean>;
+	/**
 	 * Cross background boundaries: mark every live task reached ignoring the background flag when the abort is admitted,
 	 * withdraw the queued inputs of every conversation reached, and wait until those tasks are terminal and the
 	 * conversation is ordinarily idle. Background work created afterwards is neither marked nor awaited.
@@ -1044,7 +1050,7 @@ export interface Conversation {
 	/**
 	 * Withdraw queued inputs (queued writes stay), mark every live non-background task of the ordinary ownership scope,
 	 * signal them, and resolve once the scope is idle, with the inputs it withdrew. Background subtrees survive unless
-	 * `background` is set.
+	 * `background` is set. A declined `beforeAbort` returns no withdrawals without waiting.
 	 */
 	abort(context: Context, options?: ConversationAbortOptions): Promise<ConversationAbortResult>;
 	/**
