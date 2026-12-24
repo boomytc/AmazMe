@@ -152,3 +152,70 @@ it("defers script checkpoints to the first possible write and restores across re
 		{ principal: await owner(server, ctx) },
 	);
 });
+
+it("does not stop a new run or publish a branch if the original run ends during stop readiness", async (t) => {
+	const { h, server } = await fixture(t);
+	const open = await h.harness(ctx);
+	const entered = Promise.withResolvers<void>();
+	const finish = Promise.withResolvers<void>();
+	const next = Promise.withResolvers<void>();
+	const release = Promise.withResolvers<void>();
+	let aborted = false;
+	h.respond([
+		async () => {
+			entered.resolve();
+			await finish.promise;
+			return fauxAssistantMessage([fauxText("first")]);
+		},
+		async (_request, opts) => {
+			next.resolve();
+			opts?.signal?.addEventListener("abort", () => {
+				aborted = true;
+				release.resolve();
+			});
+			await release.promise;
+			return fauxAssistantMessage([fauxText("second")]);
+		},
+	]);
+	const first = h.ask("first", ctx);
+	await entered.promise;
+	await h.host.root(
+		async (context) => {
+			const rewind = withTicks(await context.get(RewindSession, { session: h.session }), "configure", "stop")!;
+			const turn = (await rewind.snapshot({ conversation }, context)).turns[0]!;
+			const ready = open.ready.bind(open);
+			const waiting = Promise.withResolvers<void>();
+			const resume = Promise.withResolvers<void>();
+			open.ready = async (c) => {
+				open.ready = ready;
+				waiting.resolve();
+				await resume.promise;
+				await ready(c);
+			};
+			try {
+				const rewindCall = rewind.prepareBranch(
+					{ conversation, userEntryId: turn.userEntryId, atEntryId: turn.beforeEntryId },
+					context,
+				);
+				await Promise.race([waiting.promise, rewindCall.then(() => assert.fail("did not wait for stop"))]);
+				finish.resolve();
+				await first;
+				const second = h.ask("second", ctx);
+				await next.promise;
+				resume.resolve();
+				await assert.rejects(rewindCall, /会话正在运行/);
+				assert.equal(aborted, false);
+				release.resolve();
+				await second;
+				assert.equal((await rewind.snapshot({ conversation }, context)).branches.length, 1);
+			} finally {
+				open.ready = ready;
+				resume.resolve();
+				finish.resolve();
+				release.resolve();
+			}
+		},
+		ctx,
+		{ principal: await owner(server, ctx) },
+	);
+});

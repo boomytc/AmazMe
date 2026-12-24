@@ -33,6 +33,7 @@ import {
 	hook,
 	LiveDoc,
 	ToolTask,
+	type Tx,
 } from "@earendil-works/pi-roam/v1/worker";
 import {
 	HarnessPlugins,
@@ -633,10 +634,11 @@ export default defineFacet((host) => {
 						if (!entry?.extracted || (entries[pos - 1]?.id ?? null) !== atEntryId)
 							throw invalid("args", "消息边界已变化，请刷新");
 						if (resend && entry.extracted.person !== principal.person) throw forbidden("只能重发本人消息");
-						const { busy, cp } = await open.durable.commit(async (tx) => {
+						const { stop, cp } = await open.durable.commit(async (tx) => {
 							if ((await tx.conversation(conv.id))?.owner) throw forbidden("非顶层对话");
-							const isBusy = (await tx.doc(LiveDoc, conv.id)).run !== undefined;
-							if (!restoreCheckpointId) return { busy: isBusy, cp: null };
+							const run = (await tx.doc(LiveDoc, conv.id)).run;
+							const stop = run && { first: run.inputs[0], taskId: run.taskId };
+							if (!restoreCheckpointId) return { stop, cp: null };
 							const doc = await tx.doc(CheckpointDoc);
 							if (userEntryId <= (doc.expiredThrough ?? 0)) throw invalid("args", "该时间点的快照已过期");
 							const byUser = checkpointsFor(doc, conversation, (c) => c);
@@ -649,12 +651,12 @@ export default defineFacet((host) => {
 								canChangeFiles(entries, pos, index)
 							)
 								throw invalid("args", "快照已变化，请重新预览");
-							return { busy: isBusy, cp: { ...found } };
+							return { stop, cp: { ...found } };
 						}, ctx);
-						if (cp && busy) throw invalid("args", "请先停止运行，再重新预览文件恢复");
-						if (busy) {
+						if (cp && stop) throw invalid("args", "请先停止运行，再重新预览文件恢复");
+						if (stop) {
 							if (!_admitted.granted.has("stop")) throw forbidden("没有停止权限");
-							await stopConversation(open, conversation, ctx);
+							await stopConversation(open, conversation, ctx, stop);
 						}
 						if (current() !== conversation) throw invalid("args", "主对话已变化");
 						let restoredFiles = 0;
@@ -666,10 +668,15 @@ export default defineFacet((host) => {
 									thinkingLevel: currentAgent.thinkingLevel ?? null,
 								}
 							: undefined;
-						const branch = async (context: Context) => {
+						// Revalidate in the transaction that records the backup or publishes the new branch.
+						const requireIdle = async (tx: Tx) => {
+							if ((await tx.doc(LiveDoc, conv.id)).run) throw invalid("args", "会话正在运行");
 							if (current() !== conversation) throw invalid("args", "主对话已变化");
+						};
+						const branch = (context: Context) => {
 							const options = {
 								ownership: { kind: "ownerless" as const },
+								init: requireIdle,
 								...(inherited ? { agent: inherited } : {}),
 							};
 							return atEntryId === null
@@ -688,8 +695,6 @@ export default defineFacet((host) => {
 								expectedTree,
 								backupPin: pin,
 								commit: async (context) => {
-									if (await open.durable.commit(async (tx) => !!(await tx.doc(LiveDoc, conv.id)).run, context))
-										throw invalid("args", "会话正在运行");
 									nextConv = await branch(context);
 								},
 								rolledBack: async (context) => {
@@ -699,9 +704,8 @@ export default defineFacet((host) => {
 									}, context);
 								},
 								beforeWrite: async (treeHash) => {
-									if (current() !== conversation) throw invalid("args", "主对话已变化");
 									await open.durable.commit(async (tx) => {
-										if ((await tx.doc(LiveDoc, conv.id)).run) throw invalid("args", "会话正在运行");
+										await requireIdle(tx);
 										const doc = await tx.doc(CheckpointDoc);
 										doc.undoBackup = {
 											treeHash,

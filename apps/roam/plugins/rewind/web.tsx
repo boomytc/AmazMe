@@ -208,7 +208,7 @@ function SessionBridge({
 				};
 				await run((context) => cfg.setMain({ conversation: target }, context));
 			} catch (err) {
-				pending.current = null;
+				if (active()) pending.current = null;
 				if (submitted) throw new Error(t("submitted"));
 				throw err;
 			} finally {
