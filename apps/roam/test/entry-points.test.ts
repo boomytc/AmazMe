@@ -924,6 +924,7 @@ describe("the entry points", () => {
 			"isModifierKey",
 			"isTextField",
 			"keyLabel",
+			"mayTakeFocus",
 			"modalRouteView",
 			"openModalRoute",
 			"pageOf",
