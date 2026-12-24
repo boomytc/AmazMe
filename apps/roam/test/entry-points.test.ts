@@ -934,6 +934,7 @@ describe("the entry points", () => {
 			"pluginIcon",
 			"pressedOf",
 			"pressedStep",
+			"qrCode",
 			"recommendedAt",
 			"runCommand",
 			"stepIndexKey",
