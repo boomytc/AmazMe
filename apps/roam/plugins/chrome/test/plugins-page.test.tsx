@@ -12,7 +12,7 @@
 // of what it would take (`toApply`), whatever rows are loaded and whatever their verdicts. The device policy over plugins: the owner's folders
 // left out say so and why; a change of it needs a restart (listed apart from base files, Restart offered where a
 // supervisor runs the server); a problem in it says the next start would refuse, and no Restart is offered. Switches:
-// the rows grouped by where they come from (Earendil, Installed, Yours), a free switch turning at once while its call
+// the rows grouped by source and publisher, a free switch turning at once while its call
 // is out ("Turning off…"), a required row without a switch (a link to its view), a locked one disabled with what locks
 // it, a switch's ⋯ opening its view; a switch others need asks once (checked: them too, unchecked: the plugin alone,
 // `others: "leave"`), Back closing the question; a refusal's words in the row's line. A plugin's page errors: counted on
@@ -1026,11 +1026,13 @@ describe("the owner's Plugins page", () => {
 
 	describe("switches", () => {
 		it("groups the rows by where they come from: a switch, a required row without one, a locked one disabled", async () => {
+			const goal = listed("goal", "Goal", free(true));
 			plugins.set([
 				listed("polls", "Polls", free(true), "yours"),
 				listed("chrome", "Chrome", { kind: "required", why: { kind: "base" } }),
 				listed("ports", "Ports", { kind: "locked", on: false, by: { kind: "file", origin: PI_JSON } }, "installed"),
 				listed("notes", "Notes", free(true)),
+				{ ...goal, manifest: { ...goal.manifest!, name: ids.plugin("pi.goal") } },
 			]);
 			const page = await open();
 			await switchOf("polls");
@@ -1043,6 +1045,7 @@ describe("the owner's Plugins page", () => {
 				]),
 				[
 					["yours", ["polls", "ports"]],
+					["amazme", ["goal"]],
 					["earendil", ["chrome", "notes"]],
 				],
 			);

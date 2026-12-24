@@ -99,7 +99,7 @@ export const catalog = {
 		stateOffPending: "已停用 · 尚未在所有主机上移除",
 		stateOnPending: "已启用 · 尚未在所有主机上运行",
 		groupEarendil: "Earendil",
-		groupYours: "你的插件",
+		groupYours: "我的插件",
 		pluginEnabled: "已启用",
 		lineFailed: "失败",
 		lineChanged: "已更改",

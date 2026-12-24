@@ -102,7 +102,7 @@ export const catalog = {
 		stateOffPending: "已停用 · 尚未在所有主機上移除",
 		stateOnPending: "已啟用 · 尚未在所有主機上執行",
 		groupEarendil: "Earendil",
-		groupYours: "您的",
+		groupYours: "我的外掛程式",
 		pluginEnabled: "已啟用",
 		lineFailed: "失敗",
 		lineChanged: "已變更",

@@ -1,6 +1,5 @@
 // The owner's Plugins page, the chrome's Plugins app (`PluginsApp`, target §21, "Plugins"): the plugins of
-// `pi.control.plugins` in two groups: Yours (the owner's folders and what was installed from npm or git, its line
-// naming the source) and Earendil. A plugin with a switch shows it
+// `pi.control.plugins` grouped by source (owner folders, npm and git together) and shipped publisher. A plugin with a switch shows it
 // (a disabled one for a locked plugin), the row's press (its ›) opening its plugin's view (`plugin-view.tsx`) at its own
 // address (`plugins-route.ts`), only the switch turning it; a required plugin's row, and a refused or shadowed
 // folder's, is a link to its view. A switch
@@ -30,7 +29,6 @@ import {
 	type PageError,
 	type PluginMarks,
 	type PluginName,
-	type PluginOrigin,
 } from "@earendil-works/pi-roam/v1";
 import type {
 	ApplyChange,
@@ -306,13 +304,13 @@ function Plugins({ held }: { readonly held: Held<typeof ControlPlugins, typeof P
 			<SourcesRows plugins={held.plain} updates={updates} />
 			{updatable === 0 ? null : <UpdateAll count={updatable} plugins={held.plain} />}
 			{GROUPS.map((origin) => {
-				const group = listed.filter(({ row }) => groupOf(row.origin) === origin);
+				const group = listed.filter(({ row }) => groupOf(row) === origin);
 				// A source with no plugin to show it is the owner's: from npm, git or a folder.
 				const sourceRows = origin === "yours" ? pluginless : [];
 				if (group.length === 0 && sourceRows.length === 0) return null;
 				return (
 					<div data-chrome-plugins-group={origin} key={origin}>
-						<RowHeading>{t(GROUP_WORDS[origin])}</RowHeading>
+						<RowHeading>{origin === "amazme" ? "AmazMe" : t(GROUP_WORDS[origin])}</RowHeading>
 						{sourceRows.length === 0 ? null : (
 							<RowList data={{ "data-chrome-plugins-source-rows": origin }}>
 								{sourceRows.map((source) => (
@@ -748,12 +746,13 @@ const STATE_ORDER: Record<PluginEntryState["kind"], number> = {
 	shadowed: 4,
 };
 
-/** The groups in their order: the owner's plugins (from a folder, npm or git), then Earendil's. */
-const GROUPS = ["yours", "earendil"] as const;
+// Publisher is presentation only. Keep the original shipped origin for policy, switching and reserved names.
+const GROUPS = ["yours", "amazme", "earendil"] as const;
+const AMAZME_PLUGINS = new Set(["pi.artifacts", "pi.goal", "pi.rewind", "pi.swarm"]);
 
-/** A plugin's group by where it comes from: installed from npm or git is the owner's too. */
-function groupOf(origin: PluginOrigin): (typeof GROUPS)[number] {
-	return origin === "earendil" ? "earendil" : "yours";
+function groupOf({ origin, manifest }: Listed["row"]): (typeof GROUPS)[number] {
+	if (origin !== "earendil") return "yours";
+	return manifest && AMAZME_PLUGINS.has(manifest.name) ? "amazme" : "earendil";
 }
 
 /** Each group's heading. */
