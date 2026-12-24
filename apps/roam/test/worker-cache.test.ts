@@ -8,24 +8,24 @@ import { describe, it } from "node:test";
 import { warmWorkers } from "./worker-cache.ts";
 
 describe("warmWorkers", () => {
-	it("links only node to a folder of the run; one Pi's close leaves the other's cache", async (t) => {
+	it("links only workers to a folder of the run; one Pi's close leaves the other's cache", async (t) => {
 		const root = await mkdtemp(join(tmpdir(), "pi-roam-caches-"));
 		t.after(() => rm(root, { recursive: true, force: true }));
 		const a = join(root, "a");
 		const b = join(root, "b");
 		await Promise.all([warmWorkers(a), warmWorkers(b)]);
 		assert.notEqual(await realpath(a), await realpath(b));
-		const shared = await realpath(join(a, "node"));
+		const shared = await realpath(join(a, "workers"));
 		assert.equal(shared, join(await realpath(tmpdir()), "worker-cache"));
 		await rm(a, { recursive: true });
-		assert.equal(await realpath(join(b, "node")), shared);
+		assert.equal(await realpath(join(b, "workers")), shared);
 	});
 
 	it("never replaces an existing worker cache", async (t) => {
 		const cache = await mkdtemp(join(tmpdir(), "pi-roam-cache-"));
 		t.after(() => rm(cache, { recursive: true, force: true }));
-		await mkdir(join(cache, "node"));
+		await mkdir(join(cache, "workers"));
 		await assert.rejects(warmWorkers(cache), { code: "EEXIST" });
-		assert.equal(await realpath(join(cache, "node")), join(await realpath(cache), "node"));
+		assert.equal(await realpath(join(cache, "workers")), join(await realpath(cache), "workers"));
 	});
 });
