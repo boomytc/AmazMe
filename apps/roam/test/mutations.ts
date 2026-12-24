@@ -3781,6 +3781,13 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: ["test/plugin-sources/accepted-installs.test.ts"],
 	},
 	{
+		rule: "a kind's first set made in a rollout shows its failed builds on the Apply's record",
+		file: "src/applying.ts",
+		find: "...stepKinds.flatMap((kind) => (made.get(kind) ?? []).map(({ built }) => built)),",
+		replace: "",
+		tests: ["test/plugin-sources/accepted-installs.test.ts"],
+	},
+	{
 		rule: "an Apply's record keeps the installs it left",
 		file: "src/applying.ts",
 		find: "...(installs === undefined ? {} : { installs }),",
