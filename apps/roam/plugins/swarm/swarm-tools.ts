@@ -444,6 +444,26 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 				"Manage an explicitly requested swarm. start needs goal and workers [{name, task, role?, writes?, dependencies?, channel?, channels?, fork?, thread?, description?, title?, model?, context?, location?, workspace?}]. Lowercase slugs. Workers run concurrently and report automatically. add takes workers. kill and model take name. Only coordinator manages except channel list or self subscriptions. channel op create/list/archive/subscribe/unsubscribe uses channel, topic?, name?. workspace: inherit, worktree (parallel writers default), clone (isolated Git, alias branch). fork takes a current member name. overview takes highlights {result?,risk?,decision?,sources:[seq]} and/or layout {sections:[summary,progress,threads,team],compact,fields?:[result,risk,decision],focus?}. inspect with name, verify the worktree, merge with name and inspected head. cleanup, kill and finish only remove clean integrated trees. Never push.",
 			parameters: Manage,
 			structuredOutputSchema: unknown(),
+			// Preserve the operation independently of the script's output or truncated arguments.
+			subject: ({ action, workers }, outcome) => {
+				const status = outcome?.structuredOutput;
+				const run =
+					status && typeof status === "object" && !Array.isArray(status) && typeof status.id === "number"
+						? status.id
+						: 0;
+				const boardOnly =
+					["status", "overview", "channel", "title", "models", "inspect", "finish"].includes(action) ||
+					((action === "start" || action === "add") &&
+						!!workers?.every((w) => !writesFiles(w) && (!w.workspace || w.workspace === "inherit")));
+				const failed = !!(
+					status &&
+					typeof status === "object" &&
+					!Array.isArray(status) &&
+					Array.isArray(status.errors) &&
+					status.errors.length
+				);
+				return { action, run, boardOnly, failed };
+			},
 			execute: async (args, api, ctx) =>
 				answered(await serial(sources.harness.value!, () => manage(args, api, ctx))),
 		}),

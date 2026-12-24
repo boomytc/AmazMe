@@ -39,7 +39,8 @@ export const Step = obj({
 	evidence: opt(obj({ summary: str(), sources: arr(int()), files: arr(FileVersion), revision: int(), at: int() })),
 });
 export type Step = Static<typeof Step>;
-const Receipt = obj({ id: int(), tool: str(), summary: str(), ok: bool(), revision: int() });
+// Only a single, verified session operation can outlive a workspace revision. A mixed script cannot.
+const Receipt = obj({ id: int(), tool: str(), summary: str(), ok: bool(), revision: int(), operation: opt(str()) });
 export type Receipt = Static<typeof Receipt>;
 export const Goal = obj({
 	id: int(),
@@ -50,6 +51,12 @@ export const Goal = obj({
 	guided: bool(),
 	question: opt(str()),
 	clarified: opt(bool()),
+	// Only real, matching question deliveries. Retrieve their original outcomes on independent review.
+	replyEntries: opt(arr(int())),
+	// Inputs queued when an allowance expired. Only entries that actually land may steer a later resume.
+	pendingInputs: opt(arr(int())),
+	sessionSince: opt(int()),
+	canReplan: opt(bool()),
 	created: int(),
 	changed: int(),
 	runningSince: int(),

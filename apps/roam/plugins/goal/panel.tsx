@@ -384,6 +384,11 @@ function Summary({ goal: g, ...props }: SessionPartProps & { goal: Goal }) {
 					{g.amendments.map((a, i) => (
 						<p key={`${i}:${a}`}>{a}</p>
 					))}
+					{g.replyEntries?.map((id) => (
+						<div key={id}>
+							<EntryLink {...props} id={id} text={`${w.reply} #${id}`} />
+						</div>
+					))}
 				</details>
 			)}
 			<progress aria-label={w.progress} max={g.tasks.length || 1} value={count(g)} />
@@ -487,7 +492,7 @@ function Checklist({ goal: g, ...props }: SessionPartProps & { goal: Goal }) {
 					</summary>
 					{g.receipts.toReversed().map((r) => (
 						<button type="button" onClick={() => pick(r)} key={r.id}>
-							{r.ok ? "✓" : "!"} #{r.id} · {r.tool}
+							{r.ok ? "✓" : "!"} #{r.id} · {r.operation ?? r.tool}
 						</button>
 					))}
 				</details>
@@ -495,7 +500,7 @@ function Checklist({ goal: g, ...props }: SessionPartProps & { goal: Goal }) {
 			{source && (
 				<div className={css.proof} ref={proof}>
 					<b>
-						{source.tool} · #{source.id}
+						{source.operation ?? source.tool} · #{source.id}
 					</b>{" "}
 					<button type="button" onClick={() => pick(undefined)}>
 						{w.back}

@@ -1,27 +1,19 @@
 // The real worker and durable generation loop, with a scripted model and no provider credentials.
 
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { it, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { it } from "node:test";
 import type { FauxResponseFactory } from "@earendil-works/pi-ai";
-import { BACKGROUND_CONTEXT as ctx, Request, type RequestId, until, uuidv7 } from "@earendil-works/pi-roam/v1";
-import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
-import { OneThing } from "@earendil-works/pi-roam/v1/server";
-import {
-	ids,
-	owner,
-	ROOT_CONVERSATION,
-	TEST_MODEL_PROVIDER,
-	testHarness,
-	testServer,
-} from "@earendil-works/pi-roam/v1/testing";
+import { BACKGROUND_CONTEXT as ctx, Request, type RequestId, uuidv7 } from "@earendil-works/pi-roam/v1";
+import { owner, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
 import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { eventually } from "../../../test/until.ts";
+import { running } from "../contract.ts";
 import { Archive, Goals } from "../doc.ts";
 import { parse } from "../state.ts";
+import { setup } from "./fixture.ts";
 
 const say = (text: string) => fauxAssistantMessage([fauxText(text)]);
 const call = (action: string, extra: object = {}) =>
@@ -29,40 +21,6 @@ const call = (action: string, extra: object = {}) =>
 const plan = call("plan", { tasks: [{ title: "Name", check: "Contains sunset" }] });
 const record = call("record", { task: 1, summary: "sunset" });
 const submit = call("submit");
-async function setup(t: TestContext, extra: string[] = []) {
-	const server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, ctx);
-	await mkdir(join(server.home, ".git"));
-	const one = await server.host.get(OneThing, { kind: ThisDevice.name }, ctx);
-	const machine = (await until(one.thing, (v) => v !== "", ctx)) as MachineId;
-	one.release();
-	const plugins = ["goal", "prompt", "mentions", "environments", ...extra].map((name) =>
-		fileURLToPath(new URL(`../../${name}/`, import.meta.url)),
-	);
-	const h = await testHarness(
-		server,
-		{ plugins, location: { machine, folder: ids.folder(server.home) }, settings: "agent thing" },
-		ctx,
-	);
-	t.after(async () => {
-		try {
-			await h.close(ctx);
-		} finally {
-			await server.close(ctx);
-		}
-	});
-	const { person } = await owner(server, ctx);
-	async function send(text: string, requestId = uuidv7()) {
-		const open = await h.harness(ctx);
-		return open.submit(undefined, { text, author: { kind: "person", name: "Tester", person }, requestId }, ctx);
-	}
-	async function read() {
-		const { durable } = await h.harness(ctx);
-		await durable.waitForIdle(ctx);
-		const root = await durable.root(ctx);
-		return (await durable.snapshot(Goals, root.id, ctx))!;
-	}
-	return { h, send, read, server };
-}
 it("rejects a premature answer, reviews in isolation, repairs a gap and persists completion", async (t) => {
 	const { h, send, read } = await setup(t);
 	h.respond([
@@ -267,20 +225,35 @@ it("a queued steer supersedes a positive review, and idle chat never rearms the 
 	assert.equal((await read()).current?.phase, "blocked");
 });
 it("waits on an actual Grill Me question and picks up a delivered answer after restart", async (t) => {
-	const { h, send, read, server } = await setup(t);
+	const { h, send, read, server } = await setup(t, ["swarm", "subagents"]);
 	const tool = fauxToolCall("codemode", {
 		code: 'return await tools.pi__things__workspace__ask({question:"Which theme?", choices:["sunset","rain"],why:"Choose a theme",interview:true})',
 	});
 	h.respond([
+		say("Already asked in chat."),
+		call("wait", { summary: "Waiting for a nonexistent question" }),
+		fauxAssistantMessage(
+			[
+				fauxToolCall("codemode", {
+					code: 'return await tools.pi__subagents__tools__swarm({action:"start",goal:"too early",workers:[{name:"alpha",role:"reviewer",task:"no"}]})',
+				}),
+			],
+			{ stopReason: "toolUse" },
+		),
 		(req) => {
+			assert.match(JSON.stringify(req.messages), /No interview card is pending/);
+			assert.match(JSON.stringify(req.messages), /Complete the interview/);
 			assert.match(JSON.stringify(req.messages), /Ask exactly one short question/);
 			return fauxAssistantMessage([tool], { stopReason: "toolUse" });
 		},
 	]);
-	await send("/goal --guided --review quick Choose a theme");
+	await send("/goal --guided --review strict Choose a theme");
 	const pending = (await read()).current!;
 	assert.equal(pending.phase, "waiting", JSON.stringify(pending));
-	const request = JSON.parse(pending.receipts[0]!.summary.match(/\{[\s\S]*\}/)![0]).request as RequestId;
+	assert.equal(pending.team, undefined);
+	assert.equal(pending.turns, 4);
+	assert.equal(pending.receipts.at(-1)?.operation, "interview");
+	const request = pending.question as RequestId;
 	const by = await owner(server, ctx);
 	const answer = { text: "sunset" };
 	await server.host.root(
@@ -292,26 +265,40 @@ it("waits on an actual Grill Me question and picks up a delivered answer after r
 		{ principal: by },
 	);
 	await h.restart(ctx);
-	h.respond([plan, record, submit, say("sunset")]);
+	h.respond([
+		plan,
+		record,
+		submit,
+		say("sunset"),
+		(req) => {
+			const data = req.messages[1];
+			assert.ok(data?.role === "user" && typeof data.content === "string");
+			assert.partialDeepStrictEqual(JSON.parse(data.content).interviews, [{ request, status: "resolved", answer }]);
+			return say('{"pass":true,"reason":"Confirmed choice checked"}');
+		},
+	]);
 	const delivery = await h.deliver(
 		{ kind: "settled", conversation: ROOT_CONVERSATION, request, toolCall: tool.id, status: "resolved", answer },
 		ctx,
 	);
 	assert.equal(delivery.kind, "delivered");
-	assert.equal((await read()).current?.phase, "complete");
+	const result = (await read()).current!;
+	assert.equal(result.phase, "complete", JSON.stringify(result));
+	assert.deepEqual(result.replyEntries, [Number(delivery.entry)]);
 });
+
+const swarm = (args: object) =>
+	fauxAssistantMessage(
+		[
+			fauxToolCall("codemode", {
+				code: `return await tools.pi__subagents__tools__swarm(${JSON.stringify(args)})`,
+			}),
+		],
+		{ stopReason: "toolUse" },
+	);
 
 it("parks on Swarm delivery, joins the result, closes the board and verifies the parent separately", async (t) => {
 	const { h, send, read } = await setup(t, ["subagents", "swarm"]);
-	const swarm = (args: object) =>
-		fauxAssistantMessage(
-			[
-				fauxToolCall("codemode", {
-					code: `return await tools.pi__subagents__tools__swarm(${JSON.stringify(args)})`,
-				}),
-			],
-			{ stopReason: "toolUse" },
-		);
 	const release = Promise.withResolvers<void>();
 	const open = await h.harness(ctx);
 	const root = await open.durable.root(ctx);
@@ -339,10 +326,32 @@ it("parks on Swarm delivery, joins the result, closes the board and verifies the
 			delivery = last;
 			return swarm({ action: "finish", summary: "alpha picked sunset" });
 		}
-		if (turns === 5) return record;
-		if (turns === 6) return submit;
-		if (turns === 7) return say("sunset");
-		if (turns === 8) return say('{"pass":true,"reason":"checked"}');
+		if (turns === 5 || turns === 9) {
+			const g = (await open.durable.snapshot(Goals, root.id, ctx))!.current!;
+			assert.equal(g.revision, turns === 5 ? 1 : 2);
+			const ids = g.receipts.map((r) => r.id);
+			const progress = req.messages.findLast((m) => m.role === "system" && m.sections?.goal_progress);
+			assert.ok(progress?.role === "system" && progress.sections?.goal_progress);
+			assert.deepEqual(
+				JSON.parse(progress.sections.goal_progress.match(/\{[\s\S]*\}/)![0]).sources.map(
+					(r: { id: number }) => r.id,
+				),
+				ids,
+			);
+			return call("record", { task: 1, summary: "alpha's report and closure", sources: ids });
+		}
+		if (turns === 6 || turns === 10) return submit;
+		if (turns === 7 || turns === 11) return say(turns === 7 ? "wrong" : "sunset");
+		if (turns === 8 || turns === 12) {
+			const evidence = req.messages[1];
+			assert.ok(evidence?.role === "user" && typeof evidence.content === "string");
+			const team = JSON.parse(evidence.content).swarm;
+			assert.equal(team.run, 1);
+			assert.equal(team.reports[0]?.agent, "alpha");
+			assert.match(team.reports[0]?.text, /report 731/);
+			if (turns === 8) return say('{"pass":false,"reason":"Use the member result"}');
+			return say('{"pass":true,"reason":"checked"}');
+		}
 		return call("block", { summary: "unexpected turn" });
 	};
 	h.respond(Array.from({ length: 14 }, () => step));
@@ -358,13 +367,32 @@ it("parks on Swarm delivery, joins the result, closes the board and verifies the
 		release.resolve();
 	}
 	// Idle ignores background carriers. Wait for the member's delivery and the resulting main conversation run.
-	const done = (await eventually(read, (b) => b.current?.phase === "complete" || b.current?.phase === "blocked"))
-		.current!;
+	const done = (await eventually(read, (b) => !!b.current && !running(b.current))).current!;
 	assert.equal(done.phase, "complete", JSON.stringify(done));
 	assert.match(delivery, /sunset \(report 731\)/);
 	assert.equal(done.reviewed, "checked");
-	assert.equal(turns, 8);
+	assert.equal(done.revision, 2);
+	assert.deepEqual(
+		done.receipts.map((r) => r.operation),
+		["swarm.start", "swarm.finish"],
+	);
+	assert.equal(turns, 12);
 	assert.deepEqual(h.errors, []);
+	// The prior closed board must never count as a second goal's collaboration.
+	h.respond([
+		plan,
+		record,
+		submit,
+		say("pretend team completed"),
+		(req) => {
+			assert.match(JSON.stringify(req.messages.at(-1)), /Start the requested Swarm/);
+			return call("block", { summary: "no new member" });
+		},
+	]);
+	await send("/goal --review quick -- /swarm another task");
+	const again = (await read()).current!;
+	assert.equal(again.phase, "blocked");
+	assert.equal(again.team, undefined);
 });
 it("pause is immediate, edits invalidate checks, stale controls fail and prompts survive a handoff", async (t) => {
 	const { h, send, read } = await setup(t, ["context"]);
@@ -490,4 +518,168 @@ it("a single read-only result satisfies standard review without another model ca
 	assert.equal(result.phase, "complete", JSON.stringify(result));
 	assert.equal(result.reviewed, undefined);
 	assert.equal(extra, false);
+});
+
+it("allows one plan repair after rejection, preserving original requirements and mandatory re-review across a limit", async (t) => {
+	const { h, send, read } = await setup(t);
+	const revised = call("plan", {
+		tasks: [
+			{ title: "Name", check: "Contains sunset" },
+			{ title: "Color", check: "Contains red" },
+		],
+	});
+	h.respond([plan, record, submit, say("sunset"), say('{"pass":false,"reason":"Missing color"}')]);
+	await send("/goal Name a sunset and color --review strict --rounds 4");
+	const blocked = (await read()).current!;
+	assert.equal(blocked.phase, "limited");
+	assert.equal(blocked.canReplan, true);
+	await h.restart(ctx);
+	h.respond([
+		revised,
+		plan,
+		record,
+		call("record", { task: 2, summary: "red" }),
+		submit,
+		say("red sunset"),
+		(req) => {
+			assert.match(JSON.stringify(req.messages), /Name a sunset and color/);
+			return say('{"pass":true,"reason":"Both checked"}');
+		},
+	]);
+	await send("/goal resume --rounds 14");
+	const done = (await read()).current!;
+	assert.equal(done.phase, "complete");
+	assert.equal(done.tasks.length, 2);
+	assert.equal(done.reviewed, "Both checked");
+	assert.equal(done.canReplan, undefined);
+	assert.equal(h.results().filter((r) => r.isError).length, 1);
+});
+
+it("does not charge a queued correction to a goal that exhausted its final round during review", async (t) => {
+	const { h, send, read } = await setup(t);
+	let activeAfter: boolean | undefined;
+	h.respond([
+		plan,
+		record,
+		submit,
+		say("sunset"),
+		async () => {
+			await send("Wait, consider another detail");
+			return say('{"pass":true,"reason":"obsolete approval"}');
+		},
+		(req) => {
+			activeAfter = req.messages.findLast((m) => m.role === "system")?.sections?.goal !== null;
+			return say("I heard the correction");
+		},
+	]);
+	await send("/goal Name a sunset --review strict --rounds 4");
+	const result = (await read()).current!;
+	assert.equal(result.phase, "limited");
+	assert.equal(result.turns, 4);
+	assert.equal(result.reviewed, undefined);
+	assert.equal(activeAfter, false);
+	h.respond([say("ok")]);
+	await send("An unrelated conversation while paused");
+	await read();
+	await h.restart(ctx);
+	h.respond([record, submit, say("sunset"), say('{"pass":true,"reason":"updated"}')]);
+	await send("/goal resume --rounds 12");
+	const resumed = (await read()).current!;
+	assert.deepEqual(resumed.amendments, ["Wait, consider another detail"]);
+	assert.equal(resumed.phase, "complete");
+});
+
+it("protects against reciting an earlier read after an actual write", async (t) => {
+	const { h, send, read, server } = await setup(t, ["tools"]);
+	await writeFile(join(server.home, "theme.txt"), "sunset");
+	const open = await h.harness(ctx);
+	const root = await open.durable.root(ctx);
+	const readProof = async () => {
+		const g = (await open.durable.snapshot(Goals, root.id, ctx))!.current!;
+		return call("record", { task: 1, summary: "old value", sources: [g.receipts[0]!.id] });
+	};
+	h.respond([
+		plan,
+		fauxAssistantMessage([fauxToolCall("read", { path: "theme.txt" })], { stopReason: "toolUse" }),
+		readProof,
+		fauxAssistantMessage([fauxToolCall("write", { path: "theme.txt", content: "rain" })], { stopReason: "toolUse" }),
+		readProof,
+		call("block", { summary: "Need another read" }),
+	]);
+	await send("/goal read then update --review quick");
+	const result = (await read()).current!;
+	assert.equal(result.phase, "blocked");
+	assert.equal(result.revision, 2);
+	assert.equal(result.current, 1);
+	assert.deepEqual(
+		result.receipts.map((r) => [r.tool, r.ok]),
+		[
+			["read", true],
+			["write", true],
+		],
+	);
+	assert.ok(h.results().some((r) => r.isError && r.text.includes("obsolete receipt")));
+});
+
+it("reaches the round limit instead of rearming a goal on a late member report", async (t) => {
+	const { h, send, read } = await setup(t, ["subagents", "swarm"]);
+	const release = Promise.withResolvers<void>();
+	const open = await h.harness(ctx);
+	const root = await open.durable.root(ctx);
+	let turns = 0,
+		offered = false;
+	const step: FauxResponseFactory = async (req) => {
+		const last = JSON.stringify(req.messages.findLast((m) => m.role === "user"));
+		if (last.includes("you are @alpha")) {
+			await release.promise;
+			return say("[done] member result 9801");
+		}
+		turns++;
+		if (turns === 1) return plan;
+		if (turns === 2)
+			return swarm({
+				action: "start",
+				goal: "name",
+				workers: [{ name: "alpha", task: "choose a name", role: "reviewer" }],
+			});
+		if (turns === 3) return say("Working");
+		const section = req.messages.findLast((m) => m.role === "system" && m.sections?.goal !== undefined);
+		offered = section?.role !== "system" || section.sections?.goal !== null;
+		return say("Report received.");
+	};
+	h.respond(Array.from({ length: 6 }, () => step));
+	await send("/goal /swarm Name --rounds 3");
+	try {
+		const initial = await eventually(
+			() => open.durable.snapshot(Goals, root.id, ctx),
+			(b) => b?.current?.phase === "limited" || b?.current?.phase === "waiting",
+		);
+		assert.equal(initial?.current?.phase, "limited");
+	} finally {
+		release.resolve();
+	}
+	const result = (await eventually(read, () => turns >= 4)).current!;
+	assert.equal(offered, false);
+	assert.equal(result.phase, "limited");
+	assert.equal(result.turns, 3);
+});
+
+it("the live fixture permits sandbox arithmetic but refuses a nested writer before dispatch", async (t) => {
+	const { send, h, read } = await setup(t, ["swarm", "subagents"], true);
+	h.respond([
+		fauxAssistantMessage([fauxToolCall("codemode", { code: "return 37*13" })], { stopReason: "toolUse" }),
+		swarm({
+			action: "start",
+			goal: "fixture guard",
+			workers: [{ name: "alpha", role: "implementer", task: "do nothing", writes: true }],
+		}),
+		call("block", { summary: "end fixture" }),
+	]);
+	await send("/goal /swarm check the test policy");
+	const item = (await read()).current!;
+	assert.equal(item.team, undefined);
+	assert.equal(item.receipts[0]?.ok, true);
+	assert.match(item.receipts[0]!.summary, /481/);
+	assert.equal(item.receipts[1]?.ok, false);
+	assert.match(item.receipts[1]!.summary, /Blocked by the live goal fixture/);
 });

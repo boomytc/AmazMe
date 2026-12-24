@@ -8,7 +8,7 @@ import { AgentExtensions, SubagentRuntime } from "@earendil-works/pi-roam/v1/wor
 import { swarmInstructions } from "./instructions.ts";
 import { swarmPlugin } from "./plugin.ts";
 import { SwarmResult } from "./swarm.ts";
-import { currentMember, type Dispatch, recordResult, SwarmDoc } from "./swarm-doc.ts";
+import { currentMember, type Dispatch, recordResult, SwarmArchive, SwarmDoc } from "./swarm-doc.ts";
 import { deliverResult, monitor, serveSwarm } from "./swarm-runtime.ts";
 import { swarmTools } from "./swarm-tools.ts";
 
@@ -27,19 +27,26 @@ export default defineFacet((host, self) => {
 	self.contribute(RunDependencies, [
 		{
 			name: swarmPlugin.name,
-			async read(tx, id) {
-				const b = (await tx.doc(SwarmDoc)).current;
+			async read(tx, id, run) {
+				const current = (await tx.doc(SwarmDoc)).current;
+				const b =
+					run === undefined || current?.id === run
+						? current
+						: (await tx.doc(SwarmArchive)).runs.find((r) => r.id === run);
 				if (!b || b.coordinator !== conversationKey(id)) return;
+				if (b.phase === "finished") {
+					const reports = b.members.flatMap((m) => {
+						const post = b.posts.findLast((p) => p.kind === "result" && p.agent === m.name);
+						return post?.state === "done" && m.state === "done"
+							? [{ agent: m.name, seq: post.seq, text: post.text.slice(0, 1200) }]
+							: [];
+					});
+					return { run: b.id, state: "finished", reports };
+				}
 				return {
 					run: b.id,
 					state:
-						b.phase === "finished"
-							? "finished"
-							: b.phase !== "live"
-								? "paused"
-								: b.members.some((m) => m.state === "working")
-									? "working"
-									: "ready",
+						b.phase !== "live" ? "paused" : b.members.some((m) => m.state === "working") ? "working" : "ready",
 				};
 			},
 		},

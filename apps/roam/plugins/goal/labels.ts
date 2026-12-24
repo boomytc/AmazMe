@@ -1,6 +1,7 @@
 // Goal labels use the workspace locale, independent of the model's response language.
 import { useMessages } from "@earendil-works/pi-roam/v1/web";
 import { goalPlugin } from "./plugin.ts";
+import { missingInterview } from "./state.ts";
 
 const title = {
 	goalTitle: "Goal",
@@ -87,6 +88,10 @@ const en = {
 	answer: "View final answer",
 	original: "View in conversation",
 	directions: "Additional instructions",
+	reply: "Interview reply",
+	askAgain: "No open interview. Send a question to continue.",
+	needTeam: "Start the requested Swarm and wait for a member report.",
+	emptyTeam: "The requested Swarm produced no completed member reports.",
 	waitingAgents: "Waiting for agents",
 	noWait: "No active dependency can resume this goal",
 	noAnswer: "Interview ended without an answer",
@@ -170,6 +175,10 @@ const zh: typeof en = {
 	answer: "查看最终答复",
 	original: "在对话中查看",
 	directions: "补充要求",
+	reply: "访谈答复",
+	askAgain: "尚未创建访谈卡，需要先提问。",
+	needTeam: "需要启动指定的 Swarm 并取得成员报告。",
+	emptyTeam: "Swarm 尚未交付已完成的成员报告。",
 	waitingAgents: "等待智能体返回结果",
 	noWait: "没有可唤醒当前目标的任务",
 	noAnswer: "访谈结束，未收到回答",
@@ -202,6 +211,9 @@ export function describe(w: typeof en, value: string) {
 		"Ready for review": w.ready,
 		"Waiting for your answer": w.waitingUser,
 		"Waiting for Swarm": w.waitingTeam,
+		[missingInterview]: w.askAgain,
+		"Start the requested Swarm and obtain a member report before submitting.": w.needTeam,
+		"The requested Swarm produced no completed member reports.": w.emptyTeam,
 		"Waiting for agents": w.waitingAgents,
 		"Additional instructions": w.directions,
 		"Interview ended without an answer": w.noAnswer,

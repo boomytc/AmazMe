@@ -5,7 +5,7 @@ import { type FileVersion, PlanItem, pending, running, valid } from "./contract.
 import { directions, Goals } from "./doc.ts";
 import { fingerprint } from "./evidence.ts";
 import { TOOL } from "./plugin.ts";
-import { gap, transition } from "./state.ts";
+import { gap, missingInterview, sourcesFor, transition, usable } from "./state.ts";
 export const update = defineTool({
 	name: TOOL,
 	scope: "main",
@@ -40,20 +40,20 @@ export const update = defineTool({
 			const now = api.now();
 			await directions(tx, id, g, now);
 			if (g.hold && action !== "status") throw invalid("args", "Wait for the pending decision");
-			if (action === "plan" && g.guided && !g.clarified)
-				throw invalid("args", "Get a reply to an interview question first");
+			if (g.guided && !g.clarified && !g.question && action !== "status" && action !== "block")
+				throw invalid("args", missingInterview);
 			if (g.question && action !== "status" && action !== "wait" && action !== "block")
 				throw invalid("args", "Wait for the answer first");
 			if (action !== "status" && g.lastCall !== api.taskId) {
 				if (action === "plan") {
-					if (g.tasks.length)
-						throw invalid("args", "Plan already set. Use record; only the user can replace a goal.");
+					if (g.tasks.length && !g.canReplan) throw invalid("args", "Plan already set. Use record.");
 					if (
 						!tasks?.length ||
 						tasks.length > 48 ||
 						tasks.some((t, i) => !t.title.trim() || !t.check.trim() || (t.parent ?? 0) > i)
 					)
 						throw invalid("args", "Plan needs 1–48 acceptance checks. A parent must precede its child.");
+					delete g.canReplan;
 					g.tasks = tasks;
 					g.guided = false;
 					g.current = 1;
@@ -65,13 +65,17 @@ export const update = defineTool({
 					if (g.policy.ordered && pending(g) !== task)
 						throw invalid("args", `Verify the next ordered step first: ${pending(g)}`);
 					for (const seq of sources)
-						if (!g.receipts.some((r) => r.id === seq && r.ok && r.revision === g.revision))
-							throw invalid("args", `Invalid, failed or obsolete receipt #${seq}`);
+						if (!g.receipts.some((r) => r.id === seq && usable(g, r)))
+							throw invalid(
+								"args",
+								`Invalid, failed or obsolete receipt #${seq}. Use goal_progress.sources IDs only. For proof=answer, summarize the confirmed choice without sources.`,
+							);
 					const row = g.tasks[task - 1]!;
 					if (row.proof === "result" && !sources.length)
 						throw invalid("args", "This check requires a successful tool receipt");
 					if (row.proof === "file" && !versions.length)
 						throw invalid("args", "This check requires a file version");
+					delete g.canReplan;
 					if (!valid(g, row)) g.advanced = true;
 					row.evidence = {
 						summary,
@@ -100,7 +104,7 @@ export const update = defineTool({
 				next: g.current,
 				revision: g.revision,
 				checks: g.tasks.map((s, i) => [i + 1, s.check, valid(g, s)]),
-				receipts: g.receipts.slice(-10).map((r) => [r.id, r.tool, r.ok, r.revision]),
+				sources: sourcesFor(g),
 				instruction: g.submitted ? "Give the final answer now." : g.note,
 			});
 		}, ctx);

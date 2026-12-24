@@ -8,6 +8,7 @@ import {
 	type EntryId,
 	InboxDoc,
 	LiveDoc,
+	type SubmissionId,
 	type Tx,
 	UsageDoc,
 } from "@earendil-works/pi-roam/v1/worker";
@@ -44,13 +45,22 @@ export async function usage(tx: Tx, id: ConversationId) {
 	);
 }
 
-export async function queued(tx: Tx, id: ConversationId) {
-	return (await tx.doc(InboxDoc, id)).items.some((row) => row.mode !== "write");
+export async function queuedInputs(tx: Tx, id: ConversationId) {
+	return (await tx.doc(InboxDoc, id)).items.flatMap((row) => (row.mode !== "write" ? [row.id] : []));
 }
 
 // Keep the user's corrections, not related prompt expansions, through a compaction. An input still queued
 // might be withdrawn. Only placed messages and delivered question answers are authoritative.
-export async function directions(tx: Tx, conversationId: ConversationId, g: Goal, now: number, replyOnly = false) {
+export async function directions(tx: Tx, conversationId: ConversationId, g: Goal, now: number, resuming = false) {
+	const pending = new Set<EntryId>();
+	if (resuming) {
+		for (const id of g.pendingInputs ?? []) {
+			const placed = await tx.submission(id as SubmissionId);
+			if (placed?.entry && placed.type === "input") pending.add(placed.entry);
+		}
+		delete g.pendingInputs;
+		if (!pending.size && !g.question) return;
+	}
 	const through = await tx.latestEntryId(conversationId);
 	if (!through || through <= g.through) return;
 	const query = {
@@ -72,6 +82,7 @@ export async function directions(tx: Tx, conversationId: ConversationId, g: Goal
 				if (!row || typeof row !== "object" || Array.isArray(row) || !g.question || row.request !== g.question)
 					continue;
 				delete g.question;
+				g.replyEntries = [...(g.replyEntries ?? []).slice(-15), entry.id];
 				const answer = row.answer;
 				if (row.status !== "resolved") {
 					g.hold = "blocked";
@@ -82,7 +93,7 @@ export async function directions(tx: Tx, conversationId: ConversationId, g: Goal
 					answer && typeof answer === "object" && !Array.isArray(answer) && typeof answer.text === "string"
 						? (answer.skipped ? "Skipped: " : "") + answer.text
 						: g.note;
-			} else if (!replyOnly && inputAuthor(entry)?.kind === "person") {
+			} else if ((!resuming || pending.delete(entry.id)) && inputAuthor(entry)?.kind === "person") {
 				note =
 					typeof m.content === "string"
 						? m.content
@@ -98,7 +109,7 @@ export async function directions(tx: Tx, conversationId: ConversationId, g: Goal
 				if (g.amendments.length > 16) g.amendments.shift();
 			}
 		}
-	} while (cursor && (!replyOnly || g.question));
+	} while (cursor && (!resuming || g.question || pending.size > 0));
 	g.through = through;
 }
 
@@ -134,7 +145,7 @@ export const command: PersonCommand = {
 			const current = book.current;
 			const action = cmd.action;
 			const live = await tx.doc(LiveDoc, id);
-			const busy = !!live.run || (await queued(tx, id));
+			const busy = !!live.run || (await queuedInputs(tx, id)).length > 0;
 			if (cmd.expected !== undefined && current?.id !== cmd.expected)
 				throw invalid("args", "Goal changed. Refresh the panel.");
 			const notify = () =>
@@ -192,7 +203,7 @@ export const command: PersonCommand = {
 				book.current = create(book.next++, cmd, book.defaults, total, now);
 			} else {
 				if (!current) throw invalid("args", "No focused goal");
-				if (current.question) await directions(tx, id, current, now, true);
+				if (current.question || current.pendingInputs?.length) await directions(tx, id, current, now, true);
 				current.baseline = total;
 				revise(current, cmd, now);
 			}

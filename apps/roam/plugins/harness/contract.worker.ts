@@ -338,12 +338,15 @@ export type OpenHarness = {
 export const SessionHarness = harnessPlugin.registry<OpenHarness, OpenHarness | undefined>("session", { version: 1 });
 
 /** Work whose results are delivered to the calling conversation. Delivery, not polling, wakes it. */
+export type RunStatus = {
+	run: number;
+	state: "working" | "ready" | "paused" | "finished";
+	/** Final reports from the agents themselves, distinct from the coordinator's summary. */
+	reports?: readonly { agent: string; seq: number; text: string }[];
+};
 export type RunDependency = {
 	name: string;
-	read(
-		tx: Tx,
-		id: ConversationId,
-	): Promise<{ run: number; state: "working" | "ready" | "paused" | "finished" } | undefined>;
+	read(tx: Tx, id: ConversationId, run?: number): Promise<RunStatus | undefined>;
 };
 export const RunDependencies = harnessPlugin.registry<
 	readonly RunDependency[],

@@ -8,6 +8,7 @@ import {
 	type Phase,
 	type Policy,
 	pending,
+	type Receipt,
 	running,
 	valid,
 } from "./contract.ts";
@@ -34,7 +35,9 @@ export function transition(g: Goal, phase: Phase, note: string, now: number) {
 	}
 	event(g, note || phase, now);
 }
-export function invalidate(g: Goal, why: string, at: number) {
+export function invalidate(g: Goal, why: string, at: number, keepSession = false) {
+	if (keepSession) g.sessionSince ??= g.revision;
+	else delete g.sessionSince;
 	g.revision++;
 	g.submitted = false;
 	delete g.reviewed;
@@ -59,9 +62,22 @@ export function limit(g: Goal, now: number) {
 	);
 	return true;
 }
+export function usable(g: Goal, r: Receipt) {
+	return r.ok && (r.revision === g.revision || (!!r.operation && r.revision >= (g.sessionSince ?? g.revision)));
+}
+export function sourcesFor(g: Goal) {
+	return g.receipts
+		.filter((r) => usable(g, r))
+		.slice(-12)
+		.map((r) => ({ id: r.id, tool: r.operation ?? r.tool, excerpt: r.summary.slice(0, 120) }));
+}
+
+export const missingInterview =
+	"No interview card is pending and no choice has been confirmed. Text is not a tool call. Call codemode now with code: return await tools.pi__things__workspace__ask({question, choices, why, interview:true}). Supply concrete values. Leave skipped decisions open. Do not call goal_update wait.";
+
 export function gap(g: Goal): string | undefined {
-	if (g.question || (g.guided && !g.clarified))
-		return "Ask a single interview question and wait for the person to reply.";
+	if (g.question) return "Wait for the interview reply.";
+	if (g.guided && !g.clarified) return missingInterview;
 	if (!g.tasks.length) return "Define acceptance criteria with goal_update plan.";
 	const next = pending(g);
 	if (next) return `Missing current evidence for #${next}: ${g.tasks[next - 1]!.check}`;
@@ -185,6 +201,8 @@ export function revise(g: Goal, c: Command, now: number) {
 			g.guided = c.guided;
 			delete g.question;
 			delete g.clarified;
+			delete g.replyEntries;
+			delete g.canReplan;
 			delete g.team;
 			invalidate(g, "Objective revised", now);
 		} else if (!ordered && g.policy.ordered && g.tasks.some((t) => valid(g, t))) invalidate(g, "Order changed", now);
@@ -193,7 +211,7 @@ export function revise(g: Goal, c: Command, now: number) {
 			if (g.amendments.length > 16) g.amendments.shift();
 			invalidate(g, "Additional instructions", now);
 		}
-		g.forceReview = c.action === "verify";
+		g.forceReview = c.action === "verify" || (c.action === "resume" && !c.policy.review && !!g.forceReview);
 		delete g.reviewed;
 		g.rejections = 0;
 		g.stalled = 0;
