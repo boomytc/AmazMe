@@ -91,6 +91,9 @@ export const Book = obj({
 	panel: opt(obj({ id: str(), tab: oneOf("overview", "history", "settings", "edit") })),
 });
 export type Book = Static<typeof Book>;
+export const missingInterview =
+	"No interview card is pending and no choice has been confirmed. Text is not a tool call. Call codemode now with code: return await tools.pi__things__workspace__ask({question, choices, why, interview:true}). Supply concrete values. Leave skipped decisions open. Do not call goal_update wait.";
+
 export const GoalNotice = goalPlugin.entry<{ id: number; command: string }>("notice");
 export const GoalSession = goalPlugin.remote("goals", {
 	version: 1,

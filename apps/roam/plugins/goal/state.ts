@@ -5,6 +5,7 @@ import {
 	closed,
 	defaults,
 	type Goal,
+	missingInterview,
 	type Phase,
 	type Policy,
 	pending,
@@ -71,9 +72,6 @@ export function sourcesFor(g: Goal) {
 		.slice(-12)
 		.map((r) => ({ id: r.id, tool: r.operation ?? r.tool, excerpt: r.summary.slice(0, 120) }));
 }
-
-export const missingInterview =
-	"No interview card is pending and no choice has been confirmed. Text is not a tool call. Call codemode now with code: return await tools.pi__things__workspace__ask({question, choices, why, interview:true}). Supply concrete values. Leave skipped decisions open. Do not call goal_update wait.";
 
 export function gap(g: Goal): string | undefined {
 	if (g.question) return "Wait for the interview reply.";

@@ -1,7 +1,7 @@
 // Goal labels use the workspace locale, independent of the model's response language.
 import { useMessages } from "@earendil-works/pi-roam/v1/web";
+import { missingInterview } from "./contract.ts";
 import { goalPlugin } from "./plugin.ts";
-import { missingInterview } from "./state.ts";
 
 const title = {
 	goalTitle: "Goal",

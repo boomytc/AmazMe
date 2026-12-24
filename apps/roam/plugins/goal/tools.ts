@@ -1,11 +1,11 @@
 // A model can supply a plan, evidence and a completion candidate. Only the reviewer can close a goal.
 import { arr, int, invalid, obj, oneOf, opt, str } from "@earendil-works/pi-roam/v1";
 import { defineTool } from "@earendil-works/pi-roam/v1/worker/harness";
-import { type FileVersion, PlanItem, pending, running, valid } from "./contract.ts";
+import { type FileVersion, missingInterview, PlanItem, pending, running, valid } from "./contract.ts";
 import { directions, Goals } from "./doc.ts";
 import { fingerprint } from "./evidence.ts";
 import { TOOL } from "./plugin.ts";
-import { gap, missingInterview, sourcesFor, transition, usable } from "./state.ts";
+import { gap, sourcesFor, transition, usable } from "./state.ts";
 export const update = defineTool({
 	name: TOOL,
 	scope: "main",
