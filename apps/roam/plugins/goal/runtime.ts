@@ -34,6 +34,11 @@ type Check = { goal: number; results?: number[] };
 type Decision = YieldDecision & { terminate?: true };
 type Runtime = TaskRuntime<Check, { phase: "check" }, Decision, object>;
 
+// A mention in prose must not activate the workflow or require a board at completion.
+function requestsSwarm(g: Goal) {
+	return !g.guided && /^\/swarm(?:\s|$)/.test(g.objective);
+}
+
 function brief(g: Goal, services: Services) {
 	return [
 		"Active /goal #" +
@@ -43,9 +48,9 @@ function brief(g: Goal, services: Services) {
 		g.guided
 			? `Clarify the acceptance criteria before planning or delegating. Only an actual interview tool receipt counts. Check the latest Question status update before asking again. After a resolved answer that settles the requirements, call goal_update plan. ${services.skill("grill-me") ?? "Use the workspace ask tool (interview:true) and wait for the answer."}`
 			: "If blocked on a user decision, ask one question via the workspace ask tool (interview:true) and wait. Otherwise make progress without waiting for confirmation.",
-		!g.guided && /(?:^|\s)\/swarm\b/.test(g.objective)
+		requestsSwarm(g)
 			? services.skill("swarm")
-			: "Only start a team if explicitly requested. Wait for delegated results, integrate and finish the board before final verification.",
+			: "Only start a Swarm board if explicitly requested. If you delegate, integrate the results and finish any active board before final verification.",
 		"Call goal_update directly. After any necessary clarification, plan once with tasks [{title,check,proof,parent?}], covering EVERY deliverable. Set proof=result for tests and commands, file for file deliverables, answer for prose. Group related checks after the last write. Then do the work. Use action record with task (1-based), summary (specific evidence), sources (only the id fields of goal_progress.sources, never board sequence numbers, task IDs or request IDs; omit for proof=answer and confirmed choices) and files (relative paths to verify). Never invent receipts. Use fresh proof after edits. When ALL pass call submit then give the actual final answer. Use action block with summary if stuck. Use wait only when a dependency will wake you.",
 		g.policy.ordered ? "Complete checks in strict numbered order." : "Checks may be done in any order.",
 		JSON.stringify({
@@ -78,6 +83,7 @@ async function active(api: HookApi, ctx: Context) {
 	return g && running(g) ? g : undefined;
 }
 
+const spawnTool = `${SUBAGENTS_NAMESPACE}__spawn`;
 const swarmTool = `${SUBAGENTS_NAMESPACE}__swarm`;
 const askTool = agentTool(Workspace.name, "ask");
 const reads = new Set(["read", "ls", "grep", "find", "history", "handoff"]);
@@ -186,7 +192,7 @@ async function dependency(tx: Tx, rt: Runtime, g: Goal, services: Services): Pro
 	}
 	if (waiting) return { state: "waiting" };
 	// A leading /swarm requests real delegation. A mention in prose, or an old closed board, proves nothing.
-	const required = /^\/swarm(?:\s|$)/.test(g.objective) && !g.guided;
+	const required = requestsSwarm(g);
 	if (!g.team)
 		return required
 			? { state: "missing", reason: "Start the requested Swarm and obtain a member report before submitting." }
@@ -488,7 +494,8 @@ export function extension(services: Services) {
 		hooks: [
 			hook(ToolTask, {
 				async beforeTool(call, api, ctx) {
-					if (call.name !== swarmTool || !["start", "add"].includes(String(call.arguments.action))) return;
+					const staffing = call.name === swarmTool && ["start", "add"].includes(String(call.arguments.action));
+					if (!staffing && call.name !== spawnTool) return;
 					const g = await active(api, ctx);
 					if (g?.guided)
 						return { block: "Complete the interview and call goal_update plan before delegating work." };

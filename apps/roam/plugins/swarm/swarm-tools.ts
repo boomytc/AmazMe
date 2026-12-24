@@ -158,14 +158,40 @@ function status(b: Board, team: AgentRuntime) {
 	};
 }
 
+/** Only the shared goal and branch constraints travel to further delegations.
+ * Board membership, committing and reporting belong to the assigned member. */
 function brief(a: Assignment, goal: string, roster: string, tree?: Workspace) {
 	const checkout = tree
-		? `Your independent Git ${tree.kind === "clone" ? "clone" : "worktree"} is ${tree.path}, branch ${tree.branch}, based on ${tree.base}. Work only there. The coordinator's uncommitted changes are excluded. ${a.writes ? "Verify the work and commit only your assigned changes on this branch before reporting [done]. Report commit id and tests if available." : "Report your findings with evidence."} Respect user limits on commands; the coordinator can inspect the head independently. Never push, switch branches, remove worktrees or merge into the coordinator checkout.`
+		? `Work only in this Git ${tree.kind === "clone" ? "clone" : "worktree"}: ${tree.path}, branch ${tree.branch}, based on ${tree.base}. The coordinator's uncommitted changes are excluded. Never push, switch branches, remove worktrees or merge into the coordinator checkout.`
 		: "Other members may edit the same checkout.";
-	return `Swarm #${a.id}: you are @${a.name}, ${a.role} in #${a.channel}. Goal: ${goal}
-Team: ${roster}. Channels: ${["main", ...(a.subscriptions ?? []).map((s) => s.channel)].join(", ")}. Dependencies: ${a.dependencies?.join(", ") || "none"}. ${a.writes === false || reviewer(a) ? "Read-only assignment. Do not edit files." : ""} ${a.dependencies?.length ? "Read their results with read_board({channel:'*'}) before verifying. If incomplete reply [waiting] and name the missing members." : ""} Prior conversation is context only. Follow your new assignment and permissions. Your assignment: ${a.task}
-Work only within this scope. No nested delegation. ${checkout} Coordinate using tools.${prefix}read_board({since:0}) and tools.${prefix}post_message({text:"@name ..."}). Avoid chatter. Do not send results via send or post_message. Your final text is automatically posted and delivered to the coordinator. Start your final reply with [done] and evidence, [blocked] and what is needed, or [waiting] if awaiting a dependency. When waiting name each dependency with @name in the [waiting] reply. Use swarm_wait({since:lastSeen,mentions_only:false}) to park for any subscribed post or omit mentions_only for direct calls. A targeted mention wakes you.`;
+	const constraints = [
+		...(a.writes === false || reviewer(a) ? ["Read-only assignment. Do not edit files."] : []),
+		checkout,
+	].join(" ");
+	const task = [
+		`Swarm #${a.id}: you are @${a.name}, ${a.role} in #${a.channel}. Team: ${roster}.`,
+		`Channels: ${["main", ...(a.subscriptions ?? []).map((s) => s.channel)].join(", ")}. Dependencies: ${a.dependencies?.join(", ") || "none"}.`,
+		...(a.dependencies?.length
+			? [
+					"Read their results with read_board({channel:'*'}) before verifying. If incomplete reply [waiting] and name the missing members.",
+				]
+			: []),
+		`Prior conversation is context only. Work within your assignment and permissions. Your assignment: ${a.task}`,
+		...(tree && a.writes
+			? [
+					"Respect user limits on commands. Verify and commit only your assigned changes on this branch before reporting [done]. Report the commit and tests.",
+				]
+			: []),
+		"If delegating, specify the narrower scope and verify the result before reporting. Use wait:true if you need the answer inline.",
+		`Coordinate using tools.${prefix}read_board({since:0}) and tools.${prefix}post_message({text:"@name ..."}). Avoid chatter. Do not send results via send or post_message. Your final text is automatically posted and delivered to the coordinator.`,
+		"Start your final reply with [done] and evidence, [blocked] and what is needed, or [waiting] if awaiting a dependency. When waiting name each dependency with @name in the [waiting] reply. Use swarm_wait({since:lastSeen,mentions_only:false}) to park for any subscribed post or omit mentions_only for direct calls. A targeted mention wakes you.",
+	].join("\n");
+	return {
+		task,
+		handoff: { objective: goal, constraints, purpose: reviewer(a) ? ("review" as const) : ("delivery" as const) },
+	};
 }
+
 export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions) {
 	const { sources } = team;
 	const board = async (ctx: Context) =>
@@ -336,7 +362,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 						{
 							...options,
 							name: agentName(run.id, name),
-							task: brief(assignment, run.goal, [...names].join(", "), tree),
+							...brief(assignment, run.goal, [...names].join(", "), tree),
 						},
 						{
 							...(parent ? { forkFrom: parent.conversation } : {}),

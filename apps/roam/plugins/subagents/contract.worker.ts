@@ -5,6 +5,7 @@ import type { ConversationKey, DrawnEntry, InputAuthor, ModelChoice } from "@ear
 import type { ConversationId, ToolExecutionApi, Tx } from "@earendil-works/pi-roam/v1/worker";
 import type { CodeModeTool, OpenHarness, SessionSettings } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { PlaceInput } from "@earendil-works/pi-roam/v1/worker/sessions";
+import type { Handoff } from "./handoff.ts";
 import type { Outcome } from "./outcome.ts";
 import { subagentsPlugin } from "./plugin.ts";
 
@@ -30,6 +31,7 @@ export type AgentActions = {
 		args: {
 			name: string;
 			task: string;
+			handoff?: Static<typeof Handoff>;
 			context?: "fresh" | "fork";
 			location?: Static<typeof PlaceInput>;
 			model?: Static<typeof ModelChoice>;

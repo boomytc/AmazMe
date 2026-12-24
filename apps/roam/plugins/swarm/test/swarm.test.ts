@@ -556,3 +556,64 @@ it("delivers a dependency that finished between the reviewer's initial read and 
 	assert.equal(finished?.posts.filter((p) => p.text === "[done] verified").length, 1);
 	assert.deepEqual(h.errors, []);
 });
+
+it("keeps nested work within the member's brief and publishes only the member's verified result", async (t) => {
+	const server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, ctx);
+	const h = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
+	t.after(async () => {
+		try {
+			await h.close(ctx);
+		} finally {
+			await server.close(ctx);
+		}
+	});
+	const read = async () => (await (await h.harness(ctx)).durable.snapshot(SwarmDoc, ctx))?.current;
+	let childInput = "";
+	let memberReceived = false;
+	const step: FauxResponseFactory = (req) => {
+		const last = req.messages.at(-1)!;
+		const text = JSON.stringify(last.content);
+		if (text.includes("start-nested-swarm"))
+			return swarm({
+				action: "start",
+				goal: "Validate the import contract",
+				workers: [{ name: "audit", role: "verifier", task: "Review import errors" }],
+			});
+		if (text.includes("you are @audit"))
+			return fauxAssistantMessage(
+				[
+					fauxToolCall("pi__subagents__tools__spawn", {
+						name: "probe",
+						task: "Inspect malformed input",
+						wait: true,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			);
+		if (last.role === "user" && text.includes("Inspect malformed input")) {
+			childInput = text;
+			return say("duplicate-row counterexample");
+		}
+		if (last.role === "toolResult" && text.includes("duplicate-row counterexample")) {
+			memberReceived = true;
+			return say("[done] verified the rejection");
+		}
+		return say("ack");
+	};
+	h.respond(Array.from({ length: 12 }, () => step));
+	await h.ask("start-nested-swarm", ctx);
+	const board = await eventually(read, (b) => b?.members[0]?.state === "done");
+	assert.ok(memberReceived);
+	assert.match(childInput, /Validate the import contract/);
+	assert.match(childInput, /Read-only assignment/);
+	assert.doesNotMatch(childInput, /Review import errors|post_message|swarm_wait/);
+	assert.deepEqual(
+		board!.members.map((m) => m.name),
+		["audit"],
+	);
+	assert.deepEqual(
+		board!.posts.filter((p) => p.kind === "result").map((p) => p.text),
+		["[done] verified the rejection"],
+	);
+	assert.deepEqual(h.errors, []);
+});

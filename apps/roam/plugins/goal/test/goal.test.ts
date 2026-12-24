@@ -297,6 +297,48 @@ const swarm = (args: object) =>
 		{ stopReason: "toolUse" },
 	);
 
+it("treats a mention of /swarm in an ordinary objective as text throughout the goal", async (t) => {
+	const { h, send, read } = await setup(t, ["subagents", "swarm"]);
+	let prompt = "";
+	h.respond([
+		(req) => {
+			prompt = JSON.stringify(req.messages);
+			return plan;
+		},
+		record,
+		submit,
+		say("sunset"),
+	]);
+	await send("/goal --review quick Explain the /swarm command without starting a team");
+	assert.equal((await read()).current?.phase, "complete");
+	assert.match(prompt, /Explain the/);
+	assert.doesNotMatch(prompt, /You coordinate an AmazMe swarm/);
+});
+
+it("honors a requested interview before either direct or scripted delegation", async (t) => {
+	const { h, send, read } = await setup(t, ["subagents", "swarm"]);
+	const spawn = "pi__subagents__tools__spawn";
+	const args = { name: "early", task: "Inspect data" };
+
+	h.respond([
+		fauxAssistantMessage(
+			[
+				fauxToolCall(spawn, args),
+				fauxToolCall("codemode", { code: `return await tools.${spawn}(${JSON.stringify(args)})` }),
+			],
+			{ stopReason: "toolUse" },
+		),
+		call("block", { summary: "Clarification needed" }),
+	]);
+	await send("/goal --guided Inspect data");
+	const receipts = (await read()).current!.receipts;
+	assert.deepEqual(receipts.map((r) => r.tool).sort(), ["codemode", spawn]);
+	for (const row of receipts) {
+		assert.equal(row.ok, false);
+		assert.match(row.summary, /Complete the interview/);
+	}
+});
+
 it("parks on Swarm delivery, joins the result, closes the board and verifies the parent separately", async (t) => {
 	const { h, send, read } = await setup(t, ["subagents", "swarm"]);
 	const release = Promise.withResolvers<void>();
