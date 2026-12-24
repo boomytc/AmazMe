@@ -583,13 +583,14 @@ const levelModels = new WeakMap<HeldLevel, LevelModel>();
 function levelModel(held: HeldLevel): LevelModel {
 	const kept = levelModels.get(held);
 	if (kept !== undefined) return kept;
-	const children = held.children ?? [];
-	const places = children.filter((child) => child.kind !== SessionWorkspace.name).sort(compareNames);
+	const sessions: ChildRow[] = [];
+	const places: ChildRow[] = [];
+	for (const child of held.children ?? []) (child.kind === SessionWorkspace.name ? sessions : places).push(child);
 	const rowOf = (child: ChildRow) => childRowOf(child, held.path);
 	const level = {
 		workspace: held.path.at(-1)!,
-		sessions: newestFirst(children).map(rowOf),
-		places: places.map(rowOf),
+		sessions: sessions.sort(newestFirst).map(rowOf),
+		places: places.sort(compareNames).map(rowOf),
 	};
 	levelModels.set(held, level);
 	return level;
@@ -625,9 +626,8 @@ function childRowOf(child: ChildRow, path: readonly WorkspaceId[]): RailRow {
 /** Each child's row, while its level's list keeps the child's object (see `childRowOf`). */
 const childRows = new WeakMap<ChildRow, RailRow>();
 
-/** The sessions among `children`, the newest activity first. */
-function newestFirst(children: readonly ChildRow[]): ChildRow[] {
-	return children.filter((child) => child.kind === SessionWorkspace.name).sort((a, b) => touchedAt(b) - touchedAt(a));
+function newestFirst(a: ChildRow, b: ChildRow) {
+	return touchedAt(b) - touchedAt(a);
 }
 
 /** A child's last activity: its fact when present, else none (an inert session sorts last). */
@@ -884,7 +884,7 @@ export function nextOf(
 ): WorkspaceId | undefined {
 	if (sessions.kind !== "ready" || !sessions.value.children) return undefined;
 	const ids: WorkspaceId[] = [];
-	for (const each of newestFirst(sessions.value.children))
+	for (const each of sessions.value.children.filter((child) => child.kind === SessionWorkspace.name).sort(newestFirst))
 		if (each.workspace === row.workspace || each.presence.kind === "present") ids.push(each.workspace);
 	const at = ids.indexOf(row.workspace);
 	return at === -1 ? undefined : (ids[at + 1] ?? ids[at - 1]);

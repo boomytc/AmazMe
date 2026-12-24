@@ -466,15 +466,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b sessions aren't level places",
 		file: `${C}/rail-model.ts`,
-		find: ".filter((child) => child.kind !== SessionWorkspace.name)",
-		replace: ".filter(() => true)",
+		find: "(child.kind === SessionWorkspace.name ? sessions : places).push(child)",
+		replace: "places.push(child)",
 		tests: MODEL,
 	},
 	{
 		rule: "4b sessions newest first",
 		file: `${C}/rail-model.ts`,
-		find: ".sort((a, b) => touchedAt(b) - touchedAt(a))",
-		replace: ".sort((a, b) => touchedAt(a) - touchedAt(b))",
+		find: "return touchedAt(b) - touchedAt(a);",
+		replace: "return touchedAt(a) - touchedAt(b);",
 		tests: MODEL,
 	},
 	{
@@ -556,8 +556,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1592 a level lists its sessions, newest first, before its places",
 		file: `${C}/rail-model.ts`,
-		find: ".sort((a, b) => touchedAt(b) - touchedAt(a));",
-		replace: ".sort((a, b) => touchedAt(a) - touchedAt(b));",
+		find: "sessions.sort(newestFirst).map(rowOf)",
+		replace: "sessions.map(rowOf)",
 		tests: MODEL,
 	},
 	{

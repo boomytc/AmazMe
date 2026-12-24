@@ -72,7 +72,6 @@ import {
 	type RowMenu,
 } from "./rail-model.ts";
 import { RenameField, useRenameLink } from "./rail-rename.tsx";
-import { useFailure } from "./session-rows.tsx";
 
 /**
  * A row's head in its sheets: its icon, its line (its kind, or nothing where its name says it) and its note (a fixed
@@ -87,6 +86,7 @@ type RowHead = { readonly Icon: ComponentType; readonly line: string | null; rea
  */
 export function RowActions({
 	row,
+	failure,
 	link,
 	lead,
 	away,
@@ -98,6 +98,7 @@ export function RowActions({
 	children,
 }: {
 	readonly row: RailRow;
+	readonly failure: string | null;
 	readonly link: RefObject<HTMLAnchorElement | null>;
 	readonly lead: ReactNode;
 	readonly away: boolean;
@@ -113,7 +114,6 @@ export function RowActions({
 	const state = useMenuState();
 	const names = useNames();
 	const kind = names.kind(row.kind === "workspace" ? row.workspaceKind : row.thingKind);
-	const failure = useFailure(row);
 	// The row's head in its sheets: its icon, and its kind (a name that is its kind's title says the kind already).
 	const head = {
 		Icon,

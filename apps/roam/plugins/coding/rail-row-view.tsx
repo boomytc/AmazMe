@@ -138,6 +138,7 @@ const RowLine = memo(function RowLine({
 	const description = failure === null ? opensIn : opensIn === undefined ? failure : `${opensIn}. ${failure}`;
 	return (
 		<RowActions
+			failure={failure}
 			Icon={SheetIcon}
 			link={link}
 			lead={lead}
