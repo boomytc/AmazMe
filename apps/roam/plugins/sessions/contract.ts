@@ -175,9 +175,14 @@ export type ConversationInfo = Static<typeof ConversationInfo>;
 
 /**
  * One of the session's registered subagents (`AgentKind`'s `subagents`, `archivedSubagents`): its conversation as the
- * worker reports it (`ConversationInfo`, its name the registry's) and whether it was forked from the main conversation.
+ * worker reports it (`ConversationInfo`, its name the registry's) and whether it was forked.
  */
-export const SubagentRow = obj({ ...CONVERSATION_INFO, forked: bool() });
+export const SubagentRow = obj({
+	...CONVERSATION_INFO,
+	forked: bool(),
+	/** The delegating subagent, absent for direct reports to main and older sessions. */
+	parent: opt(ConversationKey),
+});
 
 /** One of the session's registered subagents (see `SubagentRow`). */
 export type SubagentRow = Static<typeof SubagentRow>;
@@ -188,8 +193,8 @@ export const ReplySchema = map(unknown());
 /**
  * One conversation's own choices: each absent when never set, `null` when cleared (it follows its owner, or the run
  * settings, again); `tools` a subagent's allowlist the main agent set (`null`: everything again); `name` (with
- * `forkedAt`, the entry of the main conversation a fork reads up to, and `reply`, a one-shot subagent's reply schema) a
- * subagent the main agent spawned: these rows are the session's registry of subagents.
+ * `forkedAt`, the source entry a fork reads up to, and `reply`, a one-shot subagent's reply schema) a
+ * registered subagent: these rows are the session's registry of subagents.
  */
 export const ConversationSetting = obj({
 	conversation: ConversationKey,
@@ -220,12 +225,13 @@ export const StartLocation = union([
 export type StartLocation = Static<typeof StartLocation>;
 
 /**
- * A subagent the main agent spawned (its conversation, made on the worker), registered on A in one write with its first
- * choices: its name (unique in the session), the main conversation's entry a fork reads up to, its model (left out or
- * `null`: main's as it is now, copied), location and tools (each left out: inherited), and a one-shot subagent's reply
+ * A subagent spawned on the worker, registered on A in one write with its first
+ * choices: its name (unique while active), the source entry a fork reads up to, its model (left out or
+ * `null`: the caller's as it is now, copied), location and tools (left out: inherited), and a one-shot subagent's reply
  * schema.
  */
 const ADD_AGENT = {
+	parent: opt(ConversationKey),
 	conversation: ConversationKey,
 	name: str({ min: 1, max: 200 }),
 	forkedAt: opt(int<EntryId>({ min: 1 })),

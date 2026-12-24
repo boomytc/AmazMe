@@ -5,6 +5,7 @@ import type { ConversationId, InputEntry, UserInput } from "@earendil-works/pi-d
 import {
 	arr,
 	type Brand,
+	bool,
 	FolderPath,
 	int,
 	type JsonValue,
@@ -70,9 +71,9 @@ export function conversationId(key: ConversationKey): ConversationId {
 }
 
 /**
- * A conversation's tools allowlist (a subagent's, set by the main agent only): direct tool names (`read`, `bash`) and
- * code-mode namespaces (`pi__markdown_documents__document`); `[]`: no tools but `subagent`, which every subagent keeps. `null` on a
- * setting: none of its own, everything the main agent has.
+ * A subagent's tools allowlist, assigned by its caller and updatable by the main agent: direct tool names and
+ * code-mode namespaces (`pi__markdown_documents__document`); `[]` keeps Code Mode and the basic subagent actions.
+ * A nested spawn inherits its caller's selection unless narrowed. A null setting has no explicit filter.
  */
 export const ToolsAllowlist = arr(str({ min: 1, max: 200 }));
 
@@ -134,12 +135,12 @@ export const INPUT_ENTRY = harnessPlugin.id("input");
 
 /**
  * Who sent an input, by what renders at once and the id for later lookups: a person (their id, and their name when
- * they sent it); another session's agent (its session, and the session's name then); a subagent's report to the main
- * conversation (its conversation, its name when it reported, and how the run it reports ended: answered, failed, or
+ * they sent it); another session's agent (its session, and the session's name then); a subagent's report to its caller
+ * (its conversation, its name when it reported, and how the run it reports ended: answered, failed, or
  * stopped by a person); an agent of this session writing to another (its conversation and its name: the main agent's
- * message to a subagent, `main` set as it was the main conversation when it wrote; a subagent's to the main agent or a
- * sibling); a plugin's server code speaking for no person (a webhook's news: the plugin's name, and the name it signs
- * with). Written by trusted code from who called, never from what a page says. Stored in entries (never migrated): a
+ * message to a subagent, `main` set as it was the main conversation when it wrote; a message from a direct parent
+ * marked by `parent`, independent of whether it was sent by main); a plugin's server code speaking for no person (the plugin's
+ * name and the name it signs with). Written by trusted code from who called, never from what a page says. Stored in entries (never migrated): a
  * kind or an outcome may only be added.
  */
 export const InputAuthor = union([
@@ -151,7 +152,14 @@ export const InputAuthor = union([
 		name: str(),
 		outcome: oneOf("answered", "failed", "stopped"),
 	}),
-	obj({ kind: lit("conversation"), conversation: ConversationKey, name: str(), main: opt(lit(true)) }),
+	obj({
+		kind: lit("conversation"),
+		conversation: ConversationKey,
+		name: str(),
+		main: opt(lit(true)),
+		/** Absent on legacy inputs, where only main could delegate. */
+		parent: opt(bool()),
+	}),
 	obj({ kind: lit("plugin"), plugin: PluginName, name: str() }),
 ]);
 

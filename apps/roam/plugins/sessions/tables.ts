@@ -9,6 +9,7 @@ import type { EntryId } from "@earendil-works/pi-durable";
 import {
 	type ColumnsOf,
 	EpochMs,
+	evolveTable,
 	FolderColumn,
 	int,
 	json,
@@ -160,7 +161,7 @@ export type SettingLine = RowOf<ColumnsOf<typeof Settings>>;
  * `subagents` and `archivedSubagents` each read their own range (`by_subagents`), with no join of the registry on the
  * page.
  */
-export const Conversations = sessionsPlugin.table("conversations", {
+const ConversationsV1 = sessionsPlugin.table("conversations", {
 	version: 1,
 	columns: {
 		agentThing: AgentThingId,
@@ -180,6 +181,9 @@ export const Conversations = sessionsPlugin.table("conversations", {
 		by_subagents: ["agentThing", "archived", "subagent", "lastActivityAt", "conversation"],
 	},
 });
+
+/** Existing rows were all started by a top-level agent. Fork source and delegating agent are independent. */
+export const Conversations = evolveTable(ConversationsV1, (table) => table.add("parent", opt(CONVERSATION)));
 
 /**
  * A person's recent folders (the picker's Recent): one row per person, machine and folder a session they made or moved

@@ -573,7 +573,7 @@ problem and recommendation.
 
 ## Decided by the main session while Mario was away (2026-11-26 afternoon; reversible, for Mario to confirm)
 
-116. Subagents cannot start subagents. A tick withheld mid-call does not fail the running call: it finishes, and the
+116. Subagents cannot start subagents (superseded in AmazMe by nested delegation, target-api §9). A tick withheld mid-call does not fail the running call: it finishes, and the
     agent's next step no longer has the tool (tiny-things card 6, R11). Instructions default to language "en"
     (superseded by 225: instructions have no language). The checklist has two ticks, Add and Tick (agents Tick only);
     notes gets the `order` setting as the reference for settings. A login is not visible to everyone by default (maker,

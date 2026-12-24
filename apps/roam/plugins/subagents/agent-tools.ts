@@ -65,12 +65,11 @@ const Switches = obj({ enabled: bool(), disabled: SubagentToolsDisabled });
  */
 const AGENT_TOOLS: KindToolsDeclaration = {
 	description:
-		"Subagents: other agents of this session you spawn, message and wait on; for work that clearly splits, or when asked.",
+		"Delegate independent work, diagnosis or fresh acceptance review at any level. Spawn, message and wait for results.",
 	instructions:
-		"Without wait, a call answers at once and the subagent's answer reaches you later as a message: finish the " +
-		"script and end your turn; never poll with answer or list. wait: true (spawn, send) or once: true (spawn, then " +
-		"archived) makes the call resolve with the answer ({ text }, { result } with a schema, { error }) for a script " +
-		"that needs it, as in a Promise.all fan-out.",
+		"Any agent can spawn with name and task. Pass scope and checks in handoff, retries in handoff.priorAttempt. " +
+		"Independent work can run concurrently. Reports arrive automatically, even after your turn ends. No polling or extra message needed. " +
+		"wait: true blocks for { text }, { result } with schema, or { error }. once: true also archives the child.",
 	tools: (objects) => managedTools(objects.here, SubagentToolsKind, [make(objects), config(), switchOne()]),
 };
 

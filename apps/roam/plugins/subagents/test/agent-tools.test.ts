@@ -23,6 +23,7 @@ import {
 	type WorkspaceId,
 	withTicks,
 } from "@earendil-works/pi-roam/v1";
+import { CodemodeKind } from "@earendil-works/pi-roam/v1/harness";
 import { makeThing, makeWorkspace, OneThing, Things } from "@earendil-works/pi-roam/v1/server";
 import {
 	owner as machineOwner,
@@ -96,7 +97,7 @@ async function managing(): Promise<string[]> {
 		.sort();
 }
 
-/** The subagent tools (spawn, send, ...), each behind code mode in the kind's namespace. */
+/** The subagent tools (spawn, send, ...), each available to scripts in the kind's namespace. */
 const SUBAGENT_TOOLS = SUBAGENT_ACTIONS.map(subagentTool);
 
 /** Whether the agent is offered the subagent tools now: all of them (`true`), none (`false`), else some (`"some"`). */
@@ -104,7 +105,15 @@ async function offered(): Promise<boolean | "some"> {
 	const harness = await h.harness(context);
 	const agent = await (await harness.durable.root(context)).agent(context);
 	const callable = new Set(agent.callable.map(({ name }) => name));
+	assert.equal(
+		agent.tools.some((tool) => tool.name === subagentTool("spawn")),
+		callable.has(subagentTool("spawn")),
+	);
 	const given = SUBAGENT_TOOLS.filter((name) => callable.has(name)).length;
+	assert.equal(
+		agent.sections.some(({ key }) => key === "collaboration"),
+		callable.has(subagentTool("spawn")),
+	);
 	return given === SUBAGENT_TOOLS.length ? true : given === 0 ? false : "some";
 }
 
@@ -142,6 +151,41 @@ describe("the subagent tools' tools", () => {
 		await eventually(offered, (on) => on === false);
 		await switchPi(true);
 		await eventually(offered, (on) => on === true);
+	});
+
+	it("does not accept a direct spawn when the session has code mode switched off", async () => {
+		await fresh("editor");
+		const { thing } = await t.host.root(
+			async (ctx) =>
+				makeThing(
+					await ctx.get(Things, {}),
+					CodemodeKind,
+					{ workspace: h.workspace, name: "No code mode", input: { enabled: false }, by },
+					ctx,
+				),
+			context,
+		);
+		const hasCodeMode = async () => {
+			const root = await (await h.harness(context)).durable.root(context);
+			return (await root.agent(context)).tools.some((tool) => tool.name === "codemode");
+		};
+		try {
+			await eventually(hasCodeMode, (enabled) => !enabled);
+			const spawn = subagentTool("spawn");
+			h.respond([
+				fauxAssistantMessage([fauxToolCall(spawn, { name: "disabled", task: "Not run" })], {
+					stopReason: "toolUse",
+				}),
+				fauxAssistantMessage("done"),
+			]);
+			assert.equal((await h.ask("check switch", context)).status, "done");
+			const result = h.results().findLast((r) => r.tool === spawn);
+			assert.ok(result?.isError);
+			assert.match(result.text, /not available/);
+		} finally {
+			await store.remove({ workspace: h.workspace, thing }, context);
+			await eventually(hasCodeMode, (enabled) => enabled);
+		}
 	});
 
 	it("lack the kind's own tools while Pi's `manage` is off, and refuse a call of them; on gives them back", async () => {

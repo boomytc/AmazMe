@@ -211,7 +211,7 @@ export const AgentStore = sessionsPlugin.local("store", {
 		/**
 		 * Registers a subagent spawned on the worker: its row of choices with its name (refused when the name is taken in
 		 * the session, or the conversation is registered already) and the first choices it was given; no model given
-		 * (left out or `null`): main's as it is now, copied.
+		 * (left out or `null`): the caller's as it is now, copied.
 		 */
 		addAgent: method(obj({ agentThing: AgentThingId, agent: AddAgent })),
 		/** Sets a subagent's tools allowlist (`null`: everything again). */
@@ -347,7 +347,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 			subagents: self.queries(
 				conversations,
 				{
-					map: ({ conversation, name, model, location, run, lastActivityAt, forked }) => ({
+					map: ({ conversation, name, model, location, run, lastActivityAt, forked, parent }) => ({
+						...(parent === undefined ? {} : { parent }),
 						conversation,
 						name,
 						model,
@@ -492,9 +493,26 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				onRow(
 					agentThing,
 					async (tx, row) => {
-						const { conversation, name, forkedAt, location, tools, reply } = agent;
-						// None given: main's as it is now. Assumes main is the spawner.
-						const model = agent.model ?? row.model ?? undefined;
+						const { conversation, name, forkedAt, location, reply, parent } = agent;
+						// A parent must already be registered in this session. The link is immutable, so
+						// every edge points to an older row and a name change can never retarget it.
+						const owner =
+							parent === undefined
+								? undefined
+								: await tx.get(conversations, { agentThing, conversation: parent });
+						if (parent !== undefined && (parent === conversation || owner?.subagent !== 1 || owner.archived))
+							throw invalid("args", "sessions: invalid or archived delegating subagent");
+						// Copy the delegator's choices in this transaction. A worker may still be following
+						// an older tool selection, or the parent may have no activity report yet.
+						const choices =
+							parent === undefined ? undefined : await tx.get(settings, { agentThing, conversation: parent });
+						const selected = choices?.model.kind === "set" ? choices.model.value : undefined;
+						const model = agent.model ?? selected ?? owner?.model ?? row.model ?? undefined;
+						const inherited = choices?.tools?.kind === "set" ? choices.tools.value : undefined;
+						const tools =
+							inherited == null
+								? agent.tools
+								: (agent.tools?.filter((tool) => inherited.includes(tool)) ?? inherited);
 						// The main conversation's row has this name (`Conversations`' `subagent` is read from it).
 						if (name === MAIN_NAME)
 							throw invalid("args", `sessions: a subagent can't be named ${MAIN_NAME}`, {
@@ -504,8 +522,8 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 							throw invalid("args", `sessions: a subagent named ${name} exists already`, {
 								message: messages.message("agentNameTaken", name),
 							});
-						if ((await tx.get(settings, { agentThing, conversation }))?.name)
-							throw invalid("args", `sessions: conversation ${conversation} is a subagent already`);
+						if (conversation === row.main || (await tx.get(settings, { agentThing, conversation }))?.name)
+							throw invalid("args", `sessions: conversation ${conversation} is already registered`);
 						tx.put(settings, {
 							agentThing,
 							conversation,
@@ -523,6 +541,7 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						// Listed from its registration on; the worker's reports update it.
 						tx.put(conversations, {
 							...unreported(agentThing, conversation, name, 1),
+							...(parent === undefined ? {} : { parent }),
 							forked: forkedAt === undefined ? 0 : 1,
 						});
 					},

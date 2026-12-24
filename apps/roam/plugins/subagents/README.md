@@ -1,8 +1,8 @@
 # Subagents
 
-Subagents are helpers a session's main agent starts beside itself: each a conversation of the session with its own
-name, model, folder and tools, which the agent messages, waits on, stops and archives. This plugin gives the agents
-the subagent tools, and people the subagents' bar, list and tabs to watch and write to them.
+Subagents are helpers any agent in a session can start: each a conversation of the session with its own
+name, model, folder and tools. Callers can message children and wait for results. The main agent can also
+stop and archive them. The bar, list and tabs let people follow and message each agent.
 
 ## What it adds
 
@@ -21,20 +21,38 @@ the subagent tools, and people the subagents' bar, list and tabs to watch and wr
 
 ## For agents
 
-The subagent tools are behind code mode, in the kind's namespace `pi__subagents__tools` (its one line in every
-request; `api("pi__subagents__tools")` gives the tools and the instructions, kept under code mode's 400 characters so
-they show inline), in every conversation of the session while the agents have Use on the Subagents thing in effect
-and it is switched on. Every request carries only the namespace's line: the tools cost nothing until a script looks
-them up. Subagents need code mode: where it is switched off, there are none. One tool per action; spawn, update and stop
-are the main agent's (`scope: "main"`: a subagent never gets them, and a call made anyway is refused), a subagent may
-send, answer and list:
+While the effective Subagents thing grants Use and is enabled, each conversation with code mode can
+call `pi__subagents__tools__spawn` directly or from a script. Both paths share the same permission
+checks, registration and result. Scripts can discover the other actions with
+`api("pi__subagents__tools")`. Every agent can spawn, send, answer and list. Only the main agent
+can update and stop other agents through these tools.
 
-- `spawn({ name, task, context?, model?, location?, tools?, wait? | once?, schema? })`: starts a subagent working on
+The collaboration section describes the available tools and how reports arrive. Ordinary sessions
+can work directly or delegate at any level. Reading, editing, running commands, encountering errors
+and repeating a check do not add delegation reminders. The explicit `/swarm` workflow is separate.
+
+- `spawn({ name, task, handoff?, context?, model?, location?, tools?, wait? | once?, schema? })`: starts a subagent working on
   `task` at once. `context: "fresh"` (default) starts with the task alone, `"fork"` from your conversation as it was
   before this turn. `model` and `location` (`{ folder, machine? }`) left out: yours (the model as it is now). `tools`:
   an allowlist of direct tools, `codemode` and whole code-mode namespaces; left out: all of yours; `[]`: none but code
-  mode with send, answer and list.
-  Answers its name and exactly the tools it got.
+  mode with spawn, send, answer and list.
+  The default tool selection inherits the caller's allowlist. It returns the name, conversation and tools granted.
+  Independent assignments can run alongside the caller's work. State the interfaces and give each writer
+  separate files. Keep shared edits and final checks with the integrator. Omit `wait` to continue immediately.
+  Use `wait: true` for a blocking dependency, or group blocking calls in a script with `Promise.all`.
+  An asynchronous report reaches its immediate caller, even after that caller has replied.
+  It does not automatically propagate up the tree. A member relying on a child should collect its
+  result before reporting completion.
+- `handoff` is optional. Plain tasks without shared context pass through unchanged.
+  `objective` and `constraints` are for information safe to share down the branch. A new objective
+  replaces the inherited one. Constraints accumulate. These fields survive a restart and are copied
+  from the delegator even if a different conversation supplied fork history.
+  `additionalContext`, `validation` and `priorAttempt` are specific to the recipient.
+  The assignment and checks appear under `<original_task>`. Previous changes, test evidence and
+  open risks appear separately under `<prior_attempt>`. A fresh assignment does not copy chat history.
+  `purpose` selects guidance for delivery (default), diagnosis or review. Use fresh context for
+  independent acceptance, ask for reproducible evidence and verify the result after any repair.
+  The purpose does not grant or restrict tools.
 - `send({ to, message, wait? })`: a message to a subagent, or `to: "main"`; it reaches the receiver at its next step,
   also mid-turn. The main agent's send restores an archived subagent.
 - `answer({ name })`: its latest answer now, never waiting:
@@ -42,7 +60,7 @@ send, answer and list:
 - `update({ name, model?, location?, tools? })`: changes its model, location or tools; `null` goes back to yours
   (the model as it is now).
 - `stop({ name, archive? })`: stops its work; `archive` also puts it away.
-- `list({ archived? })`: the subagents, and for the main agent the tools it may give.
+- `list({ archived? })`: the agents and the tools the caller may give. Nested agents include their parent conversation key.
 
 Without `wait`, a call answers at once and the subagent's answer comes back as a message from it
 (`<sender kind="subagent" …>`, with its outcome), also mid-turn: the script ends, the agent keeps working and ends the
@@ -99,7 +117,7 @@ switches it, nor `manage`, which keeps the value it had; no place hides or overr
   its tools (Start subagents, Editor) are the agents' only: people never set a subagent's tools.
 - A spawn's model must be one the session's model providers offer; a subagent never runs on another model than the
   one asked for.
-- Namespaces are granted whole: a single tool inside a namespace can't be named. Code mode with send, answer and list
+- Namespaces are granted whole: a single tool inside a namespace can't be named. Code mode with spawn, send, answer and list
   (and a one-shot's `reply`) is always kept; the namespace itself is never given.
 - Archiving stops a subagent's work as a person's Stop does and withdraws what stays queued. The main conversation's
   Stop never reaches a subagent. A person's Stop of a subagent is reported to each sender once: "The user stopped this

@@ -645,6 +645,48 @@ describe("choices", () => {
 });
 
 describe("a subagent's tools and archive", () => {
+	it("binds each child to an existing active parent and inherits its choices before the first report", async () => {
+		const session = await s.session("Robot");
+		const agentThing = await s.agentOf(session);
+		const lead = ids.conversation("3");
+		const model = {
+			provider: ids.thing("review", ModelProvider),
+			model: ids.model("review"),
+			thinking: "high" as const,
+		};
+		const add = (name: string, parent: ConversationKey, tools?: string[] | null) =>
+			s.store.addAgent(
+				{
+					agentThing,
+					agent: { conversation: ids.conversation(name), name, parent, ...(tools === undefined ? {} : { tools }) },
+				},
+				context,
+			);
+		await assert.rejects(add("4", lead), /invalid or archived/);
+		await assert.rejects(add("4", ids.conversation("4")), /invalid or archived/);
+		await s.store.addAgent(
+			{ agentThing, agent: { conversation: lead, name: "lead", tools: ["read"], model } },
+			context,
+		);
+		await assert.rejects(add(ROOT_CONVERSATION, lead), /already registered/);
+		await add("4", lead);
+		await add("5", lead, null);
+		await add("6", lead, ["write"]);
+		const rows = (await s.store.settings.ofAgentThing.page({ agentThing }, 10, context)).items;
+		for (const name of ["4", "5", "6"]) {
+			const row = rows.find((r) => r.name === name);
+			assert.deepEqual(row?.model, model);
+			assert.deepEqual(row?.tools, name === "6" ? [] : ["read"]);
+		}
+		await s.store.archive({ agentThing, conversation: lead, archived: true }, context);
+		await assert.rejects(add("7", lead), /invalid or archived/);
+		const listed = (await s.store.subagents.of.page({ agentThing, archived: false }, 10, context)).items;
+		assert.deepEqual(
+			listed.map((r) => r.parent),
+			[lead, lead, lead],
+		);
+	});
+
 	it("register a subagent with its first choices in one write: its name unique, known before any report", async () => {
 		const session = await s.session("Robot");
 		const agent = await s.agentOf(session);

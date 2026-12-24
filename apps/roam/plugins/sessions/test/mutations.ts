@@ -986,7 +986,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a subagent registered without a model gets main's, copied",
 		file: `${S}/store.ts`,
-		find: "const model = agent.model ?? row.model ?? undefined;",
+		find: "const model = agent.model ?? selected ?? owner?.model ?? row.model ?? undefined;",
 		replace: "const model = agent.model;",
 		tests: STORE,
 		fails: "main's model, named at the registration",

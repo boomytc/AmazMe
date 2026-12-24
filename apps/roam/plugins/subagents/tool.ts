@@ -1,5 +1,5 @@
-// The subagent tools (target §9, "Subagents"): one tool per action behind code mode, in the subagent tools kind's
-// namespace (`pi__subagents__tools`), in every conversation of the session; spawn, update and stop the main agent's.
+// The subagent tools (target §9, "Subagents"): one tool per action available in code mode, in the subagent tools kind's
+// namespace (`pi__subagents__tools`), in every conversation of the session; update and stop the main agent's.
 //
 // Spawn, in order: one Durable commit makes the anchor, its idle conversation and the anchor's carrier, which waits;
 // then the row on A with its first choices, in one write (a refusal aborts the anchor, its carrier with it); once the
@@ -67,6 +67,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { PlaceInput, placeOf } from "@earendil-works/pi-roam/v1/worker/sessions";
 import type { AgentActions, AgentRuntime } from "./contract.worker.ts";
+import { assignment, Handoff } from "./handoff.ts";
 import { MAIN_NAME, REPLY_TOOL, SUBAGENTS_NAMESPACE, subagentTool } from "./names.ts";
 import { answeredAt, ended, type Outcome } from "./outcome.ts";
 import {
@@ -87,7 +88,7 @@ const Name = described(
 	"The subagent's name: unique among the session's subagents not archived",
 );
 
-/** A spawn's or update's model: `null` (at a spawn, left out too) the main agent's as it is then, copied by A. */
+/** A spawn's or update's model: `null` (at a spawn, left out too) the caller's as it is then, copied by A. */
 const Model = described(union([ModelChoice, nul()]), "Its model; null (or left out at spawn): yours as it is now");
 
 /** Where a subagent works: `null` (or left out) the caller's folder on the caller's machine. */
@@ -106,7 +107,13 @@ const Tools = described(
 /** `spawn`'s arguments. */
 const SpawnArgs = obj({
 	name: Name,
-	task: described(str({ min: 1 }), "Its first message, with everything it needs to know"),
+	task: described(str({ min: 1 }), "Its assignment, scope and intended outcome"),
+	handoff: opt(
+		described(
+			Handoff,
+			"Objective and constraints carry forward to descendants. Give local ownership, acceptance checks and evidence here. For review or diagnosis set handoff.purpose and handoff.priorAttempt. The top-level task is still required.",
+		),
+	),
 	context: opt(
 		described(
 			oneOf("fresh", "fork"),
@@ -131,6 +138,20 @@ const SpawnArgs = obj({
 		),
 	),
 });
+
+/** Keep the model-visible example checked against the actual call signature. */
+export const spawnExample = JSON.stringify({
+	name: "<unique name>",
+	task: "<deliverable, owned files, shared interfaces and how to verify>",
+	handoff: {
+		purpose: "delivery",
+		objective: "<shared outcome>",
+		constraints: "<shared boundaries>",
+		additionalContext: "<relevant files and interfaces>",
+		validation: "<checks and evidence to return>",
+		priorAttempt: "<previous work and unresolved risks, if any>",
+	},
+} satisfies Static<typeof SpawnArgs>);
 
 /** `send`'s arguments. */
 const SendArgs = obj({
@@ -163,12 +184,13 @@ const SpawnOutput = union([
 /** What a send answers: sent; with wait, the answer. */
 const SendOutput = union([WaitedOutput, obj({ sent: lit(true) })]);
 
-/** What `list` answers: the subagents, and for the main agent the tools it may give. */
+/** What `list` answers: the subagents, and the tools the caller may give. */
 const ListOutput = obj({
 	agents: arr(
 		obj({
 			name: str(),
 			conversation: str(),
+			parent: opt(str()),
 			state: State,
 			model: union([ModelChoice, nul()]),
 			location: union([Location, nul()]),
@@ -181,7 +203,7 @@ const ListOutput = obj({
 
 /**
  * The subagent tools for the session's `objects`, over `sources`, their carriers `Carrier`'s: behind code mode, each
- * named under the kind's namespace (`subagentTool`); spawn, update and stop the main agent's (`scope: "main"`).
+ * named under the kind's namespace (`subagentTool`); update and stop the main agent's (`scope: "main"`).
  */
 export function subagentTools(
 	objects: SessionObjects,
@@ -205,11 +227,10 @@ export function subagentTools(
 		defineTool({
 			name: subagentTool("spawn"),
 			description:
-				"Starts a subagent on `task` at once, in your folder unless `location` says otherwise (parallel ones can " +
-				"edit the same files). Answers `{ name, conversation, tools, note? }`, or with wait or once its answer.\n" +
-				'const all = await Promise.all(dirs.map((d) => tools.pi__subagents__tools__spawn({ name: "dead-" + d, task: `List dead code in $' +
-				'{d}/.`, tools: ["read"], once: true })));',
-			scope: "main",
+				"Delegate a self-contained outcome in a separate conversation. Independent work can run alongside " +
+				"your own. Same workspace by default. A fresh child needs scope, interfaces and checks. " +
+				"It can delegate further. Returns its name immediately and reports back automatically. " +
+				"Use wait:true for a blocking answer instead.",
 			parameters: SpawnArgs,
 			structuredOutputSchema: SpawnOutput,
 			subject: spawned,
@@ -361,7 +382,7 @@ function missing(tick: string): never {
  */
 async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Parameters<AgentActions["launch"]>[3]) {
 	const { api, sources, context } = call;
-	const { name, task, location, tools, wait, once, schema } = args;
+	const { name, location, tools, wait, once, schema } = args;
 	const waits = wait === true || once === true;
 	if (schema !== undefined && !waits) throw invalid("args", "subagents: schema needs wait or once");
 	if (schema !== undefined && schema.type !== "object")
@@ -370,13 +391,19 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 	if (name === MAIN_NAME)
 		throw invalid("args", "subagents: main names the main agent; give the subagent another name");
 	const settings = await settingsOf(call, context);
+	const sender = caller(api);
+	const own = settings.conversations.get(sender);
+	const nested = own?.name !== undefined;
+	if (own?.archived || (!nested && sender !== settings.main && !(await topLevel(api, context))))
+		throw forbidden("subagents: the delegating conversation is not active");
 	const holder = registryOf(settings).get(name);
 	if (holder !== undefined && settings.conversations.get(holder)?.archived !== true)
 		throw invalid("args", `subagents: ${name} exists already: send to it`);
 	const source = hooks?.forkFrom;
 	if (source && !settings.conversations.has(source)) throw invalid("args", "Unknown fork source");
 	if (source && settings.conversations.get(source)?.archived) throw invalid("args", "Fork source archived");
-	// A named Swarm fork carries the member's choice. For an ordinary spawn the store copies main's in its write.
+	// A named Swarm fork carries the member's choice. Otherwise the store copies the
+	// delegating agent's selection at registration.
 	const model = args.model ?? (source && settings.conversations.get(source)?.model) ?? undefined;
 	const parent = source ? conversationId(source) : api.conversationId;
 	const fork = source !== undefined || args.context === "fork";
@@ -397,9 +424,10 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 					context,
 				);
 	const offers = await offered(api, context);
-	// What A stores is what applies and what the call answers: the selectors given that name something offered.
-	const allowed = tools === undefined || tools === null ? tools : recognized(tools, offers);
-	const author = mainAuthor(api, settings);
+	// Omitted selectors inherit the caller's selection in the store. Resolve explicit
+	// selectors against the tools offered to this caller.
+	const allowed = tools == null ? tools : recognized(tools, offers);
+	const author = senderAuthor(api, settings, true);
 	const made = await api.commit(async (tx) => {
 		const at = fork ? await forkPoint(tx, parent, source !== undefined) : undefined;
 		if (source && at === undefined) throw invalid("args", "No completed context to inherit");
@@ -412,6 +440,7 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 		const child =
 			at === undefined ? await tx.createConversation(ownership) : await tx.forkConversation(parent, at, ownership);
 		if (hooks) await hooks.register(tx, conversationKey(child.id));
+		const task = await assignment(tx, nested ? api.conversationId : undefined, child.id, args.task, args.handoff);
 		const first: CarrierInput = {
 			...(hooks ? { delivery: hooks.delivery } : {}),
 			to: child.id,
@@ -419,10 +448,11 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 			text: task,
 			author,
 			first: true,
+			...(nested ? { from: api.conversationId } : {}),
 			...(waits ? { waits: { reply: schema !== undefined, archive: once === true } } : {}),
 		};
 		const carrier = await tx.createTask(call.Carrier, first, ownership);
-		return { anchor, carrier, conversation: child.id, at };
+		return { anchor, carrier, conversation: child.id, at, task };
 	}, context);
 	const key = conversationKey(made.conversation);
 	try {
@@ -431,6 +461,7 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 				agentWith(call, "spawn").addAgent(
 					{
 						conversation: key,
+						...(nested ? { parent: sender } : {}),
 						name,
 						...(made.at === undefined ? {} : { forkedAt: made.at }),
 						...(model === undefined ? {} : { model }),
@@ -449,7 +480,11 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 		throw error;
 	}
 	// A script's waiting call: its carrier submits the task once A's registration applied, and answers.
-	if (waits) return { value: await waitFor(call, made.carrier, schema !== undefined), conversation: key };
+	if (waits) {
+		// Publish the registered identity before parking. A waiting call can last the whole job.
+		if (!hooks) await api.details({ conversation: key }, context);
+		return { value: await waitFor(call, made.carrier, schema !== undefined), conversation: key };
+	}
 	// Its choices applied before its first request: the settings name it, and the harness made Durable match them. Then
 	// the task is submitted here, so the subagent works when the call returns (its carrier's own submit of it, the same
 	// request, is admitted once).
@@ -459,7 +494,7 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 		context,
 	)) as KnownSettings;
 	await open(call).ready(context);
-	const given = granted(allowed ?? null, offers, false);
+	const given = granted(applied.conversations.get(key)?.tools ?? null, offers, false);
 	// Never on another model than its row names: still missing here once ready (refused meanwhile, the readiness
 	// bound passed, a kind without request code on this worker), nothing is submitted; its carrier applies the same rule
 	// and reports that the task was not sent (`tasks.ts`, `notSent`; `api.models` is read at each access).
@@ -470,7 +505,7 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 	}
 	if (!hooks) {
 		const child = (await api.conversation(made.conversation, context))!;
-		await child.submit(messageDraft(task, author, requestOf(made.carrier, 1), made.carrier), context);
+		await child.submit(messageDraft(made.task, author, requestOf(made.carrier, 1), made.carrier), context);
 	}
 	const uncached = fork && (model !== undefined || tools !== undefined);
 	const value = {
@@ -503,14 +538,15 @@ async function archiveAgent(call: Call, key: ConversationKey, archived: boolean)
 	await chord((ctx) => agentWith(call, "archive").archiveAgent({ conversation: key, archived }, ctx), call.context);
 }
 
-/** The author of a top-level conversation's message to a subagent: `main` while it is the main one. */
-function mainAuthor(api: ToolExecutionApi, settings: KnownSettings): InputAuthor {
+/** Both spawns and follow-ups identify the actual sender. */
+function senderAuthor(api: ToolExecutionApi, settings: KnownSettings, parent: boolean): InputAuthor {
 	const conversation = caller(api);
 	return {
 		kind: "conversation",
 		conversation,
-		name: MAIN_NAME,
+		name: settings.conversations.get(conversation)?.name ?? MAIN_NAME,
 		...(conversation === settings.main ? { main: true } : {}),
+		parent,
 	};
 }
 
@@ -576,8 +612,14 @@ async function send(call: Call, { to, message, wait }: Static<typeof SendArgs>) 
 		if (self !== undefined) throw forbidden(`subagents: ${to} is archived; ask main`);
 		await archiveAgent(call, key, false);
 	}
-	const author: InputAuthor =
-		self === undefined ? mainAuthor(api, settings) : { kind: "conversation", conversation: caller(api), name: self };
+	// Main can address a grandchild too. Only its own delegator's input belongs in the work fold.
+	const target =
+		to === MAIN_NAME
+			? undefined
+			: (await until(call.objects.agent.subagents, () => true, context)).rows.find(
+					(row) => row.conversation === key,
+				);
+	const author = senderAuthor(api, settings, target !== undefined && (target.parent ?? settings.main) === caller(api));
 	// A subagent sender's answer comes back to it (and is marked delivered to it).
 	const from = self === undefined ? {} : { from: api.conversationId };
 	if (waits) {
@@ -705,7 +747,7 @@ async function stop(call: Call, args: Static<typeof StopArgs>) {
 
 /**
  * The subagents (archived ones too with `archived`), each with its conversation, state, model, location and tools;
- * for the main agent, the tools it may give: its direct tools and code-mode namespaces, one line each.
+ * the tools the caller may give: its direct tools and code-mode namespaces, one line each.
  */
 async function list(call: Call, args: Static<typeof ListArgs>): Promise<Static<typeof ListOutput>> {
 	const { api, objects, context } = call;
@@ -714,7 +756,7 @@ async function list(call: Call, args: Static<typeof ListArgs>): Promise<Static<t
 	// What each subagent got is told from the main agent's tools; a subagent asking sees the allowlists as given
 	// (`null`: none, everything the main agent has).
 	const main = await topLevel(api, context);
-	const tools = main ? await offered(api, context) : undefined;
+	const tools = await offered(api, context);
 	const rows = [
 		...(await until(read.subagents, () => true, context)).rows,
 		...(args.archived === true ? (await until(read.archivedSubagents, () => true, context)).rows : []),
@@ -727,20 +769,19 @@ async function list(call: Call, args: Static<typeof ListArgs>): Promise<Static<t
 			{
 				name: row.name,
 				conversation: row.conversation,
+				...(row.parent === undefined ? {} : { parent: row.parent }),
 				state: row.run.kind === "busy" ? ("working" as const) : row.run.kind,
 				model: row.model,
 				location: row.location,
-				tools:
-					tools !== undefined
-						? granted(own.tools ?? null, tools, own.reply !== undefined)
-						: own.tools === undefined || own.tools === null
-							? null
-							: [...own.tools, ...KEPT, ...(own.reply === undefined ? [] : [REPLY_TOOL])],
+				tools: main
+					? granted(own.tools ?? null, tools, own.reply !== undefined)
+					: own.tools === undefined || own.tools === null
+						? null
+						: [...new Set([...own.tools, ...KEPT, ...(own.reply === undefined ? [] : [REPLY_TOOL])])],
 				archived: own.archived === true,
 			},
 		];
 	});
-	if (tools === undefined) return { agents };
 	return { agents, tools: [...tools.direct, ...tools.codemode, ...tools.namespaces] };
 }
 
@@ -748,13 +789,19 @@ async function list(call: Call, args: Static<typeof ListArgs>): Promise<Static<t
  * What every subagent keeps whatever its allowlist (`plugins/harness/tool-allowlist.ts`): code mode with the subagent
  * tools it may call.
  */
-const KEPT = [CODEMODE_TOOL_NAME, subagentTool("send"), subagentTool("answer"), subagentTool("list")];
+const KEPT = [
+	CODEMODE_TOOL_NAME,
+	subagentTool("spawn"),
+	subagentTool("send"),
+	subagentTool("answer"),
+	subagentTool("list"),
+];
 
-/** A tool the main agent may give, as `list` shows it: its name and its description's first sentence. */
+/** A tool the caller may give, as `list` shows it: its name and its description's first sentence. */
 type Offered = { readonly name: string; readonly about: string };
 
 /**
- * The tools the main agent may give (the subagent tools' namespace it never gives: every subagent keeps it): its direct
+ * The tools the caller may give (the subagent tools' namespace it never gives: every subagent keeps it): its direct
  * tools, code mode (`codemode`, its own tool) and its code-mode namespaces with a tool not kept to the main conversation,
  * one line each.
  */
@@ -763,14 +810,17 @@ async function offered(
 	context: Context,
 ): Promise<{ readonly direct: Offered[]; readonly codemode: Offered[]; readonly namespaces: Offered[] }> {
 	const agent = await api.agent(context);
+	const mainOnly = new Set(api.registry.tools().flatMap(({ tool }) => (mainOnlyTool(tool) ? [tool.name] : [])));
 	const direct: Offered[] = [];
 	const codemode: Offered[] = [];
-	for (const { name, description } of agent.tools)
+	for (const { name, description } of agent.tools) {
+		// Spawn is implicit. A structured reply belongs only to the conversation given its schema.
+		if (name === subagentTool("spawn") || name === REPLY_TOOL || mainOnly.has(name)) continue;
 		(name === CODEMODE_TOOL_NAME ? codemode : direct).push({ name, about: firstSentence(description) });
+	}
 	const namespaces = new Map<string, string>();
 	const of = namespacesOf(agent.extensions);
 	// A namespace of the main conversation's tools alone (`scope: "main"`) is never offered: no subagent may call them.
-	const mainOnly = new Set(api.registry.tools().flatMap(({ tool }) => (mainOnlyTool(tool) ? [tool.name] : [])));
 	for (const { name } of agent.callable) {
 		const namespace = of.get(name);
 		if (namespace === undefined || namespace.name === SUBAGENTS_NAMESPACE || mainOnly.has(name)) continue;
@@ -780,7 +830,7 @@ async function offered(
 }
 
 /**
- * What a subagent with allowlist `allowed` gets of the `tools` the main agent offers, by name, as the harness makes its
+ * What a subagent with allowlist `allowed` gets of the `tools` the caller offers, by name, as the harness makes its
  * filter (`plugins/harness/tool-allowlist.ts`): `null` everything; else the names it gives that are offered, and code
  * mode with the subagent tools always (with a one-shot's `reply`).
  */
@@ -796,10 +846,10 @@ function granted(
 	return [...given(tools.direct), ...KEPT, ...given(tools.namespaces), ...(reply ? [REPLY_TOOL] : [])];
 }
 
-/** The selectors of allowlist `allowed` that name a tool, code mode or a namespace of the main agent's `tools`. */
+/** The selectors of allowlist `allowed` that name a tool, code mode or a namespace of the caller's `tools`. */
 function recognized(allowed: readonly string[], tools: Awaited<ReturnType<typeof offered>>): string[] {
 	const names = new Set([...tools.direct, ...tools.codemode, ...tools.namespaces].map(({ name }) => name));
-	return allowed.filter((name) => names.has(name));
+	return [...new Set(allowed)].filter((name) => names.has(name));
 }
 
 /** A description's first sentence: what a list line shows. */

@@ -1,5 +1,5 @@
 // The subagents plugin on a session's worker (target §9, "Subagents").
-// The subagent tools (`tool.ts`, behind code mode) come from the nearest subagent tools thing the agents hold, while it
+// The subagent tools (`tool.ts`, with spawn also offered directly) come from the nearest subagent tools thing the agents hold, while it
 // gives them Use and is switched on; a call is checked again when it runs (`tool-gate.ts`). While its `manage` is off,
 // the kind's own tools (`agent-tools.ts`) are withheld too.
 // The anchor and carrier tasks are in every conversation, given the tools or not: pending carriers resume after a
@@ -27,8 +27,10 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { emptyQueue, stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { agentTools } from "./agent-tools.ts";
+import { collaboration } from "./collaboration.ts";
 import { type SubagentToolsId, SubagentToolsKind } from "./contract.ts";
 import { type AgentExtension, AgentExtensions, type AgentRuntime, SubagentRuntime } from "./contract.worker.ts";
+import { subagentTool } from "./names.ts";
 import { endOrphans } from "./orphans.ts";
 import { subagentsPlugin } from "./plugin.ts";
 import { Anchor, carrier } from "./tasks.ts";
@@ -103,7 +105,15 @@ export default defineFacet((host, self) => {
 			);
 			if (!use.enabled.value) return { effect, ...managed, again };
 			return {
-				tools: subagentTools(objects, sources, Carrier, runtime).map((tool) => gatedTool(tool, nearest, inEffect)),
+				prompt: [collaboration],
+				// One registration for both interfaces. The same Use check, carrier, result
+				// schema and transcript identity apply to a direct call and a script.
+				tools: subagentTools(objects, sources, Carrier, runtime).map((tool) => {
+					const gated = gatedTool(tool, nearest, inEffect);
+					return tool.name === subagentTool("spawn")
+						? { ...gated, direct: true as const, requiresSection: collaboration.key }
+						: gated;
+				}),
 				effect,
 				...managed,
 				again,

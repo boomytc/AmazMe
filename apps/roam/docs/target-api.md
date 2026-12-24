@@ -4066,21 +4066,28 @@ Whether it is archived is its conversations row's `archived`, the one place: A's
 index `by_archived`; `subagents` and `archivedSubagents`, index `by_subagents` over the row's `subagent` flag, which
 `addAgent` writes with it), and the worker gets the archived ones' keys in its settings. A's rows of the main
 conversation and of a registered subagent are the server's: no worker report removes them (a report sent before it saw
-a registration or a move of main included); `setMain` refuses a subagent. The main agent manages them through the subagent tools, behind code mode in the kind's namespace
+a registration or a move of main included); `setMain` refuses a subagent. Agents use the subagent tools in the namespace
 `pi__subagents__tools`, one tool per action, in every conversation (the subagents plugin, `pi.subagents`; its kind
-`SubagentToolsKind`, `pi.subagents.tools`, seeded in Pi: Use gives the tools while it is switched on). Every request
-carries only the namespace's line; `api("pi__subagents__tools")` gives the tools and their instructions. Spawn,
-update and stop are the main agent's (`scope: "main"`):
+`SubagentToolsKind`, `pi.subagents.tools`, seeded in Pi: Use gives the tools while it is switched on). Scripts discover the actions with
+`api("pi__subagents__tools")`. Every agent may also call `pi__subagents__tools__spawn` directly while
+code mode and the collaboration section are available. Only the main agent may update or stop another agent through these tools.
 
 ```ts
-tools.pi__subagents__tools__spawn({ name, task, context: "fresh" | "fork", model, location: { machine, folder }, tools, wait | once, schema })   // main only
+tools.pi__subagents__tools__spawn({ name, task, handoff, context: "fresh" | "fork", model, location: { machine, folder }, tools, wait | once, schema })
 tools.pi__subagents__tools__send({ to: "reviewer" | "main", message, wait })   // main → subagent (restores an archived one); a steer
 tools.pi__subagents__tools__answer({ name })   // now, never waiting: { state: working | idle | failed | stopped, text?, result? }
 tools.pi__subagents__tools__update({ name, model, location, tools })             // main only; null: yours again
 tools.pi__subagents__tools__stop({ name, archive })                               // main only; no report of its own stop
-tools.pi__subagents__tools__list({ archived })       // { agents, tools }: tools the main agent may give, one line each
+tools.pi__subagents__tools__list({ archived })       // { agents, tools }: tools the caller may give, one line each
 ```
 
+- **Delegation**. A nested spawn stores its caller's conversation key in `parent`. Missing keys denote
+  top-level assignments. The caller supplies `task` and optionally `handoff`. The worker saves the
+  branch objective, accumulated constraints and local purpose in `pi.subagents.brief` in the creation
+  transaction. Only `objective` and `constraints` propagate. Each recipient gets its own `purpose`
+  (delivery, diagnosis or review), `additionalContext`, `validation` and separate `priorAttempt`.
+  The collaboration section describes optional delegation. Ordinary tool calls do not trigger delegation reminders.
+  A report goes to the sender of that assignment. A later reply does not bubble up the tree automatically.
 - **Spawn, in order:** in one Durable commit the conversation (made, or forked at the entry before the caller's
   current run's first, `pi.live.run.first`) with its anchor, idle, and the anchor's carrier task carrying the task;
   then `A.addAgent` (one write: the name and the first choices, each checked as its own method checks it; agents only;
@@ -4117,46 +4124,45 @@ tools.pi__subagents__tools__list({ archived })       // { agents, tools }: tools
   what its abort ended (an answer that lands first is reported). A tool's error never ends a run, so it is never
   reported; a spawn's task not sent (its model not on this worker after a restart) says so instead. A person's message
   gets no carrier.
-- **Waiting:** `wait: true` on spawn or send (every call is a script's: the tools are behind code mode; without it the
-  answers come as messages), makes its carrier answer instead of report: the call waits for the carrier and resolves with `{ text }`,
+- **Waiting:** `wait: true` on a direct or scripted spawn, or on a scripted send, makes its carrier
+  answer instead of report: the call waits for the carrier and resolves with `{ text }`,
   `{ result }` (a spawn with `schema`) or `{ error }` (what ended the run); the carrier marks the answer delivered, so
   no report repeats it; the subagent stays. A subagent can't wait for itself (refused before anything is sent: its
   message would wait behind the run that waits for it). `answer` reads the latest answer now, in one commit: working
   while a run is under way, never a tool step's words as its answer. A subagent's final answer is its report: the fixed `senders` section tells it so, and
   that `send` is for questions and notes while it works, never the result.
-- **Messages between agents** are inputs with the author `{ kind: "conversation", conversation, name, main? }`
-  (`main: true` when the sender was the main conversation as it wrote, whatever is main later: what the page shows whole
-  in a subagent's transcript, as written):
-  a message is a message (its text says whether it asks). Every one is a steer (`whenBusy: "steer"`), the main
+- **Messages between agents** are inputs with the author `{ kind: "conversation", conversation, name, main?, parent? }`.
+  `main` identifies the main conversation at send time. `parent` identifies the direct delegator,
+  falling back to `main` only on older messages without this field.
+  Every agent message is a steer (`whenBusy: "steer"`), the main
   agent's, a subagent's and a report alike: it reaches a busy receiver at its run's next step, never waiting for the
   run to end (a person's message keeps the composer's choice). A subagent's message to an archived sibling is refused; only the main
   agent's send restores one (and a person's, below). `main` names the main agent in a send: no subagent takes it.
 - **Tools:** a subagent's allowlist (`setTools`, the main agent's only: people are refused) is its Durable tools filter,
   made by the harness from the tools installed now: the direct tools it names, a named namespace's tools, and always
-  code mode (its tool and section) with the subagent tools it may call (`send`, `answer`, `list`), so every subagent can message (`["read"]`: read,
+  code mode (its tool and section) with the subagent tools it may call (`spawn`, `send`, `answer`, `list`), so every subagent can message (`["read"]`: read,
   code mode and the subagent tools; `["read", "pi__markdown_documents__document"]`: those and the namespace), and a
-  one-shot's `reply`; `[]` leaves code mode with the subagent tools alone; none: everything the main agent has. Namespaces are granted whole: a member's own name grants nothing (an exact name matches only a tool the
-  model calls). `spawn` and `update` store only the names that select something the main agent offers, so what
+  one-shot's `reply`; `[]` leaves code mode with the subagent tools alone; an omitted selection inherits the caller’s grant. Namespaces are granted whole: a member's own name grants nothing (an exact name matches only a tool the
+  model calls). `spawn` and `update` store only the names that select something the caller offers, so what
   they answer is what applies: exactly what each subagent got (`tools: ["read", "codemode", "pi__subagents__tools__send", …]`), as `list` says it to
   the main agent, and `list` offers `codemode` among the tools to give; a subagent's `list` says each allowlist as
   given (`null`: none, everything the main agent has). A tool kept to the main conversation (`scope: "main"`: the
-  subagents' spawn, update and stop, the agent to agent tools) is never granted, also with none, and `list` leaves out
+  subagents' update and stop, the agent to agent tools) is never granted, also with none, and `list` leaves out
   a namespace whose tools all are. A subagent changes its own model, thinking and location
   (`pi__sessions__session__configure`), never its tools.
-- **One-shot:** `once: true` on a script's spawn waits as `wait` does, and its carrier archives the subagent once it
+- **One-shot:** `once: true` on a spawn waits as `wait` does, and its carrier archives the subagent once it
   answered (with a schema, after the last ask), or once it ended without sending the task (its model gone after a
-  restart), which frees its name, whether or not the script still waits. `schema` (a JSON Schema of an object), on a spawn with `wait` or `once` only ("schema needs
-  wait or once (from a script)"; a send's is refused: "schema is for spawn"), gives it a direct `reply` tool of its own
+  restart), which frees its name, whether or not the script still waits. `schema` (a JSON Schema of an object), on a spawn with `wait` or `once` only (unavailable on send), gives it a direct `reply` tool of its own
   whose parameters are the schema (Durable checks them as for every tool); the run ends after the round in which a call
   passed (whatever else that round called: an `afterTools` hook's task ends it) and the call resolves with
   `{ result }`; a run without it is asked once more. Without `schema` there is no `reply` and no second ask: the
   answer is its final text.
 - **Model:** a subagent's row names a real model, and it changes only when someone changes that subagent's: a switch
-  nobody asked for costs a prompt cache miss, and a worker loads only the models rows name. So A copies main's model as
+  nobody asked for costs a prompt cache miss, and a worker loads only the models rows name. A direct spawn copies main's model as
   it is then (the session row's, which every pick for main writes) into the subagent's row, in the write itself:
   at `addAgent` without a model (left out or `null`; a fork too, whatever main ran on at the fork point), and at
   `setModel` with `null` (`update({ model: null })`, the subagent's own `configure({ model: null })`). While main has no
-  model there is none to copy: a `null` row takes its owner's agent's. `location: null` is no copy: the subagent works
+  model there is none to copy. A nested spawn inherits the delegating agent’s model. `location: null` is no copy: the subagent works
   where its owner does.
 - **Archive** stops a subagent's work as a person's Stop does (`stopConversation` on the worker, when a run is under
   way), then withdraws what stays queued, kept inputs too (`emptyQueue`: nobody places a put-away conversation's

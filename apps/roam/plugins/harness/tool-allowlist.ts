@@ -1,12 +1,12 @@
-// A conversation's tools allowlist in Durable (target §9, "Subagents"): the tools the main agent gives a subagent.
+// A conversation's tools allowlist in Durable (target §9, "Subagents"): the tools a caller gives a subagent.
 // It is made from the tools installed now, so a namespace's tools installed later reach it at the next follow.
 // Namespaces are granted whole, their tools behind code mode: a member's own name grants nothing, and a direct tool comes
 // only by its own name. Code mode comes when named, when a namespace it serves is named, or with the subagent tools
 // below. `null` (no allowlist) grants every tool the main agent has but those kept to the main conversation.
-// The subagent tools a subagent uses (send, answer, list) are never counted: every subagent keeps them, with code mode
+// The subagent tools a subagent uses (spawn, send, answer, list) are never counted: every subagent keeps them, with code mode
 // for its scripts, so it can always message the main agent and its siblings. Not their whole namespace: the kind's
 // own make, config and switch come only with it named. A tool kept to the main conversation (`scope: "main"`: the main
-// agent's spawn, update and stop, the agent to agent tools, a kind's own tools so scoped) is never granted, also with
+// agent's update and stop, the agent to agent tools, a kind's own tools so scoped) is never granted, also with
 // no allowlist: in a subagent it would only be refused, and its namespace would show in `api()`.
 
 import type { RegistrySnapshot } from "@earendil-works/pi-durable";
@@ -16,7 +16,12 @@ import { mainOnlyTool } from "./installed-tool.ts";
 import { REPLY_TOOL } from "./reply.ts";
 
 /** The tools every subagent keeps, whatever its allowlist: the subagents plugin's subagent tools it may call. */
-const KEPT = new Set(["pi__subagents__tools__send", "pi__subagents__tools__answer", "pi__subagents__tools__list"]);
+const KEPT = new Set([
+	"pi__subagents__tools__spawn",
+	"pi__subagents__tools__send",
+	"pi__subagents__tools__answer",
+	"pi__subagents__tools__list",
+]);
 
 /**
  * Durable's tools filter for allowlist `allowed` over the tools `installed` holds (`codemode`: the harness's code-mode

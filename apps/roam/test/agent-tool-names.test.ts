@@ -180,7 +180,6 @@ const INVENTORY = [
 	"pi__subagents__tools__post_message",
 	"pi__subagents__tools__read_board",
 	"pi__subagents__tools__send",
-	"pi__subagents__tools__spawn",
 	"pi__subagents__tools__stop",
 	"pi__subagents__tools__swarm",
 	"pi__subagents__tools__swarm_wait",
@@ -295,6 +294,10 @@ describe("the agent's tool names", () => {
 				Workspace.name,
 			]);
 		}, context);
+		// Spawn has a single registration exposed both directly and in scripts.
+		const spawn = "pi__subagents__tools__spawn";
+		assert.equal(agent.tools.filter((t) => t.name === spawn).length, 1);
+		assert.equal(agent.callable.filter((t) => t.name === spawn).length, 1);
 		const behind = agent.callable
 			.map(({ name }) => name)
 			.filter((name) => name !== "codemode" && !agent.tools.some((tool) => tool.name === name))

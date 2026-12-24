@@ -214,7 +214,7 @@ describe("the senders section", () => {
 		assert.match(SENDERS_TEXT, /A subagent that reported stays idle until it is sent another message/);
 		assert.match(
 			SENDERS_TEXT,
-			/your final answer is your report to the main agent/,
+			/your final answer is your report to the calling agent/,
 			"a subagent's result is its answer",
 		);
 		assert.match(

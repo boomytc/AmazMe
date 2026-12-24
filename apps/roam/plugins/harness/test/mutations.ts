@@ -60,7 +60,7 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the request stores the active subagent conversation",
 	},
 	{
-		rule: "subagents: every subagent keeps send, answer and list, whatever its allowlist",
+		rule: "subagents: every subagent keeps spawn, send, answer and list, whatever its allowlist",
 		file: `${H}/tool-allowlist.ts`,
 		find: "KEPT.has(tool.name) ||",
 		replace: "",

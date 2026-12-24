@@ -202,7 +202,7 @@ export type KnownSettings = {
 			/** An archived subagent, which the subagents plugin stops. */
 			readonly archived?: true;
 			/**
-			 * A subagent, named by the main agent at its spawn (the session's registry of subagents, which the reporter
+			 * A subagent, named by its caller at spawn (the session's registry of subagents, which the reporter
 			 * follows); the harness ignores it.
 			 */
 			readonly name?: string;

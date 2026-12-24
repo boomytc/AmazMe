@@ -75,12 +75,12 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the spawning turn is not",
 	},
 	{
-		rule: "subagents: a subagent spawns no subagents",
-		file: "plugins/harness/installed-tool.ts",
-		find: "if (!(await topLevel(api, context))) {",
-		replace: "if (false) {",
+		rule: "subagents: a nested spawn reports to its immediate parent",
+		file: `${S}/tool.ts`,
+		find: "...(nested ? { from: api.conversationId } : {}),",
+		replace: "",
 		tests: WORKER,
-		fails: "no grandchild registered",
+		fails: "only the direct parent hears the child",
 	},
 	{
 		rule: "subagents: a spawn never submits on a model the worker lacks once ready",
@@ -285,8 +285,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "subagents: a subagent lists an allowlist never set as null",
 		file: `${S}/tool.ts`,
-		find: ": own.tools === undefined || own.tools === null\n\t\t\t\t\t\t\t? null",
-		replace: ": own.tools === undefined || own.tools === null\n\t\t\t\t\t\t\t? [...KEPT]",
+		find: ": own.tools === undefined || own.tools === null\n\t\t\t\t\t\t? null",
+		replace: ": own.tools === undefined || own.tools === null\n\t\t\t\t\t\t? [...KEPT]",
 		tests: WORKER,
 		fails: "an allowlist never set lists as null",
 	},
