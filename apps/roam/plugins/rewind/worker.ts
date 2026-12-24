@@ -40,7 +40,15 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { type BranchGroup, type BranchInfo, type CheckpointSummary, RewindSession, type TurnInfo } from "./contract.ts";
-import { captureTree, detectGitRoot, previewTreeRestore, restoreTree, unpin } from "./git-checkpoint.ts";
+import {
+	captureTree,
+	detectGitRoot,
+	previewTreeRestore,
+	recovery,
+	restoreTree,
+	saveCheckpoint,
+	unpin,
+} from "./git-checkpoint.ts";
 import { copyHistory } from "./history-copy.ts";
 import { rewindPlugin } from "./plugin.ts";
 
@@ -274,37 +282,49 @@ export default defineFacet((host) => {
 								if (!repoRoot) return undefined;
 
 								const id = `cp-${crypto.randomUUID()}`;
-								const treeHash = await captureTree(env, repoRoot, ctx, id);
-								if (!treeHash) return undefined;
-								const record: StoredCheckpoint = {
+								const retired = await saveCheckpoint(
+									env,
+									repoRoot,
 									id,
-									treeHash,
-									createdAt: Date.now(),
-									machine: loc.machine,
-									folder: repoRoot,
-									toolName: call.name,
-									conversation: convKey,
-									userEntryId: latestUserEntry,
-								};
-								const retired = await open.durable.commit(async (tx) => {
-									const doc = await tx.doc(CheckpointDoc);
-									if (!doc.byTurn[turnKey]) {
-										doc.byTurn[turnKey] = record;
-										doc.byId[id] = record;
-										const old = Object.values(doc.byId)
-											.filter((c) => c.machine === loc.machine && c.folder === repoRoot)
-											.sort((a, b) => b.createdAt - a.createdAt)
-											.slice(100);
-										for (const c of old) {
-											delete doc.byId[c.id];
-											delete doc.byTurn[`${c.conversation}:${c.userEntryId}`];
-											doc.expiredThrough = Math.max(doc.expiredThrough ?? 0, c.userEntryId);
-										}
-										return old.map((c) => c.id);
-									}
-									return [id];
-								}, ctx);
-								for (const pin of retired) await unpin(env, repoRoot, pin, ctx);
+									ctx,
+									async (treeHash, context) => {
+										const record: StoredCheckpoint = {
+											id,
+											treeHash,
+											createdAt: Date.now(),
+											machine: loc.machine,
+											folder: repoRoot,
+											toolName: call.name,
+											conversation: convKey,
+											userEntryId: latestUserEntry,
+										};
+										return open.durable.commit(async (tx) => {
+											const doc = await tx.doc(CheckpointDoc);
+											if (!doc.byTurn[turnKey]) {
+												doc.byTurn[turnKey] = record;
+												doc.byId[id] = record;
+												const old = Object.values(doc.byId)
+													.filter((c) => c.machine === loc.machine && c.folder === repoRoot)
+													.sort((a, b) => b.createdAt - a.createdAt)
+													.slice(100);
+												for (const c of old) {
+													delete doc.byId[c.id];
+													delete doc.byTurn[`${c.conversation}:${c.userEntryId}`];
+													doc.expiredThrough = Math.max(doc.expiredThrough ?? 0, c.userEntryId);
+												}
+												return old.map(({ id, treeHash }) => ({ id, treeHash }));
+											}
+											return [{ id, treeHash }];
+										}, context);
+									},
+									(context) =>
+										open.durable.commit(async (tx) => !!(await tx.doc(CheckpointDoc)).byId[id], context),
+								);
+								for (const pin of retired ?? []) {
+									await unpin(env, repoRoot, pin.id, recovery(), pin.treeHash).catch((error) =>
+										reportError("pi.rewind: retire checkpoint", error, ctx),
+									);
+								}
 							};
 							const task = capture();
 							inFlight.set(turnKey, task);
@@ -675,26 +695,17 @@ export default defineFacet((host) => {
 									thinkingLevel: currentAgent.thinkingLevel ?? null,
 								}
 							: undefined;
-						let nextConv: Conversation;
-						if (atEntryId === null) {
-							nextConv = await open.durable.createConversation(
-								{
-									ownership: { kind: "ownerless" },
-									...(inherited ? { agent: inherited } : {}),
-								},
-								ctx,
-							);
-						} else {
-							nextConv = await conv.fork(
-								atEntryId as EntryId,
-								{
-									ownership: { kind: "ownerless" },
-									...(inherited ? { agent: inherited } : {}),
-								},
-								ctx,
-							);
-						}
-
+						const branch = async (context: Context) => {
+							if (current() !== conversation) throw invalid("args", "主对话已变化");
+							const options = {
+								ownership: { kind: "ownerless" as const },
+								...(inherited ? { agent: inherited } : {}),
+							};
+							return atEntryId === null
+								? open.durable.createConversation(options, context)
+								: conv.fork(atEntryId as EntryId, options, context);
+						};
+						let nextConv: Conversation | undefined;
 						if (cp && env && expectedTree && expectedTree !== cp.treeHash) {
 							if (current() !== conversation) throw invalid("args", "主对话已变化");
 							const pin = `undo-${crypto.randomUUID()}`;
@@ -705,11 +716,16 @@ export default defineFacet((host) => {
 							const result = await restoreTree(env, cp.folder, cp.treeHash, ctx, {
 								expectedTree,
 								backupPin: pin,
-								rolledBack: async (recovery) => {
+								commit: async (context) => {
+									if (await open.durable.commit(async (tx) => !!(await tx.doc(LiveDoc, conv.id)).run, context))
+										throw invalid("args", "会话正在运行");
+									nextConv = await branch(context);
+								},
+								rolledBack: async (context) => {
 									await open.durable.commit(async (tx) => {
 										const doc = await tx.doc(CheckpointDoc);
 										if (doc.undoBackup?.pin === pin) doc.undoBackup = previous;
-									}, recovery);
+									}, context);
 								},
 								beforeWrite: async (treeHash) => {
 									if (current() !== conversation) throw invalid("args", "主对话已变化");
@@ -728,9 +744,12 @@ export default defineFacet((host) => {
 								},
 							});
 							if (previous?.pin && previous.folder === cp.folder && previous.machine === cp.machine)
-								await unpin(env, cp.folder, previous.pin, ctx).catch(() => {});
+								await unpin(env, cp.folder, previous.pin, recovery(), previous.treeHash).catch((error) =>
+									reportError("pi.rewind: retire backup", error, ctx),
+								);
 							restoredFiles = result.restoredFiles;
-						}
+						} else nextConv = await branch(ctx);
+						if (!nextConv) throw new Error("Rewind branch was not created");
 						const next = conversationKey(nextConv.id);
 						for (const [key, grant] of prepared) if (grant.until < Date.now()) prepared.delete(key);
 						if (resend)
@@ -786,6 +805,19 @@ export default defineFacet((host) => {
 						const result = await restoreTree(env, backup.folder, backup.treeHash, ctx, {
 							expectedTree: backup.expectedTree,
 							backupPin: pin,
+							commit: async (context) => {
+								if (current() !== main) throw invalid("args", "主对话状态已变化");
+								await open.durable.commit(async (tx) => {
+									const doc = await tx.doc(CheckpointDoc);
+									if (
+										doc.undoBackup?.treeHash !== backup.treeHash ||
+										doc.undoBackup.pin !== backup.pin ||
+										(await tx.doc(LiveDoc, conversationId(main))).run
+									)
+										throw invalid("args", "撤销备份或会话状态已变化");
+									doc.undoBackup = null;
+								}, context);
+							},
 							beforeWrite: async () => {
 								if (
 									current() !== main ||
@@ -797,11 +829,14 @@ export default defineFacet((host) => {
 									throw invalid("args", "主对话状态已变化");
 							},
 						});
-						await open.durable.commit(async (tx) => {
-							(await tx.doc(CheckpointDoc)).undoBackup = null;
-						}, ctx);
-						for (const ref of [pin, backup.pin])
-							if (ref) await unpin(env, backup.folder, ref, ctx).catch(() => {});
+						for (const [ref, tree] of [
+							[pin, result.backupTree],
+							[backup.pin, backup.treeHash],
+						] as const)
+							if (ref)
+								await unpin(env, backup.folder, ref, recovery(), tree).catch((error) =>
+									reportError("pi.rewind: retire undo", error, ctx),
+								);
 						return {
 							restoredFiles: result.restoredFiles,
 							folder: backup.folder,

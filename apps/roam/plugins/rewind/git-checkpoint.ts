@@ -57,12 +57,12 @@ export async function unpin(
 	repoRoot: string,
 	pin: string,
 	ctx: Context,
-	expectedTree?: string,
+	expectedTree: string,
 ): Promise<void> {
-	if (expectedTree !== undefined && !HASH_RE.test(expectedTree)) throw new Error("Invalid checkpoint hash");
+	if (!HASH_RE.test(expectedTree)) throw new Error("Invalid checkpoint hash");
 	const ref = pinRef(pin);
 	const git = await atRoot(env, repoRoot, ctx);
-	await git.query(["update-ref", "--no-deref", "-d", ref, ...(expectedTree === undefined ? [] : [expectedTree])]);
+	await git.query(["update-ref", "--no-deref", "-d", ref, expectedTree]);
 }
 
 /** Seed tracked names (including tracked ignored files), but never reuse cached stat data. */
@@ -89,6 +89,32 @@ ${pinName === undefined ? ":" : `git update-ref --no-deref ${shQuote(pinRef(pinN
 printf '%s' "$tree"`;
 	const res = await runShell(env, script, repoRoot, ctx, 12);
 	return res.ok && HASH_RE.test(res.stdout) ? res.stdout : null;
+}
+
+/** Finish a short critical section even if the triggering tool or page has gone away. */
+export const recovery = () => withAbortSignal(AbortSignal.timeout(60_000), BACKGROUND_CONTEXT);
+
+/** Keep an acknowledged pin, and verify the durable record before compensating a failed acknowledgement. */
+export async function saveCheckpoint<T>(
+	env: ExecutionEnv,
+	root: string,
+	id: string,
+	ctx: Context,
+	save: (tree: string, context: Context) => Promise<T>,
+	registered: (context: Context) => Promise<boolean>,
+): Promise<T | undefined> {
+	ctx.abortSignal?.throwIfAborted();
+	const tree = await captureTree(env, root, recovery(), id);
+	if (!tree) return;
+	try {
+		ctx.abortSignal?.throwIfAborted();
+		return await save(tree, recovery());
+	} catch (error) {
+		// When the store is unavailable, leave the pin intact rather than invalidate a possibly committed snapshot.
+		const check = recovery();
+		if (!(await registered(check))) await unpin(env, root, id, check, tree);
+		throw error;
+	}
 }
 
 function records(s: string): string[] {
@@ -219,6 +245,8 @@ export async function restoreTree(
 	ctx: Context,
 	options: {
 		rolledBack?: (recovery: Context) => Promise<void>;
+		/** Publish the branch or consume the undo record only after verification, while rollback is still possible. */
+		commit?: (context: Context) => Promise<void>;
 		expectedTree: string;
 		backupPin: string;
 		beforeWrite: (backupTree: string) => Promise<void>;
@@ -234,7 +262,6 @@ lock="$guard/${owner}"
 	const owned = `${paths}test ! -L "$guard" && test -d "$guard" && test ! -L "$lock" && test -d "$lock" || exit 1
 `;
 	// Acquire and release are short critical sections. A cancelled caller must not strand the lock.
-	const recovery = () => withAbortSignal(AbortSignal.timeout(60_000), BACKGROUND_CONTEXT);
 	const run = async (script: string, message: string, context = ctx) => {
 		if (!(await runShell(env, owned + script, repoRoot, context, 15)).ok) throw new Error(message);
 	};
@@ -313,6 +340,8 @@ cmp -s "$lock/id-${i}" "$lock/actual"`;
 			);
 			if ((await captureTree(env, repoRoot, ctx)) !== targetTree)
 				throw new Error("Restored tree failed verification");
+			ctx.abortSignal?.throwIfAborted();
+			await options.commit?.(recovery());
 		} catch (error) {
 			const rollback = recovery();
 			try {

@@ -16,6 +16,7 @@ import {
 	previewTreeRestore,
 	REWIND_REF_PREFIX,
 	restoreTree,
+	saveCheckpoint,
 	unpin,
 } from "../git-checkpoint.ts";
 import { rewindPlugin } from "../plugin.ts";
@@ -124,6 +125,73 @@ describe("pi.rewind git checkpoints", () => {
 			await restoreTree(local, root, tree, ctx, { ...options, beforeWrite: async () => {} });
 			assert.equal(await readFile(file, "utf8"), "target");
 		});
+
+	it("only removes an unregistered checkpoint if recording fails or the caller disappears", async () => {
+		const { root, options } = await changed();
+		for (const saved of [false, true]) {
+			const job = withCancel(ctx);
+			const id = saved ? "cp-saved" : "cp-absent";
+			await assert.rejects(
+				saveCheckpoint(
+					env,
+					root,
+					id,
+					job.context,
+					async (tree, context) => {
+						assert.equal(tree, options.expectedTree);
+						job.cancel();
+						context.abortSignal!.throwIfAborted();
+						throw new Error("lost reply");
+					},
+					async (context) => {
+						context.abortSignal!.throwIfAborted();
+						return saved;
+					},
+				),
+				/lost reply/,
+			);
+			const ref = execFileAsync("git", ["rev-parse", "--verify", pinRef(id)], { cwd: root });
+			if (saved) assert.equal((await ref).stdout.trim(), options.expectedTree);
+			else await assert.rejects(ref);
+		}
+	});
+
+	it("refuses to retire a checkpoint replaced with another tree", async () => {
+		const { root, tree, options } = await changed();
+		const ref = pinRef("cp-cancel");
+		await execFileAsync("git", ["update-ref", ref, options.expectedTree, tree], { cwd: root });
+		await assert.rejects(unpin(env, root, "cp-cancel", ctx, tree), /update-ref/);
+		assert.equal(
+			(await execFileAsync("git", ["rev-parse", "--verify", ref], { cwd: root })).stdout.trim(),
+			options.expectedTree,
+		);
+	});
+
+	it("publishes only verified restores, rolling the files back if publication fails", async () => {
+		const { root, tree, file, options, lock } = await changed();
+		const job = withCancel(ctx);
+		let commits = 0;
+		const restore = () =>
+			restoreTree(env, root, tree, job.context, {
+				...options,
+				beforeWrite: async () => {},
+				commit: async (context) => {
+					assert.equal(await readFile(file, "utf8"), "target");
+					commits++;
+					job.cancel();
+					context.abortSignal!.throwIfAborted();
+					throw new Error("branch refused");
+				},
+			});
+		await mkdir(lock);
+		await assert.rejects(restore(), /another restore/);
+		assert.equal(commits, 0);
+		await rm(lock, { recursive: true });
+		await assert.rejects(restore(), /branch refused/);
+		assert.equal(commits, 1);
+		assert.equal(await readFile(file, "utf8"), "local edit");
+		await assert.rejects(execFileAsync("git", ["rev-parse", "--verify", pinRef(options.backupPin)], { cwd: root }));
+	});
 
 	it("keeps a backup pin concurrently reassigned during cancellation", async () => {
 		const { root, file, tree, lock, options } = await changed();
@@ -257,7 +325,7 @@ describe("pi.rewind git checkpoints", () => {
 		assert.equal(await readFile(join(detected, "src", "extra.txt"), "utf8"), "brand-new\n");
 		await assert.rejects(readFile(join(detected, "src", "remove-me.txt"), "utf8"));
 
-		await unpin(env, detected, cpPin, ctx);
+		await unpin(env, detected, cpPin, ctx, cpTree);
 		await assert.rejects(
 			execFileAsync("git", ["rev-parse", "--verify", `${REWIND_REF_PREFIX}${cpPin}`], { cwd: detected }),
 		);
