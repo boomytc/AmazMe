@@ -7,7 +7,13 @@ Use `/skill:swarm` to invoke a local skill with the same name.
 
 ## Working with a team
 
-- Set `writes: true` for authors. Readers and reviewers share the working folder. Concurrent authors get Git
+- Give each independent deliverable one owner. Use a short public title per task and a shared `thread` name for
+  tasks with the same outcome. Multiple threads can use the same channel. Use channels to control delivery.
+- Add a read-only verifier early for complex changes. Link defects to the author by message number, rerun
+  checks after each repair, and verify the combined result. The board, overview and monitor use the existing
+  run. They require no additional narrator or monitoring agent.
+- Set `writes: true` for authors. Readers and reviewers share the working folder. A read-only assignment
+  describes the task. It does not revoke inherited tools or replace permission checks. Concurrent authors get Git
   worktrees by default. Use `workspace: "clone"` (also `"branch"`) for a separate Git database without a remote.
   Both start at committed HEAD. Use `inspect` and review the changes before passing the inspected head to `merge`.
   Cleanup retains unmerged work, changed branches and local files, including ignored files. These are separate
