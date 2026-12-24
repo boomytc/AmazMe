@@ -98,14 +98,24 @@ export class PackageRecords {
 	}
 
 	/**
+	 * Whether discovery found different install inputs, independent of a later watcher's scan.
+	 */
+	foundOtherwise(plugin: Plugin): boolean {
+		return this.#differs(plugin, plugin.package?.hash);
+	}
+
+	/**
 	 * Whether `plugin`'s package now holds other bytes than are installed for it (a first `package.json` of a plugin
 	 * known without one too: nothing is installed for it).
 	 */
 	asksInstall(plugin: Plugin): boolean {
+		return plugin.package !== undefined && this.#differs(plugin, this.#packageNow(plugin));
+	}
+
+	#differs(plugin: Plugin, current: string | undefined): boolean {
 		const pkg = plugin.package;
 		if (!pkg) return false;
 		const record = this.#installed.get(plugin.name);
-		const current = this.#packageNow(plugin);
 		if (record && current === record.hash) return false;
 		// A watcher may already be ahead of discovery. Never classify unseen bytes as a metadata-only edit.
 		return current !== pkg.hash || !pkg.installHash || pkg.installHash !== record?.installHash;
