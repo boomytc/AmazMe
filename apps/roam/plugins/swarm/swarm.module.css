@@ -496,7 +496,8 @@
 	align-items: center;
 	gap: 4px;
 }
-.filters select {
+.filters select,
+.root footer select {
 	border: none;
 	background: transparent;
 	color: inherit;

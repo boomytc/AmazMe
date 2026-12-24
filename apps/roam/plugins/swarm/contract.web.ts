@@ -11,6 +11,10 @@ export const SwarmOpened = subagentsWeb.pageSlot<number>("swarm-opened", { initi
 export const SwarmSeen = subagentsWeb.pageSlot<number>("swarm-seen", { initial: 0 });
 
 const swarm = plugin("pi.swarm");
+// A filter can change independently of a pending message's destination.
+export const SwarmDraft = swarm.pageSlot<{ text: string; channel: string } | undefined>("post-draft", {
+	initial: undefined,
+});
 export const OverviewDefaults = swarm.pageSlot<Layout | null>("overview-defaults", {
 	initial: null,
 	stored: { version: 1, schema: nullable(Layout) },

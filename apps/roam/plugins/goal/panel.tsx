@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useRef, useState } from "react";
 import { type Book, closed, type Goal, GoalSession, type Policy, type Receipt, running, valid } from "./contract.ts";
-import { GoalDashboard, GoalPane, HistorySelection, Seen } from "./contract.web.ts";
+import { EditorDraft, GoalDashboard, type GoalDraft, GoalPane, HistorySelection, Seen } from "./contract.web.ts";
 import { describe, useWords } from "./labels.ts";
 import css from "./panel.module.css";
 
@@ -52,27 +52,15 @@ export function Notice({ entry }: EntryRendererProps<{ id: number; command: stri
 function useCommands(props: SessionPartProps) {
 	const hold = useHeld(AgentConversation, { session: props.session, conversation: props.conversation }, none);
 	const sender = hold.kind === "ready" ? hold.held.can.send : undefined;
-	const { overlap } = useAction(sender);
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState("");
+	const action = useAction(sender);
 	async function send(command: string) {
-		if (!sender || busy) return false;
-		setBusy(true);
-		setError("");
-		try {
-			const result = await overlap((ctx) =>
-				sender.submit({ parts: [`/goal ${command}`], whenBusy: "followUp", requestId: uuidv7() }, ctx),
-			);
-			if (result.kind === "failed") {
-				setError(result.error);
-				return false;
-			}
-			return true;
-		} finally {
-			setBusy(false);
-		}
+		if (!sender) return false;
+		const result = await action.run((ctx) =>
+			sender.submit({ parts: [`/goal ${command}`], whenBusy: "followUp", requestId: uuidv7() }, ctx),
+		);
+		return result.kind === "done";
 	}
-	return { send, disabled: busy || !sender, error };
+	return { send, disabled: action.pending || !sender, error: action.error };
 }
 function count(g: Goal) {
 	return g.tasks.filter((s) => valid(g, s)).length;
@@ -179,7 +167,9 @@ function View(props: SessionPartProps) {
 	const book = held?.data.book;
 	const g = book?.current;
 	const [activeTab, setTab] = useState<Tab>("overview");
-	const [selection, choose] = usePageSlot(HistorySelection, `${props.session}:${props.conversation}`);
+	const part = `${props.session}:${props.conversation}`;
+	const [selection, choose] = usePageSlot(HistorySelection, part);
+	const [saved, save] = usePageSlot(EditorDraft, part);
 	const [archive, show] = useState<Goal>();
 	const [error, showError] = useState("");
 	const [confirm, setConfirm] = useState(false);
@@ -192,7 +182,14 @@ function View(props: SessionPartProps) {
 		book?.history.some((row) => row.id === selection.id)
 			? selection.id
 			: undefined;
-	const tab = wanted ? "overview" : activeTab;
+	const draft =
+		saved &&
+		saved.focused === g?.id &&
+		saved.request === panel?.id &&
+		(saved.mode !== "edit" || (g && !running(g) && !closed(g) && saved.revision === g.revision))
+			? saved
+			: undefined;
+	const tab = wanted ? "overview" : (draft?.mode ?? activeTab);
 	const access = held?.can.read;
 	useEffect(() => {
 		if (panel?.id) {
@@ -202,8 +199,10 @@ function View(props: SessionPartProps) {
 		}
 	}, [panel?.id, panel?.tab]);
 	useEffect(() => {
-		if (book && selection && !wanted) choose(undefined);
-	}, [book, selection, wanted, choose]);
+		if (!book) return;
+		if (selection && !wanted) choose(undefined);
+		if (saved && !draft) save(undefined);
+	}, [book, selection, wanted, choose, draft, saved, save]);
 	useEffect(() => {
 		show(undefined);
 		showError("");
@@ -221,7 +220,10 @@ function View(props: SessionPartProps) {
 	const older = wanted && archive?.id === wanted ? archive : undefined;
 	const current = older ?? g;
 	function go(next: Tab, id?: number) {
-		choose(id === undefined ? undefined : { id, request: panel?.id, focused: g?.id });
+		save((before) => (before === saved ? undefined : before));
+		choose((before) =>
+			before !== selection ? before : id === undefined ? undefined : { id, request: panel?.id, focused: g?.id },
+		);
 		setTab(next);
 		setConfirm(false);
 		showError("");
@@ -284,8 +286,9 @@ function View(props: SessionPartProps) {
 					</div>
 				) : edit || !current ? (
 					<Editor
-						key={`${tab}:${g?.id}`}
 						mode={edit ? tab : "newGoal"}
+						draft={draft}
+						save={(next) => save({ ...next, focused: g?.id, request: panel?.id, revision: g?.revision })}
 						book={book}
 						run={run}
 						disabled={disabled}
@@ -565,17 +568,24 @@ function Output({ receipt, ...props }: SessionPartProps & { receipt: Receipt }) 
 }
 type EditorProps = {
 	book: Book;
-	mode: "edit" | "settings" | "newGoal";
+	mode: GoalDraft["mode"];
+	draft: GoalDraft | undefined;
+	save: (draft: GoalDraft) => void;
 	disabled: boolean;
 	run: (command: string) => Promise<void>;
 	back?: (() => void) | undefined;
 };
-function Editor({ mode, book, run, disabled, back }: EditorProps) {
+function Editor({ mode, draft, save, book, run, disabled, back }: EditorProps) {
 	const w = useWords();
 	const editing = mode === "edit" ? book.current : undefined;
-	const [p, change] = useState<Policy>(editing?.policy ?? book.defaults);
-	const [text, set] = useState(editing?.objective ?? "");
-	const [guided, guide] = useState(false);
+	const fields = draft ?? {
+		mode,
+		policy: editing?.policy ?? book.defaults,
+		text: editing?.objective ?? "",
+		guided: false,
+	};
+	const { policy: p, text, guided } = fields;
+	const change = (policy: Policy) => save({ ...fields, policy });
 	return (
 		<form
 			onSubmit={(e) => {
@@ -601,7 +611,7 @@ function Editor({ mode, book, run, disabled, back }: EditorProps) {
 						maxLength={12000}
 						rows={5}
 						placeholder={w.empty}
-						onChange={(e) => set(e.target.value)}
+						onChange={(e) => save({ ...fields, text: e.target.value })}
 					/>
 				</label>
 			)}
@@ -639,7 +649,11 @@ function Editor({ mode, book, run, disabled, back }: EditorProps) {
 			{mode !== "settings" && (
 				<label className={css.field}>
 					{w.guided}
-					<input type="checkbox" checked={guided} onChange={(e) => guide(e.target.checked)} />
+					<input
+						type="checkbox"
+						checked={guided}
+						onChange={(e) => save({ ...fields, guided: e.target.checked })}
+					/>
 				</label>
 			)}
 			<div className={css.actions}>

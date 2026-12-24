@@ -85,7 +85,26 @@ for (const device of ["desktop", "phone"] as const) {
 				await browser.wait('document.querySelector("[data-goal-state=complete]")!==null');
 				assert.match(await browser.text("[data-goal-dashboard]"), /Current evidence\s*2/);
 				await browser.screenshot(join(SHOTS, "goal-dashboard.png"));
-				await remove();
+				await remove(async () => {
+					await browser.click("[data-goal-state=complete] + div button:nth-child(2)");
+					await browser.click("[data-goal-view=newGoal] textarea");
+					await browser.call("Input.insertText", { text: "Next release" });
+					await browser.click("[data-goal-view] input[type=checkbox]");
+				});
+				await browser.wait('!!document.querySelector("[data-goal-view] nav")');
+				assert.equal(
+					await browser.evaluate('document.querySelector("[data-goal-view=newGoal] textarea")?.value'),
+					"Next release",
+				);
+				assert.equal(
+					await browser.evaluate('document.querySelector("[data-goal-view] input[type=checkbox]")?.checked'),
+					true,
+				);
+				await browser.click("[data-goal-view] form button[type=button]");
+				await browser.click("[data-goal-state=complete] + div button:nth-child(2)");
+				await browser.wait('!!document.querySelector("[data-goal-view=newGoal] textarea")');
+				assert.equal(await browser.evaluate('document.querySelector("[data-goal-view] textarea").value'), "");
+				await browser.click("[data-goal-view] form button[type=button]");
 			}
 			await browser.click('[data-goal-step="1"] summary');
 			await frames(browser, 15);

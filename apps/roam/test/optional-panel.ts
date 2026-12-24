@@ -26,10 +26,14 @@ export async function installPanel(w: CodingWorld, name: "goal-dashboard" | "swa
 		assert.deepEqual(await worker(), before, "a page-only change must not restart the session worker");
 	}
 	await command("plugin-install", { kind: "source", source, turnOn: [] }, true);
-	return async () => {
+	return async (beforeRemove?: () => Promise<void>) => {
 		const plugins = [`amazme.${name.replace("-", ".")}`];
 		await command("plugin-switch", { plugins, on: false }, false);
 		await command("plugin-switch", { plugins, on: true }, true);
+		await beforeRemove?.();
+		// An editor may already hide the extension. Wait for Pi's new page generation in that case too.
+		await browser.evaluate('document.querySelector("[data-coding-session]").setAttribute("data-before-remove","")');
 		await command("plugin-remove", { source }, false);
+		await browser.wait('!!document.querySelector("[data-coding-session]:not([data-before-remove])")');
 	};
 }

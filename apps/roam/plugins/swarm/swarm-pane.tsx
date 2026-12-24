@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Bee, honey } from "./bee.tsx";
-import { SwarmGraph, SwarmOpened, SwarmOverview, SwarmPane, SwarmSeen, threads } from "./contract.web.ts";
+import { SwarmDraft, SwarmGraph, SwarmOpened, SwarmOverview, SwarmPane, SwarmSeen, threads } from "./contract.web.ts";
 import { messages } from "./labels.ts";
 import css from "./swarm.module.css";
 import {
@@ -96,6 +96,7 @@ const en = {
 	resume: "Resume",
 	placeholder: "Message the coordinator or @member",
 	send: "Send",
+	destination: "Send to channel",
 	empty: "Start a team with /swarm in the conversation.",
 	error: "Board unavailable",
 	loading: "Loading…",
@@ -171,6 +172,7 @@ const zh: typeof en = {
 	resume: "恢复",
 	placeholder: "发给协调者，或 @成员",
 	send: "发送",
+	destination: "发送到频道",
 	empty: "在对话中输入 /swarm 启动协作。",
 	error: "无法读取协作看板",
 	loading: "加载中…",
@@ -277,7 +279,7 @@ export function SwarmEntry({ entry, session }: EntryRendererProps<LinkData>) {
 export function SwarmPaneView({ session, route }: SidePartProps<number | undefined>) {
 	const hold = useHeld(SwarmSession, { session }, read);
 	const held = hold.kind === "ready" ? hold.held : undefined;
-	const { overlap } = useAction(held);
+	const { overlap, run: write, pending: busy } = useAction(held);
 	const words = useWords();
 	const current = held?.data.board.current;
 	const [archive, show] = useState<{ session: SessionId; run: Board }>();
@@ -302,20 +304,11 @@ export function SwarmPaneView({ session, route }: SidePartProps<number | undefin
 		return () => controller.abort();
 	}, [history, wanted, session]);
 	const [error, setError] = useState("");
-	const [busy, setBusy] = useState(false);
 	async function run(fn: (ctx: Context) => Promise<null>) {
-		setBusy(true);
 		setError("");
-		try {
-			const result = await overlap(fn);
-			if (result.kind === "failed") {
-				setError(result.error);
-				return false;
-			}
-			return true;
-		} finally {
-			setBusy(false);
-		}
+		const result = await write(fn);
+		if (result.kind === "failed") setError(result.error);
+		return result.kind === "done";
 	}
 	if (history && !b)
 		return (
@@ -506,18 +499,22 @@ type ViewsProps = {
 function Views({ b, session, send, busy, control }: ViewsProps) {
 	const w = useWords();
 	const Graph = useComponent(SwarmGraph);
-	const [selected, select] = useState<Tab>("overview");
+	const part = `${session}:${b.id}`;
+	const [draft, setDraft] = usePageSlot(SwarmDraft, part);
+	const [selected, select] = useState<Tab>(draft ? "board" : "overview");
 	const tab = selected === "graph" && !Graph ? "overview" : selected;
 	useEffect(() => {
 		if (selected !== tab) select(tab);
 	}, [selected, tab]);
-	const [channel, filter] = useState("");
+	const [channel, filter] = useState(draft?.channel ?? "");
 	const [filters, toggle] = useState(false);
 	const [from, setFrom] = useState("");
 	const [to, setTo] = useState("");
 	const [follow, setFollow] = useState(true);
-	const [draft, setDraft] = useState<string>();
-	const [seen, mark] = usePageSlot(SwarmSeen, `${session}:${b.id}`);
+	const [seen, mark] = usePageSlot(SwarmSeen, part);
+	useEffect(() => {
+		if (b.phase === "finished" && draft) setDraft(undefined);
+	}, [b.phase, draft, setDraft]);
 	const [divider, setDivider] = useState(0);
 	const scroll = useRef<HTMLDivElement>(null);
 	const pinned = useRef(true);
@@ -570,7 +567,7 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 			scroll.current?.querySelector(`[data-swarm-seq="${seq}"]`)?.scrollIntoView({ block: "center" }),
 		);
 	}
-	function go(next: Tab, room = "") {
+	function go(next: Tab, room = draft?.channel ?? "") {
 		if (next === "board") {
 			setDivider(seen);
 			toggle(false);
@@ -591,9 +588,9 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 		if (unfiltered && seen < b.posts.length) mark(b.posts.length);
 	}, [tab, unfiltered, follow, b.posts.length, mark, seen]);
 	const submit = async () => {
-		if (!send || busy || archived(b, channel) || !draft?.trim()) return;
+		if (!send || busy || !draft?.text.trim() || archived(b, draft.channel)) return;
 		pinned.current = true;
-		if (await send(draft, channel || "main")) setDraft(undefined);
+		if (await send(draft.text, draft.channel)) setDraft((before) => (before === draft ? undefined : before));
 	};
 	return (
 		<>
@@ -663,7 +660,13 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 					<div>
 						{channels.length > 1 &&
 							["", ...channels].map((c) => (
-								<button type="button" key={c} aria-pressed={channel === c} onClick={() => filter(c)}>
+								<button
+									type="button"
+									key={c}
+									data-swarm-channel={c}
+									aria-pressed={channel === c}
+									onClick={() => filter(c)}
+								>
 									{c ? `#${c}` : w.all}
 									{archived(b, c) && ` · ${w.historyOnly}`}
 								</button>
@@ -752,7 +755,7 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 														data-message-member={m.name}
 														className={css.mention}
 														onClick={() => {
-															setDraft(`@${m.name} `);
+															setDraft({ text: `@${m.name} `, channel: m.channel });
 															go("board", m.channel);
 															requestAnimationFrame(() =>
 																scroll.current?.parentElement?.querySelector("textarea")?.focus(),
@@ -782,14 +785,31 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 			</div>
 			{tab === "board" && send && draft !== undefined && (
 				<footer>
+					<select
+						aria-label={w.destination}
+						disabled={busy}
+						value={draft.channel}
+						onChange={(e) => {
+							const room = e.target.value;
+							setDraft({ ...draft, channel: room });
+							filter(room);
+						}}
+					>
+						{channels.map((room) => (
+							<option key={room} value={room} disabled={archived(b, room)}>
+								#{room}
+								{archived(b, room) && ` · ${w.historyOnly}`}
+							</option>
+						))}
+					</select>
 					<textarea
 						aria-label={w.placeholder}
 						disabled={busy}
 						maxLength={12000}
-						value={draft}
+						value={draft.text}
 						placeholder={w.placeholder}
 						rows={1}
-						onChange={(e) => setDraft(e.target.value)}
+						onChange={(e) => setDraft({ ...draft, text: e.target.value })}
 						onKeyDown={(e) => {
 							if (e.key === "Escape" && !e.nativeEvent.isComposing) {
 								setDraft(undefined);
@@ -801,7 +821,11 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 							}
 						}}
 					/>
-					<button disabled={busy || archived(b, channel) || !draft.trim()} type="button" onClick={submit}>
+					<button
+						disabled={busy || archived(b, draft.channel) || !draft.text.trim()}
+						type="button"
+						onClick={submit}
+					>
 						{w.send}
 					</button>
 				</footer>

@@ -219,7 +219,21 @@ for (const scheme of ["dark", "light"] as const)
 				await browser.wait('document.querySelector("[data-swarm=live] textarea")!==null');
 				await browser.click("[data-swarm] textarea");
 				await browser.call("Input.insertText", { text: "check once more" });
+				if (scheme === "light") {
+					const uninstall = await installPanel(w, "swarm-board", "[data-swarm-tab=graph]");
+					await uninstall();
+					await browser.wait('!!document.querySelector("[data-swarm=live] nav")');
+					assert.equal(
+						await browser.evaluate('document.querySelector("[data-swarm] textarea")?.value'),
+						"@verify check once more",
+					);
+				}
+				await browser.click("[data-filters]");
+				await browser.click("[data-swarm-channel=main]");
+				assert.equal(await browser.evaluate('document.querySelector("[data-swarm] footer select").value'), "qa");
 				await browser.click("[data-swarm] footer button");
+				await browser.wait('!document.querySelector("[data-swarm] footer textarea")');
+				await browser.click("[data-swarm-channel=qa]");
 				await browser.wait(
 					'document.querySelector("[data-swarm-view]")?.textContent.includes("@verify check once more")',
 				);
