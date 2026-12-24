@@ -28,6 +28,7 @@ export function EntryRow({ entry, expand }: { readonly entry: EntryRecord; reado
 		return (
 			<div data-transcript-entry={entry.kind}>
 				<UserMessage
+					entry={entry.id}
 					body={<DrawnBody committed={entry} data={drawn.data} kind={entry.kind} Render={Render} />}
 					sender={senderOf(drawn.author, senders)}
 					sentAt={sentAtOf(entry)}

@@ -2,7 +2,7 @@
 
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import type { AnswerFootProps } from "@earendil-works/pi-roam/v1/web/transcript";
+import type { MessageSource } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useSyncExternalStore } from "react";
 import type { RestorePreview, RewindSnapshot, TurnInfo } from "./contract.ts";
 
@@ -37,6 +37,7 @@ export type RewindStoreState = {
 	readonly dialog: RewindDialog | null;
 	readonly busyText: string | null;
 	readonly toast: RewindToast | null;
+	readonly prefill: { readonly text: string } | null;
 	readonly actions: RewindActions | null;
 };
 
@@ -50,6 +51,7 @@ const INITIAL: RewindStoreState = {
 	dialog: null,
 	busyText: null,
 	toast: null,
+	prefill: null,
 	actions: null,
 };
 
@@ -65,9 +67,9 @@ export function getRewindState(): RewindStoreState {
 	return state;
 }
 
-/** Only offer a fork in the main transcript that owns the snapshot. A side conversation can
- * display an identical answer and even the same entry after a fork. */
-export function turnForAnswer(state: RewindStoreState, source: AnswerFootProps["source"]): TurnInfo | undefined {
+/** A fork can display another conversation's entry. Resolve actions only for the owning transcript. */
+const indices = new WeakMap<RewindSnapshot, Record<"user" | "answer", Map<number, TurnInfo>>>();
+export function turnForMessage(state: RewindStoreState, source: MessageSource | undefined, kind: "user" | "answer") {
 	if (
 		!source ||
 		!state.canConfigure ||
@@ -76,7 +78,25 @@ export function turnForAnswer(state: RewindStoreState, source: AnswerFootProps["
 		source.conversation !== state.snapshot?.conversation
 	)
 		return;
-	return state.snapshot.turns.find((turn) => turn.answerEntryId === source.entry);
+	let index = indices.get(state.snapshot);
+	if (!index) {
+		index = { user: new Map(), answer: new Map() };
+		for (const turn of state.snapshot.turns) {
+			index.user.set(turn.userEntryId, turn);
+			if (turn.answerEntryId !== null) index.answer.set(turn.answerEntryId, turn);
+		}
+		indices.set(state.snapshot, index);
+	}
+	return index[kind].get(source.entry);
+}
+
+/** A turn without writes shares the next checkpoint, up to the first uncertain operation. */
+export function checkpointFor(snapshot: RewindSnapshot | null, index: number) {
+	if (!snapshot) return;
+	for (let i = index; i < snapshot.turns.length; i++) {
+		const turn = snapshot.turns[i]!;
+		if (turn.checkpoint || turn.fileBarrier) return turn.checkpoint;
+	}
 }
 
 export function subscribeRewind(fn: () => void): () => void {
@@ -104,6 +124,7 @@ export function openRewindDialog(dialog: RewindDialog | null) {
 		dialog = { ...dialog, turn: current };
 	}
 	patchRewindState({ dialog });
+	if (dialog?.kind === "timeline") void state.actions?.refresh();
 }
 
 export function showRewindToast(toast: RewindToast | null, durationMs = 5000) {
@@ -114,49 +135,4 @@ export function showRewindToast(toast: RewindToast | null, durationMs = 5000) {
 			if (state.toast === toast) patchRewindState({ toast: null });
 		}, durationMs);
 	}
-}
-
-export function prefillComposerText(text: string) {
-	if (!text) return;
-	const { actions, session, conversation } = state;
-	if (!actions || !session || !conversation) return;
-	let attempts = 0;
-	const tryFill = () => {
-		if (state.actions !== actions || state.dialog || state.busyText) return;
-		const id = CSS.escape(String(session));
-		const root = `[data-transcript-session="${id}"], [data-coding-session="${id}"]`;
-		const views = document.querySelectorAll(root);
-		const view = views.length === 1 ? views[0] : undefined;
-		const fields = view?.querySelectorAll<HTMLElement>(
-			'[data-composer-field] [data-message][contenteditable="true"]',
-		);
-		const field = fields?.length === 1 ? fields[0] : undefined;
-		if (
-			!field ||
-			!field.getClientRects().length ||
-			view?.querySelector("[data-transcript]")?.getAttribute("data-transcript") !== String(conversation)
-		) {
-			if (++attempts < 25) setTimeout(tryFill, 80);
-			else
-				showRewindToast({
-					text: "无法确认目标输入框，原消息仍保留在历史版本中",
-				});
-			return;
-		}
-		// Never select or replace a draft, including whitespace, mentions or upload chips.
-		const empty = () => !field.textContent && !field.querySelector(":not(br)");
-		if (!empty()) {
-			showRewindToast({ text: "已保留现有草稿，未填入原消息" });
-			return;
-		}
-		field.focus();
-		if (state.actions !== actions || document.activeElement !== field || !empty()) return;
-		window.getSelection()?.collapse(field, 0);
-		if (!document.execCommand("insertText", false, text))
-			showRewindToast({
-				text: "无法自动填入原消息，请从历史版本复制",
-				isError: true,
-			});
-	};
-	setTimeout(tryFill, 80);
 }

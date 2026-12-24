@@ -19,7 +19,7 @@ import { plugin, type SlotValue, slotOf, useHost } from "@earendil-works/pi-roam
 import { waitFor } from "@testing-library/dom";
 import type { Message, UploadChip } from "../chips.tsx";
 import type { Attach, AttachReport } from "../contract.web.ts";
-import { type DraftStore, draftStoreOf, useDraftStore } from "../draft.ts";
+import { type DraftStore, draftStoreOf, fillEmptyDraft, useDraftStore } from "../draft.ts";
 import { messages } from "../messages.ts";
 import {
 	ATTACH_MAX,
@@ -63,6 +63,29 @@ function Probe() {
 	uploads = useDraftUploads(page.person, "notes", store);
 	return null;
 }
+
+it("fills only empty drafts, preserving whitespace, pending uploads and a previous fill", async () => {
+	const page = await componentPage({ as: "owner", builtIns: [] });
+	let active: DraftStore | undefined;
+	function DraftProbe() {
+		active = useDraftStore(page.person, "prefill");
+		return null;
+	}
+	page.render(<DraftProbe />);
+	const draft = await waitFor(() => {
+		assert.ok(active);
+		return active;
+	});
+	for (const message of [[" "], [CHIP]] as const) {
+		draft.edit(message);
+		assert.equal(fillEmptyDraft(draft, "original"), false);
+		assert.deepEqual(draft.read().value, message);
+	}
+	draft.edit([]);
+	assert.equal(fillEmptyDraft(draft, "original"), true);
+	assert.equal(fillEmptyDraft(draft, "other"), false);
+	assert.deepEqual(draft.read().value, ["original"]);
+});
 
 describe("a draft's uploads", () => {
 	// Page audit round 2 (transcript-a P7): a send after a reload took the chip with no job as landed: the filename

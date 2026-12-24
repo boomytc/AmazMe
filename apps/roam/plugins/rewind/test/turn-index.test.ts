@@ -117,3 +117,71 @@ it(
 		assert.deepEqual(browser.errors, []);
 	},
 );
+
+it(
+	"keeps the source draft, fills the new branch and keeps actions and shortcuts after switching",
+	{ skip: BROWSER_SKIP, timeout: 40_000 },
+	async (test) => {
+		const w = await codingWorld(DESKTOP, "dark", "owner", [
+			"test/plugins/transcript-answer",
+			"test/plugins/transcript-footer-replaced",
+		]);
+		test.after(() => w.close());
+		const { browser, server, as } = w.page;
+		const session = w.deployFix;
+		await server.host.root(async (ctx) => {
+			const probe = await ctx.get(TranscriptAnswer, { session });
+			const author = { kind: "person", person: as.person, name: as.name } as const;
+			for (const text of ["First prompt", "Second prompt"]) {
+				await probe.input({ author, text }, ctx);
+				await probe.answer({ text: "Reply" }, ctx);
+			}
+		}, context);
+		await w.page.open(w.at([w.pi, w.p3, session]));
+		const field = "[data-composer-field] [data-message][contenteditable=true]";
+		const buttons = "[data-transcript-user=own] .pi-rewind-user-controls";
+		async function key(key: string) {
+			for (const type of ["keyDown", "keyUp"])
+				await browser.call("Input.dispatchKeyEvent", { type, key, code: key });
+		}
+		await browser.wait(`document.querySelectorAll('${buttons}').length === 2`);
+		await browser.wait('document.querySelector("[data-test-my-footer]") !== null');
+		await browser.click(field);
+		await key("ArrowUp");
+		await browser.wait('document.querySelector(".pi-rewind-textarea")?.value==="Second prompt"');
+		await key("Escape");
+		await browser.wait('!document.querySelector(".pi-rewind-dialog")');
+		await browser.type(field, "Unsent draft");
+		await browser.evaluate(`document.querySelectorAll('${buttons}')[1].click()`);
+		await browser.wait('document.querySelector(".pi-rewind-quote")?.textContent==="Second prompt"');
+		await browser.click(".pi-rewind-dialog [data-primary]");
+		await browser.wait(`document.querySelector('${field}')?.textContent==="Second prompt"`);
+		await browser.wait(`document.querySelectorAll('${buttons}').length === 1`);
+		await browser.click(field);
+		await key("ArrowUp");
+		assert.equal(await browser.evaluate('document.querySelector(".pi-rewind-dialog") === null'), true);
+		await browser.evaluate(`const el=document.querySelector('${field}');window.getSelection().selectAllChildren(el)`);
+		await browser.call("Input.dispatchKeyEvent", {
+			type: "keyDown",
+			key: "Backspace",
+			code: "Backspace",
+			windowsVirtualKeyCode: 8,
+		});
+		await browser.call("Input.dispatchKeyEvent", {
+			type: "keyUp",
+			key: "Backspace",
+			code: "Backspace",
+			windowsVirtualKeyCode: 8,
+		});
+		await browser.wait(`!document.querySelector('${field}').textContent`);
+		await key("Escape");
+		await key("Escape");
+		await browser.wait('document.querySelector(".pi-rewind-tab:last-child")?.textContent==="Versions (2)"');
+		await browser.click(".pi-rewind-tab:last-child");
+		await browser.wait('document.querySelectorAll(".pi-rewind-list-item").length===2');
+		await browser.click(".pi-rewind-list-item:not([data-current]) .pi-rewind-btn");
+		await browser.wait(`document.querySelector('${field}')?.textContent==="Unsent draft"`);
+		await browser.wait(`document.querySelectorAll('${buttons}').length === 2`);
+		assert.deepEqual(browser.errors, []);
+	},
+);

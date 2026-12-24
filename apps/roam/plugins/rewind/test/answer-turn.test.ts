@@ -3,14 +3,14 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { TurnInfo } from "../contract.ts";
-import { getRewindState, turnForAnswer } from "../store.ts";
+import { getRewindState, turnForMessage } from "../store.ts";
 
-it("offers a fork only for the displayed answer in the active session's main conversation", () => {
+it("resolves message actions only for the current branch, session, entry and permission", () => {
 	const session = ids.session("project");
 	const conversation = ids.conversation("1");
 	const source = { session, conversation, entry: ids.entry(7) };
-	const first = { answerEntryId: 4, answerKey: "a:100:4", answerPreview: "Identical" } as TurnInfo;
-	const second = { ...first, answerEntryId: 7, answerKey: "a:100:7" };
+	const first = { userEntryId: 1, answerEntryId: 4, answerKey: "a:100:4", answerPreview: "Identical" } as TurnInfo;
+	const second = { ...first, userEntryId: 5, answerEntryId: 7, answerKey: "a:100:7" };
 	const snapshot = {
 		conversation,
 		turns: [first, second],
@@ -20,10 +20,14 @@ it("offers a fork only for the displayed answer in the active session's main con
 		busy: false,
 	};
 	const state = { ...getRewindState(), session, conversation, snapshot, canConfigure: true };
-	assert.equal(turnForAnswer(state, source), second);
-	assert.equal(turnForAnswer(state, { ...source, conversation: ids.conversation("2") }), undefined);
-	assert.equal(turnForAnswer(state, { ...source, session: ids.session("other") }), undefined);
-	assert.equal(turnForAnswer({ ...state, canConfigure: false }, source), undefined);
-	assert.equal(turnForAnswer({ ...state, snapshot: null }, source), undefined);
-	assert.equal(turnForAnswer(state, undefined), undefined);
+	for (const kind of ["user", "answer"] as const) {
+		const shown = kind === "user" ? { ...source, entry: ids.entry(5) } : source;
+		assert.equal(turnForMessage(state, shown, kind), second);
+		assert.equal(turnForMessage(state, { ...shown, conversation: ids.conversation("2") }, kind), undefined);
+		assert.equal(turnForMessage(state, { ...shown, session: ids.session("other") }, kind), undefined);
+		assert.equal(turnForMessage({ ...state, canConfigure: false }, shown, kind), undefined);
+		assert.equal(turnForMessage({ ...state, snapshot: null }, shown, kind), undefined);
+		assert.equal(turnForMessage(state, undefined, kind), undefined);
+	}
+	assert.equal(turnForMessage(state, source, "user"), undefined);
 });

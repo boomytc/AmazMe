@@ -7,11 +7,11 @@ import { IconButton, Message } from "@earendil-works/elanor-react";
 import type { EpochMs } from "@earendil-works/pi-roam/v1";
 import { type MentionWhere, mentionAt } from "@earendil-works/pi-roam/v1/mentions";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
-import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
+import { type EntryRecord, useComponent } from "@earendil-works/pi-roam/v1/web";
 import { Fragment, type ReactNode, use, useMemo } from "react";
 import { AnswerMarkdown } from "../answer-markdown.tsx";
 import { imagesOf, type ShownMention, saidOf, sentAtOf, textOf } from "../content.ts";
-import { SenderLine } from "../contract.web.ts";
+import { SenderLine, UserMessageAction } from "../contract.web.ts";
 import { MentionChipView } from "../mention-chip.tsx";
 import { useMessageLabels } from "../message-labels.ts";
 import { useMessageTime } from "../message-time.ts";
@@ -42,6 +42,7 @@ export function UserRow({
 	const sender = senderOf(author, senders);
 	return (
 		<UserMessage
+			entry={entry.kind === ChatEntry.kind ? undefined : entry.id}
 			expand={expand}
 			progress={progress}
 			footer={entry.kind === ChatEntry.kind ? labels.chat : undefined}
@@ -75,6 +76,7 @@ export type MessageAction = {
  * small dimmed icons as under an answer, at every width, then an optional footer note (a chat's, a send's state).
  */
 export function UserMessage(props: {
+	readonly entry?: EntryRecord["id"] | undefined;
 	readonly sender: Sender;
 	readonly text: string;
 	/** Its mentions, at their places in `text` (none by default). */
@@ -99,6 +101,10 @@ export function UserMessage(props: {
 	const own = sender.kind === "reader";
 	const copy = !props.progress && !props.pending && (own || sender.kind === "person") && props.text !== "";
 	const hasActions = copy || actions !== undefined;
+	const extra =
+		own && props.entry !== undefined && !props.progress && !props.pending && !actions && !props.note ? (
+			<PromptAction entry={props.entry} />
+		) : null;
 	// Trust boundary: a stored entry may lack its time, and an invalid date throws in `toISOString`.
 	const sent = props.sentAt === undefined || !Number.isFinite(props.sentAt) ? undefined : time(props.sentAt);
 	const content = (
@@ -147,9 +153,11 @@ export function UserMessage(props: {
 			data-transcript-user={own ? "own" : sender.kind}
 		>
 			<Message.Bubble className={styles.bubble}>{content}</Message.Bubble>
-			{props.footer === undefined && !hasActions ? null : (
+			{props.footer === undefined && !hasActions ? (
+				extra
+			) : (
 				<Message.Footer className={hasActions ? styles.actionsFooter : undefined}>
-					{hasActions && <Actions actions={actions ?? []} copy={copy ? props.text : undefined} />}
+					{hasActions && <Actions actions={actions ?? []} copy={copy ? props.text : undefined} extra={extra} />}
 					{props.footer}
 				</Message.Footer>
 			)}
@@ -157,14 +165,31 @@ export function UserMessage(props: {
 	);
 }
 
+function PromptAction({ entry }: { readonly entry: EntryRecord["id"] }) {
+	const transcript = use(TranscriptContext);
+	const Action = useComponent(UserMessageAction);
+	return transcript && Action ? (
+		<Action session={transcript.session} conversation={transcript.conversation} entry={entry} />
+	) : null;
+}
+
 /**
  * `actions` under a bubble, at the footer line's start (Elanor's `Message.Actions` in `Message.Footer`): small icons,
  * dimmed until used, as an answer's Copy and Quote (rows.module.css), each named by its label, at every width.
  */
-function Actions({ actions, copy }: { readonly actions: readonly MessageAction[]; readonly copy: string | undefined }) {
+function Actions({
+	actions,
+	copy,
+	extra,
+}: {
+	readonly actions: readonly MessageAction[];
+	readonly copy: string | undefined;
+	readonly extra: ReactNode;
+}) {
 	return (
 		<Message.Actions className={styles.messageActions} data-transcript-actions="">
 			{copy !== undefined && <TranscriptCopy label="copyMessage" text={copy} />}
+			{extra}
 			{actions.map((action) => (
 				<IconButton
 					aria-label={action.label}

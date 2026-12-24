@@ -32,25 +32,29 @@ import { type SessionAgent, useSessionAgent } from "@earendil-works/pi-roam/v1/w
 import {
 	AnswerFoot,
 	type AnswerFootProps,
-	ComposerFooterView,
-	type ComposerFooterViewProps,
+	ComposerPickerAction,
+	type MessageSource,
+	type SessionComposerPartProps,
+	type SessionPartProps,
+	SessionParts,
 	TurnHistory,
 	turnHistoryKey,
+	UserMessageAction,
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ReactElement, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { type RestorePreview, RewindSession, SiblingCopy, type TurnInfo } from "./contract.ts";
 import { RewindOverlayRoot } from "./modals.tsx";
-import { mountOverlay } from "./overlay.ts";
+import { mountShortcuts } from "./overlay.ts";
 import { rewindPlugin } from "./plugin.ts";
 import {
+	checkpointFor,
 	getRewindState,
 	openRewindDialog,
 	patchRewindState,
-	prefillComposerText,
 	type RewindActions,
 	showRewindToast,
 	subscribeRewind,
-	turnForAnswer,
+	turnForMessage,
 	useRewindState,
 } from "./store.ts";
 import { strings } from "./strings.ts";
@@ -84,47 +88,29 @@ function SessionBridge({
 	const { t } = useMessages(strings);
 	const host = useHost();
 	const links = useLinks();
-	const linksRef = useRef(links);
-	linksRef.current = links;
 	const main = agent.data.main!;
 	const configure = agent.can.configure;
 	const mainRow = agent.data.conversations.rows.find((c) => c.conversation === main);
 	const isMainBusy = mainRow?.run.kind === "busy";
 
-	const rewindParams = useMemo(() => ({ session }), [session]);
-	const rewindHold = useHeld(RewindSession, rewindParams, NO_READ);
-	const { overlap } = useAction(rewindHold.kind === "ready" ? rewindHold.held : undefined);
-
-	const rewindRead = rewindHold.kind === "ready" ? rewindHold.held.can.read : undefined;
-	const rewindConfigure = rewindHold.kind === "ready" ? rewindHold.held.can.configure : undefined;
-
-	const send = rewindHold.kind === "ready" && agent.can.send ? rewindHold.held.can.send : undefined;
-	const canStop = !!agent.can.stop && rewindHold.kind === "ready" && !!rewindHold.held.can.stop;
-	const latest = useRef({
-		configure,
-		rewindConfigure,
-		rewindRead,
-		send,
-		canStop,
-		isMainBusy,
-		overlap,
-	});
+	const rewindHold = useHeld(RewindSession, { session }, NO_READ);
+	const held = rewindHold.kind === "ready" ? rewindHold.held : undefined;
+	const { overlap } = useAction(held);
+	const rewindRead = held?.can.read;
+	const rewindConfigure = held?.can.configure;
+	const send = agent.can.send && held?.can.send;
+	const canStop = !!agent.can.stop && !!held?.can.stop;
+	const capabilities = { configure, rewindConfigure, rewindRead, send, canStop, isMainBusy, overlap, links, t };
+	const latest = useRef(capabilities);
 	const pending = useRef<{
+		source: typeof main;
 		target: typeof main;
 		text?: string;
 		count: number;
 		edited: boolean;
 	} | null>(null);
 	useLayoutEffect(() => {
-		latest.current = {
-			configure,
-			rewindConfigure,
-			rewindRead,
-			send,
-			canStop,
-			isMainBusy,
-			overlap,
-		};
+		latest.current = capabilities;
 	});
 
 	const actions: RewindActions = useMemo<RewindActions>(() => {
@@ -136,11 +122,12 @@ function SessionBridge({
 		};
 		let request = 0;
 		const refresh = async () => {
-			const reader = latest.current.rewindRead;
+			const { rewindRead: reader, t } = latest.current;
 			if (!active() || !reader) return;
 			const id = ++request;
 			try {
-				const snapshot = await run((context) => reader.snapshot({ conversation: main }, context));
+				const turnsOnly = getRewindState().dialog?.kind !== "timeline";
+				const snapshot = await run((context) => reader.snapshot({ conversation: main, turnsOnly }, context));
 				if (active() && latest.current.rewindRead && id === request && snapshot.conversation === main)
 					patchRewindState({ snapshot });
 			} catch (err) {
@@ -161,6 +148,7 @@ function SessionBridge({
 				send: canSendNow,
 				canStop: stopAllowed,
 				isMainBusy: busy,
+				t,
 			} = latest.current;
 			const { snapshot, busyText } = getRewindState();
 			const current = snapshot?.turns[turn.index];
@@ -177,12 +165,7 @@ function SessionBridge({
 				throw new Error(t("changed"));
 			if ((busy || snapshot.busy) && !stopAllowed) throw new Error(t("stopDenied"));
 			if (text && !canSendNow) throw new Error(t("resendDenied"));
-			if (
-				preview &&
-				(!preview.currentTree ||
-					preview.checkpointId !==
-						snapshot.turns.slice(turn.index).find((t) => t.checkpoint || t.fileBarrier)?.checkpoint?.id)
-			)
+			if (preview && (!preview.currentTree || preview.checkpointId !== checkpointFor(snapshot, turn.index)?.id))
 				throw new Error(t("stale"));
 			patchRewindState({
 				busyText: preview ? t("restoring") : text ? t("sending") : t("rewinding"),
@@ -217,6 +200,7 @@ function SessionBridge({
 					if (!active()) return;
 				}
 				pending.current = {
+					source: main,
 					target,
 					count: prepared.restoredFiles,
 					edited: !!text,
@@ -235,7 +219,7 @@ function SessionBridge({
 		return {
 			refresh,
 			switchBranch: async (target) => {
-				const cfg = latest.current.configure;
+				const { configure: cfg, t } = latest.current;
 				if (!active() || getRewindState().busyText || !cfg) return;
 				patchRewindState({ busyText: t("switching") });
 				try {
@@ -253,7 +237,7 @@ function SessionBridge({
 			editAndResend: (turn, text, preview) => branch(turn, preview, text),
 			rewindTo: (turn, fill, preview) => branch(turn, preview, undefined, fill),
 			forkFromAnswer: async (turn) => {
-				const { configure: cfg, rewindConfigure: rw } = latest.current;
+				const { configure: cfg, rewindConfigure: rw, t } = latest.current;
 				const conv = main;
 				const { snapshot, busyText } = getRewindState();
 				if (
@@ -367,7 +351,7 @@ function SessionBridge({
 							parent.release();
 						}
 					});
-					if (active() && made) linksRef.current.open({ kind: "workspace", workspace: made });
+					if (active() && made) latest.current.links.open({ kind: "workspace", workspace: made });
 				} catch (err) {
 					if (active())
 						showRewindToast(
@@ -382,13 +366,13 @@ function SessionBridge({
 				}
 			},
 			previewRestore: async (checkpointId) => {
-				const reader = latest.current.rewindConfigure;
+				const { rewindConfigure: reader, t } = latest.current;
 				if (!active() || !reader) throw new Error(t("unavailable"));
 				return run((context) => reader.previewRestore({ checkpointId }, context));
 			},
 			undoFileRestore: async () => {
 				if (!active() || getRewindState().busyText) return;
-				const rw = latest.current.rewindConfigure;
+				const { rewindConfigure: rw, t } = latest.current;
 				if (!rw) return;
 				patchRewindState({ busyText: t("undoing") });
 				try {
@@ -412,34 +396,40 @@ function SessionBridge({
 				}
 			},
 		};
-	}, [session, main, host, t]);
+	}, [session, main, host]);
 
 	const canConfigure = !!(configure && rewindConfigure && rewindRead);
 	const canSend = !!send;
 	const readable = !!rewindRead;
 	useLayoutEffect(() => {
-		patchRewindState({ session, conversation: main, actions });
-		const result = pending.current;
-		pending.current = null;
-		if (result?.target === main) {
-			showRewindToast({
-				text: (result.edited ? t("resent") : t("rewound")) + (result.count ? t("restored", result.count) : ""),
-				canUndoFiles: result.count > 0,
-			});
-			if (result.text) prefillComposerText(result.text);
-		}
-		return () => {
-			if (getRewindState().actions === actions) patchRewindState({ actions: null });
-		};
-	}, [session, main, actions, t]);
-	useLayoutEffect(() => {
 		patchRewindState({
+			session,
+			conversation: main,
+			actions,
 			canConfigure,
 			canSend,
 			canStop,
 			...(!readable ? { snapshot: null, dialog: null } : {}),
+			...(!canSend || !canConfigure ? { prefill: null } : {}),
 		});
-	}, [canConfigure, canSend, canStop, readable]);
+		const result = pending.current;
+		if (result && (result.source !== main || !canConfigure)) {
+			pending.current = null;
+			// A different client may have switched away before we ever observed our branch.
+			if (result.target !== main) return;
+			showRewindToast({
+				text: (result.edited ? t("resent") : t("rewound")) + (result.count ? t("restored", result.count) : ""),
+				canUndoFiles: result.count > 0,
+			});
+			if (result.text && canSend && canConfigure) patchRewindState({ prefill: { text: result.text } });
+		}
+	}, [session, main, actions, t, canConfigure, canSend, canStop, readable]);
+	useLayoutEffect(
+		() => () => {
+			if (getRewindState().actions === actions) patchRewindState({ actions: null });
+		},
+		[actions],
+	);
 
 	// Refresh on run boundaries and coalesce bursts of persisted transcript entries.
 	useEffect(() => {
@@ -457,15 +447,7 @@ function SessionBridge({
 		return () => clearTimeout(timer);
 	}, [actions, readable, isMainBusy, mainRow?.lastActivityAt]);
 
-	useCommand(
-		RewindCommand,
-		rewindRead
-			? () => {
-					void actions.refresh();
-					openRewindDialog({ kind: "timeline", tab: "turns" });
-				}
-			: undefined,
-	);
+	useCommand(RewindCommand, rewindRead ? () => openRewindDialog({ kind: "timeline", tab: "turns" }) : undefined);
 
 	return null;
 }
@@ -509,19 +491,18 @@ function TimelineHistory() {
 }
 
 function RewindHold() {
-	const { t } = useMessages(strings);
 	const workspace = useActiveWorkspaceId();
 
 	useEffect(() => {
 		const sheet = new CSSStyleSheet();
 		sheet.replaceSync(REWIND_CSS);
 		document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
-		const stopOverlay = mountOverlay(t("short"), t("before"));
+		const stopShortcuts = mountShortcuts();
 		return () => {
-			stopOverlay();
+			stopShortcuts();
 			document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
 		};
-	}, [t]);
+	}, []);
 
 	useEffect(() => {
 		if (!workspace) {
@@ -559,14 +540,39 @@ function FootTip({ label, children }: { label: string; children: ReactElement })
 	);
 }
 
+// Subscribe only to visibility and disabled state. A press resolves the latest turn.
+function useTurnAction(source: MessageSource | undefined, kind: "user" | "answer") {
+	const turn = () => turnForMessage(getRewindState(), source, kind);
+	const status = () => (turn() ? (getRewindState().busyText ? "busy" : "ready") : "hidden");
+	const availability = useSyncExternalStore(subscribeRewind, status, status);
+	return { turn, availability };
+}
+
+function RewindUserAction(source: MessageSource) {
+	const { t } = useMessages(strings);
+	const { turn, availability } = useTurnAction(source, "user");
+	if (availability === "hidden") return null;
+	return (
+		<button
+			type="button"
+			className="pi-rewind-icon-btn pi-rewind-user-controls"
+			title={t("before")}
+			disabled={availability === "busy"}
+			onClick={(event) => {
+				event.stopPropagation();
+				const current = turn();
+				if (current) openRewindDialog({ kind: "rewind", turn: current });
+			}}
+		>
+			{t("short")}
+		</button>
+	);
+}
+
 function RewindAnswerFoot(props: AnswerFootProps) {
 	const { t } = useMessages(strings);
 	const { BuiltIn } = props;
-	// A subagent starting refreshes the session snapshot. Only subscribe to this answer's
-	// action availability, and resolve the turn against the current snapshot on press.
-	const turn = () => turnForAnswer(getRewindState(), props.source);
-	const status = () => (turn() ? (getRewindState().busyText ? "busy" : "ready") : "hidden");
-	const availability = useSyncExternalStore(subscribeRewind, status, status);
+	const { turn, availability } = useTurnAction(props.source, "answer");
 	if (availability === "hidden") return <BuiltIn {...props} />;
 
 	const keepFocus = (e: { preventDefault(): void }) => e.preventDefault();
@@ -596,49 +602,59 @@ function RewindAnswerFoot(props: AnswerFootProps) {
 	);
 }
 
-function RewindComposerFooter(props: ComposerFooterViewProps) {
+function FillDraft({ session, conversation, fillIfEmpty }: SessionComposerPartProps) {
 	const { t } = useMessages(strings);
-	const { BuiltIn } = props;
-	const { snapshot, canConfigure, busyText, actions } = useRewindState();
+	const request = useSyncExternalStore(subscribeRewind, () => {
+		const state = getRewindState();
+		return state.session === session && state.conversation === conversation ? state.prefill : null;
+	});
+	useEffect(() => {
+		const state = getRewindState();
+		if (!request || !fillIfEmpty || state.prefill !== request) return;
+		patchRewindState({ prefill: null });
+		if (!fillIfEmpty(request.text))
+			showRewindToast({ text: t("draftKept"), canUndoFiles: state.toast?.canUndoFiles });
+	}, [request, fillIfEmpty, t]);
+	return null;
+}
 
-	const showUndo = canConfigure && snapshot?.hasUndoBackup === true;
-
-	if (!showUndo) {
-		return <BuiltIn {...props} />;
-	}
-
+function UndoButton({ session, conversation }: SessionPartProps) {
+	const { t } = useMessages(strings);
+	const available = useSyncExternalStore(subscribeRewind, () => {
+		const state = getRewindState();
+		if (
+			state.session !== session ||
+			state.conversation !== conversation ||
+			!state.canConfigure ||
+			!state.snapshot?.hasUndoBackup
+		)
+			return "hidden";
+		return state.busyText ? "busy" : "ready";
+	});
+	if (available === "hidden") return null;
 	return (
-		<BuiltIn
-			{...props}
-			pickers={
-				<>
-					{props.pickers}
-					<span className="pi-rewind-footer-cluster">
-						{showUndo ? (
-							<button
-								type="button"
-								className="pi-rewind-footer-btn"
-								data-warn=""
-								title={t("undoHint")}
-								disabled={!!busyText}
-								onClick={() => void actions?.undoFileRestore()}
-							>
-								{t("undoArrow")}
-							</button>
-						) : null}
-					</span>
-				</>
-			}
-		/>
+		<button
+			type="button"
+			className="pi-rewind-footer-btn"
+			title={t("undoHint")}
+			disabled={available === "busy"}
+			onClick={() => void getRewindState().actions?.undoFileRestore()}
+		>
+			{t("undoArrow")}
+		</button>
 	);
 }
 
 export default defineFacet((_host, self) => {
 	command(self, RewindCommand);
 	pageHold(self, RewindHold);
+	self.contribute(SessionParts, [
+		{ slot: "composer", part: rewindPlugin.id("fill"), withDraft: true, component: FillDraft },
+	]);
 	self.contribute(Components, [
+		componentOf(UserMessageAction, RewindUserAction),
 		componentOf(AnswerFoot, RewindAnswerFoot, { replaces: true }),
-		componentOf(ComposerFooterView, RewindComposerFooter, { replaces: true }),
+		componentOf(ComposerPickerAction, UndoButton),
 	]);
 	self.contribute(Translations, strings.translations);
 });

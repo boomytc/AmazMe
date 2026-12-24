@@ -66,6 +66,13 @@ export type DraftStore = {
 	readonly dismiss: () => void;
 };
 
+/** Check and fill in one synchronous step, including pending chips that never reach storage. */
+export function fillEmptyDraft(store: DraftStore, text: string) {
+	if (!text || store.read().value.length) return false;
+	store.takenBack([text]);
+	return true;
+}
+
 /** Why the composer showing a draft is asked for the focus: a message taken back into it, or the focus given back. */
 export type FocusAsked = "taken-back" | "returned";
 

@@ -32,6 +32,7 @@ import {
 	ErrorLine,
 	type Held,
 	useAction,
+	useComponent,
 	useHeld,
 	useHost,
 	useMe,
@@ -68,6 +69,7 @@ import {
 	Composer,
 	ComposerFooterView,
 	type ComposerHandle,
+	ComposerPickerAction,
 	type ComposerProps,
 	type SendHow,
 	type SessionComposerHandle,
@@ -76,7 +78,7 @@ import {
 } from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
-import { conversationDraft } from "./draft.ts";
+import { conversationDraft, draftStoreOf, fillEmptyDraft } from "./draft.ts";
 import { ConversationFigures } from "./figures.tsx";
 import { handedOut } from "./handed-sends.tsx";
 import { type Compacting, useCompactContext, useStopRun } from "./menu-commands.tsx";
@@ -194,6 +196,7 @@ function Wired(
 		}),
 		[],
 	);
+	const PickerAction = useComponent(ComposerPickerAction);
 	const size = contextWindow(shownModels, choice.chosen);
 	const footer = useMemo(
 		() => (
@@ -202,17 +205,20 @@ function Wired(
 				figures={<ConversationFigures model={model} size={size} />}
 				location={<SessionLocation conversation={conversation} look="icon" session={session} />}
 				pickers={
-					<FooterPicker
-						models={shownModels}
-						onChange={setter === undefined ? undefined : choice.choose}
-						picker={picker}
-						session={session}
-						value={choice.chosen ?? null}
-					/>
+					<>
+						<FooterPicker
+							models={shownModels}
+							onChange={setter === undefined ? undefined : choice.choose}
+							picker={picker}
+							session={session}
+							value={choice.chosen ?? null}
+						/>
+						{PickerAction && <PickerAction session={session} conversation={conversation} />}
+					</>
 				}
 			/>
 		),
-		[shownModels, setter, choice.chosen, choice.choose, session, conversation, model, size],
+		[shownModels, setter, choice.chosen, choice.choose, session, conversation, model, size, PickerAction],
 	);
 	// The feed's Configure, whose `compact` runs through an action of its own on it: the feed stays held while a
 	// compaction is out (the composer's own action, which runs `send`, names no object). `overlap`: a second one while
@@ -226,8 +232,12 @@ function Wired(
 	);
 	const reader = useMe();
 	const person = reader?.kind === "person" ? reader.person : undefined;
-	// The reader's own queued messages a Stop withdrew come back into this draft.
 	const draft = conversationDraft(session, conversation);
+	const fillIfEmpty = useCallback(
+		(text: string) => !!person && fillEmptyDraft(draftStoreOf(host, person, draft), text),
+		[host, person, draft],
+	);
+	// The reader's own queued messages a Stop withdrew come back into this draft.
 	useTakenBack(session, conversation, sender, person, draft);
 	// Chat mode, the reader's own: in the main conversation only (a subagent's has a name), where people talk.
 	const mode = useChatMode(session, person);
@@ -302,7 +312,12 @@ function Wired(
 			{main &&
 				parts?.map((part) =>
 					part.slot === "composer" ? (
-						<part.component key={part.part} session={session} conversation={conversation} />
+						<part.component
+							key={part.part}
+							session={session}
+							conversation={conversation}
+							{...(part.withDraft && person ? { fillIfEmpty } : {})}
+						/>
 					) : null,
 				)}
 			<ChatPending value={pending}>

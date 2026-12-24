@@ -1,18 +1,14 @@
 // Scoped CSS stylesheet injected for pi.rewind turn controls, footer buttons, dialogs, and toasts.
 
 export const REWIND_CSS = `
-[data-transcript-user="own"]{position:relative}
-.pi-rewind-user-controls{display:flex;align-items:center;justify-content:flex-end;gap:6px;grid-column:1/-1;justify-self:end;flex:none;margin-top:3px;min-height:24px;font-size:12px}
-.pi-rewind-hover-actions{display:inline-flex;align-items:center;gap:2px;opacity:.55;transition:opacity 120ms ease}
-[data-transcript-user="own"]:hover .pi-rewind-hover-actions,[data-transcript-user="own"]:focus-within .pi-rewind-hover-actions,.pi-rewind-hover-actions:focus-within{opacity:1}
+.pi-rewind-user-controls{grid-column:1/-1;justify-self:end;flex:none;opacity:.55;transition:opacity 120ms ease}
+[data-transcript-user="own"]:hover .pi-rewind-user-controls,[data-transcript-user="own"]:focus-within .pi-rewind-user-controls{opacity:1}
 .pi-rewind-icon-btn{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 7px;border:none;border-radius:6px;background:transparent;color:var(--semantic-color-text-secondary,#8b929e);font:inherit;font-size:12px;line-height:1;cursor:pointer;white-space:nowrap}
 .pi-rewind-icon-btn:hover{background:color-mix(in srgb,currentColor 12%,transparent);color:var(--semantic-color-text-primary,inherit)}
 .pi-rewind-icon-btn:disabled{opacity:.45;cursor:not-allowed}
 
-.pi-rewind-footer-cluster{display:inline-flex;align-items:center;gap:4px;margin-inline-start:6px}
-.pi-rewind-footer-btn{display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:1px solid color-mix(in srgb,currentColor 16%,transparent);border-radius:999px;background:transparent;color:var(--semantic-color-text-secondary,#8b929e);font:inherit;font-size:11.5px;cursor:pointer;white-space:nowrap}
+.pi-rewind-footer-btn{margin-inline-start:6px;display:inline-flex;align-items:center;gap:4px;height:24px;padding:0 8px;border:1px solid rgba(217,149,33,.45);border-radius:999px;background:transparent;color:#e5a93b;font:inherit;font-size:11.5px;cursor:pointer;white-space:nowrap}
 .pi-rewind-footer-btn:hover{background:color-mix(in srgb,currentColor 10%,transparent);color:var(--semantic-color-text-primary,inherit)}
-.pi-rewind-footer-btn[data-warn]{border-color:rgba(217,149,33,.45);color:#e5a93b}
 
 .pi-rewind-backdrop{position:fixed;inset:0;z-index:2000;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(0,0,0,.52);backdrop-filter:blur(2px)}
 .pi-rewind-dialog{width:min(560px,100%);max-height:min(82vh,680px);display:flex;flex-direction:column;border-radius:14px;border:1px solid var(--semantic-color-border-secondary,rgba(128,128,128,.25));background:var(--semantic-color-background-surface,Canvas);color:var(--semantic-color-text-primary,CanvasText);box-shadow:0 20px 60px rgba(0,0,0,.45);overflow:hidden;font-family:inherit}
@@ -67,6 +63,6 @@ export const REWIND_CSS = `
 
 .pi-rewind-toast{position:fixed;bottom:24px;right:24px;z-index:2100;display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:10px;border:1px solid var(--semantic-color-border-secondary,rgba(128,128,128,.28));background:var(--semantic-color-background-surface,Canvas);color:var(--semantic-color-text-primary,CanvasText);box-shadow:0 10px 30px rgba(0,0,0,.38);font-size:13px}
 .pi-rewind-toast[data-error]{border-color:rgba(220,76,76,.5);color:#f28b82}
-@media (hover:none){.pi-rewind-hover-actions{opacity:1}}
+@media (hover:none){.pi-rewind-user-controls{opacity:1}}
 .pi-rewind-dialog,.pi-rewind-toast{--semantic-color-text-secondary:color-mix(in srgb,var(--semantic-color-text-primary,CanvasText) 77%,var(--semantic-color-background-surface,Canvas))}
 `;

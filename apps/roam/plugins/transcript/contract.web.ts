@@ -156,6 +156,15 @@ export type ComposerFooterViewProps = {
  */
 export const ComposerFooterView = transcriptWeb.component<ComposerFooterViewProps>("composer-footer-view");
 
+/** A committed message in the displayed conversation. A fork can show an ancestor's entry. */
+export type MessageSource = {
+	readonly session: SessionId;
+	readonly conversation: ConversationKey;
+	readonly entry: EntryId;
+};
+/** An optional action alongside Copy on the reader's own committed prompts, outside the running turn. */
+export const UserMessageAction = transcriptWeb.component<MessageSource>("user-message-action");
+
 /**
  * What an answer's foot gets, the whole row under a finished answer: the data to draw it from (`answer`: its key and
  * its Markdown as the agent wrote it, mentions in their written form, what Copy copies; `time`: when it was answered,
@@ -166,8 +175,7 @@ export const ComposerFooterView = transcriptWeb.component<ComposerFooterViewProp
  * from the text above and its layout are its own: nothing around it adds any.
  */
 export type AnswerFootProps = {
-	/** The committed answer in the displayed conversation. A fork can show an ancestor's entry. */
-	readonly source?: { readonly session: SessionId; readonly conversation: ConversationKey; readonly entry: EntryId };
+	readonly source?: MessageSource;
 	readonly answer: { readonly key: string; readonly markdown: string };
 	readonly time: { readonly dateTime: string; readonly label: string } | null;
 	readonly quote: (() => void) | null;
@@ -746,6 +754,10 @@ export function toolCard(self: FacetSelf, tool: string, card: ToolCard): void {
  * main one, or a subagent's: what the item acts on, such as the folder it works in).
  */
 export type SessionPartProps = { readonly session: SessionId; readonly conversation: ConversationKey };
+/** A composer part may restore text to this person's empty draft. Words and chips always win. */
+export type SessionComposerPartProps = SessionPartProps & { readonly fillIfEmpty?: (text: string) => boolean };
+/** An optional action next to the session's model picker, also in custom footers that include the pickers. */
+export const ComposerPickerAction = transcriptWeb.component<SessionPartProps>("composer-picker-action");
 
 /**
  * What a side entry's component gets: the session, the conversation the view is bound to (the main one, or a
@@ -778,7 +790,13 @@ type SideHostProps = {
  * titled by `tabTitle` where that names it, and `keepMounted` whether a pane grid keeps it mounted while hidden.
  */
 export type SessionPart =
-	| { readonly slot: "composer"; readonly part: string; readonly component: ComponentType<SessionPartProps> }
+	| {
+			readonly slot: "composer";
+			readonly part: string;
+			/** Only opt-in components get a draft callback. Existing parts can use their props as remote parameters. */
+			readonly withDraft?: true;
+			readonly component: ComponentType<SessionComposerPartProps>;
+	  }
 	| { readonly slot: "header"; readonly part: string; readonly component: ComponentType<SessionPartProps> }
 	| {
 			readonly slot: "side";

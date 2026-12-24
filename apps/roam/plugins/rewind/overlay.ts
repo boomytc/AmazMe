@@ -1,80 +1,9 @@
-// Transcript DOM overlay attaching per-turn Edit, Rewind, and Fork controls onto own user bubbles.
+// Keyboard shortcuts for the active main conversation.
+import { getRewindState, openRewindDialog } from "./store.ts";
 
-import type { TurnInfo } from "./contract.ts";
-import { getRewindState, openRewindDialog, subscribeRewind } from "./store.ts";
-
-export function mountOverlay(label: string, hint: string): () => void {
+export function mountShortcuts() {
 	const controller = new AbortController();
 	const signal = controller.signal;
-	const attached = new WeakMap<Element, HTMLElement>();
-
-	function clearBar(el: Element) {
-		const bar = attached.get(el);
-		if (bar) {
-			bar.remove();
-			attached.delete(el);
-		}
-	}
-
-	function renderControls(bubble: Element, turn: TurnInfo, canConfigure: boolean, busy: boolean) {
-		let container = attached.get(bubble);
-		if (!container || !bubble.contains(container)) {
-			container = document.createElement("div");
-			container.className = "pi-rewind-user-controls";
-			(bubble.querySelector("[data-transcript-actions]") ?? bubble).append(container);
-			attached.set(bubble, container);
-		}
-
-		const sig = `${turn.userEntryId}:${canConfigure}:${busy}`;
-		if (container.getAttribute("data-rewind-sig") === sig) return;
-		container.setAttribute("data-rewind-sig", sig);
-		container.replaceChildren();
-
-		if (canConfigure) {
-			const hover = document.createElement("span");
-			hover.className = "pi-rewind-hover-actions";
-
-			const rewindBtn = document.createElement("button");
-			rewindBtn.type = "button";
-			rewindBtn.className = "pi-rewind-icon-btn";
-			rewindBtn.textContent = label;
-			rewindBtn.title = hint;
-			rewindBtn.disabled = busy;
-			rewindBtn.addEventListener("click", (e) => {
-				e.stopPropagation();
-				openRewindDialog({ kind: "rewind", turn });
-			});
-
-			hover.append(rewindBtn);
-			container.append(hover);
-		}
-	}
-
-	function sync() {
-		const { snapshot, session, conversation, canConfigure, busyText } = getRewindState();
-		const turns = new Map(snapshot?.turns.map((t) => [`e:${t.userEntryId}`, t] as const));
-		for (const bubble of document.querySelectorAll('[data-transcript-user="own"]')) {
-			const row = bubble.closest("[data-row-key]");
-			const key = row?.getAttribute("data-row-key");
-			const scope = row?.closest("[data-transcript-session],[data-coding-session]");
-			const turn = key ? turns.get(key as `e:${number}`) : undefined;
-			if (
-				!turn ||
-				!session ||
-				snapshot?.conversation !== conversation ||
-				(scope?.getAttribute("data-transcript-session") ?? scope?.getAttribute("data-coding-session")) !==
-					String(session) ||
-				row?.closest("[data-transcript]")?.getAttribute("data-transcript") !== String(conversation) ||
-				bubble.matches("[data-pending],[data-transcript-progress]") ||
-				bubble.querySelector("[data-transcript-action],[data-transcript-note]")
-			) {
-				clearBar(bubble);
-				continue;
-			}
-			renderControls(bubble, turn, canConfigure, busyText !== null);
-		}
-	}
-
 	// Keyboard shortcuts:
 	// 1) Double-Esc when composer is empty (and no dialog/popup open): open Timeline & Branches.
 	// 2) ArrowUp when composer is focused and empty: quick Edit latest user turn.
@@ -82,6 +11,10 @@ export function mountOverlay(label: string, hint: string): () => void {
 	document.addEventListener(
 		"keydown",
 		(e) => {
+			if (e.key !== "Escape" && e.key !== "ArrowUp") {
+				lastEsc = 0;
+				return;
+			}
 			if (e.isComposing || e.keyCode === 229 || e.repeat || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey)
 				return;
 			const st = getRewindState();
@@ -105,10 +38,9 @@ export function mountOverlay(label: string, hint: string): () => void {
 					return;
 				}
 				const now = performance.now();
-				if (now - lastEsc <= 450) {
+				if (lastEsc && now - lastEsc <= 450) {
 					lastEsc = 0;
 					e.preventDefault();
-					void st.actions?.refresh();
 					openRewindDialog({ kind: "timeline", tab: "turns" });
 				} else {
 					lastEsc = now;
@@ -117,13 +49,7 @@ export function mountOverlay(label: string, hint: string): () => void {
 			}
 
 			lastEsc = 0;
-			if (
-				e.key === "ArrowUp" &&
-				composer &&
-				document.activeElement === composer &&
-				composerEmpty &&
-				!composer.hasAttribute("data-popup-open")
-			) {
+			if (document.activeElement === composer && composerEmpty) {
 				const latest = st.snapshot?.turns.at(-1);
 				const transcript = views[0]?.querySelector(`[data-transcript="${CSS.escape(String(st.conversation))}"]`);
 				if (
@@ -141,27 +67,5 @@ export function mountOverlay(label: string, hint: string): () => void {
 		{ capture: true, signal },
 	);
 
-	let scheduled = false;
-	const scheduleSync = () => {
-		if (scheduled) return;
-		scheduled = true;
-		requestAnimationFrame(() => {
-			scheduled = false;
-			if (!signal.aborted) sync();
-		});
-	};
-
-	const observer = new MutationObserver(scheduleSync);
-	observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ["data-transcript-progress"] });
-	const unsub = subscribeRewind(scheduleSync);
-	sync();
-
-	return () => {
-		controller.abort();
-		observer.disconnect();
-		unsub();
-		for (const el of document.querySelectorAll(".pi-rewind-user-controls")) {
-			el.remove();
-		}
-	};
+	return () => controller.abort();
 }
