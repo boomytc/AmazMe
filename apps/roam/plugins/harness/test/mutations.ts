@@ -777,8 +777,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§6: a conversation works where its owner works",
 		file: `${H}/settings.ts`,
-		find: "if (owner !== undefined) return this.location(owner, context);",
-		replace: "",
+		find: "const inherited = location(owner);",
+		replace: "const inherited = undefined;",
 		tests: SETTINGS,
 	},
 	{

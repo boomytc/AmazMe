@@ -68,6 +68,8 @@ type Pair = {
 	readonly settings: KnownSettings | null;
 	readonly models: Models;
 	readonly installed: RegistrySnapshot;
+	/** Unrestricted subagents share one filtered list for this follow only. */
+	unrestricted?: ReturnType<typeof allowedTools>;
 };
 
 /**
@@ -244,17 +246,24 @@ export class ConversationSettings {
 	 */
 	location = async (conversation: ConversationId, context: Context): Promise<Location | undefined> => {
 		const settings = this.#sources.settings();
-		const own = settings?.conversations.get(conversationKey(conversation));
-		if (own?.location !== undefined) return own.location ?? undefined;
-		// The owner read from the conversation's record each time (nothing kept per conversation); Durable's root never
-		// has one (whether or not it is main).
-		const owner =
-			conversation === ROOT_CONVERSATION_ID
-				? undefined
-				: (await this.#sources.durable().commit((tx) => tx.conversation(conversation), context))?.owner
-						?.conversationId;
-		if (owner !== undefined) return this.location(owner, context);
-		return settings?.location ?? undefined;
+		if (!settings) return;
+		const location = (id: ConversationId) => settings.conversations.get(conversationKey(id))?.location;
+		const own = location(conversation);
+		if (own !== undefined) return own ?? undefined;
+		if (conversation === ROOT_CONVERSATION_ID) return settings.location ?? undefined;
+		// Follow Durable ownership, not the source of a fork. One settings snapshot and one read transaction
+		// cover the entire chain, including an explicit null at any ancestor.
+		return this.#sources.durable().commit(async (tx) => {
+			let id = conversation;
+			while (id !== ROOT_CONVERSATION_ID) {
+				const owner = (await tx.conversation(id))?.owner?.conversationId;
+				if (owner === undefined) break;
+				const inherited = location(owner);
+				if (inherited !== undefined) return inherited ?? undefined;
+				id = owner;
+			}
+			return settings.location ?? undefined;
+		}, context);
 	};
 
 	/**
@@ -270,7 +279,11 @@ export class ConversationSettings {
 		const offered = model !== undefined && this.#offered(model, from.models);
 		const codemode = this.#sources.codemode();
 		const allowlist = allowlistOf(own);
-		const allowed = allowlist === undefined ? undefined : allowedTools(allowlist, from.installed, codemode);
+		let allowed: ReturnType<typeof allowedTools> | undefined;
+		if (allowlist === null) {
+			from.unrestricted ??= allowedTools(null, from.installed, codemode);
+			allowed = from.unrestricted;
+		} else if (allowlist !== undefined) allowed = allowedTools(allowlist, from.installed, codemode);
 		const reply = this.#replies.get(key);
 		if (
 			!offered &&

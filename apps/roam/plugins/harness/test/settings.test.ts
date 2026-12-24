@@ -103,12 +103,12 @@ const settingsOf = (
 	conversations,
 });
 
-/** A subagent's conversation: owned by a task of the root conversation (the scheduler is paused: it never runs). */
-async function subagentOf(harness: Harness): Promise<ConversationId> {
+/** A subagent's conversation: owned by a task of its caller (the scheduler is paused: it never runs). */
+async function subagentOf(harness: Harness, conversationId = ROOT_CONVERSATION_ID): Promise<ConversationId> {
 	return await harness.commit(async (tx) => {
 		const taskId = await tx.createTask(OWNER, null, {
 			ownership: { kind: "conversation" },
-			conversationId: ROOT_CONVERSATION_ID,
+			conversationId,
 		});
 		return (await tx.createConversation({ ownership: { kind: "task", taskId } })).id;
 	}, context);
@@ -647,6 +647,22 @@ describe("the installed extensions", () => {
 });
 
 describe("a conversation's location", () => {
+	it("resolves a nested branch in one commit, honoring the nearest move or explicit null", async (test) => {
+		const t = await opened(settingsOf(null));
+		await t.durable.root(context);
+		const parent = await subagentOf(t.durable);
+		const leaf = await subagentOf(t.durable, await subagentOf(t.durable, parent));
+		const commits = test.mock.method(t.durable, "commit");
+		assert.deepEqual(await t.settings.location(leaf, context), MACHINE);
+		assert.equal(commits.mock.callCount(), 1);
+		const remote = { machine: ids.thing("remote", Machine), folder: ids.folder("/nested") };
+		for (const location of [remote, null]) {
+			t.state.settings = settingsOf(null, new Map([[conversationKey(parent), { location }]]));
+			assert.deepEqual(await t.settings.location(leaf, context), location ?? undefined);
+		}
+		assert.equal(commits.mock.callCount(), 3);
+	});
+
 	it("is its own, else its owner conversation's, else the session's; null: nowhere", async () => {
 		const t = await opened(settingsOf(null));
 		await t.durable.root(context);
@@ -798,6 +814,24 @@ describe("a subagent's tools allowlist (`tool-allowlist.ts`)", () => {
 			!(await t.enabled(sub)).includes("pi__agent_to_agent__messages__send"),
 			"no allowlist: everything but the main conversation's own",
 		);
+	});
+
+	it("shares the default tool selection only until the next follow", async (test) => {
+		const t = await opened(settingsOf(null));
+		install(t);
+		await t.durable.root(context);
+		const children = [await subagentOf(t.durable), await subagentOf(t.durable)];
+		t.state.settings = settingsOf(null, new Map(children.map((id) => [conversationKey(id), { name: String(id) }])));
+		const scans = test.mock.method(t.registry.snapshot(), "tools");
+		await t.settings.follow(context);
+		assert.equal(scans.mock.callCount(), 1);
+		t.registry.install(defineExtension({ name: "test.more", tools: [tool("extra")] }));
+		await t.settings.follow(context);
+		for (const id of children) {
+			const names = await t.enabled(id);
+			assert.ok(names.includes("extra"));
+			assert.ok(!names.includes(STOP));
+		}
 	});
 
 	it("a subagent spawned without tools never gets a main-only tool; the main conversation keeps every tool", async () => {
