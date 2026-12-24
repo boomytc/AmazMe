@@ -47,6 +47,19 @@ AmazMe 可与 Pi Roam 并行运行。工作台语言可单独设置。正式版�
 
 AmazMe 沿用 `~/.config/pi/` 下的 `AGENTS.md`、`skills/` 和 `prompts/`，也会发现 `~/.agents/skills/`。机器级 MCP 独立配置，旧的 `~/.config/pi/mcp.json` 不会自动导入。请只迁入确认需要的服务。项目的 `.pi/mcp.json` 默认关闭。
 
+## 可选面板
+
+在「插件」中选择「添加插件」，输入下表中对应目录的绝对路径，确认安装。两个目录可以分别添加，安装后在「我的插件」中管理。目录是插件来源，移动前请先移除该来源。
+
+| 插件目录 | 安装后可用 |
+| --- | --- |
+| [Goal Dashboard](apps/roam/examples/goal-dashboard) | 在当前或历史目标中展开验收分析，查看证据状态、剩余额度和审核打回次数 |
+| [Swarm Board](apps/roam/examples/swarm-board) | 查看蜂巢和提及关系图、回放消息、保存或重置本机默认布局 |
+
+升级后，原有的 Swarm 关系图、回放和本机默认布局由 Swarm Board 提供。安装后沿用已保存的布局。未启用时，当前协作仍可用自然语言调整本轮概览。停用或移除面板不会停止任务，也不会清除历史和证据。
+
+「AmazMe」分组保留随附的 Goal、Swarm、Rewind 和 Artifacts。要隐藏增强视图，只需停用「我的插件」中的对应面板。自定义视图可参考[页面扩展接口](apps/roam/docs/ui-extension-points.md#amazme-session-panels)。
+
 ## 恢复与清理
 
 - **恢复备份**　在新实例中选择本机备份文件夹。恢复会替换整个实例。请保留原实例和备份，确认新实例的会话及文件可用后再处理旧数据。

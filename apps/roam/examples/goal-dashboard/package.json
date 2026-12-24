@@ -1,0 +1,12 @@
+{
+	"name": "amazme-goal-dashboard",
+	"version": "1.0.0",
+	"private": true,
+	"type": "module",
+	"devDependencies": {
+		"@earendil-works/pi-roam": "1.11.0"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-roam": "^1.11.0"
+	}
+}

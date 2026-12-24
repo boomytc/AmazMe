@@ -28,6 +28,12 @@ Use `/skill:swarm` to invoke a local skill with the same name.
 
 Ask for a change in the conversation, for example “Show risks and decisions first, with compact task progress below.
 Hide the team list.” The coordinator updates native sections through the `overview` action. Select a message number
-to see the evidence. Changes apply to this run. Use **Save as default on this device** to reuse the layout and
-field order across sessions for this person. Reset the default to restore the original view. Summaries stay on
-their own board. They reuse coordinator turns and the closing report.
+to see the evidence. Changes apply to this run. Summaries stay on their own board and reuse coordinator
+turns and the closing report.
+
+## Optional Swarm Board
+
+Install the `examples/swarm-board` folder from **Plugins → Add plugin** for the graph, playback and device defaults.
+Use **Save as default on this device** to reuse the layout and field order across sessions. A layout set for a
+particular run takes precedence. Turning off the extension restores the native overview without changing the run.
+Re-enable it to use the saved default again, or select **Reset default** to clear it.

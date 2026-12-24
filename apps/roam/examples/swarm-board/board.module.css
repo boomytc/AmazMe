@@ -1,0 +1,222 @@
+.graph {
+	width: 100%;
+	height: auto;
+	display: block;
+	margin: 8px auto;
+}
+.graph line {
+	stroke: var(--accent);
+	opacity: 0.32;
+}
+.graph button {
+	width: 100%;
+	height: 100%;
+	font-size: 13px;
+	display: flex;
+	position: relative;
+	border: 1px solid var(--line);
+	border-radius: 22px;
+	color: var(--ink);
+	background: var(--card);
+}
+.graph button[data-hot="true"] {
+	border-color: var(--amber);
+}
+.graph svg {
+	flex-shrink: 0;
+}
+.graph button .state {
+	position: absolute;
+	left: 28px;
+	top: 4px;
+}
+.graph button .state::before {
+	border: 1px solid var(--surface);
+}
+.graph button:disabled {
+	opacity: 1;
+}
+.controls,
+.options,
+.zoom,
+.legend {
+	display: flex;
+	align-items: center;
+	color: var(--muted);
+	font-size: 13px;
+	gap: 4px;
+}
+.controls input {
+	flex: 1;
+	min-width: 28px;
+	accent-color: var(--copy);
+}
+.controls button {
+	justify-content: center;
+	padding: 5px 9px;
+	flex-shrink: 0;
+	height: 31px;
+}
+.controls button[data-replay],
+.segment {
+	background: var(--wash);
+	border-radius: 7px;
+}
+.controls button[aria-pressed="true"] {
+	color: var(--green);
+}
+.options,
+.legend {
+	flex-wrap: wrap;
+	gap: 10px;
+	margin-top: 5px;
+}
+.options > span {
+	margin-right: auto;
+}
+.segment {
+	display: flex;
+	padding: 2px;
+}
+.segment button {
+	padding: 3px 10px;
+}
+.segment button[aria-pressed="true"] {
+	background: var(--surface);
+	color: var(--ink);
+}
+.zoom {
+	justify-content: flex-end;
+	font-size: 18px;
+	margin: 9px 0;
+}
+.zoom button {
+	padding: 0 8px;
+}
+.canvas {
+	overflow: auto;
+	overscroll-behavior: contain;
+	max-height: 60vh;
+}
+.hive {
+	display: block;
+}
+.hive polygon {
+	stroke: var(--line);
+	fill: var(--card);
+}
+.hive polygon[data-complete="true"] {
+	fill: color-mix(in srgb, var(--green) 12%, var(--card));
+}
+.hive polygon[data-progress] {
+	fill: none;
+	stroke: var(--green);
+	stroke-width: 3px;
+}
+.hive text {
+	fill: var(--ink);
+	text-anchor: middle;
+	font-size: 13px;
+	font-weight: 550;
+}
+.hive .caption {
+	fill: var(--muted);
+	font-size: 12px;
+	font-weight: 400;
+}
+.hive [data-waiting="false"] {
+	color: var(--amber);
+	opacity: 0.65;
+}
+.hive [data-waiting="true"] {
+	color: light-dark(#987811, #cab536);
+}
+.hive button {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: 100%;
+	height: 100%;
+	padding: 0;
+}
+.hive button[data-done="true"]::after {
+	content: "";
+	position: absolute;
+	border-radius: 50%;
+	background: var(--green);
+	border: 2px solid var(--surface);
+	top: 0;
+	right: 0;
+	width: 10px;
+	height: 10px;
+}
+.legend {
+	margin: 18px 0;
+	font-size: 12px;
+	gap: 14px;
+}
+.legend span {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+}
+.legend span::before {
+	content: "";
+	width: 20px;
+	border-top: 2px solid var(--green);
+}
+.legend span:nth-child(2)::before {
+	border-color: var(--amber);
+}
+.legend span:nth-child(3)::before {
+	border-top: 2px dashed light-dark(#987811, #cab536);
+}
+.preferences {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-top: 12px;
+	font-size: 12px;
+	color: var(--muted);
+}
+.preferences button {
+	color: var(--accent);
+	padding: 4px;
+	text-decoration: underline;
+}
+.options select {
+	border: none;
+	background: transparent;
+	color: inherit;
+	font: inherit;
+	max-width: 36%;
+	padding: 4px;
+}
+@container (max-width: 380px) {
+	.controls button {
+		padding: 4px 6px;
+	}
+}
+.clip {
+	overflow: hidden;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+}
+.state::before {
+	content: "";
+	display: block;
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	background: var(--muted);
+}
+.state[data-state="working"]::before {
+	background: var(--amber);
+}
+.state[data-state="done"]::before {
+	background: var(--green);
+}
+.state:is([data-state="failed"], [data-state="blocked"])::before {
+	background: var(--semantic-color-text-negative);
+}

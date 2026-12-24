@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "amazme.goal.dashboard",
+	"version": "1.0.0",
+	"title": "Goal Dashboard",
+	"description": "Explore acceptance evidence, review attempts and remaining allowances in Goal.",
+	"icon": "monitoring",
+	"requires": ["pi.goal"]
+}

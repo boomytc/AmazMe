@@ -14,6 +14,7 @@ import {
 	testModelProvider,
 } from "@earendil-works/pi-roam/v1/testing";
 import { codingWorld } from "../../../test/coding-world.ts";
+import { installPanel } from "../../../test/optional-panel.ts";
 import { pathTo } from "../../../test/page-tools.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
 import { asAgents } from "../../../test/sessions-server.ts";
@@ -67,11 +68,25 @@ for (const device of ["desktop", "phone"] as const) {
 			await browser.call("Input.insertText", { text: "/goa" });
 			await browser.click('[data-suggestions]:not([data-stale]) [data-suggestion="goal"]');
 			await browser.wait('document.querySelector("[data-message] [data-goal-icon]")!==null');
-			await browser.call("Input.insertText", { text: "Draft release notes for the new CSV export" });
+			const objective = "Draft release notes for the new CSV export";
+			await browser.call("Input.insertText", { text: device === "desktop" ? `${objective} --rounds 1` : objective });
 			await browser.click("[data-coding-session] [data-composer-send]");
-			await browser.wait('document.querySelector("[data-goal-bar=complete]")!==null');
+			const phase = device === "desktop" ? "limited" : "complete";
+			await browser.wait(`document.querySelector("[data-goal-bar=${phase}]")!==null`);
 			await browser.click("[data-goal-bar] button");
-			await browser.wait('document.querySelector("[data-goal-state=complete]")!==null');
+			await browser.wait(`document.querySelector("[data-goal-state=${phase}]")!==null`);
+			if (device === "desktop") {
+				const remove = await installPanel(w, "goal-dashboard", "[data-goal-dashboard]");
+				await browser.click("[data-goal-dashboard] summary");
+				assert.match(await browser.text("[data-goal-dashboard]"), /No evidence\s*2/);
+				await browser.click("[data-coding-session] [data-message]");
+				await browser.call("Input.insertText", { text: "/goal resume --rounds 64" });
+				await browser.click("[data-coding-session] [data-composer-send]");
+				await browser.wait('document.querySelector("[data-goal-state=complete]")!==null');
+				assert.match(await browser.text("[data-goal-dashboard]"), /Current evidence\s*2/);
+				await browser.screenshot(join(SHOTS, "goal-dashboard.png"));
+				await remove();
+			}
 			await browser.click('[data-goal-step="1"] summary');
 			await frames(browser, 15);
 			await browser.screenshot(join(SHOTS, `goal-${device}.png`));
@@ -109,6 +124,18 @@ for (const device of ["desktop", "phone"] as const) {
 			await browser.click("[data-goal-history]");
 			await browser.wait('document.querySelector("[data-goal-state=complete] [data-goal-entry]")!==null');
 			assert.match(await browser.text("[data-goal-view]"), /CSV export/);
+			if (device === "phone") {
+				const remove = await installPanel(w, "goal-dashboard", "[data-goal-dashboard]");
+				await browser.click("[data-goal-dashboard] summary");
+				assert.match(await browser.text("[data-goal-dashboard]"), /Current evidence\s*2/);
+				assert.ok(
+					await browser.evaluate(
+						'Array.from(document.querySelectorAll("[data-goal-dashboard]")).every(e => e.scrollWidth <= e.clientWidth + 1)',
+					),
+				);
+				await browser.screenshot(join(SHOTS, "goal-dashboard-history.png"));
+				await remove();
+			}
 			await browser.click("[data-goal-state=complete] [data-goal-entry]");
 			await browser.wait('document.querySelector("[data-reveal-entry]")?.textContent.includes("On 12 June")');
 			assert.deepEqual(browser.errors, []);

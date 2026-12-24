@@ -1,7 +1,7 @@
-// The session side pane for a swarm, including its searchable board and local playback.
+// The session side pane for a swarm, including its searchable board and optional views.
 
 import type { Context, SessionId } from "@earendil-works/pi-roam/v1";
-import { SearchIcon, useAction, useHeld, useMessages, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { SearchIcon, useAction, useComponent, useHeld, useMessages, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { RosterProps } from "@earendil-works/pi-roam/v1/web/subagents";
 import {
@@ -12,7 +12,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Bee, honey } from "./bee.tsx";
-import { OverviewDefaults, SwarmOpened, SwarmPane, SwarmSeen } from "./contract.web.ts";
+import { SwarmGraph, SwarmOpened, SwarmOverview, SwarmPane, SwarmSeen, threads } from "./contract.web.ts";
 import { messages } from "./labels.ts";
 import css from "./swarm.module.css";
 import {
@@ -21,6 +21,7 @@ import {
 	canMessage,
 	channelNames,
 	displayState,
+	type Layout,
 	type LinkData,
 	type Member,
 	type Post,
@@ -34,8 +35,6 @@ const en = {
 	outcome: "Outcome",
 	risk: "Risk",
 	decision: "Decision needed",
-	saveDefault: "Save as default on this device",
-	restore: "Reset default",
 	historyOnly: "Archived",
 	clone: "Independent clone",
 	launch: "Open the Swarm UI",
@@ -57,11 +56,6 @@ const en = {
 	more: "Show more",
 	less: "Show less",
 	find: "Search members",
-	fit: "Fit",
-	zoomIn: "Zoom in",
-	zoomOut: "Zoom out",
-	sent: "Message just sent",
-	waitingOn: "Waiting on",
 	of: "of",
 	history: "Swarm history",
 	worktrees: "Git worktrees",
@@ -95,16 +89,6 @@ const en = {
 	threads: "Threads",
 	search: "Search",
 	noMatches: "No matches",
-	hive: "Hive",
-	mentions: "Mentions",
-	follow: "Live",
-	replay: "Replay",
-	pace: "Even pacing",
-	original: "Original timing",
-	speed: "Speed",
-	previous: "Previous post",
-	next: "Next post",
-	start: "Jump to start",
 	all: "All",
 	new: "New",
 	alert: "No update for 3 min",
@@ -126,8 +110,6 @@ const zh: typeof en = {
 	outcome: "结果",
 	risk: "风险",
 	decision: "待决定",
-	saveDefault: "存为本机默认布局",
-	restore: "恢复默认布局",
 	historyOnly: "已归档",
 	clone: "独立克隆",
 	launch: "打开 Swarm 面板",
@@ -149,11 +131,6 @@ const zh: typeof en = {
 	more: "展开",
 	less: "收起",
 	find: "搜索成员",
-	fit: "适应窗口",
-	zoomIn: "放大",
-	zoomOut: "缩小",
-	sent: "最近发送",
-	waitingOn: "等待依赖",
 	of: "/",
 	history: "协作历史",
 	worktrees: "Git 工作树",
@@ -187,16 +164,6 @@ const zh: typeof en = {
 	threads: "任务组",
 	search: "搜索",
 	noMatches: "无匹配结果",
-	hive: "蜂巢",
-	mentions: "提及",
-	follow: "实时",
-	replay: "回放",
-	pace: "匀速",
-	original: "原始节奏",
-	speed: "倍速",
-	previous: "上一条",
-	next: "下一条",
-	start: "回到开头",
 	all: "全部",
 	new: "新消息",
 	alert: "已 3 分钟未更新",
@@ -538,7 +505,12 @@ type ViewsProps = {
 };
 function Views({ b, session, send, busy, control }: ViewsProps) {
 	const w = useWords();
-	const [tab, select] = useState<Tab>("overview");
+	const Graph = useComponent(SwarmGraph);
+	const [selected, select] = useState<Tab>("overview");
+	const tab = selected === "graph" && !Graph ? "overview" : selected;
+	useEffect(() => {
+		if (selected !== tab) select(tab);
+	}, [selected, tab]);
 	const [channel, filter] = useState("");
 	const [filters, toggle] = useState(false);
 	const [from, setFrom] = useState("");
@@ -626,13 +598,15 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 	return (
 		<>
 			<nav className={css.tabs}>
-				{tabs.map((t) => (
-					<button key={t} type="button" data-swarm-tab={t} aria-pressed={tab === t} onClick={() => go(t)}>
-						{w[t]}
-						{t === "board" && <b data-unread={unread > 0}>{b.posts.length}</b>}
-						{t === "members" && <b>{b.members.length + 1}</b>}
-					</button>
-				))}
+				{tabs.map((t) =>
+					t === "graph" && !Graph ? null : (
+						<button key={t} type="button" data-swarm-tab={t} aria-pressed={tab === t} onClick={() => go(t)}>
+							{w[t]}
+							{t === "board" && <b data-unread={unread > 0}>{b.posts.length}</b>}
+							{t === "members" && <b>{b.members.length + 1}</b>}
+						</button>
+					),
+				)}
 			</nav>
 			{(tab === "board" || tab === "members") && (
 				<div className={css.search}>
@@ -804,7 +778,7 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 						)}
 					</>
 				)}
-				{tab === "graph" && <Replay b={b} open={open} />}
+				{tab === "graph" && Graph && <Graph board={b} open={open} Bee={Bee} Message={Message} />}
 			</div>
 			{tab === "board" && send && draft !== undefined && (
 				<footer>
@@ -985,19 +959,6 @@ function Message({ p, jump }: { p: Post; jump?: (seq: number) => void }) {
 		</article>
 	);
 }
-function threads(workers: Member[], w: typeof en, phase: Board["phase"] = "live") {
-	return Array.from(
-		Map.groupBy(workers, (m) => m.channel),
-		([room, team]) => {
-			const done = team.filter((m) => m.state === "done").length;
-			const running = team.find((m) => m.state === "working");
-			const state = running?.state ?? team.find((m) => m.state !== "done")?.state ?? "done";
-			const title = team.find((m) => m.thread)?.thread ?? (room === "main" ? w.tasks : room.replaceAll("-", " "));
-			const description = team.find((m) => m.description)?.description;
-			return { room, team, done, running, state: displayState(phase, state), title, description };
-		},
-	);
-}
 function TaskLine({ m, b, open, body }: { m: Member; b: Board; open: Open; body: string }) {
 	const w = useWords();
 	const state = displayState(b.phase, m.state);
@@ -1030,21 +991,20 @@ function TaskLine({ m, b, open, body }: { m: Member; b: Board; open: Open; body:
 		</button>
 	);
 }
-function Overview({
-	b,
-	open,
-	describe,
-	jump,
-}: {
+type OverviewContent = {
 	jump: (seq: number) => void;
 	b: Board;
 	open: Open;
 	describe: (member: Member) => string;
-}) {
+};
+function Overview(props: OverviewContent) {
+	const Custom = useComponent(SwarmOverview);
+	const render = (layout?: Layout) => <Sections {...props} layout={layout} />;
+	return Custom ? <Custom layout={props.b.layout} render={render} /> : render(props.b.layout);
+}
+function Sections({ b, open, describe, jump, layout }: OverviewContent & { layout: Layout | undefined }) {
 	const w = useWords();
 	const [filter, choose] = useState("");
-	const [defaults, save] = usePageSlot(OverviewDefaults);
-	const layout = b.layout ?? defaults;
 	const highlights = b.highlights;
 	const fields = (layout?.fields ?? (["result", "risk", "decision"] as const)).filter((key) => highlights?.[key]);
 	if (!b.members.length) {
@@ -1061,7 +1021,7 @@ function Overview({
 	const done = workers.filter((m) => m.state === "done").length;
 	const paused = b.phase !== "live";
 	const running = paused ? [] : workers.filter((m) => m.state === "working");
-	const groups = threads(workers, w, b.phase).sort(
+	const groups = threads(workers, w.tasks, b.phase).sort(
 		(a, c) => Number(!!c.running) - Number(!!a.running) || Number(a.state === "done") - Number(c.state === "done"),
 	);
 	// A lone channel slug adds no context to the expandable task summary.
@@ -1235,386 +1195,7 @@ function Overview({
 					{blocks[section]}
 				</div>
 			))}
-			{layout && (
-				<div className={css.preferences}>
-					{layout.focus && <span>{layout.focus}</span>}
-					{b.layout && JSON.stringify(b.layout) !== JSON.stringify(defaults) && (
-						<button type="button" data-save-default="" onClick={() => save(b.layout!)}>
-							{w.saveDefault}
-						</button>
-					)}
-					{defaults && (
-						<button type="button" data-reset-default="" onClick={() => save(null)}>
-							{w.restore}
-						</button>
-					)}
-				</div>
-			)}
-		</>
-	);
-}
-// Only connect actual senders and targets. Labels and actions stay with their nodes.
-function Graph({ b, open }: { b: Board; open: Open }) {
-	const w = useWords();
-	const rows = Math.ceil(b.members.length / 2);
-	const gap = rows > 4 ? 58 : 94;
-	const height = Math.max(180, rows * gap);
-	const last = b.posts.at(-1);
-	const nodes = [
-		{ name: "coordinator", x: 232, y: height / 2 },
-		...b.members.map((m, i) => ({
-			name: m.name,
-			x: i % 2 ? 395 : 69,
-			y: height / 2 + (Math.floor(i / 2) - (Math.floor((b.members.length + 1 - (i % 2)) / 2) - 1) / 2) * gap,
-		})),
-	];
-	const edges = new Map<string, { a: (typeof nodes)[number]; b: (typeof nodes)[number]; count: number }>();
-	for (const post of b.posts)
-		for (const target of post.targets) {
-			const a = nodes.find((p) => p.name === post.agent),
-				to = nodes.find((p) => p.name === target);
-			if (!a || !to) continue;
-			const key = [a.name, to.name].sort().join(":");
-			const edge = edges.get(key);
-			if (edge) edge.count++;
-			else edges.set(key, { a, b: to, count: 1 });
-		}
-	return (
-		<svg className={css.graph} viewBox={`0 0 464 ${height}`} aria-label={w.mentions}>
-			<title>{w.mentions}</title>
-			{Array.from(edges, ([key, { a, b: to, count }]) => (
-				<line key={key} x1={a.x} x2={to.x} y1={a.y} y2={to.y} strokeWidth={Math.min(5, 1 + Math.log2(count))}>
-					<title>
-						{a.name} ↔ {to.name} · {count}
-					</title>
-				</line>
-			))}
-			{nodes.map(({ name, x, y }, i) => {
-				const m = b.members[i - 1];
-				return (
-					<foreignObject key={name} x={x - 66} y={y - 18} width="132" height="36">
-						<button
-							type="button"
-							data-hot={last?.agent === name || last?.targets.includes(name)}
-							disabled={!m || !open}
-							title={`${name} · ${b.posts.filter((p) => p.agent === name).length} ${w.messages}`}
-							onClick={() => m && open?.(m.conversation)}
-						>
-							<Bee name={name} size={25} />
-							{m && <span className={css.state} data-state={m.state} />}
-							<span className={css.clip}>{name}</span>
-						</button>
-					</foreignObject>
-				);
-			})}
-		</svg>
-	);
-}
-
-// Flat-top hexagons, in staggered columns around the coordinator. A channel keeps its cell as its tasks finish.
-function Hive({ members, posts, live, open }: { members: Member[]; posts: Post[]; live: boolean; open: Open }) {
-	const w = useWords();
-	const [zoom, scale] = useState(1);
-	const groups = threads(members, w);
-	const slots = [
-		[-1, -1],
-		[1, -1],
-		[0, 2],
-		[0, -2],
-		[-1, 1],
-		[1, 1],
-	];
-	for (let ring = 2; slots.length < groups.length; ring++) {
-		for (let col = -ring; col <= ring; col++) {
-			for (let row = -2 * ring + Math.abs(col); row <= 2 * ring - Math.abs(col); row += 2) {
-				if (Math.abs(col) === ring || Math.abs(row) + Math.abs(col) === 2 * ring) slots.push([col, row]);
-			}
-		}
-	}
-	const cells = groups.map((group, i) => ({ ...group, x: 140 * slots[i]![0]!, y: 81 * slots[i]![1]! }));
-	const xs = cells.map((c) => c.x),
-		ys = cells.map((c) => c.y);
-	const left = Math.min(...xs, 0) - 94,
-		top = Math.min(...ys, 0) - 82;
-	const width = Math.max(...xs, 0) + 94 - left,
-		height = Math.max(...ys, 0) + 82 - top;
-	const bees = cells.flatMap(({ team, x, y }) => {
-		const columns = Math.ceil(Math.sqrt(team.length));
-		const rows = Math.ceil(team.length / columns);
-		const size = Math.min(44, 128 / columns, 89 / rows);
-		return team.map((m, i) => {
-			const row = Math.floor(i / columns),
-				count = Math.min(columns, team.length - row * columns);
-			return {
-				m,
-				size,
-				x: x + ((i % columns) - (count - 1) / 2) * Math.min(64, 122 / columns),
-				y: y + 24 + (row - (rows - 1) / 2) * Math.min(46, 86 / rows),
-			};
-		});
-	});
-	const last = posts.at(-1);
-	const positions = new Map(bees.map((bee) => [bee.m.name, { x: bee.x, y: bee.y }]));
-	positions.set("coordinator", { x: 0, y: -8 });
-	const routes = last ? last.targets.map((to) => ({ from: last.agent, to, waiting: false })) : [];
-	for (const m of members) {
-		if (m.state !== "waiting" && m.state !== "blocked") continue;
-		const message = posts.findLast((p) => p.agent === m.name);
-		const needs = m.dependencies?.filter((name) =>
-			members.some((peer) => peer.name === name && peer.state !== "done"),
-		);
-		for (const to of new Set(needs?.length ? needs : message?.targets))
-			routes.push({ from: m.name, to, waiting: true });
-	}
-	const total = members.filter((m) => m.state === "done").length;
-	function outline(count: number, all: number) {
-		const points = "-88,0 -44,-76 44,-76 88,0 44,76 -44,76";
-		return (
-			<>
-				<polygon points={points} data-complete={all > 0 && count === all} />
-				{count > 0 && (
-					<polygon
-						points={points}
-						pathLength="100"
-						data-progress=""
-						strokeDasharray={`${(100 * count) / all} 100`}
-					/>
-				)}
-			</>
-		);
-	}
-	return (
-		<>
-			<div className={css.zoom}>
-				<button type="button" title={w.zoomOut} disabled={zoom <= 1} onClick={() => scale(zoom - 0.5)}>
-					−
-				</button>
-				<button type="button" title={w.zoomIn} disabled={zoom >= 4} onClick={() => scale(zoom + 0.5)}>
-					+
-				</button>
-				<button type="button" title={w.fit} onClick={() => scale(1)}>
-					⛶
-				</button>
-			</div>
-			<div className={css.canvas}>
-				<svg
-					className={css.hive}
-					aria-label={w.hive}
-					viewBox={[left, top, width, height].join(" ")}
-					style={{ width: `${zoom * 100}%` }}
-				>
-					<g>
-						<title>{w.hive}</title>
-						{outline(total, members.length)}
-						<g transform="translate(-33,-34)">
-							<Bee size={66} flying={live && members.some((m) => m.state === "working")} />
-						</g>
-						<text y={39}>{w.coordinator}</text>
-						<text y={56} className={css.caption}>
-							{total} {w.of} {members.length} {w.done}
-						</text>
-					</g>
-					{cells.map(({ x, y, room, title, done, team }) => {
-						const chars = Array.from(title);
-						const limit = /[^\u0020-\u007e]/.test(title) ? 7 : 13;
-						const space = chars.slice(0, limit + 1).lastIndexOf(" ");
-						const cut = chars.length > limit && space >= 5 ? space : limit;
-						const lines = [
-							chars.slice(0, cut).join(""),
-							chars.slice(cut, cut + limit).join("") + (chars.length > cut + limit ? "…" : ""),
-						].filter(Boolean);
-						return (
-							<g key={room} transform={`translate(${x} ${y})`}>
-								<title>{title}</title>
-								{outline(done, team.length)}
-								{lines.map((line, i) => (
-									<text key={i === 0 ? "first" : "second"} y={-39 - 15 * (lines.length - 1 - i)}>
-										{line.trim()}
-									</text>
-								))}
-								<text y={-23} className={css.caption}>
-									{done}/{team.length}
-								</text>
-							</g>
-						);
-					})}
-					{routes.map(({ from, to, waiting }) => {
-						const a = positions.get(from),
-							b = positions.get(to);
-						if (!a || !b || a === b) return null;
-						const dx = b.x - a.x,
-							dy = b.y - a.y,
-							d = Math.hypot(dx, dy);
-						const x = b.x - dx * 0.25,
-							y = b.y - dy * 0.25;
-						return (
-							<g key={`${from}:${to}:${waiting}`} data-waiting={waiting}>
-								<title>
-									{from} → {to}
-								</title>
-								<path
-									d={["M", a.x, a.y, "Q", a.x + dx * 0.5 - dy * 0.22, a.y + dy * 0.5 + dx * 0.22, x, y].join(
-										" ",
-									)}
-									fill="none"
-									stroke="currentColor"
-									strokeWidth={1.6}
-									strokeDasharray={waiting ? "4 3" : undefined}
-								/>
-								{waiting ? (
-									<path
-										transform={`translate(${x} ${y}) rotate(${(Math.atan2(dy, dx) * 180) / Math.PI})`}
-										d="M-6 -4L3 0L-6 4Z"
-										fill="currentColor"
-									/>
-								) : (
-									<circle cx={x} cy={y} r={Math.min(3, d / 20)} fill="currentColor" />
-								)}
-							</g>
-						);
-					})}
-					{bees.map(({ m, size, x, y }) => (
-						<foreignObject key={m.name} x={x - size / 2} y={y - size / 2} width={size} height={size}>
-							<button
-								type="button"
-								title={`@${m.name} · ${m.task}`}
-								aria-label={`@${m.name}`}
-								disabled={!open}
-								onClick={() => open?.(m.conversation)}
-								data-done={m.state === "done"}
-							>
-								<Bee size={size} name={m.name} flying={live && m.state === "working"} />
-							</button>
-						</foreignObject>
-					))}
-				</svg>
-			</div>
-			<div className={css.legend}>
-				<span>{w.tasksDone}</span>
-				<span>{w.sent}</span>
-				<span>{w.waitingOn}</span>
-			</div>
-		</>
-	);
-}
-// Replay only reads the recorded posts. Moving the playhead must never send work again.
-function Replay({ b, open }: { b: Board; open: Open }) {
-	const w = useWords();
-	const [cursor, seek] = useState<number | null>(null);
-	const [playing, play] = useState(false);
-	const [hive, mode] = useState(true);
-	const [speed, setSpeed] = useState(1);
-	const [even, pace] = useState(true);
-	const end = b.posts.length;
-	const index = cursor ?? end;
-	const posts = b.posts.slice(0, index);
-	const last = posts.at(-1);
-	const gap = (b.posts[index]?.time ?? 0) - (last?.time ?? 0);
-	useEffect(() => {
-		if (!playing) return;
-		if (index >= end) {
-			play(false);
-			seek(null);
-			return;
-		}
-		const timer = setTimeout(() => seek(index + 1), (even ? 1000 : Math.max(200, gap)) / speed);
-		return () => clearTimeout(timer);
-	}, [playing, index, end, speed, even, gap]);
-	function step(value: number | null) {
-		play(false);
-		seek(value);
-	}
-	const members =
-		cursor === null
-			? b.members
-			: b.members.flatMap((m) => {
-					const task = posts.find((p) => p.kind === "assignment" && p.targets.includes(m.name));
-					if (!task) return [];
-					const recent = posts.findLast(
-						(p) =>
-							(p.agent === m.name && p.kind === "result") || (p.kind !== "alert" && p.targets.includes(m.name)),
-					);
-					return [{ ...m, channel: task.channel, state: recent?.state ?? ("working" as const) }];
-				});
-	const seconds = Math.round(((last?.time ?? 0) - (posts[0]?.time ?? 0)) / 1000);
-	return (
-		<>
-			<div className={css.controls}>
-				<button type="button" title={w.start} onClick={() => step(0)}>
-					⏮
-				</button>
-				<button type="button" title={w.previous} disabled={!index} onClick={() => step(index - 1)}>
-					‹
-				</button>
-				<button
-					type="button"
-					data-replay=""
-					title={w.replay}
-					disabled={!end}
-					onClick={() => {
-						if (index === end) seek(0);
-						play(!playing);
-					}}
-				>
-					{playing ? "Ⅱ" : "▶"}
-				</button>
-				<button type="button" title={w.next} disabled={index === end} onClick={() => step(index + 1)}>
-					›
-				</button>
-				<input
-					aria-label={w.replay}
-					type="range"
-					value={index}
-					max={end}
-					min={0}
-					onChange={(e) => step(Number(e.target.value))}
-				/>
-				<button type="button" aria-pressed={cursor === null} onClick={() => step(null)}>
-					● {w.follow}
-				</button>
-			</div>
-			<div className={css.options}>
-				<span>
-					<strong>
-						{cursor === null ? end : `${index}/${end}`} {w.messages}
-					</strong>{" "}
-					· {Math.floor(seconds / 60)}m {seconds % 60}s
-				</span>
-				<div className={css.segment}>
-					<button type="button" data-hive="" aria-pressed={hive} onClick={() => mode(true)}>
-						{w.hive}
-					</button>
-					<button type="button" data-mentions="" aria-pressed={!hive} onClick={() => mode(false)}>
-						{w.mentions}
-					</button>
-				</div>
-				<select
-					aria-label={w.pace}
-					value={even ? "even" : "original"}
-					onChange={(e) => pace(e.target.value === "even")}
-				>
-					<option value="even">{w.pace}</option>
-					<option value="original">{w.original}</option>
-				</select>
-				<select aria-label={w.speed} value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
-					{[0.5, 1, 2, 4].map((v) => (
-						<option key={v} value={v}>
-							{v}×
-						</option>
-					))}
-				</select>
-			</div>
-			{hive ? (
-				<Hive
-					members={members}
-					posts={posts}
-					open={open}
-					live={playing || (cursor === null && b.phase === "live")}
-				/>
-			) : (
-				<Graph b={{ ...b, members, posts }} open={open} />
-			)}
-			{last && cursor !== null && <Message key={last.seq} p={last} />}
+			{layout?.focus && <p>{layout.focus}</p>}
 		</>
 	);
 }

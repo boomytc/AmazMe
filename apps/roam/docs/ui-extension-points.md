@@ -176,6 +176,22 @@ self.contribute(SessionParts, [{ slot: "header", part: "acme.deploy.status", com
 
 Rules: target-api §18 ("Tool cards", the transcript's extension points, `SessionParts`), §9, §20; [sessions.md](sessions.md).
 
+## AmazMe session panels
+
+Use a web facet with a name outside the reserved namespaces. Declare `pi.goal` or `pi.swarm` in `requires`.
+Contribute to `Components` with `componentOf` as in [Goal Dashboard](../examples/goal-dashboard/web.tsx) and
+[Swarm Board](../examples/swarm-board/web.tsx). The native panes keep their original routes. They pass the
+selected snapshot to the view, including when it belongs to an archived run. Treat it as read-only.
+
+| Component | Import | Placement |
+| --- | --- | --- |
+| `GoalDashboard` | `/v1/web/goal` | Optional analysis above the checks for `goal`. Use `valid` from `/v1/goal` for the current revision. |
+| `SwarmGraph` | `/v1/web/swarm` | Graph tab for `board`. Use the provided `Bee`, `Message` and optional conversation opener. |
+| `SwarmOverview` | `/v1/web/swarm` | Call `render(layout)` for the native sections. Apply device preferences only when the run has no layout. |
+
+For a separate session tab, register a new `sidePart` in `SessionParts` and read `GoalSession` from `/v1/goal` or
+`SwarmSession` from `/v1/swarm` with `useHeld`. Respect the capabilities granted by the hold.
+
 ## Other plugins
 
 | Name | Import | What |

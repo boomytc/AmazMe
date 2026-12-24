@@ -13,7 +13,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { useEffect, useRef, useState } from "react";
 import { type Book, closed, type Goal, GoalSession, type Policy, type Receipt, running, valid } from "./contract.ts";
-import { GoalPane, Seen } from "./contract.web.ts";
+import { GoalDashboard, GoalPane, HistorySelection, Seen } from "./contract.web.ts";
 import { describe, useWords } from "./labels.ts";
 import css from "./panel.module.css";
 
@@ -99,6 +99,7 @@ export function GoalBar(props: SessionPartProps) {
 	const book = hold.kind === "ready" ? hold.held.data.book : undefined;
 	const g = book?.current;
 	const side = useSessionSide();
+	const [, choose] = usePageSlot(HistorySelection, `${session}:${conversation}`);
 	const [seen, mark] = usePageSlot(Seen, `${session}:${conversation}`);
 	const [hidden, hide] = useState(0);
 	const [expanded, expand] = useState(false);
@@ -119,7 +120,11 @@ export function GoalBar(props: SessionPartProps) {
 					<button
 						type="button"
 						className={css.launch}
-						onClick={() => (side ? side.open(GoalPane) : expand(true))}
+						onClick={() => {
+							choose(undefined);
+							if (side) side.open(GoalPane);
+							else expand(true);
+						}}
 						title={g.objective}
 						aria-label={w.open}
 					>
@@ -173,40 +178,53 @@ function View(props: SessionPartProps) {
 	const { overlap } = useAction(held);
 	const book = held?.data.book;
 	const g = book?.current;
-	const [tab, setTab] = useState<Tab>("overview");
-	const [older, select] = useState<Goal>();
+	const [activeTab, setTab] = useState<Tab>("overview");
+	const [selection, choose] = usePageSlot(HistorySelection, `${props.session}:${props.conversation}`);
+	const [archive, show] = useState<Goal>();
 	const [error, showError] = useState("");
 	const [confirm, setConfirm] = useState(false);
-	const latest = useRef(0);
 	const { send, disabled, error: failed } = useCommands(props);
 	const panel = book?.panel;
+	const wanted =
+		selection &&
+		selection.request === panel?.id &&
+		selection.focused === g?.id &&
+		book?.history.some((row) => row.id === selection.id)
+			? selection.id
+			: undefined;
+	const tab = wanted ? "overview" : activeTab;
+	const access = held?.can.read;
 	useEffect(() => {
 		if (panel?.id) {
-			latest.current++;
 			setTab(panel.tab);
 			setConfirm(false);
-			select(undefined);
+			showError("");
 		}
 	}, [panel?.id, panel?.tab]);
+	useEffect(() => {
+		if (book && selection && !wanted) choose(undefined);
+	}, [book, selection, wanted, choose]);
+	useEffect(() => {
+		show(undefined);
+		showError("");
+		if (!wanted || !access) return;
+		let active = true;
+		void overlap((ctx) => access.history({ id: wanted }, ctx)).then((result) => {
+			if (!active) return;
+			if (result.kind === "failed") showError(result.error);
+			else if (result.kind === "done") show(result.value);
+		});
+		return () => {
+			active = false;
+		};
+	}, [wanted, access, overlap]);
+	const older = wanted && archive?.id === wanted ? archive : undefined;
 	const current = older ?? g;
-	function go(next: Tab) {
-		latest.current++;
-		select(undefined);
+	function go(next: Tab, id?: number) {
+		choose(id === undefined ? undefined : { id, request: panel?.id, focused: g?.id });
 		setTab(next);
 		setConfirm(false);
 		showError("");
-	}
-	async function load(id: number) {
-		const access = held?.can.read;
-		if (!access) return;
-		const key = ++latest.current;
-		const r = await overlap((ctx) => access.history({ id }, ctx));
-		if (latest.current !== key) return;
-		if (r.kind === "failed") showError(r.error);
-		else if (r.kind === "done") {
-			select(r.value);
-			setTab("overview");
-		}
 	}
 	async function run(command: string) {
 		const flag = g ? ` --id ${g.id}` : "";
@@ -228,7 +246,9 @@ function View(props: SessionPartProps) {
 			</nav>
 			{(error || failed) && <p role="alert">{error || failed}</p>}
 			<div className={css.body}>
-				{tab === "history" ? (
+				{wanted && !older ? (
+					!error && <p>{access ? w.loading : w.invalid}</p>
+				) : tab === "history" ? (
 					<div className={css.group}>
 						{g && (
 							<button type="button" onClick={() => go("overview")}>
@@ -238,7 +258,12 @@ function View(props: SessionPartProps) {
 						)}
 						{!book.history.length && <p>{w.none}</p>}
 						{book.history.map((row) => (
-							<button type="button" data-goal-history={row.id} key={row.id} onClick={() => void load(row.id)}>
+							<button
+								type="button"
+								data-goal-history={row.id}
+								key={row.id}
+								onClick={() => go("overview", row.id)}
+							>
 								<b>
 									#{row.id} · {w[row.phase]}
 								</b>
@@ -438,6 +463,7 @@ function Checklist({ goal: g, ...props }: SessionPartProps & { goal: Goal }) {
 	}, [source]);
 	return (
 		<>
+			<GoalDashboard goal={g} />
 			<h3>
 				{w.steps}
 				<small>{g.policy.ordered ? w.required : w.mode}</small>

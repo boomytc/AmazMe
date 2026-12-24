@@ -1,0 +1,9 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "amazme.swarm.board",
+	"version": "1.0.0",
+	"title": "Swarm Board",
+	"description": "Explore team topology, replay posts and personalize the overview on this device.",
+	"icon": "lan",
+	"requires": ["pi.swarm"]
+}

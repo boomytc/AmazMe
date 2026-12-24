@@ -17,6 +17,7 @@ import {
 	testModelProvider,
 } from "@earendil-works/pi-roam/v1/testing";
 import { type CodingWorld, codingWorld } from "../../../test/coding-world.ts";
+import { installPanel } from "../../../test/optional-panel.ts";
 import { pathTo } from "../../../test/page-tools.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
 import { asAgents } from "../../../test/sessions-server.ts";
@@ -167,11 +168,13 @@ for (const scheme of ["dark", "light"] as const)
 				await browser.click("[data-worker=build]");
 				await browser.wait('document.querySelector("[data-tasks]")?.textContent.includes("1 of 1")');
 				await browser.click("[data-worker=build]");
-				for (const tab of ["members", "graph", "board"]) {
+				const remove =
+					scheme === "dark" ? await installPanel(w, "swarm-board", "[data-swarm-tab=graph]") : undefined;
+				for (const tab of remove ? ["members", "graph", "board"] : ["members", "board"]) {
 					await browser.click(`[data-swarm-tab="${tab}"]`);
 					await browser.wait(`document.querySelector('[data-swarm-view="${tab}"]')!==null`);
 					if (tab === "members") await browser.screenshot(`${SHOTS}/swarm-members-${scheme}.png`);
-					if (tab === "graph") {
+					if (tab === "graph" && remove) {
 						await browser.screenshot(`${SHOTS}/swarm-hive-${scheme}.png`);
 						await browser.click('[data-swarm] button[title="Zoom in"]');
 						await browser.wait(
@@ -182,6 +185,8 @@ for (const scheme of ["dark", "light"] as const)
 						await browser.screenshot(`${SHOTS}/swarm-mentions-${scheme}.png`);
 						await browser.click("[data-replay]");
 						await browser.wait('document.querySelector("[data-swarm] input[type=range]").value==="0"');
+						await remove();
+						await browser.wait('document.querySelector("[data-swarm=live] [data-swarm-view=overview]")!==null');
 					}
 				}
 				await browser.wait('document.querySelectorAll("[data-swarm-seq]").length===8');
@@ -298,7 +303,7 @@ it("worktree controls inspect, land and remove a real member branch", { skip: BR
 });
 
 it("a Swarm link reopens the archived run without replacing the current board", { skip: BROWSER_SKIP }, async () => {
-	const w = await codingWorld(DESKTOP, "dark", "owner", [ANSWER]);
+	const w = await codingWorld(DESKTOP, "dark", "owner", [ANSWER, "examples/swarm-board"]);
 	try {
 		const { browser, server } = w.page;
 

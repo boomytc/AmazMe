@@ -10,6 +10,12 @@ Start with `/goal <objective>` in the main conversation. Include the outcome, co
 - `/goal clear` archives the focused goal and removes its strip. Unfinished goals are cancelled. Completed goals keep their result and evidence. `/goal history` shows earlier goals. Creating a goal preserves the previous one. `/goal focus <number>` brings back an open goal without starting work. Resume it explicitly.
 - `/goal settings` opens the defaults. `/goal settings --review strict --rounds 32` changes defaults for future goals in this conversation. Use `--` before a literal objective containing reserved command words or option names. A local skill named goal is available as `/skill:goal`.
 
+## Optional Goal Dashboard
+
+Install the `examples/goal-dashboard` folder from **Plugins → Add plugin** for an expandable breakdown of evidence,
+remaining allowances and review rejections. The selected goal supplies the figures, including in history.
+All commands, evidence, review and execution controls work without this extension.
+
 ## Execution and review
 
 Use `--guided` for a Grill Me interview. A real question card parks the goal. The delivered answer and its status stay linked to the original conversation across restarts. A skipped choice never counts as consent.
