@@ -15,7 +15,7 @@ import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { fireEvent, waitFor } from "@testing-library/dom";
-import { useEffect } from "react";
+import { Profiler, useEffect } from "react";
 import { WidgetFrame, WidgetKind } from "../contract.ts";
 import { BRIDGE_CHANNEL } from "../own.ts";
 import { WidgetMake } from "../widget-make.tsx";
@@ -161,23 +161,42 @@ describe("the widget view's frame", () => {
 		assert.deepEqual(page.errors, []);
 	});
 
-	it("asks a new address when the frame loads a second time (its pane moved, the widget reloaded itself)", async () => {
+	it("hears ready and counts the first load before passive effects, then sends state to a reloaded frame", async () => {
 		page = await pageStandIns({ builtIns: ["things"] }, context);
 		let asked = 0;
-		const read = {
-			frame: async ({ version }: { readonly version: number }) => {
-				asked++;
-				return { version, url: `about:blank#${asked}` };
-			},
+		const read: ReadStandIn = {
+			frame: async ({ version }) => ({ version, url: `about:blank#${++asked}` }),
 			report: async () => null,
 		};
-		page.render(<View read={read} version={1} />);
-		await waitFor(() => assert.ok(frameState().src !== null, "framed"));
-		const first = frameState().src;
-		const frame = () => document.querySelector("iframe[data-html-widgets-frame]")!;
-		frame().dispatchEvent(new window.Event("load"));
-		frame().dispatchEvent(new window.Event("load"));
-		await waitFor(() => assert.notEqual(frameState().src, first, "a new address for the load again"));
+		// A parent profiler sees the iframe in the commit that inserts it, before passive effects.
+		const frames: HTMLIFrameElement[] = [];
+		const received: HTMLIFrameElement[] = [];
+		const loaded = () => {
+			const frame = document.querySelector<HTMLIFrameElement>("iframe[data-html-widgets-frame]");
+			if (!frame || frames.includes(frame)) return;
+			frames.push(frame);
+			frame.contentWindow!.postMessage = ((message: { kind: string }) => {
+				if (message.kind === "state") received.push(frame);
+			}) as Window["postMessage"];
+			frame.dispatchEvent(new window.Event("load"));
+			fromFrame(frame, { kind: "ready" });
+		};
+		page.render(
+			<Profiler id="frame" onRender={loaded}>
+				<View read={read} version={1} />
+			</Profiler>,
+		);
+		await waitFor(() => assert.ok(received.length > 0, "the state once it listens"));
+		const first = received[0]!;
+		first.dispatchEvent(new window.Event("load"));
+		await waitFor(() => {
+			const src = frameState().src;
+			assert.ok(src && src !== first.getAttribute("src"), "a new address for the load again");
+			assert.ok(
+				received.some((frame) => frame.isConnected && frame !== first),
+				"the new frame got its state",
+			);
+		});
 		assert.deepEqual(page.errors, []);
 	});
 
