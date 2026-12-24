@@ -3,9 +3,47 @@ import type { Context } from "@earendil-works/pi-roam/v1";
 import type { EntryId } from "@earendil-works/pi-roam/v1/worker";
 import type { RunStatus } from "@earendil-works/pi-roam/v1/worker/harness";
 import type { Goal } from "./contract.ts";
+import { staleFile } from "./evidence.ts";
 import type { Runtime } from "./runtime.ts";
 
-export async function audit(rt: Runtime, g: Goal, answer: string, reports: RunStatus["reports"], ctx: Context) {
+/** Plan once in the acceptance transaction. A local verdict never opens a second phase. */
+export function verification(g: Goal) {
+	const model =
+		g.forceReview ||
+		g.policy.review === "strict" ||
+		(g.policy.review === "standard" &&
+			(!!g.team ||
+				g.tasks.length > 1 ||
+				g.tasks.some((s) => !s.evidence?.sources.length || s.evidence.files.length > 0) ||
+				g.receipts.some((r) => !r.ok || r.tool !== "read")));
+	const files = g.tasks.some((s) => s.evidence?.files.length);
+	return model || files ? { model, files } : undefined;
+}
+
+export type Candidate = { entry: EntryId | undefined; answer: string; reports?: RunStatus["reports"] };
+export type PendingReview = Candidate & { checks: NonNullable<ReturnType<typeof verification>> };
+export type Verdict = { stale?: string; review?: Awaited<ReturnType<typeof audit>>; unavailable?: true };
+
+export async function verify(
+	rt: Runtime,
+	g: Goal,
+	{ answer, reports, checks }: PendingReview,
+	ctx: Context,
+): Promise<Verdict> {
+	let review: Verdict["review"];
+	try {
+		const env = checks.files ? await rt.env(ctx) : undefined;
+		const stale = checks.files ? await staleFile(g, env, ctx) : undefined;
+		if (stale || !checks.model) return { stale };
+		review = await audit(rt, g, answer, reports, ctx);
+		return { review, stale: checks.files ? await staleFile(g, env, ctx) : undefined };
+	} catch {
+		rt.signal.throwIfAborted();
+		return { review, unavailable: true };
+	}
+}
+
+async function audit(rt: Runtime, g: Goal, answer: string, reports: RunStatus["reports"], ctx: Context) {
 	const ref = (await rt.agent(ctx)).model;
 	const model = ref && rt.models.getModel(ref.provider, ref.modelId);
 	if (!model) throw new Error("No reviewer model");

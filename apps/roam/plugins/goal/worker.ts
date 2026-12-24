@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { SkillPrompts } from "@earendil-works/pi-roam/v1/worker/prompt";
 import { GoalSession } from "./contract.ts";
+import { links } from "./dependencies.ts";
 import { Archive, command, Goals } from "./doc.ts";
 import { goalPlugin } from "./plugin.ts";
 import { extension } from "./runtime.ts";
@@ -28,10 +29,16 @@ export default defineFacet((host, self) => {
 		const open = part.registry(SessionHarness),
 			dependencies = part.registry(RunDependencies),
 			skills = part.registry(SkillPrompts);
+		let cached: { rows: typeof dependencies.value; value: ReturnType<typeof links> } | undefined;
 		part.contribute(HarnessPlugins, [
 			extension({
 				open: () => open.value,
-				sources: () => Array.from(dependencies.value.values(), (row) => row.value),
+				links() {
+					const rows = dependencies.value;
+					if (cached?.rows !== rows)
+						cached = { rows, value: links(Array.from(rows.values(), (row) => row.value)) };
+					return cached.value;
+				},
 				skill: (name) => skills.value.get(name)?.value.instructions,
 			}),
 		]);

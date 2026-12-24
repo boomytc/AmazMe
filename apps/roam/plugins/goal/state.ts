@@ -86,17 +86,6 @@ export function gap(g: Goal): string | undefined {
 	if (!g.submitted) return "Audit every requirement and call goal_update submit.";
 	return undefined;
 }
-export function needsReview(g: Goal) {
-	return (
-		g.forceReview ||
-		g.policy.review === "strict" ||
-		(g.policy.review === "standard" &&
-			(!!g.team ||
-				g.tasks.length > 1 ||
-				g.tasks.some((s) => !s.evidence?.sources.length || s.evidence.files.length > 0) ||
-				g.receipts.some((r) => !r.ok || r.tool !== "read")))
-	);
-}
 export function index(book: Book, g: Goal) {
 	book.history = book.history.filter((row) => row.id !== g.id);
 	book.history.unshift({ id: g.id, phase: g.phase, title: g.objective.slice(0, 120), at: g.changed });

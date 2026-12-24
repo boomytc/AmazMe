@@ -12,7 +12,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall, LiveDoc } from "@earendil
 import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { eventually } from "../../../test/until.ts";
 import { running } from "../contract.ts";
-import { teamSource } from "../dependencies.ts";
+import { links, teamSource } from "../dependencies.ts";
 import { Archive, command, Goals } from "../doc.ts";
 import { parse } from "../state.ts";
 import { setup } from "./fixture.ts";
@@ -42,6 +42,7 @@ it("rejects a premature answer, reviews in isolation, repairs a gap and persists
 	assert.equal(book.current?.phase, "complete", JSON.stringify(book));
 	assert.equal(book.current.rejections, 1);
 	assert.equal(book.current.reviewed, "All checks passed");
+	assert.ok(book.current.events.some((e) => e.text === "Reviewing evidence"));
 	assert.equal(book.current.turns, 8);
 	await h.restart(ctx);
 	assert.deepEqual(await read(), book);
@@ -750,6 +751,8 @@ it("new default checks complete plans without a separate request, even for multi
 	await send("/goal Explain the sunset");
 	const result = (await read()).current!;
 	assert.equal(result.policy.review, "quick");
+	assert.ok(result.answer);
+	assert.ok(!result.events.some((e) => e.text === "Reviewing evidence"), "no second phase for local acceptance");
 	assert.equal(result.phase, "complete");
 	assert.equal(extra, false);
 });
@@ -970,4 +973,15 @@ it("finishes a committed cancellation after the caller leaves, and never repeats
 		finish.resolve();
 	}
 	assert.equal((await read()).current?.phase, "limited");
+});
+
+it("preserves the team receiver when decoding a provider's receipt", () => {
+	const team = {
+		command: "swarm",
+		receipt() {
+			return { operation: this.command };
+		},
+	};
+	const service = links([{ name: "provider", team, read: async () => undefined }]);
+	assert.equal(service.team?.receipt("start", {}, true)?.operation, "swarm");
 });

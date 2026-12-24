@@ -43,8 +43,12 @@ export async function fingerprint(env: ExecutionEnv | undefined, path: string, c
 		await reader.close(ctx);
 	}
 }
-export async function staleFile(g: Pick<Goal, "tasks">, env: ExecutionEnv | undefined, ctx: Context) {
-	const seen = new Map<string, string>();
+export async function staleFile(
+	g: Pick<Goal, "tasks">,
+	env: ExecutionEnv | undefined,
+	ctx: Context,
+	seen = new Map<string, string>(),
+) {
 	for (const task of g.tasks)
 		for (const file of task.evidence?.files ?? []) {
 			if (!seen.has(file.path)) {
@@ -65,6 +69,8 @@ export async function staleFile(g: Pick<Goal, "tasks">, env: ExecutionEnv | unde
 export async function recheckedFiles(g: Goal, rt: Runtime, ctx: Context) {
 	if (g.policy.ordered) return;
 	const indices: number[] = [];
+	const seen = new Map<string, string>();
+	const parents = new Set(g.tasks.map((item) => item.parent));
 	let env: ExecutionEnv | undefined;
 	for (const [index, step] of g.tasks.entries()) {
 		if (
@@ -73,12 +79,12 @@ export async function recheckedFiles(g: Goal, rt: Runtime, ctx: Context) {
 			!step.evidence?.files.length ||
 			step.evidence.sources.length ||
 			step.parent !== undefined ||
-			g.tasks.some((item) => item.parent === index + 1)
+			parents.has(index + 1)
 		)
 			continue;
 		try {
 			env ??= await rt.env(ctx);
-			if (!(await staleFile({ tasks: [step] }, env, ctx))) indices.push(index);
+			if (!(await staleFile({ tasks: [step] }, env, ctx, seen))) indices.push(index);
 		} catch {
 			ctx.abortSignal?.throwIfAborted();
 			return;

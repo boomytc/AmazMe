@@ -1,6 +1,7 @@
 // One child task per tool round or proposed answer. No detached continuation, timer or synthetic person send.
 
 import { agentTool, type Context, Workspace } from "@earendil-works/pi-roam/v1";
+import { workspaceEffectOf } from "@earendil-works/pi-roam/v1/tools";
 import {
 	defineExtension,
 	defineTask,
@@ -16,18 +17,18 @@ import {
 	type Tx,
 	type YieldDecision,
 } from "@earendil-works/pi-roam/v1/worker";
-import type { OpenHarness, RunDependency, RunStatus } from "@earendil-works/pi-roam/v1/worker/harness";
+import type { OpenHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type Goal, pending, type Receipt, running, valid } from "./contract.ts";
-import { dependency, teamCommand, teamSource } from "./dependencies.ts";
+import { type links, teamCommand } from "./dependencies.ts";
 import { directions, Goals, queuedInputs, usage } from "./doc.ts";
-import { recheckedFiles, staleFile } from "./evidence.ts";
+import { recheckedFiles } from "./evidence.ts";
 import { goalPlugin, TOOL } from "./plugin.ts";
-import { audit } from "./review.ts";
-import { account, gap, invalidate, limit, needsReview, sourcesFor, transition, usable } from "./state.ts";
+import { type Candidate, type PendingReview, type Verdict, verification, verify } from "./review.ts";
+import { account, gap, invalidate, limit, sourcesFor, transition, usable } from "./state.ts";
 import { update } from "./tools.ts";
 
 export type Services = {
-	sources: () => RunDependency[];
+	links: () => ReturnType<typeof links>;
 	open: () => OpenHarness | undefined;
 	skill: (name: string) => string | undefined;
 };
@@ -89,11 +90,11 @@ async function receipts(rt: Runtime, ids: number[], ctx: Context, services: Serv
 	// Both direct details and nested subjects carry the executing tool's effect. Older receipts
 	// and unclassified tools must conservatively invalidate evidence.
 	function effect(data: unknown) {
-		const kind = data && typeof data === "object" && "workspaceEffect" in data ? data.workspaceEffect : undefined;
+		const kind = workspaceEffectOf(data);
 		if (kind === "files") writes = true;
 		else if (kind !== "read") unknown = true;
 	}
-	const team = teamSource(services.sources())?.team;
+	const { team } = services.links();
 	let question: string | undefined;
 	let started: number | undefined;
 	for (const id of ids) {
@@ -169,17 +170,18 @@ function record(
 			g.current = pending(g);
 		}
 	}
-	const progress = rows.some((r) => r.ok && !g.receipts.some((p) => p.tool === r.tool && p.summary === r.summary));
-	if (progress || g.advanced) g.stalled = 0;
+	if (g.advanced || rows.some((r) => r.ok && !g.receipts.some((p) => p.tool === r.tool && p.summary === r.summary)))
+		g.stalled = 0;
 	else g.stalled++;
 	delete g.advanced;
+	let used: Set<number> | undefined;
 	for (const r of rows) {
 		// A script can return a value read before its own write. Treat it like concurrent siblings.
-		const row = { ...r, revision: mutating && actions > 1 ? 0 : g.revision };
-		g.receipts.push(row);
+		r.revision = mutating && actions > 1 ? 0 : g.revision;
+		g.receipts.push(r);
 		if (g.receipts.length > 64) {
-			const used = new Set(g.tasks.flatMap((t) => t.evidence?.sources ?? []));
-			const drop = g.receipts.findIndex((entry) => entry.id !== row.id && !used.has(entry.id));
+			used ??= new Set(g.tasks.flatMap((t) => t.evidence?.sources ?? []));
+			const drop = g.receipts.findIndex((entry) => entry.id !== r.id && !used!.has(entry.id));
 			if (drop >= 0) g.receipts.splice(drop, 1);
 		}
 	}
@@ -204,20 +206,19 @@ async function check(input: Check, rt: Runtime, ctx: Context, services: Services
 		status: "terminal" as const,
 		outcome: { status: "completed" as const, result },
 	});
-	const results = await receipts(rt, input.results ?? [], ctx, services);
-	const { question, onlyFiles, started } = results;
-	const current = onlyFiles ? (await rt.snapshot(Goals, id, ctx))?.current : undefined;
+	const results = input.results && (await receipts(rt, input.results, ctx, services));
+	const current = results?.onlyFiles ? (await rt.snapshot(Goals, id, ctx))?.current : undefined;
 	const verified =
 		current && current.id === input.goal && running(current) ? await recheckedFiles(current, rt, ctx) : undefined;
 	const at = rt.now();
 	// The committed candidate remains resumable in LiveDoc.yield while this task checks files and consults the auditor.
-	let candidate: { reports: RunStatus["reports"] } | undefined;
+	let candidate: PendingReview | undefined;
 	await rt.commit(async (tx) => {
 		const g = (await tx.doc(Goals, id)).current;
 		if (!g || g.id !== input.goal || !running(g)) return end();
-		if (started) g.team = started;
-		if (question) {
-			g.question = question;
+		if (results?.started) g.team = results.started;
+		if (results?.question) {
+			g.question = results.question;
 			delete g.clarified;
 		}
 		await directions(tx, id, g, at);
@@ -226,9 +227,9 @@ async function check(input: Check, rt: Runtime, ctx: Context, services: Services
 			g.turns++;
 			g.changed = at;
 		}
-		if (input.results) {
+		if (results) {
 			if (g.phase === "waiting") transition(g, "active", g.hold ? g.note : "", at);
-			const dep = g.hold === "waiting" ? await dependency(tx, rt, g, services) : undefined;
+			const dep = g.hold === "waiting" ? await services.links().status(tx, id, g) : undefined;
 			if (g.hold === "waiting" && (await queuedInputs(tx, id)).length > 0) delete g.hold;
 			else if (g.question) {
 				g.hold = "waiting";
@@ -270,7 +271,7 @@ async function check(input: Check, rt: Runtime, ctx: Context, services: Services
 			delete g.hold;
 			return end();
 		}
-		const dep = await dependency(tx, rt, g, services);
+		const dep = await services.links().status(tx, id, g);
 		if (dep.state === "paused") {
 			transition(g, "blocked", dep.reason, at);
 			return end();
@@ -291,34 +292,25 @@ async function check(input: Check, rt: Runtime, ctx: Context, services: Services
 			transition(g, "active", missing, at);
 			return end({ continue: `[Goal check] ${missing} Continue working, or report a concrete blocker.` });
 		}
+		const entry = (await tx.doc(LiveDoc, id)).run?.yield?.answer;
+		const message = entry && (await tx.entry(entry))?.model?.[0];
+		const answer =
+			message && message.role === "assistant"
+				? message.content.map((c) => (c.type === "text" ? c.text : "")).join("")
+				: "";
+		const proposed = { entry, answer, reports: dep.state === "ready" ? dep.reports : undefined };
+		const checks = verification(g);
+		if (!checks) return end(settle(g, proposed, at));
 		if (g.phase !== "reviewing") transition(g, "reviewing", "Reviewing evidence", at);
-		candidate = { reports: dep.state === "ready" ? dep.reports : undefined };
+		candidate = { ...proposed, checks };
 		return undefined;
 	}, ctx);
 	if (!candidate) return;
 	const g = (await rt.snapshot(Goals, id, ctx))?.current;
 	if (!g || g.id !== input.goal || g.phase !== "reviewing") return rt.commit(() => end(), ctx);
-	const live = await rt.snapshot(LiveDoc, id, ctx);
-	const entry = live?.run?.yield?.answer;
-	const message = entry && (await rt.entry(entry, ctx))?.model?.[0];
-	const answer =
-		message && message.role === "assistant"
-			? message.content.map((c) => (c.type === "text" ? c.text : "")).join("")
-			: "";
-	let stale: string | undefined;
-	let review: Awaited<ReturnType<typeof audit>> | undefined;
-	let unavailable = false;
-	try {
-		const env = g.tasks.some((s) => s.evidence?.files.length) ? await rt.env(ctx) : undefined;
-		stale = await staleFile(g, env, ctx);
-		if (!stale && needsReview(g)) {
-			review = await audit(rt, g, answer, candidate.reports, ctx);
-			stale = await staleFile(g, env, ctx);
-		}
-	} catch {
-		rt.signal.throwIfAborted();
-		unavailable = true;
-	}
+	const proposed = candidate;
+	const verdict = await verify(rt, g, proposed, ctx);
+	const { review } = verdict;
 	await rt.commit(async (tx) => {
 		if (review) await recordUsage(tx, id, "models", review.key, review.usage);
 		const current = (await tx.doc(Goals, id)).current;
@@ -327,7 +319,7 @@ async function check(input: Check, rt: Runtime, ctx: Context, services: Services
 		account(current, await usage(tx, id));
 		const now = rt.now();
 		if (await superseded(tx, id, current, now)) return end();
-		const dep = await dependency(tx, rt, current, services);
+		const dep = await services.links().status(tx, id, current);
 		if (dep.state !== "ready") {
 			if (limit(current, now)) return end();
 			current.submitted = false;
@@ -339,43 +331,53 @@ async function check(input: Check, rt: Runtime, ctx: Context, services: Services
 			);
 			return end();
 		}
-		if (review) current.reviewed = review.reason;
-		if (unavailable || review?.error) {
-			transition(current, "blocked", "Independent review unavailable. Verify again.", now);
-			return end();
-		}
-		const reason = stale
-			? `Evidence changed: ${stale}`
-			: review && !review.pass
-				? review.reason
-				: !answer.trim()
-					? "Supply the final deliverable."
-					: undefined;
-		if (reason) {
-			invalidate(current, reason, now, !stale && !!review && !review.pass);
-			current.rejections++;
-			// A rejected plan may itself omit a deliverable or choose an impossible check. Allow one
-			// replacement before fresh evidence and require the independent reviewer again.
-			if (!stale && review && !review.pass) {
-				current.canReplan = true;
-				current.forceReview = true;
-			}
-			if (limit(current, now)) return end();
-			if (current.rejections >= 3) {
-				transition(current, "blocked", reason, now);
-				return end();
-			}
-			transition(current, "active", reason, now);
-			const repair = current.canReplan
-				? " If the checks themselves are wrong, replace the plan once before recording evidence. Preserve every original requirement."
-				: "";
-			return end({ continue: `[Goal review] ${reason} Fix the gap and supply fresh evidence.${repair}` });
-		}
-		if (entry) current.answer = entry;
-		delete current.forceReview;
-		transition(current, "complete", review?.reason ?? "Acceptance checks passed", now);
-		return end();
+		return end(settle(current, proposed, now, verdict));
 	}, ctx);
+}
+
+function settle(
+	current: Goal,
+	{ entry, answer }: Candidate,
+	now: number,
+	{ stale, review, unavailable }: Verdict = {},
+): Decision {
+	if (review) current.reviewed = review.reason;
+	if (unavailable || review?.error) {
+		transition(current, "blocked", "Independent review unavailable. Verify again.", now);
+		return {};
+	}
+	const rejected = !stale && !!review && !review.pass;
+	const reason = stale
+		? `Evidence changed: ${stale}`
+		: review && !review.pass
+			? review.reason
+			: !answer.trim()
+				? "Supply the final deliverable."
+				: undefined;
+	if (reason) {
+		invalidate(current, reason, now, rejected);
+		current.rejections++;
+		// A rejected plan may itself omit a deliverable or choose an impossible check. Allow one
+		// replacement before fresh evidence and require the independent reviewer again.
+		if (rejected) {
+			current.canReplan = true;
+			current.forceReview = true;
+		}
+		if (limit(current, now)) return {};
+		if (current.rejections >= 3) {
+			transition(current, "blocked", reason, now);
+			return {};
+		}
+		transition(current, "active", reason, now);
+		const repair = current.canReplan
+			? " If the checks themselves are wrong, replace the plan once before recording evidence. Preserve every original requirement."
+			: "";
+		return { continue: `[Goal review] ${reason} Fix the gap and supply fresh evidence.${repair}` };
+	}
+	if (entry) current.answer = entry;
+	delete current.forceReview;
+	transition(current, "complete", review?.reason ?? "Acceptance checks passed", now);
+	return {};
 }
 
 export function extension(services: Services) {
@@ -409,7 +411,7 @@ export function extension(services: Services) {
 		hooks: [
 			hook(ToolTask, {
 				async beforeTool(call, api, ctx) {
-					if (!services.sources().some((source) => source.delegates?.(call.name, call.arguments))) return;
+					if (!services.links().delegates(call.name, call.arguments)) return;
 					const g = await active(api, ctx);
 					if (g?.guided)
 						return { block: "Complete the interview and call goal_update plan before delegating work." };
