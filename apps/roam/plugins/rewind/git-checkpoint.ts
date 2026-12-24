@@ -1,7 +1,14 @@
 // Git tree checkpoint helpers for capturing, previewing, pinning, and restoring workspace snapshots.
 
-import type { Context } from "@earendil-works/pi-roam/v1";
+import { type Context, pathParts } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+
+import {
+	objectId as HASH_RE,
+	repository,
+	transaction as runShell,
+	quote as shQuote,
+} from "@earendil-works/pi-roam/v1/worker/git";
 
 export type FileDiffEntry = {
 	path: string;
@@ -10,53 +17,20 @@ export type FileDiffEntry = {
 	deleted: number;
 };
 
-const GIT_TIMEOUT_MS = 4000;
-const HASH_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 export const REWIND_REF_PREFIX = "refs/amazme-rewind/";
-
-function shQuote(value: string): string {
-	return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
-async function runShell(
-	env: ExecutionEnv,
-	command: string,
-	cwd: string,
-	ctx: Context,
-	timeout = GIT_TIMEOUT_MS,
-): Promise<{ ok: boolean; exitCode: number; stdout: string }> {
-	let stdout = "";
-	const result = await env.exec(
-		command,
-		{
-			cwd,
-			timeout,
-			onOutput: (chunk, _ctx, info) => {
-				if (info.stream === "stdout") stdout += chunk;
-			},
-		},
-		ctx,
-	);
-	if (!result.ok) return { ok: false, exitCode: -1, stdout };
-	return {
-		ok: result.value.exitCode === 0,
-		exitCode: result.value.exitCode,
-		stdout,
-	};
-}
 
 /** Returns the Git worktree root if `folder` is inside a non-bare Git repository, else null. */
 export async function detectGitRoot(env: ExecutionEnv, folder: string, ctx: Context): Promise<string | null> {
-	const res = await runShell(env, "git rev-parse --is-inside-work-tree --show-toplevel", folder, ctx, 2500);
-	if (!res.ok) return null;
-	const match = /^true\r?\n([^\r\n]+)\r?\n?$/.exec(res.stdout);
-	return match?.[1] ?? null;
+	try {
+		const root = await repository(env, folder, ctx).root();
+		return pathParts(root)?.rules.system === "posix" ? root : null;
+	} catch {
+		ctx.abortSignal?.throwIfAborted();
+		return null;
+	}
 }
 
-const setup = `set -e
-export GIT_NO_REPLACE_OBJECTS=1
-unset GIT_INDEX_FILE
-test "$(git rev-parse --is-inside-work-tree)" = true
+const setup = `test "$(git rev-parse --is-inside-work-tree)" = true
 prefix=$(git rev-parse --show-prefix)
 test -z "$prefix"
 gitdir=$(git rev-parse --absolute-git-dir)
@@ -76,12 +50,13 @@ export function pinRef(pin: string): string {
 		/(?:\.|\.lock)$/.test(pin)
 	)
 		throw new Error("Invalid rewind pin");
-	return shQuote(`${REWIND_REF_PREFIX}${pin}`);
+	return `${REWIND_REF_PREFIX}${pin}`;
 }
 
 export async function unpin(env: ExecutionEnv, repoRoot: string, pin: string, ctx: Context): Promise<void> {
-	const res = await runShell(env, `${setup}git update-ref --no-deref -d ${pinRef(pin)}`, repoRoot, ctx);
-	if (!res.ok) throw new Error("Failed to remove rewind pin");
+	const ref = pinRef(pin);
+	const git = await atRoot(env, repoRoot, ctx);
+	await git.query(["update-ref", "--no-deref", "-d", ref]);
 }
 
 /** Seed tracked names (including tracked ignored files), but never reuse cached stat data. */
@@ -104,7 +79,7 @@ git -c core.ignorecase=false add -A -- . >/dev/null
 tree=$(git write-tree)
 git ls-tree -r "$tree" > "$tmp/list"
 if grep -q '^160000 ' "$tmp/list"; then exit 1; fi
-${pinName === undefined ? ":" : `git update-ref --no-deref ${pinRef(pinName)} "$tree" ''`}
+${pinName === undefined ? ":" : `git update-ref --no-deref ${shQuote(pinRef(pinName))} "$tree" ''`}
 printf '%s' "$tree"`;
 	const res = await runShell(env, script, repoRoot, ctx, 12000);
 	return res.ok && HASH_RE.test(res.stdout) ? res.stdout : null;
@@ -124,24 +99,30 @@ export async function diffTrees(
 ): Promise<FileDiffEntry[]> {
 	if (!HASH_RE.test(currentTree) || !HASH_RE.test(targetTree) || currentTree.length !== targetTree.length)
 		throw new Error("Invalid checkpoint hash");
-	const check = `${setup}test "$(git cat-file -t ${currentTree})" = tree
- test "$(git cat-file -t ${targetTree})" = tree
-`;
-	if (currentTree === targetTree) {
-		if (!(await runShell(env, check, repoRoot, ctx)).ok) throw new Error("Checkpoint unavailable");
-		return [];
-	}
+	const git = await atRoot(env, repoRoot, ctx);
+	for (const tree of new Set([currentTree, targetTree]))
+		if ((await git.line("cat-file", "-t", tree)) !== "tree") throw new Error("Checkpoint unavailable");
+	if (currentTree === targetTree) return [];
 	const diff = (format: string) =>
-		runShell(
-			env,
-			`${check}git diff-tree -r --no-renames --no-ext-diff --no-textconv --ignore-submodules=none -z --${format} ${currentTree} ${targetTree} --`,
-			repoRoot,
-			ctx,
+		git.query(
+			[
+				"diff-tree",
+				"-r",
+				"--no-renames",
+				"--no-ext-diff",
+				"--no-textconv",
+				"--ignore-submodules=none",
+				"-z",
+				`--${format}`,
+				currentTree,
+				targetTree,
+				"--",
+			],
+			16 * 1024 * 1024,
 		);
 	const [raw, num] = await Promise.all([diff("raw"), diff("numstat")]);
-	if (!raw.ok || !num.ok) throw new Error("Cannot compare checkpoint trees");
-	const tokens = records(raw.stdout);
-	const stats = records(num.stdout);
+	const tokens = records(raw);
+	const stats = records(num);
 	if (tokens.length !== stats.length * 2) throw new Error("Incomplete checkpoint diff");
 	return stats.map((line, i) => {
 		const meta = /^:(000000|100644|100755|120000) (000000|100644|100755|120000) [a-f0-9]+ [a-f0-9]+ ([ADMT])$/.exec(
@@ -259,7 +240,10 @@ git read-tree ${targetTree}`,
 			(f) => shQuote(f.path),
 			" ",
 		);
-		await run(`git update-ref --no-deref ${pinRef(options.backupPin)} ${backupTree} ''`, "Cannot pin safety backup");
+		await run(
+			`git update-ref --no-deref ${shQuote(pinRef(options.backupPin))} ${backupTree} ''`,
+			"Cannot pin safety backup",
+		);
 		try {
 			await options.beforeWrite(backupTree);
 		} catch (error) {
@@ -341,4 +325,14 @@ fi`;
 	} finally {
 		if (!retainJournal) await run('rm -rf "$lock"', "Cannot release amazme-rewind.lock");
 	}
+}
+
+async function atRoot(env: ExecutionEnv, repoRoot: string, ctx: Context) {
+	const git = repository(env, repoRoot, ctx);
+	if (
+		(await git.line("rev-parse", "--show-prefix")) !== "" ||
+		(await git.line("rev-parse", "--is-inside-work-tree")) !== "true"
+	)
+		throw new Error("Checkpoint repository changed");
+	return git;
 }

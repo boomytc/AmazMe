@@ -2,41 +2,28 @@
 // External operations may outlive a cancelled turn. Re-read Git on retry, including a partially completed removal.
 import { type Context, invalid, pathOf, pathParts } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import { objectId as oid, quote, repository, transaction } from "@earendil-works/pi-roam/v1/worker/git";
 import type { Workspace } from "./swarm.ts";
 
-const quote = (word: string) => `'${word.replaceAll("'", "'\\''")}'`;
-const oid = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-const setup = `set -eu
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-export GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 GIT_MERGE_AUTOEDIT=no
-fail() { printf '%s\\n' "$1" >&2; exit 1; }
-`;
-
 async function run(env: ExecutionEnv, folder: string, script: string, ctx: Context) {
-	let output = "",
-		errors = "";
-	const result = await env.exec(
-		setup + script,
-		{
-			cwd: folder,
-			timeout: 120000,
-			onOutput: (chunk, _ctx, info) => {
-				if (info.stream === "stdout") output = (output + chunk).slice(-8192);
-				else errors = (errors + chunk).slice(-2048);
-			},
-		},
+	const { ok, stdout, stderr } = await transaction(
+		env,
+		`fail() { printf '%s\\n' "$1" >&2; exit 1; }
+${script}`,
+		folder,
 		ctx,
+		120000,
 	);
-	if (!result.ok || result.value.exitCode !== 0)
+	if (!ok)
 		throw invalid(
 			"args",
-			errors.trim() || "Git worktree operation failed. Check Git and the workspace, then inspect again.",
+			stderr.trim() || "Git worktree operation failed. Check Git and the workspace, then inspect again.",
 		);
-	return output.replace(/\r?\n$/, "").split(/\r?\n/);
+	return stdout.replace(/\r?\n$/, "").split(/\r?\n/);
 }
 
 export async function assertRepository(env: ExecutionEnv, folder: string, w: Workspace, ctx: Context) {
-	const [root] = await run(env, folder, "git rev-parse --show-toplevel", ctx);
+	const root = await repository(env, folder, ctx).root();
 	if (root !== w.root)
 		throw invalid("args", "Return the coordinator to the original Git checkout before managing worktrees.");
 }
@@ -49,28 +36,21 @@ export async function planWorkspace(
 	ctx: Context,
 	kind: "worktree" | "clone" = "worktree",
 ): Promise<Workspace> {
-	const [root, prefix, target, base, dirty, ...extra] = await run(
-		env,
-		folder,
-		`
-git rev-parse --show-toplevel
-git rev-parse --show-prefix
-git symbolic-ref -q HEAD || fail 'Switch the coordinator to a local branch before using worktrees.'
-git rev-parse --verify HEAD
-changes=$(git status --porcelain --untracked-files=normal)
-if test -n "$changes"; then echo dirty; else echo clean; fi`,
-		ctx,
-	);
+	const git = repository(env, folder, ctx);
+	const [root, prefix, target, base, changes] = await Promise.all([
+		git.root(),
+		git.line("rev-parse", "--show-prefix"),
+		git.line("symbolic-ref", "-q", "HEAD"),
+		git.line("rev-parse", "--verify", "HEAD"),
+		git.query(["status", "--porcelain", "--untracked-files=normal"], 8 * 1024 * 1024),
+	]);
 	if (
 		!root ||
 		pathParts(root)?.rules.system !== "posix" ||
 		root === "/" ||
-		prefix === undefined ||
 		!target?.startsWith("refs/heads/") ||
 		!base ||
-		!oid.test(base) ||
-		extra.length ||
-		!["dirty", "clean"].includes(dirty ?? "")
+		!oid.test(base)
 	)
 		throw invalid("args", "Expected a Git working copy on a local branch with a commit and POSIX paths");
 	const nonce = crypto.randomUUID();
@@ -85,7 +65,7 @@ if test -n "$changes"; then echo dirty; else echo clean; fi`,
 		branch: `amazme/swarm/${name}-${nonce}`,
 		target,
 		base,
-		dirtyBase: dirty === "dirty",
+		dirtyBase: changes.length > 0,
 		state: "preparing",
 		operation: "create",
 	};

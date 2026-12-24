@@ -1,6 +1,6 @@
 // Real repositories exercise the worktree lifecycle without touching the checkout that runs the tests.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,21 +11,14 @@ import { BACKGROUND_CONTEXT as ctx, until } from "@earendil-works/pi-roam/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { OneThing } from "@earendil-works/pi-roam/v1/server";
 import { ids, TEST_MODEL_PROVIDER, testHarness, testServer } from "@earendil-works/pi-roam/v1/testing";
-import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-roam/v1/worker";
+import { fauxAssistantMessage, fauxText, fauxToolCall, NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import { eventually } from "../../../test/until.ts";
 import { targetsOf } from "../swarm.ts";
 import { SwarmDoc } from "../swarm-doc.ts";
 import { manageWorkspace } from "../swarm-workspaces.ts";
 import { createWorkspace, operate, planWorkspace } from "../worktree.ts";
 
-const exec: ExecutionEnv["exec"] = async (command, options) => {
-	assert.equal(typeof command, "string");
-	const child = spawnSync("/bin/sh", ["-c", String(command)], { cwd: options?.cwd, encoding: "utf8" });
-	for (const stream of ["stdout", "stderr"] as const) options?.onOutput?.(child[stream], ctx, { stream });
-	return { ok: true, value: { exitCode: child.status ?? -1, output: child.stdout, truncated: false } };
-};
-const env = { exec } as ExecutionEnv;
+const env = new NodeExecutionEnv({ cwd: tmpdir() });
 function git(cwd: string, ...args: string[]) {
 	return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
 }

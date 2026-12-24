@@ -25,6 +25,7 @@ const STDERR_MAX = 4 * 1024;
 /** The environment every command runs with: nothing waits on a person, nothing reads the system's configuration. */
 const GIT_ENV: Record<string, string> = {
 	GIT_OPTIONAL_LOCKS: "0",
+	GIT_NO_REPLACE_OBJECTS: "1",
 	GIT_NO_LAZY_FETCH: "1",
 	GIT_TERMINAL_PROMPT: "0",
 	GIT_CONFIG_NOSYSTEM: "1",
@@ -36,9 +37,11 @@ const GIT_ENV: Record<string, string> = {
 export class Git {
 	readonly #env: ExecutionEnv;
 	readonly #cwd: string;
+	readonly #isolated: boolean;
 	#filters: Promise<readonly string[]> | undefined;
 
-	constructor(env: ExecutionEnv, cwd: string) {
+	constructor(env: ExecutionEnv, cwd: string, isolated = false) {
+		this.#isolated = isolated;
 		this.#env = env;
 		this.#cwd = cwd;
 	}
@@ -66,6 +69,7 @@ export class Git {
 			64 * 1024,
 			context,
 		).then((out) => {
+			if (out.cut || (out.exitCode !== 0 && out.exitCode !== 1)) throw failed(["config"], out.stderr);
 			const drivers = new Set<string>();
 			for (const line of out.stdout.split("\n")) {
 				const name = /^filter\.(.+)\.[^.]+$/.exec(line.trim())?.[1];
@@ -96,6 +100,7 @@ export class Git {
 				cwd: this.#cwd,
 				timeout: GIT_TIMEOUT_MS,
 				env: GIT_ENV,
+				...(this.#isolated ? { inheritEnv: false } : {}),
 				onOutput: (text, _context, info) => {
 					if (info.stream === "stderr") {
 						if (stderr.length < STDERR_MAX) stderr += text;

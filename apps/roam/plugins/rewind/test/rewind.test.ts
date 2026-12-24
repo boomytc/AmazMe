@@ -1,14 +1,14 @@
 // Unit and git integration tests for pi.rewind manifest and git tree checkpoint lifecycle.
 
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
-import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
+import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import {
 	captureTree,
 	detectGitRoot,
@@ -21,41 +21,6 @@ import {
 import { rewindPlugin } from "../plugin.ts";
 
 const execFileAsync = promisify(execFile);
-
-/** Minimal local ExecutionEnv backed by /bin/sh for exercising git-checkpoint in a real repo. */
-function localShellEnv(): ExecutionEnv {
-	const exec: ExecutionEnv["exec"] = async (command, options) => {
-		const cmd = typeof command === "string" ? command : command.join(" ");
-		const child = spawn("/bin/sh", ["-c", cmd], {
-			cwd: options?.cwd,
-			stdio: ["ignore", "pipe", "pipe"],
-		});
-		let output = "";
-		child.stdout.setEncoding("utf8");
-		child.stderr.setEncoding("utf8");
-		child.stdout.on("data", (chunk: string) => {
-			output += chunk;
-			options?.onOutput?.(chunk, ctx, { stream: "stdout" });
-		});
-		child.stderr.on("data", (chunk: string) => {
-			output += chunk;
-			options?.onOutput?.(chunk, ctx, { stream: "stderr" });
-		});
-		const exitCode = await new Promise<number>((resolve, reject) => {
-			child.on("error", reject);
-			child.on("close", (code: number | null) => resolve(code ?? -1));
-		});
-		return {
-			ok: true,
-			value: {
-				exitCode,
-				output,
-				truncated: false,
-			},
-		};
-	};
-	return { exec } as unknown as ExecutionEnv;
-}
 
 describe("pi.rewind manifest & maker", () => {
 	it("omits version in shipped plugin.json and matches plugin.ts name", async () => {
@@ -72,7 +37,7 @@ describe("pi.rewind manifest & maker", () => {
 
 describe("pi.rewind git checkpoints", () => {
 	const tempDirs: string[] = [];
-	const env = localShellEnv();
+	const env = new NodeExecutionEnv({ cwd: tmpdir() });
 
 	afterEach(async () => {
 		for (const dir of tempDirs.splice(0)) {
@@ -81,8 +46,8 @@ describe("pi.rewind git checkpoints", () => {
 	});
 
 	it("validates pin names and namespaces under refs/amazme-rewind/", () => {
-		assert.equal(pinRef("cp-abc123"), `'${REWIND_REF_PREFIX}cp-abc123'`);
-		assert.equal(pinRef("undo-abc_123"), `'${REWIND_REF_PREFIX}undo-abc_123'`);
+		assert.equal(pinRef("cp-abc123"), `${REWIND_REF_PREFIX}cp-abc123`);
+		assert.equal(pinRef("undo-abc_123"), `${REWIND_REF_PREFIX}undo-abc_123`);
 		assert.throws(() => pinRef("bad-prefix"), /Invalid rewind pin/);
 		assert.throws(() => pinRef("cp-a..b"), /Invalid rewind pin/);
 		assert.throws(() => pinRef("cp-foo.lock"), /Invalid rewind pin/);
