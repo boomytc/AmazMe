@@ -146,6 +146,18 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 	await h.ask("start-team", ctx);
 	const next = await read();
 	assert.equal(next?.id, 2);
+	// A tool post has no caller-supplied run. An old member cannot impersonate its replacement.
+	await assert.rejects(
+		postMessage(
+			team,
+			undefined,
+			{ kind: "conversation", conversation: first!.members[1]!.conversation },
+			"stale",
+			"qa",
+			ctx,
+		),
+		/Not a member/,
+	);
 	await eventually(read, (b) => b?.members[1]?.state === "waiting");
 	await postMessage(team, 2, author, "@review slow", "main", ctx);
 	await running.promise;
@@ -523,11 +535,11 @@ it("two parked listeners stay asleep until actual news, including after restart"
 	assert.equal(unexpected, 0);
 	assert.equal(completed?.posts.filter((p) => p.text === "[done] received").length, 2);
 	const author = { kind: "conversation" as const, conversation: b.members[0]!.conversation, name: "red" };
-	assert.deepEqual((await postMessage(team, 1, author, "@all deliver now", "main", ctx)).targets, [
-		"coordinator",
-		"blue",
-		"reporter",
-	]);
+	const post = await postMessage(team, undefined, author, "@all deliver now", "main", ctx);
+	assert.deepEqual(post.targets, ["coordinator", "blue", "reporter"]);
+	const durable = (await h.harness(ctx)).durable;
+	const root = await durable.root(ctx);
+	assert.ok(await durable.commit((tx) => tx.submissionByRequest(root.id, `swarm:${b.id}:${post.seq}`), ctx));
 	await eventually(read, (b) => b?.posts.filter((p) => p.text === "[done] received").length === 4);
 	assert.deepEqual(h.errors, []);
 });

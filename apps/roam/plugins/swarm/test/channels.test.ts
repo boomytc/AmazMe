@@ -143,6 +143,17 @@ it("distinguishes reading from answering and scans the board only once across id
 
 it("scales verification with the team, isolates authors and wakes a verifier only when all dependencies resolve", () => {
 	const b = fixture();
+	assert.throws(
+		() => validateDependencies([{ name: "a", dependencies: ["unknown"] }], new Set(["a"])),
+		/Invalid dependency/,
+	);
+	validateDependencies(
+		[
+			{ name: "a", dependencies: ["b", "c"] },
+			{ name: "b", dependencies: ["c"] },
+		],
+		new Set(["a", "b", "c"]),
+	);
 	for (const m of b.members) m.writes = true;
 	assert.equal(coverage(b).additionalReviewers, 1);
 	const reviewer = { ...b.members[0]!, name: "review", writes: false, role: "verifier", dependencies: ["a", "b"] };
@@ -210,4 +221,12 @@ it("arms only unresolved deadlines and recovers a pause from its stored state", 
 		b.phase = phase;
 		assert.equal(monitorAt(b), undefined);
 	}
+});
+
+it("cites the most recent blocked worker result even after unrelated activity", () => {
+	const b = fixture();
+	b.members[0]!.state = "blocked";
+	write(b, "a", "[blocked] need help", "result", 1).state = "blocked";
+	write(b, "b", "[done] check", "result", 2).state = "done";
+	assert.equal(diagnose(b, []).reason, "Check #1 from @a (blocked)");
 });

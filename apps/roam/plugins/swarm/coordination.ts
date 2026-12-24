@@ -38,23 +38,36 @@ export function coverage(b: Board) {
 		blocked: b.members.filter((m) => m.state === "blocked" || m.state === "failed").map((m) => m.name),
 	};
 }
+/** Return the closed path for both plan validation and live wait diagnostics. */
+export function dependencyCycle(edges: ReadonlyMap<string, readonly string[]>) {
+	const visited = new Set<string>();
+	const path: string[] = [];
+	function visit(name: string): string[] | undefined {
+		if (visited.has(name)) {
+			const start = path.indexOf(name);
+			return start < 0 ? undefined : [...path.slice(start), name];
+		}
+		visited.add(name);
+		path.push(name);
+		for (const next of edges.get(name) ?? []) {
+			const cycle = visit(next);
+			if (cycle) return cycle;
+		}
+		path.pop();
+	}
+	for (const name of edges.keys()) {
+		const cycle = visit(name);
+		if (cycle) return cycle;
+	}
+}
 export function validateDependencies(
 	workers: readonly { name: string; dependencies?: string[] }[],
 	names: Set<string>,
 ) {
-	const pending = new Map(workers.map((w) => [w.name, w.dependencies ?? []]));
-	const visiting = new Set<string>();
-	function check(name: string) {
-		if (!names.has(name)) throw invalid("args", "Invalid dependency");
-		if (visiting.has(name)) throw invalid("args", "Cyclic assignment dependencies");
-		const deps = pending.get(name);
-		if (!deps) return;
-		visiting.add(name);
-		for (const dependency of deps) check(dependency);
-		visiting.delete(name);
-		pending.delete(name);
-	}
-	for (const name of pending.keys()) check(name);
+	const edges = new Map(workers.map((w) => [w.name, w.dependencies ?? []]));
+	for (const [name, deps] of edges)
+		if (!names.has(name) || deps.some((n) => !names.has(n))) throw invalid("args", "Invalid dependency");
+	if (dependencyCycle(edges)) throw invalid("args", "Cyclic assignment dependencies");
 }
 export function dependenciesDone(b: Board, names: readonly string[]) {
 	return names.length > 0 && names.every((name) => b.members.some((m) => m.name === name && m.state === "done"));

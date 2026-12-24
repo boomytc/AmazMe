@@ -8,7 +8,7 @@ import {
 	type PiRoamPrincipal,
 	until,
 } from "@earendil-works/pi-roam/v1";
-import { conversationId, type InputAuthor, inputDraft } from "@earendil-works/pi-roam/v1/harness";
+import { type ConversationKey, conversationId, type InputAuthor, inputDraft } from "@earendil-works/pi-roam/v1/harness";
 import { admitBySessionAccess, LiveDoc, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import { type OpenHarness, SessionHarness } from "@earendil-works/pi-roam/v1/worker/harness";
 import { stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
@@ -104,32 +104,34 @@ function wake(tx: Tx, team: AgentRuntime, board: Board, m: Member, text: string,
 	});
 }
 
+export function participant(b: Board, key: ConversationKey) {
+	if (key === b.coordinator) return "coordinator";
+	const member = b.members.find((m) => m.conversation === key && m.state !== "stopped");
+	if (!member) throw forbidden("Not a member of this swarm");
+	return member.name;
+}
+
 export async function postMessage(
 	team: AgentRuntime,
-	id: number,
-	author: InputAuthor,
+	expectedRun: number | undefined,
+	sender: InputAuthor | { kind: "conversation"; conversation: ConversationKey },
 	text: string,
 	channel: string | undefined,
 	ctx: Context,
 ) {
 	const open = team.sources.harness.value!;
-	const snapshot = requireBoard((await open.durable.snapshot(SwarmDoc, ctx))?.current, id);
+	const snapshot = requireBoard((await open.durable.snapshot(SwarmDoc, ctx))?.current, expectedRun);
 	const main = await open.durable.conversation(conversationId(snapshot.coordinator), ctx);
 	if (!text.trim()) throw invalid("args", "Empty message");
 	return open.durable.commit(async (tx) => {
-		const board = requireBoard((await tx.doc(SwarmDoc)).current, id);
+		const board = requireBoard((await tx.doc(SwarmDoc)).current, snapshot.id);
 		requireLive(board);
 		active(team, board);
 		if (!team.enabled()) throw forbidden("Subagent tools disabled");
-		const from =
-			author.kind === "person"
-				? "user"
-				: author.kind === "conversation"
-					? author.conversation === board.coordinator
-						? "coordinator"
-						: board.members.find((m) => m.conversation === author.conversation && m.state !== "stopped")?.name
-					: undefined;
-		if (!from) throw forbidden("Only swarm participants may post");
+		if (sender.kind !== "person" && sender.kind !== "conversation")
+			throw forbidden("Only swarm participants may post");
+		const author = sender.kind === "person" ? sender : { ...sender, name: participant(board, sender.conversation) };
+		const from = author.kind === "person" ? "user" : author.name;
 		const member = board.members.find((m) => m.name === from);
 		const room = channel ?? member?.channel ?? "main";
 		checkOpen(board, room);
@@ -149,7 +151,8 @@ export async function postMessage(
 		}
 		const message = `[Swarm #${room} · ${p.seq} · @${from}] ${text}`;
 		// Durable admissions can read tables. Stage the coordinator input before creating any member tasks.
-		if (targets.includes("coordinator")) await main!.admit(tx, messageDraft(message, author, `swarm:${id}:${p.seq}`));
+		if (targets.includes("coordinator"))
+			await main!.admit(tx, messageDraft(message, author, `swarm:${board.id}:${p.seq}`));
 		for (const m of board.members)
 			if (targets.includes(m.name)) {
 				delete m.retry;
@@ -277,13 +280,7 @@ export async function monitor(team: AgentRuntime, ctx: Context, now = Date.now()
 			}
 		}
 		for (const m of names) m.notified = true;
-		const last =
-			b.posts.findLast(
-				(p) =>
-					p.kind === "result" &&
-					b.members.some((m) => m.name === p.agent && (m.state === "failed" || m.state === "blocked")),
-			) ?? b.posts.at(-1);
-		const reason = diagnosis.reason || `Check #${last?.seq} from @${last?.agent} (${last?.state})`;
+		const reason = diagnosis.reason ?? `Check #${diagnosis.source.seq} from @${diagnosis.source.agent}`;
 		const p = write(b, "system", reason, "alert", now, "main", ["coordinator"]);
 		b.lastEscalation = p.seq;
 		consumeWait(b, "coordinator");
@@ -291,7 +288,7 @@ export async function monitor(team: AgentRuntime, ctx: Context, now = Date.now()
 			tx,
 			messageDraft(
 				`Swarm stalled: ${p.text}. Inspect the cited messages and dependencies, then resolve or reassign. Do not repeat a failed retry. Update overview with the risk and evidence.`,
-				{ kind: "conversation", conversation: b.coordinator, name: "Swarm monitor" },
+				author,
 				`swarm:${b.id}:${p.seq}`,
 				{ kind: SwarmResult, data: { id: b.id } },
 			),

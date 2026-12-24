@@ -1,5 +1,5 @@
 // A quiet board alone does not prove a stall. The caller checks live runs in the same transaction.
-import { dependenciesDone } from "./coordination.ts";
+import { dependenciesDone, dependencyCycle } from "./coordination.ts";
 import { type Board, canMessage, type Member, type Post, targetsOf } from "./swarm.ts";
 
 export function diagnose(b: Board, idle: Member[]) {
@@ -9,11 +9,16 @@ export function diagnose(b: Board, idle: Member[]) {
 	const lastPost = new Map<string, Post>();
 	const pending = new Map<string, Post>();
 	const completed = new Map<string, Post>();
+	const blocked = new Set(b.members.filter((m) => m.state === "blocked" || m.state === "failed").map((m) => m.name));
+	let latest: Post | undefined;
 	const read = b.readers?.find((r) => r.name === "coordinator")?.read ?? 0;
 	const orphans: number[] = [];
 	for (const p of b.posts) {
 		lastPost.set(p.agent, p);
-		if (p.kind === "result" && p.state === "done") completed.set(p.agent, p);
+		if (p.kind === "result") {
+			if (p.state === "done") completed.set(p.agent, p);
+			if (blocked.has(p.agent)) latest = p;
+		}
 		if (p.kind !== "message") continue;
 		if (p.seq > read && !p.targets.length && p.agent !== "coordinator") orphans.push(p.seq);
 		for (const target of p.targets) pending.set(target, p);
@@ -36,32 +41,13 @@ export function diagnose(b: Board, idle: Member[]) {
 			`@${m.name} #${source}${needs.length ? ` → ${needs.map((n) => `@${n}`).join(", ")}` : ""}${m.retry ? ` (retry #${m.retry})` : ""}`,
 		);
 	}
-	function cycle(name: string, path: string[]): string[] | undefined {
-		const index = path.indexOf(name);
-		if (index >= 0) return [...path.slice(index), name];
-		if (visited.has(name)) return;
-		visited.add(name);
-		for (const next of edges.get(name) ?? []) {
-			const found = cycle(next, [...path, name]);
-			if (found) return found;
-		}
+	const loop = dependencyCycle(edges);
+	if (loop) reasons.unshift(`Cycle: @${loop.join(" → @")}`);
+	if (orphans.length) reasons.push(`Unaddressed: #${orphans.slice(-4).join(", #")}`);
+	if (!reasons.length) {
+		const last = latest ?? b.posts.at(-1);
+		if (last) reasons.push(`Check #${last.seq} from @${last.agent} (${last.state})`);
 	}
-	const visited = new Set<string>();
-	for (const name of edges.keys()) {
-		const loop = cycle(name, []);
-		if (loop) {
-			reasons.unshift(`Cycle: ${loop.map((n) => `@${n}`).join(" → ")}`);
-			break;
-		}
-	}
-	if (orphans.length)
-		reasons.push(
-			"Unaddressed: " +
-				orphans
-					.slice(-4)
-					.map((n) => `#${n}`)
-					.join(", "),
-		);
 	return { reason: reasons.join(" · ") };
 }
 
