@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { Modal } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
-import { waitFor } from "@testing-library/dom";
+import { fireEvent, waitFor } from "@testing-library/dom";
 import { useState } from "react";
 import { TitleInPlace } from "../title-in-place.tsx";
 
@@ -36,6 +36,22 @@ describe("a name renamed in place, in a dialog", () => {
 	});
 
 	afterEach(() => page.close(context));
+
+	it("keeps the field focused for IME confirmation and saves once on ordinary Enter", async () => {
+		const names: string[] = [];
+		page.render(<TitleInPlace name="Plan" onRename={async (name) => names.push(name)} />);
+		await waitFor(() => assert.ok(document.querySelector("[data-things-rename-open]")));
+		await page.user.click(document.querySelector("[data-things-rename-open]")!);
+		const field = await page.screen.findByRole("textbox");
+		fireEvent.change(field, { target: { value: "计划" } });
+		fireEvent.keyDown(field, { key: "Enter", isComposing: true });
+		fireEvent.keyDown(field, { key: "Enter", keyCode: 229 });
+		assert.ok(document.activeElement === field, "IME confirmation keeps the name field focused");
+		assert.deepEqual(names, []);
+		await page.user.keyboard("{Enter}");
+		await waitFor(() => assert.ok(!field.isConnected));
+		assert.deepEqual(names, ["计划"]);
+	});
 
 	it("ends the edit at Escape in its field, the dialog open; the next Escape closes the dialog", async () => {
 		page.render(<Dialog />);
