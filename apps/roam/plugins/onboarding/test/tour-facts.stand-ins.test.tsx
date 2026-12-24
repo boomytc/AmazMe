@@ -18,7 +18,7 @@ import {
 } from "@earendil-works/pi-roam/v1/testing/page";
 import { CodingToolsKind } from "@earendil-works/pi-roam/v1/tools";
 import { waitFor } from "@testing-library/dom";
-import { GlobalStage } from "../global-stage.tsx";
+import { GlobalStage, useGlobalStage } from "../global-stage.tsx";
 import { type TourFacts, useTourFacts } from "../tour-facts.ts";
 import { CONNECTED_PROVIDER, models, PROVIDER } from "./chat-models.ts";
 import { GLOBAL_THINGS } from "./global-things-stand-in.tsx";
@@ -82,7 +82,7 @@ function Probe({ tour }: { readonly tour: WorkspaceId | null }) {
 }
 
 function Facts({ tour }: { readonly tour: WorkspaceId | null }) {
-	return <output data-facts={JSON.stringify(drawn(useTourFacts(pi, tour)))} />;
+	return <output data-facts={JSON.stringify(drawn(useTourFacts(pi, tour, useGlobalStage().global)))} />;
 }
 
 /** What the probe draws now (`undefined`: nothing yet). */

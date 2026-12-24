@@ -223,7 +223,7 @@ type TourPageProps = {
 function TourPage({ pi, shown, progress, opening, moves, back, open, rewind, bar, localFirst }: TourPageProps) {
 	const { t } = useMessages(messages);
 	const { step } = shown;
-	const facts = useTourFacts(pi, progress?.workspace ?? null);
+	const facts = useTourFacts(pi, progress?.workspace ?? null, useGlobalStage().global);
 	// The thing a card in the session opened last, kept with its session (another session shows its own).
 	const [opened, setOpened] = useState<{ readonly session: WorkspaceId; readonly thing: ThingId }>();
 	const states = useMemo(() => stepStates(facts, step), [facts, step]);

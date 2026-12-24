@@ -8,10 +8,10 @@ import type { ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
 import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import { useHeld, useWorkspace } from "@earendil-works/pi-roam/v1/web";
+import type { GlobalThings } from "@earendil-works/pi-roam/v1/web/home";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { useNearestDefaults } from "@earendil-works/pi-roam/v1/web/sessions";
 import { useMemo } from "react";
-import { useGlobalStage } from "./global-stage.tsx";
 import type { FactValues } from "./steps.ts";
 
 /** The tour's session as the page has it: none made, being read, live with its name, or gone. */
@@ -44,8 +44,7 @@ const SESSION_READ = ["info", "activity"] as const;
 const LIST = ["list"] as const;
 
 /** Only offer chat models from the providers visible in this tour. */
-export function useTourModels(pi: WorkspaceId) {
-	const { global } = useGlobalStage();
+export function useTourModels(pi: WorkspaceId, global: GlobalThings) {
 	const offered = useSessionModels(pi, "new");
 	return useMemo(() => {
 		if (global.kind === "loading") return { kind: "loading" } as const;
@@ -73,10 +72,9 @@ export function availableDefault(rows: readonly ProviderRows[], choice: ModelCho
  * The facts at Pi `pi` (its id, as `info` gave it) for the tour's session `session` (`null`: none made). The session's
  * list is held only once it is live.
  */
-export function useTourFacts(pi: WorkspaceId, session: WorkspaceId | null): TourFacts {
-	const { global } = useGlobalStage();
+export function useTourFacts(pi: WorkspaceId, session: WorkspaceId | null, global: GlobalThings): TourFacts {
 	const provider = global.kind === "loading" ? undefined : global.kind === "ready" && global.providers.length > 0;
-	const offered = useTourModels(pi);
+	const offered = useTourModels(pi, global);
 	const nearest = useNearestDefaults(pi);
 	const defaultsModel =
 		nearest.kind === "loading" || offered.kind === "loading"

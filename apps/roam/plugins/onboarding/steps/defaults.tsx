@@ -3,6 +3,7 @@ import { SessionDefaultsKind } from "@earendil-works/pi-roam/v1/sessions";
 import { ErrorLine, RowList, useAction, useMessages, ValueRow } from "@earendil-works/pi-roam/v1/web";
 import { ModelPicker } from "@earendil-works/pi-roam/v1/web/providers";
 import { LocationPicker } from "@earendil-works/pi-roam/v1/web/sessions";
+import { useGlobalStage } from "../global-stage.tsx";
 import { messages } from "../messages.ts";
 import type { StepProps } from "../step-props.ts";
 import { availableDefault, useTourModels } from "../tour-facts.ts";
@@ -18,7 +19,7 @@ export function DefaultsStep({ pi }: StepProps) {
 	const { t } = useMessages(messages);
 	const hold = useGlobalThing(pi, SessionDefaultsKind, DEFAULTS);
 	const action = useAction(hold.kind === "ready" ? hold.held : undefined);
-	const offered = useTourModels(pi);
+	const offered = useTourModels(pi, useGlobalStage().global);
 	if (hold.kind !== "ready") return <NotShown hold={hold} />;
 	const edit = hold.held.can.edit;
 	const { model, location } = hold.held.data.defaults;
