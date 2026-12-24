@@ -27,7 +27,8 @@ checks, registration and result. Scripts can discover the other actions with
 `api("pi__subagents__tools")`. Every agent can spawn, send, answer and list. Only the main agent
 can update and stop other agents through these tools.
 
-The collaboration section describes the available tools and how reports arrive. Ordinary sessions
+The collaboration section names the spawn tool and explains report delivery.
+Request `api("pi__subagents__tools")` for a handoff example. Ordinary sessions
 can work directly or delegate at any level. Reading, editing, running commands, encountering errors
 and repeating a check do not add delegation reminders. The explicit `/swarm` workflow is separate.
 

@@ -36,6 +36,7 @@ import {
 	WORKSPACE_FROM,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { SubagentToolsDisabled, SubagentToolsId, SubagentToolsKind } from "./contract.ts";
+import { spawnExample } from "./tool.ts";
 
 /** Where a subagent tools make applies for the agent that made it (see the file's head). */
 const Applies = oneOf("in-effect", "overridden", "not-yet", "elsewhere");
@@ -67,9 +68,8 @@ const AGENT_TOOLS: KindToolsDeclaration = {
 	description:
 		"Delegate independent work, diagnosis or fresh acceptance review at any level. Spawn, message and wait for results.",
 	instructions:
-		"Any agent can spawn with name and task. Pass scope and checks in handoff, retries in handoff.priorAttempt. " +
-		"Independent work can run concurrently. Reports arrive automatically, even after your turn ends. No polling or extra message needed. " +
-		"wait: true blocks for { text }, { result } with schema, or { error }. once: true also archives the child.",
+		"Any agent can spawn. Reports arrive automatically. wait:true blocks for {text}, {result} with schema, or {error}. once:true also archives. " +
+		`Example: ${spawnExample}`,
 	tools: (objects) => managedTools(objects.here, SubagentToolsKind, [make(objects), config(), switchOne()]),
 };
 

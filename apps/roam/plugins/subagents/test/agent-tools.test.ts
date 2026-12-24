@@ -42,6 +42,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import { eventually } from "../../../test/until.ts";
 import { SubagentToolsKind } from "../contract.ts";
 import { SUBAGENT_ACTIONS, subagentTool } from "../names.ts";
+import { spawnExample } from "../tool.ts";
 
 /** The subagents plugin's folder: its worker facet is the session's. */
 const SUBAGENTS = fileURLToPath(new URL("../", import.meta.url));
@@ -142,6 +143,12 @@ describe("the subagent tools' tools", () => {
 				},
 			],
 		);
+	});
+
+	it("includes a checked handoff example in the namespace help on demand", async () => {
+		await fresh("editor");
+		const { api } = (await script('return {api: await api("pi__subagents__tools")};')) as { api: string };
+		assert.ok(api.includes(spawnExample), api);
 	});
 
 	it("take the subagent tools away while Pi's is switched off, and give them back once on", async () => {

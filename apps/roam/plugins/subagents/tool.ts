@@ -139,17 +139,16 @@ const SpawnArgs = obj({
 	),
 });
 
-/** Keep the model-visible example checked against the actual call signature. */
+/** On-demand code-mode help, checked against the same schema used by direct calls. */
 export const spawnExample = JSON.stringify({
-	name: "<unique name>",
-	task: "<deliverable, owned files, shared interfaces and how to verify>",
+	name: "reviewer",
+	task: "Review import errors",
 	handoff: {
-		purpose: "delivery",
-		objective: "<shared outcome>",
-		constraints: "<shared boundaries>",
-		additionalContext: "<relevant files and interfaces>",
-		validation: "<checks and evidence to return>",
-		priorAttempt: "<previous work and unresolved risks, if any>",
+		purpose: "review",
+		objective: "Safe import",
+		constraints: "Read only",
+		validation: "Cite lines",
+		priorAttempt: "Missing file fixed",
 	},
 } satisfies Static<typeof SpawnArgs>);
 

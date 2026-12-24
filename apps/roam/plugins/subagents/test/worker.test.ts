@@ -374,13 +374,15 @@ describe("spawning", () => {
 			assert.doesNotMatch(input!.said, /Local note|Check A|Private experiment|Review scope/);
 			assert.equal(input!.said.includes("Check B"), name === "integration-review");
 			assert.equal(input!.said.includes("Independently verify"), name === "integration-review");
-			assert.ok(
-				(await entries(id)).some((e) =>
-					e.model?.some(
-						(m) => m.role === "system" && m.sections?.collaboration?.includes("pi__subagents__tools__spawn"),
-					),
-				),
-			);
+			const collaboration = (await entries(id))
+				.flatMap((e) => e.model ?? [])
+				.find((m) => m.role === "system" && m.sections?.collaboration);
+			assert.ok(collaboration?.role === "system");
+			const guidance = collaboration.sections?.collaboration;
+			assert.ok(guidance);
+			assert.ok(guidance.includes(subagentTool("spawn")));
+			assert.ok(guidance.includes(name === "integration-review" ? "purpose: review" : "purpose: delivery"));
+			assert.ok(!guidance.includes("priorAttempt"), "handoff examples stay in on-demand help");
 		}
 	});
 
