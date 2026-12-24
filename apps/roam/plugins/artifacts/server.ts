@@ -56,7 +56,7 @@ export default defineFacet((host) => {
 		Lifecycle,
 		({ session }, principal, _admission, self) => {
 			const runtime = self.registry(ServerRuntime).value;
-			let plan: { token: string; until: number; choices: Choice[] } | undefined;
+			let plan: { token: string; until: number; choices: Map<string, Choice[]> } | undefined;
 			const list = (ctx: Context) =>
 				runtime.host.root(async (c) => (await c.get(Ledger, { session })).list({}, c), ctx);
 			async function locked<T>(job: () => Promise<T>) {
@@ -81,17 +81,15 @@ export default defineFacet((host) => {
 									return null;
 								})
 							: null;
-						const choices: Choice[] = [];
-						for (const r of rows) {
+						const choices = rows.map((r) => ({ ...r, problem, bytes: -1, fingerprint: "", name: "" }));
+						const byPath = Map.groupBy(choices, (x) => x.item.path);
+						for (const x of choices) {
 							if (ctx.abortSignal?.aborted) throw invalid("args", "已取消检查");
-							const x = { ...r, problem, bytes: -1, fingerprint: "", name: "" };
-							choices.push(x);
 							if (!root) continue;
 							try {
-								if (rows.some((t) => t !== r && t.item.path === r.item.path))
-									throw Error("多个交付登记指向此路径，暂不清理");
-								x.name = verify(root, r.item);
-								const { fingerprint, size } = await inspectOwned(root.folder, x.name, r.mark || undefined);
+								if (byPath.get(x.item.path)!.length !== 1) throw Error("多个交付登记指向此路径，暂不清理");
+								x.name = verify(root, x.item);
+								const { fingerprint, size } = await inspectOwned(root.folder, x.name, x.mark || undefined);
 								x.fingerprint = fingerprint;
 								x.bytes = size;
 							} catch (e) {
@@ -99,7 +97,7 @@ export default defineFacet((host) => {
 							}
 						}
 						const token = randomUUID();
-						plan = { token, until: Date.now() + 120000, choices };
+						plan = { token, until: Date.now() + 120000, choices: byPath };
 						return {
 							token,
 							items: choices.map((x) => ({
@@ -128,7 +126,7 @@ export default defineFacet((host) => {
 								throw Error("请重新预览并确认");
 							if (paths.length > 1) await authorize(runtime, session, principal, ctx);
 							const selected = paths.map((path) => {
-								const hits = p.choices.filter((x) => x.item.path === path);
+								const hits = p.choices.get(path) ?? [];
 								const x = hits[0];
 								if (
 									hits.length !== 1 ||
@@ -139,28 +137,33 @@ export default defineFacet((host) => {
 									throw Error("选项或状态不符，请重新预览");
 								return x;
 							});
-							async function check(x: Choice, applying = false) {
-								if (
-									!(await list(ctx)).some(
-										(r) =>
-											r.item.machine === x.item.machine &&
-											r.item.folder === x.item.folder &&
-											r.item.path === x.item.path &&
-											r.mark === x.mark,
+							async function check(batch: Choice[], applying = false) {
+								const rows = await list(ctx);
+								const current = applying ? undefined : Map.groupBy(rows, (r) => r.item.path);
+								const root = action === "release" ? undefined : await guard(runtime, session, ctx);
+								for (const x of batch) {
+									const hits = current
+										? current.get(x.item.path)
+										: rows.filter((r) => r.item.path === x.item.path);
+									const r = hits?.length === 1 ? hits[0] : undefined;
+									if (
+										!r ||
+										r.item.machine !== x.item.machine ||
+										r.item.folder !== x.item.folder ||
+										r.mark !== x.mark
 									)
-								)
-									throw Error("交付登记已变化");
-								if (action === "release") return;
-								const root = await guard(runtime, session, ctx);
-								verify(root, x.item);
-								// The move verifies the original fingerprint again under an exclusive lock.
-								if (!applying || action !== "trash") await inspectOwned(root.folder, x.name, x.fingerprint);
+										throw Error("交付登记已变化");
+									if (!root) continue;
+									verify(root, x.item);
+									// The move verifies the original fingerprint again under an exclusive lock.
+									if (!applying || action !== "trash") await inspectOwned(root.folder, x.name, x.fingerprint);
+								}
 							}
-							// Reject invalid batches before changing their first item.
-							if (selected.length > 1) for (const x of selected) await check(x);
+							// Preflight the batch once. Permissions, ownership and file identity are live at each change.
+							if (selected.length > 1) await check(selected);
 							for (const x of selected) {
 								await authorize(runtime, session, principal, ctx);
-								await check(x, true);
+								await check([x], true);
 								if (ctx.abortSignal?.aborted || p.until < Date.now())
 									throw Error("操作已取消或预览过期，请重新检查");
 								if (action === "trash") {

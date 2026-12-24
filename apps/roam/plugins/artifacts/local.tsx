@@ -4,7 +4,6 @@ import { Button, Input } from "@earendil-works/elanor-react";
 import { idOf, lastName, parentPath, type SessionId } from "@earendil-works/pi-roam/v1";
 import { Machine, type MachineId, ThisDevice } from "@earendil-works/pi-roam/v1/environments";
 import { type FileEntry, Files } from "@earendil-works/pi-roam/v1/files";
-import { AgentKind } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	CloseIcon,
 	DescriptionIcon,
@@ -25,7 +24,6 @@ import {
 	useMessages,
 	useNames,
 	usePopup,
-	useThing,
 	useThings,
 } from "@earendil-works/pi-roam/v1/web";
 import {
@@ -37,6 +35,7 @@ import {
 	localFiles,
 	pickLocal,
 } from "@earendil-works/pi-roam/v1/web/files";
+import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import { useSessionSide } from "@earendil-works/pi-roam/v1/web/transcript";
 import { type ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useDeliveries } from "./register.web.ts";
@@ -113,9 +112,7 @@ function useRegistry(session: SessionId) {
 		}
 	});
 	// Match pi.files' own agent location. Never guess a machine when location is unavailable.
-	const agents = useThings(session, { kind: AgentKind });
-	const row = agents.kind === "ready" ? agents.rows.at(-1) : undefined;
-	const agent = useThing(AgentKind, session, row?.from === null ? idOf(AgentKind, row) : undefined, LOCATION_FIELDS);
+	const agent = useSessionAgent(session, LOCATION_FIELDS);
 	const devices = useThings(session, { kind: ThisDevice });
 	const device = devices.kind === "ready" ? devices.rows.at(-1) : undefined;
 	const location = agent.kind === "ready" ? agent.held.data.location : null;
@@ -131,7 +128,8 @@ function useRegistry(session: SessionId) {
 		invalid = true;
 	}
 	const rows: Item[] = manual.map((r) => {
-		const obj = managed.kind === "ready" ? managed.rows.find((x) => x.thing === r.link?.id && x.letIn) : undefined;
+		const obj =
+			r.link && managed.kind === "ready" ? managed.rows.find((x) => x.thing === r.link?.id && x.letIn) : undefined;
 		const link =
 			r.link && managed.kind === "ready"
 				? {
@@ -283,7 +281,7 @@ function LocalView({
 		}
 	}
 	const term = query.trim().toLocaleLowerCase();
-	const shown = rows.filter((r) => `${r.path} ${r.link?.name ?? ""}`.toLocaleLowerCase().includes(term));
+	const shown = term ? rows.filter((r) => `${r.path} ${r.link?.name ?? ""}`.toLocaleLowerCase().includes(term)) : rows;
 	return (
 		<section className="pi-artifacts-local">
 			{link && (
@@ -425,8 +423,7 @@ function FileRow({
 	const side = useSessionSide();
 	const hold = useHeld(Files, { workspace: session, machine }, FILE_FIELDS);
 	const files = hold.kind === "ready" ? hold.held.plain : undefined;
-	const infoAction = useAction(files);
-	const downloadAction = useAction(files);
+	const { overlap } = useAction(files);
 	const [entry, setEntry] = useState<FileEntry | null>();
 	const native =
 		hold.kind === "ready" && hold.held.data.access.kind === "use" && entry ? localFiles(machine, device) : undefined;
@@ -441,18 +438,16 @@ function FileRow({
 		let active = true;
 		setEntry(undefined);
 		if (files)
-			void infoAction
-				.overlap((context) => files.info({ path }, context))
-				.then((res) => {
-					if (active) setEntry(res.kind === "done" && res.value.kind === "file" ? res.value : null);
-				});
+			void overlap((context) => files.info({ path }, context)).then((res) => {
+				if (active) setEntry(res.kind === "done" && res.value.kind === "file" ? res.value : null);
+			});
 		return () => {
 			active = false;
 		};
-	}, [files, infoAction.overlap, path, revision]);
+	}, [files, overlap, path, revision]);
 	async function download() {
 		if (!files || !entry) return;
-		const res = await downloadAction.overlap((context) => files.download({ path }, context));
+		const res = await overlap((context) => files.download({ path }, context));
 		if (!mounted.current) return;
 		if (res.kind !== "done") {
 			setNotice(t("downloadError"));
