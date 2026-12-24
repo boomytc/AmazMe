@@ -17,7 +17,7 @@ import { BY } from "../../../test/things/kind-server.ts";
 import { checkSessionReferences } from "../guard.ts";
 import { artifactsPlugin } from "../plugin.ts";
 import { validDelivery } from "../register.worker.ts";
-import { fingerprintOwned, inspectOwned, trashOwned } from "../trash.ts";
+import { fingerprintOwned, inspectOwned, trashAdapter, trashOwned } from "../trash.ts";
 
 it(
 	"checks a real scratch file and refuses changes, links and Git folders before cleanup",
@@ -221,4 +221,10 @@ describe("pi.artifacts guard 1.11.0 sessions SQLite schema regression", () => {
 		);
 		await assert.rejects(checkSessionReferences(store, s1, { machine: m1, folder }, ctx), /本会话另有工作目录/);
 	});
+});
+
+it("exposes no disk cleanup fallback outside macOS", () => {
+	assert.equal(trashAdapter("linux"), undefined);
+	assert.equal(trashAdapter("win32"), undefined);
+	assert.equal(typeof trashAdapter("darwin"), "function");
 });

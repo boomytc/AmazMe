@@ -22,6 +22,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import { scratchRootOf } from "@earendil-works/pi-roam/v1/server/environments";
 import { AgentKind, SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
+import { trashAdapter } from "./trash.ts";
 
 /** Check the requesting person, never the server's own permission or an ID from the page. */
 export async function authorize(
@@ -55,7 +56,8 @@ export async function exclusive(
 	ctx: Context,
 ): Promise<{ folder: string; machine: string }> {
 	const denied = () => forbidden("仅允许操作本机独立会话的专属临时目录");
-	if (process.platform !== "darwin" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(session)) throw denied();
+	if (!trashAdapter(process.platform) || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(session))
+		throw denied();
 	return runtime.host.root(async (root) => {
 		const things = await root.get(Things, {});
 		const pi = await things.pi({}, root);
