@@ -8,7 +8,7 @@ import type { EpochMs } from "@earendil-works/pi-roam/v1";
 import { type MentionWhere, mentionAt } from "@earendil-works/pi-roam/v1/mentions";
 import { ChatEntry } from "@earendil-works/pi-roam/v1/sessions";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
-import { Fragment, type ReactNode, use, useCallback, useMemo } from "react";
+import { Fragment, type MouseEvent, type ReactNode, use, useCallback, useMemo } from "react";
 import { AnswerMarkdown } from "../answer-markdown.tsx";
 import { imagesOf, type ShownMention, saidOf, sentAtOf, textOf } from "../content.ts";
 import { SenderLine } from "../contract.web.ts";
@@ -21,6 +21,17 @@ import { TranscriptContext } from "../transcript-context.ts";
 import { Images } from "./images.tsx";
 import styles from "./rows.module.css";
 import { TranscriptCopy } from "./transcript-actions.tsx";
+
+function disclosure(text: HTMLDivElement) {
+	return text.parentElement?.querySelector<HTMLButtonElement>(`button[aria-controls="${CSS.escape(text.id)}"]`);
+}
+
+function toggleOwnText(event: MouseEvent<HTMLDivElement>) {
+	const text = event.currentTarget;
+	if (!text.hasAttribute("data-truncated") || event.defaultPrevented || !window.getSelection()?.isCollapsed) return;
+	if (event.target instanceof Element && event.target.closest("button, a, [role=button]")) return;
+	disclosure(text)?.click();
+}
 
 /**
  * A user entry's message: an input entry's by its author, a `pi.user` as Durable's own, a chat message (chat mode) by its
@@ -100,9 +111,7 @@ export function UserMessage(props: {
 			if (expand === undefined || text === null) return;
 			// Elanor owns the disclosure. Use its toggle once it measures the clamp, then leave it with the reader.
 			const open = () => {
-				const toggle = text.parentElement?.querySelector<HTMLButtonElement>(
-					`button[aria-controls="${CSS.escape(text.id)}"]`,
-				);
+				const toggle = disclosure(text);
 				if (toggle === null || toggle === undefined) return false;
 				if (toggle.getAttribute("aria-expanded") === "false") toggle.click();
 				return true;
@@ -142,6 +151,8 @@ export function UserMessage(props: {
 			) : (
 				<Message.Text
 					className={styles.saidText}
+					data-own-text={own || undefined}
+					onClick={own ? toggleOwnText : undefined}
 					ref={expand === undefined ? undefined : textRef}
 					showLessLabel={labels.showLess}
 					showMoreLabel={labels.showMore}

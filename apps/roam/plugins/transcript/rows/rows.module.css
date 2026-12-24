@@ -178,7 +178,6 @@
 	user-select: text;
 }
 
-/* No press travel on a message's bubble while a press opens nothing (Ramiz's, p3: the message menu is a later step). */
 .bubble {
 	/* biome-ignore lint/correctness/noUnknownProperty: corner-shape is newer than Biome's property list. */
 	corner-shape: var(--amazme-corner-shape);
@@ -194,6 +193,38 @@
 		inset 0 0 0 1px color-mix(in srgb, var(--semantic-color-text-primary) 7%, transparent),
 		0 2px 6px #0000000d;
 }
+
+/* Elanor normally animates to full height, beyond the scrollable viewport. */
+.saidText[data-own-text] {
+	--semantic-transition-movement-disclosure-duration: 0ms;
+}
+
+.saidText[data-own-text] > span[aria-hidden]:first-child {
+	/* Elanor tests the last line’s midpoint. Measure five full lines so the sixth always triggers disclosure. */
+	block-size: 5lh;
+}
+
+.saidText[data-own-text][data-truncated] {
+	cursor: pointer;
+}
+
+.saidText[data-own-text][data-truncated]:not([data-expanded]) {
+	max-block-size: 5.5lh;
+	overflow: clip;
+}
+
+.saidText[data-own-text][data-expanded] {
+	max-block-size: 15.5lh;
+	overflow-y: auto;
+	overscroll-behavior-y: contain;
+}
+
+/* Keep the keyboard disclosure and the time's baseline without a second visible mouse target. */
+.saidText[data-own-text][data-truncated] + div > button:not(:focus-visible) {
+	opacity: 0;
+	pointer-events: none;
+}
+
 .saidText,
 .agentText,
 .saidTime,

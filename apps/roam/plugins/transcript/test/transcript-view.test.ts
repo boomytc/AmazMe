@@ -734,6 +734,50 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				assert.equal(longOne!.showMore, true, "a long message folds under Show more");
 			});
 
+			it("folds own messages after five lines and scrolls long text inside the expanded bubble", async () => {
+				const session = await w.session("Long messages");
+				await w.writer(session, async (probe) => {
+					for (const count of [40, 5, 6]) {
+						const text = Array.from({ length: count }, (_, i) => `Line ${i}`).join("\n");
+						await probe.say({ from: w.reader, text }, context);
+					}
+				});
+				await w.show(session);
+				const browser = w.page.browser;
+				await browser.wait('document.querySelectorAll("[data-own-text]").length === 3');
+				assert.deepEqual(
+					await read<boolean[]>(
+						w,
+						'[...document.querySelectorAll("[data-own-text]")].map(el => el.hasAttribute("data-truncated"))',
+					),
+					[true, false, true],
+				);
+				const selector = "[data-own-text][data-truncated]";
+				const area = `document.querySelector("${selector}")`;
+				const lines = () =>
+					read<number>(w, `((el) => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight))(${area})`);
+				assert.ok(Math.abs((await lines()) - 5.5) < 0.05);
+				await browser.evaluate(
+					`window.getSelection().selectAllChildren(${area}.querySelector("p")); ${area}.click(); window.getSelection().removeAllRanges()`,
+				);
+				assert.equal(await read<boolean>(w, `${area}.hasAttribute("data-expanded")`), false);
+				await browser.click(selector);
+				await browser.wait(`${area}.hasAttribute("data-expanded")`);
+				assert.ok(Math.abs((await lines()) - 15.5) < 0.05);
+				const box = await browser.box(selector);
+				await browser.call("Input.dispatchMouseEvent", {
+					type: "mouseWheel",
+					x: box.x + box.width / 2,
+					y: box.y + box.height / 2,
+					deltaX: 0,
+					deltaY: 100,
+				});
+				await browser.wait(`${area}.scrollTop > 0`);
+				await browser.click(selector);
+				await browser.wait(`!${area}.hasAttribute("data-expanded") && ${area}.scrollTop === 0`);
+				assert.ok(Math.abs((await lines()) - 5.5) < 0.05);
+			});
+
 			it("a message's picture opens the viewer on it, stepping through all its pictures; Back closes it", async () => {
 				const viewer = await w.session("Viewer");
 				await w.writer(viewer, (probe) => probe.say({ from: w.reader, text: "five pictures", images: 5 }, context));
