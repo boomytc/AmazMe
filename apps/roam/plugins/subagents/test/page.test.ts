@@ -3,7 +3,7 @@
 // list (a popover above it at every width, capped at about nine rows: by group, running first, newest activity, a
 // filter past eight), a row of it opening its subagent's tab beside the main transcript (one history step: Back returns
 // to the transcript); its report in the main transcript a message under its sender line, its words as Markdown cut at
-// about four lines, no word widening a phone's column; the main agent's message to it plain in its tab, as written; its
+// about four lines, no word widening a phone's column; the main agent's assignment folded in its tab; its
 // composer names it; a spawn renders no row of the main transcript again; a call's result opens the conversation it
 // resolved; only the main conversation's answers mark the session read. On page stand-ins (`page.stand-ins.test.tsx`,
 // ERNDL-1768): the phone's runs, a report's sender opening its subagent, the session's own view opening none. What a
@@ -208,6 +208,67 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 					await w.close();
 				}
 			});
+
+	it("keeps deeply nested subagent names and actions usable on a narrow phone", async () => {
+		const w = await codingWorld({ ...PHONE, width: 320 }, "dark", "owner", [ANSWER]);
+		try {
+			const { browser, server } = w.page;
+			const session = w.deployFix;
+			await w.page.open(HOSTS[1]!.address(w, ""));
+			await server.host.root(async (ctx) => {
+				const writer = await ctx.get(TranscriptAnswer, { session });
+				let previous: ConversationKey | undefined;
+				for (let i = 1; i <= 6; i++) {
+					const conversation = await writer.branch({}, ctx);
+					const name = `workstream-${i}-implementation`;
+					const parent = previous === undefined ? {} : { parent: previous };
+					await asAgents(
+						server.host,
+						session,
+						(agent, c) => agent.addAgent!({ conversation, name, ...parent }, c),
+						ctx,
+					);
+					await writer.answer({ text: "Checking work", at: Date.now(), conversation }, ctx);
+					await writer.run({ conversation, running: true }, ctx);
+					previous = conversation;
+				}
+			}, context);
+			await browser.wait(shown("[data-subagents-summary]"));
+			await browser.click("[data-subagents-summary]");
+			for (let i = 1; i < 6; i++) {
+				const toggle = `[data-subagents-children="workstream-${i}-implementation"]`;
+				await browser.wait(shown(toggle));
+				// The popover slides up as each branch unfolds. Use the keyboard so
+				// pointer coordinates cannot drift to a different row mid-transition.
+				await browser.evaluate(`document.querySelector(${JSON.stringify(toggle)}).focus()`);
+				await browser.enter();
+			}
+			await browser.wait(shown('[data-subagents-stop="workstream-6-implementation"]'));
+			await frames(browser);
+			await browser.wait(
+				`document.getAnimations().every(a => !Number.isFinite(a.effect.getComputedTiming().endTime))`,
+			);
+			assert.equal(await browser.text('[data-subagents-count="running"]'), "1 running");
+			const widths = await browser.evaluate<
+				number[]
+			>(`[...document.querySelectorAll("[data-subagents-row]")].map(row => {
+				const archive = row.querySelector("[data-subagents-archive]");
+				const name = row.querySelector("[data-agent-state]").nextElementSibling;
+				return archive.getBoundingClientRect().right > row.getBoundingClientRect().right + 1 ? -1 : name.clientWidth;
+			})`);
+			await browser.screenshot(`${SHOTS}/subagents-deep-phone.png`);
+			assert.equal(widths.length, 6);
+			assert.ok(
+				widths.every((width) => width >= 40),
+				`names and actions fit: ${widths}`,
+			);
+
+			assert.deepEqual(browser.errors, []);
+			assert.deepEqual(server.errors, []);
+		} finally {
+			await w.close();
+		}
+	});
 
 	// The desktop's popover (`usePopup`, as the model picker's): no step of its own; Escape and a press outside close it,
 	// the focus back on the summary.

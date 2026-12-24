@@ -94,6 +94,8 @@ export const messages = transcriptPlugin.messages({
 			`${place === "first" ? "Used" : "used"} ${tool}${count === 1 ? "" : ` ${formatNumber(count)} times`}`,
 		failures: (count: number) => (count === 1 ? "1 failed" : `${formatNumber(count)} failed`),
 		/** A run's line: before its first step, a thought being written, the count of its steps, its time. */
+		parentMessage: "Message from Parent Agent",
+		workedFor: (duration: string) => `Worked for ${duration}`,
 		working: "Working…",
 		thinking: "Thinking…",
 		steps: (count: number) => (count === 1 ? "1 step" : `${count} steps`),

@@ -16,6 +16,7 @@ export const catalog = {
 		toolsNote: "エージェントはタスクの一部をサブエージェントに任せ、その報告を受け取ります。",
 		switchLabel: "サブエージェントの開始とメッセージ送信",
 		listTitle: "サブエージェント",
+		childCount: (count: number) => `サブエージェント ${formatNumber(count)} 件`,
 		runningCount: (count: number) => `${formatNumber(count)}件実行中`,
 		failedCount: (count: number) => `${formatNumber(count)}件失敗`,
 		allCount: (count: number) => formatNumber(count),
@@ -27,7 +28,7 @@ export const catalog = {
 		archiveDone: "すべてアーカイブ",
 		archived: "アーカイブ済み",
 		noArchived: "アーカイブ済みのサブエージェントはありません",
-		forked: "メインの会話から分岐",
+		forked: "親の会話から分岐",
 		working: "作業中",
 		elapsed: (seconds: number) =>
 			seconds < 60
@@ -35,6 +36,8 @@ export const catalog = {
 				: seconds < 3600
 					? `${Math.floor(seconds / 60)}分${String(seconds % 60).padStart(2, "0")}秒`
 					: `${Math.floor(seconds / 3600)}時間${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}分`,
+		stopped: "停止済み",
+		stopOne: (name: string) => `${name}を停止`,
 		archiveOne: (name: string) => `${name}をアーカイブ`,
 		tabTitle: "サブエージェント",
 		restoreOne: (name: string) => `${name}を復元`,

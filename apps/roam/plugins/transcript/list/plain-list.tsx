@@ -783,6 +783,17 @@ export function PlainList<R extends { readonly key: string }>(props: PlainListPr
 				data-follows-end=""
 				ref={attach}
 				tabIndex={-1}
+				onClickCapture={(event) => {
+					// Reading a disclosure takes precedence over following the end. Otherwise a long
+					// assignment can push its own summary out of view when the content resizes.
+					if (!(event.target instanceof Element && event.target.closest("summary[data-keep-place]"))) return;
+					const element = event.currentTarget;
+					if (state.current.owner === END) own(PLACE);
+					requestAnimationFrame(() => {
+						if (scroller.current === element && state.current.owner === PLACE && fromEnd(element) <= AT_END)
+							own(END);
+					});
+				}}
 				onScroll={onScroll}
 			>
 				{/* Select all's region (`data-selectable`): every row drawn. */}

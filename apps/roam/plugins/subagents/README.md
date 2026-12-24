@@ -89,16 +89,17 @@ effect, the agents don't get these three tools, and a call of one is refused.
 
 ## For people
 
-- **The bar**, right above the session's composer while it has subagents not archived: "Subagents · 3 running" (or
-  their count, "· 1 failed", or one subagent's name). A press opens the list.
-- **The list**: the subagents grouped Failed, Running and Done, each with its name, its model where it differs from
-  the main one's, its time or how long it runs, and a failed one's reason; Archive on each (Archive all for Done), a
-  name filter past eight, and the archived ones in a fold at the end, each with Restore. A press opens its tab.
-- **A subagent's tab**, beside the conversation: its transcript over its own composer ("Message reviewer…") with its
-  model picker, so you watch it work and write to it. Stopping it is its composer's Stop. An archived one's composer
-  says "Sending restores this subagent". Opened also by a report's sender line, a spawn's card in the transcript,
-  and the command menu's Open subagent…. The card's Open icon names the transcript it opens. Until the conversation
-  is known the card shows the name without an Open icon.
+- **The bar** above the composer counts running branches. A parent and its active children count as one.
+  The failure count and total include individual agents at all visible levels. Press the bar to open the list.
+- **The list** groups branches by status. Use the count beside a name to expand its children.
+  Search by name past eight agents. A child stays visible when its parent is archived. Archive all applies only
+  to completed branches. Restore individual conversations in the Archived section.
+- **Open a tab** by clicking the name in the tree, a launch line, a report sender or Open subagent… in the
+  command menu. A waiting spawn links to the child as soon as it registers. Each conversation keeps its
+  own composer and tab. In a child tab, expand Worked for and then Message from Parent Agent to inspect
+  the assignment. Answers and links to further delegations stay visible.
+- **Stop** a running agent in the list or its composer. This targets just that conversation. Other agents,
+  including its children, continue independently and can be stopped separately.
 - A place's Settings has the Subagents thing: its switch and Agents pick their own tools (Edit: people at Editor),
   Override here to switch them another way below, or Disable here, and agents there and below start no subagents.
 
@@ -126,6 +127,18 @@ switches it, nor `manage`, which keeps the value it had; no place hides or overr
 - No cap: subagents run on the session's one worker and share its budget.
 - Switching it off or losing Use only stops offering the tools: subagents already running go on, messages already
   sent still arrive, and pending deliveries resume after a restart. A script's call after the switch is refused.
+
+## Live verification
+
+The opt-in test in `test/deepseek-live.test.ts` uses a temporary workspace and the built-in DeepSeek provider.
+It makes paid `deepseek-flash` calls with high thinking for a synthetic order check. The main agent delegates to Lead, who asks
+Reviewer to verify two subtotals. The test checks the nested conversation keys, model inheritance, handoff, tabs and final answer.
+This deliberately prescribed scenario checks the interaction and does not measure autonomous delegation.
+With `DEEPSEEK_API_KEY` and `CHROMIUM_BIN` already set, run this from the repository root.
+
+```sh
+AMAZME_LIVE_SUBAGENTS=1 PI_ROAM_BROWSER_TESTS=1 npm --prefix apps/roam test -- plugins/subagents/test/deepseek-live.test.ts
+```
 
 ## More
 The page-side extension points of this plugin and every other, with code: `pi:ui-extension-points`.

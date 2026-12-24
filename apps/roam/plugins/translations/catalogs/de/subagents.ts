@@ -18,6 +18,7 @@ export const catalog = {
 		toolsNote: "Agenten übertragen Teilaufgaben an Subagenten und erhalten deren Berichte.",
 		switchLabel: "Subagenten starten und ihnen schreiben",
 		listTitle: "Subagenten",
+		childCount: (count: number) => `${formatNumber(count)} ${count === 1 ? "Unteragent" : "Unteragenten"}`,
 		runningCount: (count: number) => `${formatNumber(count)} laufend`,
 		failedCount: (count: number) => `${formatNumber(count)} fehlgeschlagen`,
 		allCount: (count: number) => formatNumber(count),
@@ -29,7 +30,7 @@ export const catalog = {
 		archiveDone: "Alle archivieren",
 		archived: "Archiviert",
 		noArchived: "Keine archivierten Subagenten",
-		forked: "Von der Hauptunterhaltung abgezweigt",
+		forked: "Von der übergeordneten Unterhaltung abgezweigt",
 		working: "Arbeitet",
 		elapsed: (seconds: number) =>
 			seconds < 60
@@ -37,6 +38,8 @@ export const catalog = {
 				: seconds < 3600
 					? `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`
 					: `${Math.floor(seconds / 3600)} h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")} min`,
+		stopped: "Gestoppt",
+		stopOne: (name: string) => `${name} stoppen`,
 		archiveOne: (name: string) => `${name} archivieren`,
 		tabTitle: "Subagent",
 		restoreOne: (name: string) => `${name} wiederherstellen`,

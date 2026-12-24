@@ -693,7 +693,7 @@ export type ToolCard = {
 	/**
 	 * Its calls also show as rows of their own, for a call people should see without opening anything: a script's call
 	 * right after the script's card (besides its place in the script's detail), a top-level call outside its turn's
-	 * activity row: once done its `Item` alone, else (running, failed, no `Item`) the call's line as the steps view
+	 * activity row: once done (or opted in with `liveItem`) its `Item` alone, else the call's line as the steps view
 	 * shows it. `true` for every call of the tool; a test of a call's arguments for some (a subagent's spawn, not its
 	 * other actions).
 	 */
@@ -704,6 +704,8 @@ export type ToolCard = {
 	 * step in the steps view keeps `detail` and `CallDetail`.
 	 */
 	item?: ComponentType<{ call: ItemCall }>;
+	/** Show the item during execution once its target exists, e.g. a subagent started by a waiting spawn. */
+	liveItem?(call: ItemCall): boolean;
 	/**
 	 * Called once for each call of the tool, top-level or a script's, that ends without error while a transcript of its
 	 * conversation is shown that saw it running: never for calls already over when the transcript came, so a reload

@@ -101,6 +101,8 @@ export const catalog = {
 		used: (tool: string, count: number) =>
 			count === 1 ? `${tool} verwendet` : `${tool} ${formatNumber(count)}-mal verwendet`,
 		failures: (count: number) => `${formatNumber(count)} fehlgeschlagen`,
+		parentMessage: "Nachricht vom übergeordneten Agenten",
+		workedFor: (duration: string) => `${duration} gearbeitet`,
 		working: "Arbeitet…",
 		thinking: "Denkt nach…",
 		steps: (count: number) => (count === 1 ? "1 Schritt" : `${formatNumber(count)} Schritte`),

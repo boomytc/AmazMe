@@ -81,6 +81,8 @@ export const catalog = {
 		pickModel: "モデルを選択",
 		used: (tool: string, count: number) => (count === 1 ? `${tool}を使用` : `${tool}を${formatNumber(count)}回使用`),
 		failures: (count: number) => `${formatNumber(count)}件失敗`,
+		parentMessage: "親エージェントからのメッセージ",
+		workedFor: (duration: string) => `作業時間 ${duration}`,
 		working: "作業中…",
 		thinking: "思考中…",
 		steps: (count: number) => `${formatNumber(count)}ステップ`,

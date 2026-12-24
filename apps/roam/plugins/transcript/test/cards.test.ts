@@ -14,7 +14,15 @@ import { describe, it } from "node:test";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { EntryRecord } from "@earendil-works/pi-roam/v1/web";
 import { collected } from "../../../test/until.ts";
-import { activityWords, callStatus, nestedToolCall, resultPlacement, shownOutput, toolCallOf } from "../cards.ts";
+import {
+	activityWords,
+	callStatus,
+	itemFor,
+	nestedToolCall,
+	resultPlacement,
+	shownOutput,
+	toolCallOf,
+} from "../cards.ts";
 import type { CallStatus, NestedCall, ToolCall, ToolCard, ToolCardEntry, ToolDiagnostic } from "../contract.web.ts";
 import type { CallRef } from "../rows.ts";
 
@@ -471,4 +479,18 @@ describe("which of a settled script's calls show a result", () => {
 		assert.deepEqual(placement.nested(call(undefined, "codemode")), []);
 		assert.deepEqual(placement.nested(script([])), []);
 	});
+});
+
+it("shows a live standalone item only after registration, and preserves diagnostics on failures", () => {
+	const item = () => null;
+	const card: ToolCard = { item, liveItem: (call) => call.details !== undefined };
+	const base = toolCallOf(call(), undefined, undefined, "running", ids.session("s1"));
+	assert.equal(itemFor(card, base), undefined);
+	const resolved = { ...base, details: { conversation: "2" } };
+	assert.equal(itemFor({ item }, resolved), undefined);
+	for (const status of ["running", "parked", "done"] as const)
+		assert.equal(itemFor(card, { ...resolved, status }), item);
+	for (const status of ["pending", "error", "cancelled", "interrupted"] as const)
+		assert.equal(itemFor(card, { ...resolved, status }), undefined);
+	assert.equal(itemFor({ item }, { ...base, status: "done" }), item);
 });

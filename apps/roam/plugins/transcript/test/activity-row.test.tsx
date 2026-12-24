@@ -15,6 +15,7 @@ import { type SessionSide, SessionSideProvider } from "../contract.web.ts";
 import { LiveStore } from "../live-store.ts";
 import { Reveals } from "../reveals.ts";
 import { ActivityRow, NO_STEPS } from "../rows/activity-row.tsx";
+import { ParentWorkRow } from "../rows/parent-work.tsx";
 import type { CallRef, Step } from "../rows.ts";
 import { useRunShown, useShowRun } from "../steps-shown.ts";
 import { TranscriptContext, type TranscriptShared, useLiveSelection } from "../transcript-context.ts";
@@ -241,3 +242,33 @@ describe("a run's line", () => {
 
 /** A session area around the lines and the steps view: a line is marked only where its area's view shows its run. */
 const AREA: SessionSide = { area: "area", open: () => {} };
+
+it("keeps an assignment open when its run settles and reopens both disclosures on another visit", async () => {
+	const page = await pageStandIns({}, context);
+	try {
+		const assignment = entry(1, "pi.user", { role: "user", content: "Check the migration.", timestamp: 1 });
+		const render = (elapsed: number | undefined, expand?: object) =>
+			page.render(<ParentWorkRow work={{ entry: assignment, activity: undefined, elapsed }} expand={expand} />);
+		const open = (kind: "message" | "work") =>
+			document.querySelector<HTMLDetailsElement>(`[data-parent-${kind}]`)?.open;
+		render(undefined);
+		await page.user.click(await page.screen.findByText("Message from Parent Agent"));
+		await waitFor(() => assert.equal(open("message"), true));
+		render(3000);
+		await waitFor(() => assert.deepEqual([open("work"), open("message")], [true, true]));
+		const close = async () => {
+			await page.user.click(await page.screen.findByText("Message from Parent Agent"));
+			await waitFor(() => assert.deepEqual([open("work"), open("message")], [true, false]));
+			await page.user.click(document.querySelector("[data-parent-work] > summary")!);
+			await waitFor(() => assert.equal(open("work"), false));
+		};
+		for (let i = 0; i < 2; i++) {
+			await close();
+			render(3000, {});
+			await waitFor(() => assert.deepEqual([open("work"), open("message")], [true, true]));
+		}
+		assert.deepEqual(page.errors, []);
+	} finally {
+		await page.close(context);
+	}
+});

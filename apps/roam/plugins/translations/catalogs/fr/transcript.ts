@@ -82,6 +82,8 @@ export const catalog = {
 		used: (tool: string, count: number, place: "first" | "later") =>
 			`${place === "first" ? "Outil" : "outil"} ${tool} utilisé${count <= 1 ? "" : ` ${formatNumber(count)} fois`}`,
 		failures: (count: number) => (count <= 1 ? `${formatNumber(count)} échec` : `${formatNumber(count)} échecs`),
+		parentMessage: "Message de l’agent parent",
+		workedFor: (duration: string) => `Travail de ${duration}`,
 		working: "Travail en cours…",
 		thinking: "Réflexion…",
 		steps: (count: number) => (count <= 1 ? `${formatNumber(count)} étape` : `${formatNumber(count)} étapes`),

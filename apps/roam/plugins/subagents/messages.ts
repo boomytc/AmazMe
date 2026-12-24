@@ -21,6 +21,7 @@ export const messages = subagentsPlugin.messages({
 		switchLabel: "Start and message subagents",
 		// The summary above the main conversation's composer and its tray.
 		listTitle: "Subagents",
+		childCount: (count: number) => `${formatNumber(count)} ${count === 1 ? "subagent" : "subagents"}`,
 		runningCount: (count: number) => `${formatNumber(count)} running`,
 		failedCount: (count: number) => `${formatNumber(count)} failed`,
 		// At rest: how many subagents there are.
@@ -34,7 +35,7 @@ export const messages = subagentsPlugin.messages({
 		archiveDone: "Archive all",
 		archived: "Archived",
 		noArchived: "No archived subagents",
-		forked: "Forked from the main conversation",
+		forked: "Forked from the parent conversation",
 		working: "Working",
 		elapsed: (seconds: number) =>
 			seconds < 60
@@ -42,6 +43,8 @@ export const messages = subagentsPlugin.messages({
 				: seconds < 3600
 					? `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`
 					: `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}m`,
+		stopped: "Stopped",
+		stopOne: (name: string) => `Stop ${name}`,
 		archiveOne: (name: string) => `Archive ${name}`,
 		// A subagent's tab in a session's area, before its name is known.
 		tabTitle: "Subagent",

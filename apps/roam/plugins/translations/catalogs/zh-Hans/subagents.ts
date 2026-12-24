@@ -16,6 +16,7 @@ export const catalog = {
 		toolsNote: "Agent 将任务的一部分委派给子 Agent，并接收它们的报告。",
 		switchLabel: "启动子 Agent 并向其发送消息",
 		listTitle: "子 Agent",
+		childCount: (count: number) => `${formatNumber(count)} 个子 Agent`,
 		runningCount: (count: number) => `${formatNumber(count)} 个正在运行`,
 		failedCount: (count: number) => `${formatNumber(count)} 个失败`,
 		allCount: (count: number) => formatNumber(count),
@@ -27,7 +28,7 @@ export const catalog = {
 		archiveDone: "全部归档",
 		archived: "已归档",
 		noArchived: "没有已归档的子 Agent",
-		forked: "从主对话派生",
+		forked: "从父对话派生",
 		working: "工作中",
 		elapsed: (seconds: number) =>
 			seconds < 60
@@ -35,6 +36,8 @@ export const catalog = {
 				: seconds < 3600
 					? `${Math.floor(seconds / 60)} 分 ${String(seconds % 60).padStart(2, "0")} 秒`
 					: `${Math.floor(seconds / 3600)} 小时 ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")} 分`,
+		stopped: "已停止",
+		stopOne: (name: string) => `停止${afterHan(name)}`,
 		archiveOne: (name: string) => `归档${afterHan(name)}`,
 		tabTitle: "子 Agent",
 		restoreOne: (name: string) => `恢复${afterHan(name)}`,

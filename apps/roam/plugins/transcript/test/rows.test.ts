@@ -13,7 +13,7 @@ import { INPUT_ENTRY } from "@earendil-works/pi-roam/v1/harness";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { EntryRecord, TranscriptItem } from "@earendil-works/pi-roam/v1/web";
 import { CODEMODE_TOOL, type Standalone } from "../cards.ts";
-import { presentEntries } from "../committed-rows.ts";
+import { type PresentedRow, presentEntries, presentedRows } from "../committed-rows.ts";
 import type { EntryRendererEntry, NestedCall } from "../contract.web.ts";
 import { RowIndex } from "../list/row-index.ts";
 import { RowCache } from "../row-cache.ts";
@@ -1013,5 +1013,82 @@ describe("plugin entries that follow a turn", () => {
 			[first],
 		);
 		assert.equal(visit.active, false);
+	});
+});
+
+describe("parent assignments in a side transcript", () => {
+	const sender = { kind: "conversation", name: "owner", conversation: "2" };
+	const input = (author: object) =>
+		entry(INPUT_ENTRY, { role: "user", content: "Message from Parent Agent", timestamp: 100 }, { author });
+	const present = (items: TranscriptItem[], side = true, compact = true) => {
+		const rows = committedRows(items, new RowCache<Row>(), new CallCache(), NONE, NO_RESULTS, 2);
+		return presentedRows(rows, side, compact, false, undefined, new RowCache<PresentedRow>());
+	};
+	it("uses the recorded relationship, never the text or a main sender overriding the actual parent", () => {
+		for (const author of [
+			{ ...sender, parent: true },
+			{ ...sender, main: true },
+		]) {
+			const sent = input(author);
+			assert.ok(present([sent])[1]?.work);
+			assert.equal(present([sent], false)[1]?.work, undefined);
+		}
+		for (const author of [
+			sender,
+			{ ...sender, main: true, parent: false },
+			{ kind: "person", name: "Parent Agent" },
+			{ kind: "subagent", name: "owner" },
+		])
+			assert.equal(present([input(author)])[1]?.work, undefined);
+	});
+	it("folds only a finished assignment, accounts for generation time, and reuses its row on append", () => {
+		const items = [
+			input({ ...sender, parent: true }),
+			assistant([call("tool")], "toolUse"),
+			result("tool"),
+			entry("pi.assistant", {
+				role: "assistant",
+				timestamp: 3100,
+				durationMs: 2000,
+				content: [{ type: "text", text: "Done" }],
+				stopReason: "stop",
+			}),
+		];
+		const rows = committedRows(items, new RowCache<Row>(), new CallCache(), NONE, NO_RESULTS, 2);
+		const cache = new RowCache<PresentedRow>();
+		const folded = presentedRows(rows, true, true, false, undefined, cache);
+		assert.deepEqual(
+			folded.map((r) => r.kind),
+			["edge", "user", "answer"],
+		);
+		assert.equal(folded[1]?.work?.elapsed, 5000);
+		assert.equal(folded[1]?.work?.activity, rows[2]);
+		assert.equal(folded[2], rows[3]);
+		assert.equal(scrollAnchor(folded[1]!), scrollAnchor(rows[1]!));
+		const updated = presentedRows(
+			[...rows, { kind: "queued", key: "q:1", item: 1 }],
+			true,
+			true,
+			false,
+			undefined,
+			cache,
+		);
+		assert.equal(updated[1], folded[1]);
+		assert.deepEqual(
+			present(items, true, false).map((r) => r.kind),
+			["edge", "user", "activity", "answer"],
+		);
+	});
+	it("leaves ongoing work, partial text, errors and stops exposed", () => {
+		const start = [input({ ...sender, parent: true }), assistant([call("probe")], "toolUse"), result("probe")];
+		for (const rows of [
+			present(start),
+			present([...start, assistant([{ type: "text", text: "Checking" }, call("next")], "toolUse")]),
+			present([...start, assistant([{ type: "text", text: "Partial" }], "aborted")]),
+			present([...start, assistant([{ type: "text", text: "Partial" }], "error")]),
+		]) {
+			assert.equal(rows[1]?.work?.elapsed, undefined);
+			assert.equal(rows[2]?.kind, "activity");
+		}
 	});
 });

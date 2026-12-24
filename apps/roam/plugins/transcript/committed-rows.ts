@@ -4,14 +4,15 @@
 import type { EntryId } from "@earendil-works/pi-durable";
 import type { SessionId, TableItem } from "@earendil-works/pi-roam/v1";
 import { inputAuthor } from "@earendil-works/pi-roam/v1/harness";
-import { type TranscriptItem, useRegistry } from "@earendil-works/pi-roam/v1/web";
+import { type EntryRecord, type TranscriptItem, useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useMemo, useState } from "react";
 import { resultPlacement, standaloneTools } from "./cards.ts";
+import { entryTime } from "./content.ts";
 import { type EntryRendererEntry, EntryRenderers, type ToolCardEntry, useSessionSide } from "./contract.web.ts";
 import type { ConversationModel } from "./conversation-model.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
 import { RowCache } from "./row-cache.ts";
-import { CallCache, committedRows, type Row } from "./rows.ts";
+import { type AnyRow, CallCache, committedRows, type Row } from "./rows.ts";
 
 /**
  * What one detail level's rows were last built from, the rows, and the caches they are kept in. The cards are held
@@ -216,4 +217,62 @@ function visibleRows(rows: readonly Row[], hidden: ReadonlySet<Row>, cache: RowC
 		);
 	}
 	return visible;
+}
+
+export type ParentWork = {
+	entry: EntryRecord;
+	activity: Extract<AnyRow, { kind: "activity" }> | undefined;
+	elapsed: number | undefined;
+};
+
+export type PresentedRow = AnyRow & { work?: ParentWork; progress?: true };
+
+/** Apply presentation only at the list boundary. The steps panel and deep links keep the original rows. */
+export function presentedRows(
+	rows: readonly AnyRow[],
+	side: boolean,
+	compact: boolean,
+	active: boolean,
+	progress: ReadonlySet<string> | undefined,
+	cache: RowCache<PresentedRow>,
+): readonly PresentedRow[] {
+	const result: PresentedRow[] = [];
+	for (let index = 0; index < rows.length; index++) {
+		const row = rows[index]!;
+		if (side && row.kind === "user") {
+			const author = inputAuthor(row.entry);
+			if (author?.kind === "conversation" && (author.parent ?? author.main)) {
+				const next = rows[index + 1];
+				const activity = next?.kind === "activity" && next.state === "settled" ? next : undefined;
+				const after = activity ? rows[index + 2] : next;
+				// Only combine work with a known end. Live work and interrupted steps stay visible.
+				const start = entryTime(row.entry);
+				const response = after?.kind === "answer" && after.final ? after.entry.model?.[0] : undefined;
+				// A model timestamps its answer at request start. Include generation time when recorded.
+				const end =
+					response?.role === "assistant" && response.stopReason === "stop"
+						? response.timestamp + (response.durationMs ?? 0)
+						: 0;
+				const elapsed = start > 0 && Number.isFinite(end) && end >= start ? end - start : undefined;
+				const grouped = elapsed !== undefined && compact ? activity : undefined;
+				if (grouped) index++;
+				result.push(
+					cache.row(row.key, [row, elapsed, grouped], () => ({
+						...row,
+						work: { entry: row.entry, elapsed, activity: grouped },
+					})),
+				);
+				continue;
+			}
+		}
+		const highlight =
+			row.kind === "activity" || row.kind === "working"
+				? compact && row.state === "going"
+				: row.kind === "streaming"
+					? active
+					: progress?.has(row.key);
+		result.push(highlight ? cache.row(row.key, [row], () => ({ ...row, progress: true })) : row);
+	}
+	cache.sweep();
+	return result;
 }

@@ -96,6 +96,8 @@ export const catalog = {
 		used: (tool: string, count: number, _place: "first" | "later") =>
 			count === 1 ? `已使用 ${tool}` : `已使用 ${tool} ${formatNumber(count)} 次`,
 		failures: (count: number) => `${formatNumber(count)} 個失敗`,
+		parentMessage: "來自父 Agent 的訊息",
+		workedFor: (duration: string) => `已工作 ${duration}`,
 		working: "處理中…",
 		thinking: "思考中…",
 		steps: (count: number) => `${formatNumber(count)} 個步驟`,

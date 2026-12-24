@@ -5,7 +5,7 @@
 
 import { useRegistry } from "@earendil-works/pi-roam/v1/web";
 import { useMemo } from "react";
-import { toolCallOf } from "../cards.ts";
+import { itemFor, toolCallOf } from "../cards.ts";
 import { ToolCards } from "../contract.web.ts";
 import type { CallRef } from "../rows.ts";
 import { useCallSlots, useCallStatus, useTranscript } from "../transcript-context.ts";
@@ -21,10 +21,10 @@ export function CallRow({ call }: { readonly call: CallRef }) {
 	// A call known only by its result has no arguments its tool's card could read: its line only, until it loads.
 	const card = call.kind === "call" ? cards?.get(call.name)?.value.card : undefined;
 	const tool = useMemo(() => toolCallOf(call, slot, nested, status, session), [call, slot, nested, status, session]);
-	const Item = card?.item;
+	const Item = itemFor(card, tool);
 	return (
 		<div className={styles.card} data-transcript-call={call.name} data-status={status}>
-			{Item !== undefined && status === "done" ? (
+			{Item !== undefined ? (
 				<Item call={tool} />
 			) : (
 				<CallLine

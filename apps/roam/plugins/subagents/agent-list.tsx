@@ -1,17 +1,11 @@
-// The subagents' list (target §9 "Subagents"), as the summary's popover shows it: the subagents grouped by what their
-// runs came to (failed, running, done; a group alone without its heading), one line a row (the name, its model where
-// it differs from the main one's, its time or how long it runs; a failure's reason under a failed one), a row's press
-// opening it in its tab, Archive per row (Restore for an archived one), Archive all for every done one, the archived
-// ones' fold at the end. All of it is A's own lists,
-// read on the server: the list never wakes the session's worker. The archived ones' fold starts closed (the summary,
-// and with it the list, shows only while one is not archived). Stopping is the subagent's own composer's, as for the
-// main one.
+// The popover groups the session's visible subagents by status. Reading the list stays on the server.
+// Only an explicit Stop or opening a conversation needs the session worker.
 
 import { Button, Collapsible, IconButton, type IconButtonProps, Tooltip } from "@earendil-works/elanor-react";
 import { matchesWords, type SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey, ModelChoice } from "@earendil-works/pi-roam/v1/harness";
 import type { ProviderRows } from "@earendil-works/pi-roam/v1/providers";
-import type { ConversationInfo, SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
+import { AgentConversation, type ConversationInfo, type SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
 import {
 	ArchiveIcon,
 	CallSplitIcon,
@@ -19,13 +13,14 @@ import {
 	ErrorLine,
 	NotAvailable,
 	SearchField,
+	StopCircleIcon,
 	UnarchiveIcon,
 	useAction,
+	useHost,
 	useMessages,
 } from "@earendil-works/pi-roam/v1/web";
 import { useSessionModels } from "@earendil-works/pi-roam/v1/web/providers";
 import { type SessionAgent, TimeAgo, useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
-import { WorkingMark } from "@earendil-works/pi-roam/v1/web/transcript";
 import {
 	cloneElement,
 	memo,
@@ -37,7 +32,8 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { byWork, type Group, groupOf } from "./agents.ts";
+import { AgentMark, stateOf } from "./agent-mark.tsx";
+import { type Branch, branches, byWork, type Group, groupOf } from "./agents.ts";
 import { Elapsed } from "./elapsed.tsx";
 import { messages } from "./messages.ts";
 import styles from "./subagents.module.css";
@@ -113,6 +109,22 @@ function Listed({
 				void run((ctx) => archiver.archiveAgent({ conversation, archived }, ctx))),
 		[archiver, run],
 	);
+	const host = useHost();
+	const stop = useMemo(
+		() =>
+			held.can.stop &&
+			((conversation: ConversationKey) =>
+				void run(async (ctx) => {
+					const feed = await host.get(AgentConversation, { session, conversation }, ctx);
+					try {
+						if (!feed.abort) throw new Error(t("unavailable"));
+						await feed.abort(ctx);
+					} finally {
+						feed.release();
+					}
+				})),
+		[held.can.stop, host, run, session, t],
+	);
 	const { subagents, conversations, main } = held.data;
 	const ordered = useMemo(() => {
 		if (!visible || visible === subagents.rows) return byWork(subagents.rows);
@@ -121,13 +133,27 @@ function Listed({
 	}, [subagents, visible]);
 	const mainRow = useMemo(() => conversations.rows.find((row) => row.conversation === main), [conversations, main]);
 	const [query, setQuery] = useState("");
-	const groups = useMemo(
-		() => grouped(query === "" ? ordered : ordered.filter(({ name }) => matchesWords(name, query))),
+	// Status changes move entire branches between groups. Keep their disclosures by identity
+	// here so a completion or a name search never loses the reader's place.
+	const [expanded, setExpanded] = useState<ReadonlySet<ConversationKey>>(() => new Set());
+	const disclosure = {
+		expanded,
+		filtering: query !== "",
+		toggle(key: ConversationKey) {
+			setExpanded((before) => {
+				const next = new Set(before);
+				if (next.has(key)) next.delete(key);
+				else next.add(key);
+				return next;
+			});
+		},
+	};
+	const { groups, done, roots } = useMemo(
+		() => branches(query === "" ? ordered : ordered.filter(({ name }) => matchesWords(name, query))),
 		[ordered, query],
 	);
 	// Every done one, in one call out whose pending state holds the controls until the last is in; not while a name is
 	// typed, as it would archive only those shown.
-	const done = groups.done;
 	const archiveDone = useMemo(
 		() =>
 			archiver === undefined || done.length < 2 || query !== ""
@@ -140,7 +166,6 @@ function Listed({
 		[archiver, run, done, query],
 	);
 	const modelWords = useModelWords(session, mainRow?.model ?? null);
-	const alone = GROUPS.filter((group) => groups[group].length > 0).length === 1;
 	const element = useRef<HTMLDivElement>(null);
 	// A row archived takes its focused button with it: the focus stays in the list, so Escape still closes it.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: runs at each change of the rows, which take the focus away.
@@ -160,39 +185,41 @@ function Listed({
 				/>
 			) : null}
 			<div className={styles.groups} data-subagents-rows="">
-				{GROUPS.map((group) =>
-					groups[group].length === 0 ? null : (
-						<GroupRows
-							action={
-								group === "done" && archiveDone !== undefined ? (
-									<Button
-										data-subagents-archive-done=""
-										density="compact"
-										hierarchy="tertiary"
-										onClick={archiveDone}
-										pending={action.pending}
-									>
-										{t("archiveDone")}
-									</Button>
-								) : null
-							}
-							alone={alone}
-							group={group}
-							key={group}
-						>
-							{groups[group].map((row) => (
-								<AgentRow
-									archive={archive}
-									key={row.conversation}
-									modelWords={modelWords}
-									onOpen={onOpen}
+				{GROUPS.map((group) => (
+					<GroupRows
+						action={
+							group === "done" && archiveDone !== undefined ? (
+								<Button
+									data-subagents-archive-done=""
+									density="compact"
+									hierarchy="tertiary"
+									onClick={archiveDone}
 									pending={action.pending}
-									row={row}
-								/>
-							))}
-						</GroupRows>
-					),
-				)}
+								>
+									{t("archiveDone")}
+								</Button>
+							) : null
+						}
+						count={group === "done" ? done.length : groups[group].length}
+						filtering={query !== ""}
+						single={roots.length === 1 && !archiveDone}
+						group={group}
+						key={group}
+					>
+						{groups[group].map((branch) => (
+							<AgentBranch
+								branch={branch}
+								disclosure={disclosure}
+								stop={stop}
+								archive={archive}
+								key={branch.row.conversation}
+								modelWords={modelWords}
+								onOpen={onOpen}
+								pending={action.pending}
+							/>
+						))}
+					</GroupRows>
+				))}
 				<Collapsible.Root className={styles.archivedFold}>
 					<Collapsible.Trigger className={styles.fold} data-subagents-archived-fold="">
 						{/* The word first, on the list's line as every section's; the chevron after it. */}
@@ -214,13 +241,6 @@ function Listed({
 			<ErrorLine text={action.error} />
 		</div>
 	);
-}
-
-/** The subagents by group, each in the list's order (running first, then by last activity). */
-function grouped(rows: readonly SubagentRow[]): Readonly<Record<Group, readonly SubagentRow[]>> {
-	const groups: Record<Group, SubagentRow[]> = { failed: [], running: [], done: [] };
-	for (const row of rows) groups[groupOf(row)].push(row);
-	return groups;
 }
 
 /**
@@ -246,72 +266,132 @@ function useModelWords(session: SessionId, main: ModelChoice | null): ModelWords
 /** The heading of each group (see `Group`). */
 const GROUP_TITLES = { failed: "groupFailed", running: "groupRunning", done: "groupDone" } as const;
 
-/**
- * One group's rows under its heading: none when it is the list's only group, unless it has an `action` (Archive all),
- * which keeps its heading beside it on one line.
- */
+/** A search reveals all matches without changing the reader's folds when the search clears. */
 function GroupRows({
 	group,
-	alone,
+	count,
+	single,
+	filtering,
 	action,
 	children,
 }: {
 	readonly group: Group;
-	readonly alone: boolean;
+	readonly count: number;
+	readonly single: boolean;
+	readonly filtering: boolean;
 	readonly action: ReactNode;
 	readonly children: ReactNode;
 }) {
 	const { t } = useMessages(messages);
-	const title = useId();
+	const id = useId();
+	const [folded, setFolded] = useState(false);
+	if (!count) return null;
+	const expanded = single || filtering || !folded;
+	const title = t(GROUP_TITLES[group]);
 	return (
-		// A group of the list, not of a form's fields: a `fieldset` would say otherwise.
-		// biome-ignore lint/a11y/useSemanticElements: the rows aren't a form's.
-		<div
-			aria-label={alone && action === null ? t(GROUP_TITLES[group]) : undefined}
-			aria-labelledby={alone && action === null ? undefined : title}
-			className={styles.group}
-			data-subagents-group={group}
-			role="group"
-		>
-			{alone && action === null ? null : (
+		<section aria-label={title} className={styles.group} data-subagents-group={group}>
+			{single ? null : (
 				<div className={styles.groupHead}>
-					<span id={title}>{t(GROUP_TITLES[group])}</span>
-					{action}
+					<button
+						type="button"
+						className={styles.disclosure}
+						aria-controls={id}
+						aria-expanded={expanded}
+						disabled={filtering}
+						onClick={() => setFolded(!folded)}
+					>
+						<ChevronRightIcon aria-hidden className={styles.chevron} />
+						{title} <span>{t("allCount", count)}</span>
+					</button>
+					{expanded ? action : null}
 				</div>
 			)}
-			<ul className={styles.rows}>{children}</ul>
-		</div>
+			<ul className={styles.rows} id={id} hidden={!expanded}>
+				{children}
+			</ul>
+		</section>
 	);
 }
 
 /** Archives (`archived`) or restores a subagent: the list's, with the reader's Archive. */
 type Archive = (conversation: ConversationKey, archived: boolean) => void;
 
-/**
- * One subagent's row: its press opens it; Archive beside it with the reader's Archive. A memo row: its props are the
- * reported row (kept while unchanged), scalars and stable functions.
- */
+type RowActions = {
+	readonly modelWords: ModelWords;
+	readonly onOpen: Open;
+	readonly archive: Archive | undefined;
+	readonly stop: ((conversation: ConversationKey) => void) | undefined;
+	readonly pending: boolean;
+};
+
+type Disclosure = {
+	expanded: ReadonlySet<ConversationKey>;
+	filtering: boolean;
+	toggle(key: ConversationKey): void;
+};
+
+function AgentBranch({ branch, disclosure, ...actions }: RowActions & { branch: Branch; disclosure: Disclosure }) {
+	const { row, children } = branch;
+	const { filtering } = disclosure;
+	const id = useId();
+	const { t } = useMessages(messages);
+	const expanded = filtering || disclosure.expanded.has(row.conversation);
+	const count = t("childCount", children.length);
+	return (
+		<li>
+			<div className={styles.row} data-subagents-row={row.name} data-subagents-state={row.run.kind}>
+				<AgentRow key={row.conversation} row={row} {...actions}>
+					{children.length ? (
+						<button
+							type="button"
+							className={styles.disclosure}
+							data-subagents-children={row.name}
+							aria-label={t("summaryLabel", row.name, [count])}
+							title={count}
+							aria-controls={id}
+							aria-expanded={expanded}
+							disabled={filtering}
+							onClick={() => disclosure.toggle(row.conversation)}
+						>
+							{branch.group !== groupOf(row) ? <AgentMark state={branch.group} /> : null}
+							<span className={styles.childCount}>{count}</span>
+							<span className={styles.shortCount}>{t("allCount", children.length)}</span>
+							<ChevronRightIcon aria-hidden className={styles.chevron} />
+						</button>
+					) : null}
+				</AgentRow>
+			</div>
+			{children.length ? (
+				<ul id={id} hidden={!expanded} className={styles.rows} data-subagents-branch={row.name}>
+					{expanded &&
+						children.map((child) => (
+							<AgentBranch key={child.row.conversation} branch={child} disclosure={disclosure} {...actions} />
+						))}
+				</ul>
+			) : null}
+		</li>
+	);
+}
+
+/** Only a changed report or action updates a row. */
 const AgentRow = memo(function AgentRow({
+	children,
+	stop,
 	row,
 	modelWords,
 	onOpen,
 	archive,
 	pending,
-}: {
-	readonly row: SubagentRow;
-	readonly modelWords: ModelWords;
-	readonly onOpen: Open;
-	readonly archive: Archive | undefined;
-	/** An archive or restore of the list under way: the controls wait. */
-	readonly pending: boolean;
-}) {
+}: RowActions & { readonly row: SubagentRow; readonly children: ReactNode }) {
 	const { t } = useMessages(messages);
 	const { run, name } = row;
+	const stoppable = run.kind === "busy" && stop !== undefined;
 	const model = modelWords(row.model);
 	return (
-		<li className={styles.row} data-subagents-row={name} data-subagents-state={run.kind}>
-			<button className={styles.open} onClick={() => onOpen(row.conversation)} type="button">
+		<>
+			<button className={styles.open} onClick={() => onOpen(row.conversation)} type="button" title={name}>
 				<span className={styles.name}>
+					<AgentMark state={stateOf(row)} />
 					<span className={styles.cut}>{name}</span>
 					{row.forked ? (
 						<CallSplitIcon aria-label={t("forked")} className={styles.forked}>
@@ -328,6 +408,24 @@ const AgentRow = memo(function AgentRow({
 					</span>
 				) : null}
 			</button>
+			{children}
+			{stoppable ? (
+				<span className={styles.stopAction}>
+					<RowAction
+						button={
+							<IconButton
+								data-subagents-stop={name}
+								disabled={pending}
+								focusableWhenDisabled
+								onClick={() => stop(row.conversation)}
+							/>
+						}
+						label={t("stopOne", name)}
+					>
+						<StopCircleIcon />
+					</RowAction>
+				</span>
+			) : null}
 			{archive === undefined ? null : (
 				<span className={styles.rowActions}>
 					<RowAction
@@ -345,7 +443,7 @@ const AgentRow = memo(function AgentRow({
 					</RowAction>
 				</span>
 			)}
-		</li>
+		</>
 	);
 });
 
@@ -376,17 +474,12 @@ function RowAction({
 	);
 }
 
-/**
- * A row's time, at its end: while it runs the agents' working mark (as the summary and a run's line draw it) and how
- * long the run has gone on (just the mark while it starts); else how long ago it was last active. The group says the
- * rest: no mark before the name, so every name starts on the list's one line.
- */
+/** Elapsed time while busy, no time before the first report, last activity otherwise. */
 function RowTime({ row }: { readonly row: ConversationInfo }) {
 	const { run } = row;
 	if (groupOf(row) !== "running") return <TimeAgo at={row.lastActivityAt} className={styles.when} />;
 	return (
 		<span className={styles.when}>
-			<WorkingMark working />
 			{run.kind === "busy" && run.work !== undefined ? <Elapsed from={run.work.startedAt} /> : null}
 		</span>
 	);
@@ -458,7 +551,7 @@ const ArchivedRow = memo(function ArchivedRow({
 	const model = modelWords(row.model);
 	return (
 		<li className={styles.row} data-subagents-row={name}>
-			<button className={styles.open} onClick={() => onOpen(row.conversation)} type="button">
+			<button className={styles.open} onClick={() => onOpen(row.conversation)} type="button" title={name}>
 				<span className={styles.name}>
 					<span className={styles.cut}>{name}</span>
 					{model === undefined ? null : <span className={styles.model}>{model}</span>}

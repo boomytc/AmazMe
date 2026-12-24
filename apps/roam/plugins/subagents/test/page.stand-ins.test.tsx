@@ -2,7 +2,7 @@
 // coding app's frame the summary above the composer (one subagent at rest by its name alone), a report in the main
 // transcript, a message under its sender line, its words as Markdown, and a subagent opening only in its tab beside the
 // main transcript, one history step: from a row of the summary's list (the tab named by it, its transcript, the main
-// agent's message to it as written, its composer naming it), a report's sender, archived too (its composer saying a send
+// agent's assignment in the work disclosure, its composer naming it), a report's sender, archived too (its composer saying a send
 // restores it), and a call's result, the conversation it resolved, though a later subagent took its name. The session's
 // own view shows the report but opens no subagent: no summary, its sender not a button. In a browser (`page.test.ts`):
 // the summary's padding and its list's groups, the popover's closes, 40 subagents scrolling, a report cut at about four
@@ -14,6 +14,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { DESKTOP, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import { waitFor } from "@testing-library/dom";
+import { reportedRow } from "../../../test/agent-stand-in.ts";
 import { type SubagentAction, subagentTool } from "../names.ts";
 import { HOSTS, type Host, type SubagentsWorld, subagentsStandIns } from "./subagents-stand-ins.tsx";
 
@@ -122,6 +123,85 @@ describe("subagents on the page, on stand-ins", () => {
 			);
 		});
 
+	it("tabs through a parent in visual order and expands its children before stop and archive", async () => {
+		const { page, agent, subagent } = await opened(HOSTS[1]!, PHONE);
+		const parent = await subagent("parent");
+		const child = await subagent("child");
+		agent.subagents.set(
+			agent.subagents.rows.map((row) =>
+				row.conversation === parent
+					? { ...row, run: { kind: "busy" as const } }
+					: { ...row, parent, run: { kind: "busy" as const } },
+			),
+		);
+		await page.user.click(await present("[data-subagents-summary]"));
+		const trigger = await present('[data-subagents-children="parent"]');
+		const opener = await present('[data-subagents-row="parent"] button');
+		opener.focus();
+		await page.user.tab();
+		assert.ok(document.activeElement === trigger, "expand is next after the transcript button");
+		await page.user.keyboard("{Enter}");
+		assert.equal(trigger.getAttribute("aria-expanded"), "true");
+		const childButton = await present('[data-subagents-row="child"] button');
+		assert.equal(text('[data-subagents-count="running"]'), "1 running", "one active branch");
+		await page.user.tab();
+		assert.ok(document.activeElement === (await present('[data-subagents-stop="parent"]')));
+		await page.user.tab();
+		assert.ok(document.activeElement === (await present('[data-subagents-archive="parent"]')));
+		await page.user.tab();
+		assert.ok(document.activeElement === childButton);
+		await page.user.keyboard("{Enter}");
+		await waitFor(() => assert.ok(page.history.url.includes(`~side/pi.subagents.pane/${child}`)));
+		assert.ok(!page.log.calls.some((c) => c.method === "abort" || c.method === "archiveAgent"));
+	});
+
+	it("stops only the selected running conversation and follows its state in place", async () => {
+		const { page, agent, subagent } = await opened(HOSTS[1]!, DESKTOP);
+		const key = await subagent("reviewer");
+		const other = await subagent("writer");
+		const row = reportedRow(key, "reviewer", 10);
+		agent.report([
+			{ ...row, run: { kind: "busy" } },
+			{ ...reportedRow(other, "writer", 20), run: { kind: "busy" } },
+		]);
+		await page.user.click(await present("[data-subagents-summary]"));
+		await page.user.click(await present('[data-subagents-stop="reviewer"]'));
+		await waitFor(() =>
+			assert.deepEqual(
+				page.log.calls.filter((call) => call.method === "abort").map((call) => call.params.conversation),
+				[key],
+			),
+		);
+		agent.report([{ ...row, run: { kind: "stopped" } }]);
+		await present('[data-subagents-row="reviewer"] [data-agent-state="stopped"]');
+		assert.ok(document.querySelector('[data-subagents-stop="reviewer"]') === null);
+		await present('[data-subagents-stop="writer"]');
+		assert.ok(!page.history.url.includes("~side/"));
+	});
+
+	it("keeps a resolved spawn clickable when its display arguments lose the name", async () => {
+		const host = HOSTS[1]!;
+		const { page, agent, subagent, conversations } = await opened(host, DESKTOP);
+		const id = await subagent("reviewer");
+		await conversations.writes.call(
+			{
+				tool: subagentTool("spawn"),
+				what: "",
+				args: JSON.stringify({ task: "long assignment" }),
+				result: "ok",
+				details: JSON.stringify({ conversation: id }),
+			},
+			context,
+		);
+		await present('[data-subagent-card-open="reviewer"]');
+		agent.archive(id);
+		const card = await present('[data-subagent-card-open="Subagent"]');
+		await page.user.click(card);
+		await waitFor(() =>
+			assert.ok(page.history.url.includes(`~side/pi.subagents.pane/${id}`), "still opens after archival"),
+		);
+	});
+
 	it("a call's result opens the conversation it resolved in a tab, though a later subagent took its name: a spawn's, a send's (the coding app's frame)", async () => {
 		const host = HOSTS[1]!;
 		const { page, conversations, subagent, agent } = await opened(host, DESKTOP);
@@ -152,14 +232,14 @@ describe("subagents on the page, on stand-ins", () => {
 		await waitFor(() => assert.equal(results().length, 2, "each spawn's card names helper"));
 		assert.deepEqual(
 			results().map((row) => row.textContent),
-			["helperStarted", "helperStarted"],
+			["Startedhelper", "Startedhelper"],
 			"each saying what happened",
 		);
 		// A chip opens its subagent as the summary's list does: in a tab beside the main transcript (the frame's area).
 		for (const [at, conversation] of [first, second].entries()) {
 			await waitFor(() => assert.equal(results().length, 2, "back on the main conversation's transcript"));
 			const row = results()[at]!;
-			await page.user.click(row.querySelector<HTMLElement>('[data-subagent-card-open="helper"]') ?? row);
+			await page.user.click(row);
 			await waitFor(() =>
 				assert.ok(
 					page.history.url.includes(`~side/pi.subagents.pane/${conversation}`),
@@ -218,6 +298,17 @@ describe("a subagent's tab in the coding app's frame, on stand-ins", () => {
 					"its transcript",
 				),
 			);
+			const work = await present(`[data-subagents-pane="${reviewer}"] [data-parent-work]`);
+			const assignment = await present("[data-parent-work] [data-parent-message]");
+			assert.equal(work.hasAttribute("open"), false);
+			assert.equal(assignment.hasAttribute("open"), false);
+			const answer = await present(`[data-subagents-pane="${reviewer}"] [data-transcript-answer]`);
+			assert.ok(!work.contains(answer), "the answer remains outside the collapsed work");
+			await page.user.click(work.querySelector("summary")!);
+			assert.ok(work.hasAttribute("open") && !assignment.hasAttribute("open"));
+			await page.user.click(assignment.querySelector("summary")!);
+			assert.ok(assignment.hasAttribute("open"));
+			assert.ok(assignment.textContent.includes("Review the diff in auth.ts"));
 			await waitFor(() =>
 				assert.ok(
 					document

@@ -155,12 +155,12 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "a subagent is never main",
 	},
 	{
-		rule: "subagents: the main agent's messages show as written in a subagent's transcript, not as agent output",
-		file: "plugins/transcript/rows/user-row.tsx",
-		find: '!(author?.kind === "conversation" && author.main === true)',
-		replace: "!false",
+		rule: "subagents: a legacy assignment from main folds in the subagent's tab",
+		file: "plugins/transcript/committed-rows.ts",
+		find: "(author.parent ?? author.main)",
+		replace: "author.parent",
 		tests: PAGE_STAND_INS,
-		fails: "its instructions, as written",
+		fails: "[data-parent-work] there",
 	},
 	{
 		rule: "subagents: a row of the list opens the subagent's tab",
@@ -317,8 +317,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "subagents: a spawn's card opens the conversation it resolved",
 		file: `${S}/card.tsx`,
-		find: "const conversation = resolved(call);",
-		replace: "const conversation: ConversationKey | undefined = undefined;",
+		find: "const id = resolved(call);",
+		replace: "const id: ConversationKey | undefined = undefined;",
 		tests: PAGE_STAND_INS,
 		fails: "the call's tab",
 	},

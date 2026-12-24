@@ -81,6 +81,8 @@ export const catalog = {
 		pickModel: "Elegir un modelo",
 		used: (tool: string, count: number) => `${tool} usado${count === 1 ? "" : ` ${formatNumber(count)} veces`}`,
 		failures: (count: number) => (count === 1 ? "1 error" : `${formatNumber(count)} errores`),
+		parentMessage: "Mensaje del agente principal",
+		workedFor: (duration: string) => `Trabajo de ${duration}`,
 		working: "Trabajando…",
 		thinking: "Pensando…",
 		steps: (count: number) => (count === 1 ? "1 paso" : `${formatNumber(count)} pasos`),

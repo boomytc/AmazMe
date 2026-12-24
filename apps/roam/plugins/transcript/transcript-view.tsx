@@ -34,7 +34,7 @@ import { Arrivals } from "./arrivals.ts";
 import { type Standalone, standaloneTools } from "./cards.ts";
 import column from "./column.module.css";
 import { InColumn } from "./column.tsx";
-import { sharedRows, usePresentedRows } from "./committed-rows.ts";
+import { type PresentedRow, presentedRows, sharedRows, usePresentedRows } from "./committed-rows.ts";
 import { type Quote, type ToolCardEntry, ToolCards, type TranscriptProps, useSessionSide } from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
@@ -54,8 +54,10 @@ import { PictureUrls } from "./picture-urls.ts";
 import { type PictureItem, PictureViewer } from "./picture-viewer.tsx";
 import { InterviewHost } from "./request-entries.tsx";
 import { openedTexts, Reveals } from "./reveals.ts";
+import { RowCache } from "./row-cache.ts";
 import { StartEdge } from "./rows/edge-row.tsx";
 import { HandedRow } from "./rows/handed-row.tsx";
+import { ParentWorkRow } from "./rows/parent-work.tsx";
 import { RowView } from "./rows/row-view.tsx";
 import {
 	type AnyRow,
@@ -342,6 +344,14 @@ function handedRow(shown: HandedShown): TailRow {
 	return { kind: "handed", key: `h:${shown.id}`, id: shown.id };
 }
 
+function renderRow(row: PresentedRow, visit: object | undefined) {
+	return row.work ? (
+		<ParentWorkRow work={row.work} expand={visit} />
+	) : (
+		<RowView row={row} expand={visit} progress={row.progress === true} />
+	);
+}
+
 /** A held conversation's rows in the list, with the feed's `withdraw` (with Send). */
 function Conversation(
 	props: HeldProps & {
@@ -495,21 +505,11 @@ function Conversation(
 	const mentions = useKnownMentions(session, conversation, items);
 	// One per shown conversation: `Conversation` is keyed by it.
 	const [paths] = useState(() => new PathMentions());
-	const renderRow = useCallback(
-		(row: AnyRow, visit: object | undefined) => (
-			<RowView
-				row={row}
-				expand={visit}
-				progress={
-					row.kind === "activity" || row.kind === "working"
-						? compactActivity && row.state === "going"
-						: row.kind === "streaming"
-							? active
-							: (progress?.has(row.key) ?? false)
-				}
-			/>
-		),
-		[active, compactActivity, progress],
+	// A stable renderer keeps changing progress on one row from invalidating every list wrapper.
+	const [presentation] = useState(() => new RowCache<PresentedRow>());
+	const displayed = useMemo(
+		() => presentedRows(rows, props.revealPlacement === "side", compactActivity, active, progress, presentation),
+		[rows, props.revealPlacement, compactActivity, active, progress, presentation],
 	);
 	const { overlap } = useAction(props.feed);
 	const onEarlier = useCallback(() => model.loadEarlier(overlap), [model, overlap]);
@@ -547,7 +547,7 @@ function Conversation(
 									{pending ? <Text role="status">{t("findingMessage")}</Text> : null}
 									<InterviewHost value={interviewHost}>
 										<PlainList
-											rows={rows}
+											rows={displayed}
 											renderRow={renderRow}
 											anchorOf={scrollAnchor}
 											anchorAliasOf={scrollAnchorAlias}

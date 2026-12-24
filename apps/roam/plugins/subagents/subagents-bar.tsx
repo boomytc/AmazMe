@@ -1,20 +1,11 @@
-// The subagents' summary (`SubagentsBar`, target §9): one chip above the session's composer saying what the subagents
-// do: while any works the agents' working mark runs and it
-// counts them ("Subagents · 3 running"); at rest the same mark still and how many there are ("Subagents · 8"); failed
-// ones counted in either ("· 1 failed"); one subagent by its name. A run that ends holds the working look a moment
-// (`SETTLE_MS`), so a subagent steered on at once never flickers it. Its press opens the list in a popover over the
-// conversation, at every width as Elanor's model picker opens its list: as wide as the composer and above it, at most
-// about nine rows high (it scrolls past them); Escape, a press outside or Back close it (`usePopup`), the focus back on
-// the chip; a row's press closes it and opens its subagent in a tab of the session's area (`SubagentPane`, through the
-// host's `useOpenConversation`). Nothing while no subagent is left unarchived (Mario: "all archived" told nothing), nor
-// in a host with no opener. It reads A's subagents alone, so the main conversation's activity renders none of it. All of it is A's, read on the server: the summary never wakes the
-// session's worker.
+// A compact summary in the composer dock. The list opens above it, and hands focus to the
+// selected conversation or back to the summary on dismissal. The session worker stays asleep.
 
 import { Chip } from "@earendil-works/elanor-react";
 import type { SessionId } from "@earendil-works/pi-roam/v1";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import type { SubagentRow } from "@earendil-works/pi-roam/v1/sessions";
-import { Popover, useComponent, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
+import { ChevronRightIcon, Popover, useComponent, useMessages, usePopup } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import {
 	type OpenConversation,
@@ -24,7 +15,7 @@ import {
 } from "@earendil-works/pi-roam/v1/web/transcript";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentList } from "./agent-list.tsx";
-import { type Group, groupOf } from "./agents.ts";
+import { branches, groupOf } from "./agents.ts";
 import { AgentRoster } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./subagents.module.css";
@@ -63,9 +54,9 @@ function Bar({
 	const popup = usePopup();
 	const { t } = useMessages(messages);
 	const counts = useCounts(rows);
-	const settled = useSettled(counts);
+	const settled = useSettled(counts, popup.open);
 	const [first, second] = rows;
-	const only = second === undefined ? first?.name : undefined;
+	const only = second === undefined && settled.running === 0 ? first?.name : undefined;
 	// The composer's column: the popover's anchor, so it is as wide as the composer.
 	const line = useRef<HTMLDivElement>(null);
 	const focus = useRef<HTMLDivElement>(null);
@@ -120,21 +111,17 @@ function Bar({
 	);
 }
 
-/** How many subagents are in each group. */
-type Counts = Readonly<Record<Group, number>>;
+type Counts = { readonly failed: number; readonly running: number; readonly total: number };
 
-/** The subagents' counts by group: one object while they stay, so the chip renders only when one changes. */
+/** Count concurrent assignments at the top level. A busy descendant keeps its branch running,
+ * even after its parent has answered. Failures and the overall total include every level. */
 function useCounts(rows: readonly SubagentRow[]): Counts {
-	let failed = 0;
-	let running = 0;
-	let done = 0;
-	for (const row of rows) {
-		const group = groupOf(row);
-		if (group === "failed") failed++;
-		else if (group === "running") running++;
-		else done++;
-	}
-	return useMemo(() => ({ failed, running, done }), [failed, running, done]);
+	const total = rows.length;
+	const failed = rows.filter((row) => groupOf(row) === "failed").length;
+	const running = rows.some((row) => row.parent !== undefined)
+		? branches(rows).groups.running.length
+		: rows.filter((row) => groupOf(row) === "running").length;
+	return useMemo(() => ({ failed, running, total }), [failed, running, total]);
 }
 
 /**
@@ -148,19 +135,19 @@ const SETTLE_MS = 1500;
  * with a run until the subagents rested for `SETTLE_MS`; the current ones at once for any other change, and once none
  * is left unarchived (an archived run shows no more).
  */
-function useSettled(counts: Counts): Counts {
+function useSettled(counts: Counts, inspecting: boolean): Counts {
 	const working = counts.running > 0;
-	const none = counts.running + counts.failed + counts.done === 0;
+	const none = counts.total === 0;
 	const [rested, setRested] = useState(counts);
 	useEffect(() => {
-		if (working) {
+		if (working || inspecting) {
 			setRested(counts);
 			return;
 		}
 		const timer = setTimeout(() => setRested(counts), SETTLE_MS);
 		return () => clearTimeout(timer);
-	}, [counts, working]);
-	return working || none || rested.running === 0 ? counts : rested;
+	}, [counts, working, inspecting]);
+	return inspecting || working || none || rested.running === 0 ? counts : rested;
 }
 
 /** One of the summary's words: its key, its text, and whether it counts failures (the negative colour). */
@@ -172,7 +159,7 @@ type SummaryWord = { readonly key: "running" | "all" | "failed"; readonly text: 
  */
 function useSummaryWords(counts: Counts): readonly SummaryWord[] {
 	const { t } = useMessages(messages);
-	const all = counts.running + counts.failed + counts.done;
+	const all = counts.total;
 	const first: SummaryWord =
 		counts.running > 0
 			? { key: "running", text: t("runningCount", counts.running) }
@@ -192,7 +179,7 @@ function SummaryWords({ counts }: { readonly counts: Counts }) {
 /**
  * The summary chip, the list's trigger: the agents' working mark (running while any subagent runs, else still: one
  * place and size, so starting and stopping moves nothing), its title (the one subagent's name, else "Subagents"; muted
- * at rest) and its words. No caret: the list opens over the conversation from it. A memo: it renders only when a shown
+ * at rest) and its words. The caret points to the list above it. A memo: it renders only when a shown
  * count or its name changes.
  */
 const SummaryChip = memo(function SummaryChip({
@@ -240,6 +227,9 @@ const SummaryChip = memo(function SummaryChip({
 				<span className={styles.summaryTitle}>{title}</span>
 				{quiet ? null : <SummaryWords counts={counts} />}
 			</Chip.Label>
+			<Chip.Icon>
+				<ChevronRightIcon aria-hidden className={styles.chevron} />
+			</Chip.Icon>
 		</Popover.Trigger>
 	);
 });

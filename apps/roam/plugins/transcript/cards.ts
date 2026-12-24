@@ -8,6 +8,7 @@ import type {
 	CallStatus,
 	CardArgs,
 	CardCall,
+	ItemCall,
 	Label,
 	NestedCall,
 	ToolCall,
@@ -17,6 +18,13 @@ import type {
 } from "./contract.web.ts";
 import type { LiveNestedSlot, LiveSlot } from "./live-store.ts";
 import type { CallRef, ResultPlacement } from "./rows.ts";
+
+/** A live item is opt-in. Failed and interrupted calls always keep their step and diagnostics. */
+export function itemFor(card: ToolCard | undefined, call: ItemCall) {
+	if (call.status === "done") return card?.item;
+	if ((call.status === "running" || call.status === "parked") && card?.liveItem?.(call)) return card.item;
+	return undefined;
+}
 
 /** A result entry's model message, as far as cards read it. */
 type ResultMessage = {

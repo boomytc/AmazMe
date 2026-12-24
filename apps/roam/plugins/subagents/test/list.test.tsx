@@ -129,6 +129,35 @@ describe("the subagents' list", () => {
 		assert.deepEqual(page.errors, []);
 	});
 
+	it("keeps the tree expanded across run changes and shows a child when its parent leaves", async () => {
+		page = await opened();
+		const [parent, child, ...others] = lists.subagents.rows;
+		const nested = { ...child!, parent: parent!.conversation };
+		lists.subagents.set([parent!, { ...nested, run: { kind: "busy" } }, ...others]);
+		const toggle = () => document.querySelector<HTMLButtonElement>(`[data-subagents-children="${parent!.name}"]`);
+		const worker = `[data-subagents-row="${nested.name}"]`;
+		page.render(<Listed />);
+		await waitFor(() => assert.ok(toggle()));
+		assert.ok(document.querySelector(worker) === null);
+		await page.user.click(toggle()!);
+		await waitFor(() => assert.ok(document.querySelector(worker)));
+		assert.ok(document.querySelector("[data-subagents-stop]") === null, "read and archive do not grant stop");
+		lists.subagents.set([parent!, nested, ...others]);
+		await waitFor(() => assert.ok(document.querySelector(`${worker}[data-subagents-state="idle"]`)));
+		assert.equal(toggle()?.getAttribute("aria-expanded"), "true");
+		await page.user.click(toggle()!);
+		const filter = document.querySelector<HTMLInputElement>(
+			"[data-subagents-filter] input, input[data-subagents-filter]",
+		)!;
+		await page.user.type(filter, nested.name);
+		await waitFor(() => assert.ok(document.querySelector(worker)));
+		await page.user.clear(filter);
+		await waitFor(() => assert.equal(toggle()?.getAttribute("aria-expanded"), "false"));
+		lists.subagents.set([nested, ...others]);
+		await waitFor(() => assert.ok(document.querySelector(worker)));
+		assert.deepEqual(page.errors, []);
+	});
+
 	it("opens a row's subagent with its press", async () => {
 		page = await opened();
 		const pressed: string[] = [];

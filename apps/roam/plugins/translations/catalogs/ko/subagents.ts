@@ -16,6 +16,7 @@ export const catalog = {
 		toolsNote: "에이전트는 작업의 일부를 하위 에이전트에게 맡기고 그 보고를 받습니다.",
 		switchLabel: "하위 에이전트 시작 및 메시지 보내기",
 		listTitle: "하위 에이전트",
+		childCount: (count: number) => `하위 에이전트 ${formatNumber(count)}개`,
 		runningCount: (count: number) => `${formatNumber(count)}개 실행 중`,
 		failedCount: (count: number) => `${formatNumber(count)}개 실패`,
 		allCount: (count: number) => formatNumber(count),
@@ -27,7 +28,7 @@ export const catalog = {
 		archiveDone: "모두 보관",
 		archived: "보관됨",
 		noArchived: "보관된 하위 에이전트 없음",
-		forked: "메인 대화에서 분기됨",
+		forked: "상위 대화에서 분기됨",
 		working: "작업 중",
 		elapsed: (seconds: number) =>
 			seconds < 60
@@ -35,6 +36,8 @@ export const catalog = {
 				: seconds < 3600
 					? `${Math.floor(seconds / 60)}분 ${String(seconds % 60).padStart(2, "0")}초`
 					: `${Math.floor(seconds / 3600)}시간 ${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}분`,
+		stopped: "중지됨",
+		stopOne: (name: string) => `${name} 중지`,
 		archiveOne: (name: string) => `${name} 보관`,
 		tabTitle: "하위 에이전트",
 		restoreOne: (name: string) => `${name} 복원`,

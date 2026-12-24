@@ -82,6 +82,8 @@ export const catalog = {
 		used: (tool: string, count: number) =>
 			count === 1 ? `${tool} 사용 완료` : `${tool} 사용 ${formatNumber(count)}번 완료`,
 		failures: (count: number) => `${formatNumber(count)}건 실패`,
+		parentMessage: "상위 에이전트의 메시지",
+		workedFor: (duration: string) => `${duration} 동안 작업함`,
 		working: "작업 중…",
 		thinking: "생각 중…",
 		steps: (count: number) => `${formatNumber(count)}단계`,
