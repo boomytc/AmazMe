@@ -1,6 +1,6 @@
 // Pure web facet. Playback follows the selected snapshot and never posts to the board.
 import { defineFacet, Translations } from "@earendil-works/pi-roam/v1";
-import type { Board, Member, Post } from "@earendil-works/pi-roam/v1/swarm";
+import type { Post } from "@earendil-works/pi-roam/v1/swarm";
 import { Components, componentOf, useMessages, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import {
 	type GraphProps,
@@ -13,6 +13,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import css from "./board.module.css";
 import { panelPlugin } from "./plugin.ts";
+import { frame } from "./replay.ts";
 
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
@@ -120,23 +121,24 @@ function Overview({ layout, render }: OverviewProps) {
 }
 
 // Only connect actual senders and targets. Labels and actions stay with their nodes.
-function Graph({ b, open, Bee }: { b: Board } & Nodes) {
+function Graph({ members, last, index, posts, open, Bee }: ReturnType<typeof frame> & { posts: Post[] } & Nodes) {
 	const { t } = useMessages(messages);
-	const rows = Math.ceil(b.members.length / 2);
+	const rows = Math.ceil(members.length / 2);
 	const gap = rows > 4 ? 58 : 94;
 	const height = Math.max(180, rows * gap);
-	const last = b.posts.at(-1);
+
 	const nodes = [
 		{ name: "coordinator", x: 232, y: height / 2 },
-		...b.members.map((m, i) => ({
+		...members.map((m, i) => ({
 			name: m.name,
 			x: i % 2 ? 395 : 69,
-			y: height / 2 + (Math.floor(i / 2) - (Math.floor((b.members.length + 1 - (i % 2)) / 2) - 1) / 2) * gap,
+			y: height / 2 + (Math.floor(i / 2) - (Math.floor((members.length + 1 - (i % 2)) / 2) - 1) / 2) * gap,
 		})),
 	];
 	const named = new Map(nodes.map((node) => [node.name, { ...node, sent: 0 }]));
 	const edges = new Map<string, { a: (typeof nodes)[number]; b: (typeof nodes)[number]; count: number }>();
-	for (const post of b.posts) {
+	for (let i = 0; i < index; i++) {
+		const post = posts[i]!;
 		const a = named.get(post.agent);
 		if (!a) continue;
 		a.sent++;
@@ -160,7 +162,7 @@ function Graph({ b, open, Bee }: { b: Board } & Nodes) {
 				</line>
 			))}
 			{nodes.map(({ name, x, y }, i) => {
-				const m = b.members[i - 1];
+				const m = members[i - 1];
 				return (
 					<foreignObject key={name} x={x - 66} y={y - 18} width="132" height="36">
 						<button
@@ -182,7 +184,14 @@ function Graph({ b, open, Bee }: { b: Board } & Nodes) {
 }
 
 // Flat-top hexagons, in staggered columns around the coordinator. A thread keeps its cell as its tasks finish.
-function Hive({ members, posts, live, open, Bee }: { members: Member[]; posts: Post[]; live: boolean } & Nodes) {
+function Hive({
+	members,
+	last,
+	targets: latest,
+	live,
+	open,
+	Bee,
+}: ReturnType<typeof frame> & { live: boolean } & Nodes) {
 	const { t } = useMessages(messages);
 	const [zoom, scale] = useState(1);
 	const groups = threads(members, t("tasks"));
@@ -223,7 +232,7 @@ function Hive({ members, posts, live, open, Bee }: { members: Member[]; posts: P
 			};
 		});
 	});
-	const last = posts.at(-1);
+
 	const positions = new Map(bees.map((bee) => [bee.m.name, { x: bee.x, y: bee.y }]));
 	positions.set("coordinator", { x: 0, y: -8 });
 	const routes = last ? last.targets.map((to) => ({ from: last.agent, to, waiting: false })) : [];
@@ -231,7 +240,7 @@ function Hive({ members, posts, live, open, Bee }: { members: Member[]; posts: P
 	for (const m of members) {
 		if (m.state !== "waiting" && m.state !== "blocked") continue;
 		const needs = m.dependencies?.filter((name) => pending.has(name));
-		const targets = needs?.length ? needs : posts.findLast((p) => p.agent === m.name)?.targets;
+		const targets = needs?.length ? needs : latest.get(m.name);
 		for (const to of new Set(targets)) routes.push({ from: m.name, to, waiting: true });
 	}
 	const total = members.length - pending.size;
@@ -282,7 +291,7 @@ function Hive({ members, posts, live, open, Bee }: { members: Member[]; posts: P
 							{total} {t("of")} {members.length} {t("done")}
 						</text>
 					</g>
-					{cells.map(({ x, y, key, title, done, team }) => {
+					{cells.map(({ x, y, title, done, team }) => {
 						const chars = Array.from(title);
 						const limit = /[^\u0020-\u007e]/.test(title) ? 7 : 13;
 						const space = chars.slice(0, limit + 1).lastIndexOf(" ");
@@ -292,7 +301,7 @@ function Hive({ members, posts, live, open, Bee }: { members: Member[]; posts: P
 							chars.slice(cut, cut + limit).join("") + (chars.length > cut + limit ? "…" : ""),
 						].filter(Boolean);
 						return (
-							<g key={key} transform={`translate(${x} ${y})`}>
+							<g key={team[0]!.conversation} transform={`translate(${x} ${y})`}>
 								<title>{title}</title>
 								{outline(done, team.length)}
 								{lines.map((line, i) => (
@@ -374,10 +383,8 @@ function Replay({ board: b, open, Bee, Message }: GraphProps) {
 	const [speed, setSpeed] = useState(1);
 	const [even, pace] = useState(true);
 	const end = b.posts.length;
-	const index = Math.min(cursor ?? end, end);
-	const posts = useMemo(() => (index === b.posts.length ? b.posts : b.posts.slice(0, index)), [b.posts, index]);
-	const last = posts.at(-1);
-	const gap = (b.posts[index]?.time ?? 0) - (last?.time ?? 0);
+	const view = useMemo(() => frame(b.members, b.posts, cursor), [b.members, b.posts, cursor]);
+	const { index, last, gap, seconds } = view;
 	useEffect(() => {
 		if (!playing) return;
 		if (index >= end) {
@@ -385,32 +392,13 @@ function Replay({ board: b, open, Bee, Message }: GraphProps) {
 			seek(null);
 			return;
 		}
-		const timer = setTimeout(() => seek(index + 1), (even ? 1000 : Math.max(200, gap)) / speed);
+		const timer = setTimeout(() => seek(index + 1), Math.min((even ? 1000 : gap) / speed, 2147483647));
 		return () => clearTimeout(timer);
 	}, [playing, index, end, speed, even, gap]);
 	function step(value: number | null) {
 		play(false);
 		seek(value);
 	}
-	const members = useMemo(() => {
-		if (cursor === null) return b.members;
-		// Reconstruct each member's first assignment and latest delivery in one pass over the visible prefix.
-		const assigned = new Map<string, string>();
-		const state = new Map<string, Member["state"]>();
-		for (const p of posts) {
-			if (p.kind === "alert") continue;
-			if (p.kind === "result") state.set(p.agent, p.state ?? "working");
-			for (const name of p.targets) {
-				if (p.kind === "assignment" && !assigned.has(name)) assigned.set(name, p.channel);
-				state.set(name, p.state ?? "working");
-			}
-		}
-		return b.members.flatMap((m) => {
-			const channel = assigned.get(m.name);
-			return channel === undefined ? [] : [{ ...m, channel, state: state.get(m.name)! }];
-		});
-	}, [b.members, cursor, posts]);
-	const seconds = Math.round(((last?.time ?? 0) - (posts[0]?.time ?? 0)) / 1000);
 	return (
 		<>
 			<div className={css.controls}>
@@ -479,15 +467,9 @@ function Replay({ board: b, open, Bee, Message }: GraphProps) {
 				</select>
 			</div>
 			{hive ? (
-				<Hive
-					Bee={Bee}
-					members={members}
-					posts={posts}
-					open={open}
-					live={playing || (cursor === null && b.phase === "live")}
-				/>
+				<Hive Bee={Bee} {...view} open={open} live={playing || (cursor === null && b.phase === "live")} />
 			) : (
-				<Graph Bee={Bee} b={{ ...b, members, posts }} open={open} />
+				<Graph Bee={Bee} {...view} posts={b.posts} open={open} />
 			)}
 			{last && cursor !== null && <Message key={last.seq} p={last} />}
 		</>
