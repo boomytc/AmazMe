@@ -141,6 +141,7 @@ it("rejects fabricated receipts and out-of-order checks, then accepts actual too
 		call("record", { task: 1, summary: "invented", sources: [789] }),
 		tool,
 		proof,
+		call("status"),
 		() => call("record", { task: 2, summary: "42", sources: [seq] }),
 		submit,
 		say("42"),
@@ -151,6 +152,25 @@ it("rejects fabricated receipts and out-of-order checks, then accepts actual too
 	assert.equal(g.tasks[0]!.evidence?.sources[0], seq);
 	assert.equal(g.tasks[1]!.parent, 1);
 	assert.equal(h.results().filter((r) => r.isError).length, 3);
+	const updates = h
+		.results()
+		.filter((r) => r.tool === "goal_update" && !r.isError)
+		.map((r) => JSON.parse(r.text));
+	const [planned, first, status, second, submitted] = updates;
+	assert.deepEqual(status.checks, [
+		[1, "Run 6*7", true],
+		[2, "42", false],
+	]);
+	assert.equal(status.sources[0].id, seq);
+	assert.match(status.sources[0].excerpt, /42/);
+	for (const update of [planned, first, second, submitted]) {
+		assert.equal(update.phase, "active");
+		assert.equal(update.revision, g.revision);
+		assert.ok(update.instruction);
+		assert.ok(!("checks" in update || "sources" in update));
+	}
+	assert.equal(first.next, 2);
+	assert.equal(submitted.instruction, "Give the final answer now.");
 });
 it("revalidates the bytes of evidence files even if another process writes during independent review", async (t) => {
 	const { h, send, read, server } = await setup(t);
