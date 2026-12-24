@@ -1,7 +1,7 @@
 // The session side pane for a swarm, including its searchable board and optional views.
 
 import type { Context, SessionId } from "@earendil-works/pi-roam/v1";
-import { SearchIcon, useAction, useComponent, useHeld, useMessages, usePageSlot } from "@earendil-works/pi-roam/v1/web";
+import { SearchIcon, useAction, useComponent, useHeld, usePageSlot } from "@earendil-works/pi-roam/v1/web";
 import { useSessionAgent } from "@earendil-works/pi-roam/v1/web/sessions";
 import type { RosterProps } from "@earendil-works/pi-roam/v1/web/subagents";
 import {
@@ -10,10 +10,10 @@ import {
 	useOpenConversation,
 	useSessionSide,
 } from "@earendil-works/pi-roam/v1/web/transcript";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Bee, honey } from "./bee.tsx";
 import { SwarmDraft, SwarmGraph, SwarmOpened, SwarmOverview, SwarmPane, SwarmSeen, threads } from "./contract.web.ts";
-import { messages } from "./labels.ts";
+import { useWords } from "./labels.ts";
 import css from "./swarm.module.css";
 import {
 	archived,
@@ -31,165 +31,11 @@ import {
 	type Workspace,
 } from "./swarm.ts";
 
-const en = {
-	outcome: "Outcome",
-	risk: "Risk",
-	decision: "Decision needed",
-	historyOnly: "Archived",
-	clone: "Independent clone",
-	launch: "Open the Swarm UI",
-	inProgress: "Swarm is running",
-	wrappingUp: "Waiting for the final summary",
-	running: "Running",
-	thinking: "Thinking",
-	compacting: "Compacting context",
-	active: "Active",
-	standby: "Standing by",
-	moving: "Moving",
-	now: "Now",
-	remaining: "threads open",
-	thread: "thread open",
-	from: "From anyone",
-	to: "To anyone",
-	auto: "Follow",
-	filters: "Filters",
-	more: "Show more",
-	less: "Show less",
-	find: "Search members",
-	of: "of",
-	history: "Swarm history",
-	worktrees: "Git worktrees",
-	preparing: "Preparing",
-	ready: "Isolated",
-	merged: "Integrated",
-	removed: "Cleaned",
-	inspect: "Inspect",
-	cleanup: "Clean up",
-	merge: "Merge",
-	baseOnly: "Started at HEAD without local changes",
-	retained: "Retained",
-	unchanged: "No file changes",
-	overview: "Overview",
-	board: "Board",
-	members: "Members",
-	graph: "Graph",
-	live: "Live",
-	paused: "Paused",
-	pausing: "Pausing",
-	finished: "Finished",
-	working: "Working",
-	done: "Done",
-	waiting: "Waiting",
-	blocked: "Blocked",
-	failed: "Failed",
-	stopped: "Stopped",
-	goal: "Goal",
-	tasks: "Tasks",
-	tasksDone: "tasks done",
-	threads: "Threads",
-	search: "Search",
-	noMatches: "No matches",
-	all: "All",
-	new: "New",
-	alert: "No update for 3 min",
-	pause: "Pause",
-	resume: "Resume",
-	placeholder: "Message the coordinator or @member",
-	send: "Send",
-	destination: "Send to channel",
-	empty: "Start a team with /swarm in the conversation.",
-	error: "Board unavailable",
-	loading: "Loading…",
-	coordinator: "Coordinator",
-	open: "Open conversation",
-	team: "The team",
-	messages: "posts",
-	latest: "Latest activity",
-	resumed: "Resumed",
-};
-const zh: typeof en = {
-	outcome: "结果",
-	risk: "风险",
-	decision: "待决定",
-	historyOnly: "已归档",
-	clone: "独立克隆",
-	launch: "打开 Swarm 面板",
-	inProgress: "Swarm 正在运行",
-	wrappingUp: "等待最终总结",
-	running: "运行中",
-	thinking: "思考中",
-	compacting: "正在压缩上下文",
-	active: "活跃",
-	standby: "待命",
-	moving: "进行中",
-	now: "当前",
-	remaining: "个任务组未完成",
-	thread: "个任务组未完成",
-	from: "所有发送人",
-	to: "所有接收人",
-	auto: "跟随",
-	filters: "筛选",
-	more: "展开",
-	less: "收起",
-	find: "搜索成员",
-	of: "/",
-	history: "协作历史",
-	worktrees: "Git 工作树",
-	preparing: "准备中",
-	ready: "独立开发",
-	merged: "已合入",
-	removed: "已清理",
-	inspect: "检查",
-	cleanup: "清理",
-	merge: "合并",
-	baseOnly: "基于 HEAD 创建，未复制本地改动",
-	retained: "已保留",
-	unchanged: "无文件变化",
-	overview: "概览",
-	board: "消息板",
-	members: "成员",
-	graph: "关系图",
-	live: "进行中",
-	paused: "已暂停",
-	pausing: "暂停中",
-	finished: "已结束",
-	working: "执行中",
-	done: "已完成",
-	waiting: "等待中",
-	blocked: "受阻",
-	failed: "失败",
-	stopped: "已停止",
-	goal: "目标",
-	tasks: "任务",
-	tasksDone: "项任务已完成",
-	threads: "任务组",
-	search: "搜索",
-	noMatches: "无匹配结果",
-	all: "全部",
-	new: "新消息",
-	alert: "已 3 分钟未更新",
-	pause: "暂停",
-	resume: "恢复",
-	placeholder: "发给协调者，或 @成员",
-	send: "发送",
-	destination: "发送到频道",
-	empty: "在对话中输入 /swarm 启动协作。",
-	error: "无法读取协作看板",
-	loading: "加载中…",
-	coordinator: "协调者",
-	open: "打开对话",
-	team: "团队",
-	messages: "条消息",
-	latest: "最新动态",
-	resumed: "已恢复",
-};
-function useWords() {
-	return useMessages(messages).locale?.startsWith("zh") ? zh : en;
-}
 const tabs = ["overview", "board", "members", "graph"] as const;
 type Tab = (typeof tabs)[number];
 const read = ["board"] as const;
-const roster = ["main", "conversations"] as const;
+const roster = ["conversations"] as const;
+const recorded = [] as const;
 
 // A name is only a cheap hint. Never hide a regular subagent or open a board solely because of its name.
 export function SwarmRoster({ session, rows, open, BuiltIn }: RosterProps) {
@@ -236,7 +82,7 @@ function RunStatus({ session, id }: { session: SessionId; id: number }) {
 	const status = runStatus(b);
 	const moving = status === "inProgress" || status === "wrappingUp";
 	return (
-		<output className={css.runStatus} data-swarm-status={b.phase} data-animated={moving || undefined}>
+		<output className={css.runStatus} data-swarm-status={b.phase}>
 			<Bee size={21} flying={moving} sleeping={!moving} />
 			<span>{w[status]}</span>
 		</output>
@@ -328,6 +174,8 @@ export function SwarmPaneView({ session, route }: SidePartProps<number | undefin
 		);
 	const { send, stop, configure } = held.can;
 	const id = b.id;
+	const toggle = b.phase === "live" && stop ? stop.pause : b.phase === "paused" && send ? send.resume : undefined;
+	const label = b.phase === "live" ? words.pause : words.resume;
 	return (
 		<div className={css.root} data-fill-pane="" data-swarm={b.phase}>
 			<header>
@@ -355,29 +203,17 @@ export function SwarmPaneView({ session, route }: SidePartProps<number | undefin
 							{b.title}
 						</strong>
 					)}
-					{b.phase === "live" && stop ? (
+					{toggle ? (
 						<button
 							type="button"
 							className={css.state}
 							data-state={b.phase}
-							title={words.pause}
-							aria-label={words.pause}
+							title={label}
+							aria-label={label}
 							disabled={busy}
-							onClick={() => run((ctx) => stop.pause({ id }, ctx))}
+							onClick={() => run((ctx) => toggle({ id }, ctx))}
 						>
-							{words.live}
-						</button>
-					) : b.phase === "paused" && send ? (
-						<button
-							type="button"
-							className={css.state}
-							data-state={b.phase}
-							title={words.resume}
-							aria-label={words.resume}
-							disabled={busy}
-							onClick={() => run((ctx) => send.resume({ id }, ctx))}
-						>
-							{words.paused}
+							{words[b.phase]}
 						</button>
 					) : (
 						<output className={css.state} data-state={b.phase}>
@@ -430,6 +266,14 @@ function WorktreeCard({ b, tree, control }: { b: Board; tree: Workspace; control
 	const disabled = member?.state === "working" || b.phase === "pausing";
 	const canClean = member?.state !== "waiting" && member?.state !== "blocked";
 	const canMerge = tree.head && tree.state === "ready" && (member?.state === "done" || member?.state === "stopped");
+	function action(name: "inspect" | "merge" | "cleanup") {
+		return (
+			<button type="button" data-tree-action={name} disabled={disabled} onClick={() => control?.(tree, name)}>
+				{w[name]}
+				{name === "merge" && ` → ${target}`}
+			</button>
+		);
+	}
 	return (
 		<details className={css.tree} data-worktree={tree.state}>
 			<summary title={tree.branch}>
@@ -454,34 +298,11 @@ function WorktreeCard({ b, tree, control }: { b: Board; tree: Workspace; control
 				{tree.error && <div className={css.error}>{tree.error}</div>}
 				{control && tree.state !== "removed" && (
 					<div className={css.actions}>
-						<button
-							type="button"
-							data-tree-action="inspect"
-							disabled={disabled}
-							onClick={() => control(tree, "inspect")}
-						>
-							{w.inspect}
-						</button>
-						{canMerge && (
-							<button
-								type="button"
-								data-tree-action="merge"
-								disabled={disabled}
-								onClick={() => control(tree, "merge")}
-							>
-								{w.merge} → {target}
-							</button>
-						)}
-						{canClean && (tree.state === "merged" || !member || tree.operation === "cleanup") && (
-							<button
-								type="button"
-								data-tree-action="cleanup"
-								disabled={disabled}
-								onClick={() => control(tree, "cleanup")}
-							>
-								{w.cleanup}
-							</button>
-						)}
+						{action("inspect")}
+						{canMerge && action("merge")}
+						{canClean &&
+							(tree.state === "merged" || !member || tree.operation === "cleanup") &&
+							action("cleanup")}
 					</div>
 				)}
 			</div>
@@ -519,39 +340,35 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 	const scroll = useRef<HTMLDivElement>(null);
 	const pinned = useRef(true);
 	const open = useOpenConversation();
-	const agent = useSessionAgent(session, roster);
-	const data = agent.kind === "ready" ? agent.held.data : undefined;
-	function describe(m: Member) {
-		const run = data?.conversations.rows.find((r) => r.conversation === m.conversation)?.run;
-		const step = b.phase === "live" && m.state === "working" && run?.kind === "busy" ? run.work?.step : undefined;
-		if (step) return step.kind === "tools" ? step.names.join(" · ") || w.working : w[step.kind];
-		return activity(b, m);
-	}
-	const main = data?.conversations.rows.find((row) => row.conversation === data.main);
-	const channels = channelNames(b);
+	const channels = tab === "board" && (draft || filters) ? channelNames(b) : [];
 	const [query, search] = useState("");
 	const q = query.trim().toLowerCase();
 	const [focused, focus] = useState(0);
 	const matches = (...parts: string[]) => !q || parts.join(" ").toLowerCase().includes(q);
 
-	const matchesMember = (m: Member) =>
-		matches(`@${m.name}`, m.task, m.role, m.title ?? "", "#main", ...subscriptions(m).map((s) => `#${s.channel}`));
 	const authorCounts = new Map<string, number>();
+	const targets = new Set<string>();
 	if (tab === "board" && filters)
-		for (const post of b.posts) authorCounts.set(post.agent, (authorCounts.get(post.agent) ?? 0) + 1);
+		for (const post of b.posts) {
+			authorCounts.set(post.agent, (authorCounts.get(post.agent) ?? 0) + 1);
+			for (const target of post.targets) targets.add(target);
+		}
 	const unfiltered = !channel && !from && !to && !q;
 	const unread = b.posts.length - seen;
 	const posts =
 		tab !== "board"
 			? []
-			: b.posts.filter(
-					(p) =>
-						(!channel || p.channel === channel) &&
-						(!from || p.agent === from) &&
-						(!to || p.targets.includes(to)) &&
-						matches(p.text, `@${p.agent}`, `#${p.seq}`, `#${p.channel}`, ...p.targets.map((t) => `@${t}`)),
-				);
-	const firstNew = divider > 0 ? posts.find((p) => p.seq > divider)?.seq : undefined;
+			: unfiltered
+				? b.posts
+				: b.posts.filter(
+						(p) =>
+							(!channel || p.channel === channel) &&
+							(!from || p.agent === from) &&
+							(!to || p.targets.includes(to)) &&
+							(!q ||
+								matches(p.text, `@${p.agent}`, `#${p.seq}`, `#${p.channel}`, ...p.targets.map((t) => `@${t}`))),
+					);
+	const firstNew = divider > 0 ? (unfiltered ? divider + 1 : posts.find((p) => p.seq > divider)?.seq) : undefined;
 	function jump(seq: number) {
 		if (seq < 1 || seq > b.posts.length) return;
 		search("");
@@ -640,7 +457,7 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 				<div className={css.filters}>
 					<select aria-label={w.to} value={to} onChange={(e) => setTo(e.target.value)}>
 						<option value="">{w.to}</option>
-						{[...new Set(b.posts.flatMap((p) => p.targets))].map((n) => (
+						{[...targets].map((n) => (
 							<option value={n} key={n}>
 								@{n}
 							</option>
@@ -699,15 +516,26 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 					if (pinned.current && unfiltered && unread > 0) mark(b.posts.length);
 				}}
 			>
-				{tab === "overview" && (
-					<Overview
+				{(tab === "overview" || tab === "members") && (
+					<RosterViews
+						tab={tab}
+						session={session}
+						b={b}
+						open={open}
+						control={control}
+						matches={matches}
 						jump={(seq) => {
 							go("board");
 							jump(seq);
 						}}
-						describe={describe}
-						b={b}
-						open={open}
+						message={
+							send &&
+							((m) => {
+								setDraft({ text: `@${m.name} `, channel: m.channel });
+								go("board", m.channel);
+								requestAnimationFrame(() => scroll.current?.parentElement?.querySelector("textarea")?.focus());
+							})
+						}
 					/>
 				)}
 				{tab === "board" && posts.length === 0 && <p>{w.noMatches}</p>}
@@ -718,69 +546,6 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 							<Message p={p} jump={jump} />
 						</div>
 					))}
-				{tab === "members" && (
-					<>
-						{matches("@coordinator", w.coordinator, b.goal) && (
-							<div className={css.lead}>
-								<MemberRow b={b} model={main?.model?.model} />
-							</div>
-						)}
-						{[true, false].map((active) => {
-							const workers = b.members
-								.filter((m) => matchesMember(m) && (m.state === "working" && b.phase === "live") === active)
-								.sort((a, c) => c.last - a.last);
-							if (!workers.length) return null;
-							return (
-								<section key={String(active)}>
-									<div className={css.label}>
-										{active ? w.active : w.standby} {workers.length}
-									</div>
-									{workers.map((m) => {
-										const row = data?.conversations.rows.find((r) => r.conversation === m.conversation);
-										const tree = b.worktrees?.find((t) => t.name === m.name);
-										return (
-											<div key={m.conversation} className={css.person}>
-												<MemberRow
-													b={b}
-													member={m}
-													current={describe(m)}
-													model={row?.model?.model ?? main?.model?.model}
-													open={row ? open : undefined}
-												/>
-												{tree && <WorktreeCard b={b} tree={tree} control={control} />}
-												{send && canMessage(b, m) && row && (
-													<button
-														type="button"
-														title={`${w.send} @${m.name}`}
-														data-message-member={m.name}
-														className={css.mention}
-														onClick={() => {
-															setDraft({ text: `@${m.name} `, channel: m.channel });
-															go("board", m.channel);
-															requestAnimationFrame(() =>
-																scroll.current?.parentElement?.querySelector("textarea")?.focus(),
-															);
-														}}
-													>
-														@
-													</button>
-												)}
-											</div>
-										);
-									})}
-								</section>
-							);
-						})}
-						{b.worktrees
-							?.filter((t) => !b.members.some((m) => m.name === t.name) && matches(t.name))
-							.map((tree) => (
-								<WorktreeCard key={tree.branch} b={b} tree={tree} control={control} />
-							))}
-						{q && !matches("@coordinator", w.coordinator, b.goal) && !b.members.some(matchesMember) && (
-							<p>{w.noMatches}</p>
-						)}
-					</>
-				)}
 				{tab === "graph" && Graph && <Graph board={b} open={open} Bee={Bee} Message={Message} />}
 			</div>
 			{tab === "board" && send && draft !== undefined && (
@@ -837,6 +602,107 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 }
 
 type Open = ReturnType<typeof useOpenConversation>;
+// Only the members tab and live progress need conversation updates. Keep the overview mounted across phase changes.
+function RosterViews({
+	session,
+	tab,
+	b,
+	open,
+	control,
+	matches,
+	jump,
+	message,
+}: Pick<ViewsProps, "session" | "b" | "control"> & {
+	tab: "overview" | "members";
+	open: Open;
+	matches: (...parts: string[]) => boolean;
+	jump: (seq: number) => void;
+	message: ((m: Member) => void) | undefined;
+}) {
+	const w = useWords();
+	const fields: readonly "conversations"[] = tab === "members" || b.phase === "live" ? roster : recorded;
+	const agent = useSessionAgent(session, fields);
+	const data = agent.kind === "ready" ? agent.held.data : undefined;
+	// One activity index per post list, shared by task, thread, team and roster rows.
+	const latest = useMemo(() => {
+		const posts = new Map<string, Post>();
+		for (const p of b.posts) if (p.kind !== "assignment") posts.set(p.agent, p);
+		return posts;
+	}, [b.posts]);
+	const rows = new Map(data?.conversations?.rows.map((r) => [r.conversation, r]));
+	// The board records conversation ids, not the model choices at completion.
+	const coordinatorModel = b.phase === "finished" ? undefined : rows.get(b.coordinator)?.model?.model;
+	function describe(m: Member, live = true) {
+		const run = rows.get(m.conversation)?.run;
+		const step =
+			live && b.phase === "live" && m.state === "working" && run?.kind === "busy" ? run.work?.step : undefined;
+		if (step) return step.kind === "tools" ? step.names.join(" · ") || w.working : w[step.kind];
+		const post = latest.get(m.name);
+		return post && post.seq >= m.cursor ? post.text : (b.posts[m.cursor - 1]?.text ?? m.task);
+	}
+	if (tab === "overview")
+		return <Overview jump={jump} describe={describe} lead={latest.get("coordinator")} b={b} open={open} />;
+	const lead = matches("@coordinator", w.coordinator, b.goal);
+	const workers = b.members
+		.filter((m) =>
+			matches(`@${m.name}`, m.task, m.role, m.title ?? "", "#main", ...subscriptions(m).map((s) => `#${s.channel}`)),
+		)
+		.sort((a, c) => c.last - a.last);
+	const groups = Map.groupBy(workers, (m) => m.state === "working" && b.phase === "live");
+	const orphans = b.worktrees?.filter((t) => !b.members.some((m) => m.name === t.name) && matches(t.name)) ?? [];
+	return (
+		<>
+			{lead && (
+				<div className={css.lead}>
+					<MemberRow b={b} post={latest.get("coordinator")} model={coordinatorModel} />
+				</div>
+			)}
+			{[true, false].map((active) => {
+				const workers = groups.get(active);
+				if (!workers) return null;
+				return (
+					<section key={String(active)}>
+						<div className={css.label}>
+							{active ? w.active : w.standby} {workers.length}
+						</div>
+						{workers.map((m) => {
+							const row = rows.get(m.conversation);
+							const tree = b.worktrees?.find((t) => t.name === m.name);
+							return (
+								<div key={m.conversation} className={css.person}>
+									<MemberRow
+										b={b}
+										member={m}
+										post={latest.get(m.name)}
+										current={describe(m)}
+										model={b.phase === "finished" ? undefined : (row?.model?.model ?? coordinatorModel)}
+										open={row ? open : undefined}
+									/>
+									{tree && <WorktreeCard b={b} tree={tree} control={control} />}
+									{message && canMessage(b, m) && row && (
+										<button
+											type="button"
+											title={`${w.send} @${m.name}`}
+											data-message-member={m.name}
+											className={css.mention}
+											onClick={() => message(m)}
+										>
+											@
+										</button>
+									)}
+								</div>
+							);
+						})}
+					</section>
+				);
+			})}
+			{orphans.map((tree) => (
+				<WorktreeCard key={tree.branch} b={b} tree={tree} control={control} />
+			))}
+			{!lead && !groups.size && !orphans.length && <p>{w.noMatches}</p>}
+		</>
+	);
+}
 function MemberLine({ m, open, phase }: { m: Member; open: Open; phase: Board["phase"] }) {
 	const w = useWords();
 	const state = displayState(phase, m.state);
@@ -866,7 +732,6 @@ function Avatar({
 	return (
 		<span
 			className={css.avatar}
-			data-queen={name === "coordinator"}
 			data-active={active}
 			style={{ color: honey(name), width: size, height: size === 49 ? size : Math.round(size * 0.9) }}
 		>
@@ -874,26 +739,23 @@ function Avatar({
 		</span>
 	);
 }
-function activity(b: Board, m: Member) {
-	const post = b.posts.findLast((p) => p.agent === m.name && p.seq >= m.cursor);
-	return post?.text ?? b.posts[m.cursor - 1]?.text ?? m.task;
-}
 function MemberRow({
 	b,
 	member: m,
+	post,
 	current,
 	model,
 	open,
 }: {
 	b: Board;
 	member?: Member;
+	post: Post | undefined;
 	current?: string;
 	model: string | undefined;
 	open?: Open;
 }) {
 	const w = useWords();
 	const name = m?.name ?? "coordinator";
-	const post = b.posts.findLast((p) => p.agent === name && p.kind !== "assignment");
 	const state = m && displayState(b.phase, m.state);
 	const active = state === "working";
 	const body = current ?? post?.text ?? b.goal;
@@ -927,6 +789,7 @@ function MemberRow({
 		</button>
 	);
 }
+const postTime = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hour12: false });
 function Message({ p, jump }: { p: Post; jump?: (seq: number) => void }) {
 	const w = useWords();
 	const text =
@@ -953,8 +816,7 @@ function Message({ p, jump }: { p: Post; jump?: (seq: number) => void }) {
 						</span>
 					)}
 					<small className={css.meta}>
-						#{p.seq} ·{" "}
-						{new Date(p.time).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}
+						#{p.seq} · {postTime.format(p.time)}
 					</small>
 				</div>
 				<div className={css.content} data-fold={long && !expanded}>
@@ -999,13 +861,7 @@ function TaskLine({ m, b, open, body }: { m: Member; b: Board; open: Open; body:
 			title={m.task}
 			onClick={() => open?.(m.conversation)}
 		>
-			{m.state === "done" ? (
-				<span className={css.tick}>✓</span>
-			) : state === "working" ? (
-				<span className={css.spinner} />
-			) : (
-				<span className={css.state} data-state={state} />
-			)}
+			{m.state === "done" ? <span className={css.tick}>✓</span> : <span className={css.state} data-state={state} />}
 			<span className={css.column}>
 				<strong className={css.excerpt}>{title}</strong>
 				<small className={css.clip}>{status && status !== title ? status : w[state]}</small>
@@ -1021,16 +877,19 @@ type OverviewContent = {
 	jump: (seq: number) => void;
 	b: Board;
 	open: Open;
-	describe: (member: Member) => string;
+	describe: (member: Member, live?: boolean) => string;
+	lead: Post | undefined;
 };
 function Overview(props: OverviewContent) {
 	const Custom = useComponent(SwarmOverview);
 	const render = (layout?: Layout) => <Sections {...props} layout={layout} />;
 	return Custom ? <Custom layout={props.b.layout} render={render} /> : render(props.b.layout);
 }
-function Sections({ b, open, describe, jump, layout }: OverviewContent & { layout: Layout | undefined }) {
+function Sections({ b, open, describe, jump, layout, lead }: OverviewContent & { layout: Layout | undefined }) {
 	const w = useWords();
-	const [filter, choose] = useState("");
+	const [selected, choose] = useState("");
+	const order = layout?.sections ?? (["summary", "progress", "threads", "team"] as const);
+	const filter = order.includes("team") ? selected : "";
 	const highlights = b.highlights;
 	const fields = (layout?.fields ?? (["result", "risk", "decision"] as const)).filter((key) => highlights?.[key]);
 	if (!b.members.length) {
@@ -1043,22 +902,26 @@ function Sections({ b, open, describe, jump, layout }: OverviewContent & { layou
 			<p>{b.phase === "finished" ? w.empty : w.loading}</p>
 		);
 	}
-	const workers = b.members.filter((m) => !filter || m.name === filter);
+	const workers = filter ? b.members.filter((m) => m.name === filter) : b.members;
 	const done = workers.filter((m) => m.state === "done").length;
 	const paused = b.phase !== "live";
 	const running = paused ? [] : workers.filter((m) => m.state === "working");
-	const groups = threads(workers, w.tasks, b.phase).sort(
-		(a, c) => Number(!!c.running) - Number(!!a.running) || Number(a.state === "done") - Number(c.state === "done"),
-	);
+	const groups =
+		order.includes("threads") || order.includes("progress")
+			? threads(workers, w.tasks, b.phase).sort(
+					(a, c) =>
+						Number(!!c.running) - Number(!!a.running) || Number(a.state === "done") - Number(c.state === "done"),
+				)
+			: [];
 	// A lone channel slug adds no context to the expandable task summary.
 	const showGroups = groups.length > 1 || workers.some((m) => m.thread?.trim() || m.description?.trim());
 	const remaining = groups.filter((g) => g.state !== "done").length;
-	const ordered = b.members.toSorted(
-		(a, c) => Number(c.state === "working") - Number(a.state === "working") || c.last - a.last,
-	);
-	const lead = b.posts.findLast((p) => p.agent === "coordinator" && p.kind !== "assignment");
+	const ordered = order.includes("team")
+		? b.members.toSorted((a, c) => Number(c.state === "working") - Number(a.state === "working") || c.last - a.last)
+		: [];
+	// Custom layouts omit entire sections. Build their rows only when requested.
 	const blocks = {
-		summary: (
+		summary: () => (
 			<>
 				{(b.title !== b.goal || (layout?.sections.length === 1 && !fields.length)) && (
 					<section className={css.goal}>
@@ -1083,7 +946,7 @@ function Sections({ b, open, describe, jump, layout }: OverviewContent & { layou
 				)}
 			</>
 		),
-		progress: (
+		progress: () => (
 			<>
 				{running.length > 0 && (
 					<section className={css.running}>
@@ -1127,12 +990,12 @@ function Sections({ b, open, describe, jump, layout }: OverviewContent & { layou
 				</details>
 			</>
 		),
-		threads: (
+		threads: () => (
 			<>
 				{showGroups && <h3 data-swarm-threads="">{w.threads}</h3>}
 				{showGroups &&
-					groups.map(({ room, team, done: n, state, title, description, running: current }) => (
-						<details key={room} className={css.thread} data-state={state}>
+					groups.map(({ key, team, done: n, state, title, description, running: current }) => (
+						<details key={key} className={css.thread} data-state={state}>
 							<summary>
 								<span className={css.line}>
 									<span className={css.state} data-state={state} />
@@ -1156,14 +1019,14 @@ function Sections({ b, open, describe, jump, layout }: OverviewContent & { layou
 								<div key={m.name} className={css.task}>
 									<MemberLine m={m} open={open} phase={b.phase} />
 									<p>{m.task}</p>
-									{activity(b, m) !== m.task && <p>{activity(b, m)}</p>}
+									{describe(m, false) !== m.task && <p>{describe(m, false)}</p>}
 								</div>
 							))}
 						</details>
 					))}
 			</>
 		),
-		team: (
+		team: () => (
 			<>
 				<h3>{w.team}</h3>
 				<div className={css.queen}>
@@ -1191,7 +1054,7 @@ function Sections({ b, open, describe, jump, layout }: OverviewContent & { layou
 								key={m.name}
 								type="button"
 								data-worker={m.name}
-								title={`@${m.name} · ${activity(b, m)}`}
+								title={`@${m.name} · ${describe(m, false)}`}
 								onClick={() => choose(m.name === filter ? "" : m.name)}
 								aria-pressed={m.name === filter}
 							>
@@ -1204,7 +1067,6 @@ function Sections({ b, open, describe, jump, layout }: OverviewContent & { layou
 			</>
 		),
 	};
-	const order = layout?.sections ?? (["summary", "progress", "threads", "team"] as const);
 	const visible = order.length === 1 && order[0] === "threads" && !showGroups ? ["progress" as const] : order;
 	return (
 		<>
@@ -1218,7 +1080,7 @@ function Sections({ b, open, describe, jump, layout }: OverviewContent & { layou
 
 			{visible.map((section) => (
 				<div key={section} data-overview-section={section} data-compact={layout?.compact || undefined}>
-					{blocks[section]}
+					{blocks[section]()}
 				</div>
 			))}
 			{layout?.focus && <p>{layout.focus}</p>}

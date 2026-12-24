@@ -63,8 +63,18 @@ for (const scheme of ["dark", "light"] as const)
 							description: "Check the desktop build, packaging and upgrade path.",
 							task: "Review the desktop build and check the signed application.",
 						},
-						{ name: "packaging", role: "Reviewer", task: "Verify the installer and release artifacts." },
-						{ name: "migration", role: "Analyst", task: "Check the data migration plan for existing users." },
+						{
+							name: "packaging",
+							role: "Reviewer",
+							thread: "Release checks",
+							task: "Verify the installer and release artifacts.",
+						},
+						{
+							name: "migration",
+							role: "Analyst",
+							thread: "Data migration",
+							task: "Check the data migration plan for existing users.",
+						},
 						{
 							name: "verify",
 							role: "Verifier",
@@ -119,6 +129,12 @@ for (const scheme of ["dark", "light"] as const)
 				assert.equal(await browser.evaluate('document.querySelectorAll("[data-swarm-brief] li").length'), 4);
 				assert.match(await browser.text("[data-swarm-brief]"), /Review the desktop build/);
 				assert.equal(await browser.evaluate('document.querySelectorAll("[data-swarm-threads]").length'), 1);
+				assert.deepEqual(
+					await browser.evaluate(
+						`Array.from(document.querySelectorAll('[data-swarm-threads] ~ details > summary strong'), el=>el.textContent).sort()`,
+					),
+					["Data migration", "Independent verification", "Release checks"],
+				);
 				await browser.wait(
 					'Array.from(document.querySelectorAll("[data-transcript-answer]")).some(el=>el.textContent.includes("Reports received."))',
 				);
@@ -175,6 +191,9 @@ for (const scheme of ["dark", "light"] as const)
 					await browser.wait(`document.querySelector('[data-swarm-view="${tab}"]')!==null`);
 					if (tab === "members") await browser.screenshot(`${SHOTS}/swarm-members-${scheme}.png`);
 					if (tab === "graph" && remove) {
+						const cells =
+							'document.querySelectorAll("[data-swarm] svg[aria-label=Hive] polygon:not([data-progress])").length';
+						await browser.wait(`${cells}===4`);
 						await browser.screenshot(`${SHOTS}/swarm-hive-${scheme}.png`);
 						await browser.click('[data-swarm] button[title="Zoom in"]');
 						await browser.wait(
@@ -185,6 +204,16 @@ for (const scheme of ["dark", "light"] as const)
 						await browser.screenshot(`${SHOTS}/swarm-mentions-${scheme}.png`);
 						await browser.click("[data-replay]");
 						await browser.wait('document.querySelector("[data-swarm] input[type=range]").value==="0"');
+						await browser.click('[data-swarm] button[title="Next post"]');
+						await browser.wait('document.querySelectorAll("[data-swarm] svg foreignObject").length===2');
+						await browser.click('[data-swarm] button[title="Previous post"]');
+						await browser.wait('document.querySelectorAll("[data-swarm] svg foreignObject").length===1');
+						await browser.click("[data-hive]");
+						await browser.wait(`${cells}===1`);
+						await browser.click("[data-swarm] input[type=range] + button");
+						await browser.wait(`${cells}===4`);
+						await browser.click('[data-swarm] button[title="Jump to start"]');
+						await browser.wait(`${cells}===1`);
 						await remove();
 						await browser.wait('document.querySelector("[data-swarm=live] [data-swarm-view=overview]")!==null');
 					}
@@ -365,6 +394,11 @@ it("a Swarm link reopens the archived run without replacing the current board", 
 			'document.querySelector("[data-swarm=finished] header option:checked")?.textContent==="First review"',
 		);
 		await browser.wait('document.querySelector("[data-highlights]")?.textContent.includes("First review finished.")');
+		assert.match(await browser.text("[data-swarm-view]"), /Evidence first/);
+		assert.equal(
+			await browser.evaluate('document.querySelectorAll("[data-overview-section][data-compact]").length'),
+			2,
+		);
 		assert.deepEqual(
 			await browser.evaluate(
 				'Array.from(document.querySelectorAll("[data-overview-section]"),e=>e.dataset.overviewSection)',
@@ -375,6 +409,9 @@ it("a Swarm link reopens the archived run without replacing the current board", 
 		await browser.wait('document.querySelector("[data-reset-default]")!==null');
 		await browser.click("[data-highlights] button");
 		await browser.wait('document.querySelector("[data-focused=true] [data-swarm-seq]")!==null');
+		await browser.click("[data-swarm-tab=members]");
+		await browser.wait('document.querySelector("[data-swarm-view=members]")?.textContent.includes("@audit")');
+		assert.doesNotMatch(await browser.text("[data-swarm-view=members]"), /faux-1/);
 		await browser.click('[data-swarm-open="2"]');
 		await browser.wait(
 			'document.querySelector("[data-swarm=live] header option:checked")?.textContent==="Second review"',
@@ -389,6 +426,8 @@ it("a Swarm link reopens the archived run without replacing the current board", 
 		);
 		await browser.click("[data-reset-default]");
 		await browser.wait('document.querySelectorAll("[data-overview-section]").length===4');
+		await browser.click("[data-swarm-tab=members]");
+		await browser.wait('document.querySelector("[data-swarm-view=members]")?.textContent.includes("faux-1")');
 		// Even a matching name does not make an ordinary subagent part of an archived team.
 		await server.host.root(async (ctx) => {
 			const writer = await ctx.get(TranscriptAnswer, { session: w.deployFix });

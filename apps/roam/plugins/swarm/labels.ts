@@ -1,4 +1,5 @@
-// The session side tab label, shared across languages.
+// Swarm pane labels in the current workspace language.
+import { useMessages } from "@earendil-works/pi-roam/v1/web";
 
 import { swarmPlugin } from "./plugin.ts";
 
@@ -13,3 +14,88 @@ export const messages = swarmPlugin.messages({
 	ja: title,
 	ko: title,
 });
+
+// Keep both translations at the same key. Resolve them once, outside the render path.
+function labels(pair: (english: string, chinese: string) => string) {
+	return {
+		outcome: pair("Outcome", "结果"),
+		risk: pair("Risk", "风险"),
+		decision: pair("Decision needed", "待决定"),
+		historyOnly: pair("Archived", "已归档"),
+		clone: pair("Independent clone", "独立克隆"),
+		launch: pair("Open the Swarm UI", "打开 Swarm 面板"),
+		inProgress: pair("Swarm is running", "Swarm 正在运行"),
+		wrappingUp: pair("Waiting for the final summary", "等待最终总结"),
+		running: pair("Running", "运行中"),
+		thinking: pair("Thinking", "思考中"),
+		compacting: pair("Compacting context", "正在压缩上下文"),
+		active: pair("Active", "活跃"),
+		standby: pair("Standing by", "待命"),
+		moving: pair("Moving", "进行中"),
+		now: pair("Now", "当前"),
+		remaining: pair("threads open", "个任务组未完成"),
+		thread: pair("thread open", "个任务组未完成"),
+		from: pair("From anyone", "所有发送人"),
+		to: pair("To anyone", "所有接收人"),
+		auto: pair("Follow", "跟随"),
+		filters: pair("Filters", "筛选"),
+		more: pair("Show more", "展开"),
+		less: pair("Show less", "收起"),
+		find: pair("Search members", "搜索成员"),
+		of: pair("of", "/"),
+		history: pair("Swarm history", "协作历史"),
+		worktrees: pair("Git worktrees", "Git 工作树"),
+		preparing: pair("Preparing", "准备中"),
+		ready: pair("Isolated", "独立开发"),
+		merged: pair("Integrated", "已合入"),
+		removed: pair("Cleaned", "已清理"),
+		inspect: pair("Inspect", "检查"),
+		cleanup: pair("Clean up", "清理"),
+		merge: pair("Merge", "合并"),
+		baseOnly: pair("Started at HEAD without local changes", "基于 HEAD 创建，未复制本地改动"),
+		retained: pair("Retained", "已保留"),
+		unchanged: pair("No file changes", "无文件变化"),
+		overview: pair("Overview", "概览"),
+		board: pair("Board", "消息板"),
+		members: pair("Members", "成员"),
+		graph: pair("Graph", "关系图"),
+		live: pair("Live", "进行中"),
+		paused: pair("Paused", "已暂停"),
+		pausing: pair("Pausing", "暂停中"),
+		finished: pair("Finished", "已结束"),
+		working: pair("Working", "执行中"),
+		done: pair("Done", "已完成"),
+		waiting: pair("Waiting", "等待中"),
+		blocked: pair("Blocked", "受阻"),
+		failed: pair("Failed", "失败"),
+		stopped: pair("Stopped", "已停止"),
+		goal: pair("Goal", "目标"),
+		tasks: pair("Tasks", "任务"),
+		tasksDone: pair("tasks done", "项任务已完成"),
+		threads: pair("Threads", "任务组"),
+		search: pair("Search", "搜索"),
+		noMatches: pair("No matches", "无匹配结果"),
+		all: pair("All", "全部"),
+		new: pair("New", "新消息"),
+		alert: pair("No update for 3 min", "已 3 分钟未更新"),
+		pause: pair("Pause", "暂停"),
+		resume: pair("Resume", "恢复"),
+		placeholder: pair("Message the coordinator or @member", "发给协调者，或 @成员"),
+		send: pair("Send", "发送"),
+		destination: pair("Send to channel", "发送到频道"),
+		empty: pair("Start a team with /swarm in the conversation.", "在对话中输入 /swarm 启动协作。"),
+		error: pair("Board unavailable", "无法读取协作看板"),
+		loading: pair("Loading…", "加载中…"),
+		coordinator: pair("Coordinator", "协调者"),
+		open: pair("Open conversation", "打开对话"),
+		team: pair("The team", "团队"),
+		messages: pair("posts", "条消息"),
+		latest: pair("Latest activity", "最新动态"),
+		resumed: pair("Resumed", "已恢复"),
+	};
+}
+const en = labels((english) => english);
+const zh = labels((_, chinese) => chinese);
+export function useWords() {
+	return useMessages(messages).locale?.startsWith("zh") ? zh : en;
+}

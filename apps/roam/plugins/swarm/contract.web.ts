@@ -32,15 +32,15 @@ export type OverviewProps = { layout: Layout | undefined; render: (layout?: Layo
 export const SwarmOverview = swarm.component<OverviewProps>("overview");
 
 export function threads(workers: Member[], tasks: string, phase: Board["phase"] = "live") {
-	return Array.from(
-		Map.groupBy(workers, (m) => m.channel),
-		([room, team]) => {
-			const done = team.filter((m) => m.state === "done").length;
-			const running = team.find((m) => m.state === "working");
-			const state = running?.state ?? team.find((m) => m.state !== "done")?.state ?? "done";
-			const title = team.find((m) => m.thread)?.thread ?? (room === "main" ? tasks : room.replaceAll("-", " "));
-			const description = team.find((m) => m.description)?.description;
-			return { room, team, done, running, state: displayState(phase, state), title, description };
-		},
-	);
+	// A channel controls delivery. Multiple outcomes can share its audience without new subscriptions.
+	const groups = Map.groupBy(workers, (m) => `${m.channel}:${m.thread?.trim() ?? ""}`);
+	return Array.from(groups, ([key, team]) => {
+		const { channel: room, thread } = team[0]!;
+		const running = team.find((m) => m.state === "working");
+		const state = running?.state ?? team.find((m) => m.state !== "done")?.state ?? "done";
+		const done = team.reduce((n, m) => n + Number(m.state === "done"), 0);
+		const title = thread?.trim() || (room === "main" ? tasks : room.replaceAll("-", " "));
+		const description = team.find((m) => m.description)?.description;
+		return { key, room, team, done, running, state: displayState(phase, state), title, description };
+	});
 }

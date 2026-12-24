@@ -10,7 +10,7 @@ import {
 	SwarmOverview,
 	threads,
 } from "@earendil-works/pi-roam/v1/web/swarm";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import css from "./board.module.css";
 import { panelPlugin } from "./plugin.ts";
 
@@ -134,17 +134,21 @@ function Graph({ b, open, Bee }: { b: Board } & Nodes) {
 			y: height / 2 + (Math.floor(i / 2) - (Math.floor((b.members.length + 1 - (i % 2)) / 2) - 1) / 2) * gap,
 		})),
 	];
+	const named = new Map(nodes.map((node) => [node.name, { ...node, sent: 0 }]));
 	const edges = new Map<string, { a: (typeof nodes)[number]; b: (typeof nodes)[number]; count: number }>();
-	for (const post of b.posts)
+	for (const post of b.posts) {
+		const a = named.get(post.agent);
+		if (!a) continue;
+		a.sent++;
 		for (const target of post.targets) {
-			const a = nodes.find((p) => p.name === post.agent),
-				to = nodes.find((p) => p.name === target);
-			if (!a || !to) continue;
-			const key = [a.name, to.name].sort().join(":");
+			const to = named.get(target);
+			if (!to) continue;
+			const key = a.name < target ? `${a.name}:${target}` : `${target}:${a.name}`;
 			const edge = edges.get(key);
 			if (edge) edge.count++;
 			else edges.set(key, { a, b: to, count: 1 });
 		}
+	}
 	return (
 		<svg className={css.graph} viewBox={`0 0 464 ${height}`} aria-label={t("mentions")}>
 			<title>{t("mentions")}</title>
@@ -163,7 +167,7 @@ function Graph({ b, open, Bee }: { b: Board } & Nodes) {
 							type="button"
 							data-hot={last?.agent === name || last?.targets.includes(name)}
 							disabled={!m || !open}
-							title={`${name} · ${b.posts.filter((p) => p.agent === name).length} ${t("messages")}`}
+							title={`${name} · ${named.get(name)!.sent} ${t("messages")}`}
 							onClick={() => m && open?.(m.conversation)}
 						>
 							<Bee name={name} size={25} />
@@ -177,7 +181,7 @@ function Graph({ b, open, Bee }: { b: Board } & Nodes) {
 	);
 }
 
-// Flat-top hexagons, in staggered columns around the coordinator. A channel keeps its cell as its tasks finish.
+// Flat-top hexagons, in staggered columns around the coordinator. A thread keeps its cell as its tasks finish.
 function Hive({ members, posts, live, open, Bee }: { members: Member[]; posts: Post[]; live: boolean } & Nodes) {
 	const { t } = useMessages(messages);
 	const [zoom, scale] = useState(1);
@@ -223,16 +227,14 @@ function Hive({ members, posts, live, open, Bee }: { members: Member[]; posts: P
 	const positions = new Map(bees.map((bee) => [bee.m.name, { x: bee.x, y: bee.y }]));
 	positions.set("coordinator", { x: 0, y: -8 });
 	const routes = last ? last.targets.map((to) => ({ from: last.agent, to, waiting: false })) : [];
+	const pending = new Set(members.filter((m) => m.state !== "done").map((m) => m.name));
 	for (const m of members) {
 		if (m.state !== "waiting" && m.state !== "blocked") continue;
-		const message = posts.findLast((p) => p.agent === m.name);
-		const needs = m.dependencies?.filter((name) =>
-			members.some((peer) => peer.name === name && peer.state !== "done"),
-		);
-		for (const to of new Set(needs?.length ? needs : message?.targets))
-			routes.push({ from: m.name, to, waiting: true });
+		const needs = m.dependencies?.filter((name) => pending.has(name));
+		const targets = needs?.length ? needs : posts.findLast((p) => p.agent === m.name)?.targets;
+		for (const to of new Set(targets)) routes.push({ from: m.name, to, waiting: true });
 	}
-	const total = members.filter((m) => m.state === "done").length;
+	const total = members.length - pending.size;
 	function outline(count: number, all: number) {
 		const points = "-88,0 -44,-76 44,-76 88,0 44,76 -44,76";
 		return (
@@ -280,17 +282,17 @@ function Hive({ members, posts, live, open, Bee }: { members: Member[]; posts: P
 							{total} {t("of")} {members.length} {t("done")}
 						</text>
 					</g>
-					{cells.map(({ x, y, room, title, done, team }) => {
+					{cells.map(({ x, y, key, title, done, team }) => {
 						const chars = Array.from(title);
 						const limit = /[^\u0020-\u007e]/.test(title) ? 7 : 13;
 						const space = chars.slice(0, limit + 1).lastIndexOf(" ");
-						const cut = chars.length > limit && space >= 5 ? space : limit;
+						const cut = chars.length > limit && space > 0 ? space : limit;
 						const lines = [
 							chars.slice(0, cut).join(""),
 							chars.slice(cut, cut + limit).join("") + (chars.length > cut + limit ? "…" : ""),
 						].filter(Boolean);
 						return (
-							<g key={room} transform={`translate(${x} ${y})`}>
+							<g key={key} transform={`translate(${x} ${y})`}>
 								<title>{title}</title>
 								{outline(done, team.length)}
 								{lines.map((line, i) => (
@@ -373,7 +375,7 @@ function Replay({ board: b, open, Bee, Message }: GraphProps) {
 	const [even, pace] = useState(true);
 	const end = b.posts.length;
 	const index = Math.min(cursor ?? end, end);
-	const posts = b.posts.slice(0, index);
+	const posts = useMemo(() => (index === b.posts.length ? b.posts : b.posts.slice(0, index)), [b.posts, index]);
 	const last = posts.at(-1);
 	const gap = (b.posts[index]?.time ?? 0) - (last?.time ?? 0);
 	useEffect(() => {
@@ -390,18 +392,24 @@ function Replay({ board: b, open, Bee, Message }: GraphProps) {
 		play(false);
 		seek(value);
 	}
-	const members =
-		cursor === null
-			? b.members
-			: b.members.flatMap((m) => {
-					const task = posts.find((p) => p.kind === "assignment" && p.targets.includes(m.name));
-					if (!task) return [];
-					const recent = posts.findLast(
-						(p) =>
-							(p.agent === m.name && p.kind === "result") || (p.kind !== "alert" && p.targets.includes(m.name)),
-					);
-					return [{ ...m, channel: task.channel, state: recent?.state ?? ("working" as const) }];
-				});
+	const members = useMemo(() => {
+		if (cursor === null) return b.members;
+		// Reconstruct each member's first assignment and latest delivery in one pass over the visible prefix.
+		const assigned = new Map<string, string>();
+		const state = new Map<string, Member["state"]>();
+		for (const p of posts) {
+			if (p.kind === "alert") continue;
+			if (p.kind === "result") state.set(p.agent, p.state ?? "working");
+			for (const name of p.targets) {
+				if (p.kind === "assignment" && !assigned.has(name)) assigned.set(name, p.channel);
+				state.set(name, p.state ?? "working");
+			}
+		}
+		return b.members.flatMap((m) => {
+			const channel = assigned.get(m.name);
+			return channel === undefined ? [] : [{ ...m, channel, state: state.get(m.name)! }];
+		});
+	}, [b.members, cursor, posts]);
 	const seconds = Math.round(((last?.time ?? 0) - (posts[0]?.time ?? 0)) / 1000);
 	return (
 		<>
