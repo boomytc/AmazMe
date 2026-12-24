@@ -8,7 +8,7 @@ import { AgentExtensions, SubagentRuntime } from "@earendil-works/pi-roam/v1/wor
 import { swarmInstructions } from "./instructions.ts";
 import { swarmPlugin } from "./plugin.ts";
 import { monitorAt } from "./stalls.ts";
-import { type Board, SwarmResult } from "./swarm.ts";
+import { type Board, type Post, SwarmResult } from "./swarm.ts";
 import { currentMember, type Dispatch, recordResult, SwarmArchive, SwarmDoc } from "./swarm-doc.ts";
 import { deliverResult, monitor, serveSwarm } from "./swarm-runtime.ts";
 import { delegates, swarmTools, teamRun } from "./swarm-tools.ts";
@@ -38,8 +38,10 @@ export default defineFacet((host, self) => {
 						: (await tx.doc(SwarmArchive)).runs.find((r) => r.id === run);
 				if (!b || b.coordinator !== conversationKey(id)) return;
 				if (b.phase === "finished") {
+					const latest = new Map<string, Post>();
+					for (const p of b.posts) if (p.kind === "result") latest.set(p.agent, p);
 					const reports = b.members.flatMap((m) => {
-						const post = b.posts.findLast((p) => p.kind === "result" && p.agent === m.name);
+						const post = latest.get(m.name);
 						return post?.state === "done" && m.state === "done"
 							? [{ agent: m.name, seq: post.seq, text: post.text.slice(0, 1200) }]
 							: [];

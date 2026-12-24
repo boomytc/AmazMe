@@ -171,14 +171,11 @@ export function subscriptions(m: Member) {
 	return m.subscriptions ?? (m.channel === "main" ? [] : [{ channel: m.channel, since: 0 }]);
 }
 export function channelNames(b: Board) {
-	return [
-		...new Set([
-			"main",
-			...(b.rooms ?? []).map((r) => r.name),
-			...b.members.flatMap((m) => subscriptions(m).map((s) => s.channel)),
-			...b.posts.map((p) => p.channel),
-		]),
-	];
+	const names = new Set(["main"]);
+	for (const room of b.rooms ?? []) names.add(room.name);
+	for (const member of b.members) for (const sub of subscriptions(member)) names.add(sub.channel);
+	for (const post of b.posts) names.add(post.channel);
+	return [...names];
 }
 export function archived(b: Board, channel: string) {
 	return !!b.rooms?.some((r) => r.name === channel && r.archived);
@@ -213,19 +210,32 @@ export function targetsOf(text: string, board: Board): string[] {
 	return [...names];
 }
 
-export function visiblePosts(board: Board, agent: string, since: number, mentionsOnly = false, channel?: string) {
+// Positions are one-based sequence numbers. Skip the acknowledged prefix and stop at the requested page.
+export function visiblePosts(
+	board: Board,
+	agent: string,
+	since: number,
+	mentionsOnly = false,
+	channel?: string,
+	limit = Infinity,
+) {
 	const member = board.members.find((m) => m.name === agent);
 	const rooms = member ? subscriptions(member) : [];
-	return board.posts.filter(
-		(p) =>
-			p.seq > since &&
-			(!mentionsOnly || p.targets.includes(agent)) &&
-			(channel
+	const posts: Post[] = [];
+	for (let i = since; i < board.posts.length && posts.length < limit; i++) {
+		const p = board.posts[i]!;
+		const addressed = p.targets.includes(agent);
+		if (mentionsOnly && !addressed) continue;
+		if (
+			channel
 				? channel === "*" || channel === p.channel
-				: p.targets.includes(agent) ||
+				: addressed ||
 					agent === "coordinator" ||
 					p.channel === "main" ||
 					p.agent === agent ||
-					rooms.some((s) => s.channel === p.channel && s.since < p.seq)),
-	);
+					rooms.some((s) => s.channel === p.channel && s.since < p.seq)
+		)
+			posts.push(p);
+	}
+	return posts;
 }

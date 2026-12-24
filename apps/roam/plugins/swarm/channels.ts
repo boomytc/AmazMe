@@ -51,17 +51,18 @@ export function changeChannel(
 	if (who !== "coordinator" && ((args.name && args.name !== who) || (op !== "subscribe" && op !== "unsubscribe")))
 		throw invalid("args", "Only change your own subscriptions");
 	if (op && channel === "main") throw invalid("args", "Everyone belongs to main");
-	const existing = rooms(b).find((r) => r.name === channel);
+	const existing = b.rooms?.find((r) => r.name === channel);
+	const known = existing || channelNames(b).includes(channel);
 	if (op === "create") {
-		if (existing) throw invalid("args", "Channel already exists");
+		if (known) throw invalid("args", "Channel already exists");
 		b.rooms = [...(b.rooms ?? []), { name: channel, topic: args.topic?.trim() ?? "", creator: who, archived: false }];
 		return;
 	}
-	if (op && !existing) throw invalid("args", "Unknown channel");
+	if (op && !known) throw invalid("args", "Unknown channel");
 	if (op === "archive") {
 		b.rooms = [
 			...(b.rooms ?? []).filter((r) => r.name !== channel),
-			{ name: channel, topic: existing!.topic, creator: existing!.creator, archived: true },
+			{ name: channel, topic: existing?.topic ?? "", creator: existing?.creator ?? "coordinator", archived: true },
 		];
 		for (const m of b.members)
 			update(
@@ -97,7 +98,7 @@ export function readPage(
 	const since = args.since ?? 0;
 	if (since > b.posts.length) throw invalid("args", "Cursor is beyond the board head");
 	const mentions = args.mentions_only ?? wait;
-	const posts = visiblePosts(b, who, since, mentions, channel).slice(0, 100);
+	const posts = visiblePosts(b, who, since, mentions, channel, 100);
 	const next = posts.length === 100 ? posts.at(-1)!.seq : b.posts.length;
 	b.readers ??= [];
 	const readers = b.readers;

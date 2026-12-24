@@ -96,6 +96,17 @@ it("paginates by last delivered seq and restores mention versus any-post waits",
 	assert.throws(() => readPage(b, "a", { since: 999 }, true), /beyond/);
 });
 
+it("reads only the requested window even when the channel skips intervening posts", () => {
+	const b = fixture();
+	for (let i = 0; i < 202; i++) write(b, "a", "post", "message", i, i % 2 ? "qa" : "other");
+	// The prefix has been consumed. The final post is beyond the hundredth match.
+	for (const index of [0, 200]) Object.defineProperty(b.posts, index, { get: () => assert.fail("outside page") });
+	const page = readPage(b, "b", { since: 1, channel: "qa" }, false);
+	assert.equal(page.posts.length, 100);
+	assert.equal(page.next, 200);
+	assert.equal(page.head, 202);
+});
+
 it("diagnoses a dependency cycle and cites the orphaned post, retrying an unanswered handoff only once", () => {
 	const b = fixture();
 	write(b, "a", "[waiting] @b", "result", 1).state = "waiting";
@@ -109,6 +120,25 @@ it("diagnoses a dependency cycle and cites the orphaned post, retrying an unansw
 	assert.equal(diagnose(b, b.members).source?.seq, p.seq);
 	b.members[1]!.retry = 5;
 	assert.match(diagnose(b, b.members).reason!, /retry #5/);
+});
+
+it("distinguishes reading from answering and scans the board only once across idle members", () => {
+	const b = fixture();
+	const incoming = write(b, "coordinator", "@b check #1", "message", 1, "main", ["b"]);
+	readPage(b, "b", { since: 0 }, false);
+	assert.equal(diagnose(b, b.members).source?.seq, incoming.seq);
+	write(b, "b", "Acknowledged", "message", 2, "main", ["coordinator"]);
+	const posts = b.posts.slice();
+	let reads = 0;
+	for (const [i, p] of posts.entries())
+		Object.defineProperty(b.posts, i, {
+			get: () => {
+				reads++;
+				return p;
+			},
+		});
+	assert.equal(diagnose(b, b.members).retry, undefined);
+	assert.equal(reads, posts.length);
 });
 
 it("scales verification with the team, isolates authors and wakes a verifier only when all dependencies resolve", () => {

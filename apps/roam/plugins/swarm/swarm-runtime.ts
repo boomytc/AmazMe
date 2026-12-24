@@ -235,7 +235,8 @@ export async function monitor(team: AgentRuntime, ctx: Context, now = Date.now()
 		const idle: Member[] = [];
 		let working = false;
 		for (const member of b.members) {
-			if (!due(member)) {
+			// A member can post [blocked] while its run is still active.
+			if (!due(member) && member.state !== "blocked") {
 				if (member.state === "working") working = true;
 				continue;
 			}
@@ -243,7 +244,7 @@ export async function monitor(team: AgentRuntime, ctx: Context, now = Date.now()
 			if (live.run || live.compactions?.length) {
 				working = true;
 				if (member.notified) member.notified = false;
-			} else idle.push(member);
+			} else if (member.state !== "blocked") idle.push(member);
 		}
 		// A dependent may legitimately wait for a busy peer. Polling never changes the
 		// last message time used to order the team in the pane.
@@ -374,7 +375,7 @@ export async function waitForBoard(
 		b.id !== initial.id ||
 		b.phase !== "live" ||
 		!b.members.some((m) => m.state === "working" && m.name !== who) ||
-		visiblePosts(b, who, since, mentionsOnly).length > 0;
+		visiblePosts(b, who, since, mentionsOnly, undefined, 1).length > 0;
 	if (shouldWake(initial)) return;
 	const ready = Promise.withResolvers<void>();
 	const observation = await open.durable.observeDoc(

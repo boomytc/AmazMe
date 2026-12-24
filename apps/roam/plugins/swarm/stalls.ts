@@ -1,22 +1,35 @@
 // A quiet board alone does not prove a stall. The caller checks live runs in the same transaction.
 import { dependenciesDone } from "./coordination.ts";
-import { type Board, canMessage, type Member, targetsOf } from "./swarm.ts";
+import { type Board, canMessage, type Member, type Post, targetsOf } from "./swarm.ts";
 
 export function diagnose(b: Board, idle: Member[]) {
 	const reasons: string[] = [];
 	const edges = new Map<string, string[]>();
+	// A member reading a post does not prove it replied. Index actual posts and handoffs once.
+	const lastPost = new Map<string, Post>();
+	const pending = new Map<string, Post>();
+	const completed = new Map<string, Post>();
+	const read = b.readers?.find((r) => r.name === "coordinator")?.read ?? 0;
+	const orphans: number[] = [];
+	for (const p of b.posts) {
+		lastPost.set(p.agent, p);
+		if (p.kind === "result" && p.state === "done") completed.set(p.agent, p);
+		if (p.kind !== "message") continue;
+		if (p.seq > read && !p.targets.length && p.agent !== "coordinator") orphans.push(p.seq);
+		for (const target of p.targets) pending.set(target, p);
+	}
 	for (const m of idle) {
-		const last = b.posts.findLast((p) => p.agent === m.name);
-		const pending = b.posts.findLast(
-			(p) => p.kind === "message" && p.targets.includes(m.name) && p.seq > (last?.seq ?? 0),
-		);
+		const last = lastPost.get(m.name);
+		const mention = pending.get(m.name);
 		const waiting = last?.kind === "result" && last.state === "waiting" ? targetsOf(last.text, b) : [];
 		const needs = [...new Set([...(m.dependencies ?? []), ...waiting])].filter((name) => name !== m.name);
 		edges.set(m.name, needs);
-		const ready = b.posts.findLast(
-			(p) => p.kind === "result" && p.state === "done" && needs.includes(p.agent) && p.seq > m.cursor,
-		);
-		const missed = pending ?? (dependenciesDone(b, needs) ? ready : undefined);
+		let missed = mention && mention.seq > (last?.seq ?? 0) ? mention : undefined;
+		if (!missed && dependenciesDone(b, needs))
+			for (const name of needs) {
+				const post = completed.get(name);
+				if (post && post.seq > (missed?.seq ?? m.cursor)) missed = post;
+			}
 		if (missed && !m.retry && canMessage(b, m)) return { retry: m, source: missed };
 		const source = last?.seq ?? m.cursor;
 		reasons.push(
@@ -41,16 +54,12 @@ export function diagnose(b: Board, idle: Member[]) {
 			break;
 		}
 	}
-	const read = b.readers?.find((r) => r.name === "coordinator")?.read ?? 0;
-	const orphans = b.posts.filter(
-		(p) => p.seq > read && p.kind === "message" && !p.targets.length && p.agent !== "coordinator",
-	);
 	if (orphans.length)
 		reasons.push(
 			"Unaddressed: " +
 				orphans
 					.slice(-4)
-					.map((p) => `#${p.seq}`)
+					.map((n) => `#${n}`)
 					.join(", "),
 		);
 	return { reason: reasons.join(" · ") };

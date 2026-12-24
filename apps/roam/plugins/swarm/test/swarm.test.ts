@@ -159,8 +159,14 @@ it("swarm persists assignments, reports, targeted messages and group controls", 
 	);
 	assert.equal(live.members[1]?.notified, false);
 	assert.equal(live.members[1]?.last, beforePoll.members[1]?.last);
+	const review = { ...author, conversation: live.members[1]!.conversation, name: "review" };
+	await postMessage(team, 2, review, "[blocked] still running", "qa", ctx);
+	assert.equal((await read())!.members[1]?.state, "blocked");
+	await monitor(team, ctx, Date.now() + 200000);
+	assert.equal((await read())!.posts.at(-1)?.kind, "message");
+	const followup = await postMessage(team, 2, author, "@review continue", "main", ctx);
 	const waiting = await (await h.harness(ctx)).durable.commit(
-		async (tx) => readPage((await tx.doc(SwarmDoc)).current!, "coordinator", { since: live.posts.length }, true),
+		async (tx) => readPage((await tx.doc(SwarmDoc)).current!, "coordinator", { since: followup.seq }, true),
 		ctx,
 	);
 	assert.equal(waiting.parked, true);
