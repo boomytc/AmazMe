@@ -45,7 +45,17 @@ AmazMe 可与 Pi Roam 并行运行。工作台语言可单独设置。正式版�
 | `~/Library/Application Support/AmazMe/Electron/` | 桌面端浏览器数据 |
 | `~/Library/Logs/AmazMe/pis/default/logs/server.log` | 服务日志 |
 
-AmazMe 沿用 `~/.config/pi/` 下的 `AGENTS.md`、`skills/` 和 `prompts/`，也会发现 `~/.agents/skills/`。机器级 MCP 独立配置，旧的 `~/.config/pi/mcp.json` 不会自动导入。请只迁入确认需要的服务。项目的 `.pi/mcp.json` 默认关闭。
+### Agent 指令、技能和提示词模板
+
+- 每台机器优先使用 `~/.config/amazme/AGENTS.md`。只有在 AmazMe 目录中没有匹配的指令文件时，才会查找 `~/.config/pi/`。已选文件为空或无法读取时，不会改用 Pi 的指令。项目中的 `AGENTS.md` 仍按原顺序加载。
+- 同名技能或模板优先使用项目版本。每一行按从左到右的顺序查找，保留第一个同名项。现有 Pi 文件无需迁移。
+
+| 来源 | 技能 | 提示词模板 |
+| --- | --- | --- |
+| 项目 | `.amazme/skills` → `.pi/skills` → `.agents/skills`（从工作文件夹逐级向上到 Git 根目录） | `.amazme/prompts` → `.pi/prompts` |
+| 个人 | `~/.config/amazme/skills` → `~/.config/pi/skills` → `~/.agents/skills` | `~/.config/amazme/prompts` → `~/.config/pi/prompts` |
+
+机器级 MCP 独立配置，旧的 `~/.config/pi/mcp.json` 不会自动导入。请只迁入确认需要的服务。项目的 `.pi/mcp.json` 默认关闭。
 
 ## 可选面板
 

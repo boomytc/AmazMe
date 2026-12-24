@@ -53,20 +53,22 @@ export const catalog = {
 		toolBashNote: "Exécuter des commandes dans un shell.",
 		agentsText: "Les fichiers AGENTS.md parlent de vous et de vos projets à vos agents.",
 		agentsServerGlobal: "Les vôtres, sur cet ordinateur",
-		agentsServerGlobalNote: "~/.config/pi/AGENTS.md : votre façon de travailler, pour chaque session.",
+		agentsServerGlobalNote:
+			"Écrivez vos instructions pour toutes les sessions dans ~/.config/amazme/AGENTS.md. AmazMe ne consulte ~/.config/pi/ que si le premier dossier ne contient aucun fichier d’instructions.",
 		agentsMachineGlobal: "Les vôtres, sur d’autres machines",
 		agentsMachineGlobalNote:
-			"Le même fichier sur une machine que vous ajoutez plus tard, quand une session y travaille.",
+			"Quand une session s’exécute sur une autre machine, AmazMe y consulte aussi les dossiers dans le même ordre.",
 		agentsWorkingFolder: "Ceux de vos projets",
 		agentsWorkingFolderNote: "AGENTS.md dans le dossier d’une session et dans chaque dossier au-dessus.",
 		skillsText: "Les compétences apportent un savoir-faire à vos agents.",
 		skillsMore:
-			"Chaque compétence est un dossier contenant un SKILL.md.\nLes agents en chargent une quand une tâche en a besoin, depuis ces emplacements :",
+			"Les agents chargent les fichiers SKILL.md au besoin.\nÀ nom égal, les compétences du projet ont priorité.",
 		skillsUser: "Les vôtres",
-		skillsUserNote: "~/.config/pi/skills et ~/.agents/skills sur la machine où travaille une session.",
+		skillsUserNote:
+			"Sur la machine de la session, d’abord ~/.config/amazme/skills, puis ~/.config/pi/skills et ~/.agents/skills.",
 		skillsProject: "Celles de vos projets",
 		skillsProjectNote:
-			".pi/skills dans le dossier d’une session, et .agents/skills de ce dossier jusqu’à la racine Git.",
+			"Dans le dossier de travail, d’abord .amazme/skills, puis .pi/skills, puis .agents/skills en remontant jusqu’à la racine Git.",
 		thingsText:
 			"Votre Pi est fait d’éléments : un fournisseur de modèles, une machine, des instructions, des compétences. Les éléments se trouvent dans des emplacements, et Global est votre premier emplacement.",
 		placesText: "Les éléments se trouvent dans des emplacements. Global est votre premier emplacement.",

@@ -39,7 +39,7 @@ AmazMe MUST NEVER collide with Pi Roam (`com.earendil.pi-roam`, port `8799`, `~/
 
 `./start.sh stop` must ONLY terminate AmazMe desktop apps and AmazMe checkout/server processes, never touching `/Applications/Pi Roam.app` or port `8799`.
 
-Note: While AmazMe's own server, daemon, socket, and desktop app state are fully isolated under `~/.config/amazme` and `~/Library/*/AmazMe`, user-authored agent prompt and skill locations (`~/.config/pi/AGENTS.md`, `~/.config/pi/skills`, `~/.agents/skills`) intentionally remain shared with Pi CLI/Roam.
+Note: While AmazMe's own server, daemon, socket, and desktop app state are fully isolated under `~/.config/amazme` and `~/Library/*/AmazMe`, agent files prefer `~/.config/amazme` and project `.amazme`. Each machine falls back to `~/.config/pi` for missing global instructions. Skills and templates also load from Pi directories, with project entries first and AmazMe winning ties within a scope. Shared `.agents/skills` discovery is preserved.
 
 ## Mandatory Verification Gates
 

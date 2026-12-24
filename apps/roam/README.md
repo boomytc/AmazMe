@@ -63,9 +63,9 @@ its default is `~/.config`, `~/.local/share`, `~/.local/state` or `~/.cache`. On
 started from Finder does not see a shell's variables, and the command and the Mac app must find a Pi in one place).
 Instances also load plugins from the shared AmazMe configuration folder (`~/.config/amazme/plugins` by default).
 Of two plugins with one name, the Pi's own loads and the other is listed as a problem on the Plugins page (Chord's
-discovery reports every copy it leaves out). The agents' files (`AGENTS.md`, `skills/`, `prompts/`) are in
-`~/.config/pi` in the home of every machine the agents work on, on Linux too (`%USERPROFILE%\.config\pi` on
-Windows). Machine MCP servers use `~/.config/amazme/mcp.json`. AmazMe does not import or start servers from Pi’s machine file. `--dir <path>` keeps all of a Pi in one directory (its log in `logs/`,
+discovery reports every copy it leaves out). The agents' files (`AGENTS.md`, `skills/`, `prompts/`) use
+`~/.config/amazme` on each machine, including Linux (`%USERPROFILE%\.config\amazme` on Windows). Global instructions
+fall back to `~/.config/pi`. Skills and templates also include Pi files, with [AmazMe first within each scope](plugins/prompt/README.md). Machine MCP servers use `~/.config/amazme/mcp.json`. AmazMe does not import or start servers from Pi’s machine file. `--dir <path>` keeps all of a Pi in one directory (its log in `logs/`,
 its cache in `cache/`), its plugins in `plugins/` there alone. An agent's tools on this device are told to leave the
 data and state directories alone; the config is not hidden, so an agent can work on your plugins (with `--dir` it is in
 the data directory, so hidden too).

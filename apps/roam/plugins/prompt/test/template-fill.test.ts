@@ -12,7 +12,7 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: `${…}` here is a template's placeholder, not JavaScript's.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -103,11 +103,13 @@ async function putTemplate(name: string, text: string, folder = join(work, ".pi/
 	await writeFile(join(folder, `${name}.md`), text);
 }
 
-/** Writes project skill `name` in the working folder's `.pi/skills` with `body`. */
-async function putSkill(name: string, body: string): Promise<void> {
-	const folder = join(work, ".pi/skills", name);
+/** Writes a project skill and returns its file's path. */
+async function putSkill(name: string, body: string, skills = ".pi/skills"): Promise<string> {
+	const folder = join(work, skills, name);
 	await mkdir(folder, { recursive: true });
-	await writeFile(join(folder, "SKILL.md"), `---\ndescription: Does ${name}.\n---\n${body}`);
+	const path = join(folder, "SKILL.md");
+	await writeFile(path, `---\ndescription: Does ${name}.\n---\n${body}`);
+	return path;
 }
 
 /** A part of a send: words, or a chip of `type` naming `subject`, shown as "@<label>". */
@@ -169,6 +171,17 @@ describe("a message starting with a template's name", () => {
 		await putSkill("team", "Custom team");
 		assert.match(JSON.stringify((await send(["/team"])).model), /Custom team/);
 	});
+
+	it("switches a typed skill to AmazMe and back to Pi as its file appears and disappears", async () => {
+		const review = async () => JSON.stringify((await send(["/review"])).model);
+		await putSkill("review", "Pi instructions");
+		assert.match(await review(), /Pi instructions/);
+		const path = await putSkill("review", "AmazMe instructions", ".amazme/skills");
+		await eventually(review, (text) => text.includes("AmazMe instructions") && !text.includes("Pi instructions"));
+		await unlink(path);
+		await eventually(review, (text) => text.includes("Pi instructions") && !text.includes("AmazMe instructions"));
+	});
+
 	it("loads a typed skill once and keeps quotes, whitespace, lines and other mentions intact", async () => {
 		await putSkill("review", "Read the diff.");
 		await putSkill("deploy", "Ship it.");
@@ -326,6 +339,24 @@ describe("which templates a send may use with Pi's switches changed", () => {
 		await eventually(
 			async () => said(await send(["/review auth.ts"])),
 			(text) => text === "/review auth.ts",
+		);
+	});
+
+	it("expands AmazMe templates first within each scope and keeps Pi-only commands", async () => {
+		await putTemplate("review", "Pi project");
+		await putTemplate("review", "AmazMe project", join(work, ".amazme/prompts"));
+		await putTemplate("review", "Pi user", join(t!.home, ".config/pi/prompts"));
+		await putTemplate("review", "AmazMe user", join(t!.home, ".config/amazme/prompts"));
+		await putTemplate("legacy", "Pi only", join(t!.home, ".config/pi/prompts"));
+		assert.equal(said(await send(["/review"])), "AmazMe project");
+		assert.equal(said(await send(["/legacy"])), "Pi only");
+		await (await t!.host.get(TemplatesStore, {}, context)).set(
+			{ thing: await pis(), switches: { project: false } },
+			context,
+		);
+		await eventually(
+			async () => said(await send(["/review"])),
+			(text) => text === "AmazMe user",
 		);
 	});
 

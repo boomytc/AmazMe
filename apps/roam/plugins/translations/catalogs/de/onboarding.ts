@@ -51,19 +51,20 @@ export const catalog = {
 		toolBashNote: "Befehle in einer Shell ausführen.",
 		agentsText: "AGENTS.md-Dateien erzählen deinen Agenten von dir und deinen Projekten.",
 		agentsServerGlobal: "Deine, auf diesem Computer",
-		agentsServerGlobalNote: "~/.config/pi/AGENTS.md: wie du gern arbeitest, für jede Sitzung.",
+		agentsServerGlobalNote:
+			"Schreibe Anweisungen für alle Sitzungen in ~/.config/amazme/AGENTS.md. Nur wenn der Ordner keine Anweisungsdatei enthält, sucht AmazMe in ~/.config/pi/.",
 		agentsMachineGlobal: "Deine, auf anderen Rechnern",
-		agentsMachineGlobalNote:
-			"Dieselbe Datei auf einem Rechner, den du später hinzufügst, wenn eine Sitzung dort arbeitet.",
+		agentsMachineGlobalNote: "Wenn eine Sitzung auf einem anderen Rechner läuft, gilt dort dieselbe Suchreihenfolge.",
 		agentsWorkingFolder: "Die deiner Projekte",
 		agentsWorkingFolderNote: "AGENTS.md im Ordner einer Sitzung und in jedem Ordner darüber.",
 		skillsText: "Skills geben deinen Agenten Know-how.",
-		skillsMore:
-			"Jeder Skill ist ein Ordner mit einer SKILL.md.\nAgenten laden einen, wenn eine Aufgabe ihn braucht, von hier:",
+		skillsMore: "Agenten laden SKILL.md bei Bedarf.\nBei gleichem Namen haben Projekt-Skills Vorrang.",
 		skillsUser: "Deine",
-		skillsUserNote: "~/.config/pi/skills und ~/.agents/skills auf dem Rechner, auf dem eine Sitzung arbeitet.",
+		skillsUserNote:
+			"Auf dem Sitzungsrechner zuerst ~/.config/amazme/skills, dann ~/.config/pi/skills und ~/.agents/skills.",
 		skillsProject: "Die deiner Projekte",
-		skillsProjectNote: ".pi/skills im Ordner einer Sitzung und .agents/skills von dort bis zur Git-Wurzel.",
+		skillsProjectNote:
+			"Im Arbeitsordner zuerst .amazme/skills, dann .pi/skills, danach .agents/skills bis zum Git-Stammordner.",
 		thingsText:
 			"Dein Pi besteht aus Dingen: einem Modellanbieter, einem Rechner, Anweisungen, Skills. Dinge liegen an Orten, und Global ist dein erster.",
 		placesText: "Dinge liegen an Orten. Global ist dein erster.",

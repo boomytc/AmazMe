@@ -55,11 +55,15 @@ async function listed() {
 
 describe("where prompt templates are found", () => {
 	it("finds the project's templates first, then the user's, each folder in name order", async () => {
+		await put("home/.config/amazme/prompts/personal.md");
+		await put("work/.amazme/prompts/team.md");
 		await put("home/.config/pi/prompts/b.md");
 		await put("home/.config/pi/prompts/a.md");
 		await put("work/.pi/prompts/review.md");
 		assert.deepEqual(await listed(), [
+			["team", "project", "work/.amazme/prompts/team.md"],
 			["review", "project", "work/.pi/prompts/review.md"],
+			["personal", "user", "home/.config/amazme/prompts/personal.md"],
 			["a", "user", "home/.config/pi/prompts/a.md"],
 			["b", "user", "home/.config/pi/prompts/b.md"],
 		]);

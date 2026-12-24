@@ -86,7 +86,7 @@ export function AgentsStep({ pi }: StepProps) {
 }
 
 /** What the skills' rows read: their two switches. */
-const SKILLS = ["user", "project"] as const;
+const SKILLS = ["project", "user"] as const;
 
 /** Each skills switch's label and note. */
 const SKILL_WORDS = {
@@ -94,7 +94,7 @@ const SKILL_WORDS = {
 	project: { label: "skillsProject", note: "skillsProjectNote" },
 } as const;
 
-/** The skills step's control: where Pi looks for skills. */
+/** The skills step's control: where AmazMe looks for skills. */
 export function SkillsStep({ pi }: StepProps) {
 	const { t } = useMessages(messages);
 	const hold = useGlobalThing(pi, SkillsKind, SKILLS);

@@ -52,17 +52,22 @@ export const messages = onboardingPlugin.messages({
 		toolBashNote: "Run commands in a shell.",
 		agentsText: "AGENTS.md files tell your agents about you and your projects.",
 		agentsServerGlobal: "Yours, on this computer",
-		agentsServerGlobalNote: "~/.config/pi/AGENTS.md: how you like to work, for every session.",
+		agentsServerGlobalNote:
+			"Put instructions for all sessions in ~/.config/amazme/AGENTS.md. AmazMe checks ~/.config/pi/ only if the first folder has no instruction file.",
 		agentsMachineGlobal: "Yours, on other machines",
-		agentsMachineGlobalNote: "The same file on a machine you add later, when a session works there.",
+		agentsMachineGlobalNote:
+			"When a session runs on another machine, AmazMe also checks that machine's folders in the same order.",
 		agentsWorkingFolder: "Your projects'",
 		agentsWorkingFolderNote: "AGENTS.md in a session's folder and every folder above it.",
 		skillsText: "Skills give your agents know-how.",
-		skillsMore: "Each skill is a folder with a SKILL.md.\nAgents load one when a task needs it, from here:",
+		skillsMore:
+			"Each skill is a folder with a SKILL.md file that agents load as needed.\nProject skills take priority when names match.",
 		skillsUser: "Yours",
-		skillsUserNote: "~/.config/pi/skills and ~/.agents/skills on the machine a session works on.",
+		skillsUserNote:
+			"On the session's machine, check ~/.config/amazme/skills, then ~/.config/pi/skills, then ~/.agents/skills.",
 		skillsProject: "Your projects'",
-		skillsProjectNote: ".pi/skills in a session's folder, and .agents/skills from it up to the git root.",
+		skillsProjectNote:
+			"Check .amazme/skills, then .pi/skills in the working folder. Check .agents/skills from there up to the Git root.",
 		thingsText:
 			"Manage model providers, devices, instructions and skills in your workspace. Global settings apply across projects.",
 		placesText: "Things live in places. Global is your first.",

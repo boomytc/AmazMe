@@ -6847,18 +6847,20 @@ one more when a report came during it), so a file created or removed changes the
 and at a request whose switches differ from the last read's; where the
 environment can't watch, at every request; a request with no environment at its place (Work withdrawn, the machine gone)
 gets only the server's file, the load letting the place's watchers and read go until a request has one again), in this
-order, by its switches: `serverGlobal`, the file of the server's machine's `~/.config/pi` (the worker reads it directly);
-`machineGlobal`, the same folder's on the hands' machine through the request's environment, only when the hands are
+order, by its switches: `serverGlobal`, the first matching file in `~/.config/amazme` on the server, falling back to
+`~/.config/pi` only when no file matches. An empty or unreadable global file suppresses fallback.
+`machineGlobal` uses the same lookup on the hands' machine through the request's environment, only when the hands are
 another machine (on This device it is the server's file, which `serverGlobal` alone decides); `workingFolder`, from `/`
-down to the working folder, each folder's file. A folder's file is the first that reads of pi's names, in pi's order:
+down to the working folder, each folder's first readable file. The name order within a folder is
 `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD` (a `CLAUDE.md` where no `AGENTS.md` is). The
 text is pi's own: the line "Project-specific instructions and guidelines:", then each file as `<project_instructions
 path="…">…</project_instructions>`, globals first, nearest last, no size limit; a folder reached twice is read once. The
 heading section holds the heading line; with no file for the conversation it is left out too, so nothing about
 AGENTS.md is sent, as pi does. The part has a section for every file the loads know at any place (`AgentsLoads.keys`, merged in prompt order: a
 read with every switch on, as the warming read is, gives a place's files anew, one with fewer adds what it found), and
-is given again when that set changes; a conversation's request renders the sections of its own files and leaves the
-others out. The part is ready once the places' files are read, so a session's first request has a section for each of
+is given again when that set changes. Without a global watcher, the part reserves the candidate global paths so
+switching global instruction files takes effect on the first request. Sections of one request share a single read and render only
+the files that apply to its conversation. The part is ready once the places' files are read, so a session's first request has a section for each of
 its files.
 At every place, the AGENTS.md files' Settings part also shows, in one row under the switches (`TextRow` with
 `whole`), the files an agent there gets, one full path a line (as the prompt names them), in prompt order, each path
@@ -6885,8 +6887,8 @@ global folders and every folder from `/` down) before it looks, looks again at e
 the keeper's machines, watches anew when the keeper gave a new host (a dropped connection), and lingers a minute after
 its last holder. It never reads a file: a folder's file is the first of the names that is a file (a link followed),
 counted when its size is above zero; it differs from the prompt's read only for a file that can't be read and one
-holding only a byte-order mark, both listed. Only an absence (not found, no folder, no permission) means no file: any
-other failure (a lost connection) shows the list as "couldn't be read", never as fewer files. Nothing is stored, and holding it wakes no worker (things-decisions 247).
+holding only a byte-order mark, both listed. Missing paths count as absent. A failed global lookup, including denied metadata access,
+or a lost connection shows the list as "couldn't be read". Nothing is stored, and holding it wakes no worker (things-decisions 247).
 Skills' two switches (`user`, `project`) are given by their Read tick, as AGENTS.md files' are: people see them in the
 kind's Settings part (a note and the switches, each turn saved at once with Edit; no views), and the nearest one an
 agent holds gives one untagged section, `skills`, listing the skills found where the request's conversation works that
@@ -6895,15 +6897,15 @@ sends nothing. The text is pi's (`formatSkillsForPrompt` with the read tool): "T
 instructions for specific tasks.", "Use the read tool to load a skill's file when the task matches its description.",
 the line on relative paths, then `<available_skills>` with each skill's `name`, `description` and `location` (its
 `SKILL.md`'s full path); the agent loads a skill with `read`, no tool of its own. Skills come only from the machine the
-conversation works on (never the server's, unless that is the machine): user skills from `~/.config/pi/skills` and
-`~/.agents/skills` there; project skills from the working folder's `.pi/skills`, and `.agents/skills` in the working
+conversation works on (never the server's, unless that is the machine): user skills from `~/.config/amazme/skills`, `~/.config/pi/skills` and
+`~/.agents/skills` there; project skills from the working folder's `.amazme/skills` and `.pi/skills`, and `.agents/skills` in the working
 folder and each folder above it up to the git root (the nearest folder holding `.git`), else up to `/` (the home's
-`.agents/skills` counting as the user's only); in pi's order, project ones first. The server lists every one, also
+`.agents/skills` counting as the user's only); project ones first, in the listed order within each scope. The server lists every one, also
 several of one name; whoever holds the list applies the switches first, then keeps the first of each name, a later one
 left out, its name taken by the kept one's file (`offered.ts`): so with the project switch off a user skill of a
 project skill's name is offered. In each folder pi's discovery: a folder holding a `SKILL.md`
 is a skill (nothing below it looked at); others are looked into, entries starting with `.` and `node_modules` skipped,
-links followed; a loose `.md` file counts right in a `.pi` skills folder and below the top of an `.agents` one. The
+links followed; a loose `.md` file counts right in an AmazMe or Pi skills folder and below the top of an `.agents` one. The
 frontmatter gives `name` (else the folder's name), `description` (a `SKILL.md` without one is left out, saying so) and
 `disable-model-invocation`. Not read: pi's `~/.pi/agent/skills`, settings' paths, packages, ignore files; no trust is
 asked. The list comes from the server (things-decisions 248): the worker holds the prompt plugin's `SkillsList {
@@ -6941,8 +6943,8 @@ its frontmatter, `</skill>`), read through the environment the conversation's to
 the skills thing the agents hold offers there (its switches, one per name: the skill `/` offered); a name not offered
 there (no skills thing held too) is unavailable, saying so. Prompt templates' two switches (`user`, `project`) are given by their Read tick, as skills'
 are, and turned in their Settings part the same way; a template is a person's to pick, so no section reaches the
-agents' prompt. Templates come only from the machine the conversation works on: user templates from `~/.config/pi/prompts`
-there, project templates from the working folder's `.pi/prompts`; in each only the folder's direct `.md` files (pi's
+agents' prompt. Templates come only from the machine the conversation works on: user templates from `~/.config/amazme/prompts` then `~/.config/pi/prompts`
+there, project templates from the working folder's `.amazme/prompts` then `.pi/prompts`; in each only the folder's direct `.md` files (pi's
 rule), links followed; the name is the file's less `.md`, the frontmatter gives `description` (else the body's first
 non-empty line, cut to 60 characters with `...`, as pi) and `argument-hint`, read by the frontmatter reader skills share
 (`frontmatter.ts`). Project ones come first; a name clash is settled after the switches, as for skills (the

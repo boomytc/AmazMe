@@ -133,6 +133,21 @@ describe("the skills in the agent's prompt with user skills", () => {
 		assert.deepEqual(h!.errors, []);
 	});
 
+	it("merges distinct skills and resolves duplicate names by scope, then AmazMe before Pi", async () => {
+		for (const root of [".config/amazme/skills", ".config/pi/skills", ".agents/skills"]) {
+			await putSkill(t!.home, root, "review", "description: User review.");
+			await putSkill(t!.home, root, "commit", "description: User commit.");
+		}
+		await putSkill(work, ".pi/skills", "review", "description: Pi review.");
+		await putSkill(work, ".pi/skills", "legacy", "description: Legacy skill.");
+		const project = await putSkill(work, ".amazme/skills", "review", "description: AmazMe review.");
+		const now = await sections((value) => value.get("skills")?.includes(project) === true);
+		const text = now.get("skills")!;
+		assert.ok(text.includes(join(t!.home, ".config/amazme/skills/commit/SKILL.md")));
+		assert.match(text, /Legacy skill/);
+		assert.doesNotMatch(text, /Pi review|User review|[.]config\/pi\/skills|[.]agents\/skills/);
+	});
+
 	it("drops the user's skills once their switch is off", async () => {
 		await putSkill(work, ".pi/skills", "review", "description: Reviews code.");
 		await putSkill(t!.home, ".config/pi/skills", "commit", "description: Writes commits.");

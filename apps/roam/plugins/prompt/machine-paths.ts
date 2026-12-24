@@ -4,9 +4,23 @@
 
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv, FileError, Result } from "@earendil-works/pi-roam/v1/server";
+import { PROMPT_DIRS } from "./prompt-folders.ts";
 
 /** Where to look: the location's machine, its home and the working folder, both full paths. */
 export type Where = { readonly env: ExecutionEnv; readonly home: string; readonly folder: string };
+
+/** Roots in lookup order within a scope. The holder resolves duplicate names after applying its switches. */
+export async function promptRoots({ env, folder, home }: Where, kind: "skills" | "prompts", context: Context) {
+	const roots = (source: "project" | "user") =>
+		Promise.all(
+			PROMPT_DIRS.map(async (name) => {
+				const parts = source === "project" ? [folder, `.${name}`, kind] : [home, ".config", name, kind];
+				return { path: answered(await env.joinPath(parts, context)), source };
+			}),
+		);
+	const [project, user] = await Promise.all([roots("project"), roots("user")]);
+	return { project, user };
+}
 
 /** What says a path isn't there to look at: every other failure is the machine's. */
 const ABSENT: ReadonlySet<FileError["code"]> = new Set(["not_found", "not_directory", "permission_denied"]);

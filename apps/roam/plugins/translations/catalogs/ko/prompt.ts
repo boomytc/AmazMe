@@ -19,7 +19,7 @@ export const catalog = {
 		saved: "저장됨",
 		agentsFilesTitle: "AGENTS.md 파일",
 		agentsFilesNote:
-			"Pi는 파일을 순서대로 프롬프트에 추가합니다. 먼저 머신마다 한 번 ~/.config/pi의 파일을, 그다음 상위 폴더부터 작업 폴더까지의 파일을 추가합니다.",
+			"각 머신에서 ~/.config/amazme/에 지침 파일이 없을 때만 ~/.config/pi/에서 찾습니다. 그런 다음 상위 폴더부터 작업 폴더까지 순서대로 지침을 추가합니다.",
 		agentsFilesReading: "읽는 중…",
 		agentsFilesNone: "여기에 적용되는 AGENTS.md 파일이 없습니다.",
 		agentsFilesFailed: "AGENTS.md 파일을 읽지 못했습니다.",
@@ -28,12 +28,13 @@ export const catalog = {
 		agentsFilesNowhere: "이 세션은 어떤 머신에서도 작업하지 않습니다.",
 		agentsFilesSession: "이 세션의 파일",
 		agentsFilesNew: "새 세션의 파일",
-		serverGlobal: "이 Pi의 머신에 있는 홈 폴더",
+		serverGlobal: "AmazMe 서버의 홈 폴더",
 		machineGlobal: "세션의 머신에 있는 홈 폴더",
 		workingFolder: "작업 폴더와 상위 폴더",
 		skillsTitle: "스킬",
 		skillsHidden: "여기서 비활성화됨: 여기와 그 아래에서는 스킬을 제공하지 않습니다.",
-		skillsNote: "에이전트는 세션의 머신에 있는 스킬을 사용할 수 있습니다. 이름이 같으면 프로젝트 스킬이 우선합니다.",
+		skillsNote:
+			"세션의 머신에서 이름이 같으면 프로젝트 스킬이 우선합니다. 프로젝트는 .amazme/skills, 개인은 ~/.config/amazme/skills부터 찾습니다. 두 경우 모두 이어서 Pi, .agents 폴더 순으로 찾습니다.",
 		user: "홈 폴더 스킬",
 		project: "프로젝트 스킬",
 		skillsReading: "읽는 중…",
@@ -53,7 +54,7 @@ export const catalog = {
 		templatesTitle: "프롬프트 템플릿",
 		templatesHidden: "여기서 비활성화됨: 여기와 그 아래에서는 프롬프트 템플릿을 제공하지 않습니다.",
 		templatesNote:
-			"메시지 맨 앞에 /를 입력하면 세션의 머신에 있는 템플릿을 고를 수 있습니다. 이름이 같으면 프로젝트 템플릿이 우선합니다.",
+			"메시지 시작 부분에 /를 입력해 세션의 머신에서 템플릿을 선택합니다. 이름이 같으면 프로젝트가 우선합니다. 프로젝트는 .amazme/prompts, .pi/prompts 순으로, 개인은 ~/.config/amazme/prompts, ~/.config/pi/prompts 순으로 찾습니다.",
 		templatesUser: "홈 폴더 템플릿",
 		templatesProject: "프로젝트 템플릿",
 		templatesReading: "읽는 중…",

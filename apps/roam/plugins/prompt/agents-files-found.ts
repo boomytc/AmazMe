@@ -8,9 +8,10 @@
 
 import type { Context } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/server";
-import type { AgentsFileSource, FoundFile } from "./agents-files-list.ts";
+import type { FoundFile } from "./agents-files-list.ts";
 import { answered, fromRoot, present } from "./machine-paths.ts";
-import { GLOBAL_FOLDER, NAMES, type WatchTarget } from "./project-context.ts";
+import type { WatchTarget } from "./project-context.ts";
+import { type Candidate, GLOBAL_FOLDERS, globalInstruction, instructionIn, NAMES } from "./prompt-folders.ts";
 
 /** Where to look: the server's machine and the location's, and the location's folder. */
 export type Where = {
@@ -24,105 +25,70 @@ export type Where = {
 
 /** The files at `at`, in prompt order (see the file's head); rejects when a machine can't answer. */
 export async function foundFiles(at: Where, context: Context): Promise<readonly FoundFile[]> {
-	const folders = await existing(await candidateFolders(at, context), context);
-	// One question per file: the first folder of each, its name then joined to the others' own paths.
-	const names = new Map<number, Promise<string | undefined>>();
-	for (const folder of folders) if (!names.has(folder.same)) names.set(folder.same, nameIn(folder, context));
+	const globalOn = async (fs: ExecutionEnv, source: "serverGlobal" | "machineGlobal") => {
+		const picked = answered(await globalInstruction(fs, context));
+		return picked ? [{ fs, source, ...picked }] : [];
+	};
+	const working = async () => {
+		const paths = await fromRoot(at.machine, at.folder, context);
+		return Promise.all(
+			paths.map(async (folder) => ({
+				fs: at.machine,
+				source: "workingFolder" as const,
+				folder,
+				real: present(await at.machine.canonicalPath(folder, context)),
+				file: undefined,
+			})),
+		);
+	};
+	const [server, machine, project] = await Promise.all([
+		globalOn(at.server, "serverGlobal"),
+		at.ownMachine ? [] : globalOn(at.machine, "machineGlobal"),
+		working(),
+	]);
+	// Resolve each real folder once. A linked folder still has its own display path and switch.
+	type Match = { same: number; folder: string; file: Promise<Candidate | undefined> };
+	const seen = new Map<string, Map<string, Match>>();
 	const found = await Promise.all(
-		folders.map(async (folder) => {
-			const name = await names.get(folder.same)!;
-			if (name === undefined) return undefined;
-			return {
-				path: answered(await folder.fs.joinPath([folder.path, name], context)),
-				source: folder.source,
-				same: folder.same,
+		[...server, ...machine, ...project].map(async ({ fs, source, folder, real, file }, index) => {
+			if (real === undefined) return undefined;
+			const byPath = seen.get(fs.id) ?? new Map<string, Match>();
+			seen.set(fs.id, byPath);
+			const match = byPath.get(real) ?? {
+				same: index,
+				folder,
+				file: file ? Promise.resolve(file) : instructionIn(fs, folder, context).then(present),
 			};
+			byPath.set(real, match);
+			const selected = await match.file;
+			if (!selected || selected.size === 0) return undefined;
+			const path =
+				match.folder === folder ? selected.path : answered(await fs.joinPath([folder, selected.name], context));
+			return { path, source, same: match.same };
 		}),
 	);
 	return found.filter((file) => file !== undefined);
 }
 
-/**
- * What to watch for the files at `at`, per machine: every candidate folder's file under each of `NAMES`, missing ones
- * too (creating one is a change).
- */
+/** Watch both global roots, including paths that could become active after creation or removal. */
 export async function watchTargets(
 	at: Where,
 	context: Context,
 ): Promise<{ readonly server: readonly WatchTarget[]; readonly machine: readonly WatchTarget[] }> {
-	const folders = await candidateFolders(at, context);
-	const targetsOn = async (fs: ExecutionEnv) => {
+	const targetsOn = async (fs: ExecutionEnv, global: boolean, working: boolean) => {
+		const folders = global
+			? await Promise.all(GLOBAL_FOLDERS.map(async (path) => answered(await fs.absolutePath(path, context))))
+			: [];
+		if (working) folders.push(...(await fromRoot(fs, at.folder, context)));
 		const targets: WatchTarget[] = [];
-		for (const folder of folders) {
-			if (folder.fs !== fs) continue;
-			for (const name of NAMES) targets.push({ path: answered(await fs.joinPath([folder.path, name], context)) });
+		for (const folder of new Set(folders)) {
+			for (const name of NAMES) targets.push({ path: answered(await fs.joinPath([folder, name], context)) });
 		}
 		return targets;
 	};
-	return { server: await targetsOn(at.server), machine: await targetsOn(at.machine) };
-}
-
-/** A folder to look in (its full path), the environment that reads it, and the switch that asks for it. */
-type Folder = { readonly fs: ExecutionEnv; readonly path: string; readonly source: AgentsFileSource };
-
-/** The folders a file may be in, in prompt order, each with its switch. */
-async function candidateFolders(at: Where, context: Context): Promise<readonly Folder[]> {
-	const globalOn = async (fs: ExecutionEnv) => answered(await fs.absolutePath(GLOBAL_FOLDER, context));
-	const [serverGlobal, machineGlobal, working] = await Promise.all([
-		globalOn(at.server),
-		// On the server's own machine its global file is the server's: `serverGlobal` decides it alone.
-		at.ownMachine ? undefined : globalOn(at.machine),
-		fromRoot(at.machine, at.folder, context),
+	const [server, machine] = await Promise.all([
+		targetsOn(at.server, true, false),
+		targetsOn(at.machine, !at.ownMachine, true),
 	]);
-	return [
-		{ fs: at.server, path: serverGlobal, source: "serverGlobal" },
-		...(machineGlobal === undefined
-			? []
-			: [{ fs: at.machine, path: machineGlobal, source: "machineGlobal" } as const]),
-		...working.map((path) => ({ fs: at.machine, path, source: "workingFolder" }) as const),
-	];
-}
-
-/**
- * The folders of `folders` that exist, each with which of them are one folder on one machine (`same`: one number per
- * folder, the global folder reached again by the walk or through a link sharing it), keeping each path as shown.
- */
-async function existing(
-	folders: readonly Folder[],
-	context: Context,
-): Promise<readonly (Folder & { readonly same: number })[]> {
-	const real = await Promise.all(folders.map(({ fs, path }) => fs.canonicalPath(path, context)));
-	const seen = new Map<string, Map<string, number>>();
-	const found: (Folder & { readonly same: number })[] = [];
-	for (const [i, folder] of folders.entries()) {
-		const path = present(real[i]!);
-		if (path === undefined) continue;
-		const ids = seen.get(folder.fs.id) ?? new Map<string, number>();
-		seen.set(folder.fs.id, ids);
-		const same = ids.get(path) ?? found.length;
-		ids.set(path, same);
-		found.push({ ...folder, same });
-	}
-	return found;
-}
-
-/** `folder`'s file's name: the first of `NAMES` that is a file, when it isn't empty; none: `undefined`. */
-async function nameIn({ fs, path: folder }: Folder, context: Context): Promise<string | undefined> {
-	// Every name asked at once: one round trip to a remote machine, not one per name.
-	const asked = await Promise.all(
-		NAMES.map(async (name) => {
-			const path = answered(await fs.joinPath([folder, name], context));
-			return { name, size: await fileSize(fs, path, context) };
-		}),
-	);
-	const first = asked.find((file) => file.size !== undefined);
-	return first?.size === undefined || first.size === 0 ? undefined : first.name;
-}
-
-/** The size of the file at `path`, through a link; `undefined` when it is no file (missing, a folder, a broken link). */
-async function fileSize(fs: ExecutionEnv, path: string, context: Context): Promise<number | undefined> {
-	// Resolved first: `fileInfo` doesn't follow a link.
-	const real = present(await fs.canonicalPath(path, context));
-	const info = real === undefined ? undefined : present(await fs.fileInfo(real, context));
-	return info?.kind === "file" ? info.size : undefined;
+	return { server, machine };
 }

@@ -6,7 +6,7 @@
 // fails the look. Each path is full, as the worker reads the file.
 
 import type { Context } from "@earendil-works/pi-roam/v1";
-import { answered, entriesOf, present, type Where } from "./machine-paths.ts";
+import { entriesOf, present, promptRoots, type Where } from "./machine-paths.ts";
 import type { WatchTarget } from "./project-context.ts";
 import { templateFile } from "./template-file.ts";
 import type { FoundTemplates, Template, TemplateSource } from "./templates-list.ts";
@@ -72,10 +72,7 @@ const MD = ".md";
 type Folder = { readonly path: string; readonly source: TemplateSource };
 
 /** The templates folders at `at`, project first. */
-async function foldersOf({ env, home, folder }: Where, context: Context): Promise<readonly Folder[]> {
-	const join = async (parts: string[]) => answered(await env.joinPath(parts, context));
-	return [
-		{ path: await join([folder, ".pi", "prompts"]), source: "project" },
-		{ path: await join([home, ".config", "pi", "prompts"]), source: "user" },
-	];
+async function foldersOf(at: Where, context: Context): Promise<readonly Folder[]> {
+	const { project, user } = await promptRoots(at, "prompts", context);
+	return [...project, ...user];
 }

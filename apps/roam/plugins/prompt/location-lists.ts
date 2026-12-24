@@ -264,9 +264,17 @@ export async function watchOn(
 	poke: () => void,
 	context: Context,
 ): Promise<readonly (() => Promise<void>)[]> {
-	if (targets.length === 0) return [];
-	const started = await fs.watch(targets, poke, context);
-	return started.ok ? [() => started.value.stop(BACKGROUND_CONTEXT)] : [];
+	// One inaccessible root can reject the entire batch. Retry only when the machine identifies
+	// a denied target, keeping the other roots live without creating a watcher per directory.
+	while (targets.length > 0) {
+		const started = await fs.watch(targets, poke, context);
+		if (started.ok) return [() => started.value.stop(BACKGROUND_CONTEXT)];
+		if (started.error.code !== "permission_denied" || context.abortSignal?.aborted) break;
+		const remaining = targets.filter(({ path }) => path !== started.error.path);
+		if (remaining.length === targets.length) break;
+		targets = remaining;
+	}
+	return [];
 }
 
 /**

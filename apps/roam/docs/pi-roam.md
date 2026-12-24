@@ -46,9 +46,9 @@ Pi Roam (their Pi). Pi Roam is the product and platform.
 - Their prompt carries the instructions, AGENTS.md files and skills in effect at the session. Most tools sit behind
   code mode: `api("<namespace>")` describes a namespace's tools; `pi__things__workspace__things` and `__workspaces`
   find things and places.
-- The agents' own files on a machine: `~/.config/pi/AGENTS.md`, `~/.config/amazme/mcp.json`, `~/.config/pi/skills/` and
-  `~/.config/pi/prompts/` for every folder, and `AGENTS.md`, `.pi/mcp.json`, `.pi/skills/` and `.pi/prompts/` in a
-  project's folder.
+- The agents' own files on a machine: `~/.config/amazme/AGENTS.md`, `~/.config/amazme/mcp.json`, `~/.config/amazme/skills/` and
+  `~/.config/amazme/prompts/` for every folder, and `AGENTS.md`, `.pi/mcp.json`, `.amazme/skills/` and `.amazme/prompts/` in a
+  project's folder. See `pi.prompt` for Pi compatibility and shared skill paths.
 - People talk to the agents in the session's composer, name things, files and people with `@`, and watch files and
   terminals in panes beside the chat.
 

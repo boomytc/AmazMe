@@ -34,7 +34,7 @@ import { ids, type KindServer, kindServer, within } from "@earendil-works/pi-roa
 import { type ExecutionEnv, NodeExecutionEnv, type PromptSection } from "@earendil-works/pi-roam/v1/worker";
 import type { HarnessPart } from "@earendil-works/pi-roam/v1/worker/harness";
 import { type AgentsFilesId, AgentsFilesKind, type AgentsFilesSwitches } from "../contract.ts";
-import { watchTargets } from "../project-context.ts";
+import { projectContextFiles, watchTargets } from "../project-context.ts";
 import promptServer from "../server.ts";
 
 /** The prompt plugin's root. */
@@ -316,6 +316,34 @@ describe("the AGENTS.md files kind's harness part", () => {
 		);
 	});
 
+	it("chooses one global file per machine, preferring the AmazMe folder across file names", async () => {
+		await write({
+			"home/.config/amazme/AGENTS.md": "Local.",
+			"home/.config/pi/AGENTS.override.md": "Legacy.",
+			"remote/.config/amazme/skills/notes.md": "Unrelated.",
+			"remote/.config/pi/AGENTS.md": "Remote.",
+			"work/AGENTS.md": "Project.",
+		});
+		assert.equal(
+			await renderedIn(await otherMachine("work", "remote")),
+			expected(
+				shown("home/.config/amazme/AGENTS.md", "Local."),
+				shown("remote/.config/pi/AGENTS.md", "Remote."),
+				shown("work/AGENTS.md", "Project."),
+			),
+			"AmazMe wins even over a Pi override",
+		);
+	});
+
+	it("an empty AmazMe override silences both global folders", async () => {
+		await write({
+			"home/.config/amazme/AGENTS.override.md": "",
+			"home/.config/amazme/AGENTS.md": "Local.",
+			"home/.config/pi/AGENTS.md": "Legacy.",
+		});
+		assert.equal(await renderedIn(await envIn("work")), undefined);
+	});
+
 	it("reads the global AGENTS.override.md in place of the global AGENTS.md", async () => {
 		await write({
 			"home/.config/pi/AGENTS.override.md": "Answer in German.",
@@ -413,11 +441,20 @@ describe("the AGENTS.md files kind's harness part", () => {
 
 	it("shows the global file once when the agent works in its folder", async () => {
 		await write({ "home/.config/pi/AGENTS.md": "Answer briefly." });
-		assert.equal(
-			await renderedIn(await envIn("home/.config/pi")),
-			expected(GLOBAL()),
+		const env = await envIn("home/.config/pi");
+		// A repeated path also shares a section key, so rendering alone can hide a duplicate lookup.
+		const files = await projectContextFiles(
+			{ serverGlobal: true, machineGlobal: true, workingFolder: true },
+			env,
+			env,
+			context,
+		);
+		assert.deepEqual(
+			files.map((file) => file.tagged),
+			[GLOBAL()],
 			"a folder reached twice is read once",
 		);
+		assert.equal(await renderedIn(env), expected(GLOBAL()));
 	});
 
 	it("shows the global file once, at its own path, when the working folder is a link to its folder", async () => {

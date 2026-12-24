@@ -20,7 +20,7 @@ export const catalog = {
 		saved: "已保存",
 		agentsFilesTitle: "AGENTS.md 文件",
 		agentsFilesNote:
-			"AmazMe 按顺序将文件加入提示词：每台机器先加入一次 ~/.config/pi 中的文件，再从上级文件夹依次加入，直到工作文件夹。",
+			"每台机器先查找 ~/.config/amazme/，仅当该目录没有指令文件时才查找 ~/.config/pi/。然后从上级文件夹到工作文件夹依次加入项目指令。",
 		agentsFilesReading: "正在读取…",
 		agentsFilesNone: "此处没有适用的 AGENTS.md 文件。",
 		agentsFilesFailed: "无法读取 AGENTS.md 文件。",
@@ -34,7 +34,8 @@ export const catalog = {
 		workingFolder: "工作文件夹及其上级",
 		skillsTitle: "技能",
 		skillsHidden: "此处已停用：此处及下级不提供任何技能。",
-		skillsNote: "Agent 可以使用会话所在机器上的技能。名称相同时，项目技能优先。",
+		skillsNote:
+			"在会话所在机器上查找技能，同名时项目技能优先。项目技能从 .amazme/skills 开始，个人技能从 ~/.config/amazme/skills 开始，各自再依次查找 Pi 和 .agents 目录。",
 		user: "主目录技能",
 		project: "项目技能",
 		skillsReading: "正在读取…",
@@ -53,7 +54,8 @@ export const catalog = {
 		skillMention: "技能",
 		templatesTitle: "提示词模板",
 		templatesHidden: "此处已停用：此处及下级不提供任何提示词模板。",
-		templatesNote: "在消息开头输入 / 即可从会话所在机器上选择模板。名称相同时，项目模板优先。",
+		templatesNote:
+			"在消息开头输入 / 选择会话所在机器上的模板。同名时项目模板优先。项目中先查找 .amazme/prompts，再查找 .pi/prompts。主目录中先查找 ~/.config/amazme/prompts，再查找 ~/.config/pi/prompts。",
 		templatesUser: "主目录模板",
 		templatesProject: "项目模板",
 		templatesReading: "正在读取…",

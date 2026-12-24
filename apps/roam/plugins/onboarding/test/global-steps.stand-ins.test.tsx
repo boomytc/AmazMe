@@ -498,6 +498,11 @@ describe("the Global steps", () => {
 				</>,
 			);
 			await waitFor(() => assert.ok(document.querySelectorAll("[data-tour-switch]").length === 5, "five switches"));
+			const skills = document.querySelectorAll<HTMLElement>('[data-tour-rows="skills"] [data-tour-switch]');
+			assert.deepEqual(
+				Array.from(skills, (row) => row.dataset.tourSwitch),
+				["project", "user"],
+			);
 			const before = page?.log.calls.length ?? 0;
 			await press('[data-tour-switch="workingFolder"]');
 			await press('[data-tour-switch="project"]');

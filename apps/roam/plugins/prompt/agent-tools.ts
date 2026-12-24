@@ -144,9 +144,9 @@ function makeAgentsFiles(here: SessionObjects["here"]) {
 	return defineTool({
 		name: "make",
 		description:
-			`${MAKE_SWITCHES("AGENTS.md files")} Switches: \`serverGlobal\` (the global file on Pi's server's machine), ` +
+			`${MAKE_SWITCHES("AGENTS.md files")} Switches: \`serverGlobal\` (the global file on the AmazMe server's machine), ` +
 			"`machineGlobal` (the global file on the session's machine), `workingFolder` (the files from / down to the " +
-			"working folder). Answers `{ agentsFiles }`.",
+			"working folder). On each machine ~/.config/amazme takes precedence over ~/.config/pi. Answers `{ agentsFiles }`.",
 		parameters: obj({ workspace: opt(WorkspaceId), switches: opt(SomeSwitches) }),
 		structuredOutputSchema: obj({ agentsFiles: AgentsFilesId }),
 		execute: async ({ workspace, switches }, _api, context) =>
@@ -210,7 +210,7 @@ function setAgentsFiles() {
 
 /** What a skills or templates thing's switches mean, as the tools' descriptions say it, for `what` and its folders. */
 const USER_PROJECT = (what: string, user: string, project: string) =>
-	`Switches: \`user\` (the user's ${what} on the session's machine, ${user}), \`project\` (the project's, ${project}).`;
+	`Switches: \`user\` (the user's ${what} on the session's machine, ${user}), \`project\` (the project's, ${project}). For duplicate names, project wins over user and AmazMe wins within each scope.`;
 
 /** What a skills or prompt templates thing's Read gives of its switches. */
 type UserProjectRead = { readonly user: { readonly value: boolean }; readonly project: { readonly value: boolean } };
@@ -223,8 +223,8 @@ function userProject(read: UserProjectRead) {
 /** The skills switches, as the tools' descriptions say them. */
 const SKILLS_NOTE = USER_PROJECT(
 	"skills",
-	"~/.config/pi/skills and ~/.agents/skills",
-	"the working folder's .pi/skills and .agents/skills up to the git root",
+	"~/.config/amazme/skills, ~/.config/pi/skills and ~/.agents/skills",
+	"the working folder's .amazme/skills and .pi/skills, plus .agents/skills up to the git root",
 );
 
 /** `make`: skills at a place, from those in effect there. */
@@ -278,7 +278,11 @@ function setSkills() {
 }
 
 /** The templates switches, as the tools' descriptions say them. */
-const TEMPLATES_NOTE = USER_PROJECT("prompt templates", "~/.config/pi/prompts", "the working folder's .pi/prompts");
+const TEMPLATES_NOTE = USER_PROJECT(
+	"prompt templates",
+	"~/.config/amazme/prompts and ~/.config/pi/prompts",
+	"the working folder's .amazme/prompts and .pi/prompts",
+);
 
 /** `make`: prompt templates at a place, from those in effect there. */
 function makeTemplates(here: SessionObjects["here"]) {

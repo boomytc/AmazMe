@@ -14,7 +14,7 @@ with `--pi <name>`. The family folder is `AmazMe` in Apple's Library and Windows
 | What | macOS | Linux and Android | Windows |
 | --- | --- | --- | --- |
 | Shared plugin root | `~/.config/amazme/plugins` | `$XDG_CONFIG_HOME/amazme/plugins` | `%USERPROFILE%\.config\amazme\plugins` |
-| Shared agent files (`AGENTS.md`, `skills/`, `prompts/`) | `~/.config/pi` | `~/.config/pi` | `%USERPROFILE%\.config\pi` |
+| Agent files (`AGENTS.md`, `skills/`, `prompts/`) | `~/.config/amazme` | `~/.config/amazme` | `%USERPROFILE%\.config\amazme` |
 | Machine MCP configuration | `~/.config/amazme/mcp.json` | `~/.config/amazme/mcp.json` | `%USERPROFILE%\.config\amazme\mcp.json` |
 | Instance configuration (`pi.json`, `mcp.json`, `plugins/`) | `~/.config/amazme/server/<name>` | `$XDG_CONFIG_HOME/amazme/server/<name>` | `%USERPROFILE%\.config\amazme\server\<name>` |
 | The machine's device policy (read only by Pi's tools; each file also from `<stem>.d/*.json`) | `/Library/Application Support/AmazMe/<file>`; for `pi.json` then the managed preferences `app.amazingboom.amazme`, key `Policy` | `/etc/amazme/<file>` | for `pi.json` only the registry value `HKLM\SOFTWARE\Policies\AmazMe\Policy` (a REG_SZ) |
@@ -51,7 +51,8 @@ with `--pi <name>`. The family folder is `AmazMe` in Apple's Library and Windows
   `copies`.
 - **Plugin roots.** An instance loads its own plugins before the shared AmazMe plugins. With `--dir`, only the
   instance root is used. The instance reads its own `pi.json` and the device policy.
-- **Agent files.** Agent instructions, skills and prompts can be shared with Pi tools. Machine MCP configuration
+- **Agent files.** Global instructions fall back to the sibling `pi` directory. Skills and prompt templates
+  include both directories, with AmazMe taking priority within each scope. Machine MCP configuration
   stays in `~/.config/amazme/mcp.json` on the machine where the session works, independent of XDG overrides.
   Project `.pi/mcp.json` files are disabled by default.
 - **The Pis of a machine** are the folders with a Pi's name in the Pis' data folder (`…/AmazMe/pis`, `…/amazme/pis`). The

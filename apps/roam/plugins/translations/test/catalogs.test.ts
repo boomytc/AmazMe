@@ -20,6 +20,8 @@ import {
 } from "@earendil-works/pi-roam/v1";
 import { messages as backup } from "@earendil-works/pi-roam/v1/backup";
 import { messages as docs } from "@earendil-works/pi-roam/v1/docs";
+import { messages as onboarding } from "@earendil-works/pi-roam/v1/onboarding";
+import { messages as prompt } from "@earendil-works/pi-roam/v1/prompt";
 import { messages as search } from "@earendil-works/pi-roam/v1/search";
 import { messages as thingsPage } from "@earendil-works/pi-roam/v1/things";
 import { messages as transcript } from "@earendil-works/pi-roam/v1/transcript";
@@ -116,6 +118,32 @@ it("contributes the catalogs' functions in each language, plurals and dates amon
 		assert.equal(texts.get("de")?.get("pi.markdown-documents")?.title, "Markdown-Dokumente");
 		const index = (await host.registry(Translations, context)).value;
 		assert.deepEqual(index.locales, [...languages.map((language) => language.locale), "en"].sort());
+		// A translation must not send people to a different directory or reverse the fallback order.
+		for (const locale of index.locales) {
+			const lang = createLanguage(locale, index, (report) => assert.fail(JSON.stringify(report)));
+			const tour = onboarding.in(lang);
+			const settings = prompt.in(lang);
+			const ordered = (text: string, ...paths: string[]) => {
+				let start = 0;
+				for (const path of paths) {
+					const at = text.indexOf(path, start);
+					assert.ok(at >= 0, `${locale}: expected ${path} in ${text}`);
+					start = at + path.length;
+				}
+			};
+			ordered(tour("agentsServerGlobalNote"), "~/.config/amazme/AGENTS.md", "~/.config/pi/");
+			ordered(tour("skillsProjectNote"), ".amazme/skills", ".pi/skills", ".agents/skills");
+			ordered(tour("skillsUserNote"), "~/.config/amazme/skills", "~/.config/pi/skills", "~/.agents/skills");
+			ordered(settings("agentsFilesNote"), "~/.config/amazme/", "~/.config/pi/");
+			ordered(settings("skillsNote"), ".amazme/skills", "~/.config/amazme/skills");
+			ordered(
+				settings("templatesNote"),
+				".amazme/prompts",
+				".pi/prompts",
+				"~/.config/amazme/prompts",
+				"~/.config/pi/prompts",
+			);
+		}
 		const language = createLanguage("de", index, (report) => assert.fail(JSON.stringify(report)));
 		assert.equal(chrome.in(language)("language"), "Sprache");
 		assert.equal(docs.in(language)("kindTitle"), "Dokumentation");

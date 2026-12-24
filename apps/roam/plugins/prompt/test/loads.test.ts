@@ -246,6 +246,18 @@ describe("the AGENTS.md loads", () => {
 		);
 	});
 
+	it("reloads the global instructions when an AmazMe file appears or disappears", async () => {
+		const work = await workIn("work", "Project rules.");
+		await workIn("home/.config/pi", "Pi rules.");
+		locations = { [ROOT_CONVERSATION]: work };
+		loads.sync(locations);
+		assert.match(await request(), /Pi rules/);
+		const native = await workIn("home/.config/amazme", "AmazMe rules.");
+		await eventually(request, (text) => text.includes("AmazMe rules.") && !text.includes("Pi rules."));
+		await rm(join(native.folder, "AGENTS.md"));
+		await eventually(request, (text) => text.includes("Pi rules.") && !text.includes("AmazMe rules."));
+	});
+
 	it("read at every request where the environment can't watch", async () => {
 		cannotWatch = true;
 		const work = await workIn("work", "Use npm.");
@@ -390,6 +402,40 @@ async function keysWhen(done: (keys: readonly string[]) => boolean, ctx: Context
 }
 
 describe("the AGENTS.md sections over the loads", () => {
+	for (const mode of ["local", "remote", "no location"] as const) {
+		it(`switches global paths on the first request without a watcher (${mode})`, async () => {
+			cannotWatch = true;
+			remote = mode === "remote";
+			const legacy = await workIn("home/.config/pi", "Pi rules.");
+			const native = join(folder, "home/.config/amazme/AGENTS.override.md");
+			const project = await workIn("work", "Project rules.");
+			if (mode !== "no location") locations = { [ROOT_CONVERSATION]: project };
+			loads.sync(locations);
+			await loads.ready(context);
+
+			const check = async (global: string) => {
+				const shown = await sectionsFor();
+				const expected = [global];
+				if (remote) expected.push(`gpu-env:${global}`);
+				if (mode !== "no location")
+					expected.push(`${remote ? "gpu-env:" : ""}${join(project.folder, "AGENTS.md")}`);
+				assert.deepEqual(
+					[...shown.keys()].filter((key) => key.includes(folder)),
+					expected,
+				);
+			};
+			const pi = join(legacy.folder, "AGENTS.md");
+			await check(pi);
+			await mkdir(join(folder, "home/.config/amazme"));
+			await writeFile(native, "AmazMe rules.");
+			reads.clear();
+			await check(native);
+			assert.equal(reads.get("server"), 1, "all sections share one read of the first candidate");
+			await rm(native);
+			await check(pi);
+		});
+	}
+
 	it("add a section for a file created in a middle folder before the next request, between its folders', leaving the others as they were", async () => {
 		await workIn("work", "Use npm.");
 		const deep = await workIn("work/app/web", "Use pnpm.");

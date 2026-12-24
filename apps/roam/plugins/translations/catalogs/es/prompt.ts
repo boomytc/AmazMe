@@ -19,7 +19,7 @@ export const catalog = {
 		saved: "Guardado",
 		agentsFilesTitle: "Archivos AGENTS.md",
 		agentsFilesNote:
-			"Pi añade los archivos al prompt en este orden: ~/.config/pi una vez por equipo y después las carpetas superiores, bajando hasta la carpeta de trabajo.",
+			"En cada equipo, AmazMe busca en ~/.config/amazme/ y solo si no hay ningún archivo de instrucciones busca en ~/.config/pi/. Luego añade las instrucciones de las carpetas superiores hasta la carpeta de trabajo.",
 		agentsFilesReading: "Leyendo…",
 		agentsFilesNone: "Aquí no se aplica ningún archivo AGENTS.md.",
 		agentsFilesFailed: "No se pudieron leer los archivos AGENTS.md.",
@@ -28,13 +28,13 @@ export const catalog = {
 		agentsFilesNowhere: "Esta sesión no trabaja en ningún equipo.",
 		agentsFilesSession: "Archivos de esta sesión",
 		agentsFilesNew: "Archivos para las sesiones nuevas",
-		serverGlobal: "Carpeta personal en el equipo de este Pi",
+		serverGlobal: "Carpeta personal en el servidor de AmazMe",
 		machineGlobal: "Carpeta personal en el equipo de la sesión",
 		workingFolder: "Carpeta de trabajo y carpetas superiores",
 		skillsTitle: "Habilidades",
 		skillsHidden: "Desactivado aquí: aquí y en los lugares inferiores no se ofrece ninguna habilidad.",
 		skillsNote:
-			"El agente puede usar las habilidades del equipo de la sesión. Si los nombres coinciden, tienen prioridad las habilidades del proyecto.",
+			"En el equipo de la sesión, las habilidades del proyecto tienen prioridad si el nombre coincide. La búsqueda empieza en .amazme/skills para el proyecto y en ~/.config/amazme/skills para tu carpeta personal. En cada caso siguen Pi y luego .agents.",
 		user: "Habilidades de la carpeta personal",
 		project: "Habilidades del proyecto",
 		skillsReading: "Leyendo…",
@@ -54,7 +54,7 @@ export const catalog = {
 		templatesTitle: "Plantillas de prompt",
 		templatesHidden: "Desactivado aquí: aquí y en los lugares inferiores no se ofrece ninguna plantilla de prompt.",
 		templatesNote:
-			"Escribe / al principio de un mensaje para elegir una plantilla del equipo de la sesión. Si los nombres coinciden, tienen prioridad las plantillas del proyecto.",
+			"Escribe / al inicio del mensaje para elegir una plantilla del equipo de la sesión. A igual nombre, el proyecto tiene prioridad. En el proyecto, .amazme/prompts precede a .pi/prompts. En tu carpeta personal, ~/.config/amazme/prompts precede a ~/.config/pi/prompts.",
 		templatesUser: "Plantillas de la carpeta personal",
 		templatesProject: "Plantillas del proyecto",
 		templatesReading: "Leyendo…",

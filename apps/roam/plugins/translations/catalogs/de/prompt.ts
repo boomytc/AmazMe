@@ -20,7 +20,7 @@ export const catalog = {
 		saved: "Gespeichert",
 		agentsFilesTitle: "AGENTS.md-Dateien",
 		agentsFilesNote:
-			"Pi fügt dem Prompt Dateien in dieser Reihenfolge hinzu: ~/.config/pi einmal pro Rechner, dann die übergeordneten Ordner bis hinunter zum Arbeitsordner.",
+			"AmazMe sucht auf jedem Rechner zuerst in ~/.config/amazme/. Nur wenn dort keine Anweisungsdatei liegt, folgt ~/.config/pi/. Danach kommen die Anweisungen der übergeordneten Ordner bis zum Arbeitsordner hinzu.",
 		agentsFilesReading: "Wird gelesen…",
 		agentsFilesNone: "Hier gelten keine AGENTS.md-Dateien.",
 		agentsFilesFailed: "Die AGENTS.md-Dateien konnten nicht gelesen werden.",
@@ -29,13 +29,13 @@ export const catalog = {
 		agentsFilesNowhere: "Diese Sitzung arbeitet auf keinem Rechner.",
 		agentsFilesSession: "Dateien für diese Sitzung",
 		agentsFilesNew: "Dateien für neue Sitzungen",
-		serverGlobal: "Benutzerordner auf dem Rechner dieses Pi",
+		serverGlobal: "Benutzerordner auf dem AmazMe-Server",
 		machineGlobal: "Benutzerordner auf dem Rechner der Sitzung",
 		workingFolder: "Arbeitsordner und übergeordnete Ordner",
 		skillsTitle: "Skills",
 		skillsHidden: "Hier deaktiviert: Hier und darunter werden keine Skills angeboten.",
 		skillsNote:
-			"Der Agent kann Skills auf dem Rechner der Sitzung nutzen. Bei gleichem Namen haben Skills des Projekts Vorrang.",
+			"Auf dem Sitzungsrechner haben gleichnamige Projekt-Skills Vorrang. Die Suche beginnt im Projekt in .amazme/skills und im Benutzerordner in ~/.config/amazme/skills. Danach folgen jeweils Pi und .agents.",
 		user: "Skills im Benutzerordner",
 		project: "Skills des Projekts",
 		skillsReading: "Wird gelesen…",
@@ -55,7 +55,7 @@ export const catalog = {
 		templatesTitle: "Prompt-Vorlagen",
 		templatesHidden: "Hier deaktiviert: Hier und darunter werden keine Prompt-Vorlagen angeboten.",
 		templatesNote:
-			"Gib am Anfang einer Nachricht / ein, um eine Vorlage vom Rechner der Sitzung zu wählen. Bei gleichem Namen haben Vorlagen des Projekts Vorrang.",
+			"Mit / am Nachrichtenanfang wählst du eine Vorlage vom Sitzungsrechner. Bei gleichem Namen hat das Projekt Vorrang. Im Projekt gilt .amazme/prompts vor .pi/prompts, im Benutzerordner ~/.config/amazme/prompts vor ~/.config/pi/prompts.",
 		templatesUser: "Vorlagen im Benutzerordner",
 		templatesProject: "Vorlagen des Projekts",
 		templatesReading: "Wird gelesen…",

@@ -127,7 +127,7 @@ The page's English texts (every plugin's `messages.ts` and the base's catalog) f
   Radius connection", never "Settings → Radius".
 - **Sign in** is the verb, **sign-in** the noun, also for Radius and providers: "your sign-in ended", never "your
   session ended" (a session is a workspace) and never log in.
-- **Not user**: a person, or what the text means ("anyone on this machine", "Home folder skills" for `~/.config/pi`);
+- **Not user**: a person, or what the text means ("anyone on this machine", "Home folder skills" for `~/.config/amazme/skills`);
   "user" stays only for a host's account (SSH's User) and a model's message role.
 - **Punctuation and spelling**: straight apostrophes; a name quoted in a sentence takes curly quotes (Delete “Notes”?),
   straight double quotes only a value typed as it is ("$NAME"). American spelling: color, canceled, reorganized.

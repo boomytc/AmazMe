@@ -159,6 +159,21 @@ describe("the AGENTS.md files a location gives", () => {
 		assert.deepEqual(w!.t.errors, []);
 	});
 
+	it("switches the live settings list between Pi and AmazMe without listing both globals", async () => {
+		const ref = held();
+		await listed(ref, (list) => has(list, global()), "Pi fallback");
+		const dir = join(w!.folder, "home/.config/amazme");
+		const preferred = join(dir, "AGENTS.md");
+		await mkdir(dir, { recursive: true });
+		await writeFile(preferred, "Use AmazMe.");
+		const files = await listed(ref, (list) => has(list, preferred), "AmazMe instructions");
+		assert.ok(!has(files, global()));
+		await writeFile(preferred, "");
+		await listed(ref, (list) => list.length === 1 && has(list, join(w!.work, "AGENTS.md")), "empty global");
+		await unlink(preferred);
+		await listed(ref, (list) => has(list, global()), "Pi fallback restored");
+	});
+
 	it("takes a folder's first name only: CLAUDE.md where no AGENTS.md is", async () => {
 		await writeFile(join(w!.work, "CLAUDE.md"), "Be kind.");
 		await writeFile(join(w!.folder, "CLAUDE.md"), "Be brief.");

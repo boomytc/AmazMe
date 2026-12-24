@@ -19,7 +19,7 @@ export const messages = promptPlugin.messages({
 		saved: "Saved",
 		agentsFilesTitle: "AGENTS.md files",
 		agentsFilesNote:
-			"AmazMe adds files to the prompt in order: ~/.config/pi once per machine, then parent folders down to the working folder.",
+			"On each machine, AmazMe looks in ~/.config/amazme/ first. It checks ~/.config/pi/ only if the first folder has no instruction file. It then adds instructions from parent folders down to the working folder.",
 		agentsFilesReading: "Reading…",
 		agentsFilesNone: "No AGENTS.md files apply here.",
 		agentsFilesFailed: "The AGENTS.md files couldn't be read.",
@@ -28,14 +28,15 @@ export const messages = promptPlugin.messages({
 		agentsFilesNowhere: "This session works on no machine.",
 		agentsFilesSession: "Files for this session",
 		agentsFilesNew: "Files for new sessions",
-		// The home folder's file (~/.config/pi), on each machine: not "global", which names the top place.
-		serverGlobal: "Home folder on the machine running AmazMe",
+		// The home folder's file, on each machine: not "global", which names the top place.
+		serverGlobal: "Home folder on the AmazMe server",
 		machineGlobal: "Home folder on the session's machine",
 		workingFolder: "Working folder and parents",
 		skillsTitle: "Skills",
 		// What hiding the skills from above means at a place (`thingPage`'s `hiddenLine`).
 		skillsHidden: "Disabled here: no skills are offered here and below.",
-		skillsNote: "The agent can use skills on the session's machine. If names match, project skills take priority.",
+		skillsNote:
+			"On the session's machine, project skills take priority when names match. Each search starts in .amazme/skills (project) or ~/.config/amazme/skills (home), followed by Pi and then .agents folders.",
 		user: "Home folder skills",
 		project: "Project skills",
 		skillsReading: "Reading…",
@@ -56,7 +57,7 @@ export const messages = promptPlugin.messages({
 		// What hiding the prompt templates from above means at a place (`thingPage`'s `hiddenLine`).
 		templatesHidden: "Disabled here: no prompt templates are offered here and below.",
 		templatesNote:
-			"Type / at the start of a message to pick a template from the session's machine. If names match, project templates take priority.",
+			"Type / at the start of a message to choose a template on the session's machine. Project templates take priority when names match. AmazMe checks .amazme/prompts before .pi/prompts and ~/.config/amazme/prompts before ~/.config/pi/prompts.",
 		templatesUser: "Home folder templates",
 		templatesProject: "Project templates",
 		templatesReading: "Reading…",

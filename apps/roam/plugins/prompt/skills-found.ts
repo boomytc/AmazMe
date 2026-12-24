@@ -1,5 +1,5 @@
 // Which skills there are for one location, found on the server through the location's machine (`SkillsList`'s source).
-// Only on that machine, never the server's own unless it is that machine. It looks in pi's folders, in pi's order
+// Only on that machine, never the server's own unless it is that machine. It checks AmazMe, Pi and shared folders
 // (project skills first), by pi's discovery. Every skill is listed, also one whose name an earlier one has: the holder
 // settles a name clash after the switches (`offered.ts`). Entries are taken by name, so the same files give the same
 // list.
@@ -12,7 +12,7 @@
 
 import { appendedPath, type Context, lastName, parentPath, pathBelow } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/server";
-import { answered, entriesOf, fromRoot, present, type Where } from "./machine-paths.ts";
+import { answered, entriesOf, fromRoot, present, promptRoots, type Where } from "./machine-paths.ts";
 import type { WatchTarget } from "./project-context.ts";
 import { skillFile } from "./skill-file.ts";
 import type { FoundSkills, Skill, SkillSource, Skipped } from "./skills-list.ts";
@@ -26,16 +26,24 @@ export type FoundSkillsAt = FoundSkills & {
 	readonly linked: readonly WatchTarget[];
 };
 
-/** The skills at `at`, in pi's order, and the skill files without a description (see the file's head). */
+/** Independent walks can reach the same link target in any order. Only folders need recursive watches. */
+type Links = { files: Set<string>; folders: Set<string> };
+
+/** The skills at `at`, in priority order, and the skill files without a description (see the file's head). */
 export async function foundSkills(at: Where, context: Context): Promise<FoundSkillsAt> {
 	const roots = await rootsOf(at, context);
-	const linked: WatchTarget[] = [];
+	const links: Links = { files: new Set(), folders: new Set() };
 	const walked = await Promise.all(
 		roots.map(async (root) => {
 			const real = present(await at.env.canonicalPath(root.path, context));
-			return real === undefined ? [] : filesIn(at.env, root.path, real, root, true, linked, context);
+			return real === undefined ? [] : filesIn(at.env, root.path, real, root, true, links, context);
 		}),
 	);
+	// Stable watch coverage regardless of which roots or subfolders finished first.
+	const linked = [
+		...[...links.files].sort().map((path) => ({ path })),
+		...[...links.folders].sort().map((path) => ({ path, recursive: true, exclude: EXCLUDED })),
+	];
 	const files = walked.flatMap((paths, i) => paths.map((path) => ({ path, source: roots[i]!.source })));
 	const texts = await Promise.all(files.map(({ path }) => at.env.readTextFile(path, context)));
 	const skills: Skill[] = [];
@@ -84,24 +92,26 @@ export function coversSkills(covered: FoundSkillsAt | undefined, found: FoundSki
 const EXCLUDED = { hidden: true, names: ["node_modules"] };
 
 /**
- * A skills folder: its full path, its switch, and which loose `.md` files count in it: pi's own folders count those
+ * A skills folder: its full path, its switch, and which loose `.md` files count in it: AmazMe and Pi folders count those
  * right in it (`top`), the `.agents` convention's those below its top (`below`).
  */
 type Root = { readonly path: string; readonly source: SkillSource; readonly loose: "top" | "below" };
 
-/** The skills folders at `at`, in pi's order (see the file's head). */
-async function rootsOf({ env, home, folder }: Where, context: Context): Promise<readonly Root[]> {
+/** The skills folders at `at`, in priority order (see the file's head). */
+async function rootsOf(at: Where, context: Context): Promise<readonly Root[]> {
+	const { env, home, folder } = at;
+	const { project, user } = await promptRoots(at, "skills", context);
 	const join = async (parts: string[]) => answered(await env.joinPath(parts, context));
 	const userAgents = await join([home, ".agents", "skills"]);
 	const walked = await Promise.all(
 		(await upToGitRoot(env, folder, context)).map((above) => join([above, ".agents", "skills"])),
 	);
 	return [
-		{ path: await join([folder, ".pi", "skills"]), source: "project", loose: "top" },
+		...project.map((root) => ({ ...root, loose: "top" }) as const),
 		...walked
 			.filter((path) => path !== userAgents)
 			.map((path) => ({ path, source: "project", loose: "below" }) as const),
-		{ path: await join([home, ".config", "pi", "skills"]), source: "user", loose: "top" },
+		...user.map((root) => ({ ...root, loose: "top" }) as const),
 		{ path: userAgents, source: "user", loose: "below" },
 	];
 }
@@ -122,7 +132,7 @@ async function upToGitRoot(env: ExecutionEnv, folder: string, context: Context):
 /**
  * The skill files in `dir` of skills folder `root` (`top`: `dir` is its top; `real`: `dir`'s real path): its
  * `SKILL.md` when it has one, else those of each folder in it and its loose `.md` files that count (see the file's
- * head), in name order. Each link followed goes into `linked` (a watch target of its own); a link to a folder holding
+ * head), in name order. Each link followed goes into `links` (a watch target of its own); a link to a folder holding
  * `dir` is not followed (it would list itself without end), one to anywhere else is.
  */
 async function filesIn(
@@ -131,7 +141,7 @@ async function filesIn(
 	real: string,
 	root: Root,
 	top: boolean,
-	linked: WatchTarget[],
+	links: Links,
 	context: Context,
 ): Promise<readonly string[]> {
 	const entries = await entriesOf(env, dir, context);
@@ -139,7 +149,7 @@ async function filesIn(
 	const skill = entries.findIndex((entry) => entry.name === SKILL_FILE && entry.kind === "file");
 	if (skill !== -1) {
 		const file = entries[skill]!;
-		if (file.real !== undefined) linked.push({ path: file.real });
+		if (file.real !== undefined) links.files.add(file.real);
 		return [file.path];
 	}
 	const loose = root.loose === (top ? "top" : "below");
@@ -152,12 +162,12 @@ async function filesIn(
 				if (entry.real !== undefined) {
 					// A link to the folder or one above it would list itself without end.
 					if (pathBelow(entry.real, real) !== undefined) return [];
-					linked.push({ path: entry.real, recursive: true, exclude: EXCLUDED });
+					links.folders.add(entry.real);
 				}
-				return filesIn(env, entry.path, into, root, false, linked, context);
+				return filesIn(env, entry.path, into, root, false, links, context);
 			}
 			if (!(loose && entry.kind === "file" && entry.name.endsWith(".md"))) return [];
-			if (entry.real !== undefined) linked.push({ path: entry.real });
+			if (entry.real !== undefined) links.files.add(entry.real);
 			return [entry.path];
 		}),
 	);

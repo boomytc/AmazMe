@@ -3,7 +3,7 @@
 // it never shows as a machine with fewer files.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -11,6 +11,7 @@ import { type Context, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-
 import { FileError, NodeExecutionEnv } from "@earendil-works/pi-roam/v1/server";
 import { foundFiles, type Where } from "../agents-files-found.ts";
 import { applied } from "../agents-files-list.ts";
+import { projectContextFiles } from "../project-context.ts";
 
 /** An environment whose `fileInfo` fails as a lost connection does, for every path. */
 class LostEnv extends NodeExecutionEnv {
@@ -65,6 +66,44 @@ describe("the files found at a location", () => {
 			"the global file and the existing folder's",
 		);
 	});
+
+	it("does not probe a broken fallback directory when AmazMe has an instruction file", async () => {
+		const preferred = join(folder!, "home/.config/amazme");
+		const legacy = join(folder!, "home/.config/pi");
+		await mkdir(preferred);
+		await writeFile(join(preferred, "CLAUDE.md"), "AmazMe.");
+		await rm(legacy, { recursive: true });
+		await symlink(legacy, legacy, "dir");
+		const at = where(join(folder!, "work"));
+		const files = await foundFiles(at, context);
+		assert.equal(files[0]?.path, join(preferred, "CLAUDE.md"));
+	});
+
+	for (const code of ["permission_denied", "unknown"] as const) {
+		it(`never substitutes Pi after a ${code} error reading AmazMe`, async () => {
+			const dir = join(folder!, "home/.config/amazme");
+			await mkdir(dir);
+			const path = join(dir, "AGENTS.md");
+			await writeFile(path, "AmazMe.");
+			const at = where(join(folder!, "work"));
+			const reads: string[] = [];
+			const read = at.server.readTextFile.bind(at.server);
+			at.server.readTextFile = async (file, ctx) => {
+				reads.push(file);
+				return file === path ? { ok: false, error: new FileError(code, "read failed", file) } : read(file, ctx);
+			};
+			assert.equal((await foundFiles(at, context))[0]?.path, path);
+			assert.deepEqual(reads, [], "Settings uses only metadata");
+			const files = await projectContextFiles(
+				{ serverGlobal: true, machineGlobal: false, workingFolder: false },
+				at.server,
+				undefined,
+				context,
+			);
+			assert.deepEqual(files, []);
+			assert.deepEqual(reads, [path]);
+		});
+	}
 
 	it("fails the look when the machine can't answer, rather than show fewer files", async () => {
 		await assert.rejects(

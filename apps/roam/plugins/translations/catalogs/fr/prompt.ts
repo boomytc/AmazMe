@@ -19,7 +19,7 @@ export const catalog = {
 		saved: "Enregistré",
 		agentsFilesTitle: "Fichiers AGENTS.md",
 		agentsFilesNote:
-			"Pi ajoute les fichiers au prompt dans cet ordre : ~/.config/pi une fois par machine, puis les dossiers parents jusqu’au dossier de travail.",
+			"Sur chaque machine, AmazMe cherche dans ~/.config/amazme/ et ne consulte ~/.config/pi/ qu’en l’absence de fichier d’instructions. Viennent ensuite les instructions des dossiers parents jusqu’au dossier de travail.",
 		agentsFilesReading: "Lecture…",
 		agentsFilesNone: "Aucun fichier AGENTS.md ne s’applique ici.",
 		agentsFilesFailed: "Les fichiers AGENTS.md n’ont pas pu être lus.",
@@ -28,13 +28,13 @@ export const catalog = {
 		agentsFilesNowhere: "Cette session ne travaille sur aucune machine.",
 		agentsFilesSession: "Fichiers pour cette session",
 		agentsFilesNew: "Fichiers pour les nouvelles sessions",
-		serverGlobal: "Dossier personnel sur la machine de ce Pi",
+		serverGlobal: "Dossier personnel sur le serveur AmazMe",
 		machineGlobal: "Dossier personnel sur la machine de la session",
 		workingFolder: "Dossier de travail et dossiers parents",
 		skillsTitle: "Compétences",
 		skillsHidden: "Désactivé ici : aucune compétence n’est proposée ici et en dessous.",
 		skillsNote:
-			"L’agent peut utiliser les compétences présentes sur la machine de la session. À nom égal, les compétences du projet sont prioritaires.",
+			"Sur la machine de la session, les compétences du projet ont priorité à nom égal. La recherche commence dans .amazme/skills pour le projet et dans ~/.config/amazme/skills pour le dossier personnel. Dans les deux cas, elle se poursuit dans Pi, puis .agents.",
 		user: "Compétences du dossier personnel",
 		project: "Compétences du projet",
 		skillsReading: "Lecture…",
@@ -54,7 +54,7 @@ export const catalog = {
 		templatesTitle: "Modèles de prompt",
 		templatesHidden: "Désactivé ici : aucun modèle de prompt n’est proposé ici et en dessous.",
 		templatesNote:
-			"Tapez / au début d’un message pour choisir un modèle sur la machine de la session. À nom égal, les modèles du projet sont prioritaires.",
+			"Tapez / en début de message pour choisir un modèle sur la machine de la session. À nom égal, le projet a priorité. Dans le projet, .amazme/prompts précède .pi/prompts. Dans le dossier personnel, ~/.config/amazme/prompts précède ~/.config/pi/prompts.",
 		templatesUser: "Modèles du dossier personnel",
 		templatesProject: "Modèles du projet",
 		templatesReading: "Lecture…",

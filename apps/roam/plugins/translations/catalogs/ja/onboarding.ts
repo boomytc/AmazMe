@@ -51,18 +51,22 @@ export const catalog = {
 		toolBashNote: "シェルでコマンドを実行します。",
 		agentsText: "AGENTS.mdファイルを使うと、自分やプロジェクトについてエージェントに伝えられます。",
 		agentsServerGlobal: "自分用（このコンピューター）",
-		agentsServerGlobalNote: "~/.config/pi/AGENTS.md：好みの作業の進め方を、すべてのセッションに伝えます。",
+		agentsServerGlobalNote:
+			"全セッション共通の指示は~/.config/amazme/AGENTS.mdに記述します。このフォルダーに指示ファイルがない場合のみ、~/.config/pi/を探します。",
 		agentsMachineGlobal: "自分用（他のマシン）",
-		agentsMachineGlobalNote: "後から追加したマシン上の同じファイル。セッションがそこで作業するときに使われます。",
+		agentsMachineGlobalNote:
+			"別のマシンでセッションを実行する場合は、そのマシンでも同じ順序で指示ファイルを探します。",
 		agentsWorkingFolder: "プロジェクト用",
 		agentsWorkingFolderNote: "セッションのフォルダーと、その上位にあるすべてのフォルダーのAGENTS.md。",
 		skillsText: "スキルはエージェントにノウハウを与えます。",
 		skillsMore:
-			"各スキルはSKILL.mdを含むフォルダーです。\nエージェントはタスクに必要なときに、次の場所からスキルを読み込みます：",
+			"エージェントは必要に応じてSKILL.mdを読み込みます。\n同名の場合はプロジェクトのスキルが優先されます。",
 		skillsUser: "自分用",
-		skillsUserNote: "セッションが作業するマシン上の~/.config/pi/skillsと~/.agents/skills。",
+		skillsUserNote:
+			"セッションのマシンで~/.config/amazme/skills、~/.config/pi/skills、~/.agents/skillsの順に探します。",
 		skillsProject: "プロジェクト用",
-		skillsProjectNote: "セッションのフォルダーの.pi/skillsと、そこからGitのルートまでの.agents/skills。",
+		skillsProjectNote:
+			"作業フォルダーの.amazme/skills、.pi/skillsの順に探し、次に作業フォルダーからGitルートまでの各階層で.agents/skillsを探します。",
 		thingsText:
 			"Piはアイテムでできています：モデルプロバイダー、マシン、指示、スキル。アイテムは場所に置かれ、最初の場所はグローバルです。",
 		placesText: "アイテムは場所に置かれます。最初の場所はグローバルです。",

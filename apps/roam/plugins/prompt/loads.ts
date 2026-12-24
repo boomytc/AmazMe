@@ -46,7 +46,8 @@ export class AgentsLoads {
 	readonly #synced = Promise.withResolvers<void>();
 	/** The server's global file watched once for every load: whether it watches, and its watcher. */
 	#serverWatch: Promise<boolean> | undefined;
-	readonly #serverWatching: Watching = { watchers: [], failed: false };
+	readonly #serverWatching: Watching = { watchers: [], failed: false, globalPaths: [] };
+	#serverTargets: Promise<readonly WatchTarget[]> | undefined;
 	/** What the shared server watch runs under: no caller's, so a caller leaving never ends it for the others. */
 	readonly #own = withCancel(BACKGROUND_CONTEXT);
 	#closed = false;
@@ -145,8 +146,11 @@ export class AgentsLoads {
 
 	/** Reads the server's file outside a load once, every switch on, for the keys (see `ready`). */
 	#warmOutside(): Promise<void> {
-		this.#outsideWarm ??= projectContextFiles(ALL_ON, this.#server, undefined, this.#own.context).then(
-			(files) => {
+		this.#outsideWarm ??= Promise.all([
+			this.#targets(),
+			projectContextFiles(ALL_ON, this.#server, undefined, this.#own.context),
+		]).then(
+			([, files]) => {
 				this.#outside = knownAfter(this.#outside, files, ALL_ON);
 				this.#learn();
 			},
@@ -160,7 +164,17 @@ export class AgentsLoads {
 
 	/** Takes the keys the loads and the outside reads know now; tells a change of their set. */
 	#learn(): void {
-		const keys = merged([this.#outside, ...[...this.#loads.values()].map((load) => load.known)]);
+		const loads = [...this.#loads.values()];
+		const known = merged([this.#outside, ...loads.map((load) => load.known)]);
+		// A request fixes its sections before reading. Without a watcher it can discover a different
+		// global file too late, so reserve its possible keys up front. Only the chosen file renders.
+		const remote = loads.flatMap((load) => load.unwatchedGlobals);
+		const reserve = this.#serverWatching.failed || (loads.length === 0 && this.#outsideWarm !== undefined);
+		let keys = known;
+		if (reserve || remote.length > 0) {
+			const server = this.#serverWatching.globalPaths.filter((path) => reserve || known.includes(path));
+			keys = [...new Set([...server, ...remote, ...known])];
+		}
 		if (sameKeys(keys, this.#keys)) return;
 		this.#keys = keys;
 		// A copy: a part given again at once subscribes anew, which the walk must not reach.
@@ -209,6 +223,12 @@ export class AgentsLoads {
 		return undefined;
 	}
 
+	/** Candidate paths also cover sessions without a location, where no watcher is started. */
+	#targets(): Promise<readonly WatchTarget[]> {
+		this.#serverTargets ??= watchTargets(this.#server, false, this.#own.context, this.#serverWatching.globalPaths);
+		return this.#serverTargets;
+	}
+
 	/**
 	 * Whether the server's global file is watched (`false`: every request reads it): one watcher for every load, each
 	 * report marking them all changed, started at the first load that asks.
@@ -216,7 +236,7 @@ export class AgentsLoads {
 	async #serverWatched(context: Context): Promise<boolean> {
 		if (this.#serverWatch === undefined) {
 			const own = this.#own.context;
-			this.#serverWatch = watchTargets(this.#server, false, own).then((targets) =>
+			this.#serverWatch = this.#targets().then((targets) =>
 				startWatch(
 					this.#server,
 					targets,
@@ -276,7 +296,7 @@ function sameKeys(a: readonly string[], b: readonly string[]): boolean {
 type Read = { readonly switches: AgentsFilesSwitches; readonly files: readonly ContextFile[] };
 
 /** Watchers started for one purpose (the server's file, or a binding's location), and whether one stopped for good. */
-type Watching = { readonly watchers: Watcher[]; failed: boolean };
+type Watching = { readonly watchers: Watcher[]; failed: boolean; readonly globalPaths: string[] };
 
 /** Keep the file namespace, not the environment: the watch can outlive the plugin that gave it. */
 type Binding = { readonly fileSystemId: string; readonly into: Watching; readonly watching: Promise<boolean> };
@@ -338,6 +358,14 @@ class Load {
 		return this.#known;
 	}
 
+	/** A remote environment's keys use the same machine prefix as projectContextFiles. */
+	get unwatchedGlobals(): readonly string[] {
+		const binding = this.#binding;
+		if (!binding?.into.failed || binding.fileSystemId === this.#server.id) return [];
+		const machine = this.#machine() ?? binding.fileSystemId;
+		return binding.into.globalPaths.map((path) => `${machine}:${path}`);
+	}
+
 	/**
 	 * Something it reads changed (a watcher's report): the load reads again at once in the background, every switch on,
 	 * so a file created or removed changes the keys before the next request (whose sections are fixed before it
@@ -387,9 +415,10 @@ class Load {
 
 	async #warm(): Promise<void> {
 		const env = await this.#envOf(BACKGROUND_CONTEXT);
-		if (env === undefined)
+		if (env === undefined) {
+			await this.#serverWatched(this.#own);
 			this.#learn(await projectContextFiles(ALL_ON, this.#server, undefined, BACKGROUND_CONTEXT), ALL_ON);
-		else await this.#filesThrough(ALL_ON, env, BACKGROUND_CONTEXT);
+		} else await this.#filesThrough(ALL_ON, env, BACKGROUND_CONTEXT);
 	}
 
 	/**
@@ -442,9 +471,9 @@ class Load {
 		const server = this.#serverWatched(context);
 		if (this.#binding !== undefined && this.#binding.fileSystemId !== env.id) await this.#unbind();
 		if (this.#binding === undefined) {
-			const into: Watching = { watchers: [], failed: false };
+			const into: Watching = { watchers: [], failed: false, globalPaths: [] };
 			const own = this.#own;
-			const watching = watchTargets(env, true, own).then((targets) =>
+			const watching = watchTargets(env, true, own, into.globalPaths).then((targets) =>
 				startWatch(
 					env,
 					targets,
@@ -525,12 +554,15 @@ async function startWatch(
 	const started = await fs.watch(
 		targets,
 		(change) => {
-			changed();
 			if (change.kind === "failed") into.failed = true;
+			changed();
 		},
 		context,
 	);
-	if (!started.ok) return false;
+	if (!started.ok) {
+		into.failed = true;
+		return false;
+	}
 	if (!live()) {
 		await started.value.stop(BACKGROUND_CONTEXT);
 		return false;

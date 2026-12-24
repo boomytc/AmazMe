@@ -19,7 +19,7 @@ export const catalog = {
 		saved: "保存済み",
 		agentsFilesTitle: "AGENTS.mdファイル",
 		agentsFilesNote:
-			"Piは次の順でファイルをプロンプトに追加します：まず~/.config/piのファイル（マシンごとに1回）、次に親フォルダーから作業フォルダーまでの各フォルダーのファイル。",
+			"各マシンの~/.config/amazme/に指示ファイルがない場合のみ、~/.config/pi/を探します。続いて上位フォルダーから作業フォルダーまで順に指示を追加します。",
 		agentsFilesReading: "読み取り中…",
 		agentsFilesNone: "ここで適用されるAGENTS.mdファイルはありません。",
 		agentsFilesFailed: "AGENTS.mdファイルを読み取れませんでした。",
@@ -28,13 +28,13 @@ export const catalog = {
 		agentsFilesNowhere: "このセッションはどのマシンでも作業していません。",
 		agentsFilesSession: "このセッションのファイル",
 		agentsFilesNew: "新しいセッションのファイル",
-		serverGlobal: "このPiのマシンのホームフォルダー",
+		serverGlobal: "AmazMeサーバーのホームフォルダー",
 		machineGlobal: "セッションのマシンのホームフォルダー",
 		workingFolder: "作業フォルダーと親フォルダー",
 		skillsTitle: "スキル",
 		skillsHidden: "ここでは無効：ここと下位ではスキルが提供されません。",
 		skillsNote:
-			"エージェントはセッションのマシンにあるスキルを使用できます。名前が重複する場合は、プロジェクトのスキルが優先されます。",
+			"セッションのマシンで同名のスキルがある場合は、プロジェクトが優先されます。プロジェクトは.amazme/skills、個人用は~/.config/amazme/skillsから探し、それぞれPi、.agentsの順に探します。",
 		user: "ホームフォルダーのスキル",
 		project: "プロジェクトのスキル",
 		skillsReading: "読み取り中…",
@@ -54,7 +54,7 @@ export const catalog = {
 		templatesTitle: "プロンプトテンプレート",
 		templatesHidden: "ここでは無効：ここと下位ではプロンプトテンプレートが提供されません。",
 		templatesNote:
-			"メッセージの先頭で/を入力すると、セッションのマシンにあるテンプレートを選択できます。名前が重複する場合は、プロジェクトのテンプレートが優先されます。",
+			"メッセージの先頭に/を入力すると、セッションのマシンのテンプレートを選べます。同名の場合はプロジェクトが優先されます。プロジェクトは.amazme/prompts、.pi/promptsの順に、個人用は~/.config/amazme/prompts、~/.config/pi/promptsの順に探します。",
 		templatesUser: "ホームフォルダーのテンプレート",
 		templatesProject: "プロジェクトのテンプレート",
 		templatesReading: "読み取り中…",

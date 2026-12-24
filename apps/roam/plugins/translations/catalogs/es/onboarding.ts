@@ -53,19 +53,21 @@ export const catalog = {
 		toolBashNote: "Ejecutar comandos en un shell.",
 		agentsText: "Los archivos AGENTS.md informan a tus agentes sobre ti y tus proyectos.",
 		agentsServerGlobal: "Tuyos, en este equipo",
-		agentsServerGlobalNote: "~/.config/pi/AGENTS.md: cómo te gusta trabajar, para todas las sesiones.",
+		agentsServerGlobalNote:
+			"Escribe las instrucciones para todas las sesiones en ~/.config/amazme/AGENTS.md. AmazMe solo busca en ~/.config/pi/ si la primera carpeta no contiene ningún archivo de instrucciones.",
 		agentsMachineGlobal: "Tuyos, en otros equipos",
-		agentsMachineGlobalNote: "El mismo archivo en un equipo que añadas más adelante, cuando una sesión trabaje allí.",
+		agentsMachineGlobalNote: "Si la sesión se ejecuta en otro equipo, AmazMe también busca allí en el mismo orden.",
 		agentsWorkingFolder: "De tus proyectos",
 		agentsWorkingFolderNote: "AGENTS.md en la carpeta de una sesión y en cada carpeta por encima de ella.",
 		skillsText: "Las habilidades dan a tus agentes conocimientos prácticos.",
 		skillsMore:
-			"Cada habilidad es una carpeta con un SKILL.md.\nLos agentes cargan una cuando una tarea la necesita, desde aquí:",
+			"Los agentes cargan los archivos SKILL.md cuando los necesitan.\nSi el nombre coincide, tienen prioridad las habilidades del proyecto.",
 		skillsUser: "Tuyas",
-		skillsUserNote: "~/.config/pi/skills y ~/.agents/skills en el equipo donde trabaja una sesión.",
+		skillsUserNote:
+			"En el equipo de la sesión, primero ~/.config/amazme/skills, luego ~/.config/pi/skills y ~/.agents/skills.",
 		skillsProject: "De tus proyectos",
 		skillsProjectNote:
-			".pi/skills en la carpeta de una sesión, y .agents/skills desde ella hasta la raíz del repositorio Git.",
+			"En la carpeta de trabajo, primero .amazme/skills y luego .pi/skills. Después, .agents/skills hasta la raíz de Git.",
 		thingsText:
 			"Tu Pi está hecho de elementos: un proveedor de modelos, un equipo, instrucciones, habilidades. Los elementos viven en lugares, y Global es tu primer lugar.",
 		placesText: "Los elementos viven en lugares. Global es tu primer lugar.",

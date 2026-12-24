@@ -1,5 +1,5 @@
 // `foundSkills` (`skills-found.ts`) on this machine's files, through an environment of the test's own, a home and a
-// repository in a folder of the case's own. Pins: where skills are looked for, in pi's order (project ones first); a
+// repository in a folder of the case's own. Pins: where skills are looked for, in priority order (project ones first); a
 // folder holding a `SKILL.md` is a skill and nothing below it is looked at; dot entries and `node_modules` skipped; a
 // loose `.md` file counts right in a `.pi` skills folder and below the top of an `.agents` one, only with a
 // description; the folder's name when the frontmatter gives none; a `SKILL.md` without a description skipped; a project
@@ -69,16 +69,20 @@ function skippedOf(found: FoundSkills) {
 }
 
 describe("where skills are found", () => {
-	it("finds project skills first, then the user's, each folder in pi's order", async () => {
+	it("finds project skills first, then the user's, with AmazMe before Pi and shared folders", async () => {
+		await put("repo/app/.amazme/skills/f/SKILL.md", skill({ description: "working AmazMe" }));
+		await put("home/.config/amazme/skills/g/SKILL.md", skill({ description: "user AmazMe" }));
 		await put("home/.agents/skills/a/SKILL.md", skill({ description: "user agents" }));
 		await put("home/.config/pi/skills/b/SKILL.md", skill({ description: "user pi" }));
 		await put("repo/.agents/skills/c/SKILL.md", skill({ description: "repo agents" }));
 		await put("repo/app/.agents/skills/d/SKILL.md", skill({ description: "working agents" }));
 		await put("repo/app/.pi/skills/e/SKILL.md", skill({ description: "working pi" }));
 		assert.deepEqual(await listed(), [
+			["f", "project", "repo/app/.amazme/skills/f/SKILL.md"],
 			["e", "project", "repo/app/.pi/skills/e/SKILL.md"],
 			["d", "project", "repo/app/.agents/skills/d/SKILL.md"],
 			["c", "project", "repo/.agents/skills/c/SKILL.md"],
+			["g", "user", "home/.config/amazme/skills/g/SKILL.md"],
 			["b", "user", "home/.config/pi/skills/b/SKILL.md"],
 			["a", "user", "home/.agents/skills/a/SKILL.md"],
 		]);
@@ -194,6 +198,22 @@ describe("a machine that can't answer", () => {
 });
 
 describe("what a watch of the skills must cover", () => {
+	it("watches shared link targets once in stable order without reordering the skills", async () => {
+		const a = await put("store/a.md", skill({ name: "review", description: "Pi review" }));
+		const z = await put("store/z.md", skill({ name: "review", description: "AmazMe review" }));
+		const preferred = join(folder, "repo/app/.amazme/skills");
+		const legacy = join(folder, "repo/app/.pi/skills");
+		await mkdir(preferred, { recursive: true });
+		await mkdir(legacy, { recursive: true });
+		await symlink(z, join(preferred, "review.md"));
+		await symlink(a, join(legacy, "review.md"));
+		await symlink(z, join(legacy, "shared.md"));
+		const found = await foundSkills(where(), context);
+		assert.deepEqual(found.linked, [{ path: a }, { path: z }]);
+		assert.equal(found.skills[0]?.path, join(preferred, "review.md"));
+		assert.ok(coversSkills(found, await foundSkills(where(), context)));
+	});
+
 	it("a linked skill folder's target, and a link back to a folder holding it isn't followed", async () => {
 		const target = await put("elsewhere/review/SKILL.md", skill({ description: "Reviews." }));
 		await mkdir(join(folder, "repo/app/.pi/skills"), { recursive: true });

@@ -1,5 +1,6 @@
 // Real layout of the personal tour with native title bar space and a session composer.
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/pi-roam/v1";
 import { OneThing } from "@earendil-works/pi-roam/v1/server";
@@ -9,6 +10,7 @@ import {
 	ids,
 	openPage,
 	owner,
+	SHOTS,
 	TEST_MODEL_PROVIDER,
 	testModelProvider,
 	thingsStore,
@@ -48,6 +50,28 @@ it("scrolls the tour only when its visible content outgrows the window", { skip:
 			return {extra: frame.scrollHeight - frame.clientHeight, top: content.top, bottom: content.bottom,
 				bar: frame.querySelector("[data-tour-end]").getBoundingClientRect().top, scroll: frame.scrollTop};
 		})()`);
+		for (const step of ["agents", "skills"]) {
+			await page.open(`/-/coding/${step}?app=pi.onboarding.app`);
+			const rows = `[data-tour-rows="${step}"]`;
+			await browser.wait(`document.querySelector('${rows} [data-tour-switch]')`);
+			assert.equal(
+				await browser.evaluate<number>(`document.querySelectorAll('${rows} label').length`),
+				step === "agents" ? 3 : 2,
+			);
+			for (const size of [viewport, { ...viewport, width: 390 }]) {
+				await browser.size(size);
+				await browser.settled("[data-tour-end]");
+				const bounds = await measure();
+				assert.ok(bounds.bottom <= bounds.bar, `${step} fits above the navigation`);
+				assert.ok(
+					await browser.evaluate<boolean>(`[...document.querySelectorAll('${rows} label')].every(node =>
+					node.scrollWidth <= node.clientWidth && node.getBoundingClientRect().right <= innerWidth)`),
+				);
+				await browser.screenshot(join(SHOTS, `onboarding-${step}-${size.width}.png`));
+			}
+			await browser.size(viewport);
+		}
+
 		for (const step of ["things", "make"]) {
 			await page.open(`/-/coding/${step}?app=pi.onboarding.app`);
 			await browser.wait(

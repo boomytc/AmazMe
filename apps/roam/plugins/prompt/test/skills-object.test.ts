@@ -6,7 +6,7 @@
 // nothing is denied; a session's agents with Work on the machine are let in.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -167,6 +167,24 @@ describe("the skills a location gives", () => {
 		await listed(ref, (value) => names(value).includes("review"), "the new skill");
 		assert.deepEqual(w!.t.errors, []);
 	});
+
+	it(
+		"keeps watching AmazMe when the Pi skills directory is inaccessible",
+		{ skip: process.platform === "win32" || process.getuid?.() === 0 },
+		async () => {
+			const legacy = join(w!.work, ".pi/skills");
+			await mkdir(legacy, { recursive: true });
+			await chmod(legacy, 0o000);
+			try {
+				const ref = held();
+				await listed(ref, (value) => value.skills.length === 0, "the first look");
+				await putSkill(w!.work, "review", undefined, ".amazme/skills");
+				await listed(ref, (value) => names(value).includes("review"), "the new AmazMe skill");
+			} finally {
+				await chmod(legacy, 0o700);
+			}
+		},
+	);
 
 	it("drops a skill that was removed", async () => {
 		await putSkill(w!.work, "review");

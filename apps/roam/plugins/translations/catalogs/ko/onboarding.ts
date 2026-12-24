@@ -51,18 +51,19 @@ export const catalog = {
 		toolBashNote: "셸에서 명령을 실행합니다.",
 		agentsText: "AGENTS.md 파일은 에이전트에게 나와 내 프로젝트에 대해 알려 줍니다.",
 		agentsServerGlobal: "내 파일(이 컴퓨터)",
-		agentsServerGlobalNote: "~/.config/pi/AGENTS.md: 내가 일하는 방식을 담으며 모든 세션에 적용됩니다.",
+		agentsServerGlobalNote:
+			"모든 세션에 적용할 지침은 ~/.config/amazme/AGENTS.md에 작성하세요. 이 폴더에 지침 파일이 없을 때만 ~/.config/pi/에서 찾습니다.",
 		agentsMachineGlobal: "내 파일(다른 머신)",
-		agentsMachineGlobalNote: "나중에 추가하는 머신에 있는 같은 파일로, 세션이 그 머신에서 작업할 때 적용됩니다.",
+		agentsMachineGlobalNote: "세션이 다른 머신에서 실행되면 해당 머신에서도 같은 순서로 지침 파일을 찾습니다.",
 		agentsWorkingFolder: "프로젝트별 파일",
 		agentsWorkingFolderNote: "세션 폴더와 그 위의 모든 폴더에 있는 AGENTS.md.",
 		skillsText: "스킬은 에이전트에게 노하우를 줍니다.",
-		skillsMore:
-			"스킬은 각각 SKILL.md가 들어 있는 폴더입니다.\n에이전트는 작업에 필요할 때 다음 위치에서 스킬을 불러옵니다:",
+		skillsMore: "에이전트는 필요할 때 SKILL.md를 불러옵니다.\n이름이 같으면 프로젝트 스킬이 우선합니다.",
 		skillsUser: "내 스킬",
-		skillsUserNote: "세션이 작업하는 머신의 ~/.config/pi/skills와 ~/.agents/skills.",
+		skillsUserNote: "세션의 머신에서 ~/.config/amazme/skills, ~/.config/pi/skills, ~/.agents/skills 순으로 찾습니다.",
 		skillsProject: "프로젝트별 스킬",
-		skillsProjectNote: "세션 폴더의 .pi/skills, 그리고 그 폴더부터 Git 루트까지의 .agents/skills.",
+		skillsProjectNote:
+			"작업 폴더의 .amazme/skills, .pi/skills를 차례로 확인한 뒤 Git 루트까지 각 폴더의 .agents/skills를 확인합니다.",
 		thingsText:
 			"내 Pi는 모델 제공자, 머신, 지침, 스킬 같은 항목으로 이루어집니다. 항목은 위치에 있으며, 전역이 첫 번째 위치입니다.",
 		placesText: "항목은 위치에 있습니다. 전역이 첫 번째 위치입니다.",

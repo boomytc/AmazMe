@@ -10,7 +10,7 @@ of a message. Each is a configuration a place sets for the sessions below it.
   no length limit. They add up: every one from Global down reaches a session's agents, the farthest place's first,
   each place's by name, unless one is disabled at a place on the way. Any number per place; none ships.
 - **AGENTS.md files** (`pi.prompt.agents-files`, a configuration): three switches, all on unless set, for which files
-  reach the prompt: Home folder on this Pi's machine, Home folder on the session's machine (each `~/.config/pi`), and
+  reach the prompt: Home folder on the server, Home folder on the session's machine, and
   Working folder and parents. Pi has one, seeded at Global (fixed there); a nearer one replaces it for its subtree
   (Override here).
 - **Skills** (`pi.prompt.skills`, a configuration): two switches, Home folder skills and Project skills, for the skills offered
@@ -45,15 +45,18 @@ Viewer:
   `templates`.
 
 The files you can write for this, on the machine you work on:
-- AGENTS.md: in `~/.config/pi` (the global file) and in each folder from `/` down to the working folder, the first of
-  `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`.
+- Each machine looks for global instructions in `~/.config/amazme`, then in `~/.config/pi` only if no matching
+  file exists. The first match wins even if empty or unreadable. Each folder from `/` down to the working folder
+  can also contribute its first readable file. The name order within a folder is `AGENTS.override.md`, `AGENTS.md`,
+  `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`.
 - Skills: a folder holding a `SKILL.md` (frontmatter `name`, else the folder's name; `description`, required;
-  `disable-model-invocation: true` offers it only when mentioned). Home folder skills in `~/.config/pi/skills` and
-  `~/.agents/skills`; project skills in the working folder's `.pi/skills`, and `.agents/skills` in it and each folder
-  above it up to the git root. Project ones come first; of one name the first is kept.
-- Prompt templates: the direct `.md` files of `~/.config/pi/prompts` (user) and the working folder's `.pi/prompts`
-  (project); the name is the file's less `.md`; frontmatter `description` (else the first line) and `argument-hint`;
-  the body takes `$1`, `$@`, `$ARGUMENTS`, `${@:N}` and `${N:-default}`.
+  `disable-model-invocation: true` offers it only when mentioned). Project skills come from the working folder's
+  `.amazme/skills` and `.pi/skills`, then `.agents/skills` in it and each folder above it up to the Git root.
+  User skills come from `~/.config/amazme/skills`, `~/.config/pi/skills` and `~/.agents/skills`, in that order.
+  For both skills and templates, project entries come first. The first enabled entry of each name wins.
+- Prompt templates: the direct `.md` files in the working folder's `.amazme/prompts` and `.pi/prompts`, then
+  `~/.config/amazme/prompts` and `~/.config/pi/prompts`. The filename without `.md` is the template name.
+  Frontmatter provides `description` (defaults to the first line) and `argument-hint`. The body takes `$1`, `$@`, `$ARGUMENTS`, `${@:N}` and `${N:-default}`.
 
 ```markdown
 ---
