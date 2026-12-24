@@ -7,7 +7,6 @@ import { THINKING_LEVELS, type ThinkingLevel } from "@earendil-works/pi-roam/v1/
 import type { ModelId, ModelInfo, ProviderId, ProviderRows } from "../contract.ts";
 import { listedProviders, rankedModels } from "../model-list.ts";
 import {
-	countMatchingFavorites,
 	DEFAULT_REMEMBERED_THINKING,
 	filterScopedGroups,
 	MODEL_THINKING_STORAGE_PREFIX,
@@ -114,7 +113,6 @@ describe("scoped models persistence & view mode", () => {
 		const favKey = scopedModelKey(providerA, "sonnet" as ModelId);
 		const favorites = new Set([favKey]);
 
-		assert.equal(countMatchingFavorites(groups, favorites), 1);
 		const filtered = filterScopedGroups(groups, favorites);
 		assert.equal(filtered.length, 1);
 		assert.equal(filtered[0]!.provider, providerA);

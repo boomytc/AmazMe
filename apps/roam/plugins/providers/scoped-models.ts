@@ -127,17 +127,6 @@ export function filterScopedGroups(
 	return filtered;
 }
 
-/** Counts how many currently offered models in `groups` are marked as favorites. */
-export function countMatchingFavorites(groups: readonly ModelGroup[], favorites: ReadonlySet<string>): number {
-	let count = 0;
-	for (const group of groups) {
-		for (const each of group.models) {
-			if (favorites.has(scopedModelKey(group.provider, each.info.model))) count += 1;
-		}
-	}
-	return count;
-}
-
 /**
  * Resolves the picker's active view mode:
  * - Typing a query always searches all available models.

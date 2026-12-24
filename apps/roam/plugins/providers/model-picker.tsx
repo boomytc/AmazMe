@@ -49,7 +49,6 @@ import { modelOffer, type OfferedModel, offeredModel } from "./model-offer.ts";
 import styles from "./model-picker.module.css";
 import { useReturnFocus } from "./return-focus.ts";
 import {
-	countMatchingFavorites,
 	filterScopedGroups,
 	resolveScopedViewMode,
 	resolveThinkingForModel,
@@ -702,7 +701,7 @@ function useModelList({ models, value, onChange, onNone, scopedPrefs, thinkingMe
 	const favoriteSet = useMemo(() => new Set(prefs.favorites), [prefs.favorites]);
 	const favoriteGroups = useMemo(() => filterScopedGroups(groups, favoriteSet), [groups, favoriteSet]);
 	const favoriteItems = useMemo(() => favoriteGroups.flatMap((group) => group.models), [favoriteGroups]);
-	const matchingFavoritesCount = useMemo(() => countMatchingFavorites(groups, favoriteSet), [groups, favoriteSet]);
+	const matchingFavoritesCount = favoriteItems.length;
 	const mode = resolveScopedViewMode({
 		searching,
 		editing,
