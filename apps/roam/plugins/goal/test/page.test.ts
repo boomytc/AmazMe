@@ -164,3 +164,31 @@ for (const device of ["desktop", "phone"] as const) {
 		}
 	});
 }
+
+it("does not transfer a pending cancellation when the composer switches goals", { skip: BROWSER_SKIP }, async () => {
+	const w = await codingWorld({ ...DESKTOP, width: 1380 }, "light", "owner", []);
+	try {
+		const { browser, server } = w.page;
+		const provider = await testModelProvider(server, { workspace: w.pi, by: await owner(server, ctx) }, ctx);
+		const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
+		await asAgents(server.host, w.deployFix, (agent, c) => agent.setModel!({ model }, c), ctx);
+		await w.page.open(pathTo([w.pi, w.p3, w.deployFix], "?app=pi.coding.app"));
+		const state = "[data-goal-state=limited]";
+		const cancel = `${state} + div button:last-child`;
+		for (const name of ["First goal", "Second goal"]) {
+			await browser.click("[data-coding-session] [data-message]");
+			await browser.call("Input.insertText", { text: `/goal ${name} --rounds 1` });
+			await browser.click("[data-coding-session] [data-composer-send]");
+			await browser.wait(`document.querySelector("[data-goal-bar=limited]")?.textContent.includes("${name}")`);
+			if (name === "First goal") await browser.click("[data-goal-bar] button");
+			await browser.wait(`document.querySelector("${state}")?.textContent.includes("${name}")`);
+			assert.equal(await browser.text(cancel), "Cancel goal");
+			await browser.click(cancel);
+			await browser.wait(
+				'document.querySelector("[data-goal-state=limited] + div")?.textContent.includes("Confirm cancellation")',
+			);
+		}
+	} finally {
+		await w.close();
+	}
+});

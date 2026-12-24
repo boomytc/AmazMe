@@ -58,8 +58,8 @@ export function Notice({ entry }: EntryRendererProps<{ id: number; command: stri
 		</button>
 	);
 }
-function useCommands(props: SessionPartProps) {
-	const hold = useHeld(AgentConversation, { session: props.session, conversation: props.conversation }, none);
+function useCommands(props?: SessionPartProps) {
+	const hold = useHeld(AgentConversation, props, none);
 	const sender = hold.kind === "ready" ? hold.held.can.send : undefined;
 	const action = useAction(sender);
 	async function send(command: string) {
@@ -72,7 +72,7 @@ function useCommands(props: SessionPartProps) {
 	return { send, disabled: action.pending || !sender, error: action.error };
 }
 function count(g: Goal) {
-	return g.tasks.filter((s) => valid(g, s)).length;
+	return g.tasks.reduce((n, step) => n + Number(valid(g, step)), 0);
 }
 function Clock({ goal: g }: { goal: Goal }) {
 	const [now, set] = useState(Date.now);
@@ -100,7 +100,8 @@ export function GoalBar(props: SessionPartProps) {
 	const [seen, mark] = usePageSlot(Seen, `${session}:${conversation}`);
 	const [hidden, hide] = useState(0);
 	const [expanded, expand] = useState(false);
-	const { send, disabled, error } = useCommands(props);
+	const { send, disabled, error } = useCommands(g && !closed(g) ? props : undefined);
+	const completed = g ? count(g) : 0;
 	const panel = book?.panel?.id;
 	useEffect(() => {
 		if (!panel || panel === seen) return;
@@ -130,9 +131,9 @@ export function GoalBar(props: SessionPartProps) {
 						<span className={css.line}>{g.tasks[g.current - 1]?.title || g.objective}</span>
 						{g.tasks.length > 0 && (
 							<>
-								<progress max={g.tasks.length} value={count(g)} aria-label={w.progress} />
+								<progress max={g.tasks.length} value={completed} aria-label={w.progress} />
 								<span>
-									{count(g)}/{g.tasks.length}
+									{completed}/{g.tasks.length}
 								</span>
 							</>
 						)}
@@ -181,7 +182,8 @@ function View(props: SessionPartProps) {
 	const [saved, save] = usePageSlot(EditorDraft, part);
 	const [archive, show] = useState<Goal>();
 	const [error, showError] = useState("");
-	const [confirm, setConfirm] = useState(false);
+	const [confirmId, setConfirm] = useState<number>();
+	const confirm = confirmId !== undefined && confirmId === g?.id;
 	const { send, disabled, error: failed } = useCommands(props);
 	const panel = book?.panel;
 	const wanted =
@@ -203,7 +205,7 @@ function View(props: SessionPartProps) {
 	useEffect(() => {
 		if (panel?.id) {
 			setTab(panel.tab);
-			setConfirm(false);
+			setConfirm(undefined);
 			showError("");
 		}
 	}, [panel?.id, panel?.tab]);
@@ -234,7 +236,7 @@ function View(props: SessionPartProps) {
 			before !== selection ? before : id === undefined ? undefined : { id, request: panel?.id, focused: g?.id },
 		);
 		setTab(next);
-		setConfirm(false);
+		setConfirm(undefined);
 		showError("");
 	}
 	async function run(command: string) {
@@ -242,6 +244,18 @@ function View(props: SessionPartProps) {
 		const pos = command.indexOf(" -- ");
 		const ok = await send(pos < 0 ? command + flag : command.slice(0, pos) + flag + command.slice(pos));
 		if (ok) go("overview");
+	}
+	function command(action: string, label: string, primary = false) {
+		return (
+			<button
+				type="button"
+				className={primary ? css.primary : undefined}
+				disabled={disabled}
+				onClick={() => void run(action)}
+			>
+				{label}
+			</button>
+		);
 	}
 	if (!book || !held) return <div className={css.panel}>{hold.kind === "loading" ? w.loading : w.invalid}</div>;
 	const tabs = ["overview", "activity", "history", "settings"] as const;
@@ -313,60 +327,35 @@ function View(props: SessionPartProps) {
 						<Summary goal={current} {...props} />
 						<div className={css.actions}>
 							{older ? (
-								!closed(older) && (
-									<button
-										type="button"
-										className={css.primary}
-										disabled={disabled}
-										onClick={() => void run(`focus ${older.id}`)}
-									>
-										{w.focus}
-									</button>
-								)
+								!closed(older) && command(`focus ${older.id}`, w.focus, true)
 							) : (
 								<>
-									{!closed(current) && (
-										<button
-											type="button"
-											className={css.primary}
-											disabled={disabled}
-											onClick={() => void run(running(current) ? "pause" : "resume")}
-										>
-											{running(current) ? w.pause : w.resume}
-										</button>
-									)}
+									{!closed(current) &&
+										(running(current) ? command("pause", w.pause, true) : command("resume", w.resume, true))}
 									{!running(current) && !closed(current) && (
 										<button type="button" onClick={() => go("edit")}>
 											{w.edit}
 										</button>
 									)}
-									{!running(current) && current.phase !== "cancelled" && (
-										<button type="button" disabled={disabled} onClick={() => void run("verify")}>
-											{w.verify}
-										</button>
-									)}
+									{!running(current) && current.phase !== "cancelled" && command("verify", w.verify)}
 									{!running(current) && (
 										<button type="button" onClick={() => go("newGoal")}>
 											+ {w.newGoal}
 										</button>
 									)}
-									{current.phase === "complete" && (
-										<button type="button" disabled={disabled} onClick={() => void run("clear")}>
-											{w.archive}
-										</button>
-									)}
+									{current.phase === "complete" && command("clear", w.archive)}
 									{!closed(current) && (
 										<button
 											type="button"
 											className={css.danger}
 											disabled={disabled}
-											onClick={() => (confirm ? void run("clear") : setConfirm(true))}
+											onClick={() => (confirm ? void run("clear") : setConfirm(current.id))}
 										>
 											{confirm ? w.confirm : w.clear}
 										</button>
 									)}
 									{confirm && (
-										<button type="button" onClick={() => setConfirm(false)}>
+										<button type="button" onClick={() => setConfirm(undefined)}>
 											{w.back}
 										</button>
 									)}
@@ -392,10 +381,12 @@ function EntryLink({ id, text, session, conversation }: SessionPartProps & { id:
 	);
 }
 function Summary({ goal: g, ...props }: SessionPartProps & { goal: Goal }) {
+	const completed = count(g);
 	const side = useSessionSide();
-	const boards = useRegistry(SessionParts)?.flatMap((part) =>
-		part.slot === "side" && part.teamRun?.command === TEAM_COMMAND ? [part.teamRun] : [],
-	);
+	const parts = useRegistry(SessionParts);
+	const boards = g.team
+		? parts?.flatMap((part) => (part.slot === "side" && part.teamRun?.command === TEAM_COMMAND ? [part.teamRun] : []))
+		: undefined;
 	const openRun = boards?.length === 1 ? boards[0]!.open : undefined;
 	const w = useWords();
 	return (
@@ -431,12 +422,12 @@ function Summary({ goal: g, ...props }: SessionPartProps & { goal: Goal }) {
 					))}
 				</details>
 			)}
-			<progress aria-label={w.progress} max={g.tasks.length || 1} value={count(g)} />
+			<progress aria-label={w.progress} max={g.tasks.length || 1} value={completed} />
 			<div className={css.stats}>
 				<span>
 					{w.progress}
 					<b>
-						{count(g)} / {g.tasks.length}
+						{completed} / {g.tasks.length}
 					</b>
 				</span>
 				<span>
