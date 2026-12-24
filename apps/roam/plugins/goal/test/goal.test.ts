@@ -356,10 +356,7 @@ it("parks on Swarm delivery, joins the result, closes the board and verifies the
 			return say("sunset (report 731)\n\n[done]");
 		}
 		turns++;
-		if (turns === 1) {
-			assert.match(JSON.stringify(req.messages), /You coordinate an AmazMe swarm/);
-			return plan;
-		}
+		if (turns === 1) return record;
 		if (turns === 2)
 			return swarm({
 				action: "start",
@@ -373,7 +370,7 @@ it("parks on Swarm delivery, joins the result, closes the board and verifies the
 		}
 		if (turns === 5 || turns === 9) {
 			const g = (await open.durable.snapshot(Goals, root.id, ctx))!.current!;
-			assert.equal(g.revision, turns === 5 ? 1 : 2);
+			assert.equal(g.revision, turns === 5 ? 2 : 3);
 			const ids = g.receipts.map((r) => r.id);
 			const progress = req.messages.findLast((m) => m.role === "system" && m.sections?.goal_progress);
 			assert.ok(progress?.role === "system" && progress.sections?.goal_progress);
@@ -399,7 +396,13 @@ it("parks on Swarm delivery, joins the result, closes the board and verifies the
 		}
 		return call("block", { summary: "unexpected turn" });
 	};
-	h.respond(Array.from({ length: 14 }, () => step));
+	h.respond([
+		(req) => {
+			assert.match(JSON.stringify(req.messages), /You coordinate an AmazMe swarm/);
+			return plan;
+		},
+		...Array.from({ length: 14 }, () => step),
+	]);
 	await send("/goal --review standard -- /swarm choose a name");
 	try {
 		const waiting = await eventually(
@@ -408,6 +411,9 @@ it("parks on Swarm delivery, joins the result, closes the board and verifies the
 		);
 		assert.equal(waiting?.current?.phase, "waiting", JSON.stringify(waiting));
 		assert.equal(waiting.current.team, 1);
+		// A reviewer inherits tools. Its launch cannot vouch for the earlier task check.
+		assert.equal(waiting.current.tasks[0]!.evidence?.revision, 1);
+		assert.equal(waiting.current.revision, 2);
 	} finally {
 		release.resolve();
 	}
@@ -416,7 +422,7 @@ it("parks on Swarm delivery, joins the result, closes the board and verifies the
 	assert.equal(done.phase, "complete", JSON.stringify(done));
 	assert.match(delivery, /sunset \(report 731\)/);
 	assert.equal(done.reviewed, "checked");
-	assert.equal(done.revision, 2);
+	assert.equal(done.revision, 3);
 	assert.deepEqual(
 		done.receipts.map((r) => r.operation),
 		["swarm.start", "swarm.finish"],

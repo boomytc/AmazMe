@@ -94,7 +94,7 @@ async function receipts(rt: Runtime, ids: number[], ctx: Context, services: Serv
 		if (kind === "files") writes = true;
 		else if (kind !== "read") unknown = true;
 	}
-	const { team } = services.links();
+	const links = services.links();
 	let question: string | undefined;
 	let started: number | undefined;
 	for (const id of ids) {
@@ -129,11 +129,21 @@ async function receipts(rt: Runtime, ids: number[], ctx: Context, services: Serv
 					if (single) operation = "interview";
 				}
 			} else {
-				const receipt = team?.receipt(call.name, subject, call.status === "ok");
+				const receipt = links.team?.receipt(call.name, subject, call.status === "ok");
 				if (receipt?.started) started = receipt.started;
 				if (receipt?.failed) ok = false;
 				if (!receipt?.operation) effect(call.status === "ok" ? subject : undefined);
-				else if (single) operation = receipt.operation;
+				else {
+					// The receipt proves the handoff. A read-only brief cannot constrain inherited tools.
+					if (
+						subject &&
+						typeof subject === "object" &&
+						!Array.isArray(subject) &&
+						links.delegates(call.name, subject)
+					)
+						unknown = true;
+					if (single) operation = receipt.operation;
+				}
 			}
 		}
 		const out = r.content
