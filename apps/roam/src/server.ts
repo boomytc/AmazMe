@@ -81,6 +81,7 @@ import {
 	ServerRuntime,
 	SessionAccess,
 	type StartedWorker,
+	WorkerRefusals,
 	type WorkerRunner,
 	WorkerRunners,
 	type WorkerRunnerWrap,
@@ -151,6 +152,7 @@ import { PluginStateStore, readSelectionStore, servePluginStateStore } from "./s
 import { admittedSources, admittedVerdicts } from "./source-admission.ts";
 import { type StartCheck, startCheck } from "./start-check.ts";
 import thingsServerFacet from "./things/server.ts";
+import { workerContracts } from "./worker-contracts.ts";
 
 /** What the server's start takes. */
 export type ServerOptions = {
@@ -709,7 +711,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			host,
 			store,
 			sessions: recovery.handle,
-			worker: options.worker,
+			worker: { ...options.worker, contracts: workerContracts() },
 			personal: options.personal === true,
 			workerIdleMs: options.workerIdleMs ?? IDLE_MS,
 			// Through the observed `scripts` until the workers' baseline is recorded: a first set whose requester went
@@ -1132,7 +1134,7 @@ export const SIGNED_IN: Facet<PiRoamPrincipal> = defineFacet<PiRoamPrincipal>((_
 /**
  * The base's facet: it serves `ServerRuntime` (the process values), `PluginStateStore` (the plugins' switches and
  * sources, `selection-store.ts`), `WorkerRunners` (the one runner: the first by
- * plugin name, a second one reported as a conflict), `WorkerRunnerWraps` (in plugin order), `LinkOpened` (every hook
+ * plugin name, a second one reported as a conflict), `WorkerRunnerWraps` (in plugin order), `WorkerRefusals` (one table), `LinkOpened` (every hook
  * called, in plugin order), `PageHeadScripts` (in plugin order, composed into the page's inline script once),
  * `ConfigFiles` (every declaration of each name, the reader keeps the incumbent; a second declarer is reported) and
  * `ServerCommands` (each name's first command by plugin name; a second one of a name is reported as a conflict).
@@ -1154,6 +1156,7 @@ export function serverCoreFacet(runtime: ServerRuntime): Facet<PiRoamPrincipal> 
 			},
 		});
 		host.serve(WorkerRunnerWraps, { compose: (table) => table.map(({ value }) => value) });
+		host.serve(WorkerRefusals, { compose: (table) => Object.assign({}, ...table.map(({ value }) => value)) });
 		host.serve(LinkOpened, { compose: (table) => (request, close) => linkOpened(table, request, close) });
 		host.serve(PageHeadScripts, { compose: (table) => headScripts(table.map(({ value }) => value)) });
 		host.serve(ConfigFiles, { compose: configCandidates });
@@ -1235,16 +1238,21 @@ function isolated<T>(plugin: PluginPath, run: () => T): T | undefined {
  * The route's admission: a caller reaches a session's worker only while it is let in on the session's agent thing
  * (`SessionAccess`, the contract the base declares and the sessions plugin serves; target-api.md §9), followed live: no
  * worker starts for a caller who would be denied, and one who loses it is cut off. Until a plugin serves it, nobody is
- * admitted. A worker never reaches another session's worker. The server's own holds (the sessions plugin's start pass,
- * its deliveries) are admitted without asking.
+ * admitted. A session whose worker can't run (`WorkerRefusals`) admits nobody, with the reason for its page. A worker
+ * never reaches another session's worker. The server's own holds (the sessions plugin's start pass, its deliveries) are
+ * admitted without asking.
  */
 export function admitRoute(principal: PiRoamPrincipal, address: Address<typeof Session>, self: AdmitSelf) {
 	if (principal.kind === "server") return constant(allow(null));
 	if (principal.kind === "worker") return constant(deny("a worker reaches no other session's worker"));
-	const agent = self.get(SessionAccess, { session: address.params.session, callerKey: callerKey(principal) });
-	return self.derive([agent.answer], ([answer]) =>
-		answer === null ? deny("no access to this session") : allow(null),
-	);
+	const { session } = address.params;
+	const agent = self.get(SessionAccess, { session, callerKey: callerKey(principal) });
+	const refusals = self.registry(WorkerRefusals);
+	return self.derive([agent.answer, refusals], ([answer, refused]) => {
+		if (answer === null) return deny("no access to this session");
+		const why = refused[session];
+		return why === undefined ? allow(null) : deny("this session's worker can't run", why);
+	});
 }
 
 /**

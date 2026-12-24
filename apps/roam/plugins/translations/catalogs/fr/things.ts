@@ -16,6 +16,8 @@ export const catalog = {
 		restoreInProgress:
 			"Une restauration est en cours : Pi n’accepte aucune modification avant qu’elle soit terminée.",
 		restoreUnderway: "Une restauration est déjà en cours.",
+		restartToContinue:
+			"AmazMe a été mis à jour pendant son exécution. Redémarrez AmazMe pour utiliser cette session.",
 		unknownError: "Une erreur s’est produite.",
 		notReachable: "Ceci n’est pas accessible depuis ici.",
 		tickPresent: "Présent",
