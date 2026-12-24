@@ -23,8 +23,8 @@ export function frame(roster: Member[], posts: Post[], cursor: number | null) {
 			// Results update their authors, but wake their recipients.
 			for (const name of p.targets) {
 				const m = active.get(name);
-				if (m) m.state = p.kind === "event" && p.state === "stopped" ? "stopped" : "working";
-				else if (p.kind === "assignment") active.set(name, { channel: p.channel, state: "working" });
+				if (p.kind === "assignment") active.set(name, { channel: p.channel, state: "working" });
+				else if (m) m.state = p.kind === "event" && p.state === "stopped" ? "stopped" : "working";
 			}
 		}
 	const members = replay

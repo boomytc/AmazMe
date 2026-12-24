@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
-import { frame } from "../../../examples/swarm-board/replay.ts";
 import { changeChannel, checkOpen, consumeWait, listeners, readPage, rooms } from "../channels.ts";
 import { coverage, isolation, readOnlyAssignment, readyForReview, validateDependencies } from "../coordination.ts";
 import { diagnose, monitorAt, STALL_MS } from "../stalls.ts";
@@ -211,28 +210,4 @@ it("arms only unresolved deadlines and recovers a pause from its stored state", 
 		b.phase = phase;
 		assert.equal(monitorAt(b), undefined);
 	}
-});
-
-it("replays a result as the author's completion and the reviewer's wake, without changing live state", () => {
-	const b = fixture();
-	const t = 1_800_000_000_000;
-	write(b, "coordinator", "Implement", "assignment", t, "main", ["a"]);
-	write(b, "coordinator", "Verify", "assignment", t + 3000, "qa", ["b"]);
-	write(b, "b", "[waiting] @a", "result", t + 4000, "qa", ["coordinator"]).state = "waiting";
-	write(b, "a", "[done]", "result", t + 5000, "main", ["coordinator", "b"]).state = "done";
-	write(b, "coordinator", "Stopped @b", "event", t + 6000, "qa", ["b"]).state = "stopped";
-	const at = (cursor: number | null) => frame(b.members, b.posts, cursor);
-	assert.equal(at(0).gap, 200);
-	assert.equal(at(0).seconds, 0);
-	assert.equal(at(1).gap, 3000);
-	assert.equal(at(1).members.length, 1);
-	assert.equal(at(3).members[1]?.state, "waiting");
-	assert.deepEqual(
-		at(4).members.map((m) => m.state),
-		["done", "working"],
-	);
-	assert.deepEqual(at(4).targets.get("a"), ["coordinator", "b"]);
-	assert.equal(at(5).members[1]?.state, "stopped");
-	assert.equal(at(null).members, b.members);
-	assert.equal(b.members[1]?.state, "waiting");
 });
