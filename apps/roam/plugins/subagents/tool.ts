@@ -87,8 +87,8 @@ const Name = described(
 	"The subagent's name: unique among the session's subagents not archived",
 );
 
-/** A spawn's or update's model: `null` (or left out) the caller's. */
-const Model = described(union([ModelChoice, nul()]), "Its model; left out or null: yours");
+/** A spawn's or update's model: `null` (at a spawn, left out too) the main agent's as it is then, copied by A. */
+const Model = described(union([ModelChoice, nul()]), "Its model; null (or left out at spawn): yours as it is now");
 
 /** Where a subagent works: `null` (or left out) the caller's folder on the caller's machine. */
 const Where = described(
@@ -139,7 +139,7 @@ const SendArgs = obj({
 	wait: opt(described(bool(), "Resolve with its answer, { text } or { error }; nothing is reported to you")),
 });
 
-/** `update`'s arguments: each field given changes, `null` drops the subagent's own. */
+/** `update`'s arguments: each field given changes, `null` goes back to the main agent's. */
 const UpdateArgs = obj({ name: Name, model: opt(Model), location: opt(Where), tools: opt(Tools) });
 
 /** `stop`'s arguments. */
@@ -361,7 +361,7 @@ function missing(tick: string): never {
  */
 async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Parameters<AgentActions["launch"]>[3]) {
 	const { api, sources, context } = call;
-	const { name, task, model, location, tools, wait, once, schema } = args;
+	const { name, task, location, tools, wait, once, schema } = args;
 	const waits = wait === true || once === true;
 	if (schema !== undefined && !waits) throw invalid("args", "subagents: schema needs wait or once");
 	if (schema !== undefined && schema.type !== "object")
@@ -376,6 +376,8 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 	const source = hooks?.forkFrom;
 	if (source && !settings.conversations.has(source)) throw invalid("args", "Unknown fork source");
 	if (source && settings.conversations.get(source)?.archived) throw invalid("args", "Fork source archived");
+	// A named Swarm fork carries the member's choice. For an ordinary spawn the store copies main's in its write.
+	const model = args.model ?? (source && settings.conversations.get(source)?.model) ?? undefined;
 	const parent = source ? conversationId(source) : api.conversationId;
 	const fork = source !== undefined || args.context === "fork";
 	// Where it works, resolved as pi__sessions__session__configure resolves it (its machine left out: the caller's).
@@ -451,14 +453,19 @@ async function spawn(call: Call, args: Static<typeof SpawnArgs>, hooks?: Paramet
 	// Its choices applied before its first request: the settings name it, and the harness made Durable match them. Then
 	// the task is submitted here, so the subagent works when the call returns (its carrier's own submit of it, the same
 	// request, is admitted once).
-	await until(sources.settings, (now) => now?.known === true && now.conversations.get(key)?.name === name, context);
+	const applied = (await until(
+		sources.settings,
+		(now) => now?.known === true && now.conversations.get(key)?.name === name,
+		context,
+	)) as KnownSettings;
 	await open(call).ready(context);
 	const given = granted(allowed ?? null, offers, false);
-	// Never on another model than the one asked for: still missing here once ready (refused meanwhile, the readiness
+	// Never on another model than its row names: still missing here once ready (refused meanwhile, the readiness
 	// bound passed, a kind without request code on this worker), nothing is submitted; its carrier applies the same rule
 	// and reports that the task was not sent (`tasks.ts`, `notSent`; `api.models` is read at each access).
-	if (model !== undefined && model !== null && api.models.getModel(model.provider, model.model) === undefined) {
-		const note = `It never ran: the model ${model.model} of provider ${model.provider} isn't available here; the task was not sent.`;
+	const named = applied.conversations.get(key)?.model ?? undefined;
+	if (named !== undefined && api.models.getModel(named.provider, named.model) === undefined) {
+		const note = `It never ran: the model ${named.model} of provider ${named.provider} isn't available here; the task was not sent.`;
 		return { value: { name, conversation: key, tools: given, note }, conversation: key };
 	}
 	if (!hooks) {
@@ -651,7 +658,7 @@ async function lastAnswer(tx: Tx, conversation: ConversationId): Promise<Answer>
 /** How many entries one read back takes. */
 const PAGE = 20;
 
-/** Changes a subagent's model, location or tools (each `null`: its own dropped, inherited again). */
+/** Changes a subagent's model (`null`: A copies main's), location or tools (`null`: its own dropped, inherited again). */
 async function updateAgent(call: Call, args: Static<typeof UpdateArgs>) {
 	const { api, context } = call;
 	const settings = await settingsOf(call, context);

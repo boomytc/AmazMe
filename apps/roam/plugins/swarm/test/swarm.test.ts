@@ -309,11 +309,20 @@ it("forks a settled member, preserves subscriptions across restart and wakes any
 		}
 	});
 	const read = async () => (await (await h.harness(ctx)).durable.snapshot(SwarmDoc, ctx))?.current;
+	const initial = (await h.host.registry(SubagentRuntime, ctx)).value!;
+	const settings = await until(initial.sources.settings, (value) => value?.known === true, ctx);
+	assert.ok(settings?.known && settings.model);
+	const memberModel = { ...settings.model, model: ids.model("faux-thinking") };
+	assert.notEqual(settings.model.model, memberModel.model);
 	let inherited = false;
 	const step: FauxResponseFactory = (req) => {
 		const text = JSON.stringify(req.messages.at(-1)?.content);
 		if (text.includes("begin review"))
-			return swarm({ action: "start", goal: "Review", workers: [{ name: "alpha", task: "Review", channel: "qa" }] });
+			return swarm({
+				action: "start",
+				goal: "Review",
+				workers: [{ name: "alpha", task: "Review", channel: "qa", model: memberModel }],
+			});
 		if (text.includes("you are @alpha")) return say("[done] marker-from-first-review");
 		if (text.includes("test-channels"))
 			return fauxAssistantMessage(
@@ -363,6 +372,9 @@ it("forks a settled member, preserves subscriptions across restart and wakes any
 	assert.equal(b.readers?.find((r) => r.name === "beta")?.wait?.mentions, false, JSON.stringify(b));
 	await h.restart(ctx);
 	const team = (await h.host.registry(SubagentRuntime, ctx)).value!;
+	const restored = await until(team.sources.settings, (value) => value?.known === true, ctx);
+	assert.ok(restored?.known);
+	assert.deepEqual(restored.conversations.get(b.members[1]!.conversation)?.model, memberModel);
 	const author = { kind: "conversation" as const, conversation: b.coordinator, name: "main" };
 	await assert.rejects(postMessage(team, 1, author, "@#main hi", "main", ctx), /@all/);
 	assert.deepEqual((await postMessage(team, 1, author, "not relevant", "other", ctx)).targets, []);

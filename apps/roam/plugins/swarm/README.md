@@ -14,7 +14,8 @@ Use `/skill:swarm` to invoke a local skill with the same name.
   checkouts on the same machine. They do not sandbox processes.
 - Give an independent reviewer `dependencies: ["author"]`. A waiting reviewer wakes when the last dependency
   finishes. For follow-up work use `add` with `fork: "member-name"` to inherit completed conversation history.
-  With a running source, the fork uses the boundary before its current turn.
+  With a running source, the fork uses the boundary before its current turn. The new member keeps the source
+  member's selected model unless you specify another. Other members copy the coordinator's model at launch.
 - Address one member with `@name`, a channel with `@#area`, or everyone with `@all`. Everyone receives main.
   Set `channels` in priority order. The first channel is the default for posts. The channel actions create, list,
   subscribe, unsubscribe and archive manage the roster. Archived channels remain readable.
