@@ -60,6 +60,7 @@ import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
+import { installedProblems } from "../src/npm-lock.ts";
 import { browserSelection, changedFiles } from "./test-changes.ts";
 import {
 	type Concurrency,
@@ -79,6 +80,13 @@ import { endJobLeftovers, GRACE_MS, setTestTemp, signalGroup } from "./test-temp
 
 const ROAM = fileURLToPath(new URL("..", import.meta.url));
 const TIMINGS = join(ROAM, "test", "timings.json");
+
+// Tests over other packages than package-lock.json's fail one by one, late, and say something else.
+const [notInstalled] = (await installedProblems(join(ROAM, "..", ".."))).problems;
+if (notInstalled !== undefined) {
+	console.error(`Pi Roam tests: ${notInstalled}`);
+	process.exit(1);
+}
 
 // Node's on-disk compile cache for the test processes (session workers have their own, below): a test
 // process loads about 5,000 source files, and warm it starts in about half the time. Kept under the repository's
