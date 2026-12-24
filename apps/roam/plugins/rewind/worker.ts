@@ -6,6 +6,7 @@ import {
 	defineFacet,
 	forbidden,
 	invalid,
+	type PersonId,
 	reportError,
 	until,
 } from "@earendil-works/pi-roam/v1";
@@ -19,8 +20,10 @@ import {
 	saidParts,
 } from "@earendil-works/pi-roam/v1/harness";
 import type { ModelId, ProviderId } from "@earendil-works/pi-roam/v1/providers";
+import { codingEffect, workspaceEffectOf } from "@earendil-works/pi-roam/v1/tools";
 import {
 	admitBySessionAccess,
+	CODEMODE_TOOL_NAME,
 	type Conversation,
 	type ConversationId,
 	type ConversationRecord,
@@ -87,10 +90,15 @@ const CheckpointDoc = defineDoc<CheckpointDocState>({
 	checkpointWhen: () => true,
 });
 
-const MUTATING_TOOLS = new Set(["write", "edit", "bash", "codemode"]);
+// Scripts run in a VM. Their tool calls pass through beforeTool individually before execution.
+// Preserve direct tool scope, and treat any unknown script operation (including Bash) as a possible write.
+function directWrite(name: string) {
+	return codingEffect(name) === "files" || name === "bash";
+}
 
 function extractUserMessage(entry: EntryRecord): {
 	isPersonUser: boolean;
+	person?: PersonId;
 	text: string;
 	hasAttachments: boolean;
 	timestamp: number;
@@ -132,6 +140,7 @@ function extractUserMessage(entry: EntryRecord): {
 	const timestamp = typeof modelMsg.timestamp === "number" ? modelMsg.timestamp : Date.now();
 	return {
 		isPersonUser: true,
+		...(author?.kind === "person" && { person: author.person }),
 		text: texts.join("\n\n"),
 		hasAttachments: hasImages || mentions.length > 0,
 		timestamp,
@@ -165,35 +174,58 @@ function extractFinalAssistant(
 	};
 }
 
-async function readAllEntries(conv: Conversation, ctx: Context): Promise<EntryRecord[]> {
-	const all: EntryRecord[] = [];
-	let cursor: Parameters<Conversation["entries"]>[2];
-	while (true) {
-		const res = await conv.entries({ order: "ascending" }, 250, cursor, ctx);
-		all.push(...res.items);
-		if (!res.next) break;
-		cursor = res.next;
-	}
-	return all;
-}
-
 // Durable entry ids are increasing, and committed entries are immutable. Retain only
 // timeline fields, never tool output, expanded mentions, base64 images or reasoning.
 const noDuplicates = new Set<number>();
-function canChangeFiles(entry: EntryRecord) {
+type FileActivity = "write" | { scripts: string[] } | { readOnly: string };
+function fileActivity(entry: EntryRecord): FileActivity | undefined {
 	const msg = entry.model?.[0];
-	return (
-		msg?.role === "assistant" &&
-		Array.isArray(msg.content) &&
-		msg.content.some((p) => p.type === "toolCall" && MUTATING_TOOLS.has(p.name))
-	);
+	if (msg?.role === "assistant" && Array.isArray(msg.content)) {
+		const scripts: string[] = [];
+		for (const part of msg.content) {
+			if (part.type !== "toolCall") continue;
+			if (directWrite(part.name)) return "write";
+			if (part.name === CODEMODE_TOOL_NAME) scripts.push(part.id);
+		}
+		if (scripts.length) return { scripts };
+	}
+	if (msg?.role !== "toolResult" || msg.toolName !== CODEMODE_TOOL_NAME) return;
+	const d = msg.details;
+	if (
+		!msg.isError &&
+		d &&
+		typeof d === "object" &&
+		"calls" in d &&
+		Array.isArray(d.calls) &&
+		d.calls.every((call) => call?.status === "ok" && workspaceEffectOf(call.subject) === "read")
+	)
+		return { readOnly: msg.toolCallId };
+	return "write";
 }
 function timelineRow(entry: EntryRecord) {
 	const extracted = extractUserMessage(entry);
 	const answer = extractFinalAssistant(entry, noDuplicates);
-	return { id: entry.id, extracted, answer, changes: canChangeFiles(entry) };
+	return { id: entry.id, extracted, answer, activity: fileActivity(entry) };
 }
 type TimelineRow = ReturnType<typeof timelineRow>;
+// Only a matching, complete receipt can clear a script. Missing results, interrupted calls and
+// older histories without details stay barriers, even when a later turn reuses the same call id.
+function canChangeFiles(rows: TimelineRow[], start: number, end: number) {
+	const pending = new Set<string>();
+	for (let i = start; i < end; i++) {
+		const { extracted, activity } = rows[i]!;
+		if (extracted.isPersonUser && pending.size) return true;
+		if (!activity) continue;
+		if (activity === "write") return true;
+		if ("scripts" in activity) {
+			for (const id of activity.scripts) {
+				if (pending.has(id)) return true;
+				pending.add(id);
+			}
+		} else if (!pending.delete(activity.readOnly)) return true;
+	}
+	return pending.size > 0;
+}
 function timelineReader() {
 	const cache = new Map<ConversationId, TimelineRow[]>();
 	return async (conv: Conversation, ctx: Context) => {
@@ -238,7 +270,12 @@ export default defineFacet((host) => {
 			hooks: [
 				hook(ToolTask, {
 					beforeTool: async (call, api, ctx) => {
-						if (!MUTATING_TOOLS.has(call.name)) return undefined;
+						if (call.parent) {
+							if (call.name === "read") {
+								const tool = (await api.agent(ctx)).callable.find((t) => t.name === call.name);
+								if (workspaceEffectOf(tool) === "read") return;
+							}
+						} else if (!directWrite(call.name)) return;
 						const open = harness.value;
 						if (!open || open.closing) return undefined;
 						const convKey = conversationKey(api.conversationId);
@@ -574,7 +611,7 @@ export default defineFacet((host) => {
 							checkpoint: findCheckpoint(u.entry.id),
 							fileBarrier:
 								u.entry.id <= checkpoints.expiredThrough ||
-								activeEntries.slice(u.entryIndex, nextUserIndex).some((e) => e.changes),
+								canChangeFiles(activeEntries, u.entryIndex, nextUserIndex),
 							forkGroup: computeForkGroup(beforeEntryId),
 						};
 					});
@@ -653,14 +690,12 @@ export default defineFacet((host) => {
 						if (resend && !_admitted.granted.has("send")) throw forbidden("没有发送权限");
 						const open = await getOpen(ctx);
 						const conv = await getConversation(open, conversation, ctx);
-						const entries = await readAllEntries(conv, ctx);
+						const entries = await timeline(conv, ctx);
 						const pos = entries.findIndex((e) => e.id === userEntryId);
 						const entry = entries[pos];
-						if (!entry || !extractUserMessage(entry).isPersonUser || (entries[pos - 1]?.id ?? null) !== atEntryId)
+						if (!entry?.extracted.isPersonUser || (entries[pos - 1]?.id ?? null) !== atEntryId)
 							throw invalid("args", "消息边界已变化，请刷新");
-						const author = inputAuthor(entry);
-						if (resend && (author?.kind !== "person" || author.person !== principal.person))
-							throw forbidden("只能重发本人消息");
+						if (resend && entry.extracted.person !== principal.person) throw forbidden("只能重发本人消息");
 						const { busy, cp } = await open.durable.commit(async (tx) => {
 							if ((await tx.conversation(conv.id))?.owner) throw forbidden("非顶层对话");
 							const isBusy = (await tx.doc(LiveDoc, conv.id)).run !== undefined;
@@ -668,13 +703,14 @@ export default defineFacet((host) => {
 							const doc = await tx.doc(CheckpointDoc);
 							if (userEntryId <= (doc.expiredThrough ?? 0)) throw invalid("args", "该时间点的快照已过期");
 							const byUser = new Map(Object.values(doc.byTurn).map((c) => [c.userEntryId, c]));
-							let found: StoredCheckpoint | undefined;
-							for (let i = pos; i < entries.length; i++) {
-								const e = entries[i]!;
-								found = byUser.get(e.id);
-								if (found || canChangeFiles(e)) break;
-							}
-							if (!found || found.id !== restoreCheckpointId || !expectedTree)
+							const index = entries.findIndex((e, i) => i >= pos && byUser.has(e.id));
+							const found = index < 0 ? undefined : byUser.get(entries[index]!.id);
+							if (
+								!found ||
+								found.id !== restoreCheckpointId ||
+								!expectedTree ||
+								canChangeFiles(entries, pos, index)
+							)
 								throw invalid("args", "快照已变化，请重新预览");
 							return { busy: isBusy, cp: { ...found } };
 						}, ctx);

@@ -46,6 +46,12 @@ export function codingEffect(name: string) {
 	return name === "read" ? "read" : name === "write" || name === "edit" ? "files" : undefined;
 }
 
+/** A name is reusable. Only trust an explicit effect on the selected tool or its successful receipt. */
+export function workspaceEffectOf(value: unknown) {
+	const effect = value && typeof value === "object" && "workspaceEffect" in value ? value.workspaceEffect : undefined;
+	return effect === "read" || effect === "files" ? effect : undefined;
+}
+
 /** A coding tool's name (one of `CODING_TOOLS`). */
 export const CodingTool = oneOf(...CODING_TOOLS);
 

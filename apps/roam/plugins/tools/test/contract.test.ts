@@ -12,10 +12,12 @@ import { describe, it } from "node:test";
 import { memberNames, ticksOf } from "@earendil-works/pi-roam/v1";
 import { AgentTools } from "@earendil-works/pi-roam/v1/harness";
 import { createCodingTools } from "@earendil-works/pi-roam/v1/worker";
-import { CODING_SWITCHES, CODING_TOOLS, CodingToolsKind, codingEffect } from "../contract.ts";
+import { CODING_SWITCHES, CODING_TOOLS, CodingToolsKind, codingEffect, workspaceEffectOf } from "../contract.ts";
 
 describe("the coding tools kind", () => {
 	it("classifies known tool effects without treating shell or extension tools as reads", () => {
+		assert.equal(workspaceEffectOf({ name: "read" }), undefined);
+		assert.equal(workspaceEffectOf({ name: "read", workspaceEffect: "read" }), "read");
 		assert.deepEqual(["read", "edit", "write", "bash", "other"].map(codingEffect), [
 			"read",
 			"files",

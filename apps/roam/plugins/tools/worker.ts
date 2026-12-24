@@ -90,7 +90,7 @@ function codingTool(tool: DurableTool, held: Held, inEffect: (thing: CodingTools
 	};
 	return {
 		...tool,
-		...(workspaceEffect && { subject }),
+		...(workspaceEffect && { subject, workspaceEffect }),
 		direct: true,
 		execute: async (args, api, context) => {
 			// A tool acts on the environment, never through the thing: nothing would reject it, so the reference's state
