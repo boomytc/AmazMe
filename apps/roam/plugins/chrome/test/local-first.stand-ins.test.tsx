@@ -132,7 +132,7 @@ describe("Chrome local-first mode", () => {
 									problems: problems.list(self, "problems").value,
 									failing: failing.list(self, "failing").value,
 									pageErrors: pageErrors.list(self, "page-errors").value,
-									marks: constant({ dirty: [], install: [], set: true, base: [] }),
+									marks: constant({ dirty: [], install: [], restart: [], set: true, base: [] }),
 									lastApply: constant(null),
 									supervised: constant(false),
 									policy: constant(NO_POLICY),

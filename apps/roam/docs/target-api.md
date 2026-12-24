@@ -1841,8 +1841,11 @@ if (applied.kind === "applied" && applied.record.restartNeeded.length > 0)
   "applied", plugins, record }`: the plugins it added, changed or removed on some host (sorted; none when nothing
   changed; each `name (path)`, its manifest's name beside the Chord name the record keeps, from the rows after the apply
   or, for one it removed, before it) and the apply's record (`ApplyRecord`: each step's hosts with what failed there and Chord's
-  `file:line:column: text` lines, the step that stopped it, `restartNeeded` with the changed base files, whether every
-  base was compared; the page's step publishes the new web scripts and runs none, so it lists the web facets that failed
+  `file:line:column: text` lines, a step's `unreported` builds that failed where no host ran them (a worker facet while
+  no session's worker runs, a kind's first set too), the step that stopped it, `restartNeeded` with the changed base
+  files, whether every base was compared, `installs`, the folder plugins' installs Apply left (`waiting` for the
+  author's `npm install`, `restart` for a restart of AmazMe: base.md "Plugin sources" holds the rule; none for a targeted
+  apply), each said in one line, "waiting for npm install: …" and "needs a restart of AmazMe: …"; the page's step publishes the new web scripts and runs none, so it lists the web facets that failed
   to load in the owner's pages, reported by them and not published anew since; while a file of the page's base changed
   it publishes nothing and fails "base code changed: restart first", then those files). Its text is "Applied: 1 plugin
   (pi.markdown-documents (markdown-documents))", then the record's lines as `pi-roam apply` prints them (one formatter,
@@ -9348,11 +9351,13 @@ list (the page's top is theirs), Apply while there is something to apply, with "
 reads `changes()` then (each change `toApply` counts: a plugin folder, a plugin owed by name, a published repository
 with no folder yet, each with why: files changed, dependencies to install, turning on or off, a new version installed;
 read again while open as the count, marks or rows change), and "Restart needed" with the files while base code changed
+and with plugins whose install root lists `chord.external` packages (`marks.restart`, excluded from `toApply`)
 (the same sheet, its restart part; section 2;
 the marks show what the last apply compared, so a code edit after a comment-only edit of a file shows there once
 applied; while a file of the page's base is among them, an apply publishes no page scripts: its page step fails "base
 code changed: restart first", then those files), with a **Restart** button under it where a supervisor runs the server
 (`supervised`: `pi-roam start`; a server in the foreground, `pi-roam server`, would only stop, so it offers none).
+Only a full Apply accepts folder installs, as described in base.md under Plugin sources.
 Restart asks first in the one confirm (`ConfirmSheet`: "Restart the server?", Cancel, Restart), then calls `restart()`:
 the server answers, closes and exits `RESTART_EXIT`, its supervisor starts it again at once; the button says
 "Restarting…" until the page is back on the new server (a page whose base changed reloads, Chord's rule; otherwise its
@@ -9382,7 +9387,7 @@ switch still owes it, else needs install, failed, changed, loaded) and its switc
 next) and `problems` (followed only while followed: the page's hold names both, the chip neither, so it never gets
 them); one plugin's `details(key)` (its warnings, `requires`, who requires it, its folder), `file(key, file)` (its
 README, CHANGELOG or a topic, read now through the base's reader) and `topics(key, after)` (500 at a time); `marks`
-(`dirty`, `install`, `set`, and `base`, the changed base files; the base starts recording its bases when the owner first
+(`dirty`, `install`, `restart` (those of `install` only a restart loads), `set`, and `base`, the changed base files; the base starts recording its bases when the owner first
 holds it, so a base edit is named before any apply), `failing` (each plugin failing now on each running host, with its
 lines, from the base's `failures`: an entry for every host that runs, by a tagged identity (`RunningHost`: the server,
 the page once its first set is published or an owner's page reported a plugin failing to load, or a session's worker, so
@@ -9405,7 +9410,8 @@ number's exit removes the entry, the number with it; a dead worker's late start 
 it again only until its own exit, which follows it. The list is published only when it changed: a host came or went, an
 entry moved, or an entry's list changed (compared plugin by plugin and line by line); a session's next worker with its
 predecessor's list, its entry last already, only raises the kept number), `lastApply` (history: each host's outcome with
-its failures' lines, the step that stopped it, `restartNeeded` and `comparison`, recorded by the base's one apply path,
+its failures' lines, the step that stopped it, `restartNeeded`, `comparison` and the `installs` Apply left (the Last
+apply sheet says them in one line each, "Waiting for npm install: …", "Needs a restart of AmazMe: …"), recorded by the base's one apply path,
 which `apply()`, `pi-roam apply` and an agent's shell share, in the data directory, so it outlives its requester and a
 restart; a requester gone after the rollout's first step leaves the rollout to run to its end, recorded), `apply()`
 (answering the record's `seq`), `supervised` and `restart()` (refused `unavailable`

@@ -60,7 +60,9 @@ breaks the rules of steps 1 and 8, each finding with its fix.
 
 Edit, then apply: `pi__control__plugins__apply({})`, or **Apply** on the Plugins page. A folder source is watched; an
 edit is pending until applied. Its dependencies are yours to install: Pi Roam never runs npm in your folder. After a
-change to `package.json` the row says to run `npm install` there, then restart the Pi. Find the recipe for what you want by its heading in `pi:recipes` (`docs/recipes.md`),
+change to `package.json` the row says to run `npm install` there, then Apply. A full Apply checks npm's lockfiles
+and rebuilds with the packages installed on disk. A plugin sharing its install root with any `chord.external`
+declaration requires a restart of AmazMe after installation. Find the recipe for what you want by its heading in `pi:recipes` (`docs/recipes.md`),
 the shape and its rules in `pi:plugins` §1, names in `pi:names`. A whole plugin to compare against: `examples/hello` in
 Pi Roam's folder, the scaffold's output, checked and tested on every change of Pi Roam.
 

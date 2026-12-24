@@ -242,6 +242,7 @@ contribute(host, controlPlugin.id("stop"), (self) => {
 | Changed | What happens |
 | --- | --- |
 | a plugin's files | **Live reload:** server, running workers (the runner's `reload` step), page. Running calls finish on the old code; tables stay; a plugin whose new code fails keeps its old code. Each apply also finds plugins added to or removed from a root. |
+| a folder plugin's install inputs | Run npm install in the folder, then Apply. An install root that uses `chord.external` requires a restart. See Plugin sources below. |
 | the base | **Restart needed:** the apply changes nothing of it and names the files; while a file the page's base read changed, it publishes no page scripts either (its `web` host fails `base code changed: restart first`, then those files; the page plugins stay changed): scripts built against the new `/v1` would fail on the page's old base. `pi-roam restart`, or the Plugins page's Restart on a supervised server (the agents' `pi__control__plugins__restart`), applies them: workers resume through Durable, pages reload if the page base changed. The loop around it: [developing.md](developing.md). |
 | a base file that won't resolve | **Base not compared**, with why; compared again next apply |
 | a base's recording that hangs | **Base not compared** past its deadline (3 minutes); the rollout goes on |
@@ -465,7 +466,25 @@ followed: each generation makes the list again, republished and reported (`pi.pl
 `PiConfigFile` declares, so `pi-roam config check` waits for it: each `/plugins/sources/<i>` applied, held, waiting or
 not applied, value-free; one the device policy's entry shadows not applied; a failure of what the entry asks now
 reported again under the generation then, an older one ignored). Chord's marks are followed too: a folder source whose
-dependencies Chord marks for install is listed `deps_changed` without a change of the source. Every change of a record
+dependencies Chord marks for install is listed `deps_changed` without a change of the source.
+
+Only a full Apply accepts installs the author made in a plugin folder. AmazMe never runs npm there. A switch,
+a source publication and Check again all leave these installs for the next full Apply. Changes confined to the
+plugin manifest's public exports or JSON formatting do not require installation. Plugin export checks still apply.
+
+Chord groups the discovered plugins by install root, including disabled plugins. If any sharer lists
+`chord.external`, Node can still hold its modules in memory, even at the same version. These installs require
+a restart of AmazMe. For the other roots, Apply checks the exact manifests it discovered, the dependency ranges
+in the root and workspace entries of `package-lock.json`, and the versions, sources, integrity and links recorded
+in `node_modules/.package-lock.json` (see `src/npm-lock.ts`). Updating the lockfile alone is insufficient.
+A missing lockfile or a version 1 lockfile without a package map permits a rebuild from disk for other package
+managers and legacy projects. An unreadable or malformed lockfile leaves the install pending.
+
+Chord verifies the files again after accepting a root, so a concurrent edit remains pending. Apply records
+which installs need npm and which need a restart. The record includes build failures even for a first worker
+build with no live session to report it.
+
+Every change of a record
 goes through `submit` (one change per source in a batch: a second is refused before anything installs, and never takes a
 copy the first keeps; stopped before its turn, it discards every copy of its batch once, those it didn't reach too): a
 staged copy's dependencies installed first (never a folder source's), then at its turn of `ServerRuntime.plugins.change`

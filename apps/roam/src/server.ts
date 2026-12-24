@@ -89,6 +89,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import * as v1worker from "@earendil-works/pi-roam/v1/worker";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
+import { acceptInstalls } from "./accepted-installs.ts";
 import { mintedFolder } from "./api/v1/shared/ids.ts";
 import {
 	callerKey,
@@ -669,6 +670,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 					await reader.reconcile(ctx);
 					await checkPluginRoots(ownRoots);
 				},
+				acceptInstalls: (ctx) => acceptInstalls(plugins, ctx),
 				delivered: (delivery) => plugins.applied.delivered(delivery, Object.keys(KINDS), plugins.rolledNames()),
 				onWaiting: ({ on, since }) =>
 					options.onError({
