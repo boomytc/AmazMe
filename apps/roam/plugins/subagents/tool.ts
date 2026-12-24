@@ -82,61 +82,26 @@ import {
 	type SubagentSources,
 } from "./tasks.ts";
 
-/** A subagent's name, as the tools take it. */
-const Name = described(
-	str({ min: 1, max: 200 }),
-	"The subagent's name: unique among the session's subagents not archived",
-);
-
-/** A spawn's or update's model: `null` (at a spawn, left out too) the caller's as it is then, copied by A. */
-const Model = described(union([ModelChoice, nul()]), "Its model; null (or left out at spawn): yours as it is now");
-
-/** Where a subagent works: `null` (or left out) the caller's folder on the caller's machine. */
-const Where = described(
-	PlaceInput,
-	"Where it works: a full folder path and a machine by id or name (machine left out: yours); left out or null: your folder on your machine",
-);
-
-/** The tools a subagent is given: `null` (or left out) the caller's. */
+const Name = described(str({ min: 1, max: 200 }), "Unique among unarchived agents");
+const Model = described(union([ModelChoice, nul()]), "Null inherits your current model");
+const Where = described(PlaceInput, "Absolute folder. Machine id/name defaults to yours. Null inherits your location.");
 const Tools = described(
 	union([ToolsAllowlist, nul()]),
-	"An allowlist from list's tools: direct tools, codemode, and whole code-mode namespaces (all their tools). Left " +
-		"out or null: all of yours; []: none, it can only answer and use these subagent tools",
+	"Allowlist from list: tool names or whole code-mode namespaces. Null inherits. [] keeps only delegation and replies.",
 );
 
-/** `spawn`'s arguments. */
+/** Spawn inherits the caller's model, location and tools unless overridden. */
 const SpawnArgs = obj({
 	name: Name,
-	task: described(str({ min: 1 }), "Its assignment, scope and intended outcome"),
-	handoff: opt(
-		described(
-			Handoff,
-			"Objective and constraints carry forward to descendants. Give local ownership, acceptance checks and evidence here. For review or diagnosis set handoff.purpose and handoff.priorAttempt. The top-level task is still required.",
-		),
-	),
-	context: opt(
-		described(
-			oneOf("fresh", "fork"),
-			"fresh (default) starts with the task alone; fork starts from your conversation as it was before this turn " +
-				"(it knows what you discussed)",
-		),
-	),
+	task: described(str({ min: 1 }), "Scope, outcome and checks"),
+	handoff: opt(Handoff),
+	context: opt(described(oneOf("fresh", "fork"), "Fresh by default. Fork includes history before this turn.")),
 	model: opt(Model),
 	location: opt(Where),
 	tools: opt(Tools),
-	wait: opt(
-		described(
-			bool(),
-			"Resolve with its answer, { text } ({ result } with a schema) or { error }; nothing is reported to you",
-		),
-	),
-	once: opt(described(bool(), "wait, then archive it once it answered")),
-	schema: opt(
-		described(
-			map(unknown()),
-			"With wait or once: a JSON Schema of an object; it answers through its reply tool and you get { result }",
-		),
-	),
+	wait: opt(described(bool(), "Block for {text}, {result} or {error} without a separate report")),
+	once: opt(described(bool(), "Wait and archive on answer")),
+	schema: opt(described(map(unknown()), "Object JSON Schema for {result} with wait or once")),
 });
 
 /** On-demand code-mode help, checked against the same schema used by direct calls. */
@@ -226,10 +191,7 @@ export function subagentTools(
 		defineTool({
 			name: subagentTool("spawn"),
 			description:
-				"Delegate a self-contained outcome in a separate conversation. Independent work can run alongside " +
-				"your own. Same workspace by default. A fresh child needs scope, interfaces and checks. " +
-				"It can delegate further. Returns its name immediately and reports back automatically. " +
-				"Use wait:true for a blocking answer instead.",
+				"Delegate in a new conversation with your workspace, tools and model by default. Children can delegate. Returns a name and reports back unless waiting.",
 			parameters: SpawnArgs,
 			structuredOutputSchema: SpawnOutput,
 			subject: spawned,

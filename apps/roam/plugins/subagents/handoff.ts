@@ -5,20 +5,14 @@ import { described, obj, oneOf, opt, type Static, str } from "@earendil-works/pi
 import { type ConversationId, defineDoc, type Tx } from "@earendil-works/pi-roam/v1/worker";
 import { subagentsPlugin } from "./plugin.ts";
 
-const field = (description: string) => opt(described(str({ min: 1 }), description));
-
+const text = str({ min: 1 });
 export const Handoff = obj({
-	objective: field("Overall outcome to preserve across delegations. Include only context safe for descendants."),
-	constraints: field("Shared requirements, interfaces, workspace boundaries and user restrictions for this branch"),
-	purpose: opt(
-		described(
-			oneOf("delivery", "diagnosis", "review"),
-			"Purpose of this assignment. Use fresh context for independent diagnosis or review.",
-		),
-	),
-	additionalContext: field("Relevant files, decisions, constraints, and starting state"),
-	validation: field("Acceptance criteria, checks to run and expected deliverables"),
-	priorAttempt: field("Previous changes, expected vs observed results, evidence and unverified risks"),
+	objective: opt(described(text, "Shared with descendants")),
+	constraints: opt(described(text, "Inherited limits for this branch")),
+	purpose: opt(described(oneOf("delivery", "diagnosis", "review"), "Prefer fresh context for independent checks")),
+	additionalContext: opt(text),
+	validation: opt(text),
+	priorAttempt: opt(described(text, "Earlier evidence and gaps to verify")),
 });
 
 type Assignment = {

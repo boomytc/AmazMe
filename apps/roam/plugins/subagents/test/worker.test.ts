@@ -398,32 +398,38 @@ describe("spawning", () => {
 		assert.equal((await registry()).size, before);
 	});
 
-	it("uses the same registration and result when the model calls spawn directly", async () => {
-		routed([
-			[/direct work/, () => call(subagentTool("spawn"), { name: "direct-owner", task: "Own this", wait: true })],
-			[
-				/Own this/,
-				() =>
-					call(subagentTool("spawn"), {
-						name: "direct-review",
-						task: "Test this",
-						wait: true,
-						handoff: { purpose: "diagnosis" },
-					}),
-			],
-			[/Test this/, say("Checked example.")],
-			[/Checked example/, say("Evidence integrated.")],
-		]);
-		await h.ask("direct work", context);
-		const agents = await registry();
-		const review = agents.get("direct-review")!;
-		const [received] = await inputsBy(conversationId(review), "conversation");
-		assert.match(received!.said, /competing explanation/);
-		const listed = await onA(async (a, ctx) => (await until(a.subagents, () => true, ctx)).rows);
-		assert.equal(listed.find((row) => row.conversation === review)!.parent, agents.get("direct-owner"));
-		assert.match(h.results().findLast((row) => row.tool === subagentTool("spawn"))!.text, /Evidence integrated/);
-		assert.deepEqual(await reportsOf(review), []);
-	});
+	for (const route of ["direct", "codemode"] as const)
+		it(`keeps nested spawn ownership, wait and handoff via ${route}`, async () => {
+			const spawn = (args: Parameters<typeof subagent>[1]) =>
+				route === "direct" ? call(subagentTool("spawn"), args) : subagent("spawn", args);
+			routed([
+				[/direct work/, () => spawn({ name: `${route}-owner`, task: "Own this", wait: true })],
+				[
+					/Own this/,
+					() =>
+						spawn({
+							name: `${route}-review`,
+							task: "Test this",
+							wait: true,
+							handoff: { purpose: "diagnosis" },
+						}),
+				],
+				[/Test this/, say("Checked example.")],
+				[/Checked example/, say("Evidence integrated.")],
+			]);
+			await h.ask("direct work", context);
+			const agents = await registry();
+			const review = agents.get(`${route}-review`)!;
+			const [received] = await inputsBy(conversationId(review), "conversation");
+			assert.match(received!.said, /competing explanation/);
+			const listed = await onA(async (a, ctx) => (await until(a.subagents, () => true, ctx)).rows);
+			assert.equal(listed.find((row) => row.conversation === review)!.parent, agents.get(`${route}-owner`));
+			assert.match(
+				h.results().findLast((row) => row.tool === (route === "direct" ? subagentTool("spawn") : "codemode"))!.text,
+				/Evidence integrated/,
+			);
+			assert.deepEqual(await reportsOf(review), []);
+		});
 
 	it("waits through multiple levels and reports only the final answer to main", async () => {
 		routed([
