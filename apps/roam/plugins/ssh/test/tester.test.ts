@@ -10,11 +10,12 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import dns from "node:dns/promises";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import type { MessageData } from "@earendil-works/pi-roam/v1";
@@ -23,6 +24,8 @@ import { eventually } from "../../../test/until.ts";
 import { AskpassBroker } from "../askpass.ts";
 import { fingerprintOf } from "../fingerprint.ts";
 import type { TestRun } from "../own.ts";
+import { SOCKET_BYTES } from "../runtime.ts";
+import { socketFolder } from "../socket-folder.ts";
 import { runTest, type TestPlan, type TestSignIn } from "../tester.ts";
 import { freePort, SSHD_SKIP, type Sshd, startSshd } from "./sshd.ts";
 
@@ -35,7 +38,8 @@ let locked: { readonly key: string; readonly publicKey: string };
 before(async () => {
 	if (SSHD_SKIP !== false) return;
 	sshd = await startSshd();
-	dir = await mkdtemp(join(tmpdir(), "pi-roam-ssh-tester-"));
+	dir = await socketFolder(`am-test-${randomBytes(4).toString("hex")}`, SOCKET_BYTES);
+	await mkdir(dir, { mode: 0o700 });
 	broker = await AskpassBroker.start(dir);
 	plain = newKey("");
 	locked = newKey("open sesame");
