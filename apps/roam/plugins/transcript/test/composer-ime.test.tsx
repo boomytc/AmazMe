@@ -1,13 +1,12 @@
 // Native CJK / macOS IME Enter guard (`composer.tsx`): pure helper unit tests (`isImeEnterGuarded`) and live
-// `<MessageComposer>` stand-in tests proving active composition, `keyCode === 229`, the 40ms post-`compositionend`
+// `<MessageComposer>` component tests proving active composition, `keyCode === 229`, the 40ms post-`compositionend`
 // trailing guard, and held key-repeat never prematurely submit or queue a prompt, while normal Enter sends cleanly.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import type { SendPart, WhenBusy } from "@earendil-works/pi-roam/v1/sessions";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
-import { insertText, type PageStandIns, pageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
+import { type ComponentPage, componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { onPlatform } from "../../../test/platform.ts";
 import {
@@ -21,8 +20,6 @@ import {
 	markImeCompositionStart,
 	resetImeGuardState,
 } from "../composer.tsx";
-
-const pi = ids.workspace("pi");
 
 function enterInput(overrides: Partial<ImeEnterInput> = {}): ImeEnterInput {
 	return {
@@ -131,29 +128,12 @@ describe("isImeEnterGuarded (pure helper)", () => {
 
 describe("MessageComposer native IME Enter guard", () => {
 	onPlatform("MacIntel");
-	let page: PageStandIns | undefined;
+	let page: ComponentPage;
 
-	afterEach(async () => {
-		const done = page;
-		page = undefined;
-		if (done === undefined) return;
-		try {
-			assert.deepEqual(done.errors, []);
-		} finally {
-			await done.close(context);
-		}
-	});
+	afterEach(() => assert.deepEqual(page?.errors, []));
 
 	async function mountComposer() {
-		page = await pageStandIns(
-			{
-				tree: { workspace: pi, kind: ids.kind("pi.things.pi"), name: "Root" },
-				as: { person: ids.person("anna"), name: "Anna" },
-				builtIns: ["transcript", "preferences"],
-			},
-			context,
-		);
-		Element.prototype.getAnimations = () => [];
+		page = await componentPage({ as: "owner", builtIns: ["transcript", "preferences"] });
 		const sent: [readonly SendPart[], WhenBusy][] = [];
 		page.render(
 			<MessageComposer
@@ -162,7 +142,7 @@ describe("MessageComposer native IME Enter guard", () => {
 					sent.push([parts, whenBusy]);
 					return null;
 				}}
-				where={{ workspace: pi, session: ids.session("deploy") }}
+				where={{ workspace: page.pi, session: ids.session("deploy") }}
 			/>,
 		);
 		await page.screen.findByRole("textbox", { name: "Message" });
@@ -173,7 +153,7 @@ describe("MessageComposer native IME Enter guard", () => {
 
 	it("blocks Enter submission during composition, keyCode 229, trailing 40ms post-compositionend, and repeat, then sends on clean Enter", async () => {
 		const { prompt, sent } = await mountComposer();
-		insertText(prompt, "你好");
+		await page.user.keyboard("你好");
 		await waitFor(() => assert.equal(prompt.textContent, "你好"));
 
 		// 1. Active composition (compositionstart -> Enter) must NOT send.
@@ -206,13 +186,13 @@ describe("MessageComposer native IME Enter guard", () => {
 
 		// 5. After keyup clears held state, a clean Enter submits normally.
 		fireEvent.keyUp(prompt, { key: "Enter", code: "Enter", keyCode: 13 });
-		await page!.user.keyboard("{Enter}");
+		await page.user.keyboard("{Enter}");
 		await waitFor(() => assert.deepEqual(sent, [[["你好"], "steer"]]));
 	});
 
 	it("keeps the 40ms post-compositionend trailing Enter guard armed across non-Enter keyups", async () => {
 		const { prompt, sent } = await mountComposer();
-		insertText(prompt, "世界");
+		await page.user.keyboard("世界");
 		await waitFor(() => assert.equal(prompt.textContent, "世界"));
 
 		fireEvent.compositionStart(prompt);
@@ -233,7 +213,7 @@ describe("MessageComposer native IME Enter guard", () => {
 
 		// Enter keyup disarms the guard so a subsequent intentional Enter sends cleanly.
 		fireEvent.keyUp(prompt, { key: "Enter", code: "Enter", keyCode: 13 });
-		await page!.user.keyboard("{Enter}");
+		await page.user.keyboard("{Enter}");
 		await waitFor(() => assert.deepEqual(sent, [[["世界"], "steer"]]));
 	});
 });

@@ -1,7 +1,8 @@
 // Component test files bundled for the page: each a module of its own, everything they share (React, Elanor, `/v1/web`,
 // the built-ins' page facets) in chunks of their own. The process serves them at one address of its own, each named by
 // what is in it, so the browser keeps them, and their compiled code, for every document after the first (`stage.ts` opens
-// one document per case). The runner bundles each component file independently.
+// one a case), whichever test server that is on. The test runner makes one for all of its run's processes
+// (`scripts/component-bundle.ts`): most of a bundle's work is what every file shares.
 
 import nodeAssert from "node:assert";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -26,6 +27,13 @@ const page = (name: string) => ({
  * document its cases start in.
  */
 export type BundledFile = { readonly url: string; readonly own: readonly string[]; readonly html: string };
+
+/** A bundle as its maker hands it to another process: where it is and is served, each test file's part by its path. */
+export type HandedBundle = {
+	readonly folder: string;
+	readonly origin: string;
+	readonly files: readonly (readonly [file: string, part: BundledFile])[];
+};
 
 /** The bundle, served until `close`: each test file's part by its path. */
 export type Bundle = {
@@ -60,6 +68,16 @@ export async function bundleOf(paths: readonly string[]): Promise<Bundle> {
 		await close();
 		throw error;
 	}
+}
+
+/** The bundle the test runner made for the run, if it made one with all of `files`: its maker serves and removes it. */
+export async function handedBundle(files: readonly string[]): Promise<Bundle | undefined> {
+	const path = process.env.PI_ROAM_COMPONENT_BUNDLE;
+	if (path === undefined) return undefined;
+	// Written by the runner of this same checkout.
+	const { files: parts, ...where } = JSON.parse(await readFile(path, "utf8")) as HandedBundle;
+	const bundle = { ...where, files: new Map(parts), close: async () => {} };
+	return files.every((file) => bundle.files.has(file)) ? bundle : undefined;
 }
 
 /** The folder of the plugin test file `file` is in, by its `plugin.json`; none for a built-in's (every server has it). */
@@ -166,6 +184,39 @@ async function bundled(
 			return [...new Set(linked.flatMap(({ css }) => css ?? []))].sort().map((name) => `${origin}/${name}`);
 		},
 	};
+}
+
+/**
+ * Why test file `file` can't be in a bundle; `undefined`: nothing in it or what it imports by a relative path says so. The
+ * packages are left out, which are every file's and most of a bundle's work.
+ */
+export async function faultOf(file: string): Promise<Error | undefined> {
+	const packagesApart: Plugin = {
+		name: "pi-roam-packages-apart",
+		setup: (builder) =>
+			// Node's own modules are looked up: those the page has none of are the fault.
+			builder.onResolve({ filter: /^[^./]/ }, ({ path }) =>
+				/^(node:|pi-roam-)/.test(path) ? undefined : { path, external: true },
+			),
+	};
+	try {
+		await build({
+			entryPoints: [resolve(file)],
+			outdir: tmpdir(),
+			bundle: true,
+			write: false,
+			format: "esm",
+			platform: "browser",
+			jsx: "automatic",
+			tsconfigRaw: "{}",
+			loader: { ".css": "empty" },
+			plugins: [packagesApart, inPage([])],
+			logLevel: "silent",
+		});
+		return undefined;
+	} catch (error) {
+		return error as Error;
+	}
 }
 
 /** The packages a page gives its plugins, and the one a component test queries it with (`component-page.tsx` sets it up). */

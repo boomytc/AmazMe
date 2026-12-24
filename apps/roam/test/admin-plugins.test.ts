@@ -451,6 +451,7 @@ describe("the admin's installed sources", () => {
 		await policy(at.admin, { sources: [repository.source] });
 		const first = await started(t, at);
 		const [view] = (await readyListing(first)).sources;
+		assert.ok(view?.running, "the initial source runs");
 		await repository.commit({
 			"plugin.json": JSON.stringify({
 				name: "acme.chain",
@@ -461,7 +462,7 @@ describe("the admin's installed sources", () => {
 			}),
 		});
 		const sources = (await runtimeOf(first)).plugins.sources;
-		const next = staged(await sources.stage(view!.request, undefined, context));
+		const next = staged(await sources.stage(view.request, undefined, context));
 		const result = await sources.submit([{ kind: "update", staged: next }], context);
 		assert.deepEqual(
 			result.changes.map(({ outcome }) => outcome.kind),
@@ -469,8 +470,8 @@ describe("the admin's installed sources", () => {
 		);
 		assert.match(result.changes[0]?.outcome.kind === "refused" ? result.changes[0].outcome.why : "", /acme\.absent/);
 		const second = await first.restart(context);
-		closeAfterCase(t, second);
-		assert.deepEqual((await readyListing(second)).sources[0]?.running, view?.running);
+		t.after(() => second.close(context));
+		assert.deepEqual((await readyListing(second)).sources[0]?.running, view.running);
 	});
 
 	// Final review, round 2 (Astra 1 and 2): a pending update the start linked was judged once, then Retry committed
@@ -484,6 +485,7 @@ describe("the admin's installed sources", () => {
 			await policy(at.admin, { sources: [repository.source] });
 			const first = await started(t, at);
 			const [view] = (await readyListing(first)).sources;
+			assert.ok(view?.running, "the initial source runs");
 			await repository.commit(
 				fails === "load"
 					? {
@@ -493,9 +495,9 @@ describe("the admin's installed sources", () => {
 					: sourcePlugin("acme.other", "2.0.0"),
 			);
 			const sources = (await runtimeOf(first)).plugins.sources;
-			const next = staged(await sources.stage(view!.request, undefined, context));
+			const next = staged(await sources.stage(view.request, undefined, context));
 			// Something else holds the link's name: the flip fails, the update stays pending with its copy.
-			const link = join(sourceDirs(at.dataDir).sources, view!.repository);
+			const link = join(sourceDirs(at.dataDir).sources, view.repository);
 			await unlink(link);
 			await writeFile(link, "occupied");
 			const result = await sources.submit([{ kind: "update", staged: next }], context);
@@ -506,7 +508,7 @@ describe("the admin's installed sources", () => {
 			else await policy(at.admin, { sources: [repository.source], required: ["acme.pending"] });
 			const second = await started(t, at);
 			const [listed] = (await readyListing(second)).sources;
-			assert.deepEqual([listed?.running, listed?.state.kind], [view?.running, "failed"]);
+			assert.deepEqual([listed?.running, listed?.state.kind], [view.running, "failed"]);
 			if (fails === "required") {
 				const retried = await (await runtimeOf(second)).plugins.sources.submit(
 					[{ kind: "follow", source: listed!.source, revision: listed!.revision, staged: undefined }],
@@ -520,7 +522,7 @@ describe("the admin's installed sources", () => {
 			await second.stop(context);
 			const third = await started(t, at);
 			const [last] = (await readyListing(third)).sources;
-			assert.deepEqual([last?.running, last?.pending?.kind], [view?.running, "install"]);
+			assert.deepEqual([last?.running, last?.pending?.kind], [view.running, "install"]);
 		});
 
 	// Final review, round 3 (Astra): a Retry linking the pending update kept its failedRequest, so a lost copy of it
@@ -704,6 +706,7 @@ describe("the admin's installed sources", () => {
 		await policy(at.admin, { sources: [`${repository.source}@${repository.head()}`] });
 		const first = await started(t, at);
 		const [view] = (await readyListing(first)).sources;
+		assert.ok(view?.running, "the initial source runs");
 		await first.stop(context);
 		await repository.commit({
 			"server.ts":
@@ -717,7 +720,7 @@ describe("the admin's installed sources", () => {
 		await assert.rejects(started(t, at), SourcesRefused);
 		await policy(at.admin, { sources: [repository.source] });
 		const fallback = await started(t, at);
-		assert.deepEqual((await readyListing(fallback)).sources[0]?.running, view?.running, "the earlier copy serves");
+		assert.deepEqual((await readyListing(fallback)).sources[0]?.running, view.running, "the earlier copy serves");
 	});
 
 	// Opus, ERNDL-1737 final review (M1): a Retry kept the request's failedRequest, so its lost copy was never recovered.
@@ -921,6 +924,7 @@ describe("an owner's source the device policy doesn't admit", () => {
 		await policy(at.admin, { sources: [admin.source] });
 		const first = await started(t, at);
 		const [v1] = (await readyListing(first)).sources;
+		assert.ok(v1?.running, "v1 runs before the update");
 		const helper = await folder(t, "pi-roam-ana-helper-");
 		await write(helper, sourcePlugin("ana.helper"));
 		const sources = await sourcesOf(first);
@@ -940,8 +944,8 @@ describe("an owner's source the device policy doesn't admit", () => {
 		closeAfterCase(t, server);
 		const [only, owner] = (await readyListing(server)).sources;
 		assert.equal(owner?.admitted, false, "the owner's source is listed, not admitted");
-		assert.deepEqual(only?.running, v1?.running, "the start puts back v1");
-		return { server, running: v1?.running };
+		assert.deepEqual(only?.running, v1.running, "the start puts back v1");
+		return { server, running: v1.running };
 	}
 
 	// Astra, final recheck: the start's check counted the refused owner's plugin as there, and the start then failed.

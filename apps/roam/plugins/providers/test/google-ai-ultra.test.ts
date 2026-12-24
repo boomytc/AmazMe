@@ -182,7 +182,8 @@ describe("its stored credential", () => {
 			auths.map(({ auth }) => auth.headers),
 			[{ Authorization: "Bearer access-2" }, { Authorization: "Bearer access-3" }],
 		);
-		assert.deepEqual([first?.key, second?.key], [exchange?.key, exchange?.key]);
+		assert.ok(exchange?.key, "the exchange supplied a proof key");
+		assert.deepEqual([first?.key, second?.key], [exchange.key, exchange.key]);
 		assert.deepEqual([first?.nonce, second?.nonce], [undefined, "nonce-2"]);
 		assert.equal(second?.form.get("refresh_token"), "refresh-0");
 		assert.equal(second?.form.get("client_id"), client.AMAZME_GOOGLE_AI_ULTRA_CLIENT_ID);

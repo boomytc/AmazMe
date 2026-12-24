@@ -19,10 +19,7 @@ registerHooks({
 		if (!url.startsWith("file:")) return next(url, context);
 		const path = fileURLToPath(url);
 		if (isComponentTest(path)) {
-			const source =
-				process.env.PI_ROAM_SKIP_COMPONENT === "1"
-					? `import { it } from "node:test"; it.skip(${JSON.stringify(path)}, () => {});`
-					: `import { runInPage } from ${JSON.stringify(RUN_IN_PAGE)};\nawait runInPage(${JSON.stringify(path)});\n`;
+			const source = `import { runInPage } from ${JSON.stringify(RUN_IN_PAGE)};\nawait runInPage([${JSON.stringify(path)}]);\n`;
 			return { format: "module", source, shortCircuit: true };
 		}
 		const esm = path.endsWith(".mts") || (path.endsWith(".ts") && context.format === "module-typescript");

@@ -1,5 +1,5 @@
 // Pairs of values for the page's assert beside Node's (`test/page-assert.test.ts`, and in the page itself
-// `component-assert.test.tsx`): a table of the edges, each beside every other, and generated values, each beside a copy with
+// `assert-in-page.tsx`): a table of the edges, each beside every other, and generated values, each beside a copy with
 // nothing or one thing changed. The same pairs in the same order wherever they are made.
 
 import type strict from "node:assert/strict";

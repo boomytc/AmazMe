@@ -1,9 +1,9 @@
 // The agents' elevations on the coding app's screens (`session-elevated.tsx`, `rail-access.tsx`; target §11
-// "Elevations"), at the phone's width (400 px) and a desktop's (1300 px), on the coding world (Pi > p3 > Deploy fix)
+// "Elevations"), at phone and desktop widths, on the coding world (Pi > p3 > Deploy fix)
 // read by its owner: Deploy fix's agents elevated at p3 (until taken back) and at Pi (until a time). The dock shows a
-// bolt and 2 beside Share; its list (a popover on a desktop, a sheet on a phone) names each place, who gave it and
+// bolt and 2 without Share in personal mode; its list (a popover on a desktop, a sheet on a phone) names each place, who gave it and
 // until when; Take back on p3 takes that one back (the count follows), and the rail's bolt on Deploy fix follows too.
-// On page stand-ins: `session-elevated.stand-ins.test.tsx`.
+// In a component test: `session-elevated.component.test.tsx`.
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -14,10 +14,10 @@ import { codingWorld } from "../../../test/coding-world.ts";
 import { pathTo } from "../../../test/page-tools.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 
-/** The looks: a phone's width and a desktop's. */
+/** Use each viewport's actual width in reports and screenshot names. */
 const LOOKS: readonly { readonly name: string; readonly viewport: Viewport; readonly phone: boolean }[] = [
-	{ name: "400", viewport: PHONE, phone: true },
-	{ name: "1300", viewport: DESKTOP, phone: false },
+	{ name: String(PHONE.width), viewport: PHONE, phone: true },
+	{ name: String(DESKTOP.width), viewport: DESKTOP, phone: false },
 ];
 
 /** Once the composer shows in the session's dock. */
@@ -45,6 +45,7 @@ for (const { name, viewport, phone } of LOOKS) {
 					await browser.evaluate(`document.querySelector("[data-coding-elevated]").getAttribute("aria-label")`),
 					"The agents are Admin at 2 places",
 				);
+				assert.equal(await browser.evaluate('document.querySelector("[data-coding-here]") === null'), true);
 				await browser.settled("[data-coding-session]");
 				await browser.screenshot(join(SHOTS, `elevated-dock-${name}.png`));
 				await browser.click("[data-coding-elevated]");
@@ -83,7 +84,8 @@ for (const { name, viewport, phone } of LOOKS) {
 				await browser.wait(`${mark}?.dataset.codingAccessElevated === "1"`);
 				assert.equal(
 					await browser.evaluate(`${mark}.getAttribute("aria-label")`),
-					"The agents are Admin at 1 place · Private",
+					"The agents are Admin at 1 place",
+					"personal mode keeps the elevation count without a sharing label",
 				);
 				await browser.settled("[data-coding-row]");
 				await browser.screenshot(join(SHOTS, `elevated-rail-${name}.png`));

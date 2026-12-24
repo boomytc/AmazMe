@@ -1,8 +1,14 @@
-// The device a page stand-in says it runs on (`navigator.platform`, which `mod` follows: Cmd on Apple's devices, Ctrl
-// elsewhere), for the tests of one suite. Called inside a `describe`: stand-in files share a process (testing.md, "The
-// page, stand-ins"), so a hook at a file's top level, or a platform never put back, would reach the next file's tests.
+// The device a component test's page says it runs on (`navigator.platform`, which `mod` follows: Cmd on Apple's devices,
+// Ctrl elsewhere), for the tests of the suite it is called in.
 
 import { afterEach, beforeEach } from "node:test";
+import { appleDevice } from "@earendil-works/pi-roam/v1/web/kit";
+
+/** Press this shortcut with the same primary modifier the page reads for mod. */
+export function mod(key: string): string {
+	const modifier = appleDevice() ? "Meta" : "Control";
+	return `{${modifier}>}${key}{/${modifier}}`;
+}
 
 /** Each test of the suite this is called in runs on `platform` ("Win32", "MacIntel"); the environment's own after it. */
 export function onPlatform(platform: string): void {

@@ -1,20 +1,27 @@
-// Each component case owns a test server and a browser context. The file's bundle is shared until its tests finish.
+// What a process's component tests run on: one server, one browser page, and the page's calls answered (`Stage`). Each case
+// gets a new document of the bundle there (`openCase`), so nothing of another case's code is left in it; the browser
+// keeps the bundle's files and their compiled code (`bundle.ts`), also for the next server where its page still answers
+// (`replaced`). The server serves case after case while each leaves it as it was
+// (`baseline.ts`), as `openPage`'s kept servers do (`kept-servers.ts`): one that leaves something, fails or hangs is its
+// last, and the next gets a new stage.
 
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspect } from "node:util";
 import { BACKGROUND_CONTEXT as context, contribute, defineFacet } from "@earendil-works/pi-roam/v1";
 import { Http } from "@earendil-works/pi-roam/v1/server";
 import { SignIns } from "@earendil-works/pi-roam/v1/server/sign-in";
+import { Baseline } from "../baseline.ts";
 import { Browser, DESKTOP, type PageSession, pageSession, type Viewport } from "../browser.ts";
 import { owner } from "../identities.ts";
+import { fresh, keepsState, SERVERS_ALONE } from "../kept-servers.ts";
 import { BY } from "../kind-server.ts";
 import { Place } from "../places/contract.ts";
 import { ServerLease } from "../server-lease.ts";
 import { TEST_PLACES } from "../test-places.ts";
-import { type TestServer, testServer } from "../test-server.ts";
+import type { TestServer } from "../test-server.ts";
 import { type TestThings, thingsStore } from "../things-store.ts";
 import { type BundledFile, NO_ICON } from "./bundle.ts";
 import { inCase } from "./case-server.ts";
@@ -29,12 +36,12 @@ const PREFIX = "/_pi-roam/testing/";
 const BLANK = `${PREFIX}blank`;
 
 /** A browser page with nothing of a case in it, and the session its calls into this process come over. */
-type StagePage = { readonly browser: Browser; readonly calls: PageSession };
+export type StagePage = { readonly browser: Browser; readonly calls: PageSession };
 
-/** What a file's cases ask of their server: the plugins to load and its setup module. */
+/** What a file's cases ask of their server: its test plugins, and why each has one for itself, if so. */
 export type StageServer = {
 	readonly plugins: readonly string[];
-
+	readonly ownServer: string | undefined;
 	/** The module that says what else it starts with (`server-setup.ts`). */
 	readonly setup: string | undefined;
 };
@@ -47,10 +54,10 @@ const SAYS_MS = 5_000;
 
 let stages = 0;
 
-/** A case with its own test server and browser page. */
+/** One server and one browser page for case after case (see the file's head). */
 export class Stage {
 	readonly #server: TestServer;
-
+	readonly #baseline: Baseline;
 	readonly #page: StagePage;
 	readonly #browser: Browser;
 	readonly #calls: PageSession;
@@ -62,9 +69,9 @@ export class Stage {
 	#scheme: "light" | "dark" = "light";
 	/**
 	 * The case running now, or the last one: whether it runs, how many calls of its page this process still answers, and
-	 * its lease of the server.
+	 * its lease of the server; `over` once it passed and nothing of it is left at work.
 	 */
-	#case: { running: boolean; answering: number; readonly lease: ServerLease } | undefined;
+	#case: { running: boolean; answering: number; over: boolean; readonly lease: ServerLease } | undefined;
 	#cases = 0;
 	/** Which stage of the process it is: a case's own modules are loaded for it alone. */
 	readonly #id = ++stages;
@@ -72,17 +79,23 @@ export class Stage {
 	readonly #admin: string;
 	/** What it started with beside its plugins. */
 	readonly #setup: Setup;
+	/** Why it serves one case only, whatever that does. */
+	readonly #alone: string | undefined;
+	/** Why it serves no other case. */
+	spent: string | undefined;
+
 	private constructor(
 		server: TestServer,
-
+		baseline: Baseline,
 		page: StagePage,
 		things: TestThings,
 		document: { html: string },
 		admin: string,
 		setup: Setup,
+		alone: string | undefined,
 	) {
 		this.#server = server;
-
+		this.#baseline = baseline;
 		this.#page = page;
 		this.#browser = page.browser;
 		this.#calls = page.calls;
@@ -91,12 +104,16 @@ export class Stage {
 		this.#document = document;
 		this.#admin = admin;
 		this.#setup = setup;
+		this.#alone = alone;
 	}
 
-	/** Start a fresh server and browser context for this test. */
-	static async open({ plugins, setup: named }: StageServer): Promise<Stage> {
+	/**
+	 * A new server as `StageServer` says that serves the files' documents, on the browser page `page` of a stage before it
+	 * or on a new one.
+	 */
+	static async open({ plugins, ownServer, setup: named }: StageServer, page?: StagePage): Promise<Stage> {
 		const document = { html: "" };
-		const closers: (() => unknown)[] = [];
+		const closers: (() => unknown)[] = page === undefined ? [] : [() => closed(page)];
 		try {
 			const admin = await mkdtemp(join(tmpdir(), "pi-roam-policy-"));
 			closers.push(() => rm(admin, { recursive: true, force: true }));
@@ -105,12 +122,9 @@ export class Stage {
 			const policy = Object.entries(setup.policy ?? {});
 			if (policy.length > 0 && process.platform === "win32")
 				throw new Error(`${named} gives a device policy, and Windows has no folder of the kind`);
-			for (const [file, content] of policy) {
-				if (!file || file === "." || file === ".." || basename(file) !== file)
-					throw new Error("A test policy must name a file in its own directory");
+			for (const [file, content] of policy)
 				await writeFile(join(admin, file), JSON.stringify(content), { mode: 0o600 });
-			}
-			const server = await testServer(
+			const server = await fresh(
 				{
 					...setup.options,
 					plugins: [TEST_PLACES, ...plugins, ...(setup.options?.plugins ?? [])],
@@ -122,13 +136,31 @@ export class Stage {
 			);
 			closers.push(() => server.close(context));
 			const things = await thingsStore(server.host, context);
-
-			const browser = await Browser.start();
-			closers.push(() => browser.close());
-			await browser.size(DESKTOP);
-			const on = { browser, calls: await pageSession(browser) };
-			closers.push(() => on.calls.close());
-			const stage = new Stage(server, on, things, document, admin, setup);
+			const baseline = await Baseline.of(server, context);
+			closers.push(() => baseline.close());
+			let on = page;
+			if (on === undefined) {
+				const browser = await Browser.start();
+				closers.push(() => browser.close());
+				await browser.size(DESKTOP);
+				on = { browser, calls: await pageSession(browser) };
+				closers.push(() => on?.calls.close());
+			}
+			const stage = new Stage(
+				server,
+				baseline,
+				on,
+				things,
+				document,
+				admin,
+				setup,
+				ownServer ??
+					(SERVERS_ALONE
+						? "none is kept"
+						: setup.reset === undefined
+							? `${named} resets nothing`
+							: keepsState(plugins)),
+			);
 			await stage.#start();
 			return stage;
 		} catch (error) {
@@ -177,7 +209,7 @@ export class Stage {
 		const running = {
 			running: true,
 			answering: 0,
-
+			over: false,
 			lease: new ServerLease(this.#server, place.titles.at(-1)!),
 		};
 		this.#case = running;
@@ -209,7 +241,7 @@ export class Stage {
 
 	/**
 	 * Ends a case that ran to its end and passed so far: its document goes, then what it left on the server and what its
-	 * page's origin stores; the context closes with the case. Rejects, the case's failure, where one of its calls
+	 * page's origin stores; where something stays, the stage is spent. Rejects, the case's failure, where one of its calls
 	 * still goes on, or with what the server reported meanwhile.
 	 */
 	async endCase(): Promise<void> {
@@ -219,18 +251,48 @@ export class Stage {
 		const [held] = this.#input.held();
 		if (held !== undefined) throw new Error(`the case ended with the ${held} key held: let it go ("{/${held}}")`);
 		await this.empty();
+		const others = await this.#browser.others();
+		if (others.length > 0) this.spent ??= `its browser still has ${others.join(", ")}`;
 		await this.#case?.lease.closeClients(context);
-
+		this.spent ??= this.#alone ?? this.#case?.lease.spent;
+		if (this.spent === undefined)
+			try {
+				await this.#baseline.takeBack(context);
+				const left = await this.#baseline.left();
+				if (left.length > 0) this.spent ??= `it still has ${left.join(", ")}`;
+				await this.#setup.reset?.();
+			} catch (error) {
+				this.spent ??= `taking back what the case left failed: ${String(error)}`;
+			}
 		const { errors, pageErrors } = this.#server;
 		if (errors.length + pageErrors.length > 0)
 			throw new Error(
 				`the server reported while the case ran:\n${[...errors.map((error) => inspect(error)), ...pageErrors].join("\n")}`,
 			);
+		// A tab it left could still write to the origin's storage: the whole browser context goes with it.
+		if (this.#case !== undefined) this.#case.over = others.length === 0;
 	}
 
 	/** Closes the server and its browser page. */
 	async close(): Promise<void> {
 		await closed(this.#page).finally(() => this.#closeServer());
+	}
+
+	/**
+	 * Closes the server for the next stage; its browser page, emptied, for that one, where the last case is over: any
+	 * other may still send it keys and presses.
+	 */
+	async replaced(): Promise<StagePage | undefined> {
+		if (this.#case?.over === false) {
+			await this.close();
+			return undefined;
+		}
+		try {
+			await this.empty();
+			return this.#page;
+		} finally {
+			await this.#closeServer();
+		}
 	}
 
 	/**
@@ -250,14 +312,16 @@ export class Stage {
 	}
 
 	async #closeServer(): Promise<void> {
-		await this.#server
-			.close(context)
+		await this.#baseline
+			.close()
+			.finally(() => this.#server.close(context))
 			.finally(() => this.#setup.close())
 			.finally(() => rm(this.#admin, { recursive: true, force: true }));
 	}
 
 	/** Asked for, it is written: what the server took from it outlives the files. */
 	#policyFolder(): string {
+		this.spent ??= "its case has a device policy";
 		return this.#admin;
 	}
 

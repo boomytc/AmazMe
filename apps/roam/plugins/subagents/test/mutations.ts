@@ -6,7 +6,7 @@ import { type Mutation, mutate } from "../../../test/mutate.ts";
 
 const S = "plugins/subagents";
 const WORKER = [`${S}/test/worker.test.ts`];
-const PAGE_STAND_INS = [`${S}/test/page.stand-ins.test.tsx`];
+const PAGE = [`${S}/test/page.component.test.tsx`];
 
 /** The mutations, one per rule. */
 const MUTATIONS: readonly Mutation[] = [
@@ -159,15 +159,15 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "plugins/transcript/committed-rows.ts",
 		find: "(author.parent ?? author.main)",
 		replace: "author.parent",
-		tests: PAGE_STAND_INS,
-		fails: "[data-parent-work] there",
+		tests: PAGE,
+		fails: "nothing is [data-subagents-pane=",
 	},
 	{
 		rule: "subagents: a row of the list opens the subagent's tab",
 		file: `${S}/subagents-bar.tsx`,
 		find: "open(conversation);",
 		replace: "",
-		tests: PAGE_STAND_INS,
+		tests: PAGE,
 		fails: "at its tab's address",
 	},
 	{
@@ -175,7 +175,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "plugins/transcript/session-composer.tsx",
 		find: 'const placeholder = name === undefined ? undefined : t("placeholderTo", name);',
 		replace: "const placeholder = undefined;",
-		tests: PAGE_STAND_INS,
+		tests: PAGE,
 		fails: "its composer names it",
 	},
 	{
@@ -319,7 +319,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${S}/card.tsx`,
 		find: "const id = resolved(call);",
 		replace: "const id: ConversationKey | undefined = undefined;",
-		tests: PAGE_STAND_INS,
+		tests: PAGE,
 		fails: "the call's tab",
 	},
 	{

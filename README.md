@@ -80,6 +80,8 @@ AmazMe 可与 Pi Roam 并行运行。工作台语言可单独设置。正式版�
 
 ## 开发
 
-运行 `./start.sh check` 和 `./start.sh test` 检查代码并执行测试。图标的 A 路径在 [amazme-mark.ts](apps/roam/src/api/v1/shared/amazme-mark.ts) 中，安装 librsvg 后运行 `node scripts/brand-icons.mjs` 可重新生成原生与 Web 资源。
+运行 `./start.sh check` 和 `./start.sh test` 检查代码并执行测试。Roam 组件测试需要 Chrome 或 Chromium，未自动找到时可用 `CHROMIUM_BIN` 指定可执行文件。设置 `PI_ROAM_BROWSER_TESTS=1` 可额外运行整页浏览器用例。详见[测试指南](apps/roam/docs/testing.md)。
+
+图标的 A 路径在 [amazme-mark.ts](apps/roam/src/api/v1/shared/amazme-mark.ts) 中，安装 librsvg 后运行 `node scripts/brand-icons.mjs` 可重新生成原生与 Web 资源。
 
 参见 [Electron 客户端](apps/electron/main.ts)、[服务与插件](apps/roam/README.md) 和 [跨平台目录](packages/env/docs/paths.md)。本仓库基于 Earendil 的 Pi Roam 1.11.0，保留插件 API、包名和内部路由。上游文档中的可选功能可能在个人模式下关闭。版权与许可见 [MIT 许可证](LICENSE)。

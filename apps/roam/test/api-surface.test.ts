@@ -267,9 +267,14 @@ function reachableByPath(roots: readonly string[]): Set<string> {
  * (`TEST_MODEL_PROVIDER`, `TEST_PLACES`).
  */
 const TESTING_ONLY = new Set(
-	[...reachable(["src/api/v1/testing.ts", "src/api/v1/testing-page.ts", ...sources("src/api/v1/testing")])].filter(
-		(file) => file.startsWith("src/") && !BASE_GRAPH.has(file),
-	),
+	[
+		...reachable([
+			"src/api/v1/testing.ts",
+			"src/api/v1/testing-page.ts",
+			"src/api/v1/testing-component.ts",
+			...sources("src/api/v1/testing"),
+		]),
+	].filter((file) => file.startsWith("src/") && !BASE_GRAPH.has(file)),
 );
 
 /**
@@ -432,6 +437,7 @@ describe("Pi Roam's public API", () => {
 		assert.ok(TESTING_ONLY.has("src/api/v1/testing.ts"));
 		assert.ok(TESTING_ONLY.has("src/api/v1/testing/test-harness.ts"));
 		assert.ok(TESTING_ONLY.has("src/api/v1/testing/page/page-stand-ins.ts"));
+		assert.ok(TESTING_ONLY.has("src/api/v1/testing/in-page/component-page.tsx"));
 	});
 
 	it("a plugin's test (a recipe's too) imports its own files, /v1* and test/; a test under test/ imports no plugin's file", () => {
@@ -514,13 +520,21 @@ describe("Pi Roam's public API", () => {
 		);
 	});
 
-	it("a page stand-in test sits beside no browser twin of its name: `x.stand-ins.test.tsx`, never `x.test.tsx` by `x.test.ts`", () => {
+	it("a component test sits beside no browser twin of its name: `x.component.test.tsx`, never `x.test.tsx` by `x.test.ts`", () => {
 		// TypeScript takes `x.test.ts` and `x.test.tsx` for one module and drops the second from the program, so a
-		// stand-in test beside its browser twin went unchecked.
+		// component test beside its browser twin went unchecked.
 		const tests = [...sources("src"), ...sources("plugins"), ...sources("test"), ...sources("docs/recipes")];
+		const legacy = tests.filter(
+			(file) =>
+				isTest(file) &&
+				/(?:from|import)\s*["']@earendil-works\/pi-roam\/v1\/testing\/page["']/.test(
+					readFileSync(join(APP, file), "utf8"),
+				),
+		);
+		assert.deepEqual(legacy, [], "Use testing/component for internal tests");
 		const all = new Set(tests);
 		const twins = tests.filter((file) => file.endsWith(".test.tsx") && all.has(file.replace(/\.tsx$/, ".ts")));
-		assert.deepEqual(twins, [], `name these \`<name>.stand-ins.test.tsx\`: ${twins.join(", ")}`);
+		assert.deepEqual(twins, [], `name these \`<name>.component.test.tsx\`: ${twins.join(", ")}`);
 	});
 
 	it("a plugin's page code names no BACKGROUND_CONTEXT: it calls through useAction, whose call gives the context", () => {

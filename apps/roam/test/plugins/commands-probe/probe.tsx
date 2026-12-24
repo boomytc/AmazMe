@@ -84,6 +84,17 @@ export function CommandsProbe({ shows, kiosk = false }: { readonly shows: Shows;
 			{shows === "session" ? (
 				<Main>
 					<SessionBody name="session" />
+					{/* A trigger in the session keeps focus while its popup takes the command scope. */}
+					<Popover.Root>
+						<Popover.Trigger data-open-popover>popover</Popover.Trigger>
+						<Popover.Portal>
+							<Popover.Positioner>
+								<Popover.Popup data-popover initialFocus={false}>
+									<Saving where="popover" />
+								</Popover.Popup>
+							</Popover.Positioner>
+						</Popover.Portal>
+					</Popover.Root>
 				</Main>
 			) : (
 				<Main>
@@ -200,6 +211,8 @@ function Terminal({ name }: { readonly name: string }) {
 			data-terminal={name}
 			onKeyDown={(event) => {
 				if (takes(event.nativeEvent)) return;
+				// Held alone it types nothing (`keyboard-input.ts` of the terminals plugin).
+				if (["Alt", "Control", "Meta", "Shift"].includes(event.key)) return;
 				event.preventDefault();
 				seen.typed.push(`${name}:${event.key}`);
 			}}
@@ -233,7 +246,7 @@ function NotesList() {
 
 /**
  * The overlays' buttons: a sheet (`SheetFrame`, the things plugin's), a modal scope of its own (what a sheet's frame
- * draws, without the things plugin), a popover, a popup drawing no scope.
+ * draws, without the things plugin), and a popup drawing no scope.
  */
 function Overlays() {
 	const sheet = useSheet();
@@ -257,16 +270,7 @@ function Overlays() {
 					<Saving where="sheet" />
 				</SheetFrame>
 			) : null}
-			<Popover.Root>
-				<Popover.Trigger data-open-popover>popover</Popover.Trigger>
-				<Popover.Portal>
-					<Popover.Positioner>
-						<Popover.Popup data-popover>
-							<Saving where="popover" />
-						</Popover.Popup>
-					</Popover.Positioner>
-				</Popover.Portal>
-			</Popover.Root>
+
 			<button type="button" data-open-bare onClick={() => bare.onOpenChange(!bare.open)}>
 				{bare.open ? "close bare popup" : "bare popup"}
 			</button>

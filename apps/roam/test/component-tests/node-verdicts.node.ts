@@ -1,4 +1,4 @@
-// Node's own verdicts on the pairs `component-assert.test.tsx` makes in the page.
+// Node's own verdicts on the pairs `assert-in-page.tsx` makes in the page.
 import assert from "node:assert/strict";
 import { others, pairs, verdicts } from "./values.ts";
 

@@ -222,7 +222,7 @@ async function expectSkill(w: MentionWorld, container: string, command = "/revie
 	assert.deepEqual(style, ["rgba(0, 0, 0, 0)", "none", "0px", true]);
 }
 
-// The desktop's run: the phone's pick and send and the start screen's list are `skill-mention-web.stand-ins.test.tsx`'s
+// The desktop's run: the phone's pick and send and the start screen's list are `skill-mention-web.component.test.tsx`'s
 // (ERNDL-1768).
 describe("a skill command", { skip: BROWSER_SKIP }, () => {
 	for (const look of LOOKS.filter((each) => !each.viewport.phone)) {

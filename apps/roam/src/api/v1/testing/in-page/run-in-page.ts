@@ -4,44 +4,135 @@
 // test's sources. A case that hangs says what it waits for, what its page reported and shows.
 
 import { AssertionError } from "node:assert";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import { SourceMap } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { after, describe, it } from "node:test";
-import { type Bundle, type BundledFile, bundleOf, pluginOf } from "./bundle.ts";
+import { type Bundle, bundleOf, faultOf, handedBundle, pluginOf } from "./bundle.ts";
 import type { CaseFailure, CasePlace, ListedTest, RunReport } from "./page-tests.ts";
-import { Stage, type StageServer, type Stuck } from "./stage.ts";
+import { Stage, type StagePage, type StageServer, type Stuck } from "./stage.ts";
 
 /** How long a case's own code may take, unless it has a limit of its own. */
 const CASE_MS = Number(process.env.PI_ROAM_CASE_MS ?? 120_000);
 /** What `node:test` adds to that: a new page's opening and its case's end are no part of the case's limit. */
 const AROUND_MS = 120_000;
 
-/** Each file gets one bundle. Discovery and each case get separate browser contexts and servers. */
-export async function runInPage(file: string): Promise<void> {
-	const bundle = await bundleOf([file]);
-	after(() => bundle.close());
-	const sources = new Sources(bundle, [file]);
-	const setup = serverOf(file);
-	const part = bundle.files.get(file)!;
-	const listing = await Stage.open(setup);
-	let tests: ListedTest;
-	try {
-		tests = await listing.openCase(part);
-	} catch (error) {
-		throw sources.loading(error as Error);
-	} finally {
-		await listing.close();
+/** Registers the cases of `files`, each run in a page of its own. */
+export async function runInPage(files: readonly string[]): Promise<void> {
+	const { bundle, unbundled } = await bundledApart(files);
+	const sources = new Sources(bundle, files);
+	let stage: Stage | undefined;
+	/** What the stage's server was opened with. */
+	let opened = "";
+	/** The case it served last, for the log. */
+	let served = "none yet";
+	/** The stage for a case of `file`, a new one where the last can't be: a file has the plugins it asks for, no more. */
+	const next = async (file: string): Promise<Stage> => {
+		const wanted = serverOf(file);
+		const key = JSON.stringify(wanted);
+		let page: StagePage | undefined;
+		if (stage !== undefined && key !== opened) stage.spent ??= "the next file asks for another";
+		if (stage?.spent !== undefined) {
+			const last = stage;
+			stage = undefined;
+			if (process.env.PI_ROAM_KEPT_SERVERS === "log")
+				console.error(`component tests: a new server after ${served}: ${last.spent}`);
+			page = await last.replaced();
+		}
+		stage ??= await Stage.open(wanted, page);
+		opened = key;
+		return stage;
+	};
+	// One at a time, as the process's own work: a case given up while a server starts for it leaves that to the next one,
+	// and its end stops what waits in its name.
+	let asked: Promise<unknown> = Promise.resolve();
+	const asProcess = AsyncLocalStorage.snapshot();
+	const staged = (file: string, title: string): Promise<Stage> => {
+		const mine = asProcess(() =>
+			asked.then(async () => {
+				const ready = await next(file);
+				served = `${relative(process.cwd(), file)} > ${title}`;
+				try {
+					await ready.openCase(bundle.files.get(file)!);
+				} catch (error) {
+					ready.spent ??= "a page didn't open there";
+					throw error;
+				}
+				return ready;
+			}),
+		);
+		asked = mine.catch(() => {});
+		return mine;
+	};
+	// Every file listed first: `node:test` starts as soon as something is registered, and would end while the next loads.
+	const listed: (readonly [file: string, tests: ListedTest | Error])[] = [];
+	for (const file of files) {
+		const failed = unbundled.get(file);
+		if (failed !== undefined) {
+			listed.push([file, failed]);
+			continue;
+		}
+		// No case runs, so the server's plugins don't matter.
+		const on = stage ?? (await next(file));
+		listed.push([file, await on.openCase(bundle.files.get(file)!).catch((error: Error) => sources.loading(error))]);
+		// What the file's own top level stored reaches neither the next file nor a case.
+		await on.empty();
 	}
-	describe(relative(process.cwd(), file), () => register(tests, { file, setup, part, sources }));
+	after(async () => {
+		await stage?.close();
+		await bundle.close();
+	});
+	for (const [file, tests] of listed)
+		if (tests instanceof Error) {
+			it(relative(process.cwd(), file), () => {
+				throw tests;
+			});
+			// Whatever names the run picked: none of the file's cases could be among them.
+			console.error(`${relative(process.cwd(), file)} did not load: ${tests.stack}`);
+			process.exitCode = 1;
+		} else
+			describe(relative(process.cwd(), file), () =>
+				register(tests, { file, staged: (title) => staged(file, title), sources }),
+			);
 }
 
-type Run = {
-	readonly file: string;
-	readonly setup: StageServer;
-	readonly part: BundledFile;
-	readonly sources: Sources;
-};
+/**
+ * The bundle of `files`, the run's where it made one for them, but those that can't be bundled (one importing code only Node has), with what each of these fails
+ * with: a file's fault is its own, not its group's.
+ */
+async function bundledApart(
+	files: readonly string[],
+): Promise<{ readonly bundle: Bundle; readonly unbundled: ReadonlyMap<string, Error> }> {
+	const handed = await handedBundle(files);
+	if (handed !== undefined) return { bundle: handed, unbundled: new Map() };
+	const alone = async (file: string) => {
+		try {
+			await (await bundleOf([file])).close();
+			return undefined;
+		} catch (error) {
+			return error as Error;
+		}
+	};
+	const unbundled = new Map<string, Error>();
+	const rest = () => files.filter((file) => !unbundled.has(file));
+	// The cheap look says which files to build alone: that build has the say. What a file takes of a package shows only
+	// with its packages, so each is built then.
+	const looked = async (file: string) => ((await faultOf(file)) === undefined ? undefined : alone(file));
+	for (const fault of [looked, alone])
+		try {
+			return { bundle: await bundleOf(rest()), unbundled };
+		} catch {
+			for (const file of rest()) {
+				const found = await fault(file);
+				if (found !== undefined) unbundled.set(file, found);
+			}
+		}
+	return { bundle: await bundleOf(rest()), unbundled };
+}
+
+/** What a case runs with: its file, a stage with that's document open, the sources its failures are in. */
+type Run = { readonly file: string; readonly staged: (title: string) => Promise<Stage>; readonly sources: Sources };
 
 /** Registers `tests` (a suite) and what is in it. */
 function register(tests: ListedTest, on: Run): void {
@@ -58,18 +149,24 @@ function register(tests: ListedTest, on: Run): void {
 	}
 }
 
-/** The case deadline starts once its page is open. */
+/**
+ * Runs the case at `place`, its failure thrown. Its limit counts its own code: from its page being open to its report. The
+ * server serves another case only after one that ended by itself and passed.
+ */
 async function run(
 	place: CasePlace,
 	{ timeout, signal }: { readonly timeout: number; readonly signal: AbortSignal },
-	{ file, setup, part, sources }: Run,
+	{ file, staged, sources }: Run,
 ): Promise<void> {
-	const stage = await Stage.open(setup);
+	const stage = await staged(place.titles.at(-1)!);
+	// Given up while its page opened: the case never ran there, and the next one has the server.
+	signal.throwIfAborted();
+	const givenUp = () => {
+		stage.spent ??= "its case was given up";
+	};
+	signal.addEventListener("abort", givenUp, { once: true });
 	let timer: NodeJS.Timeout | undefined;
 	try {
-		signal.throwIfAborted();
-		await stage.openCase(part);
-		signal.throwIfAborted();
 		const late = new Promise<"late">((resolve) => {
 			timer = setTimeout(() => resolve("late"), timeout);
 		});
@@ -80,10 +177,11 @@ async function run(
 		if (left !== null) throw sources.error(left);
 		await stage.endCase();
 	} catch (error) {
+		stage.spent ??= "its case failed";
 		throw alone(error as Error, file, place);
 	} finally {
 		clearTimeout(timer);
-		await stage.close();
+		signal.removeEventListener("abort", givenUp);
 	}
 }
 
@@ -133,7 +231,7 @@ function serverOf(file: string): StageServer {
 	const named = /^\/\/ roam-test: plugins (.+)$/m.exec(source)?.[1]?.split(" ") ?? [];
 	return {
 		plugins: [...new Set([...pluginOf(file), ...named])],
-
+		ownServer: /^\/\/ roam-test: own server \((.+)\)$/m.exec(source)?.[1],
 		setup: /^\/\/ roam-test: server (\S+)$/m.exec(source)?.[1],
 	};
 }

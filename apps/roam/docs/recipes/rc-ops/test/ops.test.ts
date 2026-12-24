@@ -3,7 +3,7 @@
 // over a link signed in as them (a role given and removed, a role on one thing, invite, move and remove, archive and
 // restore, a session's input and transcript); a secret kept for a thing; the backup given a target.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -272,7 +272,7 @@ describe("a secret", () => {
 
 describe("the backup", () => {
 	it("is given a folder on this device as its target by the owner", async () => {
-		const folder = await mkdtemp(join(tmpdir(), "pi-roam-recipe-backup-"));
+		const folder = await realpath(await mkdtemp(join(tmpdir(), "pi-roam-recipe-backup-")));
 		try {
 			const [pi, machine, backup] = await asServer(async (ctx) => [
 				await (await ctx.get(Things, {})).pi({}, ctx),

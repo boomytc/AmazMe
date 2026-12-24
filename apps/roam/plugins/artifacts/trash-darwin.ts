@@ -1,3 +1,4 @@
+// macOS volume, file identity and exclusive-move checks for owned scratch files.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 

@@ -2,8 +2,8 @@
 // a plugin of the tested root with a long README, a Changelog and a topic, its view opened at its address. At a phone's
 // width and a desktop's the README scrolls in the main area down to the topics, a topic opens its own address and the
 // browser's Back returns to the plugin's view. A target the Plugins app's address focuses (⌘K's Go to from it keeps the
-// drawing app) goes where its defaults show it, Plugins no longer drawn. What the view draws and reads is pinned on
-// stand-ins (`plugins-page.test.tsx`); this is what only a browser has: the layout, the scroller and the real history.
+// drawing app) goes where its defaults show it, Plugins no longer drawn. What the view draws and reads is checked in
+// `plugin-view.component.test.tsx`; this is what only a browser has: the layout, the scroller and the real history.
 // Skipped without `PI_ROAM_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";

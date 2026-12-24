@@ -179,6 +179,8 @@ export type ServerOptions = {
 	readonly shipped: readonly ShippedRoot[];
 	/** Whether the shipped roots are an installed release's: listed once, never watched (Chord infers nothing). */
 	readonly installed?: true;
+	/** A test job guards this built-in root against edits: list once, without changing its source selection policy. */
+	readonly fixedBuiltIns?: string;
 	/** A test server's own roots (`testServer({ plugins })`): required, the owner's. */
 	readonly tested?: readonly string[];
 	/**
@@ -221,6 +223,8 @@ export type ServerOptions = {
 	 * builds every facet (Chord's decision "A facet build cache for test harnesses").
 	 */
 	readonly facetCache?: FacetCache;
+	/** The server facets' compiled code, shared by a test run. Without one, this Pi's own, as for its workers. */
+	readonly codeCache?: CodeCache;
 	/**
 	 * The host packages' names plugin builds check ES imports against (a test harness's, shared by its process's
 	 * servers); the server's own over `PLUGIN_HOSTS` when absent.
@@ -551,12 +555,15 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 				},
 			},
 		);
-		const codeCache = new CodeCache(join(dirs.cache, "v8"));
-		closers.push(() => codeCache.close());
+		const codeCache = options.codeCache ?? new CodeCache(join(dirs.cache, "v8"));
+		if (!options.codeCache) closers.push(() => codeCache.close());
 		const plugins = new ObservedPlugins(
 			createPlugins(
 				{
-					roots,
+					roots:
+						options.fixedBuiltIns === undefined
+							? roots
+							: roots.map((root) => (root.path === options.fixedBuiltIns ? { ...root, installed: true } : root)),
 					select: hook.select,
 					api: options.api ?? PLUGIN_API,
 					kinds: KINDS,
