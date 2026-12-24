@@ -16,6 +16,7 @@ import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
 import { ids } from "@earendil-works/pi-roam/v1/testing";
 import type { PageStandIns } from "@earendil-works/pi-roam/v1/testing/page";
 import { waitFor } from "@testing-library/dom";
+import { infoOf, pluginInfoStandIn } from "../../../test/plugin-info-stand-in.ts";
 import {
 	NEVER_CHECKED,
 	NOTHING_CHANGED,
@@ -42,6 +43,7 @@ describe("the Plugins page's plugin sources", () => {
 
 	beforeEach(async () => {
 		stand = sourcesStandIn();
+		stand.serve.push(pluginInfoStandIn([infoOf("acme.polls", "Polls")]));
 		stand.plugins.set([
 			pluginEntry("npm-acmepolls-aaaaaaaaaaaaa/polls", "acme.polls", "Polls"),
 			pluginEntry("npm-acmepolls-aaaaaaaaaaaaa/stats", "acme.stats", "Stats"),
@@ -136,7 +138,7 @@ describe("the Plugins page's plugin sources", () => {
 		await page.user.click(await found('[data-chrome-source-act="remove"]'));
 		const confirm = await found('[data-chrome-source-remove-confirm="npm:@acme/polls"]');
 		assert.ok(confirm.textContent?.includes("Remove npm:@acme/polls?"));
-		assert.ok(confirm.textContent?.includes("Its plugins stop (acme.polls and acme.stats); their data stays."));
+		assert.ok(confirm.textContent?.includes("Its plugins stop (Polls and acme.stats); their data stays."));
 		await page.user.click(await found("[data-things-confirm-go]"));
 		await waitFor(() =>
 			assert.deepEqual(stand.calls.at(-1), { method: "removeSource", args: { source: "npm:@acme/polls" } }),
