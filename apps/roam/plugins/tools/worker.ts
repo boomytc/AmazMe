@@ -18,7 +18,7 @@ import {
 	thingHarness,
 } from "@earendil-works/pi-roam/v1/worker/harness";
 import { agentTools } from "./agent-tools.ts";
-import { CODING_SWITCHES, type CodingToolsId, CodingToolsKind } from "./contract.ts";
+import { CODING_SWITCHES, type CodingToolsId, CodingToolsKind, codingEffect } from "./contract.ts";
 import { toolsPlugin } from "./plugin.ts";
 
 /** A coding tools thing the agent holds. */
@@ -79,8 +79,7 @@ export default defineFacet((host, self) => {
  * switches the tool off.
  */
 function codingTool(tool: DurableTool, held: Held, inEffect: (thing: CodingToolsId) => boolean): HarnessTool {
-	const workspaceEffect =
-		tool.name === "read" ? "read" : tool.name === "write" || tool.name === "edit" ? "files" : undefined;
+	const workspaceEffect = codingEffect(tool.name);
 	// Code mode keeps only the nested subject. Keep the original target if the effect would put it over
 	// Durable's 1,024-character limit. Reads need no additional path or file content.
 	const subject: DurableTool["subject"] = (args, outcome) => {

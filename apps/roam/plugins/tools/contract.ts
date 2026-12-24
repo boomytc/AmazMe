@@ -41,6 +41,11 @@ export { messages } from "./messages.ts";
  */
 export const CODING_TOOLS = ["read", "write", "edit", "bash"] as const;
 
+/** Only the built-in reader is known to be read-only. Shell and unclassified operations have unknown effects. */
+export function codingEffect(name: string) {
+	return name === "read" ? "read" : name === "write" || name === "edit" ? "files" : undefined;
+}
+
 /** A coding tool's name (one of `CODING_TOOLS`). */
 export const CodingTool = oneOf(...CODING_TOOLS);
 

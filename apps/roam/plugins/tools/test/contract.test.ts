@@ -12,9 +12,19 @@ import { describe, it } from "node:test";
 import { memberNames, ticksOf } from "@earendil-works/pi-roam/v1";
 import { AgentTools } from "@earendil-works/pi-roam/v1/harness";
 import { createCodingTools } from "@earendil-works/pi-roam/v1/worker";
-import { CODING_SWITCHES, CODING_TOOLS, CodingToolsKind } from "../contract.ts";
+import { CODING_SWITCHES, CODING_TOOLS, CodingToolsKind, codingEffect } from "../contract.ts";
 
 describe("the coding tools kind", () => {
+	it("classifies known tool effects without treating shell or extension tools as reads", () => {
+		assert.deepEqual(["read", "edit", "write", "bash", "other"].map(codingEffect), [
+			"read",
+			"files",
+			"files",
+			undefined,
+			undefined,
+		]);
+	});
+
 	it("declares the switched-off tools and the output limits as state, switchTool and configure, beside the name", () => {
 		const names = memberNames(CodingToolsKind.contract);
 		assert.deepEqual(
