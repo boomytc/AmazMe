@@ -17,7 +17,7 @@ export type GitOutput = {
 };
 
 /** How long a review's git command may run. */
-const GIT_TIMEOUT_MS = 15_000;
+const GIT_TIMEOUT_SECONDS = 15;
 
 /** The stderr a failure's words keep. */
 const STDERR_MAX = 4 * 1024;
@@ -32,6 +32,34 @@ const GIT_ENV: Record<string, string> = {
 	GIT_PAGER: "cat",
 	LC_ALL: "C",
 };
+
+// POSIX workers keep the session machine's PATH and author settings, but not repository
+// selectors inherited from an enclosing Git job. Apply the same policy to queries and transactions.
+const REPOSITORY_ENV = [
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES",
+	"GIT_CONFIG",
+	"GIT_CONFIG_COUNT",
+	"GIT_CONFIG_PARAMETERS",
+	"GIT_CONFIG_GLOBAL",
+	"GIT_OBJECT_DIRECTORY",
+	"GIT_DIR",
+	"GIT_WORK_TREE",
+	"GIT_IMPLICIT_WORK_TREE",
+	"GIT_GRAFT_FILE",
+	"GIT_INDEX_FILE",
+	"GIT_REPLACE_REF_BASE",
+	"GIT_PREFIX",
+	"GIT_SHALLOW_FILE",
+	"GIT_COMMON_DIR",
+	"GIT_NAMESPACE",
+	"GIT_CEILING_DIRECTORIES",
+	"GIT_QUARANTINE_PATH",
+];
+const CLEAN = ["env", ...REPOSITORY_ENV.flatMap((key) => ["-u", key])];
+export function workerCommand(argv: readonly string[]) {
+	return [...CLEAN, ...argv];
+}
+export const WORKER_ENV = { ...GIT_ENV, GIT_MERGE_AUTOEDIT: "no" };
 
 /** A repository's git: its commands run in `cwd`, each with the filter overrides read once for it. */
 export class Git {
@@ -95,12 +123,11 @@ export class Git {
 		let stderr = "";
 		let cut = false;
 		const result = await this.#env.exec(
-			argv,
+			this.#isolated ? workerCommand(argv) : argv,
 			{
 				cwd: this.#cwd,
-				timeout: GIT_TIMEOUT_MS,
-				env: GIT_ENV,
-				...(this.#isolated ? { inheritEnv: false } : {}),
+				timeout: GIT_TIMEOUT_SECONDS,
+				env: this.#isolated ? WORKER_ENV : GIT_ENV,
 				onOutput: (text, _context, info) => {
 					if (info.stream === "stderr") {
 						if (stderr.length < STDERR_MAX) stderr += text;

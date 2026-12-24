@@ -49,6 +49,41 @@ async function create(root: string, name: string) {
 	return w;
 }
 
+it("rejects paths with line breaks instead of selecting a sibling repository", async (t) => {
+	const root = repo(t);
+	renameSync(root, `${root}\r`);
+	await assert.rejects(planWorkspace(env, "machine", `${root}\r`, "owner", ctx), /single-line POSIX/);
+});
+
+it("plans and creates in the same repository despite inherited Git selectors", async (t) => {
+	const root = repo(t);
+	const other = repo(t);
+	const local = new NodeExecutionEnv({
+		cwd: other,
+		shellEnv: {
+			GIT_DIR: join(other, ".git"),
+			GIT_WORK_TREE: other,
+			GIT_INDEX_FILE: join(other, ".git", "index"),
+			GIT_CONFIG_COUNT: "1",
+			GIT_CONFIG_KEY_0: "core.worktree",
+			GIT_CONFIG_VALUE_0: other,
+		},
+	});
+	const deadlines = new Set<number>();
+	const exec = local.exec.bind(local);
+	local.exec = async (command, opts, context) => {
+		deadlines.add(opts!.timeout!);
+		return exec(command, opts, context);
+	};
+	const w = await planWorkspace(local, "machine", root, "worker", ctx);
+	assert.equal(w.root, git(root, "rev-parse", "--show-toplevel"));
+	await createWorkspace(local, w, ctx);
+	assert.ok(existsSync(w.path));
+	await operate(local, w, "cleanup", ctx);
+	assert.deepEqual(deadlines, new Set([15, 120]));
+	assert.equal(git(other, "worktree", "list", "--porcelain").match(/^worktree /gm)?.length, 1);
+});
+
 it("isolates sibling authors, fast-forwards then merges, removes exactly the integrated branches", async (t) => {
 	const root = repo(t);
 	const a = await create(root, "alpha"),

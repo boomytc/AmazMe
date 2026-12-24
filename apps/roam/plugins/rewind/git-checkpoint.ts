@@ -1,6 +1,6 @@
 // Git tree checkpoint helpers for capturing, previewing, pinning, and restoring workspace snapshots.
 
-import { type Context, pathParts } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT, type Context, pathParts, withAbortSignal } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 
 import {
@@ -35,7 +35,6 @@ prefix=$(git rev-parse --show-prefix)
 test -z "$prefix"
 gitdir=$(git rev-parse --absolute-git-dir)
 test -n "$gitdir"
-lock="$gitdir/amazme-rewind.lock"
 `;
 
 /**
@@ -53,10 +52,17 @@ export function pinRef(pin: string): string {
 	return `${REWIND_REF_PREFIX}${pin}`;
 }
 
-export async function unpin(env: ExecutionEnv, repoRoot: string, pin: string, ctx: Context): Promise<void> {
+export async function unpin(
+	env: ExecutionEnv,
+	repoRoot: string,
+	pin: string,
+	ctx: Context,
+	expectedTree?: string,
+): Promise<void> {
+	if (expectedTree !== undefined && !HASH_RE.test(expectedTree)) throw new Error("Invalid checkpoint hash");
 	const ref = pinRef(pin);
 	const git = await atRoot(env, repoRoot, ctx);
-	await git.query(["update-ref", "--no-deref", "-d", ref]);
+	await git.query(["update-ref", "--no-deref", "-d", ref, ...(expectedTree === undefined ? [] : [expectedTree])]);
 }
 
 /** Seed tracked names (including tracked ignored files), but never reuse cached stat data. */
@@ -81,7 +87,7 @@ git ls-tree -r "$tree" > "$tmp/list"
 if grep -q '^160000 ' "$tmp/list"; then exit 1; fi
 ${pinName === undefined ? ":" : `git update-ref --no-deref ${shQuote(pinRef(pinName))} "$tree" ''`}
 printf '%s' "$tree"`;
-	const res = await runShell(env, script, repoRoot, ctx, 12000);
+	const res = await runShell(env, script, repoRoot, ctx, 12);
 	return res.ok && HASH_RE.test(res.stdout) ? res.stdout : null;
 }
 
@@ -212,17 +218,36 @@ export async function restoreTree(
 	targetTree: string,
 	ctx: Context,
 	options: {
-		rolledBack?: () => Promise<void>;
+		rolledBack?: (recovery: Context) => Promise<void>;
 		expectedTree: string;
 		backupPin: string;
 		beforeWrite: (backupTree: string) => Promise<void>;
 	},
 ): Promise<{ backupTree: string; restoredFiles: number }> {
 	pinRef(options.backupPin);
-	const run = async (script: string, message: string) => {
-		if (!(await runShell(env, setup + script, repoRoot, ctx, 15000)).ok) throw new Error(message);
+	ctx.abortSignal?.throwIfAborted();
+	// A fresh private journal is our proof of ownership. Never recursively remove the shared lock path.
+	const owner = crypto.randomUUID();
+	const paths = `${setup}guard="$gitdir/amazme-rewind.lock"
+lock="$guard/${owner}"
+`;
+	const owned = `${paths}test ! -L "$guard" && test -d "$guard" && test ! -L "$lock" && test -d "$lock" || exit 1
+`;
+	// Acquire and release are short critical sections. A cancelled caller must not strand the lock.
+	const recovery = () => withAbortSignal(AbortSignal.timeout(60_000), BACKGROUND_CONTEXT);
+	const run = async (script: string, message: string, context = ctx) => {
+		if (!(await runShell(env, owned + script, repoRoot, context, 15)).ok) throw new Error(message);
 	};
-	await run('mkdir -m 700 "$lock"', "Cannot acquire amazme-rewind.lock; another restore may be running");
+	const acquired = await runShell(
+		env,
+		`${paths}mkdir -m 700 "$guard"
+cd "$guard"
+test "$guard" -ef .
+mkdir -m 700 "./${owner}" || { if test "$guard" -ef .; then rmdir "$guard"; fi; exit 1; }`,
+		repoRoot,
+		recovery(),
+	);
+	if (!acquired.ok) throw new Error("Cannot acquire amazme-rewind.lock; another restore may be running");
 	let retainJournal = false;
 	try {
 		const { currentTree: backupTree, files } = await previewTreeRestore(env, repoRoot, targetTree, ctx);
@@ -240,29 +265,35 @@ git read-tree ${targetTree}`,
 			(f) => shQuote(f.path),
 			" ",
 		);
+		ctx.abortSignal?.throwIfAborted();
 		await run(
 			`git update-ref --no-deref ${shQuote(pinRef(options.backupPin))} ${backupTree} ''`,
 			"Cannot pin safety backup",
+			recovery(),
 		);
-		try {
-			await options.beforeWrite(backupTree);
-		} catch (error) {
-			await unpin(env, repoRoot, options.backupPin, ctx);
-			throw error;
-		}
-		const cancel = async () => {
-			await options.rolledBack?.();
-			await unpin(env, repoRoot, options.backupPin, ctx);
+		const cancel = async (context: Context) => {
+			await options.rolledBack?.(context);
+			await unpin(env, repoRoot, options.backupPin, context, backupTree);
 		};
-		if ((await captureTree(env, repoRoot, ctx)) !== backupTree) {
-			await cancel();
-			throw new Error("Worktree changed during restore preparation");
+		try {
+			ctx.abortSignal?.throwIfAborted();
+			await options.beforeWrite(backupTree);
+			if ((await captureTree(env, repoRoot, ctx)) !== backupTree)
+				throw new Error("Worktree changed during restore preparation");
+		} catch (error) {
+			await cancel(recovery());
+			throw error;
 		}
 		try {
 			// Journal original bytes, not just clean-filtered blobs. No recursive removal in the worktree.
 			await chunks(
 				files,
-				(script) => run(fingerprint + script, "Failed to apply checkpoint"),
+				async (script) => {
+					ctx.abortSignal?.throwIfAborted();
+					// Finish this bounded journal operation before honouring a cancellation.
+					await run(fingerprint + script, "Failed to apply checkpoint", recovery());
+					ctx.abortSignal?.throwIfAborted();
+				},
 				(f, i) => {
 					const p = shQuote(`./${f.path}`);
 					const src = `"$lock/new/"${shQuote(f.path)}`;
@@ -283,10 +314,11 @@ cmp -s "$lock/id-${i}" "$lock/actual"`;
 			if ((await captureTree(env, repoRoot, ctx)) !== targetTree)
 				throw new Error("Restored tree failed verification");
 		} catch (error) {
+			const rollback = recovery();
 			try {
 				await chunks(
 					files,
-					(script) => run(fingerprint + script, "Cannot revert checkpoint"),
+					(script) => run(fingerprint + script, "Cannot revert checkpoint", rollback),
 					(f, i) => {
 						const p = shQuote(`./${f.path}`);
 						const old = `"$lock/old-${i}"`;
@@ -310,7 +342,8 @@ fi`;
 						return `${guard(f, true)}\n${removeInstalled}\n${putBack}`;
 					},
 				);
-				if ((await captureTree(env, repoRoot, ctx)) !== backupTree) throw new Error("Rollback verification failed");
+				if ((await captureTree(env, repoRoot, rollback)) !== backupTree)
+					throw new Error("Rollback verification failed");
 			} catch (rollbackError) {
 				retainJournal = true;
 				throw new AggregateError(
@@ -318,12 +351,22 @@ fi`;
 					`Restore and rollback failed; retained amazme-rewind.lock and backup ${backupTree}`,
 				);
 			}
-			await cancel();
+			await cancel(rollback);
 			throw error;
 		}
 		return { backupTree, restoredFiles: files.length };
 	} finally {
-		if (!retainJournal) await run('rm -rf "$lock"', "Cannot release amazme-rewind.lock");
+		if (!retainJournal)
+			await run(
+				`cd "$guard"
+test "$guard" -ef .
+test -d "./${owner}" && test ! -L "./${owner}" || exit 1
+rm -rf "./${owner}"
+test "$guard" -ef .
+rmdir "$guard"`,
+				"Cannot release amazme-rewind.lock: ownership or contents changed",
+				recovery(),
+			);
 	}
 }
 

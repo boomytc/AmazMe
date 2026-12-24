@@ -705,11 +705,11 @@ export default defineFacet((host) => {
 							const result = await restoreTree(env, cp.folder, cp.treeHash, ctx, {
 								expectedTree,
 								backupPin: pin,
-								rolledBack: async () => {
+								rolledBack: async (recovery) => {
 									await open.durable.commit(async (tx) => {
 										const doc = await tx.doc(CheckpointDoc);
 										if (doc.undoBackup?.pin === pin) doc.undoBackup = previous;
-									}, ctx);
+									}, recovery);
 								},
 								beforeWrite: async (treeHash) => {
 									if (current() !== conversation) throw invalid("args", "主对话已变化");

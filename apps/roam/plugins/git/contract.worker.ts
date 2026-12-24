@@ -1,11 +1,12 @@
 // Worker-side Git queries. Never let inherited GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE redirect a checkpoint.
 import { type Context, invalid, pathParts } from "@earendil-works/pi-roam/v1";
 import type { ExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
-import { Git } from "./git-run.ts";
+import { Git, WORKER_ENV, workerCommand } from "./git-run.ts";
 
 export const objectId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
 export function repository(env: ExecutionEnv, folder: string, ctx: Context) {
+	requirePosix(folder);
 	const git = new Git(env, folder, true);
 	async function query(args: readonly string[], limit = 8192) {
 		const result = await git.must(args, limit, ctx);
@@ -13,7 +14,8 @@ export function repository(env: ExecutionEnv, folder: string, ctx: Context) {
 		return result.stdout;
 	}
 	async function line(...args: string[]) {
-		const out = (await query(args)).replace(/\r?\n$/, "");
+		// Git writes LF on POSIX. A preceding CR belongs to the name, not the terminator.
+		const out = (await query(args)).replace(/\n$/, "");
 		if (/[\r\n]/.test(out)) throw invalid("args", "Unexpected multiline Git result");
 		return out;
 	}
@@ -25,20 +27,22 @@ export function quote(value: string) {
 	return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-const setup = `set -eu
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
-export GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 GIT_MERGE_AUTOEDIT=no
-`;
-export async function transaction(env: ExecutionEnv, command: string, cwd: string, ctx: Context, timeout = 4000) {
-	if (pathParts(cwd)?.rules.system !== "posix") throw invalid("args", "This Git operation needs a POSIX workspace.");
+function requirePosix(cwd: string) {
+	if (pathParts(cwd)?.rules.system !== "posix" || /[\r\n]/.test(cwd))
+		throw invalid("args", "This Git operation needs a single-line POSIX workspace path.");
+}
+
+export async function transaction(env: ExecutionEnv, command: string, cwd: string, ctx: Context, timeoutSeconds = 4) {
+	requirePosix(cwd);
 	let stdout = "",
 		stderr = "",
 		overflow = false;
 	const result = await env.exec(
-		setup + command,
+		workerCommand(["sh", "-c", `set -eu\n${command}`]),
 		{
 			cwd,
-			timeout,
+			timeout: timeoutSeconds,
+			env: WORKER_ENV,
 			onOutput: (chunk, _ctx, info) => {
 				if (info.stream === "stderr") stderr = (stderr + chunk).slice(-2048);
 				else if (!overflow) {

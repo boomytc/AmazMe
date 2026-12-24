@@ -12,7 +12,7 @@ async function run(env: ExecutionEnv, folder: string, script: string, ctx: Conte
 ${script}`,
 		folder,
 		ctx,
-		120000,
+		120,
 	);
 	if (!ok)
 		throw invalid(

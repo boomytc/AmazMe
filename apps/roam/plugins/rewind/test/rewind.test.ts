@@ -2,12 +2,12 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { promisify } from "node:util";
-import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/pi-roam/v1";
+import { BACKGROUND_CONTEXT as ctx, withCancel } from "@earendil-works/pi-roam/v1";
 import { NodeExecutionEnv } from "@earendil-works/pi-roam/v1/worker";
 import {
 	captureTree,
@@ -52,6 +52,115 @@ describe("pi.rewind git checkpoints", () => {
 		assert.throws(() => pinRef("cp-a..b"), /Invalid rewind pin/);
 		assert.throws(() => pinRef("cp-foo.lock"), /Invalid rewind pin/);
 		assert.throws(() => pinRef("cp-foo."), /Invalid rewind pin/);
+	});
+
+	it("rejects a worktree name ending in CR even through a clean symlink", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "amazme-rewind-name-"));
+		tempDirs.push(dir);
+		const base = join(dir, "root");
+		const alias = join(dir, "current");
+		for (const root of [base, `${base}\r`]) await execFileAsync("git", ["init", "-q", root]);
+		await symlink(`${base}\r`, alias);
+		assert.equal(await detectGitRoot(env, alias, ctx), null);
+	});
+
+	async function changed() {
+		const root = await mkdtemp(join(tmpdir(), "amazme-rewind-cancel-"));
+		tempDirs.push(root);
+		await execFileAsync("git", ["init", "-q"], { cwd: root });
+		const file = join(root, "value.txt");
+		await writeFile(file, "target");
+		const tree = await captureTree(env, root, ctx, "cp-cancel");
+		assert.ok(tree);
+		await writeFile(file, "local edit");
+		const expectedTree = await captureTree(env, root, ctx);
+		assert.ok(expectedTree);
+		return {
+			root,
+			file,
+			tree,
+			lock: join(root, ".git", "amazme-rewind.lock"),
+			options: { expectedTree, backupPin: "undo-cancel" },
+		};
+	}
+
+	for (const phase of ["preparation", "installation"])
+		it(`restores the worktree and releases its own lock on cancellation during ${phase}`, async () => {
+			const { root, file, tree, lock, options } = await changed();
+			const job = withCancel(ctx);
+			const local = new NodeExecutionEnv({ cwd: root });
+			const exec = local.exec.bind(local);
+			const deadlines = new Set<number>();
+			let writing = false;
+			local.exec = async (command, opts, context) => {
+				deadlines.add(opts!.timeout!);
+				const result = await exec(command, opts, context);
+				if (writing && !job.context.abortSignal!.aborted && (await readFile(file, "utf8")) === "target")
+					job.cancel(new Error("cancel during installation"));
+				return result;
+			};
+			let reverted = false;
+			await assert.rejects(
+				restoreTree(local, root, tree, job.context, {
+					...options,
+					beforeWrite: async () => {
+						if (phase === "preparation") job.cancel(new Error("cancel during preparation"));
+						writing = true;
+					},
+					rolledBack: async (recovery) => {
+						recovery.abortSignal!.throwIfAborted();
+						assert.equal(await readFile(file, "utf8"), "local edit");
+						reverted = true;
+					},
+				}),
+				new RegExp(`cancel during ${phase}`),
+			);
+			assert.ok(reverted);
+			assert.deepEqual(deadlines, new Set([4, 12, 15]));
+			await assert.rejects(readdir(lock), { code: "ENOENT" });
+			await assert.rejects(
+				execFileAsync("git", ["rev-parse", "--verify", pinRef(options.backupPin)], { cwd: root }),
+			);
+			await restoreTree(local, root, tree, ctx, { ...options, beforeWrite: async () => {} });
+			assert.equal(await readFile(file, "utf8"), "target");
+		});
+
+	it("keeps a backup pin concurrently reassigned during cancellation", async () => {
+		const { root, file, tree, lock, options } = await changed();
+		const job = withCancel(ctx);
+		const ref = pinRef(options.backupPin);
+		await assert.rejects(
+			restoreTree(env, root, tree, job.context, {
+				...options,
+				beforeWrite: async (backup) => {
+					await execFileAsync("git", ["update-ref", ref, tree, backup], { cwd: root });
+					job.cancel();
+				},
+			}),
+			/update-ref/,
+		);
+		assert.equal((await execFileAsync("git", ["rev-parse", "--verify", ref], { cwd: root })).stdout.trim(), tree);
+		await assert.rejects(readdir(lock), { code: "ENOENT" });
+		assert.equal(await readFile(file, "utf8"), "local edit");
+	});
+
+	it("does not clear another restorer's lock after a replacement", async () => {
+		const { root, file, tree, lock, options } = await changed();
+		const job = withCancel(ctx);
+		await assert.rejects(
+			restoreTree(env, root, tree, job.context, {
+				...options,
+				beforeWrite: async () => {
+					await rename(lock, `${lock}.moved`);
+					await mkdir(lock);
+					await writeFile(join(lock, "owner"), "different operation");
+					job.cancel();
+				},
+			}),
+			/ownership or contents changed/,
+		);
+		assert.equal(await readFile(join(lock, "owner"), "utf8"), "different operation");
+		assert.equal(await readFile(file, "utf8"), "local edit");
 	});
 
 	it("keeps other sessions' edits when a restore preview expires or another restore holds the lock", async () => {
