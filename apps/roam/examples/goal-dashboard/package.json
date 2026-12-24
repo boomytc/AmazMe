@@ -2,6 +2,11 @@
 	"name": "amazme-goal-dashboard",
 	"version": "1.0.0",
 	"private": true,
+	"description": "Explore acceptance evidence, review attempts and remaining allowances in Goal.",
+	"keywords": [
+		"pi-roam-plugin"
+	],
+	"license": "MIT",
 	"type": "module",
 	"devDependencies": {
 		"@earendil-works/pi-roam": "1.11.0"

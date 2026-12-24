@@ -2,6 +2,11 @@
 	"name": "amazme-swarm-board",
 	"version": "1.0.0",
 	"private": true,
+	"description": "Explore team topology, replay posts and personalize the overview on this device.",
+	"keywords": [
+		"pi-roam-plugin"
+	],
+	"license": "MIT",
 	"type": "module",
 	"devDependencies": {
 		"@earendil-works/pi-roam": "1.11.0"
