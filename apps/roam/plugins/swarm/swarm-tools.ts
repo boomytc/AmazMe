@@ -21,7 +21,14 @@ import { answered, defineTool } from "@earendil-works/pi-roam/v1/worker/harness"
 import { PlaceInput, stopConversation } from "@earendil-works/pi-roam/v1/worker/sessions";
 import { type AgentActions, type AgentRuntime, SUBAGENTS_NAMESPACE } from "@earendil-works/pi-roam/v1/worker/subagents";
 import { changeChannel, checkChannel, checkOpen, consumeWait, readPage, rooms } from "./channels.ts";
-import { coverage, isolation, reviewer, validateDependencies, writesFiles } from "./coordination.ts";
+import {
+	coverage,
+	isolation,
+	readOnlyAssignment,
+	reviewer,
+	validateDependencies,
+	writesFiles,
+} from "./coordination.ts";
 import { closingHighlights, updateOverview } from "./overview.ts";
 import { swarmPlugin } from "./plugin.ts";
 import {
@@ -184,10 +191,9 @@ function brief(a: Assignment, goal: string, roster: string, tree?: Workspace) {
 	const checkout = tree
 		? `Work only in this Git ${tree.kind === "clone" ? "clone" : "worktree"}: ${tree.path}, branch ${tree.branch}, based on ${tree.base}. The coordinator's uncommitted changes are excluded. Never push, switch branches, remove worktrees or merge into the coordinator checkout.`
 		: "Other members may edit the same checkout.";
-	const constraints = [
-		...(a.writes === false || reviewer(a) ? ["Read-only assignment. Do not edit files."] : []),
-		checkout,
-	].join(" ");
+	const constraints = [...(readOnlyAssignment(a) ? ["Read-only assignment. Do not edit files."] : []), checkout].join(
+		" ",
+	);
 	const task = [
 		`Swarm #${a.id}: you are @${a.name}, ${a.role} in #${a.channel}. Team: ${roster}.`,
 		`Channels: ${["main", ...(a.subscriptions ?? []).map((s) => s.channel)].join(", ")}. Dependencies: ${a.dependencies?.join(", ") || "none"}.`,
@@ -501,7 +507,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions,
 				const boardOnly =
 					["status", "overview", "channel", "title", "models", "inspect", "finish"].includes(action) ||
 					((action === "start" || action === "add") &&
-						!!workers?.every((w) => !writesFiles(w) && (!w.workspace || w.workspace === "inherit")));
+						!!workers?.every((w) => readOnlyAssignment(w) && (!w.workspace || w.workspace === "inherit")));
 				const failed = !!(
 					status &&
 					typeof status === "object" &&

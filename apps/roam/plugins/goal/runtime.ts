@@ -85,6 +85,14 @@ async function receipts(rt: Runtime, ids: number[], ctx: Context, services: Serv
 	const rows: Receipt[] = [];
 	let unknown = false;
 	let writes = false;
+	let actions = 0;
+	// Both direct details and nested subjects carry the executing tool's effect. Older receipts
+	// and unclassified tools must conservatively invalidate evidence.
+	function effect(data: unknown) {
+		const kind = data && typeof data === "object" && "workspaceEffect" in data ? data.workspaceEffect : undefined;
+		if (kind === "files") writes = true;
+		else if (kind !== "read") unknown = true;
+	}
 	const team = teamSource(services.sources())?.team;
 	let question: string | undefined;
 	let started: number | undefined;
@@ -101,15 +109,9 @@ async function receipts(rt: Runtime, ids: number[], ctx: Context, services: Serv
 				? details.calls
 				: undefined;
 		let ok = !r.isError;
-		// A code-mode calculation has no filesystem access of its own. Treat unknown calls as writes.
-		if (!calls) {
-			const effect =
-				details && typeof details === "object" && "workspaceEffect" in details
-					? details.workspaceEffect
-					: undefined;
-			if (effect === "files") writes = true;
-			else if (effect !== "read") unknown = true;
-		}
+		// A standalone calculation has no filesystem access, but is still a sibling of other results.
+		actions += calls?.length || 1;
+		if (!calls) effect(ok ? details : undefined);
 		let operation: string | undefined;
 		for (const call of calls ?? []) {
 			if (!call || typeof call !== "object" || Array.isArray(call)) {
@@ -129,7 +131,7 @@ async function receipts(rt: Runtime, ids: number[], ctx: Context, services: Serv
 				const receipt = team?.receipt(call.name, subject, call.status === "ok");
 				if (receipt?.started) started = receipt.started;
 				if (receipt?.failed) ok = false;
-				if (!receipt?.operation) unknown = true;
+				if (!receipt?.operation) effect(call.status === "ok" ? subject : undefined);
 				else if (single) operation = receipt.operation;
 			}
 		}
@@ -147,14 +149,13 @@ async function receipts(rt: Runtime, ids: number[], ctx: Context, services: Serv
 			revision: 0,
 		});
 	}
-	return { rows, question, mutating: writes || unknown, onlyFiles: writes && !unknown, started };
+	return { rows, question, mutating: writes || unknown, onlyFiles: writes && !unknown, started, actions };
 }
 
 function record(
 	g: Goal,
-	rows: Receipt[],
+	{ rows, mutating, actions }: Awaited<ReturnType<typeof receipts>>,
 	now: number,
-	mutating: boolean,
 	verified?: Awaited<ReturnType<typeof recheckedFiles>>,
 ) {
 	if (mutating && (g.receipts.some((r) => usable(g, r)) || g.tasks.some((s) => valid(g, s)))) {
@@ -173,9 +174,8 @@ function record(
 	else g.stalled++;
 	delete g.advanced;
 	for (const r of rows) {
-		// Tool calls in the same round may execute concurrently. No sibling result proves the final
-		// workspace state after an edit. Keep the receipts for history and require a fresh check.
-		const row = { ...r, revision: mutating && rows.length > 1 ? 0 : g.revision };
+		// A script can return a value read before its own write. Treat it like concurrent siblings.
+		const row = { ...r, revision: mutating && actions > 1 ? 0 : g.revision };
 		g.receipts.push(row);
 		if (g.receipts.length > 64) {
 			const used = new Set(g.tasks.flatMap((t) => t.evidence?.sources ?? []));
@@ -204,7 +204,8 @@ async function check(input: Check, rt: Runtime, ctx: Context, services: Services
 		status: "terminal" as const,
 		outcome: { status: "completed" as const, result },
 	});
-	const { rows, question, mutating, onlyFiles, started } = await receipts(rt, input.results ?? [], ctx, services);
+	const results = await receipts(rt, input.results ?? [], ctx, services);
+	const { question, onlyFiles, started } = results;
 	const current = onlyFiles ? (await rt.snapshot(Goals, id, ctx))?.current : undefined;
 	const verified =
 		current && current.id === input.goal && running(current) ? await recheckedFiles(current, rt, ctx) : undefined;
@@ -239,7 +240,7 @@ async function check(input: Check, rt: Runtime, ctx: Context, services: Services
 				g.hold = "blocked";
 				g.note = "No active dependency can resume this goal";
 			}
-			record(g, rows, at, mutating, verified);
+			record(g, results, at, verified);
 			if (limit(g, at)) {
 				const pending = await queuedInputs(tx, id);
 				if (pending.length) g.pendingInputs = pending;

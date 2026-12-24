@@ -79,8 +79,19 @@ export default defineFacet((host, self) => {
  * switches the tool off.
  */
 function codingTool(tool: DurableTool, held: Held, inEffect: (thing: CodingToolsId) => boolean): HarnessTool {
+	const workspaceEffect =
+		tool.name === "read" ? "read" : tool.name === "write" || tool.name === "edit" ? "files" : undefined;
+	// Code mode keeps only the nested subject. Keep the original target if the effect would put it over
+	// Durable's 1,024-character limit. Reads need no additional path or file content.
+	const subject: DurableTool["subject"] = (args, outcome) => {
+		const target = tool.subject?.(args, outcome) ?? {};
+		if (!outcome || !workspaceEffect) return target;
+		const marked = { ...target, workspaceEffect };
+		return JSON.stringify(marked).length <= 1024 ? marked : target;
+	};
 	return {
 		...tool,
+		...(workspaceEffect && { subject }),
 		direct: true,
 		execute: async (args, api, context) => {
 			// A tool acts on the environment, never through the thing: nothing would reject it, so the reference's state
@@ -97,10 +108,7 @@ function codingTool(tool: DurableTool, held: Held, inEffect: (thing: CodingTools
 			}
 			const result = await tool.execute(args, api, context);
 			// Record the effect on the receipt at execution time, before the tool can be replaced or disabled.
-			if (result.kind || result.isError) return result;
-			const workspaceEffect =
-				tool.name === "read" ? "read" : tool.name === "write" || tool.name === "edit" ? "files" : undefined;
-			if (!workspaceEffect) return result;
+			if (result.kind || result.isError || !workspaceEffect) return result;
 			return {
 				...result,
 				details: { ...(typeof result.details === "object" && result.details), workspaceEffect },

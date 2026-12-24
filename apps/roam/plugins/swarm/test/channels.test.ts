@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { changeChannel, checkOpen, consumeWait, listeners, readPage, rooms } from "../channels.ts";
-import { coverage, isolation, readyForReview, validateDependencies } from "../coordination.ts";
+import { coverage, isolation, readOnlyAssignment, readyForReview, validateDependencies } from "../coordination.ts";
 import { diagnose, monitorAt, STALL_MS } from "../stalls.ts";
 import { type Board, targetsOf, visiblePosts } from "../swarm.ts";
 import { write } from "../swarm-doc.ts";
@@ -30,6 +30,14 @@ function fixture(): Board {
 		})),
 	};
 }
+
+it("distinguishes read-only assignments from workers without a declared write plan", () => {
+	assert.equal(readOnlyAssignment({}), false);
+	assert.equal(readOnlyAssignment({ role: "worker", workspace: "inherit" }), false);
+	assert.equal(readOnlyAssignment({ role: "worker", writes: false }), true);
+	assert.equal(readOnlyAssignment({ role: "reviewer" }), true);
+	assert.equal(readOnlyAssignment({ role: "writer" }), false);
+});
 
 it("subscriptions start at the current head, follow multiple areas, retain archive history and never replace main", () => {
 	const b = fixture();

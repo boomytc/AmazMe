@@ -7,6 +7,10 @@ type Plan = { role?: string; writes?: boolean; workspace?: "inherit" | "share" |
 export function reviewer(w: Plan) {
 	return /^(verifier|reviewer|validator)$/i.test(w.role?.trim() ?? "");
 }
+/** An unspecified writer flag alone is no promise that a member will leave the workspace untouched. */
+export function readOnlyAssignment(w: Plan) {
+	return w.writes === false || (w.writes === undefined && reviewer(w));
+}
 export function writesFiles(w: Plan) {
 	return (
 		w.writes ??

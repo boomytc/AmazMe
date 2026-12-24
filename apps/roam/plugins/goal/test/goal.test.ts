@@ -805,6 +805,67 @@ it("cannot cite a read that raced a write in the same tool round", async (t) => 
 	assert.ok(h.results().some((row) => row.isError));
 });
 
+const script = (code: string) => fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" });
+const readTheme = 'await tools.read({path:"theme.txt"})';
+
+it("keeps results from separate read-only scripts available together", async (t) => {
+	const { h, send, read, server } = await setup(t, ["tools"]);
+	await writeFile(join(server.home, "theme.txt"), "sunset");
+	await writeFile(join(server.home, "font.txt"), "serif");
+	const open = await h.harness(ctx);
+	const root = await open.durable.root(ctx);
+	h.respond([
+		call("plan", { tasks: [{ title: "Style", check: "Read both files", proof: "result" }] }),
+		script(`return ${readTheme}`),
+		script('return await tools.read({path:"font.txt"})'),
+		async () => {
+			const g = (await open.durable.snapshot(Goals, root.id, ctx))!.current!;
+			return call("record", { task: 1, summary: "sunset, serif", sources: g.receipts.map((r) => r.id) });
+		},
+		submit,
+		say("sunset, serif"),
+	]);
+	await send("/goal Report both style settings");
+	const g = (await read()).current!;
+	assert.equal(g.phase, "complete");
+	assert.equal(g.tasks[0]?.evidence?.sources.length, 2);
+});
+
+for (const [kind, action, next] of [
+	["a file write", 'await tools.write({path:"theme.txt",content:"rain"})', 2],
+	["an unclassified command", 'await tools.bash({command:"echo rain"})', 1],
+] as const) {
+	it(`cannot cite a nested read followed by ${kind} in one script`, async (t) => {
+		const { h, send, read, server } = await setup(t, ["tools"]);
+		await writeFile(join(server.home, "theme.txt"), "sunset");
+		await writeFile(join(server.home, "font.txt"), "serif");
+		const open = await h.harness(ctx);
+		const root = await open.durable.root(ctx);
+		h.respond([
+			call("plan", {
+				tasks: [
+					{ title: "Font", check: "Unchanged font", proof: "file" },
+					{ title: "Theme", check: "Current theme", proof: "result" },
+				],
+			}),
+			call("record", { task: 1, summary: "serif", files: ["font.txt"] }),
+			script(`const old = ${readTheme}; ${action}; return old`),
+			async () => {
+				const g = (await open.durable.snapshot(Goals, root.id, ctx))!.current!;
+				return call("record", { task: 2, summary: "sunset", sources: [g.receipts[0]!.id] });
+			},
+			call("block", { summary: "Need a fresh read" }),
+		]);
+		await send("/goal Check style after a script");
+		const g = (await read()).current!;
+		assert.equal(g.receipts[0]?.ok, true);
+		assert.match(g.receipts[0]!.summary, /sunset/);
+		assert.equal(g.tasks[1]?.evidence, undefined);
+		assert.equal(g.current, next, "only a known file edit can preserve the unrelated font proof");
+		assert.equal(h.results().filter((r) => r.isError).length, 1);
+	});
+}
+
 it("uses only the requested team provider and fails closed for a duplicate command", () => {
 	const source = (command: string) => ({
 		name: command,
