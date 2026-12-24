@@ -23,6 +23,7 @@ import { Expansion } from "@earendil-works/pi-roam/v1/worker/mentions";
 import { SubagentRuntime } from "@earendil-works/pi-roam/v1/worker/subagents";
 import { eventually } from "../../../test/until.ts";
 import { readPage } from "../channels.ts";
+import { monitorAt, STALL_MS } from "../stalls.ts";
 import { displayState, runStatus, SwarmLink, targetsOf, visiblePosts } from "../swarm.ts";
 import { SwarmArchive, SwarmDoc } from "../swarm-doc.ts";
 import { monitor, pause, postMessage, resume } from "../swarm-runtime.ts";
@@ -392,7 +393,7 @@ it("forks a settled member, preserves subscriptions across restart and wakes any
 	assert.deepEqual(h.errors, []);
 });
 
-it("retries a missed handoff once and escalates the still-blocked chain once across restart", async (t) => {
+it("automatically retries a missed handoff once and escalates the still-blocked chain after restart", async (t) => {
 	const server = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, ctx);
 	const h = await testHarness(server, { plugins, settings: "agent thing" }, ctx);
 	t.after(async () => {
@@ -426,16 +427,30 @@ it("retries a missed handoff once and escalates the still-blocked chain once acr
 	h.respond(Array.from({ length: 28 }, () => step));
 	await h.ask("review-test", ctx);
 	await eventually(read, (b) => b?.members.length === 2 && b.members.every((m) => m.state !== "working"));
-	const team = async () => (await h.host.registry(SubagentRuntime, ctx)).value!;
-	await (await h.harness(ctx)).durable.waitForIdle(ctx);
+	// Move only the durable deadline. The live observer must arm its own timer, including
+	// after the worker reopens the board without another start command.
+	const expireCheck = async () => {
+		const { durable } = await h.harness(ctx);
+		await durable.waitForIdle(ctx);
+		await durable.commit(async (tx) => {
+			const board = (await tx.doc(SwarmDoc)).current!;
+			const check = board.members.find((m) => m.name === "check")!;
+			assert.equal(check.state, "waiting");
+			check.last = Date.now() - STALL_MS - 1;
+		}, ctx);
+	};
 	assert.ok((await read())?.posts.some((p) => p.agent === "author" && p.state === "done"));
-	await monitor(await team(), ctx, Date.now() + 200000);
-	await eventually(read, (b) => !!b?.members[0]?.retry && b.members[0]?.state === "waiting");
+	await expireCheck();
+	await eventually(
+		read,
+		(b) => b?.members.some((m) => m.name === "check" && !!m.retry && m.state === "waiting") === true,
+	);
 	await (await h.harness(ctx)).durable.waitForIdle(ctx);
 	await h.restart(ctx);
-	await monitor(await team(), ctx, Date.now() + 450000);
+	await expireCheck();
+	await eventually(read, (b) => b?.posts.some((p) => p.kind === "alert") === true);
 	await (await h.harness(ctx)).durable.waitForIdle(ctx);
-	await monitor(await team(), ctx, Date.now() + 700000);
+	assert.equal(monitorAt(await read()), undefined, "no automatic check remains after escalation");
 	assert.equal(retries, 1);
 	const alerts = (await read())!.posts.filter((p) => p.kind === "alert");
 	assert.equal(alerts.length, 1);

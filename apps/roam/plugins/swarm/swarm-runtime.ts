@@ -16,7 +16,7 @@ import { type AgentRuntime, SubagentRuntime } from "@earendil-works/pi-roam/v1/w
 import { checkOpen, consumeWait, listeners } from "./channels.ts";
 import { readyForReview } from "./coordination.ts";
 import { swarmPlugin } from "./plugin.ts";
-import { diagnose } from "./stalls.ts";
+import { diagnose, STALL_MS, unattended } from "./stalls.ts";
 import {
 	agentName,
 	type Board,
@@ -223,22 +223,9 @@ export async function monitor(team: AgentRuntime, ctx: Context, now = Date.now()
 		return;
 	}
 	const due = (m: Member) =>
-		(m.notified || now - m.last >= 180000) && (m.state === "working" || m.state === "waiting");
+		(m.notified || now - m.last >= STALL_MS) && (m.state === "working" || m.state === "waiting");
 	if (board.phase !== "live" || managing(open)) return;
-	const unattended = (b: Board) => {
-		const recent = b.posts.at(-1);
-		return (
-			recent &&
-			now - recent.time >= 180000 &&
-			!b.lastEscalation &&
-			((recent.kind === "message" &&
-				!recent.targets.length &&
-				recent.agent !== "coordinator" &&
-				recent.seq > (b.readers?.find((r) => r.name === "coordinator")?.read ?? 0)) ||
-				b.members.some((m) => m.state === "failed" || m.state === "blocked"))
-		);
-	};
-	if (!board.members.some(due) && !unattended(board)) return;
+	if (!board.members.some(due) && !unattended(board, now)) return;
 	const main = await open.durable.conversation(conversationId(board.coordinator), ctx);
 	await open.durable.commit(async (tx) => {
 		const b = (await tx.doc(SwarmDoc)).current;
@@ -267,7 +254,7 @@ export async function monitor(team: AgentRuntime, ctx: Context, now = Date.now()
 			}
 			return !member.notified;
 		});
-		if (working || (!names.length && !unattended(b))) return;
+		if (working || (!names.length && !unattended(b, now))) return;
 		const coordinator = await tx.doc(LiveDoc, conversationId(b.coordinator));
 		if (coordinator.run || coordinator.compactions?.length) return;
 		const diagnosis = diagnose(b, names);

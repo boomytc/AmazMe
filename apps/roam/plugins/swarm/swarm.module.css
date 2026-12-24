@@ -809,31 +809,6 @@
 		transform: rotate(360deg);
 	}
 }
-@media (prefers-reduced-motion: no-preference) {
-	[data-flying="true"] {
-		animation: drift 1.8s ease-in-out infinite alternate;
-	}
-	[data-flying="true"] [data-wing] {
-		transform-origin: 50% 44%;
-		animation: flutter 140ms steps(2) infinite alternate;
-	}
-}
-@keyframes drift {
-	from {
-		transform: translateY(2px);
-	}
-	to {
-		transform: translateY(-3px);
-	}
-}
-@keyframes flutter {
-	from {
-		transform: rotate(-18deg);
-	}
-	to {
-		transform: rotate(13deg);
-	}
-}
 .history {
 	background: transparent;
 	border: 0;

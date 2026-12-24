@@ -41,3 +41,5 @@ Install the `examples/swarm-board` folder from **Plugins → Add plugin** for th
 Use **Save as default on this device** to reuse the layout and field order across sessions. A layout set for a
 particular run takes precedence. Turning off the extension restores the native overview without changing the run.
 Re-enable it to use the saved default again, or select **Reset default** to clear it.
+
+The monitor follows board changes and schedules a check only for unresolved handoffs or interrupted pauses. After a restart it uses the recorded timestamps. A paused or finished board has no scheduled check. Git workspace management requires a POSIX execution environment for its ownership checks, integration and cleanup.

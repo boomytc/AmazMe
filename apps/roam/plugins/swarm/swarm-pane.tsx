@@ -785,23 +785,25 @@ function Views({ b, session, send, busy, control }: ViewsProps) {
 			</div>
 			{tab === "board" && send && draft !== undefined && (
 				<footer>
-					<select
-						aria-label={w.destination}
-						disabled={busy}
-						value={draft.channel}
-						onChange={(e) => {
-							const room = e.target.value;
-							setDraft({ ...draft, channel: room });
-							filter(room);
-						}}
-					>
-						{channels.map((room) => (
-							<option key={room} value={room} disabled={archived(b, room)}>
-								#{room}
-								{archived(b, room) && ` · ${w.historyOnly}`}
-							</option>
-						))}
-					</select>
+					{channels.length > 1 && (
+						<select
+							aria-label={w.destination}
+							disabled={busy}
+							value={draft.channel}
+							onChange={(e) => {
+								const room = e.target.value;
+								setDraft({ ...draft, channel: room });
+								filter(room);
+							}}
+						>
+							{channels.map((room) => (
+								<option key={room} value={room} disabled={archived(b, room)}>
+									#{room}
+									{archived(b, room) && ` · ${w.historyOnly}`}
+								</option>
+							))}
+						</select>
+					)}
 					<textarea
 						aria-label={w.placeholder}
 						disabled={busy}

@@ -55,3 +55,30 @@ export function diagnose(b: Board, idle: Member[]) {
 		);
 	return { reason: reasons.join(" · ") };
 }
+
+export const STALL_MS = 180000;
+function unanswered(b: Board) {
+	const recent = b.posts.at(-1);
+	if (!recent || b.lastEscalation) return;
+	if (
+		(recent.kind === "message" &&
+			!recent.targets.length &&
+			recent.agent !== "coordinator" &&
+			recent.seq > (b.readers?.find((r) => r.name === "coordinator")?.read ?? 0)) ||
+		b.members.some((m) => m.state === "failed" || m.state === "blocked")
+	)
+		return recent.time + STALL_MS;
+}
+export function unattended(b: Board, now: number) {
+	return (unanswered(b) ?? Infinity) <= now;
+}
+
+/** Recompute from durable timestamps after a restart. Finished and paused boards own no timer. */
+export function monitorAt(board: Board | undefined): number | undefined {
+	if (board?.phase === "pausing") return 0;
+	if (board?.phase !== "live") return;
+	let at = unanswered(board) ?? Infinity;
+	for (const m of board.members)
+		if (!m.notified && (m.state === "working" || m.state === "waiting")) at = Math.min(at, m.last + STALL_MS);
+	return Number.isFinite(at) ? at : undefined;
+}

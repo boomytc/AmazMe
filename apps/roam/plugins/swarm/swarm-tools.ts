@@ -212,7 +212,7 @@ function brief(a: Assignment, goal: string, roster: string, tree?: Workspace) {
 	};
 }
 
-export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions) {
+export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions, started: () => void) {
 	const { sources } = team;
 	const board = async (ctx: Context) =>
 		requireBoard((await sources.harness.value!.durable.snapshot(SwarmDoc, ctx))?.current);
@@ -336,6 +336,7 @@ export function swarmTools(team: AgentRuntime, { launch, update }: AgentActions)
 				}
 				return { id: b.id, goal: b.goal };
 			}, ctx);
+			if (action === "start") started();
 			const errors: string[] = [];
 			for (const w of workers) {
 				const {

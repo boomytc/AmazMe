@@ -4,7 +4,7 @@ import { it } from "node:test";
 import type { ConversationKey } from "@earendil-works/pi-roam/v1/harness";
 import { changeChannel, checkOpen, consumeWait, listeners, readPage, rooms } from "../channels.ts";
 import { coverage, isolation, readyForReview, validateDependencies } from "../coordination.ts";
-import { diagnose } from "../stalls.ts";
+import { diagnose, monitorAt, STALL_MS } from "../stalls.ts";
 import { type Board, targetsOf, visiblePosts } from "../swarm.ts";
 import { write } from "../swarm-doc.ts";
 
@@ -151,4 +151,25 @@ it("remembers an implicit secondary channel after its last member leaves", () =>
 	changeChannel(b, "a", { op: "subscribe", channel: "api" });
 	assert.equal(b.members[0]!.channel, "ui");
 	assert.equal(rooms(b).find((r) => r.name === "api")?.subscribers, 1);
+});
+
+it("arms only unresolved deadlines and recovers a pause from its stored state", () => {
+	const b = fixture();
+	assert.equal(monitorAt(undefined), undefined);
+	b.members[0]!.last = 100;
+	assert.equal(monitorAt(b), STALL_MS);
+	b.members[1]!.notified = true;
+	assert.equal(monitorAt(b), 100 + STALL_MS);
+	b.members[0]!.state = "done";
+	assert.equal(monitorAt(b), undefined);
+	write(b, "a", "awaiting reply", "message", 999, "main", []);
+	assert.equal(monitorAt(b), 999 + STALL_MS);
+	b.lastEscalation = 2000;
+	assert.equal(monitorAt(b), undefined);
+	b.phase = "pausing";
+	assert.equal(monitorAt(b), 0);
+	for (const phase of ["finished", "paused"] as const) {
+		b.phase = phase;
+		assert.equal(monitorAt(b), undefined);
+	}
 });

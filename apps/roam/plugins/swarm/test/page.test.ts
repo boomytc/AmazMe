@@ -400,9 +400,9 @@ it("a Swarm link reopens the archived run without replacing the current board", 
 				ctx,
 			);
 		}, context);
-		await browser.wait(
-			'document.querySelector("[data-subagents-summary]")?.textContent.includes("swarm-1-outsider")',
-		);
+		// A starting agent shows a count. Its identity is available in the roster in every state.
+		await browser.wait('document.querySelector("[data-subagents-summary]")!==null');
+
 		await browser.click("[data-subagents-summary]");
 		await browser.wait(
 			"document.querySelector('[data-subagents-list] [data-subagents-row=\"swarm-1-outsider\"]')!==null",
