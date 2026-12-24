@@ -40,7 +40,7 @@ import {
 	standInRows,
 } from "@earendil-works/pi-roam/v1/testing/page";
 import { CodingToolsKind, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@earendil-works/pi-roam/v1/tools";
-import { componentOf, ErrorLine, Invite } from "@earendil-works/pi-roam/v1/web";
+import { componentOf, ErrorLine, Invite, useThings } from "@earendil-works/pi-roam/v1/web";
 import { SessionHere } from "@earendil-works/pi-roam/v1/web/coding";
 import {
 	SquareGroup,
@@ -531,9 +531,22 @@ describe("the session steps", () => {
 		/** The session holding its agent and a widget, Global's coding tools disabled there. */
 		const THINGS = [thing("agent", AgentKind, "Agent"), thing("clock", WidgetKind, "Clock")];
 
+		// Hold the session first, then delay only the request for Global's list.
+		async function sessionFirst(at: PageStandIns, step: TourStep) {
+			function SessionFirst() {
+				const listed = useThings(session);
+				return listed.kind === "ready" ? <InBox facts={factsOf(live())} step={step} /> : null;
+			}
+			at.frames.gate('"from":"here"');
+			at.render(<SessionFirst />);
+			await waitFor(() => assert.ok(document.querySelector("[data-tour-session-frame]")));
+			await waitFor(() => assert.ok(at.frames.held().length > 0, "Global's things asked for"));
+		}
+
 		it("lets Global's copies flow in one after another on the session step, no agent yet", async () => {
 			const at = await opened([sessionPlace([thing("agent", AgentKind, "Agent")])]);
-			at.render(<InBox facts={factsOf(live())} step="session" />);
+			await sessionFirst(at, "session");
+			at.frames.release();
 			await waitFor(() => assert.equal(squares().length, 2));
 			assert.deepEqual(squares(), ["Session defaults (copy)", "Coding tools (copy)"]);
 			assert.deepEqual(
@@ -580,7 +593,13 @@ describe("the session steps", () => {
 
 		it("shows Global's copies and a widget living there", async () => {
 			const at = await opened([sessionPlace(THINGS)]);
-			at.render(<InBox facts={factsOf(live())} step="anywhere" />);
+			await sessionFirst(at, "anywhere");
+			await waitFor(() => assert.deepEqual(squares(), ["Clock", "Agent"]));
+			assert.deepEqual(
+				[...document.querySelectorAll<HTMLElement>("[data-square]")].map((square) => square.dataset.light),
+				["lit", "lit"],
+			);
+			at.frames.release();
 			await waitFor(() => assert.equal(squares().length, 4));
 			assert.deepEqual(squares(), ["Session defaults (copy)", "Coding tools (copy)", "Clock", "Agent"]);
 			assert.ok(document.querySelector("[data-morph]") === null, "no morph name off the agent step");
