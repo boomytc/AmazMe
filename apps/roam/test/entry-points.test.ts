@@ -312,6 +312,7 @@ describe("the entry points", () => {
 			"formatBytes",
 			"fromHome",
 			"groupRosterPlugin",
+			"hostNameOf",
 			"idOf",
 			"isFullPath",
 			"isLoopback",

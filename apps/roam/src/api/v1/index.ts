@@ -772,6 +772,8 @@ export {
 	resolvedPath,
 	segmentsPath,
 } from "./shared/full-paths.ts";
+// A typed host name as a browser sends it in `Host` (the public address, the command's `--public-host`).
+export { hostNameOf } from "./shared/host-name.ts";
 export {
 	CallerKey,
 	EpochMs,
