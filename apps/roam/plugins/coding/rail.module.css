@@ -3,14 +3,13 @@
  * depth (its lead, its name with the app it opens in, its end; a session's no lead, its status mark or time at its end),
  * highlighted across the rail's whole width while hovered or selected, its content indented one icon and its gap per
  * level (`--rail-depth`, rail-sections.tsx), so what opens below a place starts under its name, the menus and dialogs.
- * No lines between tree rows: indentation alone says what is below what. Elanor's tokens only. */
+ * Open levels share a guide down the column of the parent's icon. Elanor's tokens only. */
 
 .rail {
 	/* The rows' inset from the sidebar's or the drawer's edges (coding.module.css `--rail-inset`), inside the scroller. */
 	padding-inline: var(--rail-inset, 0px);
 	/* A row's content starts its depth's indent in (the row's padding, not its block's: its fill spans the whole width),
-	 * one icon and its gap per level, so a child's lead or name starts under its parent's name. Resolved on each row
-	 * (`:is(.line, .quiet)` below): `--rail-depth` is its block's (rail-sections.tsx `Nested`). */
+	 * one icon and its gap per level, so a child's lead or name starts under its parent's name. */
 	--rail-step: calc(var(--semantic-dimension-size-icon) + var(--semantic-dimension-space-control-gap-large));
 	/* Space separating a labelled group (Pinned, Global) from the tree's rows. */
 	--rail-group-gap: calc(var(--semantic-dimension-space-gap-small) + var(--semantic-dimension-space-gap-x-small));
@@ -80,10 +79,39 @@
 	line-clamp: none;
 }
 
-/* Rows stand one under the other, no gap between them: a level's sessions and places, its Archive and its things
- * alike. */
+/* Keep siblings together. Separate a project's contents from the next project, and Archive from the tree. */
 .rail :is(ul, .level) {
 	gap: 0;
+}
+
+.rail [data-coding-item-of="session"] + [data-coding-item-of="place"],
+[data-coding-item-of="place"]:has(> .nested) + [data-coding-item-of="place"] {
+	margin-block-start: var(--semantic-dimension-space-gap-small);
+}
+
+.level > ul:not(:empty) + [data-coding-archive] {
+	margin-block-start: var(--rail-group-gap);
+}
+
+/* Keep room for names in a deeply nested tree. The guide occupies only the existing indent. */
+.nested {
+	--rail-indent: min(var(--rail-depth) * var(--rail-step), 40%);
+	position: relative;
+}
+
+.nested::before {
+	content: "";
+	position: absolute;
+	inset-block: var(--semantic-dimension-space-padding-x-small);
+	inset-inline-start: calc(
+		var(--rail-row-start, 0px) +
+		var(--rail-indent) -
+		var(--rail-step) +
+		var(--semantic-dimension-size-icon) /
+		2
+	);
+	border-inline-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+	pointer-events: none;
 }
 
 /* New and its menu share a fill while hovered and a ring while New has the keyboard's focus. */
@@ -112,11 +140,6 @@
 	.inboxRow:hover {
 		background: var(--semantic-color-background-fill-ghost-neutral-hover);
 	}
-}
-
-.top:has(> .newAction:focus-visible) {
-	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
-	outline-offset: 0;
 }
 
 .section {
@@ -151,7 +174,8 @@
 	border-radius: var(--semantic-dimension-radius-small);
 }
 
-.line {
+.line,
+.actions [data-icon-start] {
 	min-block-size: var(--semantic-dimension-size-medium);
 }
 
@@ -173,15 +197,18 @@
 }
 
 /* The whole line is the selected row's, not only its name. */
-.line:has([data-active]),
+.line:has(> .link[data-active]),
 .actions > [data-icon-start][aria-pressed="true"] {
 	background: var(--semantic-color-background-fill-ghost-neutral-active);
 }
 
-/* The keyboard's focus on a row's link rings the whole line, as its hover and selection fill it. */
+/* A full-row focus ring stays inside the scroller even at its top and bottom edges. */
+.top:has(> .newAction:focus-visible),
+.actions > [data-icon-start]:focus-visible,
+.foldLine:focus-visible,
 .line:has(> :is(.link, .restoreLine):focus-visible) {
-	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
-	outline-offset: 0;
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-ring));
 }
 
 /* The name's link as wide as its name, the app it opens in after it. Its box is the line's (`position: static`): the
@@ -195,6 +222,7 @@
 	background: transparent;
 }
 
+.actions [data-icon-start],
 .line .link,
 .foldLine,
 .archivedText,
@@ -202,8 +230,17 @@
 	font: var(--semantic-typography-ui-secondary);
 }
 
-.line .link[aria-current="page"] {
+/* Give projects a stable heading weight. Selecting a row changes only its colours and never refits a name. */
+[data-coding-item-of="place"] > .line .link {
+	color: var(--semantic-color-text-primary);
 	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+.line .link:where(:not([data-active])) {
+	color: var(
+		--rail-name-color,
+		color-mix(in oklab, var(--semantic-color-text-secondary) 60%, var(--semantic-color-text-primary))
+	);
 }
 
 .line :is(.link, .restoreLine):focus-visible {
@@ -215,6 +252,17 @@
 	position: absolute;
 	inset: 0;
 	border-radius: inherit;
+}
+
+@media (forced-colors: active) {
+	.line:has(> .link[data-active]:not(:focus-visible)) {
+		outline: var(--semantic-dimension-border-width-default) solid Highlight;
+		outline-offset: calc(-1 * var(--semantic-dimension-border-width-default));
+	}
+
+	.line .link[aria-current="page"] {
+		outline: none;
+	}
 }
 
 /* A desktop rename keeps the link mounted for focus, but gives its grid cell to the field. */
@@ -310,8 +358,8 @@
 	display: inline-flex;
 }
 
-/* A session's fold has no icon to show at rest: its chevron shows while it is open. */
-.foldLead[aria-expanded="true"] > .chevron:only-child {
+/* A session with a fold has no other icon to signal the control. */
+.foldLead > .chevron:only-child {
 	display: inline-flex;
 }
 
@@ -380,9 +428,14 @@
 	white-space: nowrap;
 }
 
+.meta [data-coding-thing-kind] + [data-coding-thing-from] {
+	margin-inline-start: var(--semantic-dimension-space-gap-x-small);
+}
+
 /* A phone's drawer reads at the transcript's size beside it: names in the primary type, their end in the secondary
- * (the desktop's sidebar keeps the compact pair above). The current row's weight still wins (`aria-current`). */
+ * (the desktop's sidebar keeps the compact pair above). */
 @media (width < 48rem) {
+	.actions [data-icon-start],
 	.line .link,
 	.foldLine,
 	.archivedText,
@@ -484,46 +537,13 @@
 	display: inline-flex;
 }
 
-/* Session times and inherited or disabled things use Elanor's secondary colour mixed 12% toward the canvas.
- * Restore the full colour on hover, focus and selection for contrast against the row fill. */
+/* De-emphasize metadata by size and weight while retaining the secondary text colour in both themes. */
+.sessionTime {
+	font-weight: var(--semantic-typography-ui-secondary-font-weight);
+}
+
 .muted {
-	--rail-icon-muted: color-mix(
-		in oklab,
-		var(--semantic-color-icon-secondary) 88%,
-		var(--semantic-color-background-canvas)
-	);
-}
-
-.sessionTime,
-.muted :is(.foldLine, .line .link:not([data-active]), .line .meta) {
-	color: color-mix(in oklab, var(--semantic-color-text-secondary) 88%, var(--semantic-color-background-canvas));
-}
-
-.muted .line :is(.lead, .chevron, .more, .touch, .opensIn, .access) {
-	color: var(--rail-icon-muted);
-}
-
-.line:is(:focus-within, :has([data-active])) .sessionTime,
-.muted .line:is(:focus-within, :has([data-active])) :is(.link:not([data-active]), .meta),
-.muted .foldLine:is(:focus-visible, :active) {
-	color: var(--semantic-color-text-secondary);
-}
-
-.muted .line:is(:focus-within, :has([data-active])) :is(.lead, .chevron, .more, .touch, .opensIn, .access),
-.muted .foldLine:is(:focus-visible, :active) :is(.lead, .chevron) {
-	color: var(--semantic-color-icon-secondary);
-}
-
-@media (hover: hover) {
-	.line:hover .sessionTime,
-	.muted .foldLine:hover,
-	.muted .line:hover :is(.link:not([data-active]), .meta) {
-		color: var(--semantic-color-text-secondary);
-	}
-
-	.muted .line:hover :is(.lead, .chevron, .more, .touch, .opensIn, .access) {
-		color: var(--semantic-color-icon-secondary);
-	}
+	--rail-name-color: var(--semantic-color-text-secondary);
 }
 
 /* Rows follow their label at once. The rail supplies the spacing between groups, not Elanor's group padding. */
@@ -560,6 +580,13 @@
 	min-inline-size: 0;
 	padding-inline-start: var(--rail-row-start);
 	color: var(--semantic-color-text-secondary);
+}
+
+/* Keep the compact label and glyph on the same centre even with fractional font metrics. */
+@media (width >= 48rem) {
+	.actions [data-icon-start] {
+		line-height: var(--semantic-dimension-size-icon);
+	}
 }
 
 /* New shares its hover fill and focus ring with its menu. */
@@ -601,7 +628,6 @@
 
 .inboxRow[aria-current="page"] {
 	background: var(--semantic-color-background-fill-ghost-neutral-active);
-	font-weight: var(--semantic-font-weight-ui-selected);
 }
 
 .inboxRow > svg {
@@ -629,7 +655,7 @@
 	white-space: nowrap;
 }
 
-/* An archived row's name and where it is ("Fix · in Mono"), greyed: each ends in an ellipsis when longer than its
+/* An archived row's name and where it is ("Fix in Mono"), greyed: each ends in an ellipsis when longer than its
  * room, the place giving way first. Where it can be restored, a button restoring and opening it (`.restoreLine`). */
 .archivedText {
 	display: flex;
@@ -665,10 +691,6 @@
 /* The place takes the room the name leaves: none of its own to give up first. */
 .archivedPlace {
 	flex: 1 1 0;
-}
-
-.archivedPlace::before {
-	content: "· ";
 }
 
 /* Delete in the danger colour only while pointed at: a column of red bins says nothing. */
@@ -725,17 +747,15 @@
 	font: var(--semantic-typography-ui-secondary);
 }
 
-/* A row's and a note's content start at their depth's indent (`.rail`'s `--rail-step` per level of `--rail-depth`):
- * their own padding, so their fills span the rail's whole width. */
+/* Indent the content of rows and notes while keeping the full width for hover and selection. */
 :is(.line, .quiet) {
-	padding-inline-start: calc(var(--rail-row-start) + var(--rail-depth, 0) * var(--rail-step, 0px));
+	padding-inline-start: calc(var(--rail-row-start, 0px) + var(--rail-indent, 0px));
 }
 
 /* An empty session's note: where a thing's name would start (past its icon), a step quieter than a row, so it never
  * lines up with the session names around it. */
 .quiet.sessionNote {
-	padding-inline-start: calc(var(--rail-row-start) + (var(--rail-depth, 0) + 1) * var(--rail-step, 0px));
-	color: color-mix(in oklab, var(--semantic-color-text-secondary) 88%, var(--semantic-color-background-canvas));
+	padding-inline-start: calc(var(--rail-row-start, 0px) + var(--rail-indent, 0px) + var(--rail-step));
 	font: var(--semantic-typography-ui-tertiary);
 }
 

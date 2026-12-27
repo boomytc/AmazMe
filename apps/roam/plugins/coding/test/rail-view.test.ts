@@ -90,12 +90,21 @@ describe("the rail", { skip: BROWSER_SKIP }, () => {
 			assert.deepEqual(await browser.evaluate(itemsAt(w.pi)), [w.loose, later, alpha, w.p3]);
 			await browser.click(`[data-coding-fold='${w.p3}']`);
 			await browser.wait(`document.querySelector("[data-coding-row='${w.deployFix}']") !== null`);
+			const label = `[data-coding-row='${w.deployFix}'] [data-coding-row-name]`;
+			await browser.evaluate("document.fonts.ready.then(() => true)");
+			const before = await browser.box(label);
 			// One step: the row's arrival address pushed, replaced in place by the app's full address once it is located.
 			await browser.evaluate(RECORD_NAVS);
 			await browser.click(`[data-coding-row='${w.deployFix}']`);
 			await browser.wait(`${HERE} === ${JSON.stringify(w.at([w.pi, w.p3, w.deployFix]))}`);
 			await browser.wait(`document.querySelector("[data-coding-session='${w.deployFix}']") !== null`);
 			assert.deepEqual(await browser.evaluate("window.navs"), ["push", "replace"]);
+			const after = await browser.box(label);
+			assert.deepEqual(
+				[after.x, after.width],
+				[before.x, before.width],
+				"selection keeps the session name in place",
+			);
 			await browser.back();
 			await browser.wait(`${HERE} === ${JSON.stringify(w.at([w.pi]))}`);
 			assert.deepEqual(browser.errors, []);

@@ -247,7 +247,7 @@ function dragRow(event: DragEvent, row: RailRow, mention: MentionPart, address: 
 /**
  * A row's lead as its fold: its icon at rest (`children`), a chevron (› folded, ⌄ open) while the row is hovered or the
  * fold has the keyboard's focus, and always on a device without hover (rail.module.css); with no icon (a session's) its
- * chevron also while open. "Show what is in <name>" / "Hide what is in <name>"; `onToggle` gets the state it asks for.
+ * chevron stays visible. "Show what is in <name>" / "Hide what is in <name>"; `onToggle` gets the state it asks for.
  */
 function FoldLead({
 	name,
@@ -284,7 +284,7 @@ function FoldLead({
 /**
  * A row's end: its kind's line (a session's time), else a thing's kind where its name alone doesn't tell it from
  * another's, and where it comes from unless that is Pi ("Global": where most come from, said by the "Inherited" fold
- * already): "Model provider · p3"; else nothing.
+ * already): "Model provider" followed by "p3"; else nothing.
  */
 function RowEnd({
 	row,
@@ -319,7 +319,7 @@ function Origin({
 	return (
 		<>
 			{kind}
-			{kind === null ? null : " · "}
+			{kind === null ? null : " "}
 			<span data-coding-thing-from={from}>{answer.value}</span>
 		</>
 	);

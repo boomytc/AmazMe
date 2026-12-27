@@ -107,11 +107,11 @@
 	min-block-size: 0;
 }
 
-/* Match the space above the tabs when the browser shares its title row with the rail. In a shell
- * the title spacer already keeps the controls below the bar. */
+/* Align the 32px action with the centre of the 36px tab, which starts 4px into the browser row.
+ * In a shell the title spacer already keeps the controls below the bar. */
 .sidebar[data-row-free] .railContent {
 	--host-gap: calc(0 * var(--titlebar-area-height));
-	padding-block-start: var(--host-gap, var(--semantic-dimension-space-padding-x-small));
+	padding-block-start: var(--host-gap, var(--semantic-dimension-space-padding-small));
 }
 
 .sidebar[data-collapsed] .railContent {

@@ -123,7 +123,7 @@ function ArchivedRows({ root }: { readonly root: WorkspaceId }) {
 	if (archived.kind === "failed") return <ErrorLine text={archived.error} />;
 	if (archived.rows.length === 0) return <ArchiveNote text={t("nothingArchived")} />;
 	return (
-		<SideNavigation.Root data-coding-archived={root} style={nested.style}>
+		<SideNavigation.Root className={styles.nested} data-coding-archived={root} style={nested.style}>
 			<SideNavigation.List>
 				{archived.rows.map((row) => (
 					<ArchivedItem key={row.workspace} root={root} row={row} />
@@ -151,11 +151,11 @@ export function MoreItem({ more }: { readonly more: (ctx: Context) => Promise<nu
 /** A note below the Archive in its rows' place (nothing archived, not available); `EmptyNote` stands as it does. */
 function ArchiveNote({ text }: { readonly text: string }) {
 	return (
-		<div style={useNested().style}>
+		<Nested>
 			<Text className={styles.quiet} data-coding-archive-note="">
 				{text}
 			</Text>
-		</div>
+		</Nested>
 	);
 }
 
@@ -632,7 +632,7 @@ function useNested(): { readonly depth: number; readonly style: CSSProperties } 
 function Nested({ children }: { readonly children: ReactNode }) {
 	const { depth, style } = useNested();
 	return (
-		<div style={style}>
+		<div className={styles.nested} style={style}>
 			<Depth value={depth}>{children}</Depth>
 		</div>
 	);

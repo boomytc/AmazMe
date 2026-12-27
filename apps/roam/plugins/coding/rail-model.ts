@@ -398,8 +398,8 @@ export type RowLook = {
 
 /**
  * What starts a row's line: a present place's fold (its icon at rest, a chevron while hovered or focused, always on a
- * device without hover), a present session's fold with things on (`disclosure`: no icon, its chevron while open,
- * hovered or focused), its icon, or nothing (a row whose kind gives a mark: it starts with its name). A row that folds
+ * device without hover), a present session's fold with things on (`disclosure`: no icon, its chevron always
+ * shown), its icon, or nothing (a row whose kind gives a mark: it starts with its name). A row that folds
  * keeps its fold whatever its kind gives (a fold needs a lead): its mark, if any, draws at its end as any row's.
  */
 export type RowLead = "fold" | "disclosure" | "icon" | "none";

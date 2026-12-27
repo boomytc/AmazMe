@@ -670,7 +670,8 @@ describe("the title bar and the app's items", { skip: BROWSER_SKIP }, () => {
 				const { browser } = w.page;
 				await w.page.open(pathTo([w.pi, w.p3, w.deployFix]));
 				await browser.wait(shown("[data-coding-session] [data-composer]"));
-				await browser.wait(shown(`${END} [data-account]`));
+				await browser.wait(shown(BAR));
+				assert.equal(await browser.evaluate(none(`${END} [data-account]`)), true, "the account is phone-only");
 				assert.deepEqual(
 					await browser.evaluate(
 						`[...document.querySelectorAll(${JSON.stringify(`${ITEMS} :is(button, a)`)})].filter((e) => e.checkVisibility()).map((e) => e.outerHTML.slice(0, 60))`,
@@ -699,6 +700,12 @@ describe("the title bar and the app's items", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(shown("[data-coding-new]"));
 				await checkRailActions(browser);
 				const create = await browser.box("[data-coding-new]");
+				const tabBox = await browser.box(chat);
+				assert.equal(
+					create.y + create.height / 2,
+					tabBox.y + tabBox.height / 2,
+					"New and Chat share a centre line",
+				);
 				assert.equal(await browser.evaluate(shown(NEW_MORE)), false, "New's ⋯ is hidden at rest");
 				await browser.screenshot(join(SHOTS, `rail-desktop-${colorScheme}.png`));
 				await browser.call("Input.dispatchMouseEvent", {
