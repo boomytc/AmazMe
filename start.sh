@@ -71,6 +71,19 @@ build_desktop() {
 	npm --prefix "$DESKTOP" run build
 }
 
+product_version() {
+	"$NODE_BIN" "$DESKTOP/version.mjs"
+}
+
+bundle_version() {
+	local version
+	if version="$(plutil -extract CFBundleShortVersionString raw "$APP_BUNDLE/Contents/Info.plist" 2>/dev/null)"; then
+		echo "$version"
+	else
+		echo "not built"
+	fi
+}
+
 check_port() {
 	if [[ ! "$AMAZME_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( AMAZME_PORT > 65535 || AMAZME_PORT == 8799 )); then
 		echo "Invalid AmazMe port. Port 8799 belongs to Pi Roam." >&2
@@ -93,11 +106,13 @@ cmd_run() {
 
 	ensure_node
 
-	if (( force_build )) || [[ ! -d "$APP_BUNDLE" ]]; then
+	local version
+	version="$(product_version)"
+	if (( force_build )) || [[ "$(bundle_version)" != "$version" ]]; then
 		build_desktop
 	fi
 
-	echo "Starting AmazMe server on port ${AMAZME_PORT}..."
+	echo "Starting AmazMe $version server on port ${AMAZME_PORT}..."
 	cmd_server start >/dev/null
 
 	echo "Launching ${APP_NAME}.app..."
@@ -110,7 +125,9 @@ cmd_dev() {
 		case "$arg" in --port|--port=*) echo "Set AMAZME_PORT to change the port." >&2; return 2 ;; esac
 	done
 	ensure_node
-	echo "Starting AmazMe server in foreground on http://127.0.0.1:${AMAZME_PORT}..."
+	local version
+	version="$(product_version)"
+	echo "Starting AmazMe $version server in foreground on http://127.0.0.1:${AMAZME_PORT}..."
 	exec "$NODE_BIN" --conditions=source --disable-warning=ExperimentalWarning "$ROAM_BIN" server --port "$AMAZME_PORT" "$@"
 }
 
@@ -173,8 +190,11 @@ cmd_stop() {
 
 cmd_status() {
 	ensure_node
+	local version
+	version="$(product_version)"
+	echo "AmazMe:  $version"
 	echo "Node:    $NODE_BIN ($("$NODE_BIN" --version))"
-	echo "App:     $APP_BUNDLE ($([[ -d "$APP_BUNDLE" ]] && echo "built" || echo "not built"))"
+	echo "App:     $APP_BUNDLE ($(bundle_version))"
 	local app_name pids running=0
 	for app_name in "$APP_NAME" "AmazMe"; do
 		if pids="$(pgrep -x "$app_name")"; then
@@ -194,7 +214,9 @@ usage() {
 Usage: ./start.sh [command] [options]
 
 Commands:
-  run [--build]   Ensure Node >= 26.15.1, start AmazMe server (port 8899), build AmazMe Dev.app if missing (or --build), and launch it (default)
+  run [--build]   Build if missing, version changed or --build, start AmazMe server (port 8899) and launch the app (default)
+  version         Check and print the prepared AmazMe version offline
+  prepare-version Prepare a candidate from published tags on origin
   server [--pi name] [start|status|stop]   Manage a single AmazMe server without opening the app
   dev             Run AmazMe server in the foreground on port 8899
   build           Build workspace packages, apps/roam, and AmazMe Dev.app
@@ -209,6 +231,8 @@ cmd="${1:-run}"
 if (( $# > 0 )); then shift; fi
 
 case "$cmd" in
+	version|--version) ensure_node; product_version ;;
+	prepare-version) ensure_node; "$NODE_BIN" "$DESKTOP/prepare-version.mjs" ;;
 	run) cmd_run "$@" ;;
 	dev) cmd_dev "$@" ;;
 	server) cmd_server "$@" ;;

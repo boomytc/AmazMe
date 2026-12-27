@@ -12,6 +12,7 @@ import {
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
+import { productVersion } from "./version.mjs";
 
 if (process.platform !== "darwin") throw new Error("The desktop build requires macOS.");
 process.chdir(import.meta.dirname);
@@ -21,6 +22,7 @@ const name = dev ? "AmazMe Dev" : "AmazMe";
 const id = `app.amazingboom.amazme${dev ? ".dev" : ""}`;
 const icon = dev ? "AppIconDev" : "AppIcon";
 const metadata = JSON.parse(readFileSync("package.json", "utf8"));
+const version = productVersion();
 const output = resolve("build", `${name}.app`);
 const run = (cmd, ...args) => execFileSync(cmd, args, { stdio: "inherit" });
 run(process.execPath, require.resolve("electron/install.js"));
@@ -83,8 +85,8 @@ try {
 	);
 	run("plutil", "-replace", "CFBundleIconFile", "-string", `${icon}.icns`, plist);
 	run("plutil", "-replace", "CFBundleIconName", "-string", icon, plist);
-	for (const key of ["CFBundleVersion", "CFBundleShortVersionString"])
-		run("plutil", "-replace", key, "-string", metadata.version, plist);
+	run("plutil", "-replace", "CFBundleShortVersionString", "-string", version.display, plist);
+	run("plutil", "-replace", "CFBundleVersion", "-string", version.numeric, plist);
 	mkdirSync(dir);
 	run(
 		"xcrun",
@@ -119,12 +121,13 @@ try {
 	run("plutil", "-replace", "NSMicrophoneUsageDescription", "-string", "仅在你允许页面使用麦克风时采集声音。", plist);
 	writeFileSync(
 		join(dir, "package.json"),
-		JSON.stringify({ name: metadata.name, productName: name, version: metadata.version, main: "main.mjs" }),
+		JSON.stringify({ name: metadata.name, productName: name, version: version.numeric, main: "main.mjs" }),
 	);
 	const options = { bundle: true, external: ["electron"], conditions: ["source"], platform: "node", treeShaking: true };
 	await build({
 		...options,
 		entryPoints: ["main.ts"],
+		define: { AMAZME_VERSION: JSON.stringify(version.display) },
 		format: "esm",
 		outfile: join(dir, "main.mjs"),
 		banner: {

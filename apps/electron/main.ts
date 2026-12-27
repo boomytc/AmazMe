@@ -26,6 +26,7 @@ import { connect } from "./service.ts";
 import { titlebar } from "./titlebar.ts";
 import { openLink, readLayout, routeOf, type Saved, saveLayout, visibleBounds } from "./windows.ts";
 
+declare const AMAZME_VERSION: string;
 app.setPath("userData", join(homedir(), "Library", "Application Support", "AmazMe", "Electron"));
 app.enableSandbox();
 const windows = new Map<
@@ -340,6 +341,7 @@ if (app.requestSingleInstanceLock()) {
 		if (!layout.tray && !recovering.size && !starting) app.quit();
 	});
 	void app.whenReady().then(() => {
+		app.setAboutPanelOptions({ applicationVersion: AMAZME_VERSION, version: "" });
 		nativeTheme.on("updated", () => {
 			for (const win of windows.keys()) if (!win.isDestroyed()) win.setBackgroundColor(canvas());
 		});
