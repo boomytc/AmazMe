@@ -622,7 +622,7 @@ export type ToolCall = CardCall & {
 
 /**
  * A card's words for a call: what kind of action (its icon), its verb, what it acts on (a command or a search in the code
- * typeface, else words) and a quiet extra after a middle dot ("12 calls").
+ * typeface, else words) and a quiet extra after a gap ("12 calls").
  *
  * The verb is the whole line in the reader's language: a verb message given the object as a parameter places it where
  * its language puts it (`messages.message("cardRan", command)` with `object: command`; English "Ran npm test",
