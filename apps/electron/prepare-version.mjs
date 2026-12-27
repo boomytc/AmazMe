@@ -4,7 +4,11 @@ import { join } from "node:path";
 import { manifests, nextVersion, parseVersion, releaseDate, root } from "./version.mjs";
 
 function publishedVersion(directory) {
-	const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8", stdio: "pipe" }).trim();
+	// Pin the checkout even when called from a Git hook or inside another repository.
+	const git = (...args) =>
+		execFileSync("git", ["--git-dir=.git", ...args], { cwd: directory, encoding: "utf8", stdio: "pipe" }).trim();
+	// Without a configured remote, ls-remote can silently use a directory named origin.
+	git("remote", "get-url", "origin");
 	const refs = git("ls-remote", "--tags", "--refs", "origin", "refs/tags/v*");
 	let latest;
 	for (const line of refs.split("\n")) {

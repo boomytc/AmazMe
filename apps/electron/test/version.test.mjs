@@ -48,6 +48,13 @@ test("npm and macOS numeric versions are reversible and ordered across old relea
 test("only published AmazMe tags allocate revisions and failed preparation leaves local builds usable", (t) => {
 	const dir = mkdtempSync(join(tmpdir(), "amazme-version-"));
 	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	// Never inherit the caller's Git directory, index, hooks or remote rewrites.
+	t.mock.property(process, "env", {
+		PATH: process.env.PATH,
+		HOME: dir,
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_ALLOW_PROTOCOL: "file",
+	});
 	const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: "pipe" }).trim();
 	git("init", "-q");
 	git("init", "-q", "--bare", "remote.git");
@@ -91,7 +98,13 @@ test("only published AmazMe tags allocate revisions and failed preparation leave
 	const before = snapshot();
 	assert.equal(prepareVersion(dir, "2027-01-01"), "27.0101.1");
 	assert.throws(() => prepareVersion(dir, "2026-12-26"), /precedes/);
-	git("remote", "set-url", "origin", join(dir, "missing"));
+	process.env.GIT_DIR = join(dir, "remote.git");
+	assert.equal(prepareVersion(dir, "2027-01-01"), "27.0101.1");
+	delete process.env.GIT_DIR;
+	git("remote", "remove", "origin");
+	git("init", "-q", "--bare", "origin");
+	assert.throws(prepare, /remote get-url origin/);
+	git("remote", "add", "origin", join(dir, "missing"));
 	assert.throws(prepare, /ls-remote/);
 	assert.deepEqual(snapshot(), before);
 	assert.equal(productVersion(dir).numeric, "27.101.1");
