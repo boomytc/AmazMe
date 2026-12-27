@@ -223,7 +223,7 @@ describe("code mode's step in the steps view", () => {
 		await script("// review", "ok", CODING_CALLS);
 		await openScript();
 		await waitFor(() => assert.equal(shownCalls().ends.length, 4, "the script's four calls"));
-		assert.deepEqual(shownCalls().ends, ["", "", ", exit 42,  · 37ms", ", Canceled,  · 12ms"]);
+		assert.deepEqual(shownCalls().ends, ["", "", ", exit 42, 37ms", ", Canceled, 12ms"]);
 		assert.ok(
 			document.querySelector(`${STEP} [data-transcript-nested="mystery"] [data-step-failure]`) === null,
 			"a stop is no failure",

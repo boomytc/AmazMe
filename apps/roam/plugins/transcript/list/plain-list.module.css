@@ -73,6 +73,17 @@
 	padding-block: 4px;
 }
 
+/* The reader's actions already reserve a full row beneath the bubble, even while hidden. */
+@media (hover: hover) and (pointer: fine) {
+	.row:has([data-transcript-user="own"] [data-transcript-actions]) {
+		padding-block-end: 0;
+	}
+
+	.row:has([data-transcript-user="own"] [data-transcript-actions]) + .row {
+		padding-block-start: 0;
+	}
+}
+
 /*
  * Skipped only where the browser keeps the reader's row by itself and can widen a row's clip: skipping contains a row's
  * paint, which clips a button's finger target hanging past the row (an answer's Copy and Quote on a touch screen) unless

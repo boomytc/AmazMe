@@ -1,16 +1,12 @@
-/*
- * The Timeline stand-in's look (until Elanor has a Timeline), as p3's `src/ui/timeline`. Elanor's tokens only. Each step
- * is a grid of two columns, the icon's and the text's; a line in the middle of the icon's column joins each icon to the
- * next, from below the icon to the step's end, where the next icon starts. Compact, as a pane beside the conversation
- * holds many steps: a title one step below Elanor's primary text (the secondary size at the regular weight), a
- * description one below that, small icons and tight padding; on a phone what a step opens to spans the step's width.
- */
+/* Steps share an icon column, a title baseline and a trailing edge for durations. Descriptions get the
+ * whole second line, including the room under the status and chevron. On phones opened content spans the pane. */
 
 .root {
 	--timeline-icon: var(--semantic-dimension-size-x-small);
 	--timeline-gap: var(--semantic-dimension-space-gap-small);
 	/* The button's padding: its hover fill around the words. */
 	--timeline-pad: var(--semantic-dimension-space-padding-x-small);
+	--timeline-pad-block: var(--semantic-dimension-space-padding-small);
 	/* Space between an icon and the line, above and below. */
 	--timeline-line-gap: var(--semantic-dimension-space-gap-xx-small);
 	--timeline-title-font:
@@ -32,44 +28,37 @@
 	/* The title's text style: `1lh` below is its line. */
 	font: var(--timeline-title-font);
 	min-inline-size: 0;
-	padding-block-end: var(--semantic-dimension-space-gap-small);
+	padding-block-end: var(--semantic-dimension-space-gap-x-small);
 }
 
 /* The line down to the next step's icon; none after the last step. */
 .item:not(:last-child)::before {
 	position: absolute;
-	inset-block: calc(var(--timeline-pad) + 1lh + var(--timeline-line-gap))
-		calc(var(--timeline-line-gap) - var(--timeline-pad));
+	pointer-events: none;
+	inset-block: calc(var(--timeline-pad-block) + 1lh + var(--timeline-line-gap))
+		calc(var(--timeline-line-gap) - var(--timeline-pad-block));
 	inset-inline-start: calc(
 		var(--timeline-pad) +
 		var(--timeline-icon) /
 		2 -
-		var(--semantic-dimension-border-width-medium) /
+		var(--semantic-dimension-border-width-small) /
 		2
 	);
-	inline-size: var(--semantic-dimension-border-width-medium);
+	inline-size: var(--semantic-dimension-border-width-small);
 	background: var(--semantic-color-border-secondary);
 	content: "";
 }
 
 .header {
-	display: grid;
-	grid-template-columns: var(--timeline-icon) minmax(0, 1fr);
-	column-gap: calc(var(--timeline-gap) - var(--timeline-pad));
-	align-items: start;
 	margin: 0;
-	padding-inline-start: var(--timeline-pad);
 }
 
 .icon {
 	display: flex;
 	align-items: center;
-	justify-content: center;
 	inline-size: var(--timeline-icon);
-	/* On the title's line: the button's padding above, then the line's height. */
 	block-size: 1lh;
-	margin-block-start: var(--timeline-pad);
-	font: var(--timeline-title-font);
+	margin-inline-end: var(--timeline-gap);
 	color: var(--semantic-color-icon-secondary);
 }
 
@@ -78,45 +67,44 @@
 	block-size: var(--timeline-icon);
 }
 
-/* The step's own icon only: an open step may hold a timeline of its own (a script's calls). */
-.item[data-status="failed"] > .header > .icon {
+/* Match only this step: a script's nested calls each carry their own status. */
+.item[data-status="failed"] > .header > .trigger > .icon {
 	color: var(--semantic-color-icon-negative);
 }
 
-.item[data-status="running"] > .header > .icon {
-	color: var(--semantic-color-icon-primary);
-	animation: breathe var(--semantic-transition-pulse-duration) var(--semantic-transition-pulse-timing-function)
-		infinite alternate;
+.item[data-status="running"] > .header > .trigger > .icon {
+	color: var(--semantic-color-icon-information);
 }
 
-@keyframes breathe {
-	to {
-		opacity: var(--semantic-number-opacity-disabled);
-	}
-}
-
-/* The button: the title and description and the chevron; under the pointer a quiet fill, the icon's column left out. */
 .trigger {
-	display: flex;
-	align-items: center;
-	gap: var(--semantic-dimension-space-gap-small);
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr) auto auto;
+	align-items: start;
 	box-sizing: border-box;
-	min-inline-size: 0;
+	inline-size: 100%;
 	margin: 0;
-	padding: var(--timeline-pad);
+	padding: var(--timeline-pad-block) var(--timeline-pad);
 	border: 0;
 	border-radius: var(--semantic-dimension-radius-small);
 	background: transparent;
 	color: inherit;
-	font: inherit;
+	font: var(--timeline-title-font);
 	text-align: start;
 	cursor: pointer;
 	transition: background-color var(--semantic-transition-feedback);
 }
 
+.trigger[data-panel-open] {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+}
+
 @media (hover: hover) {
 	.trigger:hover {
 		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+
+	.trigger[data-panel-open]:hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-active);
 	}
 }
 
@@ -126,18 +114,13 @@
 }
 
 .words {
-	display: flex;
-	flex: 1;
-	flex-direction: column;
-	min-inline-size: 0;
+	display: contents;
 }
 
-/* The chevron at the end, on the title's line: down while the step is closed, up while it is open. */
 .chevron {
-	flex: none;
-	align-self: flex-start;
+	grid-area: 1 / 4;
 	margin-block-start: calc((1lh - var(--timeline-icon)) / 2);
-	font: var(--timeline-title-font);
+	margin-inline-start: var(--timeline-gap);
 	inline-size: var(--timeline-icon);
 	block-size: var(--timeline-icon);
 	color: var(--semantic-color-icon-secondary);
@@ -148,32 +131,34 @@
 	transform: rotate(180deg);
 }
 
-/* At the end of the title's line, before the chevron: never cut; on the title's line box, its words quieter. */
 .end {
-	flex: none;
-	align-self: flex-start;
-	font: var(--timeline-title-font);
+	grid-area: 1 / 3;
+	align-self: baseline;
+	display: flex;
+	align-items: baseline;
+	gap: var(--timeline-gap);
+	margin-inline-start: var(--timeline-gap);
+	font: var(--timeline-description-font);
+	font-variant-numeric: tabular-nums;
 	color: var(--semantic-color-text-secondary);
 	white-space: nowrap;
-}
-
-.end > * {
-	font: var(--timeline-description-font);
 }
 
 .title {
-	min-inline-size: 0;
-	overflow: hidden;
-	font: var(--timeline-title-font);
-	text-overflow: ellipsis;
-	white-space: nowrap;
+	grid-area: 1 / 2;
+	align-self: baseline;
 }
 
 .description {
-	min-inline-size: 0;
-	overflow: hidden;
+	grid-area: 2 / 2 / auto / -1;
 	color: var(--semantic-color-text-secondary);
 	font: var(--timeline-description-font);
+}
+
+.title,
+.description {
+	min-inline-size: 0;
+	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
@@ -197,8 +182,7 @@
 	min-inline-size: 0;
 	padding-block: var(--semantic-dimension-space-gap-x-small) var(--semantic-dimension-space-gap-small);
 	/* Lined up with the title: past the icon's column and the button's own padding. */
-	padding-inline: calc(var(--timeline-pad) + var(--timeline-icon) + var(--timeline-gap))
-		calc(var(--timeline-pad) + var(--timeline-icon));
+	padding-inline: calc(var(--timeline-pad) + var(--timeline-icon) + var(--timeline-gap)) var(--timeline-pad);
 }
 
 /*
@@ -206,6 +190,14 @@
  * step draws no line down its icon's column (it would cross what it opened to).
  */
 @media (width < 48rem) {
+	.root {
+		--timeline-pad-block: var(--semantic-dimension-space-padding-medium);
+	}
+
+	.trigger {
+		min-block-size: var(--semantic-dimension-size-large);
+	}
+
 	.content {
 		padding-inline: 0;
 	}
@@ -232,10 +224,6 @@
 	.chevron,
 	.trigger {
 		transition: none;
-	}
-
-	.item[data-status="running"] > .header > .icon {
-		animation: none;
 	}
 }
 

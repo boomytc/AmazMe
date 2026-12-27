@@ -110,7 +110,7 @@ async function commandSteps(viewport: typeof PHONE): Promise<void> {
 	await written(viewport, COMMANDS, "The build fails.");
 	await openSteps(COMMANDS.length);
 	const [build, listing, upload] = [0, 1, 2].map(shown);
-	assert.equal(build!.end, ", exit 1,  · 2.3s", "its exit code and time");
+	assert.equal(build!.end, ", exit 1, 2.3s", "its exit code and time");
 	assert.deepEqual(build!.labels, ["Terminal"], "no Input section");
 	assert.equal(build!.prompt, "$ npm run build 2>&1 | tail -40", "the command once");
 	assert.equal(build!.lines[0], BUILD_OUTPUT.split("\n").slice(-10).join("\n"), "its last ten lines");
@@ -125,7 +125,7 @@ async function commandSteps(viewport: typeof PHONE): Promise<void> {
 	);
 	// Opus M1, Astra must 4: a timeout says why, apart from the output it printed before.
 	assert.match(upload!.button, /^Ran \.\/upload\.shCommand timed out after 30 seconds/, "the timeout's words");
-	assert.equal(upload!.end, ", timed out,  · 30s", "timed out");
+	assert.equal(upload!.end, ", timed out, 30s", "timed out");
 	assert.equal(upload!.lines[0], "uploading dist/app.js\nuploading dist/app.css", "its output");
 	assert.equal(upload!.error, "Command timed out after 30 seconds", "its reason, apart");
 	assert.equal(upload!.toggle, null, "two lines: nothing to open");
@@ -144,7 +144,7 @@ describe("the coding tools' cards (desktop)", () => {
 		const [read, edit, bash] = [0, 1, 2].map(shown);
 		assert.match(read!.button, /^Read secrets\.jsonNo such file: server\/secrets\.json/, "the read's words");
 		// A failure without a card's word says Failed, as a step row does.
-		assert.equal(read!.end, ", Failed,  · 12ms", "Failed, and its time");
+		assert.equal(read!.end, ", Failed, 12ms", "Failed, and its time");
 		assert.deepEqual(read!.labels, ["Error"], "the read's error alone");
 		assert.equal(
 			read!.lines[0],
@@ -156,7 +156,7 @@ describe("the coding tools' cards (desktop)", () => {
 		assert.equal(edit!.lines[0], '@@\n-"version": "9.9.9"\n+"version": "2.3.2"', "its changes");
 		assert.match(edit!.lines[1] ?? "", /^Could not find the exact text in package\.json/, "its error");
 		assert.match(bash!.button, /^Ran \.\/deploy\.sh --dry-run\/bin\/bash: line 1/, "the command's words");
-		assert.equal(bash!.end, ", exit 127,  · 240ms", "its exit code and time");
+		assert.equal(bash!.end, ", exit 127, 240ms", "its exit code and time");
 		assert.deepEqual(bash!.labels, ["Terminal"], "one terminal block");
 		assert.equal(bash!.prompt, "$ ./deploy.sh --dry-run", "the command once");
 		assert.equal(bash!.lines[0], "/bin/bash: line 1: ./deploy.sh: No such file or directory", "its output");

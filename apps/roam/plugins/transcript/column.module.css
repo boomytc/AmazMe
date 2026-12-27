@@ -33,19 +33,11 @@
 }
 
 /*
- * Wide: padded 32px, and a composer in it hangs its field out by its text inset (`--transcript-composer-hang`, the
- * composer's knob, `contract.web.ts`: 16px, Max's Composer spec), so its text stands on the keylines. Past 42rem, not
- * the spec's 40rem, so the field hangs exactly when Elanor's footer is wide: that footer and the figures switch at the
- * composer's panel, up to 40rem; hung by 16px at each side of a column padded 32px, the panel is the view less 32px, so
- * it passes 40rem as the view passes 42rem. Up to there, the field stands inside and Elanor's own look holds.
- *
- * What stands beside the composer and hangs with it (the subagents' bar, the start composer's first-login card) hangs
- * by `--transcript-composer-hang-inset`, the field's text inset written out here once, as nothing outside the composer's
- * panel can read Elanor's `--composer-text-inset` (`composer.module.css`, `.panel`): the spec's hang, the field's
- * padding and the text's indent (`padding-small` twice and a fifth of the icon, 16px). A change of Elanor's inset needs
- * one here too.
+ * A split pane can fit the field's 16px inset well before its footer has room for detailed figures.
+ * Keep at least 24rem of text plus both gutters. Below that, let the frame sit on the column's
+ * edges instead. Adjacent panels can't read Elanor's --composer-text-inset, so mirror it here.
  */
-@container conversation (inline-size > 42rem) {
+@container conversation (inline-size >= 28rem) {
 	.column {
 		--transcript-column-padding: var(--semantic-dimension-space-padding-xxx-large);
 		--transcript-composer-hang: 1;

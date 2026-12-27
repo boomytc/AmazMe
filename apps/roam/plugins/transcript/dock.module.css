@@ -26,8 +26,8 @@
 }
 
 /*
- * Narrow on a touch screen: more room, clear of the screen's rounded corners and its home indicator, 24px. Narrow is
- * the column's (42rem, `column.module.css`); its container is named in that module, so this asks the nearest
+ * Narrow on a touch screen: more room, clear of the screen's rounded corners and its home indicator, 24px. Use the
+ * touch layout up to 42rem, including compact split panes. This asks the nearest
  * container, the column's host (`.host`): `dock.tsx` places the dock right in the column, which is no container. A
  * container between them would take this query.
  */

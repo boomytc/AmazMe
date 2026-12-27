@@ -363,6 +363,13 @@ describe("the conversation's dock", { skip: BROWSER_SKIP }, () => {
 						JSON.stringify(m),
 					);
 					assert.equal(m.belowFooter, 16);
+					// A desktop conversation beside the steps pane still has room for aligned text,
+					// even when the footer switches to its compact figures.
+					await browser.size({ ...viewport, width: 600 });
+					const split = await browser.evaluate<DockMeasures>(DOCK);
+					assert.equal(split.prompt, split.answer, JSON.stringify(split));
+					assert.equal(split.sideways, false);
+					await browser.size(viewport);
 				}
 				// A home indicator's safe area (as an app's host gives it): the room is the safe area and 6px.
 				await browser.evaluate(`document.documentElement.style.setProperty("--safe-area-inset-bottom", "34px")`);

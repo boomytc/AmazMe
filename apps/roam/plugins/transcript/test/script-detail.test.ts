@@ -122,7 +122,7 @@ describe("code mode's step in the steps view", { skip: BROWSER_SKIP }, () => {
 			await openedScript(w);
 			const colors = await w.page.browser.evaluate<readonly string[]>(`(() => {
 				const step = document.querySelector('${STEP}');
-				const icon = (item) => getComputedStyle(item.querySelector(":scope > h3 > [aria-hidden='true']")).color;
+				const icon = (item) => getComputedStyle(item.querySelector(":scope > h3 > button > span[aria-hidden='true']")).color;
 				return [step, ...step.querySelectorAll("[data-transcript-nested]")].map(icon);
 			})()`);
 			const [failedScript, good, bad] = colors;

@@ -1,5 +1,4 @@
 // STAND-IN for Elanor's Timeline (the steps view of Max's Ticker spec), replaced by Elanor's component once it has one.
-// The button is the step's words, not its icon.
 
 import { Accordion } from "@base-ui/react/accordion";
 import { ExpandMoreIcon } from "@earendil-works/pi-roam/v1/web";
@@ -11,7 +10,7 @@ export function Root({ className, ...props }: Omit<Accordion.Root.Props, "multip
 	return <Accordion.Root {...props} multiple className={join(styles.root, className)} />;
 }
 
-/** How a step stands: `running` (its icon breathes), `failed` (its icon in the negative colour) or `done`. */
+/** How a step stands: `running`, `failed` or `done`. */
 export type TimelineStatus = "done" | "running" | "failed";
 
 /** One step: a `Trigger`, then a `Panel` with what it opens to. Renders `data-status`. */
@@ -20,7 +19,7 @@ export function Item({ status, className, ...props }: Accordion.Item.Props & { r
 }
 
 /**
- * The step's line: its `icon` outside the button, on the line joining the steps; the button opens and closes the step
+ * The step's line: its `icon` on the line joining the steps; the whole button opens and closes the step
  * and holds a `Title`, a `Description`, what stays at the end of the title's line, never cut (`end`: how it ended, the
  * time it took), and a chevron at its end that turns as the step opens.
  */
@@ -33,10 +32,10 @@ export function Trigger({
 }: Accordion.Trigger.Props & { readonly icon: ReactNode; readonly end?: ReactNode }) {
 	return (
 		<Accordion.Header className={styles.header}>
-			<span className={styles.icon} aria-hidden="true">
-				{icon}
-			</span>
 			<Accordion.Trigger {...props} className={join(styles.trigger, className)}>
+				<span className={styles.icon} aria-hidden="true">
+					{icon}
+				</span>
 				<span className={styles.words}>{children}</span>
 				{end === undefined ? null : <span className={styles.end}>{end}</span>}
 				<ExpandMoreIcon className={styles.chevron} aria-hidden="true" />

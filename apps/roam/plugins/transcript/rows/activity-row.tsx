@@ -115,8 +115,8 @@ export function ActivityRow(props: {
 						(parts) => t("joined", parts),
 					);
 		items.push(
-			<Ticker.Item key="done" value="done">
-				{words}
+			<Ticker.Item key="done" value="done" data-run-summary="">
+				<span>{words}</span>
 				{count > 1 && <Extra>{t("steps", count)}</Extra>}
 				{failed === 0 ? null : <Extra negative>{t("failures", failed)}</Extra>}
 			</Ticker.Item>,

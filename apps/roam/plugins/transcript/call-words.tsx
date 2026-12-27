@@ -5,12 +5,12 @@
 import { InlineCode } from "@earendil-works/elanor-react";
 import type { MessageData } from "@earendil-works/pi-roam/v1";
 import {
-	AutoAwesomeIcon,
 	BuildIcon,
 	ChatBubbleIcon,
 	CodeIcon,
 	DraftIcon,
 	EditIcon,
+	NeurologyIcon,
 	SearchIcon,
 	SmartToyIcon,
 	TerminalIcon,
@@ -44,8 +44,8 @@ export function CallIcon({ card, call }: { readonly card: ToolCard | undefined; 
 	return <Icon />;
 }
 
-/** A thought's icon: sparkles. */
-export const ThoughtIcon = AutoAwesomeIcon;
+/** A thought's icon, shared by the run and its steps. */
+export const ThoughtIcon = NeurologyIcon;
 
 /** `call`'s words without its icon: its card's label (`callLabel`), else its tool's name and first short argument. */
 export function CallWords({ card, call }: { readonly card: ToolCard | undefined; readonly call: CardCall }) {
@@ -142,7 +142,7 @@ export function useFailureWord(status: CallStatus, cardWord: MessageData | undef
 	return cardWord === undefined ? t("statusError") : text(cardWord);
 }
 
-/** A quiet addition after a middle dot (a comma for screen readers). */
+/** A quiet addition, separated by a comma for screen readers. */
 export function Extra({ negative, children }: { readonly negative?: true; readonly children: string }) {
 	return (
 		<span className={styles.extra} data-semantic={negative === undefined ? undefined : "negative"}>

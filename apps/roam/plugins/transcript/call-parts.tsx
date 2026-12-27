@@ -122,7 +122,6 @@ export function StepEnd(props: {
 			{durationMs === undefined ? null : (
 				<span data-step-time="">
 					<Comma />
-					{word === undefined ? null : <span aria-hidden="true"> · </span>}
 					{t("stepTime", durationMs)}
 				</span>
 			)}
