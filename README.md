@@ -82,7 +82,7 @@ AmazMe 可与 Pi Roam 并行运行。工作台语言可单独设置。正式版�
 
 [VERSION](VERSION) 保存 AmazMe 的公开版本 `YY.MMDD.R`，按北京时间（`Asia/Shanghai`）的正式发布日期编号。2026 年 12 月 27 日前两版依次为 `26.1227.1`、`26.1227.2`，2027 年元旦首版为 `27.0101.1`。
 
-1. 准备候选时执行 `./start.sh prepare-version`（或 `npm run version:prepare`）。只查询 `origin` 上的 AmazMe 正式标签 `vYY.MMDD.R`，同日取最大序号加一。查询失败或日期早于最新正式版时停止。四位序号可能与旧时分重名，须核对远端标签所指提交的 `VERSION`，本地缺少该对象时先同步标签。
+1. 准备候选时执行 `./start.sh prepare-version`（或 `npm run version:prepare`）。只查询 `origin` 上的 AmazMe 正式标签 `vYY.MMDD.R`，同日取最大序号加一。脚本核对最新正式标签所指提交的 `VERSION`。四位序号可能与旧时分重名，仅在该提交包含 `apps/electron/version.mjs` 时计入。查询失败、版本不符或日期回退时停止，本地缺少远端对象时先同步标签。
 2. 将 `VERSION`、根目录和 `apps/electron` 的 `package.json` 以及根 `package-lock.json` 一起提交。`./start.sh version` 离线核对并显示版本。依赖就绪后，构建、启动和测试都只读取本地版本。跨日或他人已发布新版本时重新准备。
 3. 正式发布后才将对应源码提交的同名标签（如 `v27.0101.1`）推到 `origin`。重复准备、仅本地的标签、预发布标签和构建次数均不占号。
 

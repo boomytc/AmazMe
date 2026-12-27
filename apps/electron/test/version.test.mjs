@@ -70,9 +70,12 @@ test("only published AmazMe tags allocate revisions and failed preparation leave
 	const lock = JSON.parse(read("package-lock.json"));
 	const { "apps/electron": desktop, "apps/roam": roam } = lock.packages;
 	write(installed, JSON.stringify({ name: lock.name, packages: { "apps/electron": desktop, "apps/roam": roam } }));
-	write("VERSION", "26.1227.88\n");
-	git("add", "VERSION");
-	git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-qm", "fixture");
+	const commit = (version) => {
+		write("VERSION", `${version}\n`);
+		git("add", "VERSION");
+		git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-qm", version);
+	};
+	commit("26.1227.1430");
 	git("update-ref", "refs/tags/v26.1227.88", "HEAD");
 	const prepare = () => prepareVersion(dir, "2026-12-27");
 	assert.equal(prepare(), "26.1227.1");
@@ -82,22 +85,45 @@ test("only published AmazMe tags allocate revisions and failed preparation leave
 	const tag = (name) => remote("update-ref", `refs/tags/${name}`, "FETCH_HEAD");
 	for (const name of ["v0.1.0", "v26.1227.1430", "v26.1227.9-rc", "v27.0229.1", "other/v26.1227.5"]) tag(name);
 	assert.equal(prepare(), "26.1227.1");
-	tag("v26.1227.1");
+	git("add", "apps/electron/version.mjs");
+	const release = (version) => {
+		commit(version);
+		remote("fetch", "--no-tags", dir, "HEAD");
+		tag(`v${version}`);
+	};
+	release("26.1227.1");
 	assert.equal(prepare(), "26.1227.2");
-	tag("v26.1227.10");
-	tag("v26.1227.9");
+	tag("v26.1227.5");
+	assert.throws(prepare, /VERSION.*26\.1227\.5/);
+	assert.equal(productVersion(dir).display, "26.1227.2");
+	remote("update-ref", "-d", "refs/tags/v26.1227.5");
+	release("26.1227.9");
+	release("26.1227.10");
+	// A stale local tag by the same name must not override the remote object.
+	git("update-ref", "refs/tags/v26.1227.10", "HEAD~1");
 	assert.equal(prepare(), "26.1227.11");
 	// A real four-digit revision has matching release metadata, unlike the time tag above.
-	write("VERSION", "26.1227.1000\n");
-	git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--no-gpg-sign", "-qam", "release");
-	remote("fetch", "--no-tags", dir, "HEAD");
-	tag("v26.1227.1000");
+	release("26.1227.1000");
 	assert.equal(prepare(), "26.1227.1001");
 	assert.equal(prepareVersion(dir, "2027-01-01"), "27.0101.1");
 	const snapshot = () => files.map((file) => statSync(join(dir, file), { bigint: true }).mtimeNs);
 	const before = snapshot();
 	assert.equal(prepareVersion(dir, "2027-01-01"), "27.0101.1");
 	assert.throws(() => prepareVersion(dir, "2026-12-26"), /precedes/);
+	remote(
+		"-c",
+		"user.name=test",
+		"-c",
+		"user.email=test@example.org",
+		"tag",
+		"-a",
+		"v26.1227.1001",
+		"-m",
+		"test",
+		"FETCH_HEAD",
+	);
+	assert.throws(prepare, /ls-tree/);
+	remote("update-ref", "-d", "refs/tags/v26.1227.1001");
 	process.env.GIT_DIR = join(dir, "remote.git");
 	assert.equal(prepareVersion(dir, "2027-01-01"), "27.0101.1");
 	delete process.env.GIT_DIR;

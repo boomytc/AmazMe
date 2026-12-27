@@ -10,24 +10,25 @@ function publishedVersion(directory) {
 	// Without a configured remote, ls-remote can silently use a directory named origin.
 	git("remote", "get-url", "origin");
 	const refs = git("ls-remote", "--tags", "--refs", "origin", "refs/tags/v*");
-	let latest;
+	const candidates = [];
 	for (const line of refs.split("\n")) {
 		if (!line) continue;
 		const ref = /^([a-f0-9]+)\s+refs\/tags\/v(.+)$/.exec(line);
 		if (!ref) throw new Error(`Unexpected tag from origin: ${line}`);
 		const [, oid, label] = ref;
 		const version = parseVersion(label);
-		if (!version) continue;
-		// Four digits can also be a legacy HHmm. Resolve against the remote object,
-		// never a same-named local tag. Missing objects require syncing before retry.
-		if (/\.\d{4}$/.test(label)) {
-			if (!git("ls-tree", "--name-only", oid, "--", "VERSION")) continue;
-			if (git("show", `${oid}:VERSION`) !== label) continue;
-		}
-		if (!latest || version.date > latest.date || (version.date === latest.date && version.revision > latest.revision))
-			latest = version;
+		if (version) candidates.push({ oid, version });
 	}
-	return latest;
+	candidates.sort((a, b) => b.version.date.localeCompare(a.version.date) || b.version.revision - a.version.revision);
+	for (const { oid, version } of candidates) {
+		// Old HHmm tags may even match their own VERSION. Check for the date
+		// versioning code in the tagged source, using origin's object, not a local tag.
+		const files = git("ls-tree", "--name-only", oid, "--", "VERSION", "apps/electron/version.mjs");
+		if (!files || (/\.\d{4}$/.test(version.display) && !files.includes("apps/electron/version.mjs"))) continue;
+		if (git("show", `${oid}:VERSION`) !== version.display)
+			throw new Error(`Tagged VERSION differs from origin tag v${version.display}`);
+		return version;
+	}
 }
 
 export function prepareVersion(directory = root, date) {
