@@ -68,7 +68,7 @@ export const catalog = {
 		noProviders: "ここにはモデルがありません。モデルはこのワークスペースまたは上位のモデルプロバイダーが提供します",
 		noModelsHere: "ここにはモデルがありません。モデルはこの場所または上位のモデルプロバイダーが提供します。",
 		addProvider: "モデルプロバイダーを追加",
-		noModelsNotice: "利用できるモデルがありません。返信を受け取るにはプロバイダーを追加してください。",
+		noModelsNotice: "応答できるモデルがありません。",
 		modelGone: (model: string) =>
 			`${model}はここではもう提供されていません。別のモデルを選ぶまで、メッセージに応答はありません。`,
 		thinkingLevel: "思考レベル",

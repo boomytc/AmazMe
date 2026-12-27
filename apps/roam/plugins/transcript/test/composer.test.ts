@@ -795,13 +795,16 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 						(agent, ctx) => agent.setModel!({ conversation: ROOT_CONVERSATION, model }, ctx),
 						context,
 					);
-				await own.configure();
 				await choose(null);
 				await own.show();
-				// No provider offers a model and nothing is chosen: a warning without a × above the field, and the
-				// footer's picker asks to choose one (its list the way to add a model provider).
+				// Participants without Configure see the notice but cannot add a provider from the footer.
 				await w.world.shows(state);
-				assert.equal(await b.text(state), "No models available. Add a provider to get replies.");
+				const picker = "[data-composer-footer] [data-providers-model-trigger]";
+				assert.equal(await b.evaluate(`document.querySelector("${picker}") === null`), true);
+				assert.equal(await b.text(state), "No models are available to reply.");
+				await own.configure();
+				await w.world.shows(picker);
+				assert.equal(await b.text(state), "No models are available to reply.");
 				assert.equal(await b.evaluate(`document.querySelector("${state} button") === null`), true, "no ×");
 				assert.equal(
 					await b.evaluate(

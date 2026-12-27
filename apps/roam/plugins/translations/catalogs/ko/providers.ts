@@ -74,7 +74,7 @@ export const catalog = {
 		noProviders: "여기에는 모델이 없습니다. 모델은 이 워크스페이스나 그 상위의 모델 제공자가 제공합니다",
 		noModelsHere: "여기에는 모델이 없습니다. 모델은 이 위치나 그 상위의 모델 제공자가 제공합니다.",
 		addProvider: "모델 제공자 추가",
-		noModelsNotice: "사용 가능한 모델이 없습니다. 답변을 받으려면 제공자를 추가하세요.",
+		noModelsNotice: "답변할 수 있는 모델이 없습니다.",
 		modelGone: (model: string) =>
 			`${model}은(는) 더 이상 여기서 제공되지 않습니다. 다른 모델을 선택할 때까지 메시지에 응답이 없습니다.`,
 		thinkingLevel: "사고 수준",

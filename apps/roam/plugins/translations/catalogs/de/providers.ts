@@ -75,7 +75,7 @@ export const catalog = {
 			"Hier gibt es keine Modelle: Ein Modellanbieter in diesem Arbeitsbereich oder darüber stellt sie bereit",
 		noModelsHere: "Hier gibt es keine Modelle: Ein Modellanbieter an diesem Ort oder darüber stellt sie bereit.",
 		addProvider: "Modellanbieter hinzufügen",
-		noModelsNotice: "Keine Modelle verfügbar. Füge einen Anbieter hinzu, um Antworten zu erhalten.",
+		noModelsNotice: "Für Antworten ist kein Modell verfügbar.",
 		modelGone: (model: string) =>
 			`${model} wird hier nicht mehr angeboten: Nachrichten erhalten keine Antwort, bis ein anderes Modell ausgewählt ist.`,
 		thinkingLevel: "Denkstufe",
