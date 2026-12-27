@@ -801,7 +801,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				// No provider offers a model and nothing is chosen: a warning without a × above the field, and the
 				// footer's picker asks to choose one (its list the way to add a model provider).
 				await w.world.shows(state);
-				assert.match(await b.text(state), /^No models here: .*Messages get no answer until one does\.$/);
+				assert.equal(await b.text(state), "No models available. Add a provider to get replies.");
 				assert.equal(await b.evaluate(`document.querySelector("${state} button") === null`), true, "no ×");
 				assert.equal(
 					await b.evaluate(

@@ -75,7 +75,7 @@ export const catalog = {
 			"No hay modelos aquí: los aporta un proveedor de modelos de este espacio de trabajo o de un lugar superior",
 		noModelsHere: "No hay modelos aquí: los aporta un proveedor de modelos de este lugar o de uno superior.",
 		addProvider: "Añadir un proveedor de modelos",
-		noModelsNotice: (noProviders: string) => `${noProviders}. Los mensajes no reciben respuesta hasta que haya uno.`,
+		noModelsNotice: "No hay modelos disponibles. Añade un proveedor para recibir respuestas.",
 		modelGone: (model: string) =>
 			`${model} ya no se ofrece aquí: los mensajes no reciben respuesta hasta que se elija otro modelo.`,
 		thinkingLevel: "Nivel de razonamiento",

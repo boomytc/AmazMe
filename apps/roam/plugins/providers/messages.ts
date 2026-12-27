@@ -82,8 +82,8 @@ export const messages = providersPlugin.messages({
 		noProviders: "No models here: a model provider in this workspace or above gives them",
 		noModelsHere: "No models here: a model provider in this place or above gives them.",
 		addProvider: "Add a model provider",
-		/** `noProviders` above a composer's field, and why sending doesn't help. */
-		noModelsNotice: (noProviders: string) => `${noProviders}. Messages get no answer until one does.`,
+		/** Short notice above the composer. The picker explains where providers can be added. */
+		noModelsNotice: "No models available. Add a provider to get replies.",
 		modelGone: (model: string) =>
 			`${model} isn't offered here any more: messages get no answer until another model is chosen.`,
 		thinkingLevel: "Thinking level",

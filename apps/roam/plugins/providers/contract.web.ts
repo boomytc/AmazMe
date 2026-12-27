@@ -233,7 +233,7 @@ export function useModelNotice(
 ): string | undefined {
 	const { t } = useMessages(messages);
 	if (models === undefined || choice === undefined) return undefined;
-	if (choice === null) return modelOffer(models, null) === "none" ? t("noModelsNotice", t("noProviders")) : undefined;
+	if (choice === null) return modelOffer(models, null) === "none" ? t("noModelsNotice") : undefined;
 	return modelOffer(models, choice) === "gone" ? t("modelGone", choice.model) : undefined;
 }
 

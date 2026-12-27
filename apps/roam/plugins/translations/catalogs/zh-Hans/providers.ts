@@ -73,7 +73,7 @@ export const catalog = {
 		noProviders: "此处没有模型：模型由此工作区或上级的模型提供商提供",
 		noModelsHere: "此处没有模型：模型由此位置或上级的模型提供商提供。",
 		addProvider: "添加模型提供商",
-		noModelsNotice: (noProviders: string) => `${noProviders}。在有提供商提供模型之前，消息不会得到回复。`,
+		noModelsNotice: "暂无可用模型。添加模型提供商后即可收到回复。",
 		modelGone: (model: string) => `此处已不再提供 ${model}：在选择其他模型之前，消息不会得到回复。`,
 		thinkingLevel: "思考级别",
 		changeModel: "更换模型…",
