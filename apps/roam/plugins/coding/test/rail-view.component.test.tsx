@@ -407,6 +407,15 @@ describe("a level's sessions", () => {
 			await waitFor(() => assert.equal(here(), at([pi])));
 			await present("[data-coding-start-composer]");
 			await gone("[data-coding-session]");
+			await gone(row(newer[1]!));
+			if (!viewport.phone) {
+				await waitFor(() =>
+					assert.ok(
+						document.activeElement?.matches("[data-coding-start-composer] [contenteditable]"),
+						"removing the archived row leaves focus in the new composer",
+					),
+				);
+			}
 			if (viewport.phone) await gone("[data-coding-drawer]");
 			const behind = entries().slice(0, navigation.currentEntry!.index + 1);
 			assert.ok(!behind.includes(at([pi, newer[1]!])), "Back never returns to it");

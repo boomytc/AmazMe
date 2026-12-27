@@ -265,6 +265,9 @@ function useRowFocus(
 						}
 						break;
 					case undefined:
+						// The start composer can take focus before the archived row leaves the rail.
+						// Only restore focus to a neighbour if that handoff hasn't already happened.
+						if (document.activeElement?.closest("[data-coding-start-composer]")) return;
 						target = find(places, neighbour.current) ?? find(pinned, neighbour.current);
 						break;
 				}
