@@ -40,6 +40,13 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         body_text(mut v, "auth", "在 AmazMe 项目目录运行以下命令来配置或更换凭据。请勿把密钥粘贴进对话。", t)
         sample(mut v, "command", "./start.sh auth", t)
         bloodlineui.divider(mut v, "edge", t, false)
+        v.row("send-key", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
+            line(mut v, "label", "发送快捷键", t.text, bloodlineui.BODY_SIZE, true)
+            bloodlineui.action(mut v, "enter", "回车", t, bloodlineui.Action { selected: !s.book.command_enter },
+                navigation(.SendPreference { command: false }))
+            bloodlineui.action(mut v, "command", "⌘ 回车", t, bloodlineui.Action { selected: s.book.command_enter },
+                navigation(.SendPreference { command: true }))
+        }
         section(mut v, "limits", "下次运行的上限", t)
         v.row("budget", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             line(mut v, "label", "Token 预算", t.muted, 14.0, false)
@@ -116,18 +123,7 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
         bloodlineui.divider(mut v, "branches-edge", t, false)
         section(mut v, "branch-title", "对话分支", t)
         body_text(mut v, "history", "从某条消息或当前末尾创建分支。项目文件会保持原状。", t)
-        v.row("branches", ui.Box { gap: 8.0 }) { mut v =>
-            bloodlineui.action(mut v, "fork", "从当前末尾创建分支", t, bloodlineui.Action { disabled }, chat(.Intent { name: "fork" }))
-            bloodlineui.action(mut v, "handoff", "交接到新分支", t, bloodlineui.Action { disabled }, chat(.Intent { name: "handoff" }))
-        }
-        for branch in s.conversation.branches {
-            v.row("branch:$branch", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                line(mut v, "title", branch, t.text, 14.0, branch == c.branch)
-                bloodlineui.action(mut v, "switch", if branch == c.branch { "当前分支" } else { "切换" }, t,
-                    bloodlineui.Action { disabled: disabled || branch == c.branch },
-                    chat(.Command { request: agent.Request { op: "switch", session: c.id.clone(), branch: branch.clone() } }))
-            }
-        }
+        branch_controls(mut v, t, c, s.conversation.branches.view_of(), disabled)
         if !c.drafts.is_empty() {
             section(mut v, "returned", "未发送的消息", t)
             for i in 0..c.drafts.len() {

@@ -29,12 +29,14 @@ priv struct Book {
     rounds: u64 = agent.DEFAULT_ROUNDS
     outgoing: Option<Outgoing> = .None
     dark: bool = false
+    command_enter: bool = false
     drafts: Vec<Draft> = []
     pending: Option<Pending> = .None
     generation: u64 = 0
 }
 
 priv enum Msg {
+    Navigate { item: Destination }
     RestartService, ChangeMode, Chat { cmd: ChatCmd }, Browse { action: Browse }
     Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, New,
     Visit { session: str, folder: str }
@@ -49,6 +51,7 @@ priv enum Msg {
 priv struct State {
     book: Book
     conversation: Conversation = Conversation {}
+    navigation: Navigation = Navigation {}
     inspector: Inspector = Inspector {}
     note: Editor
     width: f32 = 1120.0
@@ -126,6 +129,7 @@ priv fn clear_page(mut s: State) {
 
 priv fn navigate(mut s: State, session: str, folder: str) {
     s.nav = false
+    s.navigation.reminder = .None
     if session == s.book.session && folder == s.book.folder { return }
     s.book.session = session.clone()
     s.book.folder = folder.clone()
@@ -321,6 +325,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let rev = s.note.doc.rev()
     let planned = s.conversation.plan.is_some()
     match msg {
+        .Navigate { item } => point_to(mut s, item, mut cmds)
         .RestartService => if s.offline && !s.restarting && !s.online { s.restart_requested = true }
         .Browse { action } => inspect_action(mut s, action, mut cmds)
         .ChangeMode => if !blocked(s) && !composing(s.note) { change_mode(mut s) }
@@ -354,6 +359,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .New => if !composing(s.note) && !blocked(s) {
             if s.book.chat {
                 chat_action(mut s, .SearchDone)
+                s.navigation.attention = false
                 s.conversation.archive = false
                 s.conversation.panel = ""
                 s.session_offset = 0
@@ -369,7 +375,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Theme => { s.book.dark = !s.book.dark; s.dirty = true }
         .Sidebar => s.nav = !s.nav
-        .Refresh => { s.conversation.due_config = 0; s.due_list = 0; s.due_view = 0; s.backoff = 0; s.notice = ""; s.dirty = true }
+        .Refresh => { if s.book.chat && filtering(s) { restart_search(mut s) }; s.conversation.due_config = 0; s.due_list = 0; s.due_view = 0; s.backoff = 0; s.notice = ""; s.dirty = true }
         .Start => start_input(mut s)
         .Stop { session, run } => if s.view is .Some(item) && am.active(item) && item.run == run &&
             s.book.session == session && s.book.pending.is_none() && !composing(s.note) { s.stopping = run.clone() }
@@ -387,7 +393,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Release => s.note.drag = false
         .Return { mods, stamp } => {
             if composing(s.note) || (s.note.preedit_end > 0 && stamp < s.note.preedit_end + 90_000_000) { return }
-            let multiline = s.book.intent == "handoff" || s.book.intent == "answer" || s.book.intent == "plan"
+            let multiline = s.book.command_enter || s.book.intent == "handoff" || s.book.intent == "answer" || s.book.intent == "plan"
             if mods.shift || (s.book.chat && multiline && !mods.cmd) { add_text(mut s, "\n") }
             else { start_input(mut s) }
         }

@@ -21,26 +21,27 @@ priv fn search_field(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 priv fn search_for(mut s: State, value: str) {
     if s.conversation.query == value { return }
     s.conversation.query = value.clone()
-    s.conversation.sessions.clear()
-    s.session_offset = 0
-    s.session_more = false
-    s.due_list = 0
-    s.revision += 1
+    restart_search(mut s)
 }
 
-priv fn filtered_sessions(mut s: State, reply: agent.Reply) {
+priv fn filtered_sessions(mut s: State, reply: agent.Reply, now: u64) {
     let query = std.text.lower(std.text.trim(s.conversation.query))
+    if s.session_offset == 0 { s.navigation.matches.clear() }
     for c in reply.sessions {
-        if !std.text.contains(std.text.lower(c.title), query) && !std.text.contains(std.text.lower(c.folder), query) &&
-            !std.text.contains(std.text.lower(c.branch), query) && !std.text.contains(std.text.lower(c.goal), query) { continue }
-        let found = for existing in s.conversation.sessions { if existing.id == c.id { break true } } else { false }
-        if !found && s.conversation.sessions.len() < am.PAGE { s.conversation.sessions.push(c.clone()) }
+        if s.navigation.attention && !needs_attention(c) { continue }
+        if !query.is_empty() && !std.text.contains(std.text.lower(c.title), query) && !std.text.contains(std.text.lower(c.folder), query) &&
+            !std.text.contains(std.text.lower(c.branch), query) && !std.text.contains(std.text.lower(c.goal), query) && !chat_phase(c).contains(query) { continue }
+        let found = for item in s.navigation.matches { if item.id == c.id { break true } } else { false }
+        if !found && s.navigation.matches.len() < am.PAGE { s.navigation.matches.push(c.clone()) }
     }
-    if reply.more && s.conversation.sessions.len() < am.PAGE {
+    if reply.more && s.navigation.matches.len() < am.PAGE {
+        if s.conversation.sessions.is_empty() { s.conversation.sessions = s.navigation.matches.clone() }
         s.session_offset += agent.PAGE
         s.due_list = 0
     } else {
+        s.conversation.sessions = std.mem.take(mut s.navigation.matches)
+        s.session_offset = 0
         s.session_more = reply.more
-        s.due_list = std.u64.MAX
+        s.due_list = if s.navigation.attention { now + 5_000_000_000 } else { std.u64.MAX }
     }
 }

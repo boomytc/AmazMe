@@ -112,6 +112,7 @@ priv fn change_mode(mut s: State) {
     s.nav = false
     s.sessions.clear()
     s.conversation.sessions.clear()
+    s.navigation = Navigation {}
     s.conversation.archive = false
     s.conversation.searching = false
     s.conversation.query = ""
@@ -290,6 +291,8 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Budget { tokens } => { s.book.budget = tokens; s.dirty = true }
         .Rounds { turns } => { s.book.rounds = turns; s.dirty = true }
         .Archive => {
+            s.navigation.attention = false
+            s.navigation.matches.clear()
             s.conversation.archive = !s.conversation.archive
             s.conversation.sessions.clear()
             s.session_offset = 0

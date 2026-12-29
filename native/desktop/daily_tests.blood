@@ -1,0 +1,181 @@
+namespace desktop
+
+test "group disclosure uses the keyboard and is independent of visiting a project" {
+    let a = agent.Session { id: "a", folder: "/build/common/demo", title: "打包" }
+    let b = agent.Session { id: "b", folder: "/test/common/demo", title: "测试" }
+    let s = seeded_chat(a.clone())
+    s.conversation.sessions = [a.clone(), b.clone()]
+    assert project_title(a.folder, s.conversation.sessions.view_of()) != project_title(b.folder, s.conversation.sessions.view_of())
+    act(mut s, .Typed { value: "主项目草稿" })
+    let scene = ui.Scene.open<Msg>(1024, 1120.0, 720.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let groups = ui.key("root").child("nav").child("chats-0-false")
+    let first = groups.child("project:/build/common/demo")
+    let toggle = first.child("header").child("toggle")
+    let item = first.child("items").child("a")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(item).is_some()
+    scene.input(mut s, .Focus { id: toggle })
+    scene.input(mut s, .Key { key: .Left })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert folded(s, a.folder) && scene.rect_of(item).is_none()
+    assert s.book.session == "a" && s.note.doc.text() == "主项目草稿"
+    scene.input(mut s, .Key { key: .Right })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !folded(s, a.folder) && scene.rect_of(item).is_some()
+    click(mut scene, mut s, groups.child("project:/test/common/demo").child("header").child("open"))
+    assert s.book.session == "b" && s.book.folder == "/test/common/demo"
+    navigate(mut s, "a", a.folder)
+    assert s.note.doc.text() == "主项目草稿"
+}
+
+test "pending sessions span pages and fresh detail opens review without deciding" {
+    let s = chat_demo()
+    let scene = ui.Scene.open<Msg>(1024, 1080.0, 760.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let nav = ui.key("root").child("nav")
+    click(mut scene, mut s, nav.child("manage").child("pending"))
+    assert s.navigation.attention
+    let .Some(first) = chat_request(s, 0) else { assert false; return }
+    assert first.op == "list" && first.offset == 0
+    let pending = agent.Session { id: "a", folder: "/demo", run: "r", phase: "approval" }
+    let revision = s.revision
+    chat_received(mut s, first, revision, agent.Reply { status: "ok", more: true,
+        sessions: [agent.Session { id: "idle" }, pending.clone(), agent.Session { id: "closed", phase: "approval", archived: true }] }, 1)
+    let .Some(next) = chat_request(s, 1) else { assert false; return }
+    assert next.op == "list" && next.offset == agent.PAGE
+    chat_received(mut s, next, revision, agent.Reply { status: "ok",
+        sessions: [pending.clone(), agent.Session { id: "q", phase: "question" }, agent.Session { id: "u", phase: "unknown" }] }, 2)
+    assert s.conversation.sessions.len() == 3 && s.session_offset == 0
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, nav.child("matches:true:").child("a"))
+    assert s.navigation.reminder.is_some() && s.conversation.plan.is_none()
+    let .Some(request) = chat_request(s, 2) else { assert false; return }
+    assert request.op == "show" && request.session == "a" && request.after == 0
+    let current = agent.Session { seq: 17, pending: .Some(agent.Call { id: "w", seal: "current", name: "write" }), ..pending.clone() }
+    let generation = s.revision
+    chat_received(mut s, request, generation, agent.Reply { status: "ok", view: .Some(move current) }, 3)
+    assert s.navigation.reminder.is_none() && s.conversation.panel == "review" && s.conversation.reviewing == "current"
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session { id: "a", folder: "/demo", seq: 18, phase: "done" }) })
+    assert s.conversation.panel.is_empty() && s.conversation.sessions.len() == 2
+}
+
+test "a changed run disarms the pending destination, a question opens the conversation" {
+    let s = chat_demo()
+    act(mut s, navigation(.Pending { session: "a", folder: "/demo", phase: "approval", run: "old" }))
+    let c = agent.Session { id: "a", folder: "/demo", phase: "approval", run: "new", seq: 6, pending: .Some(agent.Call { id: "w", seal: "new" }) }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move c) })
+    assert s.conversation.panel.is_empty() && s.conversation.reviewing.is_empty() && s.conversation.plan.is_none()
+    assert s.navigation.reminder.is_none() && !s.notice.is_empty()
+    let q = agent.Session { id: "a", folder: "/demo", phase: "question", run: "new", seq: 8 }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move q) })
+    s.conversation.panel = "settings"
+    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true, shift: true } })
+    assert s.conversation.panel.is_empty() && !s.nav && s.conversation.plan.is_none()
+}
+
+test "the first project offers local tools without a model and the example only fills an empty draft" {
+    let s = chat_demo()
+    s.book.folder = ""
+    s.conversation.configured = false
+    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let actions = body.child("welcome").child("actions")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(actions.child("choose")).is_some()
+    assert scene.rect_of(body.child("header").child("change")).is_none()
+    click(mut scene, mut s, actions.child("choose"))
+    assert s.picking
+    s.picking = false
+    navigate(mut s, "", "/demo")
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(actions.child("browse")).is_some() && scene.rect_of(actions.child("settings")).is_some()
+    s.conversation.configured = true
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, actions.child("draft"))
+    let initial = draft_for(s.book)
+    assert !initial.is_empty() && s.note.doc.text() == initial && s.conversation.plan.is_none()
+    act(mut s, navigation(.Starter { text: "替换" }))
+    assert s.note.doc.text() == initial && s.book.outgoing.is_none()
+}
+
+test "branch destinations remain aligned with the composer at every sidebar width" {
+    for width in [600.0f32, 823.0f32, 824.0f32, 1120.0f32] {
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo/保留完整项目名称", branch: "fix-a-very-long-branch-with-several-parts", phase: "done" })
+        s.conversation.branches = ["main", s.book.branch.clone()]
+        s.book.dark = width <= 600.0 || width >= 824.0
+        let scene = ui.Scene.open<Msg>(1024, width, 600.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let input = body.child("composer")
+        let header = body.child("header")
+        let branch = header.child("project").child("branch")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let title = box(scene, header)
+        let area = box(scene, input)
+        let note = box(scene, input.child("note"))
+        let model = box(scene, input.child("commands").child("model"))
+        let folder = box(scene, branch.child("folder"))
+        let start = box(scene, input.child("commands").child("start"))
+        assert aligned(title.x, area.x) && aligned(title.w, area.w)
+        assert aligned(note.x, model.x) && aligned(model.x + bloodlineui.CONTROL_INSET, area.x + MESSAGE_INSET)
+        assert aligned(start.y, model.y) && start.x + start.w <= area.x + area.w
+        assert folder.w > 40.0 && folder.x + folder.w <= box(scene, header.child("files")).x
+        click(mut scene, mut s, branch)
+        assert s.conversation.panel == "branches" && s.conversation.plan.is_none()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Char { ch: 'b' }, mods: ui.Mods { cmd: true } })
+        assert s.conversation.panel.is_empty()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Key { key: .Char { ch: 'b' }, mods: ui.Mods { cmd: true } })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, body.child("branches:s").child("branch:main").child("switch"))
+        assert s.conversation.plan is .Some(change) && change.op == "switch" && change.branch == "main"
+    }
+}
+
+test "the send shortcut preference persists without changing composition or local checks" {
+    let s = chat_demo()
+    assert !s.book.command_enter
+    act(mut s, chat(.Panel { name: "settings" }))
+    let scene = ui.Scene.open<Msg>(1024, 1120.0, 760.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, ui.key("root").child("body").child("settings").child("send-key").child("command"))
+    let restored = std.json.decode<Book>(std.json.encode(s.book))?
+    assert s.dirty && restored.command_enter
+    act(mut s, chat(.Panel { name: "" }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, ui.key("root").child("body").child("composer").child("note"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Preedit { text: "ce shi", cursor_end: 6 })
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    assert s.note.doc.len() == 0 && s.conversation.plan.is_none()
+    scene.input(mut s, .Commit { text: "测试", composed: true })
+    scene.input(mut s, .Key { key: .Enter })
+    scene.input(mut s, .Commit { text: "第二行" })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.note.doc.text() == "测试\n第二行" && s.conversation.plan.is_none()
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    assert s.conversation.plan is .Some(req) && req.op == "send" && req.text == "测试\n第二行"
+    let local = entered()
+    local.book.command_enter = true
+    act(mut local, .Return { mods: ui.Mods {}, stamp: 0 })
+    assert local.start
+}

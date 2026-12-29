@@ -90,9 +90,13 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
 
 priv fn sync_conversation_row(mut s: State) {
     let .Some(c) = s.conversation.view else { return }
+    if s.navigation.attention && !needs_attention(c) {
+        s.conversation.sessions.retain(|row: agent.Session| -> bool { row.id != c.id || row.seq > c.seq })
+        s.navigation.matches.retain(|row: agent.Session| -> bool { row.id != c.id || row.seq > c.seq })
+    }
     for row in mut s.conversation.sessions {
         if row.id != c.id { continue }
-        if row.seq > c.seq { s.due_view = 0 }
+        if row.seq > c.seq { s.due_view = 0; return }
         row = c.clone()
         return
     }
@@ -148,6 +152,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply) {
     rebuild_feed(mut s, width)
     s.conversation.stale = false
     sync_conversation_row(mut s)
+    resume_request(mut s)
 }
 
 priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
@@ -180,7 +185,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         if req.offset != s.session_offset || (req.expected == "archived") != s.conversation.archive { return }
         s.due_list = now + 2_500_000_000
         if reply.status == "ok" {
-            if !s.conversation.query.is_empty() { filtered_sessions(mut s, reply) }
+            if filtering(s) { filtered_sessions(mut s, reply, now) }
             else {
                 s.conversation.sessions = move reply.sessions
                 s.session_more = reply.more

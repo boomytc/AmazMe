@@ -53,7 +53,7 @@ priv fn vertical(value: str, at: u64, down: bool, width: f32) -> u64 {
     if down && source + 1 >= rows.len() { return value.len() }
     if !down && source == 0 { return 0 }
     let target = if down { source + 1 } else { source - 1 }
-    let x = 4.0f32
+    let x = bloodlineui.CONTROL_INSET
     let i = rows[source].start
     while i < at {
         let next = step(value, i, true, .Grapheme)
@@ -152,7 +152,7 @@ priv fn line_for(rows: [LineRange], caret: u64) -> u64 {
 
 priv fn note_hit(value: str, lines: [LineRange], top: u64, x: f32, y: f32) -> u64 {
     let row = lines[std.num.min(lines.len() - 1, top + std.f32.max(0.0, (y - 5.0) / 16.0).to_u64())]
-    let wanted = x - 4.0
+    let wanted = x - bloodlineui.CONTROL_INSET
     let offset = row.start
     let pos = 0.0f32
     while offset < row.end {
@@ -219,7 +219,7 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
     }
     let base = bloodlineui.field_style(mut v, t, false)
     let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font, color: .Some(bloodlineui.color(if presented.is_empty() { t.muted } else { t.text })),
-        border_w: 0.0, pad: ui.Insets.xy(4.0, 5.0), ..v.lookup_style(base) })
+        border_w: 0.0, pad: ui.Insets { left: bloodlineui.CONTROL_INSET, right: 4.0, top: 5.0, bottom: 5.0 }, ..v.lookup_style(base) })
     let selection_at = cursor(visual_caret)
     v.platform_field_with_hint("note", label, hint, field, selection_at, e.doc.rev(), true,
         ui.FieldSpec { h: .Fixed { pt: 64.0 }, style })

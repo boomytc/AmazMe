@@ -217,6 +217,43 @@ def workspace(bindir):
         print("ok • native tree, real Git diff, skill preview and draft, no model turn")
 
 
+def navigation(bindir):
+    with Lab(bindir) as lab:
+        ui = Workbench(lab)
+        with ui.open("--folder", lab.folder):
+            ui.visible("工作区", "任务计划")
+            ui.act("press", "任务计划")
+            ui.visible("填入项目分析示例")
+            ui.act("press", "填入项目分析示例")
+            until(lambda: any("layout" in text for text in ui.drafts()), "plan draft saved")
+            ui.evidence("plan-editor")
+            ui.act("press", "返回对话")
+            assert not lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
+            ui.act("press", "工作区")
+            ui.visible("目录", "返回对话")
+            ui.act("press", "返回对话")
+            ui.visible("会话管理")
+            ui.act("press", "待处理")
+            ui.visible("暂无待处理会话")
+            ui.act("press", "待处理")
+            ui.act("press", f"对话分支 main，项目 {lab.folder}")
+            ui.visible("对话分支")
+            ui.evidence("branches")
+            ui.act("press", "返回对话")
+            ui.act("press", "设置")
+            ui.visible("发送快捷键")
+            ui.act("press", "⌘ 回车")
+            until(lambda: json.loads(ui.book.read_text())["command_enter"], "saved return preference")
+        with ui.open():
+            ui.visible("工作区")
+            ui.act("type", "普通正文")
+            ui.act("return")
+            until(lambda: ui.note() == "普通正文\n", "explicit submit only")
+        items = lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
+        assert len(items) == 1 and items[0]["turn"] == 0 and items[0]["phase"] == "idle"
+        print("ok • plan draft, pending filter, branch navigation and send preference")
+
+
 def restart(bindir):
     with Lab(bindir) as lab:
         (lab.home / ".amazme-native-v1").touch()
@@ -268,4 +305,5 @@ def restart(bindir):
 if __name__ == "__main__":
     main(Path(sys.argv[1]))
     workspace(Path(sys.argv[1]))
+    navigation(Path(sys.argv[1]))
     restart(Path(sys.argv[1]))

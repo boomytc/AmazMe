@@ -1,0 +1,209 @@
+namespace desktop
+
+priv enum Destination {
+    Project { folder: str }
+    Fold { folder: str }
+    Pending { session: str, folder: str, run: str, phase: str }
+    Attention, QuickReview, SendPreference { command: bool }
+    Starter { text: str }
+}
+
+priv struct Reminder { session: str, run: str, phase: str }
+
+priv struct Navigation {
+    collapsed: Vec<str> = []
+    attention: bool = false
+    reminder: Option<Reminder> = .None
+    matches: Vec<agent.Session> = []
+}
+
+priv fn navigation(move item: Destination) -> Msg { .Navigate { item: move item } }
+
+priv fn needs_attention(c: agent.Session) -> bool {
+    !c.archived && (c.phase == "approval" || c.phase == "unknown" || c.phase == "question")
+}
+
+priv fn filtering(s: State) -> bool { s.navigation.attention || !s.conversation.query.is_empty() }
+
+priv fn restart_search(mut s: State) {
+    s.conversation.sessions.clear()
+    s.navigation.matches.clear()
+    s.session_offset = 0
+    s.session_more = false
+    s.due_list = 0
+    s.revision += 1
+}
+
+priv fn filter_attention(mut s: State, enabled: bool) {
+    s.navigation.attention = enabled
+    s.conversation.archive = false
+    s.nav = s.conversation.viewport < BREAKPOINT
+    restart_search(mut s)
+}
+
+priv fn folded(s: State, folder: str) -> bool {
+    for key in s.navigation.collapsed { if key == folder { return true } }
+    false
+}
+
+priv fn expand_group(mut s: State, folder: str) {
+    s.navigation.collapsed.retain(|key: str| -> bool { key != folder })
+}
+
+/// The list projection deliberately omits the permission seal. Request the
+/// current detail before opening it, and never carry an approval across runs.
+priv fn resume_request(mut s: State) {
+    let .Some(wanted) = s.navigation.reminder.clone() else { return }
+    let .Some(c) = s.conversation.view else { return }
+    if wanted.session != s.book.session || wanted.session != c.id { return }
+    s.navigation.reminder = .None
+    s.nav = false
+    s.conversation.panel = ""
+    s.conversation.tail = true
+    s.offset = 0
+    if c.phase != wanted.phase || c.run != wanted.run || !needs_attention(c) {
+        s.notice = "请求已变化。请核对最新会话。"
+        return
+    }
+    if c.phase == "question" {
+        if s.book.intent != "answer" { set_intent(mut s, "send", 0) }
+        s.focus_on_open = true
+    } else if c.pending is .Some(call) {
+        let cmd = ChatCmd.Review { session: c.id.clone(), run: c.run.clone(), call: call.id.clone(), seal: call.seal.clone() }
+        s.focus_on_open = false
+        chat_action(mut s, cmd)
+    }
+}
+
+priv fn direct_request(mut s: State, move target: Reminder, folder: str) {
+    let same = target.session == s.book.session && s.offset == 0 && !s.conversation.stale &&
+        s.conversation.view is .Some(c) && c.run == target.run && c.phase == target.phase
+    navigate(mut s, target.session, folder)
+    s.navigation.reminder = .Some(move target)
+    s.focus_on_open = false
+    if same { resume_request(mut s) }
+    else { s.offset = 0; s.conversation.stale = true; s.due_view = 0 }
+}
+
+priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {
+    if !s.book.chat { return }
+    if item is .SendPreference { command } {
+        s.book.command_enter = command
+        s.dirty = true
+        return
+    }
+    if item is .Fold { folder } {
+        if folded(s, folder) { expand_group(mut s, folder) }
+        else { s.navigation.collapsed.push(folder.clone()) }
+        return
+    }
+    if composing(s.note) || blocked(s) { return }
+    match item {
+        .Attention => {
+            let on = !s.navigation.attention
+            filter_attention(mut s, on)
+        }
+        .QuickReview => {
+            if s.conversation.view is .Some(c) && needs_attention(c) {
+                let target = Reminder { session: c.id.clone(), run: c.run.clone(), phase: c.phase.clone() }
+                let folder = c.folder.clone()
+                direct_request(mut s, move target, folder)
+            } else {
+                s.conversation.query = ""
+                filter_attention(mut s, true)
+            }
+        }
+        .Pending { session, folder, run, phase } => {
+            direct_request(mut s, Reminder { session: session.clone(), run: run.clone(), phase: phase.clone() }, folder)
+        }
+        .Project { folder } => {
+            expand_group(mut s, folder)
+            if folder == s.book.folder {
+                s.nav = false
+                return
+            }
+            let id = for record in s.conversation.sessions {
+                if record.folder == folder { break record.id.clone() }
+            } else { "" }
+            navigate(mut s, id, folder)
+        }
+        .Starter { text } => {
+            if !s.book.session.is_empty() || s.book.folder.is_empty() || s.note.doc.len() != 0 { return }
+            add_text(mut s, text)
+            remember(mut s)
+            cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+        }
+        _ => {}
+    }
+}
+
+priv fn has_pending(items: [agent.Session]) -> bool {
+    for row in items { if needs_attention(row) { return true } }
+    false
+}
+
+priv fn project_title(folder: str, items: [agent.Session]) -> str {
+    let name = project(folder)
+    let suffix = "/$name"
+    let hint = ""
+    let parent = std.path.parent(folder) ?? ""
+    loop {
+        let collision = for c in items { if c.folder != folder && c.folder.ends_with(suffix) { break true } } else { false }
+        if !collision { return if hint.is_empty() { name } else { "$name  ·  $hint" } }
+        if parent.is_empty() || parent == "/" { return "$name  ·  /" }
+        hint = project(parent)
+        suffix = "/$hint$suffix"
+        parent = std.path.parent(parent) ?? ""
+    }
+}
+
+priv fn nav_label(mut v: ui.View<Msg>, name: str, room: f32, font: ui.Font) -> str {
+    if v.measure_text(name, font) <= room { return name.clone() }
+    let cap = std.f32.max(5.0, room / 7.3).to_u64()
+    loop {
+        let label = ui.tokens.fit(name, cap, .Middle)
+        if cap <= 5 || v.measure_text(label, font) <= room { return label }
+        cap -= 1
+    }
+}
+
+priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folder: str) {
+    let active = folder == s.book.folder
+    let expanded = !folded(s, folder)
+    let name = project_title(folder, s.conversation.sessions.view_of())
+    let space = if v.width() < BREAKPOINT { v.width() } else { SIDEBAR_WIDTH }
+    let group = nav_label(mut v, name, space - 118.0, ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_SEMIBOLD })
+    let waiting = for c in s.conversation.sessions { if c.folder == folder && needs_attention(c) { break true } } else { false }
+    bloodlineui.sidebar_group(mut v, "project:$folder", group, bloodlineui.SidebarGroup { current: active && !expanded, expanded }, t,
+        navigation(.Project { folder: folder.clone() }), navigation(.Fold { folder: folder.clone() }),
+        |mut view, ink| {
+            if waiting && !expanded { dot(mut view, t.warning) }
+            else { file_icon(mut view, bloodlineui.Theme { accent: ink, ..t }, true) }
+        }, |mut view| {
+            for c in s.conversation.sessions {
+                if c.folder != folder { continue }
+                let title = if c.parent.is_empty() { chat_title(c) } else { "↳  ${chat_title(c)}" }
+                let subtitle = if c.branch == "main" { chat_phase(c) } else { "${chat_phase(c)}  ·  ${c.branch}" }
+                session_row(s, mut view, t, SidebarRow { id: c.id.clone(), folder: c.folder.clone(), title: move title,
+                    subtitle: move subtitle, ink: chat_ink(c, t), pending: needs_attention(c), run: c.run.clone(), phase: c.phase.clone() })
+            }
+        })
+}
+
+priv fn project_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if filtering(s) {
+        for c in s.conversation.sessions {
+            let location = project_title(c.folder, s.conversation.sessions.view_of())
+            session_row(s, mut v, t, SidebarRow { id: c.id.clone(), folder: c.folder.clone(), title: chat_title(c),
+                subtitle: "${chat_phase(c)}  ·  $location", ink: chat_ink(c, t), pending: needs_attention(c), run: c.run.clone(), phase: c.phase.clone() })
+        }
+        return
+    }
+    let seen: Vec<str> = []
+    for c in s.conversation.sessions {
+        let found = for key in seen { if key == c.folder { break true } } else { false }
+        if found { continue }
+        seen.push(c.folder.clone())
+        project_group(s, mut v, t, c.folder)
+    }
+}

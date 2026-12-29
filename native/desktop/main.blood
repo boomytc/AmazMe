@@ -69,7 +69,8 @@ priv fn take_actions(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>)
     if s.picking {
         s.picking = false
         let paths = ui.desktop.open_files(ui.desktop.OpenFileOptions {
-            title: .Some("选择要检查的项目"), prompt: .Some("选择目录"), can_choose_files: false, can_choose_directories: true
+            title: .Some(if s.book.chat { "打开项目" } else { "选择要检查的项目" }),
+            prompt: .Some("选择目录"), can_choose_files: false, can_choose_directories: true
         }) catch { ui.desktop.Error.Unsupported | ui.desktop.Error.Failed { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => { s.notice = "无法打开系统目录选择器。"; .None } }
         if paths is .Some(items) && !items.is_empty() { navigate(mut s, "", items[0]) }
         runner.invalidate_all()
