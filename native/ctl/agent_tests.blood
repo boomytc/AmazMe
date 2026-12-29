@@ -1,5 +1,22 @@
 namespace ctl
 
+test "search and original-message lookup are read-only and preserve the exact source tuple" {
+    let page = parse_agent(["search", "检查记录", "--session", "demo", "--after", "327"])
+    assert page is .Some(p) && p.session == "demo" && p.after == 327 && !writes(p.op) && p.text == "检查记录"
+    let exact = parse_agent(["locate", "demo", "side", "43"])
+    assert exact is .Some(q) && q.session == "demo" && q.branch == "side" && q.at == 43 && !writes(q.op)
+    assert parse_agent(["search", "term", "--offset", "30"]).is_none()
+    assert parse_agent(["locate", "demo", "side"]).is_none()
+    assert parse_agent(["locate", "demo", "side", "0"]).is_none()
+    assert parse_agent(["locate", "demo", "side", "43", "--id", "op"]).is_none()
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("多行\n搜索")
+        assert agent_request(["search", "-"]) is .Some(r) && r.text == "多行\n搜索"
+        assert agent_request(["search", std.text.repeat("x", 257)]).is_none()
+        assert agent_request(["search", " "]).is_none()
+    }
+}
+
 test "artifact selectors use stable version IDs and expose no arbitrary verification path" {
     let cmd = parse_agent(["artifacts", "s", "--change", "14", "--branch", "main", "--after", "10", "--offset", "32"])
     assert cmd is .Some(c) && c.change == 14 && c.branch == "main" && c.offset == 32 && c.after == 10

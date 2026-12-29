@@ -127,12 +127,15 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
         return refusal("invalid")
     }
     if req.op == "list" { return list(mut store.db, req)? }
+    if req.op == "search" { return search(mut store.db, req)? }
     if !agentcore.identifier(req.session) { return refusal("invalid") }
+    if req.op == "locate" { return locate(mut store.db, req)? }
     if req.op == "show" { return show(mut store.db, req)? }
     if req.op == "artifacts" || req.op == "artifact" { return artifacts(mut store.db, req)? }
     if req.op == "graph" { return graph(mut store.db, req)? }
     if req.op == "timeline" { return timeline(mut store.db, req)? }
     if req.op == "changes" || req.op == "preview" { return files(mut store.db, req)? }
+    if !agent.mutates(req.op) { return refusal("invalid") }
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
         submit(mut db, req, now, root, expansion)?
     })?

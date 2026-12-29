@@ -7,6 +7,8 @@ priv const HELP: str = """
     直接输入消息并回车。以 / 开头的正文请写成 //。发送消息将调用模型，可能产生费用。
     /new [目录]           创建会话，缺省使用当前选定目录
     /sessions [偏移]      查看会话列表
+    /search 正文          查找所有会话，含归档。续查用 /search --after 游标 正文
+    /locate 会话 分支 序号  查看命中原文，不切换会话
     /resume 会话号        恢复对话和运行进度
     /history [偏移]       查看最近消息或翻页
     /timeline [游标]      查看按时间顺序排列的会话活动
@@ -105,6 +107,26 @@ priv fn parse(line: str) -> Option<Intent> {
     let arg = if pieces.len() == 2 { pieces[1].trim() } else { "" }
     let cmd = Intent { op: op.clone(), text: arg.clone() }
     match op {
+        "search" => {
+            if arg.starts_with("--after ") {
+                let parts = arg.splitn(" ", 3)
+                if parts.len() != 3 { return .None }
+                let .Some(n) = number(parts[1]) else { return .None }
+                if n == 0 { return .None }
+                cmd.number = n
+                cmd.text = parts[2].trim()
+            }
+            if cmd.text.is_empty() || cmd.text.len() > 256 { return .None }
+        }
+        "locate" => {
+            let parts = arg.split_whitespace()
+            if parts.len() != 3 || !identifier(parts[0]) || !identifier(parts[1]) { return .None }
+            let .Some(n) = number(parts[2]) else { return .None }
+            if n == 0 { return .None }
+            cmd.text = parts[0].clone()
+            cmd.branch = parts[1].clone()
+            cmd.number = n
+        }
         "pause" => if !arg.is_empty() { return .None }
         "continue" => if arg.len() > 32768 { return .None }
         "attach" => return attach_intent(arg)

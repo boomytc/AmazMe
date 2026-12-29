@@ -153,6 +153,24 @@ priv fn page(reply: agent.Reply, cmd: Intent) -> str {
     let out = ""
     let next = cmd.number
     match cmd.op {
+        "search" => {
+            for h in reply.hits {
+                if !identifier(h.session) || !identifier(h.branch) || h.seq == 0 { continue }
+                let archived = if h.archived { "  ·  已归档" } else { "" }
+                let role = if h.role == "user" { "你" } else { "AmazMe" }
+                out.push("│ ${safe(h.title)}  ·  $role$archived\n│ ${safe(h.snippet, true)}\n")
+                out.push("原文  /locate ${h.session} ${h.branch} ${h.seq}\n")
+            }
+            if reply.hits.is_empty() { out.push("本页没有找到匹配正文。\n") }
+            if reply.more && reply.next > 0 { out.push("继续查找  /search --after ${reply.next} ${safe(cmd.text)}\n") }
+        }
+        "locate" => {
+            if reply.hits.len() != 1 || reply.hits[0].session != cmd.text ||
+                reply.hits[0].branch != cmd.branch || reply.hits[0].seq != cmd.number {
+                return "来源不符，请重新查找。\n"
+            }
+            out.push("原文  ${safe(cmd.text)} / ${safe(cmd.branch)} #${cmd.number}\n│ ${safe(reply.content, true)}\n")
+        }
         "artifacts" | "versions" | "artifact" | "verify" => return file_receipts(reply, cmd)
         "graph" => {
             if reply.graph is .Some(g) { return graph_page(g) }

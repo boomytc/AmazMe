@@ -1,0 +1,163 @@
+namespace agentdb
+
+priv fn query_text(mut d: Store, term: str, after: u64 = 0) -> agent.Reply
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    request(mut d, agent.Request { op: "search", text: term.clone(), after }, 10)?
+}
+
+priv fn original(hit: agent.Hit) -> agent.Request {
+    agent.Request { op: "locate", session: hit.session.clone(), branch: hit.branch.clone(), at: hit.seq }
+}
+
+test "search maps shared history to one exact original branch without switching or waking anything" {
+    provide { std.sys.MemFs } {
+        let d = open("/search.db")?
+        defer close(move d)
+        start_session(mut d, "a")?
+        let _ = send(mut d, "a", "r", "项目 Alpha 中文")?
+        let first = take(mut d, "model")?
+        let _ = complete(mut d, first, answer("初稿 alpha\n第二行"), 4)?
+        let _ = request(mut d, agent.Request { op: "fork", session: "a", branch: "alt", id: "a1" }, 5)?
+        let _ = send(mut d, "a", "r2", "在另一分支")?
+        let second = take(mut d, "model")?
+        let _ = complete(mut d, second, answer("定稿 ALPHA"), 6)?
+        let _ = request(mut d, agent.Request { op: "fork", session: "a", branch: "more", id: "a2" }, 7)?
+        let _ = request(mut d, agent.Request { op: "archive", session: "a", id: "arch" }, 8)?
+        start_session(mut d, "b")?
+        let _ = send(mut d, "b", "r", "另一个 Alpha 中文会话")?
+        let live = take(mut d, "model")?
+        assert partial(mut d, live, "未确认 ALPHA", 9)?
+        let a = show_one(mut d, "a")?
+        let b = show_one(mut d, "b")?
+        let found = query_text(mut d, "AlPhA")?
+        assert found.status == "ok" && !found.more && found.hits.len() == 4
+        assert found.hits[0].session == "b" && found.hits[0].title == "项目" && !found.hits[0].archived
+        assert found.hits[1].session == "a" && found.hits[1].branch == "alt" && found.hits[1].archived
+        assert found.hits[2].branch == "main" && found.hits[2].role == "assistant"
+        assert found.hits[3].role == "user" && found.hits[3].branch == "main"
+        let text = request(mut d, original(found.hits[2]), 11)?
+        assert text.content == "初稿 alpha\n第二行" && text.seq == found.hits[2].seq
+        assert text.view.is_none() && text.messages.is_empty() && text.hits.len() == 1
+        let wrong = original(found.hits[2])
+        wrong.branch = "more"
+        assert request(mut d, wrong, 12)?.status == "missing"
+        let local = agent.Request { op: "search", text: "中文", session: "b" }
+        assert request(mut d, local, 13)?.hits.len() == 1
+        assert query_text(mut d, "中文")?.hits.len() == 2
+        assert show_one(mut d, "a")? == a && show_one(mut d, "b")? == b
+        assert active(mut d, live)? && claim(mut d, 14)?.is_none()
+    }
+}
+
+test "only committed text is searchable or locatable, even when tool arguments match the query" {
+    provide { std.sys.MemFs } {
+        let d = open("/private.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "ordinary question")?
+        let w = take(mut d, "model")?
+        let r = tool_request("read", "call1")
+        r.text = "ordinary explanation"
+        r.reasoning = "excluded hidden reasoning"
+        r.calls[0].arguments = "{\"path\":\"excluded payload\"}"
+        let _ = complete(mut d, w, r, 4)?
+        let t = take(mut d, "tool")?
+        assert complete(mut d, t, agent.Result { text: "excluded output" }, 5)?
+        let next = take(mut d, "model")?
+        let _ = partial(mut d, next, "excluded partial", 6)?
+        assert query_text(mut d, "excluded")?.hits.is_empty()
+        assert interrupt(mut d, next, 7)?
+        let history = request(mut d, agent.Request { op: "show", session: "s" }, 8)?
+        for i in 2..4 {
+            let req = agent.Request { op: "locate", session: "s", branch: "main", at: history.messages[i].seq }
+            assert request(mut d, req, 9)?.status == "missing"
+        }
+        let visible = query_text(mut d, "ordinary")?
+        assert visible.hits.len() == 2 && !std.json.encode(visible).contains("excluded")
+        let text = request(mut d, original(visible.hits[0]), 10)?
+        assert text.content == "ordinary explanation" && !std.json.encode(text).contains("excluded")
+        let example = std.text.repeat("x", 18)
+        let _ = send(mut d, "s", "accident", "excluded key sk-$example")?
+        let accidental = take(mut d, "model")?
+        let _ = complete(mut d, accidental, answer("excluded Authorization: Bearer synthetic"), 11)?
+        assert query_text(mut d, "excluded")?.hits.is_empty()
+        let page = request(mut d, agent.Request { op: "show", session: "s" }, 12)?
+        let req = agent.Request { op: "locate", session: "s", branch: "main", at: page.messages[4].seq }
+        assert request(mut d, req, 13)?.status == "missing"
+    }
+}
+
+test "a search cursor survives concurrent appends and reopening without duplicates" {
+    provide { std.sys.MemFs } {
+        let page = agent.Reply {}
+        {
+            let d = open("/pages.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            for i in 0..18 {
+                let _ = send(mut d, "s", "q$i", "hit question $i")?
+                let w = take(mut d, "model")?
+                let _ = complete(mut d, w, answer("hit reply $i"), 3)?
+            }
+            page = query_text(mut d, "hit")?
+            assert page.hits.len() == 16 && page.more && page.next > 0
+            let _ = send(mut d, "s", "later", "new hit")?
+            let w = take(mut d, "model")?
+            let _ = complete(mut d, w, answer("new hit response"), 4)?
+        }
+        let d = open("/pages.db")?
+        defer close(move d)
+        let middle = query_text(mut d, "hit", page.next)?
+        assert middle.more && middle.hits.len() == 16 && middle.next > 0 && middle.next < page.next
+        let tail = query_text(mut d, "hit", middle.next)?
+        assert tail.hits.len() == 4 && !tail.more && tail.next == 0
+        assert middle.hits[0].seq < page.hits[15].seq && tail.hits[0].seq < middle.hits[15].seq
+        assert tail.hits[3].snippet == "hit question 0"
+        assert query_text(mut d, "hit")?.hits[0].snippet == "new hit response"
+    }
+}
+
+test "internal prompts, title secrets and drafts cannot surface through search" {
+    provide { std.sys.MemFs } {
+        let d = open("/members.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let example = std.text.repeat("z", 20)
+        let title = agent.Request { op: "rename", session: "s", id: "title", title: "sk-$example" }
+        assert request(mut d, title, 2)?.status == "ok"
+        let cmd = agent.Request { op: "delegate", session: "s", id: "job", text: "one instruction" }
+        assert request(mut d, cmd, 3)?.status == "ok"
+        let helper = take(mut d, "model")?
+        let found = query_text(mut d, "instruction")?
+        assert found.hits.len() == 1 && found.hits[0].session == "s"
+        assert !std.json.encode(found).contains(example)
+        let raw = agent.Request { op: "locate", session: helper.session.clone(), branch: "main", at: 1 }
+        assert request(mut d, raw, 4)?.status == "missing"
+        let _ = request(mut d, agent.Request { op: "steer", id: "edit", session: "s", expected: "job", text: "unsubmitted" }, 5)?
+        assert query_text(mut d, "unsubmitted")?.hits.is_empty()
+    }
+}
+
+test "byte limited misses return a continuation and a match near the UTF-8 limit locates full text" {
+    provide { std.sys.MemFs } {
+        let d = open("/long.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let large = std.text.repeat("汉", 43686)
+        let target_text = "${large}🍋中文"
+        for i in 0..11 {
+            let _ = send(mut d, "s", "q$i", "body")?
+            let w = take(mut d, "model")?
+            let result = if i == 0 { answer(target_text) } else { answer(large) }
+            let _ = complete(mut d, w, result, 4)?
+        }
+        let page = query_text(mut d, "🍋中")?
+        assert page.hits.is_empty() && page.more && page.next > 0
+        let tail = query_text(mut d, "🍋中", page.next)?
+        assert tail.hits.len() == 1 && tail.hits[0].snippet.contains("🍋中文")
+        let body = request(mut d, original(tail.hits[0]), 9)?
+        assert body.content == target_text && body.content.len() > 131000 && !body.more
+        assert query_text(mut d, "  ")?.status == "invalid"
+        assert query_text(mut d, std.text.repeat("x", 257))?.status == "invalid"
+    }
+}

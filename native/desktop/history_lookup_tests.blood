@@ -1,0 +1,180 @@
+namespace desktop
+
+priv fn example_hit() -> agent.Hit {
+    agent.Hit { session: "old", branch: "feature", seq: 157, role: "assistant", title: "旧工作区", snippet: "保留验证记录", archived: true }
+}
+
+priv fn lookup_demo() -> State {
+    let s = seeded_chat(agent.Session { id: "current", folder: "/demo", branch: "main", phase: "done" })
+    act(mut s, .Typed { value: "保留草稿" })
+    s.note.selected = ui.doc.Selection { caret: s.note.doc.len() }
+    act(mut s, lookup(.Open))
+    act(mut s, lookup(.Edit { value: "验证" }))
+    act(mut s, lookup(.Submit))
+    s
+}
+
+priv fn selected_hit(mut s: State) {
+    inspected_reply(mut s, agent.Reply { status: "ok", hits: [example_hit()] })
+    let ticket = s.lookup.ticket
+    act(mut s, lookup(.Read { index: 0, ticket }))
+}
+
+test "history has its own input, IME commits, result panel and no path to submit a user draft" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "不要发出去" })
+    let scene = ui.Scene.open<Msg>(1536, 1120.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let nav = ui.key("root").child("nav")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, nav.child("find-text"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert finding_text(s) && !can_post(s) && scene.rect_of(body.child("composer")).is_none()
+    let field = body.child("lookup-query").child("field")
+    click(mut scene, mut s, field)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Preedit { text: "yan zheng", cursor_end: 9 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.lookup.pending.is_none() && s.lookup.query.is_empty() && s.note.doc.text() == "不要发出去"
+    scene.input(mut s, .Commit { text: "验证", composed: true })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let .Some(q) = chat_request(s, 0) else { assert false; return }
+    assert q.op == "search" && q.session.is_empty() && q.text == "验证" && q.after == 0 && q.id.is_empty()
+    inspected_reply(mut s, agent.Reply { status: "ok", hits: [example_hit()] })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("lookup-results:0").child("match:0"))
+    let .Some(read) = chat_request(s, 0) else { assert false; return }
+    assert read.op == "locate" && read.session == "old" && read.branch == "feature" && read.at == 157 && read.id.is_empty()
+    inspected_reply(mut s, agent.Reply { status: "ok", hits: [example_hit()], content: "验证内容\n第二行" })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    click(mut scene, mut s, body.child("lookup-actions").child("quote"))
+    assert !finding_text(s) && s.book.session.is_empty() && s.book.branch == "main"
+    assert s.note.doc.text().starts_with("不要发出去\n\n引用") && s.note.doc.text().contains("old/feature  #157")
+    assert s.note.doc.text().contains("> 验证内容\n> 第二行") && draft_for(s.book) == s.note.doc.text()
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && s.copy.is_empty()
+    act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert s.note.doc.text() == "不要发出去"
+}
+
+test "cursor pagination accepts empty batches, steps back and stops invalid cursors" {
+    let s = lookup_demo()
+    inspected_reply(mut s, agent.Reply { status: "ok", hits: [], next: 100, more: true })
+    assert s.lookup.matches.is_empty() && s.lookup.next == 100
+    act(mut s, lookup(.Next))
+    let .Some(next) = chat_request(s, 0) else { assert false; return }
+    assert next.op == "search" && next.text == "验证" && next.after == 100
+    inspected_reply(mut s, agent.Reply { status: "ok", hits: [example_hit()], next: 42, more: true })
+    assert s.lookup.matches.len() == 1 && s.lookup.next == 42
+    act(mut s, lookup(.Previous))
+    assert chat_request(s, 0) is .Some(q) && q.op == "search" && q.after == 0
+    inspected_reply(mut s, agent.Reply { status: "ok", next: 100, more: true })
+    act(mut s, lookup(.Next))
+    inspected_reply(mut s, agent.Reply { status: "ok", next: 100, more: true })
+    assert !s.lookup.error.is_empty() && s.lookup.next == 0
+    act(mut s, lookup(.Retry))
+    inspected_reply(mut s, agent.Reply { status: "ok" })
+    assert s.lookup.error.is_empty() && s.lookup.matches.is_empty() && s.lookup.pending.is_none()
+    act(mut s, lookup(.Edit { value: std.text.repeat("中", 86) }))
+    act(mut s, lookup(.Submit))
+    assert s.lookup.pending.is_none() && s.lookup.submitted.is_empty()
+}
+
+test "late search, offline, failed retrieval and mismatched branch leave the current draft and source intact" {
+    let s = lookup_demo()
+    let original = std.json.encode(s.book)
+    let .Some(q) = chat_request(s, 0) else { assert false; return }
+    let old = s.revision
+    act(mut s, lookup(.Edit { value: "更改条件" }))
+    act(mut s, lookup(.Submit))
+    chat_received(mut s, q, old, agent.Reply { status: "offline" }, 1)
+    assert s.online && s.lookup.pending is .Some(command) && command.text == "更改条件"
+    let .Some(req) = chat_request(s, 0) else { assert false; return }
+    let current = s.revision
+    chat_received(mut s, req, current, agent.Reply { status: "offline" }, 2)
+    assert !s.online && chat_request(s, 2).is_none()
+    assert chat_request(s, 3_000_000_000) == .Some(req.clone())
+    chat_received(mut s, req, current, agent.Reply { status: "error", message: "不可查找" }, 3_000_000_000)
+    assert s.online && s.lookup.error == "不可查找" && s.lookup.pending.is_none()
+    act(mut s, lookup(.Retry))
+    selected_hit(mut s)
+    let .Some(read) = chat_request(s, 0) else { assert false; return }
+    let ticket = s.revision
+    let wrong = agent.Hit { branch: "different", ..example_hit() }
+    inspected_reply(mut s, agent.Reply { status: "ok", hits: [move wrong], content: "不属于这个分支" })
+    assert s.lookup.original.is_empty() && !s.lookup.error.is_empty()
+    act(mut s, lookup(.Quote { ticket, page: 0 }))
+    act(mut s, lookup(.Back))
+    chat_received(mut s, read, ticket, agent.Reply { status: "ok", hits: [example_hit()], content: "迟到" }, 4)
+    assert s.lookup.source.is_none() && s.lookup.original.is_empty() && s.lookup.matches.len() == 1
+    assert std.json.encode(s.book) == original && s.note.doc.text() == "保留草稿"
+}
+
+test "a long source opens at its match and copy resolves the original only on an explicit action" {
+    let s = lookup_demo()
+    selected_hit(mut s)
+    let body = std.text.repeat("测试内容", 750)
+    body.push("验证")
+    inspected_reply(mut s, agent.Reply { status: "ok", hits: [example_hit()], content: body.clone() })
+    assert s.lookup.page == 2 && s.copy.is_empty() && s.book.session == "current"
+    let ticket = s.lookup.ticket
+    act(mut s, lookup(.Copy { ticket }))
+    assert s.copy == body && s.conversation.plan.is_none()
+    s.copy = ""
+    act(mut s, lookup(.Page { page: 1, ticket }))
+    act(mut s, lookup(.Quote { ticket, page: 2 }))
+    assert finding_text(s) && s.note.doc.text() == "保留草稿"
+    act(mut s, lookup(.Quote { ticket, page: 1 }))
+    assert s.note.doc.text().starts_with("保留草稿") && s.note.doc.text().contains("第 2/3 页") && s.note.doc.len() < 4600
+    assert s.book.session == "current" && s.book.branch == "main" && s.copy.is_empty()
+}
+
+test "read-only history can return to review without affecting approval or special drafts" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "approval", run: "r",
+        pending: .Some(agent.Call { id: "req", seal: "hold" }) })
+    act(mut s, chat(.Review { session: "s", run: "r", call: "req", seal: "hold" }))
+    act(mut s, .Typed { value: "保留草稿" })
+    act(mut s, lookup(.Open))
+    act(mut s, lookup(.Edit { value: "词" }))
+    act(mut s, lookup(.Submit))
+    selected_hit(mut s)
+    inspected_reply(mut s, agent.Reply { status: "ok", hits: [example_hit()], content: "词" })
+    let ticket = s.lookup.ticket
+    act(mut s, lookup(.Quote { ticket, page: 0 }))
+    assert finding_text(s) && s.note.doc.text() == "保留草稿"
+    act(mut s, lookup(.Close))
+    assert s.conversation.panel == "review" && s.conversation.reviewing == "hold"
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    let other = lookup_demo()
+    for name in ["answer", "integrate", "handoff", "goal", "resolve"] {
+        other.book.intent = name.clone()
+        assert !quote_warning(other, "引用").is_empty()
+    }
+}
+
+test "the keyboard shortcut enters a narrow lookup and Escape leaves the title filter in place" {
+    let s = chat_demo()
+    s.conversation.viewport = 600.0
+    s.conversation.searching = true
+    s.conversation.query = "项目名称"
+    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true, opt: true } })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert finding_text(s) && !s.nav && s.lookup.query == "项目名称"
+    assert scene.focused() == ui.key("root").child("body").child("lookup-query").child("field")
+    assert chat_request(s, 0) is .Some(q) && q.op == "search" && q.text == "项目名称"
+    scene.input(mut s, .Key { key: .Escape })
+    assert !finding_text(s) && s.conversation.query == "项目名称" && s.conversation.searching
+}

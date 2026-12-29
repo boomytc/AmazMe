@@ -1,0 +1,21 @@
+namespace agent
+
+// The client allocates an idempotency key and the service reconsiders its
+// runnable queue only for these operations. Reading never queues any work.
+pub fn mutates(op: str) -> bool {
+    match op {
+        "create" | "send" | "delegate" | "steer" | "followup" | "stop" | "retry" | "answer" | "pause" | "resume" |
+        "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
+        "fork" | "switch" | "archive" | "restore" | "take" | "undo" | "handoff" => true
+        "plan" | "cancel_task" | "unregister" | "isolate" | "integrate" => true
+        _ => false
+    }
+}
+
+test "read queries never wake workers or require a mutation id" {
+    for name in ["show", "list", "search", "locate", "timeline", "graph", "changes", "preview",
+        "artifacts", "artifact", "inspect", "verify_artifact", "status", "config"] {
+        assert !mutates(name)
+    }
+    assert mutates("resume") && mutates("pause") && mutates("integrate") && mutates("send")
+}

@@ -98,6 +98,7 @@ pub struct Session {
 
 @derive(std.Json, Eq)
 pub struct Reply {
+    pub hits: Vec<Hit> = []
     pub content: str = ""
     pub next: u64 = 0
     pub verification: str = ""

@@ -1,0 +1,217 @@
+namespace desktop
+
+/// A source always belongs to its recorded session and branch. No lookup
+/// action is a navigation command or a mutation of the service.
+priv enum LookupAction {
+    Open, Close, Back, Submit, Retry, Previous, Next
+    Edit { value: str }
+    Read { index: u64, ticket: u64 }
+    Page { page: u64, ticket: u64 }
+    Copy { ticket: u64 }
+    Quote { ticket: u64, page: u64 }
+}
+
+priv struct Lookup {
+    prior: str = ""
+    destination: str = ""
+    query: str = ""
+    submitted: str = ""
+    previous: Vec<u64> = []
+    after: u64 = 0
+    next: u64 = 0
+    matches: Vec<agent.Hit> = []
+    source: Option<agent.Hit> = .None
+    original: str = ""
+    page: u64 = 0
+    pending: Option<agent.Request> = .None
+    error: str = ""
+    ticket: u64 = 0
+}
+
+priv fn lookup(move action: LookupAction) -> Msg { .Lookup { action: move action } }
+priv fn finding_text(s: State) -> bool { s.book.chat && s.conversation.panel == "lookup" }
+
+priv fn text_retrieval(op: str) -> bool { op == "search" || op == "locate" }
+
+priv fn lookup_matches(s: State, req: agent.Request, revision: u64) -> bool {
+    finding_text(s) && s.revision == revision && s.lookup.pending is .Some(item) && item == req
+}
+
+priv fn lookup_source(h: agent.Hit) -> bool {
+    h.seq > 0 && !h.session.is_empty() && !h.branch.is_empty() && (h.role == "user" || h.role == "assistant")
+}
+
+priv fn lookup_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    s.lookup.pending = .None
+    if reply.status != "ok" { s.lookup.error = problem(reply); return }
+    if req.op == "search" {
+        if reply.more && (reply.next == 0 || (req.after > 0 && reply.next >= req.after)) {
+            s.lookup.error = "检索位置未更新，请重新查找。"
+            return
+        }
+        for item in reply.hits {
+            if !lookup_source(item) { s.lookup.error = "消息来源不完整，请重新查找。"; return }
+        }
+        s.lookup.matches = move reply.hits
+        s.lookup.next = if reply.more { reply.next } else { 0 }
+        return
+    }
+    if reply.hits.len() != 1 || reply.content.is_empty() || !(s.lookup.source is .Some(selected) &&
+        selected.session == reply.hits[0].session && selected.branch == reply.hits[0].branch &&
+        selected.seq == reply.hits[0].seq && selected.role == reply.hits[0].role) {
+        s.lookup.error = "原消息已变化或不可用，请返回结果重查。"
+        return
+    }
+    s.lookup.source = .Some(reply.hits[0].clone())
+    let pos = std.text.find_from(std.text.ascii_lower_str(reply.content), std.text.ascii_lower_str(s.lookup.submitted), 0) ?? 0
+    s.lookup.page = pos / RESULT_PAGE_BYTES
+    s.lookup.original = move reply.content
+}
+
+priv fn refresh_lookup(mut s: State) {
+    s.revision += 1
+    s.lookup.ticket = s.revision
+    s.lookup.pending = .None
+    s.lookup.error = ""
+}
+
+priv fn search_page(mut s: State) {
+    refresh_lookup(mut s)
+    s.lookup.matches.clear()
+    s.lookup.next = 0
+    s.lookup.pending = .Some(agent.Request { op: "search", text: s.lookup.submitted.clone(), after: s.lookup.after })
+}
+
+priv fn submit_lookup(mut s: State) {
+    let q = s.lookup.query.trim()
+    if q.is_empty() || q.len() > 256 { return }
+    s.lookup.submitted = move q
+    s.lookup.previous.clear()
+    s.lookup.after = 0
+    search_page(mut s)
+}
+
+priv fn read_original(mut s: State) {
+    let .Some(item) = s.lookup.source else { return }
+    let q = agent.Request { op: "locate", session: item.session.clone(), branch: item.branch.clone(), at: item.seq }
+    refresh_lookup(mut s)
+    s.lookup.original = ""
+    s.lookup.page = 0
+    s.lookup.pending = .Some(move q)
+}
+
+priv fn leave_lookup(mut s: State, quote: bool) {
+    let prior = s.lookup.prior.clone()
+    s.lookup = Lookup {}
+    s.conversation.panel = if quote { "" } else { prior.clone() }
+    if prior == "review" && !(s.conversation.view is .Some(c) && c.pending is .Some(p) && current_review(s, c, p)) {
+        s.conversation.panel = ""
+    }
+    s.focus_on_open = s.conversation.panel.is_empty()
+    s.conversation.search_focused = false
+    s.revision += 1
+}
+
+priv fn lookup_role(h: agent.Hit) -> str { if h.role == "user" { "你" } else { "AmazMe" } }
+
+priv fn lookup_title(h: agent.Hit) -> str { if h.title.is_empty() { h.session.clone() } else { std.text.replace(h.title, "\n", " ") } }
+
+priv fn citation(l: Lookup, h: agent.Hit) -> str {
+    let count = pages(l.original)
+    let page = if count == 1 { "" } else { "  ·  第 ${l.page + 1}/$count 页" }
+    let source = "引用 ${std.json.encode(lookup_title(h))}  ·  ${lookup_role(h)}  ·  ${h.session}/${h.branch}  #${h.seq}$page"
+    let raw = page_text(l.original, l.page)
+    let lines = std.text.replace(raw, "\n", "\n> ")
+    "\n\n$source\n> $lines\n"
+}
+
+priv fn quote_warning(s: State, value: str) -> str {
+    if s.book.folder.is_empty() { return "请先打开目标项目" }
+    if s.lookup.destination != draft_key(s.book) || s.book.intent != "send" || s.lookup.prior == "review" ||
+        s.conversation.stale || blocked(s) || composing(s.note) { return "请返回普通对话后引用" }
+    if !s.book.session.is_empty() && !(s.conversation.view is .Some(c) && c.id == s.book.session && c.branch == s.book.branch &&
+        !c.readonly && !c.archived && !agent.active(c) && c.phase != "unknown") { return "当前会话暂不可引用" }
+    let text = s.note.doc.text().trim()
+    if text.starts_with("/skill:") || text.starts_with("/prompt:") { return "请先退出指令草稿" }
+    if s.note.doc.len() + value.len() > PROMPT_BYTES { return "草稿过长" }
+    ""
+}
+
+priv fn lookup_action(mut s: State, action: LookupAction, mut cmds: ui.Cmds<Msg>) {
+    if !s.book.chat { return }
+    let input = ui.key("root").child("body").child("lookup-query").child("field")
+    if action is .Open {
+        if composing(s.note) || blocked(s) { return }
+        s.nav = false
+        s.focus_on_open = false
+        s.note.focused = false
+        s.paste = false
+        s.conversation.focus_search = false
+        if !finding_text(s) {
+            s.lookup = Lookup { prior: s.conversation.panel.clone(), destination: draft_key(s.book), query: s.conversation.query.clone() }
+            s.conversation.panel = "lookup"
+            submit_lookup(mut s)
+        } else if s.lookup.source.is_some() {
+            refresh_lookup(mut s)
+            s.lookup.source = .None
+            s.lookup.original = ""
+        }
+        cmds.focus(input)
+        return
+    }
+    if !finding_text(s) { return }
+    match action {
+        .Close => leave_lookup(mut s, false)
+        .Back => {
+            if s.lookup.source.is_none() { leave_lookup(mut s, false); return }
+            refresh_lookup(mut s)
+            s.lookup.source = .None
+            s.lookup.original = ""
+            cmds.focus(input)
+        }
+        .Edit { value } => if s.lookup.source.is_none() && s.lookup.query != value {
+            refresh_lookup(mut s)
+            s.lookup.query = value.clone()
+            s.lookup.submitted = ""
+            s.lookup.matches.clear()
+            s.lookup.previous.clear()
+            s.lookup.next = 0
+        }
+        .Submit => if s.lookup.source.is_none() { submit_lookup(mut s) }
+        .Retry => if s.lookup.source.is_some() { read_original(mut s) }
+            else if !s.lookup.submitted.is_empty() { search_page(mut s) }
+        .Previous => if s.lookup.pending.is_none() && !s.lookup.previous.is_empty() && s.lookup.source.is_none() {
+            s.lookup.after = s.lookup.previous.pop() ?? 0
+            search_page(mut s)
+        }
+        .Next => if s.lookup.pending.is_none() && s.lookup.next != 0 && s.lookup.source.is_none() {
+            let at = s.lookup.after
+            s.lookup.previous.push(at)
+            s.lookup.after = s.lookup.next
+            search_page(mut s)
+        }
+        .Read { index, ticket } => if ticket == s.lookup.ticket && s.lookup.source.is_none() && index < s.lookup.matches.len() {
+            s.lookup.source = .Some(s.lookup.matches[index].clone())
+            read_original(mut s)
+        }
+        .Page { page, ticket } => if ticket == s.lookup.ticket && page < pages(s.lookup.original) { s.lookup.page = page }
+        .Copy { ticket } => if ticket == s.lookup.ticket && !s.lookup.original.is_empty() {
+            s.copy = s.lookup.original.clone()
+            s.cut = false
+        }
+        .Quote { ticket, page } => {
+            if ticket != s.lookup.ticket || page != s.lookup.page || s.lookup.original.is_empty() { return }
+            let .Some(source) = s.lookup.source else { return }
+            let body = citation(s.lookup, source)
+            if !quote_warning(s, body).is_empty() { return }
+            let start = s.note.doc.len()
+            apply_edit(mut s.note, .Replace { selection: cursor(start), text: move body })
+            if s.note.doc.len() <= start { return }
+            s.note.selected = cursor(start)
+            remember(mut s)
+            leave_lookup(mut s, true)
+            cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+        }
+        .Open => {}
+    }
+}

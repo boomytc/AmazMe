@@ -301,6 +301,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         if !compact || !s.nav {
             v.col("body", ui.Box { h: .Fill, gap: if v.height() < 640.0 { 10.0 } else { 16.0 }, pad: ui.Insets { left: pad, right: pad, top: TITLE_INSET, bottom: 20.0 } }) { mut v =>
                 toolbar(s, mut v, t, compact)
+                if finding_text(s) { lookup_panel(s, mut v, t); return }
                 if s.book.chat { conversation(s, mut v, t) }
                 else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
                 else { welcome(s, mut v, t) }
@@ -314,6 +315,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'n' }, cmd, .New)
     v.key(.Char { ch: 'r' }, cmd, if inspecting(s) { browse(.Refresh) } else { .Refresh })
     if s.book.chat {
+        v.key(.Char { ch: 'f' }, ui.Mods { cmd: true, opt: true }, lookup(.Open))
         if can_post(s) { v.key(.Enter, cmd, .Start) }
         if s.conversation.view.is_some() {
             v.key(.Char { ch: 'b' }, cmd, chat(.Panel { name: "branches" }))

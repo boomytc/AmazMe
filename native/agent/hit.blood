@@ -1,0 +1,14 @@
+namespace agent
+
+/// The tuple (session, branch, seq) names one committed message at its
+/// source. Title is display text, not an identifier.
+@derive(std.Json, Eq)
+pub struct Hit {
+    pub session: str = ""
+    pub branch: str = ""
+    pub seq: u64 = 0
+    pub title: str = ""
+    pub role: str = ""
+    pub snippet: str = ""
+    pub archived: bool = false
+}

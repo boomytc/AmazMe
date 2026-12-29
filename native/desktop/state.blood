@@ -38,6 +38,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    Lookup { action: LookupAction }
     Keychain { action: KeyAction }
     Navigate { item: Destination }
     Detach { key: str, generation: u64 }
@@ -57,6 +58,7 @@ priv struct State {
     book: Book
     conversation: Conversation = Conversation {}
     navigation: Navigation = Navigation {}
+    lookup: Lookup = Lookup {}
     inspector: Inspector = Inspector {}
     note: Editor
     width: f32 = 1120.0
@@ -330,9 +332,11 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if settings_gate(mut s, msg) { return }
+    if finding_text(s) && (msg is .Focus | .Typed { .. } | .Compose { .. } | .Position { .. } | .Edit { .. } | .Return { .. } | .Start) { return }
     let rev = s.note.doc.rev()
     let planned = s.conversation.plan.is_some()
     match msg {
+        .Lookup { action } => lookup_action(mut s, action, mut cmds)
         .Keychain { action } => key_action(mut s, action)
         .Navigate { item } => point_to(mut s, item, mut cmds)
         .Detach { key, generation } => detach(mut s, key, generation)
@@ -353,7 +357,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.conversation.focus_search && s.book.chat && s.conversation.searching {
                 cmds.focus(ui.key("root").child("nav").child("search").child("query"))
                 s.conversation.focus_search = false
-            } else if s.focus_on_open && !s.book.folder.is_empty() && !s.nav && !inspecting(s) && !showing_trail(s) && !showing_graph(s) {
+            } else if s.focus_on_open && !finding_text(s) && !s.book.folder.is_empty() && !s.nav && !inspecting(s) && !showing_trail(s) && !showing_graph(s) {
                 s.focus_on_open = false
                 s.note.focused = true
                 cmds.focus(ui.key("root").child("body").child("composer").child("note"))

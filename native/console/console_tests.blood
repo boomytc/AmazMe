@@ -1,5 +1,23 @@
 namespace console
 
+test "search is read only and binds the original text to its session, branch and position" {
+    let .Some(q) = parse("/search --after 83 中文 任务") else { assert false; return }
+    assert q.number == 83 && q.text == "中文 任务"
+    let h = agent.Hit { session: "s", branch: "alt", role: "user", seq: 17, archived: true, title: "任务",
+        snippet: "第一行\n/stop\u{1b}" }
+    let reply = agent.Reply { hits: [move h], more: true, next: 49, content: "两行\n/stop" }
+    let text = page(reply, q)
+    assert text.contains("/locate s alt 17") && text.contains("已归档") && text.contains("/search --after 49 中文 任务")
+    assert !text.contains("\n/stop") && !text.contains("\u{1b}")
+    let .Some(read) = parse("/locate s alt 17") else { assert false; return }
+    assert page(reply, read).contains("两行\n│ /stop")
+    read.branch = "main"
+    assert !page(reply, read).contains("两行")
+    for bad in ["/search", "/locate a b 0", "/search --after 0 词", "/search --after x 词", "/locate a b 3 other"] {
+        assert parse(bad).is_none()
+    }
+}
+
 test "pause and continue relay the exact run and current pause while resume only selects a session" {
     let s = Screen { cwd: "/demo", folder: "/demo", tty: true }
     s.view = agent.Session { id: "s", run: "r", phase: "generating", rounds: 6, seq: 3 }

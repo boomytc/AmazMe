@@ -6,6 +6,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         if s.dirty || s.save_error { return .None }
         return .Some(p.request.clone())
     }
+    if finding_text(s) && s.lookup.pending is .Some(query) { return .Some(query.clone()) }
     if showing_trail(s) && s.conversation.trail.pending {
         return .Some(agent.Request { op: "timeline", session: s.book.session.clone(), after: s.conversation.trail.after })
     }
@@ -167,10 +168,12 @@ priv fn install_chat(mut s: State, move reply: agent.Reply) {
 priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
     s.busy = false
     if !s.book.chat { return }
+    let finding = text_retrieval(req.op)
+    if finding && !lookup_matches(s, req, revision) { return }
     reachability(mut s, reply.status)
     let workspace_request = req.op == "inspect" || req.op == "changes" || req.op == "preview" ||
         req.op == "resources" || req.op == "expand" || delivery_op(req.op)
-    if reply.status == "offline" || reply.status == "version" || (reply.status == "error" && !workspace_request && req.op != "timeline") {
+    if reply.status == "offline" || reply.status == "version" || (reply.status == "error" && !finding && !workspace_request && req.op != "timeline") {
         s.online = false
         s.connection = problem(reply)
         s.backoff = now + 2_500_000_000
@@ -179,6 +182,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     s.online = true
     s.connection = ""
     s.backoff = 0
+    if finding { lookup_received(mut s, req, move reply); return }
     if req.op == "timeline" { trail_update(mut s, req, revision, move reply); return }
     if req.op == "graph" { graph_received(mut s, req, revision, move reply, now); return }
     if workspace_request { inspected(mut s, req, revision, move reply); return }
