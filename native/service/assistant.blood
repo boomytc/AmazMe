@@ -85,8 +85,9 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     let root = if req.op == "create" { project.authorize(req.folder, a.home) } else { "" }
     let reply = agentdb.request(mut a.db, req, wall(), root, expansion)?
     // Only a committed command can have created or invalidated runnable
-    // work. Pausing must let the in-flight attempt return normally.
-    if agent.mutates(req.op) && req.op != "pause" && reply.status == "ok" {
+    // work. Pausing or taking back a queued input leaves any in-flight
+    // attempt, pending approval and scheduling decision intact.
+    if agent.mutates(req.op) && req.op != "pause" && req.op != "withdraw" && reply.status == "ok" {
         a.check = true
         a.wake = true
     }

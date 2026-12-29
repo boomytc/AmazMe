@@ -1,0 +1,50 @@
+namespace agentcore
+
+test "a legacy queue gets stable names before identical inputs move or new inputs arrive" {
+    let old = """
+        {"view":{"id":"s","seq":8,"run":"r","phase":"generating","rounds":4,"queued":3},"steer":["a"],"follow":["a","a"]}
+        """
+    let s = std.json.decode<State>(old)?
+    assert restore_inputs(mut s)
+    let reply = input_queue(s)
+    assert reply.entries.len() == 3 && reply.entries[1].path == "prior.followup.0"
+    let last = reply.entries[2]
+    assert !identifier(last.path)
+    let r = agent.withdraw(s.view, reply.entries[1])
+    r.id = "one"
+    let out = Vec.new<agent.Message>()
+    assert decide(mut s, r, "", 9, mut out) == "ok"
+    let add = agent.Request { op: "followup", session: "s", expected: "r", id: "two", text: "a" }
+    assert decide(mut s, add, "", 10, mut out) == "ok"
+    let reopened = std.json.decode<State>(std.json.encode(s))?
+    assert restore_inputs(mut reopened)
+    let items = input_queue(reopened)
+    assert items.entries.len() == 3 && items.entries[1] == last && items.entries[2].path == "two"
+    r.id = "late"
+    assert decide(mut reopened, r, "", 11, mut out) == "conflict"
+    assert reopened == s && out.is_empty()
+    reopened.steer_ids[0] = "two"
+    assert !valid_inputs(reopened)
+}
+
+test "an invalid count, paused run or incompatible operation never offers a withdrawal" {
+    let v = agent.Session { id: "s", run: "r", phase: "approval", rounds: 12, queued: 1 }
+    assert agent.can_withdraw(v)
+    for phase in ["unknown", "stopped", "paused", "done", "failed", "idle"] {
+        let p = v.clone()
+        p.phase = phase.clone()
+        assert !agent.can_withdraw(p)
+    }
+    v.readonly = true
+    assert !agent.can_withdraw(v)
+    v.readonly = false
+    v.pause_id = "held"
+    assert !agent.can_withdraw(v)
+    v.pause_id = ""
+    v.queued = agent.QUEUE_LIMIT
+    assert agent.can_withdraw(v)
+    v.drafts.push("full")
+    assert !agent.can_withdraw(v)
+    v.queued += 1
+    assert !agent.can_withdraw(v)
+}

@@ -1,0 +1,189 @@
+namespace agentdb
+
+priv fn queued_input(lane: str, id: str, value: str) -> agent.Request {
+    agent.Request { op: lane.clone(), session: "s", expected: "r", branch: "main", id: id.clone(), text: value.clone() }
+}
+
+priv fn queue_read() -> agent.Request {
+    agent.Request { op: "queue", session: "s", branch: "main", expected: "r" }
+}
+
+priv fn recall(item: str, id: str, lane: str = "followup") -> agent.Request {
+    let req = agent.withdraw(agent.Session { id: "s", run: "r" }, agent.Inspection { kind: lane.clone(), path: item.clone() })
+    req.id = id.clone()
+    move req
+}
+
+test "queue snapshots, streaming callbacks and duplicate text do not change withdrawal targets" {
+    provide { std.sys.MemFs } {
+        let d = open("/queue.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "begin")?
+        let work = take(mut d, "model")?
+        for id in ["first", "second"] {
+            assert request(mut d, queued_input("followup", id, "同一条消息"), 4)?.status == "ok"
+        }
+        let steering = queued_input("steer", "third", "插话内容")
+        assert request(mut d, steering, 5)?.status == "ok"
+        let q = request(mut d, queue_read(), 6)?
+        assert q.status == "ok" && q.entries.len() == 3 && q.run == "r" && q.branches == ["main"]
+        assert q.entries[0].path == "third" && q.entries[0].kind == "steer" && q.entries[0].text == steering.text
+        assert q.entries[1].kind == "followup" && q.entries[1].path == "first" && q.entries[2].path == "second"
+        assert q.entries[1].text == q.entries[2].text && q.view.is_none() && q.messages.is_empty()
+        for op in ["list", "show", "timeline"] {
+            let r = request(mut d, agent.Request { op: op.clone(), session: "s" }, 7)?
+            let encoded = std.json.encode(r)
+            assert r.status == "ok" && !encoded.contains("同一条消息") && !encoded.contains("插话内容")
+        }
+        let stale = queue_read()
+        stale.branch = "another"
+        assert request(mut d, stale, 7)?.status == "conflict"
+        stale = queue_read()
+        stale.expected = "old"
+        assert request(mut d, stale, 7)?.status == "conflict"
+        let wrong = recall("first", "bad")
+        wrong.branch = ""
+        assert request(mut d, wrong, 8)?.status == "conflict"
+        wrong.branch = "main"
+        wrong.expected = "other-run"
+        assert request(mut d, wrong, 8)?.status == "conflict"
+        wrong.expected = "r"
+        wrong.text = "injected"
+        assert request(mut d, wrong, 8)?.status == "invalid"
+        assert request(mut d, recall("first", "bad", "steer"), 8)?.status == "conflict"
+        assert request(mut d, queue_read(), 9)? == q && partial(mut d, work, "partial", 10)?
+        let a = recall("first", "withdraw-1")
+        let r = request(mut d, a, 11)?
+        assert r.status == "ok" && r.seq > q.seq && request(mut d, a, 12)? == r
+        assert request(mut d, recall("first", "race"), 13)?.status == "conflict"
+        assert request(mut d, recall("second", "withdraw-1"), 13)?.status == "conflict"
+        assert request(mut d, recall("third", "withdraw-2", "steer"), 14)?.status == "ok"
+        let now = show_one(mut d, "s")?
+        assert now.queued == 1 && now.drafts == ["同一条消息", "插话内容"] && now.preview == "partial"
+        assert active(mut d, work)? && claim(mut d, 15)?.is_none()
+        assert complete(mut d, work, answer("partial done"), 16)?
+        assert request(mut d, recall("second", "late"), 17)?.status == "conflict"
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 3 && next.messages[2].text == "同一条消息"
+        assert complete(mut d, next, answer("done"), 18)?
+        assert show_one(mut d, "s")?.drafts == now.drafts
+    }
+}
+
+test "taking back one input survives reopen and leaves approvals and a running write intact" {
+    provide { std.sys.MemFs } {
+        let ack = agent.Reply {}
+        let item = recall("a", "w-a")
+        let permit = agent.Request {}
+        {
+            let d = open("/withdraw.db")?
+            defer close(move d)
+            prepare_write(mut d, "s")?
+            permit = permission(mut d, "s", "approve")?
+            for id in ["a", "b"] {
+                assert request(mut d, queued_input("followup", id, "稍后处理"), 7)?.status == "ok"
+            }
+            ack = request(mut d, item, 8)?
+            assert ack.status == "ok" && permission(mut d, "s", "approve")? == permit
+            assert claim(mut d, 9)?.is_none()
+        }
+        {
+            let d = open("/withdraw.db", 10)?
+            defer close(move d)
+            let remaining = request(mut d, queue_read(), 11)?
+            assert remaining.entries.len() == 1 && remaining.entries[0].path == "b"
+            assert request(mut d, item, 12)? == ack
+            assert request(mut d, recall("a", "again-a"), 13)?.status == "conflict"
+            assert request(mut d, permit, 14)?.status == "ok"
+            let work = take(mut d, "tool")?
+            assert request(mut d, recall("b", "w-b"), 16)?.status == "ok"
+            assert active(mut d, work)? && claim(mut d, 17)?.is_none()
+            assert complete(mut d, work, publication(fixture_new()), 18)?
+            assert !complete(mut d, work, publication(fixture_new()), 19)?
+            let next = take(mut d, "model")?
+            assert next.messages.len() == 3 && next.messages[2].text == "written"
+            assert complete(mut d, next, answer("done"), 20)?
+        }
+        let d = open("/withdraw.db", 21)?
+        defer close(move d)
+        let final = show_one(mut d, "s")?
+        assert final.phase == "done" && final.queued == 0 && final.drafts == ["稍后处理", "稍后处理"]
+        assert request(mut d, item, 22)? == ack && changes(mut d)?.changes.len() == 1 && claim(mut d, 23)?.is_none()
+        let list = request(mut d, agent.Request { op: "list" }, 24)?
+        assert list.sessions[0].drafts.is_empty() && !std.json.encode(list).contains("稍后处理")
+        let take_back = agent.Request { op: "take", id: "copy", session: "s", at: 0, text: "稍后处理" }
+        assert request(mut d, take_back, 25)?.status == "ok" && show_one(mut d, "s")?.drafts.len() == 1
+    }
+}
+
+test "the combined capacity is unchanged by withdrawal, pause and stop" {
+    provide { std.sys.MemFs } {
+        let d = open("/limit.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "begin")?
+        for n in 0..agent.QUEUE_LIMIT {
+            assert request(mut d, queued_input("followup", "msg-$n", "body-$n"), 3)?.status == "ok"
+        }
+        assert request(mut d, recall("msg-0", "one"), 4)?.status == "ok"
+        assert request(mut d, queued_input("followup", "extra", "overflow"), 5)?.status == "invalid"
+        assert request(mut d, pause_request(), 6)?.status == "ok"
+        assert request(mut d, recall("msg-1", "pause-race"), 7)?.status == "conflict"
+        assert request(mut d, stopped_request(), 8)?.status == "ok"
+        assert request(mut d, recall("msg-1", "stop-race"), 9)?.status == "conflict"
+        let final = show_one(mut d, "s")?
+        assert final.drafts.len() == agent.QUEUE_LIMIT && final.queued == 0
+        for n in 0..final.drafts.len() { assert final.drafts[n] == "body-$n" }
+        assert claim(mut d, 10)?.is_none()
+    }
+}
+
+test "a consumed steer cannot bring a superseded approval back" {
+    provide { std.sys.MemFs } {
+        let d = open("/superseded.db")?
+        defer close(move d)
+        prepare_write(mut d, "s")?
+        let grant = permission(mut d, "s", "approve")?
+        assert request(mut d, queued_input("steer", "correction", "先不要写"), 7)?.status == "ok"
+        assert request(mut d, recall("correction", "late", "steer"), 8)?.status == "conflict"
+        assert request(mut d, grant, 9)?.status == "conflict"
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 4 && next.messages[3].text == "先不要写"
+        assert changes(mut d)?.changes.is_empty()
+    }
+}
+
+test "taking back follow-up text never answers a question, and interruption returns the rest" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/question-queue.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let _ = send(mut d, "s", "r", "begin")?
+            let model = take(mut d, "model")?
+            assert complete(mut d, model, asking("which"), 5)?
+            let question = show_one(mut d, "s")?.question
+            assert question.is_some()
+            assert request(mut d, queued_input("followup", "note", "不作回答"), 6)?.status == "ok"
+            assert request(mut d, recall("note", "withdraw-note"), 7)?.status == "ok"
+            let after = show_one(mut d, "s")?
+            assert after.phase == "question" && after.question == question && after.drafts == ["不作回答"]
+            assert claim(mut d, 8)?.is_none()
+        }
+        {
+            let d = open("/lost-command.db")?
+            defer close(move d)
+            let work = prepared_operation(mut d, "s", "bash")?
+            assert request(mut d, queued_input("followup", "a", "one"), 9)?.status == "ok"
+            assert request(mut d, queued_input("followup", "b", "two"), 10)?.status == "ok"
+            assert request(mut d, recall("b", "w-b"), 11)?.status == "ok" && active(mut d, work)?
+        }
+        let d = open("/lost-command.db", 12)?
+        defer close(move d)
+        let after = show_one(mut d, "s")?
+        assert after.phase == "unknown" && after.drafts == ["two", "one"] && after.queued == 0
+        assert request(mut d, recall("a", "w-a"), 13)?.status == "conflict"
+        assert show_one(mut d, "s")? == after && claim(mut d, 14)?.is_none()
+    }
+}

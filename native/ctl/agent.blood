@@ -32,6 +32,8 @@ priv const AGENT_HELP: str = """
       ctl agent graph SID [RUN]
       ctl agent cancel_task SID RUN KEY
       ctl agent steer|followup SID RUN TEXT
+      ctl agent queue SID [--branch NAME] [--run RUN]
+      ctl agent withdraw SID RUN steer|followup ITEM --branch NAME [--id KEY]
       ctl agent answer SID RUN CALL TEXT
       ctl agent pause SID RUN [--id PAUSE_ID]
       ctl agent resume SID RUN PAUSE_ID [TEXT] [--id KEY]
@@ -81,8 +83,8 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
             "--branch" if r.op == "compact" || r.op == "goal" || r.op == "delegate" || r.op == "rename" ||
                 r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "revise" || r.op == "plan" ||
                 r.op == "artifacts" || r.op == "unregister" || r.op == "isolate" || r.op == "integrate" ||
-                r.op == "pause" || r.op == "resume" || r.op == "reviews" => r.branch = value.clone()
-            "--run" if r.op == "reviews" => r.expected = value.clone()
+                r.op == "queue" || r.op == "withdraw" || r.op == "pause" || r.op == "resume" || r.op == "reviews" => r.branch = value.clone()
+            "--run" if r.op == "reviews" || r.op == "queue" => r.expected = value.clone()
             "--change" if r.op == "artifacts" => {
                 let .Some(n) = natural(value) else { return false }
                 if n == 0 || n > std.i64.MAX.to_u64() { return false }
@@ -141,7 +143,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         "search" => 2u64
         "locate" => 4u64
         "create" | "show" | "watch" | "archive" | "restore" | "changes" | "timeline" | "resources" => 2u64
-        "artifacts" | "isolate" | "reviews" => 2u64
+        "artifacts" | "isolate" | "reviews" | "queue" => 2u64
         "review" => 3u64
         "verify_review" => 4u64
         "artifact" | "verify_artifact" | "unregister" => 3u64
@@ -150,7 +152,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         "cancel_task" | "integrate" => 4u64
         "send" | "goal" | "compact" | "delegate" | "rename" | "fork" | "switch" | "stop" | "retry" => 3u64
         "steer" | "followup" | "approve" | "deny" | "resolve" | "take" | "handoff" => 4u64
-        "answer" | "revise" => 5u64
+        "answer" | "revise" | "withdraw" => 5u64
         "pause" => 3u64
         "resume" => if args.len >= 5 && !args[4].starts_with("--") { 5u64 } else { 4u64 }
         _ => return .None
@@ -181,7 +183,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
                 r.at = seq
             }
             "stop" | "retry" | "steer" | "followup" | "approve" | "deny" | "resolve" | "answer" => r.expected = args[2].clone()
-            "graph" | "cancel_task" | "integrate" | "pause" | "resume" => r.expected = args[2].clone()
+            "graph" | "cancel_task" | "integrate" | "pause" | "resume" | "withdraw" => r.expected = args[2].clone()
             "take" => {
                 let .Some(index) = natural(args[2]) else { return .None }
                 r.at = index
@@ -189,7 +191,11 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
             _ => r.text = args[2].clone()
         }
     }
-    if r.op == "revise" {
+    if r.op == "withdraw" {
+        if !(args[3] == "steer" || args[3] == "followup") || args[4].is_empty() { return .None }
+        r.title = args[3].clone()
+        r.call = args[4].clone()
+    } else if r.op == "revise" {
         if !agent.revision_path(r.title) || args[3].len() != 64 || !std.enc.is_lower_hex(args[3]) ||
             !agent.revision_text(args[4]) { return .None }
         r.expected = args[3].clone()
@@ -215,7 +221,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
             _ => r.call = args[3].clone()
         }
     }
-    if !options(mut r, args[n..args.len]) || (r.op == "revise" && r.branch.is_empty()) { return .None }
+    if !options(mut r, args[n..args.len]) || ((r.op == "revise" || r.op == "withdraw") && r.branch.is_empty()) { return .None }
     .Some(move r)
 }
 

@@ -1,0 +1,16 @@
+namespace ctl
+
+test "withdraw requires the active branch, run, lane and stable item, never a queue index" {
+    let read = parse_agent(["queue", "s", "--run", "r", "--branch", "dev"])
+    assert read is .Some(q) && !writes(q.op) && q.session == "s" && q.expected == "r" && q.branch == "dev"
+    assert parse_agent(["queue", "s"]).is_some()
+    assert parse_agent(["queue", "s", "--id", "x"]).is_none()
+    let command = parse_agent(["withdraw", "s", "r", "followup", "follow-1", "--branch", "dev", "--id", "w"])
+    assert command is .Some(r) && writes(r.op) && r.call == "follow-1" && r.title == "followup" && r.expected == "r" &&
+        r.branch == "dev" && r.id == "w" && r.text.is_empty()
+    assert parse_agent(["withdraw", "s", "r", "steer", "prior.steer.0", "--branch", "dev"]).is_some()
+    assert parse_agent(["withdraw", "s", "r", "followup", "id"]).is_none()
+    assert parse_agent(["withdraw", "s", "r", "other", "id", "--branch", "dev"]).is_none()
+    assert parse_agent(["withdraw", "s", "r", "steer", "", "--branch", "dev"]).is_none()
+    assert parse_agent(["withdraw", "s", "r", "steer", "id", "--branch", "dev", "--run", "next"]).is_none()
+}

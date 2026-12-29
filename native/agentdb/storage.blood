@@ -104,6 +104,7 @@ priv fn load(mut db: bsqlite.Database, sid: str) -> agentcore.State needs { std.
     let state = decode<agentcore.State>(cell(rows, 0, 1)?)?
     if state.view.id != sid || state.view.seq != integer(rows, 0, 0)? || state.view.seq == 0 ||
         state.cursor > state.calls.len() || (state.next == "verify" && state.verify_index >= state.verify_files.len()) { fail .Corrupt }
+    if !agentcore.restore_inputs(mut state) { fail .Corrupt }
     move state
 }
 
@@ -111,7 +112,7 @@ priv fn persist(mut db: bsqlite.Database, before: u64, state: agentcore.State, k
     link: EventLink = EventLink {})
     needs { std.sys.Fs } fails { bsqlite.Error } {
     let v = state.view
-    if v.seq <= before || !agentcore.valid_pause(state) { fail .Corrupt }
+    if v.seq <= before || !agentcore.valid_pause(state) || !agentcore.valid_inputs(state) { fail .Corrupt }
     if before == 0 {
         let _ = db.exec_params("INSERT INTO sessions VALUES(?,?,?,?,?)",
             [text(v.id),num(v.seq),num(v.updated),bsqlite.OwnedVal.bool(v.archived),text(encoded_state(state))])?

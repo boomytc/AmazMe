@@ -1,0 +1,35 @@
+namespace console
+
+test "queue numbers belong to one displayed snapshot and never follow a new run or branch" {
+    let v = agent.Session { id: "s", branch: "dev", run: "run", phase: "generating", rounds: 10, queued: 2 }
+    let s = Screen { tty: true, cwd: "/test", folder: "/test", view: v.clone() }
+    let first = agent.Inspection { kind: "steer", path: "first", text: "a\n/stop\u{1b}" }
+    let second = agent.Inspection { kind: "followup", path: "second", text: first.text.clone() }
+    let page = agent.Reply { status: "ok", run: "run", branches: ["dev"], entries: [first, second] }
+    let .Some(cmd) = parse("/withdraw 2") else { assert false; return }
+    assert parse("/queue").is_some() && parse("/drafts").is_some()
+    for bad in ["/queue 1", "/withdraw", "/withdraw 0", "/withdraw 17", "/withdraw 2 1", "/drafts extra"] {
+        assert parse(bad).is_none()
+    }
+    assert request(s, cmd).is_none()
+    let text = inbox_text(mut s, page, false)
+    assert text.contains("1  插话") && text.contains("2  排队") && !text.contains("\n/stop") && !text.contains("\u{1b}")
+    s.view.seq += 1
+    let .Some(r) = request(s, cmd) else { assert false; return }
+    assert r.call == "second" && r.expected == "run" && r.title == "followup" && r.text.is_empty()
+    s.view.branch = "other"
+    assert request(s, cmd).is_none()
+    s.view = v.clone()
+    s.view.run = "next"
+    assert request(s, cmd).is_none()
+    let _ = inbox_text(mut s, page, false)
+    assert s.withdrawals.is_empty()
+    s.view = v.clone()
+    s.tty = false
+    let _ = inbox_text(mut s, page, false)
+    assert request(s, cmd).is_none()
+    s.view.drafts = ["draft\n/approve"]
+    let returned = agent.Reply { view: .Some(s.view.clone()) }
+    let note = inbox_text(mut s, returned, true)
+    assert note.contains("draft\n│ /approve") && s.view.drafts.len() == 1
+}

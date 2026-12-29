@@ -17,6 +17,9 @@ pub struct State {
     pub seen: Vec<str> = []
     pub steer: Vec<str> = []
     pub follow: Vec<str> = []
+    // Keep the stored message layout readable across existing databases.
+    pub steer_ids: Vec<str> = []
+    pub follow_ids: Vec<str> = []
     pub objective: str = ""
     pub task_start: u64 = 0
     pub receipts: Vec<Proof> = []
@@ -91,6 +94,8 @@ priv fn release_inputs(mut s: State) {
     for input in s.follow { s.view.drafts.push(input.clone()) }
     s.steer.clear()
     s.follow.clear()
+    s.steer_ids.clear()
+    s.follow_ids.clear()
     s.view.queued = 0
 }
 
@@ -146,6 +151,7 @@ priv fn remaining(v: agent.Session) -> u64 {
 pub fn flush_steering(mut s: State, mut out: Vec<agent.Message>) {
     if s.steer.is_empty() { return }
     invalidate(mut s)
+    s.steer_ids.clear()
     let inputs = std.mem.take(mut s.steer)
     for text in inputs {
         s.objective.push("\n$text")
@@ -197,6 +203,7 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
     flush_steering(mut s, mut out)
     if place_follow {
         if !s.follow.is_empty() { invalidate(mut s) }
+        s.follow_ids.clear()
         let follow = std.mem.take(mut s.follow)
         for text in follow {
             s.objective.push("\n$text")
@@ -340,11 +347,14 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             let result = respond(mut s, req, mut out)
             if result != "ok" { return result }
         }
+        "withdraw" => {
+            let status = return_input(mut s, req)
+            if status != "ok" { return status }
+        }
         "steer" | "followup" => {
             if !agent.active(s.view) || req.expected != s.view.run { return "conflict" }
-            if req.text.trim().is_empty() || s.view.queued + s.view.drafts.len() >= 16 { return "invalid" }
-            if req.op == "steer" { s.steer.push(req.text.clone()) } else { s.follow.push(req.text.clone()) }
-            s.view.queued += 1
+            if req.text.trim().is_empty() || s.view.queued + s.view.drafts.len() >= agent.QUEUE_LIMIT { return "invalid" }
+            enqueue(mut s, req)
             // A correction can supersede an action before it starts. Never
             // dispatch an old preview while a new instruction waits unseen.
             if req.op == "steer" && (s.view.phase == "approval" || s.view.phase == "question" ||

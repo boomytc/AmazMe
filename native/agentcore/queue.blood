@@ -1,0 +1,79 @@
+namespace agentcore
+
+/// Old session documents stored only the two arrays of text. Dots cannot
+/// occur in a request ID, so a legacy item cannot collide with a new one.
+/// Generate once before the first mutation and retain the original IDs
+/// across withdrawals even when neighboring items have identical text.
+pub fn restore_inputs(mut s: State) -> bool {
+    if s.view.queued > agent.QUEUE_LIMIT || s.view.queued != s.steer.len() + s.follow.len() { return false }
+    if s.steer_ids.is_empty() && s.follow_ids.is_empty() {
+        for i in 0..s.steer.len() { s.steer_ids.push("prior.steer.$i") }
+        for i in 0..s.follow.len() { s.follow_ids.push("prior.followup.$i") }
+    }
+    valid_inputs(s)
+}
+
+pub fn valid_inputs(s: State) -> bool {
+    if s.view.queued > agent.QUEUE_LIMIT || s.view.drafts.len() > agent.QUEUE_LIMIT - s.view.queued ||
+        s.view.queued != s.steer.len() + s.follow.len() || s.steer.len() != s.steer_ids.len() ||
+        s.follow.len() != s.follow_ids.len() { return false }
+    if s.view.queued == 0 { return true }
+    let ids = Set.new<str>()
+    for id in s.steer_ids {
+        if (!identifier(id) && !id.starts_with("prior.steer.")) || !ids.insert(id.clone()) { return false }
+    }
+    for id in s.follow_ids {
+        if (!identifier(id) && !id.starts_with("prior.followup.")) || !ids.insert(id.clone()) { return false }
+    }
+    true
+}
+
+priv fn enqueue(mut s: State, req: agent.Request) {
+    if req.op == "steer" {
+        s.steer_ids.push(req.id.clone())
+        s.steer.push(req.text.clone())
+    } else {
+        s.follow_ids.push(req.id.clone())
+        s.follow.push(req.text.clone())
+    }
+    s.view.queued += 1
+}
+
+/// Only this explicit read exposes pending inputs. Session lists, polling
+/// snapshots and model history continue to omit their contents.
+pub fn input_queue(s: State) -> agent.Reply {
+    if !valid_inputs(s) { return agent.Reply { status: "conflict" } }
+    let reply = agent.Reply { status: "ok", run: s.view.run.clone(), seq: s.view.seq, branches: [s.view.branch.clone()] }
+    for i in 0..s.steer.len() {
+        reply.entries.push(agent.Inspection { kind: "steer", path: s.steer_ids[i].clone(), text: s.steer[i].clone() })
+    }
+    for i in 0..s.follow.len() {
+        reply.entries.push(agent.Inspection { kind: "followup", path: s.follow_ids[i].clone(), text: s.follow[i].clone() })
+    }
+    move reply
+}
+
+priv fn pull_input(mut ids: Vec<str>, mut bodies: Vec<str>, id: str) -> Option<str> {
+    for i in 0..ids.len() {
+        if ids[i] != id { continue }
+        let _ = ids.remove(i) catch { NotFound {} => return .None }
+        let body = bodies.remove(i) catch { NotFound {} => return .None }
+        return .Some(move body)
+    }
+    .None
+}
+
+priv fn return_input(mut s: State, req: agent.Request) -> str {
+    if req.call.is_empty() || !(req.title == "steer" || req.title == "followup") ||
+        !req.text.is_empty() || !req.seal.is_empty() || !req.folder.is_empty() || !req.parent.is_empty() ||
+        !req.goal.is_empty() || !req.model.is_empty() || req.change != 0 || req.rounds != 0 || req.budget != 0 ||
+        req.at != 0 || req.after != 0 || req.offset != 0 { return "invalid" }
+    if req.session != s.view.id || req.branch != s.view.branch || req.expected != s.view.run ||
+        !agent.can_withdraw(s.view) || manual(s) || !s.graph.run.is_empty() || !valid_inputs(s) { return "conflict" }
+    let text = if req.title == "steer" { pull_input(mut s.steer_ids, mut s.steer, req.call) }
+        else { pull_input(mut s.follow_ids, mut s.follow, req.call) }
+    let .Some(body) = move text else { return "conflict" }
+    s.view.drafts.push(move body)
+    s.view.queued -= 1
+    "ok"
+}

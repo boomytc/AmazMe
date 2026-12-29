@@ -101,12 +101,14 @@ def build(dest, kinds=("pause",)):
 def acceptance(clients):
     import history_search_test
     import pause_test
+    import queue_test
     import review_test
 
     with tempfile.TemporaryDirectory(prefix="am-accept-", dir="/tmp") as tmp:
         fixture = Path(tmp).resolve() / "fixtures"
         build(fixture, ("pause", "review"))
         pause_test.check(fixture)
+        queue_test.check(fixture, clients)
         pause_test.window(fixture, clients)
         history_search_test.check(fixture, clients, True)
         review_test.check(fixture, clients)

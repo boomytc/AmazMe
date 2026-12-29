@@ -32,6 +32,9 @@ priv const HELP: str = """
     /steer 说明           在下一轮纠正当前任务
     /answer 内容          回答当前问题并继续任务
     /followup 任务        追加后续工作
+    /queue                查看未送达的插话和排队消息
+    /withdraw 序号        从刚查看的队列取回一项，保留到会话草稿
+    /drafts               查看会话退回的草稿，不发送
     /pause                等当前步骤结束后暂停任务
     /continue [新说明]    从已暂停的步骤继续，可发送新的要求
     /stop                 请求停止当前运行
@@ -132,7 +135,12 @@ priv fn parse(line: str) -> Option<Intent> {
             cmd.branch = parts[1].clone()
             cmd.number = n
         }
-        "pause" => if !arg.is_empty() { return .None }
+        "pause" | "queue" | "drafts" => if !arg.is_empty() { return .None }
+        "withdraw" => {
+            let .Some(index) = number(arg) else { return .None }
+            if index == 0 || index > agent.QUEUE_LIMIT { return .None }
+            cmd.number = index
+        }
         "continue" => if arg.len() > 32768 { return .None }
         "attach" => return attach_intent(arg)
         "expand" => if !resource(arg) { return .None }

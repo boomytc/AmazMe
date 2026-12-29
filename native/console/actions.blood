@@ -24,6 +24,7 @@ priv fn receive(mut s: Screen, id: str, reply: agent.Reply, force: bool) -> u8
     if reply.status == "unchanged" { return 0 }
     if reply.status != "ok" || !(reply.view is .Some(v) && v.id == id) {
         s.lost = true
+        s.withdrawals.clear()
         s.challenge = ""
         put(break_line(mut s))?
         put(problem(reply))?
@@ -53,6 +54,7 @@ priv fn write(mut s: Screen, mut request: agent.Request) -> u8
         return 1
     }
     s.challenge = ""
+    if request.op == "withdraw" { s.withdrawals.clear() }
     let reply = client.ask(request)
     // A lost acknowledgement must never cause a second, unintended attachment.
     if request.op == "send" && (reply.status == "ok" || reply.status == "offline") { s.attached = Attachments {} }
@@ -68,6 +70,7 @@ priv fn write(mut s: Screen, mut request: agent.Request) -> u8
         }
         return 1
     }
+    if request.op == "withdraw" { put("已取回，使用 /drafts 查看。\n")? }
     let verbose = request.op == "create" || request.op == "delegate" || request.op == "goal" || request.op == "switch" ||
         request.op == "fork" || request.op == "handoff" || request.op == "steer" || request.op == "followup"
     show(mut s, request.session, verbose)?
@@ -115,6 +118,7 @@ priv fn request(s: Screen, cmd: Intent) -> Option<agent.Request> {
     if s.lost || v.id.is_empty() { return .None }
     if !v.pause_id.is_empty() && cmd.op != "continue" && cmd.op != "stop" { return .None }
     match cmd.op {
+        "withdraw" => return withdrawal(s, cmd.number)
         "pause" => {
             if !agent.can_pause(v) || !cmd.text.is_empty() { return .None }
             r.expected = v.run.clone()
@@ -245,6 +249,7 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
         if status != 0 { return status }
     }
     match cmd.op {
+        "queue" | "drafts" => return inbox(mut s, cmd.op)?
         "attach" => return attach(mut s, cmd)?
         "changes" | "preview" | "history" | "skills" | "expand" | "timeline" | "graph" |
         "artifacts" | "versions" | "artifact" | "verify" => return query(s, cmd)?
@@ -252,6 +257,11 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
     }
     let deciding = cmd.op == "approve" || cmd.op == "deny" || cmd.op == "resolve"
     let .Some(r) = request(s, cmd) else {
+        if cmd.op == "withdraw" {
+            put(if s.tty { "请先用 /queue 查看当前可取回的消息。\n" }
+                else { "管道中请使用 ctl agent withdraw 指定消息 ID。\n" })?
+            return 1
+        }
         if deciding && !s.tty { put("管道模式禁止批准、拒绝或核查操作。\n")?; return 4 }
         if deciding { put("未执行。请核对当前预览和短码，使用 /status 刷新。\n")? }
         else if agent.is_paused(s.view) { put("本次任务已暂停。用 /continue 继续，或用 /stop 停止。\n")? }

@@ -3,6 +3,9 @@ namespace console
 priv struct Screen {
     tty: bool
     attached: Attachments = Attachments {}
+    // Compact targets from the last explicit queue read, never indexed
+    // into a different snapshot when live streaming updates arrive.
+    withdrawals: Vec<agent.Request> = []
     cwd: str
     folder: str
     view: agent.Session = agent.Session {}
@@ -69,7 +72,8 @@ priv fn summary(v: agent.Session) -> str {
         text.push("  ·  第 ${v.turn} 轮  ·  用量 ${v.used}/${v.budget}")
         if !v.usage_known { text.push("（部分待确认）") }
     }
-    if v.queued > 0 { text.push("  ·  已排队 ${v.queued}") }
+    if v.queued > 0 { text.push("  ·  已排队 ${v.queued}  /queue") }
+    if !v.drafts.is_empty() { text.push("  ·  已退回 ${v.drafts.len()}  /drafts") }
     text.push("\n")
     if !v.detail.is_empty() { text.push("│ ${safe(v.detail, true)}\n") }
     move text
@@ -251,6 +255,7 @@ priv fn render(mut s: Screen, reply: agent.Reply, force: bool, code: str) -> str
     let matching = !switched && old.run == v.run
     let delta = if matching { old.preview.clone() } else { "" }
     let out = ""
+    if !matching || !agent.can_withdraw(v) { s.withdrawals.clear() }
     if switched { out.push(break_line(mut s)) }
     if !matches_source(s.attached, v) {
         s.attached = Attachments {}

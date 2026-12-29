@@ -1,0 +1,54 @@
+namespace console
+
+priv fn withdrawal(s: Screen, index: u64) -> Option<agent.Request> {
+    if !s.tty || s.lost || !agent.can_withdraw(s.view) || index == 0 || index > s.withdrawals.len() { return .None }
+    let r = s.withdrawals[index - 1]
+    if r.session != s.view.id || r.branch != s.view.branch || r.expected != s.view.run { return .None }
+    .Some(r.clone())
+}
+
+priv fn inbox_text(mut s: Screen, reply: agent.Reply, drafts: bool) -> str {
+    let out = ""
+    if drafts {
+        let .Some(v) = reply.view else { return "无法读取退回的草稿。\n" }
+        if v.id != s.view.id || v.branch != s.view.branch { return "会话或分支已变化，请用 /status 刷新。\n" }
+        if v.drafts.is_empty() { return "暂无退回的草稿。\n" }
+        for i in 0..v.drafts.len() { out.push("草稿 ${i+1}\n│ ${safe(v.drafts[i], true)}\n") }
+        return move out
+    }
+    s.withdrawals.clear()
+    if s.view.run != reply.run || reply.branches.len() != 1 || reply.branches[0] != s.view.branch ||
+        reply.entries.len() > agent.QUEUE_LIMIT { return "队列已变化，请用 /status 刷新。\n" }
+    if reply.entries.is_empty() { return "暂无排队消息。\n" }
+    let allow = s.tty && !s.lost && agent.can_withdraw(s.view)
+    let targets = Vec.new<agent.Request>()
+    for i in 0..reply.entries.len() {
+        let item = reply.entries[i]
+        if item.path.is_empty() || !(item.kind == "steer" || item.kind == "followup") { return "无法识别的排队消息。\n" }
+        let label = if item.kind == "steer" { "插话" } else { "排队" }
+        out.push("${i+1}  $label\n│ ${safe(item.text, true)}\n")
+        if allow { targets.push(agent.withdraw(s.view, item)) }
+    }
+    if allow {
+        s.withdrawals = move targets
+        out.push("/withdraw 序号  取回到会话草稿，不会停止任务\n")
+    }
+    move out
+}
+
+priv fn inbox(mut s: Screen, op: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let drafts = op == "drafts"
+    if !drafts { s.withdrawals.clear() }
+    let r = agent.Request { session: s.view.id.clone(), branch: s.view.branch.clone(),
+        op: if drafts { "show" } else { "queue" }, expected: if drafts { "" } else { s.view.run.clone() } }
+    let reply = client.ask(r)
+    if reply.status != "ok" {
+        put(problem(reply))?
+        return if reply.status == "offline" { 3 } else { 1 }
+    }
+    put(inbox_text(mut s, reply, drafts))?
+    0
+}

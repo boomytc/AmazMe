@@ -1,0 +1,17 @@
+namespace agent
+
+pub const QUEUE_LIMIT: u64 = 16
+
+pub fn can_withdraw(s: Session) -> bool {
+    active(s) && !s.archived && !s.readonly && !s.run.is_empty() && s.plan != s.run && s.rounds > 0 &&
+        !is_paused(s) && s.pause_id.is_empty() && s.queued > 0 && s.queued <= QUEUE_LIMIT &&
+        s.drafts.len() <= QUEUE_LIMIT - s.queued
+}
+
+/// The queue read projects kind=lane, path=stable submission ID, text=body.
+/// The caller supplies a new idempotency key. The service moves its own
+/// stored body, never text supplied by the client.
+pub fn withdraw(s: Session, item: Inspection) -> Request {
+    Request { op: "withdraw", session: s.id.clone(), branch: s.branch.clone(), expected: s.run.clone(),
+        title: item.kind.clone(), call: item.path.clone() }
+}
