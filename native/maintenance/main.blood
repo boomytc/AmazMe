@@ -1,0 +1,179 @@
+namespace maintenance
+
+priv const HELP: str = """
+    AmazMe · 本机实例维护
+      backup  /绝对路径/新备份目录
+      verify  /绝对路径/备份目录
+      restore /绝对路径/备份目录 /绝对路径/新实例目录
+      doctor
+    backup 和 doctor 使用当前已停机的实例。verify 和 restore 不启动服务。
+    目标必须不存在，父目录必须已存在。备份包含对话和文件内容，请妥善保管。
+    """
+
+@derive(std.Json)
+priv struct Report {
+    action: str
+    status: str = "ok"
+    message: str = ""
+    files: u64 = 0
+    bytes: u64 = 0
+    stats: Stats = Stats {}
+}
+
+priv fn report(action: str, message: str, parts: Vec<Part>, stats: Stats) -> Report {
+    let total = 0u64
+    for part in parts { total += part.size }
+    Report { action: action.clone(), files: parts.len(), bytes: total, stats, message: message.clone() }
+}
+
+priv fn save(src: std.os.DirFd, original: std.os.DirFd, d: Destination, restore: bool,
+    stamp: u64, expected: Vec<Part>, initial: Vec<Part>) -> Stats
+    needs { std.sys.Fs, std.os.Libc, std.sys.Random, Publish }
+    fails { Fault, std.os.Errno, bsqlite.Error, std.json.Bad }
+{
+    let parent = directory(d.parent)?
+    defer std.os.DirFd.close_quiet(move parent)
+    if identity(std.sys.stat_meta(parent.borrow().fstat()?)) != d.anchor { fail .Changed }
+    absent(parent, d.name)?
+    let leaf = stage(parent)?
+    let tmp = parent.open_dir_at_nofollow(leaf)?
+    defer std.os.DirFd.close_quiet(move tmp)
+    defer cleanup(parent, leaf, tmp)
+    private_dir(tmp)?
+    let path = "${d.parent}/$leaf"
+    let files = catalog(src, tmp, true, false, true)?
+    if files != expected { fail .Changed }
+    current(tmp, path)?
+    if restore {
+        pause_scans("$path/$EVENT_DB", stamp)?
+        pause_agents("$path/$CHAT_DB", stamp)?
+        normalize_pair(tmp, path)?
+    } else {
+        let snap = Snapshot { created_ms: stamp, files }
+        let manifest = Manifest { sha256: std.enc.hex_32(std.crypto.sha256(std.json.encode(snap))), snapshot: move snap }
+        write(tmp, MANIFEST, std.json.encode(manifest))?
+    }
+    let stats = inspect(path, .Some(d.clone()), restore)?
+    if restore {
+        if verified(original)?.files != expected { fail .Changed }
+        // The marker is written only after all restored queues are empty.
+        write(tmp, MARKER, "")?
+    } else {
+        // The final copy and checking can take a while. The kernel lock
+        // excludes the service, but an editor does not take that lock.
+        if verified(tmp)?.files != expected || catalog(original, original, false, true, false)? != initial { fail .Changed }
+    }
+    current(parent, d.parent)?
+    publish(parent, leaf, d.name, tmp)?
+    move stats
+}
+
+priv fn profile(action: str, home: str, target: str, now: u64) -> Report
+    needs { std.sys.Fs, std.os.Libc, std.sys.Random, Publish }
+    fails { Fault, std.os.Errno, std.sys.IoError, bsqlite.Error, std.json.Bad }
+{
+    let src = directory(home)?
+    defer std.os.DirFd.close_quiet(move src)
+    private_dir(src)?
+    let marker = regular(src, MARKER, 0)?
+    if entry(src, ".service.lock")?.is_some() { let _ = regular(src, ".service.lock", 0)? }
+    let .Some(lock) = std.sys.Fs.try_lock_path("$home/service")? else { fail Fault.Busy }
+    defer lock.release()
+    current(src, home)?
+    let held = regular(src, ".service.lock", 0)?
+    let dest: Option<Destination> = if action == "backup" { .Some(destination(target, src)?) } else { .None }
+    // Work inside the protected source until all bound project paths have
+    // been examined. Nothing is staged under an unchecked destination.
+    let leaf = stage(src)?
+    let tmp = src.open_dir_at_nofollow(leaf)?
+    defer std.os.DirFd.close_quiet(move tmp)
+    defer cleanup(src, leaf, tmp)
+    private_dir(tmp)?
+    let path = "$home/$leaf"
+    let first = catalog(src, tmp, true, true, false)?
+    normalize_pair(tmp, path)?
+    let stats = inspect(path, dest, false)?
+    let files = catalog(tmp, tmp, false, false, true)?
+    current(src, home)?
+    if marker != regular(src, MARKER, 0)? || held != regular(src, ".service.lock", 0)? ||
+        first != catalog(src, src, false, true, false)? { fail .Changed }
+    if dest is .Some(d) {
+        let archived = save(tmp, src, d, false, now, files, first)?
+        return report(action, "已备份两个存储库和实例技能、模板。请按敏感数据保管。", files, archived)
+    }
+    report(action, "实例处于离线状态。两个数据库均通过完整性及外键校验。", files, stats)
+}
+
+priv fn archive(action: str, path: str, target: str, now: u64) -> Report
+    needs { std.sys.Fs, std.os.Libc, std.sys.Random, Publish }
+    fails { Fault, std.os.Errno, bsqlite.Error, std.json.Bad }
+{
+    let src = directory(path)?
+    defer std.os.DirFd.close_quiet(move src)
+    let snap = verified(src)?
+    let dest: Option<Destination> = if action == "restore" { .Some(destination(target, src)?) } else { .None }
+    let stats = inspect(path, dest, false)?
+    current(src, path)?
+    if snap != verified(src)? { fail .Changed }
+    if dest is .Some(d) {
+        let restored = save(src, src, d, true, now, snap.files, [])?
+        return report(action, "新实例已恢复，未启动。历史工作目录仍指向原路径，未确认的写入须手动核查。", snap.files, restored)
+    }
+    report(action, "清单、文件摘要、数据库及外键校验通过。", snap.files, stats)
+}
+
+priv fn failure(action: str, reason: Fault) -> Report {
+    let message = match reason {
+        .Busy => "实例正在运行或已被其他维护进程占用。请先停止服务。"
+        .Unsafe => "目录、文件类型、归属或权限不符合安全要求。"
+        .Changed => "检查期间源或目标发生变化，未发布。"
+        .Project => "目标与已绑定的工程重叠，请另选位置。"
+        .Exists => "目标已存在，不会覆盖。"
+        .Limit => "文件大小或条目数超出上限。"
+        .Manifest => "备份清单或文件摘要不匹配。"
+        .Schema => "存储结构不兼容。"
+        .Active => "无法安全停止恢复副本中的任务。"
+        .Damaged => "实例或备份不完整，或数据库校验失败。"
+        .Publish => "目标已发布，但父目录同步失败，请检查目标。"
+    }
+    Report { action: action.clone(), status: if reason is .Busy { "busy" } else { "error" }, message }
+}
+
+priv fn run(action: str, args: [str]) -> Report
+    needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.os.Libc, std.sys.Random, Publish }
+    fails { Fault, std.os.Errno, std.sys.IoError, bsqlite.Error, std.json.Bad }
+{
+    let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+    if action == "doctor" || action == "backup" {
+        let .Some(path) = std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME") else { fail .Unsafe }
+        return profile(action, checked_path(path)?, if action == "backup" { args[1].clone() } else { "" }, now)?
+    }
+    archive(action, checked_path(args[1])?, if action == "restore" { args[2].clone() } else { "" }, now)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random } {
+    let args = std.os.args()
+    if args.is_empty() || args[0] == "help" || args[0] == "--help" {
+        std.sys.Stdio.write_out_no_sigpipe("$HELP\n") catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
+    let op = args[0]
+    let n = match op { "doctor" => 1u64, "backup" | "verify" => 2u64, "restore" => 3u64, _ => 0u64 }
+    if n != args.len() || !(std.os.target() is .MacOs) { std.sys.Stdio.eprintln(HELP); return 2 }
+    provide { std.os.Libc, Publish } {
+        let outcome = run(op, args.view_of()) catch {
+            std.os.Errno { code } if code == std.os.EEXIST => failure(op, .Exists)
+            std.os.Errno { .. } | std.sys.IoError { .. } => failure(op, .Unsafe)
+            bsqlite.Error.Busy => failure(op, .Busy)
+            bsqlite.Error.Unsupported => failure(op, .Schema)
+            bsqlite.Error.Full | bsqlite.Error.ResourceLimit => failure(op, .Limit)
+            bsqlite.Error.Io | bsqlite.Error.Truncated | bsqlite.Error.Corrupt | bsqlite.Error.InvalidHeader |
+            bsqlite.Error.Sql { .. } | bsqlite.Error.NotFound | bsqlite.Error.Usage | bsqlite.Error.Ambiguous |
+            bsqlite.Error.IntegerOverflow | bsqlite.Error.BrokenPipe | bsqlite.Error.Constraint |
+            bsqlite.Error.Mismatch | bsqlite.Error.Transaction | std.json.Bad { .. } => failure(op, .Damaged)
+            reason => failure(op, reason)
+        }
+        std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(outcome)}\n") catch { std.sys.IoError { .. } => return 1 }
+        if outcome.status == "ok" { 0 } else if outcome.status == "busy" { 4 } else { 5 }
+    }
+}

@@ -7,7 +7,7 @@ root="$(cd "$here/.." && pwd -P)"
 bin="$here/build"
 offline="${BLOOD_OFFLINE:-0}"
 stage=""
-products=(scan executor model service ctl console desktop)
+products=(scan executor model service ctl console maintenance desktop)
 
 fail() { printf 'AmazMe: %s\n' "$*" >&2; exit 2; }
 usage() {
@@ -17,6 +17,7 @@ usage() {
 ./start.sh agent help | auth
 ./start.sh chat [--folder /path | --session ID]
 ./start.sh ctl help
+./start.sh doctor | backup /new/archive | verify /archive | restore /archive /new/profile
 ./start.sh check | build | test [--offline] [--window]
 AMAZME_NATIVE_INSTANCE selects a local profile (default dev).
 AMAZME_NATIVE_HOME overrides its private directory for an isolated instance.
@@ -132,11 +133,21 @@ case "$action" in
                 /usr/bin/python3 -B qa/browse_test.py "$bin"
                 /usr/bin/python3 -B qa/timeline_test.py "$bin"
                 /usr/bin/python3 -B qa/resources_test.py "$bin"
+                /usr/bin/python3 -B maintenance/verify.py "$bin"
                 BLOOD="$blood" "$here/mcp/verify.sh"
                 /usr/bin/python3 -B console/verify.py "$bin/console"
                 if [[ "$window" == 1 ]]; then /usr/bin/python3 -B qa/desktop_test.py "$bin"; fi
             fi
         fi
+        ;;
+    doctor|backup|verify|restore)
+        case "$action:$#" in
+            doctor:0|backup:1|verify:1|restore:2) ;;
+            *) fail 'check maintenance arguments with ./start.sh help' ;;
+        esac
+        if ! fresh; then (prepare; build_all) >&2; fi
+        if [[ "$action" == doctor || "$action" == backup ]]; then instance; fi
+        exec "$bin/maintenance" "$action" "$@"
         ;;
     auth)
         [[ $# == 0 ]] || fail 'do not pass keys as arguments'

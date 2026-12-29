@@ -1,0 +1,185 @@
+namespace maintenance
+
+@derive(std.Json, Copy)
+priv struct Stats {
+    scans: u64 = 0
+    sessions: u64 = 0
+    messages: u64 = 0
+    changes: u64 = 0
+    active: u64 = 0
+    unknown: u64 = 0
+    schema: u64 = 0
+}
+
+priv fn number(rows: bsqlite.RowSet, i: u64 = 0) -> u64 fails { Fault } {
+    let .Some(value) = rows.cell(i, 0) else { fail .Damaged }
+    let .Some(n) = value.as_i64() else { fail .Damaged }
+    if n < 0 { fail .Damaged }
+    n.to_u64()
+}
+
+priv fn text(rows: bsqlite.RowSet, i: u64 = 0) -> str fails { Fault } {
+    let .Some(value) = rows.cell(i, 0) else { fail .Damaged }
+    let .Some(s) = value.as_str() else { fail .Damaged }
+    s
+}
+
+priv fn integrity(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error, Fault } {
+    let result = db.query("PRAGMA integrity_check")?
+    if result.len() != 1 || text(result)? != "ok" || !db.query("PRAGMA foreign_key_check")?.is_empty() { fail .Damaged }
+    if number(db.query("SELECT COUNT(*) FROM sqlite_master WHERE type='view' OR type='trigger'")?)? != 0 { fail .Schema }
+}
+
+priv fn tables(mut db: bsqlite.Database, required: [str]) needs { std.sys.Fs } fails { bsqlite.Error, Fault } {
+    let rows = db.query("SELECT name FROM sqlite_master WHERE type='table'")?
+    let known = Set.new<str>()
+    for i in 0..rows.len() { let _ = known.insert(text(rows, i)?) }
+    for name in required { if !known.contains(name) { fail .Schema } }
+}
+
+// Only on a private copy. Never checkpoint the original instance or let
+// recovery write into an immutable archive. The package switches back to WAL
+// when the restored database is opened by the service.
+priv fn normalize(path: str) needs { std.sys.Fs } fails { bsqlite.Error, Fault } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE")?
+    if text(db.query("PRAGMA journal_mode")?)? != "delete" { fail .Damaged }
+    integrity(mut db)?
+}
+
+priv fn normalize_pair(dir: std.os.DirFd, path: str)
+    needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error, std.os.Errno, Fault }
+{
+    current(dir, path)?
+    for name in [EVENT_DB, CHAT_DB] {
+        normalize("$path/$name")?
+        current(dir, path)?
+        let before = regular(dir, name, DB_LIMIT)?
+        let fd = dir.open_at_bytes(name, std.os.O_RDWR | std.os.O_CLOEXEC | std.os.o_nofollow(), 0)?
+        defer std.os.close_quiet(move fd)
+        if std.sys.stat_meta(fd.fstat()?) != before { fail .Changed }
+        std.os.fchmod(fd.borrow().raw_fd(), 0o600)?
+        std.os.sync(fd)?
+        if entry(dir, "$name-wal")?.is_some() || entry(dir, "$name-journal")?.is_some() || entry(dir, "$name-shm")?.is_some() {
+            fail .Damaged
+        }
+    }
+}
+
+priv fn event_info(path: str, dest: Option<Destination>, mut stats: Stats, quiet: bool)
+    needs { std.sys.Fs } fails { bsqlite.Error, Fault, std.json.Bad }
+{
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    integrity(mut db)?
+    if number(db.query("PRAGMA user_version")?)? != 1 { fail .Schema }
+    tables(mut db, ["sessions", "events", "entries", "snapshots", "attempts"])?
+    stats.unknown += number(db.query("SELECT COUNT(*) FROM attempts WHERE access='write' AND phase IN ('started','unknown')")?)?
+    stats.scans = number(db.query("SELECT COUNT(*) FROM sessions")?)?
+    let n = number(db.query("SELECT COUNT(*) FROM attempts WHERE access='read' AND phase IN ('prepared','started')")?)?
+    if quiet && n != 0 { fail .Active }
+    stats.active += n
+    let first = db.query("SELECT payload FROM events WHERE seq=1")?
+    if first.len() != stats.scans { fail .Damaged }
+    for i in 0..first.len() {
+        let body = text(first, i)?
+        let row = std.json.Cursor.new(body)
+        let folder = row.field("command")?.field("folder")?.as_str()?
+        guard_project(dest, folder, row.str_or("root", "")?)?
+    }
+}
+
+priv fn agent_info(path: str, dest: Option<Destination>, mut stats: Stats, quiet: bool)
+    needs { std.sys.Fs } fails { bsqlite.Error, Fault, std.json.Bad }
+{
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    integrity(mut db)?
+    stats.schema = number(db.query("PRAGMA user_version")?)?
+    if stats.schema < 1 || stats.schema > 5 { fail .Schema }
+    tables(mut db, ["sessions", "events", "commands", "branches", "messages", "history", "ready", "attempts"])?
+    if stats.schema >= 2 { tables(mut db, ["intents", "changes", "snapshots"])? }
+    if stats.schema >= 3 { tables(mut db, ["activity", "context_marks"])? }
+    if stats.schema >= 4 { tables(mut db, ["plans"])? }
+    if stats.schema >= 5 { tables(mut db, ["artifacts"])? }
+    stats.sessions = number(db.query("SELECT COUNT(*) FROM sessions")?)?
+    stats.messages = number(db.query("SELECT COUNT(*) FROM messages")?)?
+    if stats.schema >= 2 { stats.changes = number(db.query("SELECT COUNT(*) FROM changes")?)? }
+    if quiet && (!db.query("SELECT 1 FROM ready LIMIT 1")?.is_empty() ||
+        !db.query("SELECT 1 FROM attempts WHERE phase='running' LIMIT 1")?.is_empty()) { fail .Active }
+    let seen = 0u64
+    while seen < stats.sessions {
+        let rows = db.query_params("SELECT state FROM sessions ORDER BY rowid LIMIT 32 OFFSET ?", [bsqlite.OwnedVal.Int(seen.to_i64())])?
+        if rows.is_empty() { fail .Damaged }
+        for i in 0..rows.len() {
+            let body = text(rows, i)?
+            let s = std.json.Cursor.new(body).field("view")?.decode<agent.Session>()?
+            guard_project(dest, s.folder, s.root)?
+            if agent.active(s) {
+                if quiet { fail .Active }
+                stats.active += 1
+            }
+            if s.phase == "unknown" { stats.unknown += 1 }
+        }
+        seen += rows.len()
+    }
+}
+
+priv fn inspect(path: str, dest: Option<Destination>, quiet: bool) -> Stats
+    needs { std.sys.Fs } fails { bsqlite.Error, Fault, std.json.Bad }
+{
+    let stats = Stats {}
+    event_info("$path/$EVENT_DB", dest, mut stats, quiet)?
+    agent_info("$path/$CHAT_DB", dest, mut stats, quiet)?
+    move stats
+}
+
+priv fn stop_id() -> str needs { std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(16)?
+    "restore-${std.enc.hex_str(bytes.view_of())}"
+}
+
+priv fn pause_scans(path: str, now: u64) needs { std.sys.Fs, std.sys.Random }
+    fails { bsqlite.Error, Fault, std.os.Errno }
+{
+    let store = journal.open(path)?
+    defer journal.close(move store)
+    loop {
+        let list = journal.ready(mut store, 64)?
+        if list.is_empty() { break }
+        for s in list {
+            let req = am.Request { op: "stop", id: stop_id()?, session: s.id.clone(), expected: s.run.clone() }
+            if journal.request(mut store, req, now)?.status != "ok" { fail .Active }
+        }
+    }
+}
+
+priv fn pause_agents(path: str, now: u64) needs { std.sys.Fs, std.sys.Random }
+    fails { bsqlite.Error, Fault, std.os.Errno }
+{
+    // The ordinary journal recovery first moves in-flight writes to unknown.
+    // Stop owners before members so the existing cascade accounts for each
+    // child once. No worker, scheduler, vault or configured command is started.
+    let store = agentdb.open(path, now)?
+    defer agentdb.close(move store)
+    for members in [false, true] {
+        let targets = Vec.new<agent.Request>()
+        let offset = 0u64
+        loop {
+            let query = agent.Request { op: "list", offset }
+            let page = agentdb.request(mut store, query, now)?
+            if page.status != "ok" { fail .Damaged }
+            for s in page.sessions {
+                if !agent.active(s) || s.readonly != members { continue }
+                targets.push(agent.Request { op: "stop", id: stop_id()?, session: s.id.clone(), expected: s.run.clone() })
+            }
+            if !page.more { break }
+            if page.sessions.is_empty() { fail .Damaged }
+            offset += page.sessions.len()
+        }
+        for req in targets {
+            if agentdb.request(mut store, req, now)?.status != "ok" { fail .Active }
+        }
+    }
+}

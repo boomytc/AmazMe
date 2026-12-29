@@ -1,0 +1,14 @@
+Package {
+    name: "maintenance"
+    version: "0.1.0"
+    entry: "maintenance.main"
+    caps: [.Env, .Fs, .Clock, .Stdio, .Random]
+    ffi: Ffi { symbols: ["renameatx_np"] }
+    deps: [
+        Dep { name: "agent" }
+        Dep { name: "am" }
+        Dep { name: "journal", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "agentdb", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

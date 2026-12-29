@@ -58,8 +58,24 @@ def check(source, tmp):
     finally:
         if endpoint.exists():
             assert ctl("shutdown")["status"] == "ok"
-            until(lambda: not endpoint.exists(), "endpoint cleanup")
-    print("ok • copied macOS bundle started its own service, closed twice and reconnected")
+            assert not endpoint.exists()
+    backup = tmp / "offline backup"
+    restored = tmp / "recovered profile"
+
+    def offline(*args):
+        p = subprocess.run([code / "maintenance", *args], env=env, cwd=tmp,
+                           check=True, capture_output=True, timeout=25)
+        assert json.loads(p.stdout)["status"] == "ok"
+
+    offline("doctor")
+    offline("backup", backup)
+    offline("verify", backup)
+    offline("restore", backup, restored)
+    env["AMAZME_NATIVE_HOME"] = str(restored)
+    assert not (restored / "endpoint.json").exists()
+    offline("doctor")
+    assert not endpoint.exists()
+    print("ok • copied bundle launched its own service, reconnected twice and restored an offline copy")
 
 
 if __name__ == "__main__":

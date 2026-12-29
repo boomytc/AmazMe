@@ -1,0 +1,131 @@
+namespace maintenance
+
+priv fn session(mut d: agentdb.Store, sid: str, folder: str, root: str)
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let req = agent.Request { op: "create", id: "open", session: sid.clone(), folder: folder.clone() }
+    assert agentdb.request(mut d, req, 1, root)?.status == "ok"
+}
+
+priv fn input(mut d: agentdb.Store, sid: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let req = agent.Request { op: "send", id: "run", session: sid.clone(), text: "fixture" }
+    assert agentdb.request(mut d, req, 2)?.status == "ok"
+}
+
+priv fn take(mut d: agentdb.Store, kind: str) -> agent.Work needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(w) = agentdb.claim(mut d, 3)? else { fail .Corrupt }
+    assert w.kind == kind
+    move w
+}
+
+// Synthetic durable records only. No worker ever sees this tool call.
+priv fn prepare(mut d: agentdb.Store, sid: str, approve: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+    input(mut d, sid)?
+    let work = take(mut d, "model")?
+    let call = agent.Call { id: "tool", name: "bash", arguments: "{\"command\":\"echo test\"}" }
+    assert agentdb.complete(mut d, work, agent.Result { calls: [call], usage_known: true }, 4)?
+    let req = take(mut d, "prepare")?
+    assert agentdb.complete(mut d, req, agent.Result { seal: "proof", preview: "test-only" }, 5)?
+    if approve {
+        let allow = agent.Request {
+            op: "approve", session: sid.clone(), id: "allow", expected: "run", call: "tool", seal: "proof"
+        }
+        assert agentdb.request(mut d, allow, 6)?.status == "ok"
+    }
+}
+
+priv fn seed(home: str, project: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, bsqlite.Error } {
+    std.sys.Fs.create_dir_mode(home, 0o700)?
+    std.sys.write_text("$home/$MARKER", "")?
+    std.sys.Fs.create_dir_mode(project, 0o700)?
+    let root = identity(std.sys.Fs.lstat(project)?)
+    let j = journal.open("$home/$EVENT_DB")?
+    defer journal.close(move j)
+    let create = am.Request { op: "create", id: "init", session: "scan", folder: project.clone() }
+    assert journal.request(mut j, create, 1, root)?.status == "ok"
+    assert journal.request(mut j, am.Request { op: "check", id: "scan-run", session: "scan" }, 2)?.status == "ok"
+    let _ = journal.start(mut j, "scan", "scan-run", 3)?
+    let d = agentdb.open("$home/$CHAT_DB")?
+    defer agentdb.close(move d)
+    for sid in ["question", "approval", "writer", "permitted", "queued", "graph"] { session(mut d, sid, project, root)? }
+    input(mut d, "question")?
+    let q = take(mut d, "model")?
+    let ask = agent.Call { id: "ask", name: "ask_user", arguments: "{\"question\":\"Fixture?\"}" }
+    assert agentdb.complete(mut d, q, agent.Result { calls: [ask], usage_known: true }, 4)?
+    let show = agent.Request { op: "show", session: "question" }
+    assert agentdb.request(mut d, show, 5)?.view is .Some(view) && view.phase == "question"
+    prepare(mut d, "approval", false)?
+    prepare(mut d, "writer", true)?
+    let running = take(mut d, "tool")?
+    assert running.session == "writer"
+    prepare(mut d, "permitted", true)?
+    input(mut d, "queued")?
+    let plan = agent.Request {
+        op: "plan", session: "graph", id: "plan1", parallel: 1, budget: 40_000, tasks: [
+            agent.Task { key: "seed", title: "Start", task: "Check one" },
+            agent.Task { key: "join", title: "Finish", task: "Check two", depends: ["seed"] }
+        ]
+    }
+    assert agentdb.request(mut d, plan, 7)?.status == "ok"
+}
+
+test "restore stops queued models, approved commands, questions, plans and scans, retaining unknown writers" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc, Publish } {
+        std.test.with_temp_dir("maintenance") { base =>
+            let home = "$base/source"
+            let saved = "$base/archive"
+            let dest = "$base/restored"
+            seed(home, "$base/project")?
+            let record = profile("backup", home, saved, 10)?
+            assert record.stats.active >= 7 && record.stats.scans == 1
+            let verified = archive("verify", saved, "", 11)?
+            assert verified.stats.active == record.stats.active
+            let restored = archive("restore", saved, dest, 12)?
+            assert restored.stats.active == 0 && restored.stats.unknown == 1
+            assert archive("verify", saved, "", 13)?.stats.active == verified.stats.active
+            assert profile("doctor", home, "", 14)?.stats.active == verified.stats.active
+            let d = agentdb.open("$dest/$CHAT_DB", 15)?
+            defer agentdb.close(move d)
+            assert agentdb.claim(mut d, 16)?.is_none()
+            for sid in ["question", "approval", "permitted", "queued", "graph", "writer"] {
+                let query = agent.Request { op: "show", session: sid.clone() }
+                let reply = agentdb.request(mut d, query, 17)?
+                let .Some(v) = reply.view else { assert false; return }
+                assert !reply.messages.is_empty()
+                if sid == "writer" {
+                    assert v.phase == "unknown" && v.pending.is_some()
+                } else {
+                    assert v.phase == "stopped" && v.pending.is_none() && v.question.is_none()
+                }
+            }
+            let graph = agentdb.request(mut d, agent.Request { op: "graph", session: "graph", expected: "plan1" }, 18)?
+            assert graph.graph is .Some(plan) && plan.phase == "stopped"
+            let stale = agent.Request { session: "permitted", id: "new", op: "approve", expected: "run", call: "tool", seal: "proof" }
+            assert agentdb.request(mut d, stale, 19)?.status == "conflict"
+            let j = journal.open("$dest/$EVENT_DB")?
+            defer journal.close(move j)
+            assert journal.ready(mut j)?.is_empty()
+        }?
+    }
+}
+
+test "path policy excludes other products, links, parent traversal and existing target directories" {
+    for path in ["/", "relative", "/tmp/../project", "/tmp//file", "/tmp/.config/pi/data", "/Library/Application Support/Pi/x"] {
+        assert (try checked_path(path)) is .Err(.Unsafe)
+    }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, Publish } {
+        std.test.with_temp_dir("maintenance-path") { base =>
+            let dir = directory(checked_path(base)?)?
+            defer std.os.DirFd.close_quiet(move dir)
+            dir.mkdir_at_bytes("existing", 0o700)?
+            dir.mkdir_at_bytes("staging", 0o700)?
+            let staged = dir.open_dir_at_nofollow("staging")?
+            defer std.os.DirFd.close_quiet(move staged)
+            let rejected = try { publish(dir, "staging", "existing", staged)?; false } catch {
+                Fault.Exists => true
+                _ => ?
+            }
+            assert rejected && entry(dir, "staging")?.is_some() && entry(dir, "existing")?.is_some()
+        }?
+    }
+}

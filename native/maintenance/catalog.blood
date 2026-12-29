@@ -1,0 +1,142 @@
+namespace maintenance
+
+// A live profile may contain other application state. An archive has a
+// closed inventory, and restore never opens paths supplied by its manifest.
+priv fn usable(name: str) -> bool {
+    if name.is_empty() || name.len() > 96 || name.starts_with(".") { return false }
+    for b in std.bytes.of_str(name) {
+        if b >= 128 || (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') { continue }
+        if b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn resources(src: std.os.DirFd, dst: std.os.DirFd, copy: bool, category: str, strict: bool, mut parts: Vec<Part>)
+    needs { std.os.Libc } fails { std.os.Errno, Fault }
+{
+    if entry(src, category)?.is_none() { return }
+    let dir = src.open_dir_at_nofollow(category)?
+    defer std.os.DirFd.close_quiet(move dir)
+    if copy { dst.mkdir_at_bytes(category, 0o700)? }
+    let to = dst.open_dir_at_nofollow(category)?
+    defer std.os.DirFd.close_quiet(move to)
+    for name in names(dir, 2048)? {
+        if category == "prompts" {
+            if !name.ends_with(".md") || !usable(name[0..name.len()-3]) {
+                if strict { fail .Manifest }
+                continue
+            }
+            parts.push(file(dir, to, copy, name, "$category/$name", RESOURCE_LIMIT)?)
+        } else {
+            if !usable(name) {
+                if strict { fail .Manifest }
+                continue
+            }
+            let child = dir.open_dir_at_nofollow(name)?
+            defer std.os.DirFd.close_quiet(move child)
+            if entry(child, "SKILL.md")?.is_none() {
+                if strict { fail .Manifest }
+                continue
+            }
+            if strict {
+                let listed = names(child, 2)?
+                if listed.len() != 1 || listed[0] != "SKILL.md" { fail .Manifest }
+            }
+            if copy { to.mkdir_at_bytes(name, 0o700)? }
+            let output = to.open_dir_at_nofollow(name)?
+            defer std.os.DirFd.close_quiet(move output)
+            parts.push(file(child, output, copy, "SKILL.md", "$category/$name/SKILL.md", RESOURCE_LIMIT)?)
+            if copy { output.sync()? }
+        }
+        if parts.len() > 1028 { fail .Limit }
+    }
+    if copy { to.sync()? }
+}
+
+priv fn catalog(src: std.os.DirFd, dst: std.os.DirFd, copy: bool, live: bool, strict: bool) -> Vec<Part>
+    needs { std.os.Libc } fails { std.os.Errno, Fault }
+{
+    if strict {
+        for name in names(src, 8)? {
+            if name != MANIFEST && name != EVENT_DB && name != CHAT_DB && name != "skills" && name != "prompts" {
+                fail .Manifest
+            }
+        }
+    }
+    let list = Vec.new<Part>()
+    for name in [EVENT_DB, CHAT_DB] {
+        let piece = file(src, dst, copy, name, name, DB_LIMIT)?
+        if piece.size == 0 { fail .Damaged }
+        list.push(move piece)
+        if entry(src, "$name-journal")?.is_some() { fail .Changed }
+        if live && entry(src, "$name-wal")?.is_some() {
+            list.push(file(src, dst, copy, "$name-wal", "$name-wal", DB_LIMIT)?)
+        }
+    }
+    resources(src, dst, copy, "prompts", strict, mut list)?
+    resources(src, dst, copy, "skills", strict, mut list)?
+    if copy { dst.sync()? }
+    move list
+}
+
+priv fn verified(dir: std.os.DirFd) -> Snapshot needs { std.os.Libc } fails { std.os.Errno, Fault } {
+    private_dir(dir)?
+    let m = read_manifest(dir)?
+    if m.snapshot.files != catalog(dir, dir, false, false, true)? { fail .Manifest }
+    m.snapshot.clone()
+}
+
+priv struct Destination {
+    target: str
+    parent: str
+    name: str
+    anchor: str
+    ids: Set<str> = Set.new<str>()
+    paths: Set<str> = Set.new<str>()
+}
+
+priv fn destination(path: str, source: std.os.DirFd) -> Destination
+    needs { std.os.Libc } fails { std.os.Errno, Fault }
+{
+    let target = checked_path(path)?
+    let parent = std.path.parent(target) catch { std.NotFound {} => fail .Unsafe }
+    let name = std.path.file_name(target) catch { std.NotFound {} => fail .Unsafe }
+    if parent == "/" { fail .Unsafe }
+    let root = identity(std.sys.stat_meta(source.borrow().fstat()?))
+    let d = Destination { target: target.clone(), parent: parent.clone(), name: name.clone(), anchor: "" }
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let prefix = ""
+    for part in parent.split("/") {
+        if part.is_empty() { continue }
+        prefix.push("/$part")
+        let sub = dir.open_dir_at_nofollow(part)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move sub
+        let info = dir.borrow().fstat()?
+        let st = std.sys.stat_meta(info)
+        let anchor = identity(st)
+        if anchor == root || st.file_id().is_none() || entry(dir, MARKER)?.is_some() { fail .Unsafe }
+        // A user-controlled ancestor cannot be replaced by another account.
+        if st.mode & 0o022 != 0 && st.mode & 0o1000 == 0 { fail .Unsafe }
+        let _ = d.ids.insert(anchor.clone())
+        let _ = d.paths.insert(key(prefix))
+        d.anchor = move anchor
+    }
+    absent(dir, name)?
+    let _ = d.paths.insert(key(target))
+    move d
+}
+
+priv fn guard_project(dest: Option<Destination>, path: str, root: str) fails { Fault } {
+    let .Some(d) = dest else { return }
+    if path.is_empty() || !path.starts_with("/") || d.ids.contains(root) { fail .Project }
+    let cleaned = ""
+    for part in path.split("/") {
+        if part == "." || part.is_empty() { continue }
+        if part == ".." { fail .Project }
+        cleaned.push("/$part")
+    }
+    let folder = key(cleaned)
+    if folder.is_empty() || d.paths.contains(folder) || folder.starts_with("${key(d.target)}/") { fail .Project }
+}

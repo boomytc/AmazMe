@@ -1,0 +1,221 @@
+namespace maintenance
+
+priv const MARKER: str = ".amazme-native-v1"
+priv const MANIFEST: str = "manifest.json"
+priv const EVENT_DB: str = "events.sqlite"
+priv const CHAT_DB: str = "conversations.sqlite"
+priv const DB_LIMIT: u64 = 8_589_934_592
+priv const MANIFEST_LIMIT: u64 = 1_048_576
+priv const RESOURCE_LIMIT: u64 = 32_768
+
+@derive(Copy)
+priv enum Fault {
+    Unsafe, Busy, Changed, Project, Exists, Limit, Manifest, Schema, Active, Damaged, Publish
+}
+
+priv extern service Publish {
+    fn exclusive(fromfd: i32, source: std.ffi.CStr, tofd: i32, dest: std.ffi.CStr, flags: u32)
+        -> i32 fails { std.os.Errno } = "renameatx_np"
+}
+
+@derive(std.Json, Eq)
+priv struct Part {
+    path: str
+    size: u64
+    sha256: str
+}
+
+@derive(std.Json, Eq)
+priv struct Snapshot {
+    format: str = "amazme-profile-1"
+    created_ms: u64
+    files: Vec<Part>
+}
+
+@derive(std.Json)
+priv struct Manifest {
+    snapshot: Snapshot
+    sha256: str
+}
+
+priv fn identity(st: std.sys.Stat) -> str { "${st.dev}:${st.inode}" }
+
+priv fn uid(info: std.sys.CStat) -> bool { std.os.current_euid() == .Some(std.sys.stat_uid(info)) }
+
+priv fn key(path: str) -> str {
+    let value = if path.starts_with("/tmp/") || path.starts_with("/var/") { "/private$path" } else { path.clone() }
+    std.text.ascii_lower_str(value)
+}
+
+priv fn checked_path(path: str) -> str fails { Fault } {
+    if !path.starts_with("/") || path.len() > 4096 || path.ends_with("/") || path.contains("//") || path.contains("\0") {
+        fail .Unsafe
+    }
+    for p in path.split("/") { if p == "." || p == ".." { fail .Unsafe } }
+    let normal = if path.starts_with("/tmp/") || path.starts_with("/var/") { "/private$path" } else { path.clone() }
+    let lower = "${key(normal)}/"
+    for name in ["/.config/pi/", "/library/application support/pi/", "/library/logs/pi/", "/library/caches/pi/",
+        "/applications/pi roam.app/", "/applications/pi roam dev.app/", "/library/keychains/"] {
+        if lower.contains(name) { fail .Unsafe }
+    }
+    move normal
+}
+
+priv fn directory(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    for name in path.split("/") {
+        if name.is_empty() { continue }
+        let next = dir.open_dir_at_nofollow(name)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+    }
+    move dir
+}
+
+priv fn current(dir: std.os.DirFd, path: str) needs { std.os.Libc } fails { std.os.Errno, Fault } {
+    let check = directory(path)?
+    defer std.os.DirFd.close_quiet(move check)
+    if std.sys.stat_meta(dir.borrow().fstat()?).file_id() != std.sys.stat_meta(check.borrow().fstat()?).file_id() { fail .Changed }
+}
+
+priv fn private_dir(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno, Fault } {
+    let st = dir.borrow().fstat()?
+    if !uid(st) || std.sys.stat_mode(st) & 0o777 != 0o700 { fail .Unsafe }
+}
+
+priv fn entry(dir: std.os.DirFd, name: str) -> Option<std.sys.CStat>
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let raw = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None
+        e => fail e
+    }
+    .Some(raw)
+}
+
+priv fn regular(dir: std.os.DirFd, name: str, max: u64) -> std.sys.Stat
+    needs { std.os.Libc } fails { std.os.Errno, Fault }
+{
+    let .Some(info) = entry(dir, name)? else { fail .Damaged }
+    let st = std.sys.stat_meta(info)
+    if !(st.kind is .File) || st.nlink != 1 || !uid(info) || st.file_id().is_none() || st.mode & 0o022 != 0 { fail .Unsafe }
+    if st.len > max { fail .Limit }
+    st
+}
+
+priv fn absent(dir: std.os.DirFd, name: str) needs { std.os.Libc } fails { std.os.Errno, Fault } {
+    if entry(dir, name)?.is_some() { fail .Exists }
+}
+
+priv fn fresh(dir: std.os.DirFd, name: str) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow() | std.os.O_CLOEXEC
+    dir.open_at_bytes(name, flags, 0o600)?
+}
+
+priv fn write(dir: std.os.DirFd, name: str, text: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = fresh(dir, name)?
+    defer std.os.close_quiet(move fd)
+    std.os.write_all(fd, text)?
+    std.os.sync(fd)?
+}
+
+priv fn read_manifest(dir: std.os.DirFd) -> Manifest needs { std.os.Libc }
+    fails { std.os.Errno, Fault }
+{
+    let before = regular(dir, MANIFEST, MANIFEST_LIMIT)?
+    let file = dir.open_at_bytes(MANIFEST, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK, 0)?
+    defer std.os.close_quiet(move file)
+    if before != std.sys.stat_meta(file.fstat()?) { fail .Changed }
+    let data = std.bytes.Bytes.new()
+    while data.len() <= before.len {
+        if data.read_from_fd_upto(file, before.len - data.len() + 1)? == 0 { break }
+    }
+    if before.len != data.len() || before != std.sys.stat_meta(file.fstat()?) { fail .Changed }
+    let body = data.to_str() catch { std.Malformed { .. } => fail .Manifest }
+    let m = std.json.decode<Manifest>(body) catch { std.json.Bad { .. } => fail .Manifest }
+    if m.snapshot.format != "amazme-profile-1" || std.json.encode(m) != body ||
+        m.sha256 != std.enc.hex_32(std.crypto.sha256(std.json.encode(m.snapshot))) { fail .Manifest }
+    move m
+}
+
+priv fn transfer(input: std.os.Fd, output: std.os.Fd, copy: bool, size: u64) -> str
+    needs { std.os.Libc } fails { std.os.Errno, Fault }
+{
+    let left = size
+    let hash = std.crypto.Sha256.new()
+    let buffer = Vec.filled<u8>(65_536, 0)
+    while left > 0 {
+        let n = input.read(mut buffer.items.slice_mut(0, std.num.min(left, buffer.len())))?
+        if n == 0 { fail .Changed }
+        let bytes = buffer.view_of()[0..n]
+        hash.update(bytes)
+        if copy { std.os.write_all(output, bytes)? }
+        left -= n
+    }
+    if input.read(mut buffer.items.slice_mut(0, 1))? != 0 { fail .Changed }
+    if copy { std.os.sync(output)? }
+    std.enc.hex_32(hash.finish())
+}
+
+priv fn file(src: std.os.DirFd, dst: std.os.DirFd, copy: bool, name: str, path: str, max: u64) -> Part
+    needs { std.os.Libc } fails { std.os.Errno, Fault }
+{
+    let before = regular(src, name, max)?
+    let input = src.open_at_bytes(name, std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK, 0)?
+    defer std.os.close_quiet(move input)
+    if before != std.sys.stat_meta(input.fstat()?) { fail .Changed }
+    let hash = if copy {
+        let output = fresh(dst, name)?
+        defer std.os.close_quiet(move output)
+        transfer(input, output, true, before.len)?
+    } else { transfer(input, input, false, before.len)? }
+    if before != std.sys.stat_meta(input.fstat()?) || before != regular(src, name, max)? { fail .Changed }
+    Part { path: path.clone(), size: before.len, sha256: move hash }
+}
+
+priv fn names(dir: std.os.DirFd, limit: u64) -> Vec<str> needs { std.os.Libc } fails { std.os.Errno, Fault } {
+    let entries = Vec.new<str>()
+    let fresh_dir = dir.open_dir_at_nofollow(".")?
+    defer std.os.DirFd.close_quiet(move fresh_dir)
+    let cursor = std.os.DirCursor.new()
+    let data = std.bytes.Bytes.new()
+    while cursor.next(fresh_dir, mut data, 16384)? is .Some(e) {
+        if entries.len() >= limit { fail .Limit }
+        let name = data.to_str_range(e.name_off, e.name_off + e.name_len) catch { std.Malformed { .. } => fail .Unsafe }
+        entries.push(move name)
+    }
+    entries.sort_by { x, y => std.bytes.cmp(x, y) }
+    move entries
+}
+
+priv fn stage(dir: std.os.DirFd) -> str needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
+    let id = std.sys.Random.bytes(16)?
+    let leaf = ".amazme-stage-${std.enc.hex_str(id.view_of())}"
+    dir.mkdir_at_bytes(leaf, 0o700)?
+    move leaf
+}
+
+priv fn cleanup(parent: std.os.DirFd, leaf: str, dir: std.os.DirFd) needs { std.os.Libc } {
+    let found = entry(parent, leaf) catch { std.os.Errno { .. } => return }
+    let .Some(info) = found else { return }
+    let held = dir.borrow().fstat() catch { std.os.Errno { .. } => return }
+    if std.sys.stat_meta(info).file_id() == std.sys.stat_meta(held).file_id() {
+        parent.remove_tree_at_bytes(leaf) catch { std.os.Errno { .. } => return }
+    }
+}
+
+priv fn publish(parent: std.os.DirFd, source: str, target: str, dir: std.os.DirFd)
+    needs { std.os.Libc, Publish } fails { std.os.Errno, Fault }
+{
+    dir.sync()?
+    let .Some(info) = entry(parent, source)? else { fail .Changed }
+    if std.sys.stat_meta(info).file_id() != std.sys.stat_meta(dir.borrow().fstat()?).file_id() { fail .Changed }
+    absent(parent, target)?
+    provide { std.mem.Arena } {
+        let a = std.ffi.CStr.from_str(source) catch { std.Malformed { .. } => fail .Unsafe }
+        let b = std.ffi.CStr.from_str(target) catch { std.Malformed { .. } => fail .Unsafe }
+        let _ = Publish.exclusive(parent.raw_fd(), a, parent.raw_fd(), b, std.os.RENAME_EXCL)?
+    }
+    parent.sync() catch { std.os.Errno { .. } => fail .Publish }
+}

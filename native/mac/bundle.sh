@@ -23,7 +23,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$res/AmazMe.icns"
 cp "$bin/desktop" "$code/AmazMe"
-for name in ctl console service scan executor model; do
+for name in ctl console service scan executor model maintenance; do
     cp "$bin/$name" "$code/$name"
     codesign --force --sign - --timestamp=none --identifier "app.amazingboom.amazme.blood.dev.$name" "$code/$name"
     codesign --verify --strict "$code/$name"

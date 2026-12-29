@@ -35,6 +35,7 @@ open native/build/AmazMe.app
 | 终端对话 | `./start.sh chat`，使用 `/help` 查看[输入、恢复与审批方式](native/console/README.md) |
 | 无头运行 | `./start.sh agent help`，详见[命令行与审批](native/ctl/README.md) |
 | 管理后台 | `./start.sh start`、`./start.sh status`、`./start.sh stop` |
+| 备份和恢复 | 先停止服务，使用 `doctor`、`backup`、`verify` 和 `restore`。[操作方法与备份范围](native/maintenance/README.md) |
 
 默认实例位于 `~/Library/Application Support/AmazMe/native/v1/dev`。用 `AMAZME_NATIVE_INSTANCE` 选择实例，或用 `AMAZME_NATIVE_HOME` 指定权限为 0700 的独立空目录。旧版会话、插件和 Pi 服务不参与运行。
 
