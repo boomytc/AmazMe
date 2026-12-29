@@ -1,0 +1,139 @@
+namespace service
+
+priv const SLOTS: u64 = 2
+priv const LINE_LIMIT: u64 = 49_152
+
+priv struct Job {
+    s: am.Session
+    child: std.sys.IoChild
+    input: std.bytes.Bytes = std.bytes.Bytes.new()
+    first: bool = true
+    eof: bool = false
+    last: u64
+}
+
+priv fn dispose(move job: Job) needs { std.sys.Process } {
+    let Job { child, .. } = move job
+    child.abort()
+}
+
+priv fn stop_all(move jobs: Vec<Job>) needs { std.sys.Process } {
+    while !jobs.is_empty() {
+        let j = jobs.pop() catch { std.NotFound {} => continue }
+        dispose(move j)
+    }
+    match jobs.into_empty() {
+        .Ok(_) => ()
+        .Err(rest) => stop_all(move rest)
+    }
+}
+
+priv fn spawn(s: am.Session, worker: str, home: str) -> Job
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command(worker)
+    // No inherited environment (model keys, proxies, shell startup hooks, etc).
+    cmd.env = .Some([])
+    cmd.args = [s.folder.clone(), home.clone(), "${std.sys.Process.pid()}"]
+    if !s.root.is_empty() { cmd.args.push(s.root.clone()) }
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    options.stderr = .Null
+    let child = std.sys.spawn_io(cmd, options)?
+    child.close_stdin()
+    Job { s: s.clone(), child: move child, last: std.sys.Clock.now() }
+}
+
+priv fn schedule(mut db: journal.Store, mut jobs: Vec<Job>, worker: str, home: str) -> bool
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { bsqlite.Error } {
+    if jobs.len() >= SLOTS { return false }
+    let pending = journal.ready(mut db, SLOTS - jobs.len())?
+    for queued in pending {
+        let s = journal.start(mut db, queued.id, queued.run, wall())?
+        let j = spawn(s, worker, home) catch { std.sys.IoError { .. } => {
+            let _ = journal.finish(mut db, s, "无法启动本地检查进程", wall())?
+            continue
+        } }
+        jobs.push(move j)
+    }
+    // On a failed spawn, let the next bounded turn examine the queue.
+    !pending.is_empty() && jobs.len() < SLOTS
+}
+
+priv fn cancel(mut jobs: Vec<Job>, session: str, run: str) needs { std.sys.Process } {
+    for i in 0..jobs.len() {
+        if jobs[i].s.id == session && jobs[i].s.run == run {
+            let j = jobs.swap_remove(i) catch { std.NotFound {} => return }
+            dispose(move j)
+            return
+        }
+    }
+}
+
+priv enum Step { Pending, Retired, End { failure: str } }
+
+priv fn invalid_worker() -> Step { .End { failure: "检查进程返回的条目无效" } }
+
+// Read at most one pipe buffer per turn. The first item is committed on
+// its own so small and large projects both have observable early progress.
+priv fn step(mut db: journal.Store, mut j: Job) -> Step
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let now = std.sys.Clock.now()
+    if now - j.last > 120_000_000_000 { return .End { failure: "检查进程长时间没有回应" } }
+    if !j.eof && std.bytes.find_byte_opt(j.input.view_of(), 10).is_none() {
+        let n = j.child.read_stdout_within(mut j.input, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return .Pending
+            std.sys.IoError { .. } => return .End { failure: "检查进程通信中断" }
+        }
+        j.last = now
+        j.eof = n == 0
+    }
+    let items = Vec.new<am.Entry>()
+    let start = 0u64
+    while items.len() < 64 {
+        let end = std.bytes.find_byte(j.input.view_of(), start, j.input.len(), 10)
+        if end - start > LINE_LIMIT { return invalid_worker() }
+        if end == j.input.len() { break }
+        let entry = std.json.decode_bytes<am.Entry>(j.input.view_range(start, end)) catch { std.json.Bad { .. } => return invalid_worker() }
+        if entry.path.is_empty() || entry.status.is_empty() || (entry.status == "ok" && entry.version.is_empty()) {
+            return invalid_worker()
+        }
+        items.push(move entry)
+        start = end + 1
+        if j.first { break }
+    }
+    if !items.is_empty() {
+        j.input.consume(start)
+        j.first = false
+        let live = journal.record(mut db, j.s, items, wall()) catch {
+            bsqlite.Error.Mismatch => return invalid_worker()
+            e => fail e
+        }
+        if !live { return .Retired }
+        return .Pending
+    }
+    if !j.eof { return .Pending }
+    if j.input.len() != 0 { return invalid_worker() }
+    let status = j.child.try_wait() catch { std.sys.IoError { .. } => return invalid_worker() }
+    let .Some(code) = status else { return .Pending }
+    if code is .Code { code: 0 } { return .End { failure: "" } }
+    if code is .Code { code: 3 } { return .End { failure: "无法打开所选目录，或目录不允许检查" } }
+    if code is .Code { code: 6 } { return .End { failure: "目录已移动或被替换，请重新选择目录并新建会话。" } }
+    .End { failure: "检查进程意外退出，已有结果已保留" }
+}
+
+priv fn advance(mut db: journal.Store, mut jobs: Vec<Job>) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { bsqlite.Error } {
+    let i = 0u64
+    let freed = false
+    while i < jobs.len() {
+        let r = step(mut db, mut jobs[i])?
+        if r is .Pending { i += 1; continue }
+        if r is .End { failure } {
+            let _ = journal.finish(mut db, jobs[i].s, failure, wall())?
+        }
+        let j = jobs.swap_remove(i) catch { std.NotFound {} => fail .Usage }
+        dispose(move j)
+        freed = true
+    }
+    freed
+}

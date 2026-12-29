@@ -1,0 +1,233 @@
+namespace desktop
+
+/// A composition is provisional. No draft, submission, or undo history includes it.
+priv struct Editor {
+    doc: ui.doc.Document
+    selected: ui.doc.Selection
+    marked: str = ""
+    preedit_end: u64 = 0
+    focused: bool = false
+    drag: bool = false
+}
+
+priv fn cursor(at: u64) -> ui.doc.Selection {
+    ui.doc.Selection { anchor: at, caret: at }
+}
+
+priv fn editor(value: str) -> Editor {
+    Editor { doc: ui.doc.Document.new(value.clone(), ui.doc.HistoryLimit {}), selected: cursor(value.len()) }
+}
+
+priv fn composing(e: Editor) -> bool { !e.marked.is_empty() }
+
+priv fn apply_edit(mut e: Editor, move change: ui.doc.Edit) {
+    let base = e.doc.rev()
+    if e.doc.apply(base, change) is .Some(delta) {
+        e.selected = cursor(ui.doc.boundary(e.doc.text(), delta.at + delta.inserted_len, .After))
+    }
+}
+
+priv fn insert(mut e: Editor, value: str) {
+    let plain = std.text.replace(std.text.replace(value, "\r\n", "\n"), "\r", "\n")
+    let selected = e.selected
+    e.marked = ""
+    apply_edit(mut e, .Replace { selection: selected, text: move plain })
+}
+
+priv fn line_start(value: str, at: u64) -> u64 {
+    if std.bytes.rfind_byte(std.bytes.of_str(value)[0..at], 10u8) is .Some(i) { i + 1 } else { 0 }
+}
+
+priv fn line_end(value: str, at: u64) -> u64 {
+    std.bytes.find_byte(std.bytes.of_str(value), at, value.len(), 10u8)
+}
+
+priv fn step(value: str, at: u64, right: bool, unit: ui.CaretUnit) -> u64 {
+    if unit is .Line { return if right { line_end(value, at) } else { line_start(value, at) } }
+    ui.edit_step(std.bytes.of_str(value), 0, value.len(), at, right, unit)
+}
+
+priv fn vertical(value: str, at: u64, down: bool) -> u64 {
+    let first = line_start(value, at)
+    let last = line_end(value, at)
+    let row = if down {
+        if last == value.len() { return last }
+        last + 1
+    } else {
+        if first == 0 { return 0 }
+        line_start(value, first - 1)
+    }
+    let end = line_end(value, row)
+    let count = std.text.grapheme_count(value[first..at])
+    let p = row
+    for _ in 0..count {
+        if p >= end { break }
+        p = step(value, p, true, .Grapheme)
+    }
+    p
+}
+
+priv fn move_to(mut e: Editor, at: u64, extend: bool) {
+    let end = ui.doc.boundary(e.doc.text(), at, .Before)
+    e.selected = if extend { ui.doc.Selection { anchor: e.selected.anchor, caret: end } } else { cursor(end) }
+}
+
+priv fn edit_key(mut e: Editor, key: ui.KeyIn, mods: ui.Mods) {
+    let sel = e.selected
+    if key is .Up | .Down {
+        let at = vertical(e.doc.text(), sel.caret, key is .Down)
+        move_to(mut e, at, mods.shift)
+        return
+    }
+    match ui.edit_key(key, mods) {
+        .SelectAll => e.selected = ui.doc.Selection { caret: e.doc.len() }
+        .Undo => apply_edit(mut e, .Undo)
+        .Redo => apply_edit(mut e, .Redo)
+        .Move { unit, right, extend } => {
+            let at = if !extend && sel.anchor != sel.caret && unit is .Grapheme {
+                if right { sel.end() } else { sel.start() }
+            } else { step(e.doc.text(), sel.caret, right, unit) }
+            move_to(mut e, at, extend)
+        }
+        .Delete { unit, right } => {
+            if sel.anchor == sel.caret { e.selected.caret = step(e.doc.text(), sel.caret, right, unit) }
+            insert(mut e, "")
+        }
+        _ => {}
+    }
+}
+
+priv fn note_input(move event: ui.InputEvent) -> ui.Reply<Msg> {
+    let mods = event.mods
+    let stamp = event.time_ns
+    match event.kind {
+        .Text { text } => .Send(.Typed { value: text.clone() })
+        .Composing { text, .. } => .Send(.Compose { text: text.clone(), stamp })
+        .Focus => .Send(.Focus)
+        .Blur => .Send(.Blur)
+        .Key { key: .Tab, .. } => .Pass
+        .Key { key: .Space, .. } if !mods.cmd && !mods.ctrl => .Send(.Typed { value: " " })
+        .Key { key: .Enter, repeat } => if repeat { .Take } else { .Send(.Return { mods, stamp }) }
+        .Key { key, .. } => {
+            if key is .Up | .Down || !(ui.edit_key(key, mods) is .Pass) { .Send(.Edit { key, mods }) }
+            else { .Pass }
+        }
+        _ => .Pass
+    }
+}
+
+/// Word wrapping is presentation only. Map pointer hits and highlights back
+/// to the original UTF-8 offsets, including across the visible three lines.
+@derive(Copy)
+priv struct LineRange { start: u64, end: u64 }
+
+priv fn note_lines(value: str, width: f32) -> Vec<LineRange> {
+    let result: Vec<LineRange> = []
+    let limit = std.f32.max(8.0, width / 8.6).to_u64()
+    let start = 0u64
+    loop {
+        let end = line_end(value, start)
+        if start == end { result.push(LineRange { start, end }) }
+        while start < end {
+            let split = ui.tokens.wrap_break(value, start, end, limit)
+            if split.next <= start || split.next >= end {
+                result.push(LineRange { start, end })
+                break
+            }
+            result.push(LineRange { start, end: split.next })
+            start = split.next
+        }
+        if end == value.len() { break }
+        start = end + 1
+    }
+    result
+}
+
+priv fn line_for(rows: [LineRange], caret: u64) -> u64 {
+    for i in 1..rows.len() { if rows[i].start > caret { return i - 1 } }
+    rows.len().saturating_sub(1)
+}
+
+priv fn note_hit(value: str, lines: [LineRange], top: u64, x: f32, y: f32) -> u64 {
+    let row = lines[std.num.min(lines.len() - 1, top + std.f32.max(0.0, (y - 5.0) / 16.0).to_u64())]
+    let wanted = x - 4.0
+    let offset = row.start
+    let pos = 0.0f32
+    while offset < row.end {
+        let next = step(value, offset, true, .Grapheme)
+        if next <= offset { break }
+        let advance = if std.text.str_width(value[offset..next]) > 1 { 14.0f32 } else { 8.4f32 }
+        if pos + advance * 0.5 >= wanted { break }
+        pos += advance
+        offset = next
+    }
+    offset
+}
+
+priv fn draft_width(width: f32) -> f32 { content_width(width) - 36.0 }
+
+/// Blood 0.0.26 updates the native IME cursor automatically for single-line
+/// controls only. Place the candidate window at this document's visible caret.
+priv fn input_cursor(s: State, info: ui.WindowInfo, window: ui.Window) -> ui.ImeCursor needs { ui.WindowHost } {
+    if s.book.folder.is_empty() || !s.note.focused || (info.w < BREAKPOINT && s.nav) { return ui.ImeCursor.inactive() }
+    let doc = s.note.doc.text()
+    let bytes = std.bytes.of_str(doc)
+    let selection = s.note.selected
+    let rows = note_lines(doc, draft_width(info.w))
+    let current = line_for(rows.view_of(), selection.caret)
+    let top = std.num.min(current.saturating_sub(1), rows.len().saturating_sub(3))
+    let x = body_origin(info.w) + 18.0 +
+        window.measure_text(doc[rows[current].start..selection.caret], 14.0, ui.FACE_MONO, "")
+    let y = info.h - 133.0 + (current - top).to_f32() * 16.0
+    ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, 16.0),
+        ui.edit_utf16(bytes, 0, doc.len(), selection.start()), ui.edit_utf16(bytes, 0, doc.len(), selection.end()))
+}
+
+priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32) {
+    let selection = e.selected
+    let text = e.doc.text()
+    let editing = composing(e)
+    let presented = if editing { "${text[0..selection.start()]}${e.marked}${text[selection.end()..text.len()]}" } else { e.doc.to_str() }
+    let visible = if editing { ui.doc.Selection { anchor: selection.start(), caret: selection.start() + e.marked.len() } } else { selection }
+    let rows = note_lines(presented, width)
+    let current = line_for(rows.view_of(), visible.caret)
+    let top = std.num.min(current.saturating_sub(1), rows.len().saturating_sub(3))
+    let font = ui.Font { size_pt: 14.0, face: ui.FACE_MONO }
+    let field = ""
+    let visual_caret = 0u64
+    for i in top..std.num.min(top + 3, rows.len()) {
+        let row = rows[i]
+        if i != top { field.push("\n") }
+        if i == current { visual_caret = field.len() + visible.caret - row.start }
+        field.push(presented[row.start..row.end])
+        if !e.focused { continue }
+        let low = std.num.max(visible.start(), row.start)
+        let high = std.num.min(visible.end(), row.end)
+        let y = 17.0f32 + (i - top).to_f32() * 16.0
+        if high > low {
+            let x = 18.0f32 + v.measure_text(presented[row.start..low], font)
+            let w = v.measure_text(presented[low..high], font)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: 16.0 }, fill: bloodlineui.color(t.accent_soft) })
+        }
+        if i == current {
+            let x = 18.0f32 + v.measure_text(presented[row.start..visible.caret], font)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 1.5, h: 16.0 }, fill: bloodlineui.color(t.accent) })
+        }
+    }
+    let base = bloodlineui.field_style(mut v, t, false)
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font, color: .Some(bloodlineui.color(if presented.is_empty() { t.muted } else { t.text })),
+        border_w: 0.0, pad: ui.Insets.xy(4.0, 5.0), ..v.lookup_style(base) })
+    let selection_at = cursor(visual_caret)
+    v.platform_field_with_hint("note", "检查备注", "添加检查备注（可选）", field, selection_at, e.doc.rev(), true,
+        ui.FieldSpec { h: .Fixed { pt: 64.0 }, style })
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { button: .Left, .. } if !editing => .Send(.Position { at: note_hit(presented, rows.view_of(), top, ev.x, ev.y), extend: ev.mods.shift })
+            .Move if e.drag => .Send(.Position { at: note_hit(presented, rows.view_of(), top, ev.x, ev.y), extend: true })
+            .Up { .. } | .Cancel if e.drag => .Send(.Release)
+            .Key { key: .Escape, .. } if editing => .Send(.CancelMark)
+            .Key { key: .Space, .. } if editing => .Take
+            _ => note_input(move ev)
+        }
+    }
+}

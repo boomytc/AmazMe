@@ -1,0 +1,214 @@
+namespace journal
+
+priv fn create(id: str) -> am.Request {
+    am.Request { op: "create", session: id.clone(), id: "opened", folder: "/project/中文 'dir'" }
+}
+
+priv fn check(id: str, run: str) -> am.Request {
+    am.Request { op: "check", session: id.clone(), id: run.clone(), note: "same \"request\"" }
+}
+
+priv fn example(path: str, version: str) -> am.Entry {
+    am.Entry { path: path.clone(), version: version.clone(), status: "ok" }
+}
+
+priv fn current(reply: am.Reply) -> am.Session fails { bsqlite.Error } {
+    let .Some(s) = reply.view else { fail .NotFound }
+    s.clone()
+}
+
+test "command receipts survive lost acknowledgements and an old stop cannot cancel the next run" {
+    provide { std.sys.MemFs } {
+        let store = open("/run.db")?
+        defer close(move store)
+        let req = check("s", "A")
+        assert request(mut store, req, 10)?.status == "missing"
+        let created = request(mut store, create("s"), 10)?
+        assert created.seq == 1
+        let accepted = request(mut store, req, 11)?
+        assert accepted.seq == 2 && accepted.status == "ok"
+        assert request(mut store, req, 12)? == accepted
+        let other = req.clone()
+        other.folder = "/another"
+        assert request(mut store, other, 12)?.status == "conflict"
+        assert request(mut store, check("s", "B"), 12)?.status == "conflict"
+        assert ready(mut store)?.len() == 1
+        let worker = start(mut store, "s", "A", 13)?
+        assert (try start(mut store, "s", "A", 13)).is_err()
+        let one = example("é/a'b", "v1")
+        assert (try record(mut store, worker, [one.clone(), example(one.path, "conflicting")], 14)).is_err()
+        assert record(mut store, worker, [one.clone(), one.clone()], 14)?
+        assert record(mut store, worker, [one.clone()], 14)?
+        assert record(mut store, worker, [am.Entry { path: "symlink", status: "unsupported" }], 15)?
+        assert finish(mut store, worker, "", 16)?
+        let show = am.Request { op: "show", session: "s" }
+        let view = request(mut store, show, 17)?
+        let s = current(view)?
+        assert s.phase == "partial" && s.seq == 6 && s.valid == 1 && s.issues == 1
+        assert view.items.len() == 2
+        assert request(mut store, create("s"), 18)? == created
+        assert request(mut store, req, 19)? == accepted
+        let page = request(mut store, am.Request { op: "events", session: "s", after: 4 }, 20)?
+        assert page.events.len() == 2 && page.events[0].seq == 5 && page.seq == 6 && !page.more
+        assert request(mut store, am.Request { op: "show", session: "s", after: 6 }, 21)?.status == "unchanged"
+        assert request(mut store, check("s", "B"), 22)?.status == "ok"
+        let b = start(mut store, "s", "B", 23)?
+        let next_page = am.Request { op: "show", session: "s", after: 6, offset: 1 }
+        assert request(mut store, next_page, 23)?.status == "conflict"
+        let stop = am.Request { op: "stop", session: "s", id: "old", expected: "A" }
+        assert request(mut store, stop, 23)?.status == "conflict"
+        assert !finish(mut store, worker, "late", 24)?
+        stop.expected = "B"
+        stop.id = "new"
+        let stopped = request(mut store, stop, 25)?
+        assert current(stopped)?.phase == "stopped"
+        assert !record(mut store, b, [one.clone()], 26)?
+        assert !finish(mut store, b, "", 27)?
+        assert request(mut store, stop, 28)? == stopped
+        let history = request(mut store, am.Request { op: "show", session: "s", expected: "A" }, 29)?
+        assert history == view
+        assert request(mut store, am.Request { op: "list" }, 30)?.sessions == [current(stopped)?]
+    }
+}
+
+test "restart replays without snapshots and isolates receipts of abandoned attempts" {
+    provide { std.sys.MemFs } {
+        let path = "/run.db"
+        let req = check("s", "A")
+        let show = am.Request { op: "show", session: "s" }
+        let accepted = am.Reply { status: "" }
+        let a = amcore.initial("s")
+        {
+            let store = open(path)?
+            defer close(move store)
+            let invalid = request(mut store, create("s"), 1, "invalid")?
+            assert invalid.status == "invalid" && !invalid.message.is_empty()
+            let created = request(mut store, create("s"), 1, "1:72")?
+            assert created.seq == 1 && current(created)?.root == "1:72"
+            assert request(mut store, create("s"), 1, "invalid")? == created
+            assert request(mut store, create("s"), 1, "2:18")? == created
+            accepted = request(mut store, req, 2)?
+            a = start(mut store, "s", "A", 3)?
+            let _ = record(mut store, a, [example("file", "v1"), example("deleted", "old")], 4)?
+            let _ = request(mut store, create("other"), 5)?
+            let _ = request(mut store, check("other", "A"), 6)?
+            let _ = store.db.exec("DELETE FROM snapshots")?
+        }
+
+        let final = am.Reply { status: "" }
+        {
+            let restarted = open(path)?
+            defer close(move restarted)
+            assert ready(mut restarted, 0)?.is_empty()
+            let slot = ready(mut restarted, 1)?
+            assert slot.len() == 1 && slot[0].id == "other"
+            let pending = ready(mut restarted)?
+            assert pending.len() == 2 && pending[0].id == "other" && pending[1].id == "s"
+            assert request(mut restarted, req, 7)? == accepted
+            let b = start(mut restarted, "s", "A", 8)?
+            assert b.run == a.run && b.attempt == 2 && b.root == "1:72"
+            let stale = am.Request { op: "show", session: "s", offset: 1, after: 4 }
+            assert request(mut restarted, stale, 8)?.status == "conflict"
+            assert !finish(mut restarted, a, "late", 9)?
+            assert record(mut restarted, b, [example("file", "v2")], 10)?
+            assert finish(mut restarted, b, "", 11)?
+            final = request(mut restarted, show, 12)?
+            assert current(final)?.phase == "done" && current(final)?.valid == 1
+            assert final.items == [example("file", "v2")]
+            let log = request(mut restarted, am.Request { op: "events", session: "s" }, 13)?
+            assert log.events[4].kind == "recovered" && log.events[5].attempt == 2
+            let _ = restarted.db.exec("UPDATE snapshots SET body='damaged'")?
+        }
+
+        let replayed = open(path)?
+        defer close(move replayed)
+        assert request(mut replayed, show, 14)? == final
+        assert ready(mut replayed)?.len() == 1
+    }
+}
+
+test "ambiguous writes survive restart and block other sessions on the same resource" {
+    provide { std.sys.MemFs } {
+        let path = "/run.db"
+        {
+            let store = open(path)?
+            defer close(move store)
+            let _ = request(mut store, create("origin"), 1)?
+            let _ = request(mut store, create("another"), 2)?
+            let _ = store.db.exec("INSERT INTO attempts VALUES('origin','e',1,'write','workspace1','started')")?
+        }
+        let recovered = open(path)?
+        defer close(move recovered)
+        assert blocked(mut recovered, "workspace1")?
+        assert !blocked(mut recovered, "workspace2")?
+        assert string_at(recovered.db.query("SELECT phase FROM attempts")?, 0, 0)? == "unknown"
+        assert ready(mut recovered)?.is_empty()
+    }
+}
+
+test "unknown event formats, lost attempts and a missing committed tail fail closed" {
+    provide { std.sys.MemFs } {
+        let cases = [
+            "UPDATE events SET fmt=42 WHERE seq=1",
+            "DELETE FROM events WHERE seq=2",
+            "DELETE FROM attempts",
+            "UPDATE attempts SET phase='started'"
+        ]
+        for i in 0..cases.len() {
+            let path = "/broken-$i.db"
+            let store = open(path)?
+            errdefer close(move store)
+            let _ = request(mut store, create("s"), 1)?
+            let _ = request(mut store, check("s", "A"), 2)?
+            let _ = store.db.exec("DELETE FROM snapshots")?
+            let _ = store.db.exec(cases[i])?
+            close(move store)
+            match (try open(path)) {
+                .Ok(db) => { close(move db); assert false }
+                .Err(err) => assert err == bsqlite.Error.Corrupt || err == bsqlite.Error.Unsupported
+            }
+        }
+    }
+}
+
+test "paging by event watermark and file offsets does not skip the first item of the next page" {
+    provide { std.sys.MemFs } {
+        let store = open("/run.db")?
+        defer close(move store)
+        let _ = request(mut store, create("s"), 1)?
+        let _ = request(mut store, check("s", "a"), 2)?
+        let a = start(mut store, "s", "a", 3)?
+        for i in 0..(am.PAGE + 1) {
+            assert record(mut store, a, [example("file-${i + 1000}", "v1")], i + 4)?
+        }
+        assert finish(mut store, a, "", 140)?
+        let e1 = request(mut store, am.Request { op: "events", session: "s" }, 141)?
+        let e2 = request(mut store, am.Request { op: "events", session: "s", after: e1.seq }, 142)?
+        assert e1.more && e1.seq == am.PAGE && e1.events.len() == am.PAGE
+        assert !e2.more && e2.events[0].seq == am.PAGE + 1 && e2.seq == am.PAGE + 5
+        let a1 = request(mut store, am.Request { op: "show", session: "s" }, 143)?
+        let a2 = request(mut store, am.Request { op: "show", session: "s", offset: am.PAGE, after: 132 }, 144)?
+        assert a1.more && a1.items.len() == am.PAGE
+        assert !a2.more && a2.items == [example("file-${am.PAGE + 1000}", "v1")]
+    }
+}
+
+test "failed admission rolls back head, receipt, intent and snapshot together" {
+    provide { std.sys.MemFs } {
+        let store = open("/run.db")?
+        defer close(move store)
+        let _ = request(mut store, create("s"), 1)?
+        let _ = store.db.exec("INSERT INTO attempts VALUES('s','A',1,'read','x','blocked')")?
+        let req = check("s", "A")
+        assert (try request(mut store, req, 2)).is_err()
+        assert count_at(store.db.query("SELECT head FROM sessions")?, 0, 0)? == 1
+        assert count_at(store.db.query("SELECT count(*) FROM events")?, 0, 0)? == 1
+        assert count_at(store.db.query("SELECT count(*) FROM snapshots")?, 0, 0)? == 1
+        let _ = store.db.exec("DELETE FROM attempts")?
+        assert request(mut store, req, 3)?.seq == 2
+        let stop = am.Request { op: "stop", id: "cancel", session: "s", expected: "A" }
+        assert request(mut store, stop, 4)?.seq == 3
+        assert ready(mut store)?.is_empty()
+        assert (try start(mut store, "s", "A", 5)).is_err()
+    }
+}

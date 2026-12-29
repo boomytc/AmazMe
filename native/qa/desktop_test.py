@@ -1,0 +1,180 @@
+#!/usr/bin/python3
+"""Foreground macOS acceptance. Only the test window receives events.
+
+The helper refuses a PID or executable mismatch and stops when focus leaves
+the window. It never selects an input source or accesses the system clipboard.
+"""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from service_test import Lab, files, terminate, until, verify_report
+
+
+class Workbench:
+    def __init__(self, lab):
+        self.lab = lab
+        self.exe = lab.bin / "desktop"
+        self.helper = lab.root / "window"
+        self.book = lab.home / "desktop" / "drafts.json"
+        subprocess.run(["/usr/bin/swiftc", "-warnings-as-errors", Path(__file__).with_name("window.swift"),
+                        "-o", self.helper], check=True)
+
+    def act(self, *args):
+        assert self.proc.poll() is None
+        return subprocess.check_output([self.helper, str(self.proc.pid), self.exe, *args],
+                                       text=True, timeout=14).strip()
+
+    def info(self):
+        row = json.loads(self.act("info"))
+        assert row["pid"] == self.proc.pid
+        return row
+
+    def labels(self):
+        return [row.get("title") or row.get("value") or "" for row in self.info().get("ax", [])]
+
+    def visible(self, *texts):
+        def found():
+            labels = self.labels()
+            return all(t in labels for t in texts)
+
+        until(found, "visible AX text " + repr(texts))
+
+    def evidence(self, name):
+        # Optional, explicit export. Capture just this application's window.
+        dest = os.environ.get("AMAZME_QA_SCREENSHOTS")
+        if dest:
+            target = Path(dest).resolve(strict=True) / (name + ".png")
+            assert not target.exists()
+            window = self.info()["window"]
+            subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(window), target], check=True)
+
+    @contextmanager
+    def open(self, *args):
+        env = dict(os.environ, AMAZME_NATIVE_HOME=str(self.lab.home))
+        with (self.lab.root / "desktop.log").open("ab") as log:
+            self.proc = subprocess.Popen([self.exe, *args], cwd=self.lab.root, env=env,
+                                         stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            try:
+                self.act("wait")
+                time.sleep(0.65)  # Wait for the first native focus request.
+                self.act("activate")
+                until(lambda: json.loads(self.act("info"))["active"], "AmazMe frontmost", 3)
+                self.visible("本机已连接")
+                yield
+                until(lambda: self.info()["active"], "active test window", 3)
+                self.act("close")  # Press the red window button via Accessibility.
+                assert self.proc.wait(timeout=8) == 0
+            finally:
+                terminate(self.proc)
+
+    def drafts(self):
+        if not self.book.exists():
+            return []
+        return [row["note"] for row in json.loads(self.book.read_text())["drafts"] if row["note"]]
+
+    def note(self):
+        return self.info().get("focused", {}).get("value", "")
+
+    def marked(self, raw):
+        self.act("keys", raw)
+        until(lambda: self.note().replace(" ", "").endswith(raw), "system IME preedit")
+
+    def compose(self):
+        state = self.info()
+        assert state["focused"]["description"] == "检查备注"
+        if state.get("inputSource") == "com.apple.inputmethod.SCIM.ITABC":
+            self.marked("ceshi")
+            assert not self.drafts()
+            self.act("escape")
+            until(lambda: not self.note(), "cancelled preedit")
+            assert not self.drafts() and not self.lab.ask("list")["sessions"]
+            self.marked("nihao")
+            assert not self.drafts()
+            self.act("return")
+            until(lambda: self.drafts() == ["nihao"], "Return confirmed only the preedit")
+            assert not self.lab.ask("list")["sessions"]
+            self.act("shift-return")
+            self.marked("ceshi")
+            assert self.drafts() == ["nihao\n"]
+            self.act("space")
+            until(lambda: any("\u4e00" <= c <= "\u9fff" for c in self.note()), "Chinese candidate")
+            print("ok • macOS Pinyin preedit, Escape, Return and candidate selection", flush=True)
+        else:
+            self.act("type", "检查")
+            self.act("shift-return")
+            self.act("type", "文件版本")
+            print("skip • system Pinyin is not selected, verified Unicode input instead", flush=True)
+        note = self.note()
+        assert len(note.splitlines()) == 2 and all(note.splitlines())
+        until(lambda: self.drafts() == [note], "saved multiline note")
+        assert not self.lab.ask("list")["sessions"]
+        return note
+
+
+def main(bindir):
+    with Lab(bindir) as lab:
+        workbench = Workbench(lab)
+        baseline = files(lab)
+        service = lab.proc.pid
+        with workbench.open("--folder", lab.folder):
+            workbench.visible("开始检查")
+            workbench.evidence("ready")
+            note = workbench.compose()
+            gate = lab.arm(1)
+            workbench.act("cmd-return")
+            gate.wait(1)
+            rows = lab.ask("list")["sessions"]
+            assert len(rows) == 1 and rows[0]["note"] == note
+            sid = rows[0]["id"]
+            first = lab.wait_view(sid, lambda s: s["seq"] == 4 and s["valid"] == 1)
+            assert first["view"]["phase"] == "running" and first["view"]["attempt"] == 1
+            workbench.visible("检查中", "停止检查", first["items"][0]["path"])
+            workbench.evidence("running")
+
+        assert lab.proc.pid == service and lab.proc.poll() is None
+        assert lab.ctl("show", session=sid)["seq"] == 4
+        assert json.loads(workbench.book.read_text())["session"] == sid
+        gate.release(1)
+        lab.wait_view(sid, lambda s: s["phase"] == "partial")
+        gate.wait_exit()
+        final = lab.ctl("show", session=sid)
+        verify_report(lab, final)
+        assert final["run"] == first["run"] and final["view"]["attempt"] == 1
+        changes = lab.ctl("events", session=sid, after=4)["events"]
+        assert [event["seq"] for event in changes] == list(range(5, final["seq"] + 1))
+        assert changes[-1]["kind"] == "finished"
+        print("ok • closed last window at seq 4, original service completed run without a desktop", flush=True)
+
+        with workbench.open():
+            workbench.visible("有例外", "重新检查", "符号链接", "不可读")
+            labels = workbench.labels()
+            for row in final["items"]:
+                assert labels.count(row["path"]) == 1, row["path"]
+                if row["version"]:
+                    assert row["version"].split(":")[1][:12] in labels
+            assert lab.ctl("show", session=sid) == final
+            workbench.evidence("reconnected")
+            gate = lab.arm(1)
+            workbench.act("press", "重新检查")
+            gate.wait(1)
+            active = lab.wait_view(sid, lambda s: s["run"] != final["run"] and s["valid"] == 1)
+            workbench.visible("停止检查")
+            assert lab.ask("stop", session=sid, expected=final["run"], id="late")["status"] == "conflict"
+            workbench.act("press", "停止检查")
+            stopped = lab.wait_view(sid, lambda s: s["phase"] == "stopped")
+            assert stopped["run"] == active["run"]
+            gate.wait_exit()
+            workbench.visible("已停止", "重新检查")
+            workbench.evidence("stopped")
+            assert lab.ctl("show", session=sid, expected=final["run"]) == final
+        assert files(lab) == baseline
+        print("ok • reconnected window matched ctl, stale stop rejected, current worker reaped", flush=True)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))

@@ -1,0 +1,163 @@
+namespace service
+
+// Each connection holds one bounded reply, plus one read buffer. Every
+// trip around the loop gives every client at most one journal operation.
+priv const MAX_PEERS: u64 = 24
+priv const READ_SIZE: u64 = 8192
+
+priv struct Peer {
+    fd: std.os.Fd
+    rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    since: u64
+}
+
+@derive(Copy)
+priv struct Control {
+    schedule: bool = true
+    shutdown: bool = false
+}
+
+priv fn disconnect(move peer: Peer) needs { std.sys.Net } {
+    let Peer { fd, .. } = move peer
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn close_all(move peers: Vec<Peer>) needs { std.sys.Net } {
+    while !peers.is_empty() {
+        let p = peers.pop() catch { std.NotFound {} => continue }
+        disconnect(move p)
+    }
+    match peers.into_empty() {
+        .Ok(_) => ()
+        .Err(rest) => close_all(move rest)
+    }
+}
+
+priv fn same_user(fd: std.os.Fd) -> bool needs { std.sys.Net, std.sys.Unix } {
+    let who = std.sys.Unix.peer(fd) catch { std.sys.IoError { .. } => return false }
+    std.sys.Net.set_nonblocking(fd, true) catch { std.sys.IoError { .. } => return false }
+    std.os.current_euid() == .Some(who.uid())
+}
+
+priv fn accept_clients(listener: std.os.Fd, mut peers: Vec<Peer>, idle: bool)
+    needs { std.sys.Net, std.sys.Unix, std.sys.Clock } fails { std.sys.IoError } {
+    // An idle service sleeps in accept(2), with no database polling or timer.
+    std.sys.Net.set_nonblocking(listener, !idle)?
+    for _ in 0..8 {
+        let fd = std.sys.Unix.accept(listener) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return
+            e => { if e.is_interrupted() { return }; fail e }
+        }
+        if peers.len() >= MAX_PEERS || !same_user(fd) {
+            std.sys.Net.close_quiet(move fd)
+        } else {
+            peers.push(Peer { fd: move fd, since: std.sys.Clock.now() })
+        }
+        if idle { break }
+    }
+}
+
+priv fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 96 { return false }
+    for b in std.bytes.of_str(id) {
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 { continue }
+        return false
+    }
+    true
+}
+
+priv fn valid(r: am.Request) -> bool {
+    if r.op == "status" || r.op == "shutdown" || r.op == "list" {
+        if !r.session.is_empty() { return false }
+    } else if !valid_id(r.session) { return false }
+    if r.op == "check" || r.op == "create" || r.op == "stop" {
+        if !valid_id(r.id) { return false }
+    } else if !r.id.is_empty() { return false }
+    if r.op == "stop" || !r.expected.is_empty() {
+        if !valid_id(r.expected) { return false }
+    }
+    if r.op == "create" && !r.folder.starts_with("/") { return false }
+    if r.folder.len() > 4096 || r.note.len() > am.MAX_NOTE_BYTES || r.folder.contains("\0") { return false }
+    r.offset <= 2_147_483_647 && r.after <= 9_223_372_036_854_775_807
+}
+
+priv fn root_id(r: am.Request) -> str needs { std.sys.Fs } {
+    if r.op != "create" { return "" }
+    let st = std.sys.Fs.lstat(r.folder) catch { std.sys.IoError { .. } => return "invalid" }
+    if !(st.kind is .Dir) || st.file_id().is_none() { return "invalid" }
+    "${st.dev}:${st.inode}"
+}
+
+priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db: journal.Store, mut jobs: Vec<Job>) -> am.Reply
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let e = std.json.decode<wire.Envelope>(body) catch { std.json.Bad { .. } => return am.Reply { status: "invalid" } }
+    if e.token != endpoint.token { return am.Reply { status: "denied" } }
+    if e.v != am.PROTOCOL { return am.Reply { status: "version", message: "协议版本不一致，请重启原生工作台与服务。" } }
+    let req = e.request
+    if !valid(req) { return am.Reply { status: "invalid", message: "命令参数无效或超出长度限制。" } }
+    if req.op == "shutdown" {
+        control.shutdown = true
+        return am.Reply { status: "ok" }
+    }
+    if req.op == "status" {
+        return am.Reply { status: "ok", message: "AmazMe native v${am.PROTOCOL} pid=${endpoint.pid} active=${jobs.len()}" }
+    }
+    let result = journal.request(mut db, req, wall(), root_id(req))?
+    if result.status == "ok" && (req.op == "check" || req.op == "stop") {
+        control.schedule = true
+        if req.op == "stop" { cancel(mut jobs, req.session, req.expected) }
+    }
+    result
+}
+
+priv fn flush(mut p: Peer) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let n = std.sys.Net.send_from(p.fd, p.tx, p.sent) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return true
+        std.sys.IoError { .. } => return false
+    }
+    if n == 0 { return false }
+    p.sent += n
+    if p.sent == p.tx.len() {
+        p.tx = std.bytes.Bytes.new()
+        p.sent = 0
+        p.since = std.sys.Clock.now()
+    }
+    true
+}
+
+priv fn serve_one(mut p: Peer, ep: wire.Endpoint, mut control: Control, mut db: journal.Store, mut jobs: Vec<Job>) -> bool
+    needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    if std.sys.Clock.now() - p.since > 5_000_000_000 { return false }
+    if p.tx.len() != 0 { return flush(mut p) }
+    let frame = wire.take(mut p.rx, wire.MAX_REQUEST)
+    if frame is .Pending {
+        let n = std.sys.Net.recv_upto(p.fd, mut p.rx, READ_SIZE) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return true
+            std.sys.IoError { .. } => return false
+        }
+        if n == 0 { return false }
+        frame = wire.take(mut p.rx, wire.MAX_REQUEST)
+    }
+    match frame {
+        .Bad => false
+        .Pending => true
+        .Message { body } => {
+            let r = execute(body, ep, mut control, mut db, mut jobs)?
+            p.tx = wire.encode(r)
+            if p.tx.len() > wire.MAX_REPLY + 4 { return false }
+            flush(mut p)
+        }
+    }
+}
+
+priv fn pump(mut peers: Vec<Peer>, ep: wire.Endpoint, mut control: Control, mut db: journal.Store, mut jobs: Vec<Job>)
+    needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let i = 0u64
+    while i < peers.len() && !control.shutdown {
+        if serve_one(mut peers[i], ep, mut control, mut db, mut jobs)? { i += 1; continue }
+        let p = peers.swap_remove(i) catch { _ => fail .Usage }
+        disconnect(move p)
+    }
+}

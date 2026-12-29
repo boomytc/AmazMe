@@ -1,0 +1,10 @@
+Package {
+    name: "scan"
+    version: "0.1.0"
+    entry: "scan.main"
+    caps: [.Env, .Stdio, .Fs]
+    ffi: Ffi { symbols: ["getppid"] }
+    deps: [
+        Dep { name: "am" }
+    ]
+}

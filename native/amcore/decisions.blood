@@ -1,0 +1,127 @@
+namespace amcore
+
+// Facts supplied by the service are explicit. Neither deciding nor replaying
+// reads the filesystem, the clock, a database, or a source of random IDs.
+@derive(std.Json)
+pub struct Change {
+    pub event: am.Event
+    pub command: Option<am.Request> = .None
+    // Service-observed directory identity, never supplied by the client.
+    pub root: str = ""
+    pub items: Vec<am.Entry> = []
+}
+
+pub fn initial(id: str) -> am.Session {
+    am.Session { id: id.clone(), folder: "" }
+}
+
+pub fn problem(s: am.Session, req: am.Request) -> str {
+    if req.session.is_empty() || req.id.is_empty() || req.session != s.id { return "invalid" }
+    match req.op {
+        "create" => {
+            if req.folder.is_empty() { return "invalid" }
+            if s.seq != 0 { return "conflict" }
+        }
+        "check" => {
+            if s.seq == 0 { return "missing" }
+            if am.active(s) || (!req.folder.is_empty() && req.folder != s.folder) { return "conflict" }
+        }
+        "stop" => {
+            if s.seq == 0 { return "missing" }
+            if !am.active(s) || req.expected != s.run { return "conflict" }
+        }
+        _ => return "invalid"
+    }
+    ""
+}
+
+pub fn command(s: am.Session, req: am.Request, now: u64, root: str = "") -> Change {
+    let kind = match req.op {
+        "create" => "created"
+        "check" => "queued"
+        _ => "stopped"
+    }
+    let run = if req.op == "check" { req.id.clone() } else { s.run.clone() }
+    let attempt = if req.op == "check" { 0 } else { s.attempt }
+    Change {
+        event: am.Event { kind, seq: s.seq + 1, run, attempt, at: now }
+        command: .Some(req.clone())
+        root: if req.op == "create" { root.clone() } else { "" }
+    }
+}
+
+pub fn observed(s: am.Session, kind: str, now: u64, detail: str, move items: Vec<am.Entry>) -> Change {
+    Change {
+        event: am.Event {
+            kind: kind.clone(), seq: s.seq + 1, run: s.run.clone(), at: now
+            attempt: if kind == "started" { s.attempt + 1 } else { s.attempt }
+            detail: detail.clone()
+        }
+        items: move items
+    }
+}
+
+pub fn matches(s: am.Session, worker: am.Session) -> bool {
+    s.phase == "running" && s.id == worker.id && s.run == worker.run && s.attempt == worker.attempt
+}
+
+/// Reject gaps and impossible transitions during recovery as well as live use.
+/// The caller publishes the result only after the event is committed.
+pub fn apply(s: am.Session, c: Change) -> Option<am.Session> {
+    let e = c.event
+    if e.seq != s.seq + 1 || (e.kind != "recorded" && !c.items.is_empty()) { return .None }
+    if c.root == "invalid" || (e.kind != "created" && !c.root.is_empty()) { return .None }
+    let next = s.clone()
+    if c.command is .Some(req) {
+        if problem(s, req) != "" || command(s, req, e.at).event != e { return .None }
+        match e.kind {
+            "created" => {
+                next.folder = req.folder.clone()
+                next.root = c.root.clone()
+                next.note = req.note.clone()
+            }
+            "queued" => {
+                next = am.Session {
+                    id: s.id.clone(), folder: s.folder.clone(), root: s.root.clone(), run: e.run.clone()
+                    note: req.note.clone(), phase: "queued"
+                }
+            }
+            "stopped" => next.phase = "stopped"
+            _ => return .None
+        }
+    } else {
+        if s.run != e.run || e.run.is_empty() { return .None }
+        if e.kind == "started" {
+            if s.phase != "queued" || e.attempt != s.attempt + 1 { return .None }
+            next.phase = "running"
+            next.attempt = e.attempt
+            next.valid = 0
+            next.issues = 0
+        } else {
+            if s.phase != "running" || e.attempt != s.attempt { return .None }
+            match e.kind {
+                "recovered" => next.phase = "queued"
+                "recorded" => {
+                    for item in c.items {
+                        if item.path.is_empty() || item.status.is_empty() { return .None }
+                        if item.status == "ok" {
+                            if item.version.is_empty() { return .None }
+                            next.valid += 1
+                        } else {
+                            next.issues += 1
+                        }
+                    }
+                }
+                "finished" => {
+                    next.phase = if !e.detail.is_empty() { "failed" }
+                        else if s.issues != 0 { "partial" } else { "done" }
+                }
+                _ => return .None
+            }
+        }
+        next.detail = e.detail.clone()
+    }
+    next.seq = e.seq
+    next.updated = e.at
+    .Some(move next)
+}

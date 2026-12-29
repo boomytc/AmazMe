@@ -1,0 +1,40 @@
+namespace amcore
+
+// Keep this ordinary caller free of 'needs' and 'provide'. A service dependency
+// on a decision path must break compilation even if a test runner has a host.
+priv fn replay(id: str, changes: Vec<Change>) -> Option<am.Session> {
+    let state = initial(id)
+    for c in changes {
+        let .Some(after) = apply(state, c) else { return .None }
+        state = move after
+    }
+    .Some(move state)
+}
+
+test "pure decision replay rejects gaps, stale stops and stale attempts" {
+    let s = initial("s")
+    let changes = Vec.new<Change>()
+    for r in [am.Request { session: "s", id: "c", op: "create", folder: "/demo" },
+              am.Request { session: "s", id: "r", op: "check" }] {
+        assert problem(s, r) == ""
+        let c = command(s, r, 5)
+        s = apply(s, c) ?? s.clone()
+        changes.push(move c)
+    }
+    assert s.phase == "queued"
+    let first = observed(s, "started", 6, "", [])
+    let worker = apply(s, first) ?? s.clone()
+    assert worker.attempt == 1
+    assert apply(worker, first).is_none()
+    changes.push(move first)
+    let resume = observed(worker, "recovered", 7, "", [])
+    s = apply(worker, resume) ?? s.clone()
+    changes.push(move resume)
+    let second = observed(s, "started", 8, "", [])
+    s = apply(s, second) ?? s.clone()
+    changes.push(move second)
+    assert !matches(s, worker)
+    assert problem(s, am.Request { session: "s", id: "p", op: "stop", expected: "other" }) == "conflict"
+    assert replay("s", changes) == .Some(s.clone())
+    assert replay("another", changes).is_none()
+}

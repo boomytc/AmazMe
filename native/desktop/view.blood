@@ -1,0 +1,262 @@
+namespace desktop
+
+impl ui.App<Msg> for State {
+    fn draw(s: State, mut v: ui.View<Msg>) { workbench(s, mut v) }
+    fn on(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) { dispatch(mut s, msg, mut cmds) }
+}
+
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) { dispatch(mut s, msg, mut cmds) }
+priv fn draw(_win: ui.app.Main, s: State, mut v: ui.View<Msg>) { workbench(s, mut v) }
+
+priv fn project(path: str) -> str {
+    if path.is_empty() { return "本地检查" }
+    std.path.file_name(path) ?? path.clone()
+}
+
+priv fn short(text: str, limit: u64) -> str {
+    if text.len() <= limit { return text.clone() }
+    let end = std.text.floor_char_boundary(text, limit)
+    "${text[0..end]}…"
+}
+
+priv fn phase(v: am.Session) -> str {
+    match v.phase {
+        "queued" => "排队中"
+        "running" => "检查中"
+        "done" => "已完成"
+        "partial" => "有例外"
+        "stopped" => "已停止"
+        "failed" => "未完成"
+        _ => "未开始"
+    }
+}
+
+priv fn status_ink(v: am.Session, t: bloodlineui.Theme) -> u32 {
+    match v.phase {
+        "failed" => t.danger
+        "partial" => t.warning
+        "done" => t.success
+        "running" | "queued" => t.accent
+        _ => t.muted
+    }
+}
+
+priv fn line(mut v: ui.View<Msg>, key: str, value: str, ink: u32, size: f32, strong: bool) {
+    v.text_box(key, value, .Fill, .Hug, v.style(ui.Style {
+        font: ui.Font { size_pt: size, face: if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+        color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+    }))
+}
+
+priv fn dot(mut v: ui.View<Msg>, ink: u32) {
+    v.rect("dot", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 },
+        style: v.style(ui.Style { radius: 3.5, bg: .Some(bloodlineui.color(ink)) }) })
+    v.decorative()
+}
+
+priv fn mark(mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.row("brand", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(11.0, 2.0) }) { mut v =>
+        v.row("logo", ui.Box { w: .Fixed { pt: 29.0 }, h: .Fixed { pt: 29.0 }, align: .Center, justify: .Center,
+            style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.text)), radius: 8.0 }) }) { mut v =>
+            v.canvas_static("mark", ui.Size { w: 19.0, h: 18.0 }) { mut ctx =>
+                let st = ui.canvas.StrokeStyle { width: 3.0, ink: bloodlineui.color(t.panel) }
+                ctx.line(ui.canvas.Pt.new(2.0, 16.0), ui.canvas.Pt.new(9.0, 2.0), st)
+                ctx.line(ui.canvas.Pt.new(9.0, 2.0), ui.canvas.Pt.new(17.0, 16.0), st)
+                ctx.line(ui.canvas.Pt.new(5.0, 11.0), ui.canvas.Pt.new(14.0, 11.0), st)
+            }
+        }
+        v.decorative()
+        bloodlineui.heading(mut v, "product", "AmazMe", t, 18.0)
+    }
+}
+
+priv fn pager(mut v: ui.View<Msg>, offset: u64, more: bool, sessions: bool, t: bloodlineui.Theme) {
+    if offset == 0 && !more { return }
+    let back = offset.saturating_sub(am.PAGE)
+    let next = offset + am.PAGE
+    v.row("pager", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        bloodlineui.action(mut v, "previous", "上一页", t, bloodlineui.Action { kind: .Ghost, disabled: offset == 0 },
+            if sessions { .Sessions { offset: back } } else { .Page { offset: back } })
+        let label = "第 ${offset / am.PAGE + 1} 页"
+        v.text_box("page", label, .Fill, .Hug, v.style(ui.Style { text_align: .Some(.Center), color: .Some(bloodlineui.color(t.muted)), font: ui.Font { size_pt: 13.0 } }))
+        bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { kind: .Ghost, disabled: !more },
+            if sessions { .Sessions { offset: next } } else { .Page { offset: next } })
+    }
+}
+
+priv const HEADER_HEIGHT: f32 = 44.0
+priv const TITLE_INSET: f32 = 36.0
+priv const SIDEBAR_WIDTH: f32 = 238.0
+priv const BREAKPOINT: f32 = 824.0
+
+priv fn body_padding(width: f32) -> f32 { if width < BREAKPOINT { 16.0 } else { 24.0 } }
+
+priv fn body_origin(width: f32) -> f32 {
+    body_padding(width) + (if width < BREAKPOINT { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 })
+}
+
+priv fn content_width(width: f32) -> f32 { width - body_origin(width) - body_padding(width) }
+
+priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
+    v.col("nav", ui.Box { w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: if v.height() < 640.0 { 10.0 } else { 16.0 },
+        pad: ui.Insets { left: 16.0, right: 16.0, top: TITLE_INSET, bottom: 20.0 }, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)) }) }) { mut v =>
+        v.row("top", ui.Box { align: .Center, min_h: HEADER_HEIGHT }) { mut v =>
+            mark(mut v, t)
+            if compact { bloodlineui.action(mut v, "back", "返回检查", t, bloodlineui.Action {}, Msg.Sidebar) }
+        }
+        bloodlineui.action(mut v, "pick", "＋  打开项目", t,
+            bloodlineui.Action { full: true, disabled: s.book.pending.is_some() }, Msg.Pick)
+        v.row("sessions", ui.Box { align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+            line(mut v, "title", "最近会话", t.muted, 13.0, true)
+            if !s.book.folder.is_empty() {
+                bloodlineui.action(mut v, "new", "新会话", t, bloodlineui.Action { kind: .Ghost, height: 30.0,
+                    disabled: s.book.pending.is_some() || s.book.session.is_empty() }, Msg.New)
+            }
+        }
+        v.scroll("list-${s.session_offset}", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+            if s.sessions.is_empty() {
+                v.col("empty", ui.Box { pad: ui.Insets.xy(7.0, 3.0) }) { mut v =>
+                    bloodlineui.text(mut v, "message", if s.online { "检查过的项目会显示在这里。" } else { "等待连接本地服务" },
+                        t, bloodlineui.Text { size: 13.0, muted: true, fill: true })
+                }
+            }
+            for row in s.sessions {
+                let active = row.id == s.book.session
+                let title = project(row.folder)
+                let caption = if row.note.is_empty() { "${phase(row)}  ·  ${row.valid + row.issues} 项" }
+                    else { "${phase(row)}  ·  ${short(row.note, std.num.min(70u64, line_end(row.note, 0)))}" }
+                let key = row.id
+                let st = v.style(ui.Style {
+                    bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.page }))
+                    hover_bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.raised }))
+                    pressed_bg: .Some(bloodlineui.color(t.border)), radius: 8.0, focus_for: v.scope_id().child(key)
+                })
+                v.col(key, ui.Box { style: st, gap: 6.0, pad: ui.Insets.xy(11.0, 10.0) }) { mut v =>
+                    line(mut v, "folder", title, if active { t.accent } else { t.text }, 14.0, true)
+                    v.row("state", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        dot(mut v, status_ink(row, t))
+                        line(mut v, "note", caption, t.muted, 13.0, false)
+                    }
+                }
+                if s.book.pending.is_none() { v.on_click(Msg.Visit { session: row.id.clone(), folder: row.folder.clone() }) }
+                v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "$title，$caption")
+            }
+        }
+        pager(mut v, s.session_offset, s.session_more, true, t)
+        bloodlineui.divider(mut v, "edge", t, false)
+        v.row("device", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+            dot(mut v, if s.online { t.success } else { t.warning })
+            line(mut v, "status", if s.online { "本机已连接" } else if s.connection.is_empty() { "连接中" } else { "已离线" }, t.muted, 13.0, false)
+            bloodlineui.action_pair(mut v, "theme", ["深色", "浅色"], s.book.dark, t, bloodlineui.Action { kind: .Ghost }, Msg.Theme)
+        }
+    }
+}
+
+priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
+    v.row("header", ui.Box { align: .Center, min_h: HEADER_HEIGHT, gap: 12.0 }) { mut v =>
+        if compact { bloodlineui.action(mut v, "nav", "会话", t, bloodlineui.Action {}, Msg.Sidebar) }
+        v.col("project", ui.Box { gap: 5.0 }) { mut v =>
+            line(mut v, "title", project(s.book.folder), t.text, 20.0, true)
+            v.describe_heading()
+            line(mut v, "path", if s.book.folder.is_empty() { "只读 · 本地目录" } else { s.book.folder.clone() }, t.muted, 13.0, false)
+        }
+        if !s.book.folder.is_empty() {
+            bloodlineui.action(mut v, "change", "更换目录", t, bloodlineui.Action { kind: .Ghost, disabled: s.book.pending.is_some() }, Msg.Pick)
+            bloodlineui.action(mut v, "update", "刷新", t, bloodlineui.Action {}, Msg.Refresh)
+        }
+    }
+    if !s.connection.is_empty() || !s.notice.is_empty() || s.save_error {
+        let message = if s.save_error { "草稿暂未保存，检查已暂停提交。请检查磁盘空间。" }
+            else if !s.connection.is_empty() { s.connection.clone() } else { s.notice.clone() }
+        v.row("error", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            line(mut v, "reason", message, t.warning, 14.0, true)
+            v.describe_live_polite()
+            bloodlineui.action(mut v, "retry", if s.online { "重试" } else { "重新连接" }, t, bloodlineui.Action {}, Msg.Refresh)
+        }
+    }
+    bloodlineui.divider(mut v, "line", t, false)
+}
+
+priv fn welcome(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let chosen = !s.book.folder.is_empty()
+    let loading = !s.book.session.is_empty() && s.view.is_none()
+    v.col("welcome", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 16.0 }) { mut v =>
+        v.canvas_static("folder", ui.Size { w: 72.0, h: 56.0 }) { mut ctx =>
+            let outline = ui.canvas.StrokeStyle { width: 2.5, ink: bloodlineui.color(t.accent) }
+            let mark = ui.canvas.StrokeStyle { width: 3.0, ink: bloodlineui.color(t.success) }
+            let points = [ui.canvas.Pt.new(7.0, 47.0), ui.canvas.Pt.new(7.0, 9.0), ui.canvas.Pt.new(25.0, 9.0),
+                ui.canvas.Pt.new(32.0, 16.0), ui.canvas.Pt.new(61.0, 16.0), ui.canvas.Pt.new(61.0, 23.0)]
+            for i in 1..points.len() { ctx.line(points[i-1], points[i], outline) }
+            ctx.line(ui.canvas.Pt.new(7.0, 47.0), ui.canvas.Pt.new(16.0, 23.0), outline)
+            ctx.line(ui.canvas.Pt.new(16.0, 23.0), ui.canvas.Pt.new(68.0, 23.0), outline)
+            ctx.line(ui.canvas.Pt.new(68.0, 23.0), ui.canvas.Pt.new(59.0, 47.0), outline)
+            ctx.line(ui.canvas.Pt.new(7.0, 47.0), ui.canvas.Pt.new(59.0, 47.0), outline)
+            ctx.line(ui.canvas.Pt.new(31.0, 34.0), ui.canvas.Pt.new(35.0, 39.0), mark)
+            ctx.line(ui.canvas.Pt.new(35.0, 39.0), ui.canvas.Pt.new(46.0, 29.0), mark)
+        }
+        v.decorative()
+        let title = if loading { if s.online { "正在读取会话" } else { "等待连接" } }
+            else if chosen { "准备检查项目" } else { "选择要检查的项目" }
+        bloodlineui.text(mut v, "title", title, t, bloodlineui.Text { size: 21.0, strong: true })
+        v.describe_heading()
+        bloodlineui.text(mut v, "hint", if loading { "连接后会自动恢复检查记录。" } else { "核对文件版本，列出无法读取或发生变化的条目。" },
+            t, bloodlineui.Text { muted: true })
+        if !loading && !chosen {
+            bloodlineui.action(mut v, "choose", "选择目录…", t, bloodlineui.Action { kind: .Primary }, Msg.Pick)
+            bloodlineui.text(mut v, "shortcut", "⌘ O", t, bloodlineui.Text { size: 13.0, muted: true })
+        }
+    }
+}
+
+priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let active = running(s)
+    let busy = s.book.pending.is_some()
+    v.col("composer", ui.Box { pad: ui.Insets.xy(14.0, 12.0), gap: 6.0, style: v.style(ui.Style {
+        bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(if s.note.focused { t.accent } else { t.border })), radius: 13.0
+    }) }) { mut v =>
+        let width = draft_width(v.width())
+        draw_note(s.note, mut v, t, width)
+        v.row("commands", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
+            let hint = if busy {
+                if s.book.pending is .Some(p) && p.command.op == "stop" { "正在确认停止请求" } else { "正在确认检查请求" }
+            } else if composing(s.note) { "请先完成输入" }
+            else if active { "可继续编辑下一次的备注" }
+            else { "Shift + 回车换行" }
+            line(mut v, "help", hint, t.muted, 13.0, false)
+            if composing(s.note) {
+                bloodlineui.action(mut v, "cancel", "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
+            }
+            let label = if s.view is .Some(vw) && vw.phase != "idle" { "重新检查" } else { "开始检查" }
+            let action = if active && s.view is .Some(vw) { Msg.Stop { session: vw.id.clone(), run: vw.run.clone() } } else { Msg.Start }
+            let disabled = if active { busy || composing(s.note) } else { !can_start(s) }
+            bloodlineui.action_pair(mut v, "start", [label, "停止检查"], active, t,
+                bloodlineui.Action { kind: if active { .Secondary } else { .Primary }, disabled }, move action)
+        }
+    }
+}
+
+priv fn workbench(s: State, mut v: ui.View<Msg>) {
+    let t = bloodlineui.theme(s.book.dark)
+    let compact = v.width() < BREAKPOINT
+    let pad = body_padding(v.width())
+    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
+        if !compact || s.nav { side(s, mut v, t, compact) }
+        if !compact { bloodlineui.divider(mut v, "edge", t, true) }
+        if !compact || !s.nav {
+            v.col("body", ui.Box { h: .Fill, gap: if v.height() < 640.0 { 10.0 } else { 16.0 }, pad: ui.Insets { left: pad, right: pad, top: TITLE_INSET, bottom: 20.0 } }) { mut v =>
+                toolbar(s, mut v, t, compact)
+                if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
+                else { welcome(s, mut v, t) }
+                if !s.book.folder.is_empty() { composer(s, mut v, t) }
+            }
+        }
+    }
+    let cmd = ui.Mods { cmd: true }
+    v.key(.Char { ch: 'o' }, cmd, .Pick)
+    v.key(.Char { ch: 'n' }, cmd, .New)
+    v.key(.Char { ch: 'r' }, cmd, .Refresh)
+    if can_start(s) { v.key(.Enter, cmd, .Start) }
+    if s.view is .Some(view) && am.active(view) && !composing(s.note) {
+        v.key(.Char { ch: '.' }, cmd, .Stop { session: view.id.clone(), run: view.run.clone() })
+    }
+}

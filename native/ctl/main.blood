@@ -1,0 +1,131 @@
+namespace ctl
+
+priv const HELP: str = """
+    AmazMe · 本地检查
+      ctl start | status | shutdown
+      ctl create /absolute/folder [--session SID] [--id KEY]
+      ctl check SID [--note TEXT] [--id KEY]
+      ctl stop SID RUN [--id KEY]
+      ctl list [--offset N]
+      ctl show SID [--after SEQ] [--offset N] [--run RUN]
+      ctl events SID [--after SEQ]
+      ctl watch SID [--after SEQ]
+      ctl request 'JSON'
+    """
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(HELP)
+    2
+}
+
+priv fn parse(args: [str]) -> Option<am.Request> {
+    if args.len() == 0 { return .None }
+    let r = am.Request { op: args[0].clone() }
+    let i = 1u64
+    match r.op {
+        "request" => {
+            if args.len() != 2 { return .None }
+            return .Some(std.json.decode<am.Request>(args[1]) catch { std.json.Bad { .. } => return .None })
+        }
+        "create" => {
+            if args.len() < 2 || !args[1].starts_with("/") { return .None }
+            r.folder = args[1].clone()
+            i = 2
+        }
+        "check" | "show" | "stop" | "watch" | "events" => {
+            if args.len() < 2 || args[1].is_empty() { return .None }
+            r.session = args[1].clone()
+            i = 2
+            if r.op == "stop" {
+                if args.len() < 3 { return .None }
+                r.expected = args[2].clone()
+                i = 3
+            }
+        }
+        "list" | "shutdown" | "status" => ()
+        _ => return .None
+    }
+    while i < args.len() {
+        if i + 1 >= args.len() { return .None }
+        let key = args[i]
+        let value = args[i + 1]
+        if value.is_empty() { return .None }
+        if key == "--session" && r.op == "create" { r.session = value.clone() }
+        else if key == "--id" && mutation(r.op) { r.id = value.clone() }
+        else if key == "--note" && r.op == "check" { r.note = value.clone() }
+        else if key == "--run" && r.op == "show" { r.expected = value.clone() }
+        else if key == "--offset" && (r.op == "show" || r.op == "list") {
+            let n = std.num.parse_u64(value) catch { std.Overflow {} => return .None, std.Malformed { .. } => return .None }
+            r.offset = n
+        } else if key == "--after" && (r.op == "events" || r.op == "show" || r.op == "watch") {
+            let n = std.num.parse_u64(value) catch { std.Overflow {} => return .None, std.Malformed { .. } => return .None }
+            r.after = n
+        } else { return .None }
+        i += 2
+    }
+    .Some(move r)
+}
+
+priv fn mutation(op: str) -> bool { op == "create" || op == "check" || op == "stop" }
+
+priv fn output(r: am.Reply) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(r)}\n") catch { std.sys.IoError { .. } => return 1 }
+    if r.status == "ok" || r.status == "unchanged" { return 0 }
+    if r.status == "offline" { return 3 }
+    1
+}
+
+priv fn execute(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if args.len() == 1 && (args[0] == "help" || args[0] == "--help") {
+        std.sys.Stdio.eprintln(HELP)
+        return 0
+    }
+    let .Some(req) = parse(args) else { return usage() }
+    if args[0] != "request" && mutation(req.op) {
+        if req.op == "create" && req.session.is_empty() { req.session = client.new_id() }
+        if req.id.is_empty() { req.id = client.new_id() }
+        if req.id.is_empty() || req.session.is_empty() { return 1 }
+    }
+    let watch = req.op == "watch"
+    let first = true
+    if watch { req.op = "show" }
+    loop {
+        let r = client.call(req)
+        if r.status == "offline" && mutation(req.op) {
+            std.sys.Stdio.eprintln("确认未收到。请用原参数重试，session=${req.session} id=${req.id}")
+        }
+        if !watch { return output(r) }
+        if r.status != "unchanged" {
+            let code = output(r)
+            if code != 0 { return code }
+            let .Some(s) = r.view else { return 1 }
+            if !am.active(s) { return 0 }
+            req.after = r.seq
+        } else if first && req.after != 0 {
+            // The cursor may already name the terminal event.
+            let latest = client.call(am.Request { op: "show", session: req.session.clone() })
+            if latest.view is .Some(s) && !am.active(s) { return output(latest) }
+        }
+        first = false
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live,
+        std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio, std.sys.SystemProcess } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] == "start" { return output(start()) }
+        execute(args.view_of())
+    }
+}
+
+test "destructive commands require a target and reads keep their cursors" {
+    assert parse(["stop", "s"]).is_none()
+    assert parse(["check", "s", "--run", "foo"]).is_none()
+    assert parse(["create", "../secret"]).is_none()
+    assert parse(["events", "x", "--after", "-1"]).is_none()
+    let .Some(q) = parse(["show", "s", "--offset", "128", "--after", "4", "--run", "A"]) else { assert false; return }
+    assert q.expected == "A" && q.after == 4 && q.offset == 128
+}

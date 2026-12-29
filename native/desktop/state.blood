@@ -1,0 +1,346 @@
+namespace desktop
+
+@derive(std.Json)
+priv struct Draft {
+    key: str
+    note: str
+    generation: u64
+}
+
+/// The second command is authorized by the same click but dispatched only after create.
+@derive(std.Json)
+priv struct Pending {
+    command: am.Request
+    next: Option<am.Request> = .None
+    generation: u64
+}
+
+@derive(std.Json)
+priv struct Book {
+    session: str = ""
+    folder: str = ""
+    dark: bool = false
+    drafts: Vec<Draft> = []
+    pending: Option<Pending> = .None
+    generation: u64 = 0
+}
+
+priv enum Msg {
+    Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, New,
+    Visit { session: str, folder: str }
+    Page { offset: u64 }, Sessions { offset: u64 }, Filter, Inspect { path: str }, Copy { value: str }
+    Edit { key: ui.KeyIn, mods: ui.Mods }
+    Compose { text: str, stamp: u64 }
+    Return { mods: ui.Mods, stamp: u64 }
+    Typed { value: str }
+    Position { at: u64, extend: bool }
+}
+
+priv struct State {
+    book: Book
+    note: Editor
+    width: f32 = 1120.0
+    height: f32 = 760.0
+    nav: bool = false
+    sessions: Vec<am.Session> = []
+    session_offset: u64 = 0
+    session_more: bool = false
+    view: Option<am.Session> = .None
+    files: Vec<am.Entry> = []
+    selected: str = ""
+    offset: u64 = 0
+    more: bool = false
+    exceptions: bool = false
+    online: bool = false
+    notice: str = ""
+    connection: str = ""
+    save_error: bool = false
+    dirty: bool = false
+    picking: bool = false
+    focus_on_open: bool = true
+    cancel_ime: bool = false
+    start: bool = false
+    stopping: str = ""
+    paste: bool = false
+    copy: str = ""
+    cut: bool = false
+    // Dispatch at most one service call at a time. Never run a socket operation in draw/on.
+    busy: bool = false
+    due_list: u64 = 0
+    due_view: u64 = 0
+    backoff: u64 = 0
+    revision: u64 = 0
+}
+
+priv fn draft_key(b: Book) -> str {
+    if b.session.is_empty() { "draft:${b.folder}" } else { b.session.clone() }
+}
+
+priv fn draft_for(b: Book) -> str {
+    let id = draft_key(b)
+    for item in b.drafts { if item.key == id { return item.note.clone() } }
+    ""
+}
+
+priv fn new_state(move book: Book) -> State {
+    let note = editor(draft_for(book))
+    State { note: move note, book: move book }
+}
+
+priv fn remember(mut s: State) {
+    let key = draft_key(s.book)
+    s.book.drafts.retain(|d: Draft| -> bool { d.key != key })
+    s.book.generation += 1
+    if s.note.doc.len() > 0 {
+        s.book.drafts.push(Draft { key: key.clone(), note: s.note.doc.to_str(), generation: s.book.generation })
+    }
+    s.dirty = true
+}
+
+priv fn clear_page(mut s: State) {
+    s.files.clear()
+    s.more = false
+    s.selected = ""
+    s.due_view = 0
+    s.revision += 1
+}
+
+priv fn navigate(mut s: State, session: str, folder: str) {
+    s.nav = false
+    if session == s.book.session && folder == s.book.folder { return }
+    s.book.session = session.clone()
+    s.book.folder = folder.clone()
+    s.note = editor(draft_for(s.book))
+    s.focus_on_open = true
+    s.view = .None
+    s.exceptions = false
+    s.offset = 0
+    s.notice = ""
+    s.dirty = true
+    clear_page(mut s)
+}
+
+priv fn running(s: State) -> bool {
+    s.view is .Some(item) && am.active(item)
+}
+
+priv fn can_start(s: State) -> bool {
+    !composing(s.note) && !s.book.folder.is_empty() && (s.book.session.is_empty() || s.view.is_some()) &&
+    !s.start && s.book.pending.is_none() && !running(s) && s.online
+}
+
+priv fn queue_start(mut s: State, session: str, create: str, check: str) {
+    let fresh = s.book.session.is_empty()
+    if session.is_empty() || check.is_empty() || (fresh && create.is_empty()) {
+        s.notice = "未能生成请求号，请重试。"
+        return
+    }
+    let req = am.Request { op: "check", id: check.clone(), session: session.clone(), note: s.note.doc.to_str() }
+    if fresh {
+        let old_key = draft_key(s.book)
+        s.book.session = session.clone()
+        for item in mut s.book.drafts { if item.key == old_key { item.key = session.clone() } }
+        s.book.pending = .Some(Pending {
+            command: am.Request { op: "create", id: create.clone(), session: session.clone(), folder: s.book.folder.clone() }
+            next: .Some(move req), generation: s.book.generation
+        })
+    } else {
+        s.book.pending = .Some(Pending { command: move req, generation: s.book.generation })
+    }
+    s.notice = ""
+    s.dirty = true
+}
+
+priv fn next_request(s: State, now: u64) -> Option<am.Request> {
+    if s.busy || now < s.backoff { return .None }
+    if s.book.pending is .Some(pending) {
+        if s.dirty || s.save_error { return .None }
+        return .Some(pending.command.clone())
+    }
+    if !s.book.session.is_empty() && s.due_view <= now {
+        let seq = if s.view is .Some(v) && (s.offset > 0 || !s.files.is_empty() || v.valid + v.issues == 0) { v.seq } else { 0 }
+        return .Some(am.Request { op: "show", session: s.book.session.clone(), after: seq, offset: s.offset })
+    }
+    if s.due_list <= now { return .Some(am.Request { op: "list", offset: s.session_offset }) }
+    .None
+}
+
+priv fn failure(reply: am.Reply) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    match reply.status {
+        "missing" => "找不到会话，请重新选择。"
+        "denied" => "没有访问权限，请核对本地身份。"
+        "conflict" => "任务状态已更新，请刷新后再试。"
+        "invalid" => "请检查目录和备注。"
+        _ => "本地检查未成功，请重试。"
+    }
+}
+
+priv fn acknowledge(mut s: State, req: am.Request, reply: am.Reply) {
+    let .Some(p) = s.book.pending.clone() else { return }
+    if req != p.command { return }
+    s.book.pending = .None
+    s.dirty = true
+    if reply.status != "ok" {
+        if req.op == "create" {
+            let fallback = "draft:${req.folder}"
+            for item in mut s.book.drafts { if item.key == req.session { item.key = fallback.clone() } }
+            if s.book.session == req.session { s.book.session = "" }
+        }
+        s.notice = failure(reply)
+    } else if p.next is .Some(follow) {
+        s.book.pending = .Some(Pending { command: follow.clone(), generation: p.generation })
+    } else if req.op == "check" {
+        // A receipt only owns the exact draft version that produced this request.
+        s.book.drafts.retain(|d: Draft| -> bool { d.key != req.session || d.generation > p.generation })
+        if req.session == s.book.session {
+            if draft_for(s.book).is_empty() && !composing(s.note) {
+                let focused = s.note.focused
+                s.note = editor("")
+                s.note.focused = focused
+            }
+            s.offset = 0
+            s.exceptions = false
+            s.view = .None
+            clear_page(mut s)
+        }
+    }
+    s.due_list = 0
+    s.due_view = 0
+}
+
+/// A list poll may lag behind a detail poll. Never show older counts in the
+/// selected row. A newer list prompts an immediate detail poll for its files.
+priv fn sync_sidebar(mut s: State) {
+    let .Some(current) = s.view else { return }
+    for row in mut s.sessions {
+        if row.id != current.id { continue }
+        if row.seq > current.seq { s.due_view = 0 }
+        row = current.clone()
+        break
+    }
+}
+
+priv fn received(mut s: State, req: am.Request, revision: u64, move reply: am.Reply, now: u64) {
+    s.busy = false
+    if reply.status == "offline" || reply.status == "error" || reply.status == "version" {
+        s.online = false
+        s.connection = if reply.message.is_empty() { "未连接本地服务" } else { reply.message.clone() }
+        s.backoff = now + 2_500_000_000
+        return
+    }
+    s.online = true
+    s.connection = ""
+    s.backoff = 0
+    if !req.id.is_empty() { acknowledge(mut s, req, reply); return }
+    if req.op == "list" {
+        if req.offset != s.session_offset { return }
+        s.due_list = now + 2_500_000_000
+        if reply.status == "ok" {
+            s.sessions = move reply.sessions
+            sync_sidebar(mut s)
+            s.session_more = reply.more
+        } else { s.notice = failure(reply) }
+        return
+    }
+    if req.session != s.book.session || revision != s.revision || req.offset != s.offset { return }
+    if reply.status == "conflict" {
+        s.offset = 0
+        s.view = .None
+        clear_page(mut s)
+        return
+    }
+    if reply.status == "ok" && reply.view is .Some(item) && item.id == req.session {
+        if req.offset > 0 && (reply.items.is_empty() || (s.view is .Some(old) && (old.run != item.run || old.attempt != item.attempt))) {
+            s.offset = 0
+            clear_page(mut s)
+            return
+        }
+        s.book.folder = item.folder.clone()
+        s.files = move reply.items
+        s.more = reply.more
+        s.view = move reply.view
+        sync_sidebar(mut s)
+    } else if reply.status != "unchanged" {
+        s.notice = failure(reply)
+        s.view = .None
+        s.files.clear()
+    }
+    s.due_view = now + (if running(s) { 300_000_000 } else { 2_000_000_000 })
+}
+
+priv fn add_text(mut s: State, value: str) {
+    let kept = s.note.doc.len() - (s.note.selected.end() - s.note.selected.start())
+    if kept + value.len() > am.MAX_NOTE_BYTES {
+        s.note.marked = ""
+        s.notice = "备注最多 8,192 字节，本次输入未加入。"
+        return
+    }
+    insert(mut s.note, value)
+}
+
+priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
+    if composing(s.note) { return }
+    let selection = s.note.selected
+    match ui.edit_key(key, mods) {
+        .Paste => s.paste = true
+        .Copy | .Cut => {
+            if selection.start() == selection.end() { return }
+            let value = s.note.doc.text()
+            s.copy = value[selection.start()..selection.end()].clone()
+            s.cut = ui.edit_key(key, mods) is .Cut
+        }
+        _ => edit_key(mut s.note, key, mods)
+    }
+}
+
+priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let rev = s.note.doc.rev()
+    match msg {
+        .Tick => {
+            if s.focus_on_open && !s.book.folder.is_empty() && !s.nav {
+                s.focus_on_open = false
+                s.note.focused = true
+                cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+            }
+        }
+        .Focus => { s.note.focused = true; s.focus_on_open = false }
+        .Blur | .CancelMark => {
+            if composing(s.note) { s.cancel_ime = true }
+            s.note.drag = false
+            s.note.marked = ""
+            if msg is .Blur { s.note.focused = false } else { s.focus_on_open = true }
+        }
+        .Pick => if !composing(s.note) && s.book.pending.is_none() { s.picking = true }
+        .New => if !composing(s.note) && s.book.pending.is_none() {
+            let folder = s.book.folder.clone()
+            navigate(mut s, "", folder)
+        }
+        .Visit { session, folder } => if !composing(s.note) && s.book.pending.is_none() { navigate(mut s, session, folder) }
+        .Theme => { s.book.dark = !s.book.dark; s.dirty = true }
+        .Sidebar => s.nav = !s.nav
+        .Refresh => { s.due_list = 0; s.due_view = 0; s.backoff = 0; s.notice = ""; s.dirty = true }
+        .Start => if can_start(s) { s.start = true }
+        .Stop { session, run } => if s.view is .Some(item) && am.active(item) && item.run == run &&
+            s.book.session == session && s.book.pending.is_none() && !composing(s.note) { s.stopping = run.clone() }
+        .Page { offset } => { s.offset = offset; clear_page(mut s) }
+        .Sessions { offset } => { s.session_offset = offset; s.due_list = 0; s.sessions.clear() }
+        .Filter => { s.exceptions = !s.exceptions; s.selected = "" }
+        .Inspect { path } => s.selected = if s.selected == path { "" } else { path.clone() }
+        .Copy { value } => s.copy = value.clone()
+        .Typed { value } => add_text(mut s, value)
+        .Compose { text, stamp } => {
+            if composing(s.note) && text.is_empty() { s.note.preedit_end = stamp }
+            s.note.marked = text.clone()
+        }
+        .Position { at, extend } => { move_to(mut s.note, at, extend); s.note.drag = true; s.note.focused = true }
+        .Release => s.note.drag = false
+        .Return { mods, stamp } => {
+            if composing(s.note) || (s.note.preedit_end > 0 && stamp < s.note.preedit_end + 90_000_000) { return }
+            if mods.shift { add_text(mut s, "\n") }
+            else if can_start(s) { s.start = true }
+        }
+        .Edit { key, mods } => editing(mut s, key, mods)
+    }
+    if s.note.doc.rev() != rev && (msg is .Typed { .. } | .Edit { .. } | .Return { .. }) { remember(mut s) }
+}

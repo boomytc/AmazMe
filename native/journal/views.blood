@@ -1,0 +1,74 @@
+namespace journal
+
+priv fn event_at(rs: bsqlite.RowSet, i: u64) -> amcore.Change fails { bsqlite.Error } {
+    if count_at(rs, i, 0)? != 1 { fail .Unsupported }
+    let c = unpack<amcore.Change>(string_at(rs, i, 2)?)?
+    if c.event.seq != count_at(rs, i, 1)? { fail .Corrupt }
+    c
+}
+
+priv fn list(mut db: bsqlite.Database, offset: u64) -> am.Reply
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("""
+        SELECT v.body FROM sessions s JOIN snapshots v ON v.sid=s.sid AND v.seq=s.head
+        ORDER BY s.rowid DESC LIMIT ? OFFSET ?
+        """, [number(am.PAGE + 1), number(offset)])?
+    let reply = am.Reply { status: "ok", more: rows.len() > am.PAGE }
+    for i in 0..std.num.min(rows.len(), am.PAGE) {
+        reply.sessions.push(unpack<am.Session>(string_at(rows, i, 0)?)?)
+    }
+    reply
+}
+
+priv fn read(mut db: bsqlite.Database, req: am.Request)
+    -> am.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if req.offset > std.i64.MAX.to_u64() { return am.Reply { status: "invalid" } }
+    if req.op == "list" { return list(mut db, req.offset)? }
+    let run = if req.op == "show" { req.expected.clone() } else { "" }
+    let s = snapshot(mut db, req.session, run)?
+    if s.seq == 0 { return am.Reply { status: "missing" } }
+    let reply = am.Reply { status: "ok", seq: s.seq, run: s.run.clone() }
+    if req.after > s.seq {
+        reply.status = "conflict"
+        return move reply
+    }
+    if req.op == "events" {
+        let rows = db.query_params(
+            "SELECT fmt,seq,payload FROM events WHERE sid=? AND seq>? ORDER BY seq LIMIT ?",
+            [text(req.session), number(req.after), number(am.PAGE)])?
+        reply.seq = req.after
+        for i in 0..rows.len() {
+            let change = event_at(rows, i)?
+            if change.event.seq != reply.seq + 1 { fail .Corrupt }
+            reply.seq += 1
+            reply.events.push(change.event.clone())
+        }
+        reply.more = reply.seq < s.seq
+        if reply.more && reply.events.is_empty() { fail .Corrupt }
+    } else if req.after == s.seq && req.offset == 0 {
+        reply.status = "unchanged"
+    } else {
+        // A growing scan keeps a stable prefix. A replacement run or a
+        // restarted attempt has a different prefix, even at the same path.
+        if req.offset > 0 && req.after > 0 && req.after != s.seq {
+            let old = db.query_params("SELECT fmt,seq,payload FROM events WHERE sid=? AND seq=?",
+                [text(s.id), number(req.after)])?
+            let cursor = event_at(old, 0)?
+            if cursor.event.run != s.run || cursor.event.attempt != s.attempt {
+                reply.status = "conflict"
+                reply.message = "检查已重新开始，请从第一页查看。"
+                return move reply
+            }
+        }
+        let entries = db.query_params("""
+            SELECT body FROM entries WHERE sid=? AND run=? AND attempt=?
+            ORDER BY seq,rowid LIMIT ? OFFSET ?
+            """, [text(s.id), text(s.run), number(s.attempt), number(am.PAGE + 1), number(req.offset)])?
+        reply.more = entries.len() > am.PAGE
+        for i in 0..std.num.min(entries.len(), am.PAGE) {
+            reply.items.push(unpack<am.Entry>(string_at(entries, i, 0)?)?)
+        }
+        reply.view = .Some(move s)
+    }
+    reply
+}

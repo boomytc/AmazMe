@@ -1,0 +1,155 @@
+namespace scan
+
+priv fn captured() -> Vec<am.Entry> needs { std.sys.Stdio.CaptureControl } fails { std.Malformed, std.json.Bad } {
+    let rows: Vec<am.Entry> = []
+    for line in std.sys.Stdio.Capture.stdout_text()?.lines() {
+        if !line.is_empty() { rows.push(std.json.decode<am.Entry>(line)?) }
+    }
+    std.sys.Stdio.Capture.clear_stdout()
+    move rows
+}
+
+test "scan lists hidden and nested binary files in stable order, escaping names and excluding the data subtree" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Stdio.Capture, Parent } {
+        std.test.with_temp_dir("scan-files") { base =>
+            let data = "$base/instance"
+            let repo = "$base/work"
+            std.sys.Fs.make_dir_all("$repo/sub")?
+            std.sys.Fs.make_dir_all(data)?
+            std.sys.write_text("$data/private", "not part of the project")?
+            std.sys.write_text("$repo/z", "abc")?
+            std.sys.Fs.write("$repo/sub/a\nb", [0, 255, 1])?
+            std.sys.write_text("$repo/.hidden", "")?
+            std.os.symlink(data, "$repo/sub/link")?
+            inspect(base, data, Parent.pid())?
+            let rows = captured()?
+            assert rows.len() == 5
+            assert rows[0].path == "instance" && rows[0].status == "excluded"
+            assert rows[1].path == "work/.hidden" && rows[1].size == 0
+            assert rows[1].version == "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            assert rows[2].path == "work/sub/a\nb" && rows[2].size == 3 && rows[2].status == "ok"
+            assert rows[3].path == "work/sub/link" && rows[3].status == "link" && rows[3].version.is_empty()
+            assert rows[4].path == "work/z" && rows[4].version == "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+            inspect(base, data, Parent.pid())?
+            assert captured()? == rows
+        }?
+    }
+}
+
+test "root cannot be a link, traverse a link or enter runtime storage" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Stdio.Capture, Parent } {
+        std.test.with_temp_dir("scan-roots") { base =>
+            std.sys.Fs.make_dir_all("$base/runtime/sub")?
+            std.sys.Fs.make_dir_all("$base/real/sub")?
+            std.os.symlink("$base/real", "$base/alias")?
+            for path in ["$base/alias", "$base/alias/sub", "$base/runtime", "$base/runtime/sub", "$base/real/../runtime", "relative"] {
+                let rejected = try { inspect(path, "$base/runtime", Parent.pid())?; false } catch {
+                    std.os.Errno { .. } => true,
+                    _ => ?
+                }
+                assert rejected
+            }
+            assert captured()?.is_empty()
+        }?
+    }
+}
+
+test "replacement after enumeration is detected before reading the new file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Stdio.Capture, Parent } {
+        std.test.with_temp_dir("scan-change") { base =>
+            std.sys.Fs.make_dir_all("$base/work")?
+            let dir = open_root("$base/work", .None)?
+            defer std.os.DirFd.close_quiet(move dir)
+            let scan = Scan { owner: Parent.pid(), excluded: std.sys.FileId { dev: 0, low: 0 } }
+            std.sys.write_text("$base/work/file", "before")?
+            let listing = list(dir, mut scan)?
+            std.sys.Fs.rename("$base/work/file", "$base/original")?
+            std.sys.write_text("$base/work/file", "after!")?
+            visit(dir, listing.entries[0], "file", 0, mut scan)?
+            let rows = captured()?
+            assert rows.len() == 1 && rows[0].status == "changed" && rows[0].version.is_empty()
+            assert scan.remaining == MAX_BYTES
+        }?
+    }
+}
+
+test "over-budget, unreadable and hard-linked files never receive a version" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Stdio.Capture, Parent } {
+        std.test.with_temp_dir("scan-issues") { base =>
+            std.sys.Fs.make_dir_all("$base/work")?
+            std.sys.Fs.make_dir_all("$base/state")?
+            std.sys.write_text("$base/state/file", "test")?
+            std.os.link("$base/state/file", "$base/work/alias")?
+            let big = std.os.open("$base/work/big", std.os.O_CREAT | std.os.O_WRONLY, 0o600)?
+            defer std.os.close_quiet(move big)
+            std.os.ftruncate(mut big, MAX_FILE + 1)?
+            let locked = std.os.open("$base/work/private", std.os.O_CREAT | std.os.O_WRONLY, 0)?
+            defer std.os.close_quiet(move locked)
+            inspect("$base/work", "$base/state", Parent.pid())?
+            let rows = captured()?
+            assert rows.len() == 3
+            assert rows[0].status == "unsupported" && rows[1].status == "limit" && rows[2].status == "unreadable"
+            for row in rows { assert row.version.is_empty() && !row.detail.is_empty() }
+        }?
+    }
+}
+
+test "a directory that does not fit the name budget never publishes an arbitrary prefix" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Stdio.Capture, Parent } {
+        std.test.with_temp_dir("scan-limit") { base =>
+            std.sys.write_text("$base/z", "last")?
+            std.sys.write_text("$base/a", "first")?
+            let dir = open_root(base, .None)?
+            defer std.os.DirFd.close_quiet(move dir)
+            let scan = Scan { names: 1, owner: Parent.pid(), excluded: std.sys.FileId { dev: 0, low: 0 } }
+            walk(dir, "", 0, mut scan)?
+            let rows = captured()?
+            assert rows.len() == 1 && rows[0].path == "." && rows[0].status == "limit"
+            assert scan.remaining == MAX_BYTES
+        }?
+    }
+}
+
+test "a worker with a different parent stops before even opening its inputs" {
+    provide { std.os.Libc, std.sys.Stdio.Capture, Parent } {
+        let lost = try { inspect("", "", std.os.current_pid().to_i32())?; false } catch {
+            Detached {} => true,
+            _ => ?
+        }
+        assert lost && captured()?.is_empty()
+    }
+}
+
+test "a supplied root identity must be a canonical device and nonzero inode" {
+    assert root_identity("0:42") == .Some(std.sys.FileId { dev: 0, low: 42 })
+    for invalid in ["", ":", "1:0", "0:1:", "one:2", "00:1", "0:-1", "18446744073709551616:1"] {
+        assert root_identity(invalid).is_none()
+    }
+}
+
+test "renaming the approved directory and substituting another at its path must not reveal an entry" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Stdio.Capture, Parent } {
+        std.test.with_temp_dir("scan-binding") { base =>
+            let path = "$base/selected"
+            let data = "$base/runtime"
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.Fs.make_dir_all(data)?
+            let st = std.sys.Fs.lstat(path)?
+            let expected = root_identity("${st.dev}:${st.inode}")
+            assert expected.is_some()
+            // New children are fine, even when timestamps on the approved directory change.
+            std.sys.write_text("$path/good", "visible")?
+            inspect(path, data, Parent.pid(), expected)?
+            let rows = captured()?
+            assert rows.len() == 1 && rows[0].path == "good"
+            std.sys.Fs.rename(path, "$base/old")?
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.write_text("$path/secret", "never read")?
+            let rejected = try { inspect(path, data, Parent.pid(), expected)?; false } catch {
+                ReplacedRoot {} => true,
+                _ => ?
+            }
+            assert rejected && captured()?.is_empty()
+        }?
+    }
+}

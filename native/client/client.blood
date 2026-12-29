@@ -1,0 +1,69 @@
+namespace client
+
+// An empty id is always rejected. Never replace a failed entropy source
+// with a counter derived from the clock or from a process id.
+pub fn new_id() -> str needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => return "" }
+    std.enc.hex_str(bytes.view_of())
+}
+
+priv fn offline() -> am.Reply {
+    am.Reply { status: "offline", message: "本地服务无法连接，请检查服务后重试。" }
+}
+
+priv fn exchange(fd: std.os.Fd, packet: std.bytes.Bytes) -> am.Reply
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let start = std.sys.Clock.now()
+    let sent = 0u64
+    let rx = std.bytes.Bytes.new()
+    while std.sys.Clock.now() - start < 5_000_000_000 {
+        if sent < packet.len() {
+            let n = std.sys.Net.send_from(fd, packet, sent) catch {
+                e => {
+                    if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(2)); continue }
+                    fail e
+                }
+            }
+            if n == 0 { return offline() }
+            sent += n
+            continue
+        }
+        let n = std.sys.Net.recv_upto(fd, mut rx, 65_536) catch {
+            e => {
+                if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(3)); continue }
+                fail e
+            }
+        }
+        if n == 0 { return offline() }
+        match wire.take(mut rx, wire.MAX_REPLY) {
+            .Pending => continue
+            .Bad => return offline()
+            .Message { body } => return std.json.decode<am.Reply>(body) catch { std.json.Bad { .. } => offline() }
+        }
+    }
+    am.Reply { status: "offline", message: "服务响应超时。重连后请使用原请求号确认结果。" }
+}
+
+pub fn call(req: am.Request) -> am.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let .Some(home) = std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME") else { return offline() }
+    let data = std.sys.Fs.read_regular_bounded_nofollow("$home/endpoint.json", 4096) catch { std.sys.IoError { .. } => return offline() }
+    let ep = std.json.decode_bytes<wire.Endpoint>(data.view_of()) catch { std.json.Bad { .. } => return offline() }
+    if ep.v != am.PROTOCOL {
+        return am.Reply { status: "version", message: "本地协议版本不一致，请重启 AmazMe 原生服务。" }
+    }
+    if ep.token.len() != 64 || !ep.socket.starts_with("/") { return offline() }
+    let fd = std.sys.Unix.connect(ep.socket) catch { std.sys.IoError { .. } => return offline() }
+    defer std.sys.Net.close_quiet(move fd)
+    let peer = std.sys.Unix.peer(fd) catch { std.sys.IoError { .. } => return offline() }
+    if std.os.current_euid() != .Some(peer.uid()) { return offline() }
+    if peer.pid() is .Some(pid) {
+        if pid <= 0 || pid.to_u32() != ep.pid { return offline() }
+    }
+    let packet = wire.encode(wire.Envelope { v: am.PROTOCOL, token: ep.token.clone(), request: req.clone() })
+    if packet.len() > wire.MAX_REQUEST + 4 {
+        return am.Reply { status: "invalid", message: "请求过大，请缩短备注。" }
+    }
+    exchange(fd, packet) catch { std.sys.IoError { .. } => offline() }
+}

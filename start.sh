@@ -2,6 +2,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [[ "${1:-}" == native ]]; then
+	shift
+	exec "$ROOT_DIR/native/run.sh" "$@"
+fi
+
 ROAM_BIN="$ROOT_DIR/apps/roam/src/bin.ts"
 DESKTOP="$ROOT_DIR/apps/electron"
 APP_NAME="AmazMe Dev"
@@ -214,6 +219,7 @@ usage() {
 Usage: ./start.sh [command] [options]
 
 Commands:
+  native [dev|start|status|stop|ctl|build|check|test]   Native Blood workbench (independent of Node)
   run [--build]   Build if missing, version changed or --build, start AmazMe server (port 8899) and launch the app (default)
   version         Check and print the prepared AmazMe version offline
   prepare-version Prepare a candidate from published tags on origin

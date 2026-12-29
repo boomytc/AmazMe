@@ -1,0 +1,162 @@
+namespace desktop
+
+priv const CELL_GAP: f32 = 16.0
+priv const ROW_INSET: f32 = 12.0
+priv const DISCLOSURE: f32 = 10.0
+priv const BYTES: f32 = 88.0
+priv const DIGEST: f32 = 114.0
+priv const RESULT: f32 = 74.0
+
+priv fn name_width(width: f32) -> f32 {
+    content_width(width) - 2.0 * ROW_INSET - 4.0 * CELL_GAP - DISCLOSURE - BYTES - DIGEST - RESULT
+}
+
+/// Keep both project-relative context and the filename visible. Use actual
+/// platform font widths before eliding, then fit at grapheme boundaries.
+priv fn path_label(mut v: ui.View<Msg>, path: str, strong: bool) -> str {
+    let available = name_width(v.width())
+    let font = ui.Font { size_pt: 14.0, face: if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+    let single = std.text.replace(std.text.replace(std.text.replace(path, "\n", "↵"), "\r", "↵"), "\t", "⇥")
+    if v.measure_text(single, font) <= available { return single }
+    let cells = std.f32.max(6.0, available / 7.8).to_u64()
+    loop {
+        let label = ui.tokens.fit(single, cells, .Middle)
+        if cells <= 6 || v.measure_text(label, font) <= available { return label }
+        cells = cells * 4 / 5
+    }
+}
+
+priv fn size_text(n: u64) -> str {
+    if n < 1024 { return "$n B" }
+    let mb = n >= 1048576
+    let unit = if mb { "MiB" } else { "KiB" }
+    let v = if mb { 1048576u64 } else { 1024u64 }
+    let tenths = (n % v) * 10 / v
+    "${n / v}.$tenths $unit"
+}
+
+priv fn tag(item: am.Entry) -> str {
+    match item.status {
+        "ok" => "已核对"
+        "unreadable" => "不可读"
+        "changed" => "已变化"
+        "unsupported" => "不支持"
+        "limit" => "超过上限"
+        "excluded" => "已排除"
+        "link" => "符号链接"
+        _ => "读取失败"
+    }
+}
+
+priv fn version_label(item: am.Entry) -> str {
+    let value = item.version
+    if value.starts_with("sha256:") && value.len() >= 19 { return value[7..19].clone() }
+    if value.is_empty() { return "—" }
+    short(value, 12)
+}
+
+priv fn version_column(mut v: ui.View<Msg>, value: str, ink: u32, title: bool) {
+    v.text_box("version", value, .Fixed { pt: DIGEST }, .Hug, v.style(ui.Style {
+        font: ui.Font { size_pt: 13.0, face: if title { ui.FACE_REGULAR } else { ui.FACE_MONO } }
+        color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+    }))
+}
+
+priv fn item_status(mut v: ui.View<Msg>, label: str, ink: u32) {
+    v.text_box("status", label, .Fixed { pt: RESULT }, .Hug, v.style(ui.Style {
+        font: ui.Font { size_pt: 13.0 }, color: .Some(bloodlineui.color(ink)), text_align: .Some(.Right)
+    }))
+}
+
+priv fn row(s: State, mut v: ui.View<Msg>, item: am.Entry, t: bloodlineui.Theme) {
+    let opened = s.selected == item.path
+    let good = item.status == "ok"
+    let id = "file:${item.path}"
+    let label = tag(item)
+    let style = v.style(ui.Style {
+        bg: .Some(bloodlineui.color(if opened { t.accent_soft } else { t.panel }))
+        hover_bg: .Some(bloodlineui.color(if opened { t.accent_soft } else { t.page }))
+        pressed_bg: .Some(bloodlineui.color(t.raised)), radius: 6.0, focus_for: v.scope_id().child(id)
+    })
+    v.row(id, ui.Box { align: .Center, min_h: bloodlineui.ROW_HEIGHT, gap: CELL_GAP, pad: ui.Insets.xy(ROW_INSET, 0.0), style }) { mut v =>
+        v.text_box("expander", if opened { "⌄" } else { "›" }, .Fixed { pt: DISCLOSURE }, .Hug,
+            v.style(ui.Style { font: ui.Font { size_pt: 16.0 }, color: .Some(bloodlineui.color(t.muted)) }))
+        v.decorative()
+        let name = path_label(mut v, item.path, opened)
+        line(mut v, "name", name, if opened { t.accent } else { t.text }, 14.0, opened)
+        if good { bloodlineui.number(mut v, "bytes", size_text(item.size), 13.0, t.muted, .Fixed { pt: BYTES }) }
+        else { v.spacer("blank", .Fixed { pt: BYTES }, .Hug) }
+        version_column(mut v, version_label(item), t.muted, false)
+        item_status(mut v, label, if good { t.success } else { t.warning })
+    }
+    v.on_click(Msg.Inspect { path: item.path.clone() })
+    v.describe(if opened { ui.EXPANDED } else { 0u8 }, "${item.path}，$label")
+    if opened {
+        v.col("inspected:${item.path}", ui.Box { gap: 8.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+            bloodlineui.text(mut v, "path", item.path, t, bloodlineui.Text { strong: true, fill: true })
+            if !item.detail.is_empty() {
+                bloodlineui.text(mut v, "reason", item.detail, t, bloodlineui.Text { fill: true, ink: .Some(t.warning) })
+            }
+            if !item.version.is_empty() {
+                bloodlineui.text(mut v, "hash", item.version, t, bloodlineui.Text { mono: true, fill: true, size: 12.0 })
+            }
+            v.row("actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                bloodlineui.action(mut v, "copy-path", "复制相对路径", t, bloodlineui.Action { height: 30.0 },
+                    Msg.Copy { value: item.path.clone() })
+                if good {
+                    bloodlineui.action(mut v, "copy-version", "复制版本", t, bloodlineui.Action { height: 30.0 },
+                        Msg.Copy { value: item.version.clone() })
+                    line(mut v, "length", "${item.size} 字节", t.muted, 13.0, false)
+                }
+            }
+        }
+    }
+}
+
+priv fn report(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, view: am.Session) {
+    let title = phase(view)
+    v.row("check", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        bloodlineui.text(mut v, "title", "本地检查", t, bloodlineui.Text { size: 17.0, strong: true })
+        v.describe_heading()
+        dot(mut v, status_ink(view, t))
+        bloodlineui.text(mut v, "phase", title, t, bloodlineui.Text { strong: true, ink: .Some(status_ink(view, t)) })
+        v.describe_live_polite()
+        line(mut v, "metric", "已核对 ${view.valid} 项   ·   例外 ${view.issues} 项", t.muted, 13.0, false)
+        bloodlineui.action_pair(mut v, "filter", ["仅看本页例外", "显示本页全部"], s.exceptions, t,
+            bloodlineui.Action { kind: .Ghost, selected: s.exceptions, height: 30.0, disabled: !s.exceptions && view.issues == 0 }, Msg.Filter)
+    }
+    if !view.note.is_empty() {
+        line(mut v, "note-summary", "备注   ${std.text.replace(short(view.note, 180), "\n", "  ")}", t.muted, 13.0, false)
+    }
+    if !view.detail.is_empty() {
+        line(mut v, "explain", view.detail, t.warning, 13.0, true)
+    }
+    v.col("results", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        v.row("headers", ui.Box { min_h: 36.0, align: .Center, gap: CELL_GAP,
+            pad: ui.Insets.xy(ROW_INSET, 0.0), style: v.style(ui.Style { radius: 6.0, bg: .Some(bloodlineui.color(t.page)) }) }) { mut v =>
+            v.spacer("expander", .Fixed { pt: DISCLOSURE }, .Hug)
+            line(mut v, "name", "相对路径", t.muted, 13.0, false)
+            bloodlineui.number(mut v, "size", "大小", 13.0, t.muted, .Fixed { pt: BYTES })
+            version_column(mut v, "SHA-256", t.muted, true)
+            item_status(mut v, "结果", t.muted)
+        }
+        let identity = "files:${view.id}:${view.run}:${s.offset}:${s.exceptions}"
+        v.scroll(identity, ui.Box { h: .Fill }) { mut v =>
+            let count = 0u64
+            for item in s.files {
+                if s.exceptions && item.status == "ok" { continue }
+                row(s, mut v, item, t)
+                count += 1
+            }
+            if count == 0 {
+                let hint = if s.exceptions { "本页没有例外。" } else if am.active(view) { "正在读取目录…" }
+                    else if view.phase == "stopped" { "停止前没有收到文件记录。" }
+                    else if s.busy { "正在加载…" } else { "没有可显示的条目。" }
+                v.col("empty", ui.Box { pad: ui.Insets.all(14.0) }) { mut v =>
+                    bloodlineui.text(mut v, "reason", hint, t, bloodlineui.Text { muted: true })
+                }
+            }
+        }
+        pager(mut v, s.offset, s.more, false, t)
+    }
+}

@@ -1,0 +1,96 @@
+namespace journal
+
+priv fn submit(mut db: bsqlite.Database, req: am.Request, now: u64, root: str)
+    -> am.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    // A retransmit is recognized before checking whether the run has advanced.
+    let found = db.query_params("SELECT payload,receipt FROM events WHERE sid=? AND request=?",
+        [text(req.session), text(req.id)])?
+    if !found.is_empty() {
+        let c = unpack<amcore.Change>(string_at(found, 0, 0)?)?
+        let .Some(previous) = c.command else { fail .Corrupt }
+        if previous != req { return am.Reply { status: "conflict", message: "命令号已用于其他参数" } }
+        return unpack<am.Reply>(string_at(found, 0, 1)?)?
+    }
+    let before = snapshot(mut db, req.session, "")?
+    let problem = amcore.problem(before, req)
+    if !problem.is_empty() {
+        return am.Reply { status: problem, seq: before.seq, run: before.run.clone() }
+    }
+    if req.op == "create" && root == "invalid" {
+        return am.Reply { status: "invalid", message: "无法确认所选目录，请重新选择可读取的本地目录。" }
+    }
+    acknowledge(append(mut db, before, amcore.command(before, req, now, root))?)
+}
+
+pub fn request(mut store: Store, req: am.Request, now: u64, root: str = "")
+    -> am.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    match req.op {
+        "create" | "check" | "stop" => store.db.transaction_immediate(|mut db: bsqlite.Database| -> am.Reply {
+            submit(mut db, req, now, root)?
+        })?
+        "list" | "show" | "events" => read(mut store.db, req)?
+        _ => am.Reply { status: "invalid" }
+    }
+}
+
+pub fn ready(mut store: Store, limit: u64 = 2) -> Vec<am.Session> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = store.db.query_params("""
+        SELECT sid,run FROM attempts WHERE access='read' AND phase='prepared' ORDER BY rowid LIMIT ?
+        """, [number(std.num.min(limit, std.i64.MAX.to_u64()))])?
+    let out = Vec.new<am.Session>()
+    for i in 0..rows.len() {
+        let state = snapshot(mut store.db, string_at(rows, i, 0)?, "")?
+        if state.phase != "queued" || state.run != string_at(rows, i, 1)? { fail .Corrupt }
+        out.push(move state)
+    }
+    out
+}
+
+pub fn start(mut store: Store, session: str, run: str, now: u64)
+    -> am.Session needs { std.sys.Fs } fails { bsqlite.Error } {
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> am.Session {
+        let s = snapshot(mut db, session, "")?
+        if s.phase != "queued" || s.run != run { fail .Usage }
+        append(mut db, s, amcore.observed(s, "started", now, "", []))?
+    })?
+}
+
+pub fn record(mut store: Store, current: am.Session, items: Vec<am.Entry>, now: u64)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> bool {
+        let s = snapshot(mut db, current.id, "")?
+        if !amcore.matches(s, current) { return false }
+        let fresh = Vec.new<am.Entry>()
+        let seen = Map.new<str, u64>()
+        for i in 0..items.len() {
+            let item = items[i]
+            if seen.lookup(item.path) is .Some(first) {
+                if items[first] != item { fail .Mismatch }
+                continue
+            }
+            seen.insert(item.path.clone(), i)
+            let old = db.query_params("SELECT body FROM entries WHERE sid=? AND run=? AND attempt=? AND path=?",
+                [text(s.id), text(s.run), number(s.attempt), text(item.path)])?
+            if old.is_empty() {
+                fresh.push(item.clone())
+            } else if unpack<am.Entry>(string_at(old, 0, 0)?)? != item {
+                fail .Mismatch
+            }
+        }
+        if !fresh.is_empty() {
+            let change = amcore.observed(s, "recorded", now, "", move fresh)
+            let _ = append(mut db, s, change)?
+        }
+        true
+    })?
+}
+
+pub fn finish(mut store: Store, current: am.Session, failure: str, now: u64)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> bool {
+        let s = snapshot(mut db, current.id, "")?
+        if !amcore.matches(s, current) { return false }
+        let _ = append(mut db, s, amcore.observed(s, "finished", now, failure, []))?
+        true
+    })?
+}

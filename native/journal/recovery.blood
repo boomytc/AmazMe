@@ -1,0 +1,108 @@
+namespace journal
+
+// A lost writer can have a live descendant. Never infer a release from a
+// missing process or from another session starting up. M1 only schedules reads.
+pub fn blocked(mut store: Store, resource: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    !store.db.query_params("""
+        SELECT 1 FROM attempts WHERE resource=? AND access='write'
+        AND phase IN ('started','unknown') LIMIT 1
+        """, [text(resource)])?.is_empty()
+}
+
+priv fn restore_cache(mut db: bsqlite.Database, s: am.Session)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT seq,body FROM snapshots WHERE sid=? AND run=?", [text(s.id),text(s.run)])?
+    if rows.is_empty() || count_at(rows, 0, 0)? != s.seq || string_at(rows, 0, 1)? != std.json.encode(s) {
+        cache(mut db, s)?
+    }
+}
+
+priv fn check_index(mut db: bsqlite.Database, s: am.Session, change: amcore.Change)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("""
+        SELECT path,body FROM entries WHERE sid=? AND seq=? AND run=? AND attempt=? ORDER BY rowid
+        """, [text(s.id), number(s.seq), text(s.run), number(s.attempt)])?
+    if rows.len() != change.items.len() { fail .Corrupt }
+    for i in 0..rows.len() {
+        if string_at(rows, i, 0)? != change.items[i].path ||
+            string_at(rows, i, 1)? != std.json.encode(change.items[i]) {
+            fail .Corrupt
+        }
+    }
+}
+
+// An absent Prepared row would strand an accepted check forever. Conversely,
+// an extra Prepared row could dispatch old work again. Check the attempt at
+// each boundary, plus the total, before allowing the scheduler to run.
+priv fn check_attempt(mut db: bsqlite.Database, s: am.Session, phase: str)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let n = if s.phase == "queued" { s.attempt + 1 } else { s.attempt }
+    let row = db.query_params("""
+        SELECT phase,resource FROM attempts WHERE sid=? AND run=? AND n=? AND access='read'
+        """, [text(s.id), text(s.run), number(n)])?
+    if string_at(row, 0, 0)? != phase || string_at(row, 0, 1)? != s.folder { fail .Corrupt }
+}
+
+// Validate both the durable command receipts and the immutable history before
+// replacing derived snapshots. A missing tail is detectable from sessions.head.
+priv fn replay(mut db: bsqlite.Database, id: str, head: u64)
+    -> am.Session needs { std.sys.Fs } fails { bsqlite.Error } {
+    let s = amcore.initial(id)
+    let attempts: u64 = 0
+    loop {
+        let rows = db.query_params("""
+            SELECT fmt,seq,payload,request,receipt FROM events WHERE sid=? AND seq>? ORDER BY seq LIMIT 32
+            """, [text(id), number(s.seq)])?
+        if rows.is_empty() { break }
+        for i in 0..rows.len() {
+            let c = event_at(rows, i)?
+            let .Some(after) = amcore.apply(s, c) else { fail .Corrupt }
+            if after.run != s.run { restore_cache(mut db, s)? }
+            if c.command is .Some(cmd) {
+                if string_at(rows, i, 3)? != cmd.id || unpack<am.Reply>(string_at(rows, i, 4)?)? != acknowledge(after) {
+                    fail .Corrupt
+                }
+            } else {
+                if !(rows.cell(i, 3) is .Some(v) && v.is_null()) { fail .Corrupt }
+                if !(rows.cell(i, 4) is .Some(v) && v.is_null()) { fail .Corrupt }
+            }
+            match c.event.kind {
+                "recorded" => check_index(mut db, after, c)?
+                "queued" => attempts += 1
+                "recovered" => {
+                    check_attempt(mut db, s, "interrupted")?
+                    attempts += 1
+                }
+                "stopped" | "finished" => check_attempt(mut db, s, after.phase)?
+                _ => {}
+            }
+            s = move after
+        }
+    }
+    if s.seq == 0 || s.seq != head { fail .Corrupt }
+    let count = db.query_params("SELECT count(*) FROM attempts WHERE sid=? AND access='read'", [text(id)])?
+    if count_at(count, 0, 0)? != attempts { fail .Corrupt }
+    if am.active(s) {
+        check_attempt(mut db, s, if s.phase == "queued" { "prepared" } else { "started" })?
+    }
+    restore_cache(mut db, s)?
+    s
+}
+
+priv fn recover(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("UPDATE attempts SET phase='unknown' WHERE access='write' AND phase='started'")?
+    let rows = db.query("SELECT sid,head FROM sessions")?
+    for i in 0..rows.len() {
+        let id = string_at(rows, i, 0)?
+        let head = count_at(rows, i, 1)?
+        db.transaction_immediate(|mut tx: bsqlite.Database| {
+            let s = replay(mut tx, id, head)?
+            if s.phase == "running" {
+                // No fresh clock reading on open. Use the last observed time
+                // until the scheduler commits the next real attempt.
+                let c = amcore.observed(s, "recovered", s.updated, "服务中断，等待重新检查", [])
+                let _ = append(mut tx, s, c)?
+            }
+        })?
+    }
+}

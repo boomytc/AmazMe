@@ -1,0 +1,9 @@
+Package {
+    name: "client"
+    version: "0.1.0"
+    caps: [.Env, .Fs, .Net, .Clock, .Random]
+    deps: [
+        Dep { name: "am" }
+        Dep { name: "wire" }
+    ]
+}

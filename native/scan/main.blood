@@ -1,0 +1,247 @@
+namespace scan
+
+// Bound the sum of all live sorted listings, not just the entries in one folder.
+priv const MAX_NAMES: u64 = 10_000
+priv const MAX_DEPTH: u64 = 48
+priv const MAX_PATH: u64 = 4096
+priv const MAX_FILE: u64 = 64 * 1024 * 1024
+priv const MAX_BYTES: u64 = 512 * 1024 * 1024
+
+priv extern service Parent {
+    fn pid() -> i32 = "getppid"
+}
+
+@derive(Copy)
+priv struct Detached {}
+
+@derive(Copy)
+priv struct ReplacedRoot {}
+
+// Device zero is possible. Inode zero does not identify a file on POSIX.
+priv fn root_identity(text: str) -> Option<std.sys.FileId> {
+    if text.len() > 41 { return .None }
+    let fields = text.split(":")
+    if fields.len() != 2 { return .None }
+    let (dev, inode) = try { (std.num.parse_u64(fields[0])?, std.num.parse_u64(fields[1])?) } catch {
+        std.Malformed { .. } | std.Overflow {} => return .None
+    }
+    if inode == 0 || text != "$dev:$inode" { return .None }
+    .Some(std.sys.FileId { dev, low: inode })
+}
+
+priv struct Scan {
+    excluded: std.sys.FileId
+    owner: i32
+    names: u64 = MAX_NAMES
+    remaining: u64 = MAX_BYTES
+    chunk: Vec<u8> = Vec.filled<u8>(65536, 0)
+}
+
+// A quiet subtree or one large file may not produce output for a long time.
+// Check ownership independently of the stdout pipe's eventual BrokenPipe.
+priv fn attached(owner: i32) needs { Parent } fails { Detached } {
+    if Parent.pid() != owner { fail Detached {} }
+}
+
+priv fn emit(row: am.Entry) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${std.json.encode(row)}\n")?
+}
+
+priv fn issue(path: str, status: str, detail: str) -> am.Entry {
+    am.Entry { path: path.clone(), status: status.clone(), detail: detail.clone() }
+}
+
+priv fn changed(path: str) -> am.Entry {
+    issue(path, "changed", "检查期间对象发生变化，请重新检查")
+}
+
+priv fn missing_or_replaced(err: std.os.Errno) -> bool {
+    err.code == std.os.ENOENT || err.code == std.os.ELOOP || err.code == std.os.ENOTDIR
+}
+
+priv fn problem(path: str, err: std.os.Errno) -> am.Entry {
+    if missing_or_replaced(err) { return changed(path) }
+    if err.code == std.os.EACCES || err.code == std.os.EPERM {
+        return issue(path, "unreadable", "没有读取权限")
+    }
+    issue(path, "error", "读取失败 (${err.name()})")
+}
+
+priv fn metadata(dir: std.os.DirFd, name: str) -> std.sys.Stat needs { std.os.Libc } fails { std.os.Errno } {
+    std.sys.stat_meta(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+}
+
+priv fn directory_stat(dir: std.os.DirFd) -> std.sys.Stat needs { std.os.Libc } fails { std.os.Errno } {
+    std.sys.stat_meta(dir.borrow().fstat()?)
+}
+
+priv fn physical(path: str) -> str {
+    // Interpret only these two system aliases. Never resolve links in a user-selected path.
+    if std.os.target() is .MacOs && (path == "/tmp" || path.starts_with("/tmp/") || path == "/var" || path.starts_with("/var/")) {
+        return "/private$path"
+    }
+    path.clone()
+}
+
+// Every component is opened relative to a held directory. A path under our data
+// root is forbidden even when it was itself chosen as the starting directory.
+priv fn open_root(path: str, excluded: Option<std.sys.FileId>) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if !path.starts_with("/") || path.len() > MAX_PATH { fail std.os.Errno { code: std.os.EINVAL } }
+    let here = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer std.os.DirFd.close_quiet(move here)
+    if excluded.is_some() && directory_stat(here)?.file_id() == excluded { fail std.os.Errno { code: std.os.EACCES } }
+    for component in physical(path).split("/") {
+        if component.is_empty() || component == "." { continue }
+        if component == ".." { fail std.os.Errno { code: std.os.EINVAL } }
+        let next = here.open_dir_at_nofollow(component)?
+        std.os.DirFd.close_quiet(move here)
+        here = move next
+        let identity = directory_stat(here)?.file_id()
+        if identity.is_none() || identity == excluded { fail std.os.Errno { code: std.os.EACCES } }
+    }
+    move here
+}
+
+priv fn check_file(dir: std.os.DirFd, name: str, path: str, before: std.sys.Stat, mut scan: Scan) -> am.Entry
+    needs { std.os.Libc, Parent } fails { std.os.Errno, Detached }
+{
+    if before.nlink != 1 { return issue(path, "unsupported", "跳过可能指向目录外的硬链接") }
+    if before.len > MAX_FILE || before.len > scan.remaining {
+        return am.Entry { path: path.clone(), status: "limit", size: before.len, detail: "超过单文件或本轮读取上限" }
+    }
+    // O_NONBLOCK also covers a file replaced with a FIFO between stat and open.
+    let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK
+    let file = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move file)
+    if std.sys.stat_meta(file.fstat()?) != before { return changed(path) }
+    let hash = std.crypto.Sha256.new()
+    let left = before.len
+    while left != 0 {
+        attached(scan.owner)?
+        let n = file.read(mut scan.chunk.items.slice_mut(0, std.num.min(left, scan.chunk.len())))?
+        if n == 0 { return changed(path) }
+        hash.update(scan.chunk.view_of()[0..n])
+        scan.remaining -= n
+        left -= n
+    }
+    // Also require EOF. A virtual regular file can report zero size and still yield bytes.
+    if file.read(mut scan.chunk.items.slice_mut(0, 1))? != 0 { return changed(path) }
+    if std.sys.stat_meta(file.fstat()?) != before || metadata(dir, name)? != before { return changed(path) }
+    am.Entry { path: path.clone(), status: "ok", size: before.len, version: "sha256:${std.enc.hex_32(hash.finish())}" }
+}
+
+priv struct Candidate {
+    name: str
+    observed: Result<std.sys.Stat, std.os.Errno>
+}
+
+priv struct Listing {
+    entries: Vec<Candidate> = []
+    invalid: u64 = 0
+    limited: bool = false
+}
+
+priv fn list(dir: std.os.DirFd, mut scan: Scan) -> Listing needs { std.os.Libc, Parent } fails { std.os.Errno, Detached } {
+    let listing = Listing {}
+    let cursor = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    while cursor.next(dir, mut buf, 65536)? is .Some(d) {
+        attached(scan.owner)?
+        // Never process an arbitrary filesystem-order prefix when the sort will not fit.
+        if scan.names == 0 { return Listing { limited: true } }
+        scan.names -= 1
+        let name = std.text.from_utf8_slice(buf.view_of()[d.name_off..d.name_off + d.name_len]) catch {
+            std.Malformed { .. } => { listing.invalid += 1; continue }
+        }
+        let observed = try metadata(dir, name)
+        listing.entries.push(Candidate { name: move name, observed })
+    }
+    listing.entries.sort_by { a, b => std.bytes.cmp(a.name, b.name) }
+    move listing
+}
+
+priv fn visit(dir: std.os.DirFd, item: Candidate, path: str, depth: u64, mut scan: Scan)
+    needs { std.os.Libc, std.sys.Stdio, Parent } fails { std.os.Errno, std.sys.IoError, Detached }
+{
+    attached(scan.owner)?
+    let name = item.name
+    let before = match item.observed { .Ok(st) => st, .Err(err) => fail err }
+    if before.kind is .Symlink { return emit(issue(path, "link", "不跟随符号链接"))? }
+    let .Some(id) = before.file_id() else { return emit(issue(path, "unsupported", "无法确认对象身份"))? }
+    if id == scan.excluded { return emit(issue(path, "excluded", "跳过运行数据目录"))? }
+    if before.kind is .Other { return emit(issue(path, "unsupported", "非常规文件"))? }
+    if path.len() > MAX_PATH { return emit(issue(path, "limit", "路径超过检查上限"))? }
+    if before.mode & 0o444 == 0 || (before.kind is .Dir && before.mode & 0o111 == 0) {
+        return emit(issue(path, "unreadable", "没有读取权限"))?
+    }
+    if before.kind is .File { return emit(check_file(dir, name, path, before, mut scan)?)? }
+    if depth >= MAX_DEPTH { return emit(issue(path, "limit", "目录层级超过检查上限"))? }
+    let sub = dir.open_dir_at_nofollow(name)?
+    defer std.os.DirFd.close_quiet(move sub)
+    if directory_stat(sub)? != before { return emit(changed(path))? }
+    walk(sub, path, depth + 1, mut scan)?
+    if metadata(dir, name)? != before { emit(changed(path))? }
+}
+
+priv fn walk(dir: std.os.DirFd, prefix: str, depth: u64, mut scan: Scan)
+    needs { std.os.Libc, std.sys.Stdio, Parent } fails { std.os.Errno, std.sys.IoError, Detached }
+{
+    let listing = list(dir, mut scan)?
+    let here = if prefix.is_empty() { "." } else { prefix.clone() }
+    if listing.limited { return emit(issue(here, "limit", "超过本轮条目上限，跳过该目录"))? }
+    if listing.invalid > 0 {
+        emit(issue(here, "unsupported", "目录中有 ${listing.invalid} 个非 UTF-8 名称，已跳过"))?
+    }
+    for item in listing.entries {
+        let path = if prefix.is_empty() { item.name.clone() } else { "$prefix/${item.name}" }
+        visit(dir, item, path, depth, mut scan) catch {
+            std.os.Errno { code } => emit(problem(path, std.os.Errno { code }))?,
+            _ => ?
+        }
+    }
+}
+
+priv fn inspect(folder: str, data: str, owner: i32, expected: Option<std.sys.FileId> = .None)
+    needs { std.os.Libc, std.sys.Stdio, Parent } fails { std.os.Errno, std.sys.IoError, Detached, ReplacedRoot }
+{
+    attached(owner)?
+    let runtime = open_root(data, .None)?
+    defer std.os.DirFd.close_quiet(move runtime)
+    let .Some(excluded) = directory_stat(runtime)?.file_id() else { fail std.os.Errno { code: std.os.EINVAL } }
+    let dir = open_root(folder, .Some(excluded)) catch {
+        err => {
+            if expected.is_some() && missing_or_replaced(err) { fail ReplacedRoot {} }
+            fail err
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    let before = directory_stat(dir)?
+    // Validate the handle used for enumeration, never a second lookup by path.
+    if expected.is_some() && before.file_id() != expected { fail ReplacedRoot {} }
+    if before.mode & 0o444 == 0 || before.mode & 0o111 == 0 { fail std.os.Errno { code: std.os.EACCES } }
+    let scan = Scan { excluded, owner }
+    walk(dir, "", 0, mut scan)?
+    // A directory handle can survive a rename. Confirm the original selection still names it.
+    let current = open_root(folder, .Some(excluded)) catch { std.os.Errno { .. } => return emit(changed("."))? }
+    defer std.os.DirFd.close_quiet(move current)
+    if before != directory_stat(current)? { emit(changed("."))? }
+    attached(owner)?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() < 2 || args.len() > 4 { return 2 }
+    provide { std.os.Libc, Parent } {
+        let pid = if args.len() >= 3 { std.num.parse_u64(args[2]) ?? 0 } else { Parent.pid().to_u64() }
+        if pid == 0 || pid > 2147483647 { return 2 }
+        let expected: Option<std.sys.FileId> = if args.len() == 4 { root_identity(args[3]) } else { .None }
+        if args.len() == 4 && expected.is_none() { return 2 }
+        inspect(args[0], args[1], pid.to_i32(), expected) catch {
+            std.os.Errno { .. } => return 3,
+            std.sys.IoError { .. } => return 4,
+            Detached {} => return 5,
+            ReplacedRoot {} => return 6
+        }
+    }
+    0
+}

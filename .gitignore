@@ -30,3 +30,8 @@ coverage/
 packages/env/bin/
 packages/env/daemon/target/
 apps/roam/test/timings.json
+
+# Blood compiler, local dependency cache and native binaries
+/.blood/
+/native/build/
+/native/qa/__pycache__/

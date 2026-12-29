@@ -1,0 +1,308 @@
+namespace desktop
+
+priv fn entered() -> State {
+    let s = new_state(Book { folder: "/demo" })
+    s.online = true
+    s
+}
+
+priv fn act(mut s: State, msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    dispatch(mut s, msg, mut cmds)
+}
+
+priv fn click(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+    let .Some(r) = scene.rect_of(id) else { assert false; return }
+    let x = r.x + 5.0
+    let y = r.y + 8.0
+    scene.input(mut s, .Move { x, y })
+    scene.input(mut s, .Down { x, y })
+    scene.input(mut s, .Up { x, y })
+}
+
+test "Chinese preedit never submits, committed multiline notes use a single document" {
+    let s = entered()
+    let scene = ui.Scene.open<Msg>(512, 640.0, 570.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let note = ui.key("root").child("body").child("composer").child("note")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, note)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == note
+    scene.input(mut s, .Preedit { text: "shen", cursor_end: 4 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.note.marked == "shen"
+    scene.input(mut s, .Key { key: .Enter })
+    scene.input(mut s, .Key { key: .Escape })
+    assert !s.start && s.note.doc.len() == 0
+    scene.input(mut s, .Commit { text: "审批 🔧", composed: true })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { shift: true } })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Commit { text: "原文\r\n保留 é", composed: false })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.note.doc.text() == "审批 🔧\n原文\n保留 é"
+    assert draft_for(s.book) == s.note.doc.text()
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    assert s.start
+}
+
+test "draft edits survive theme, navigation, undo, redo and a serialized restart" {
+    let s = entered()
+    act(mut s, .Typed { value: "待核实\n文件👨‍👩‍👧‍👦" })
+    act(mut s, .Edit { key: .Backspace, mods: ui.Mods {} })
+    assert s.note.doc.text() == "待核实\n文件"
+    act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert s.note.doc.text() == "待核实\n文件👨‍👩‍👧‍👦"
+    act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true, shift: true } })
+    act(mut s, .Theme)
+    navigate(mut s, "second", "/demo")
+    assert s.note.doc.len() == 0
+    act(mut s, .Typed { value: "另一份" })
+    let encoded = std.json.encode(s.book)
+    let restored = new_state(std.json.decode<Book>(encoded)?)
+    assert restored.note.doc.text() == "另一份"
+    assert restored.book.dark
+    navigate(mut restored, "", "/demo")
+    assert restored.note.doc.text() == "待核实\n文件"
+}
+
+test "create is acknowledged before check, reconnect reuses ids, stale ack keeps newer note" {
+    let s = entered()
+    act(mut s, .Typed { value: "第一版" })
+    queue_start(mut s, "session", "create", "check")
+    assert next_request(s, 0).is_none()
+    s.dirty = false
+    let .Some(a) = next_request(s, 0) else { assert false; return }
+    assert a.id == "create" && a.op == "create"
+    received(mut s, a, 0, am.Reply { status: "ok" }, 0)
+    assert s.dirty
+    let encoded = std.json.encode(s.book)
+    let restored = new_state(std.json.decode<Book>(encoded)?)
+    let .Some(b) = next_request(restored, 0) else { assert false; return }
+    assert b.id == "check" && b.note == "第一版"
+    received(mut restored, b, 0, am.Reply { status: "offline" }, 0)
+    assert next_request(restored, 1).is_none()
+    assert next_request(restored, 3_000_000_000) == .Some(b.clone())
+    act(mut restored, .Typed { value: "，补充" })
+    received(mut restored, b, 0, am.Reply { status: "ok" }, 4_000_000_000)
+    assert restored.note.doc.text() == "第一版，补充"
+    assert draft_for(restored.book) == "第一版，补充"
+    assert restored.book.pending.is_none()
+}
+
+test "late views and old stop buttons cannot cross a workspace or a run" {
+    let s = entered()
+    navigate(mut s, "s", "/one")
+    let .Some(old) = next_request(s, 0) else { assert false; return }
+    let rev = s.revision
+    navigate(mut s, "b", "/two")
+    received(mut s, old, rev, am.Reply { status: "ok", view: .Some(am.Session { id: "s", folder: "/one" }) }, 1)
+    assert s.view.is_none() && s.book.folder == "/two"
+    s.view = .Some(am.Session { id: "b", folder: "/two", run: "new", phase: "running" })
+    act(mut s, .Stop { session: "b", run: "old" })
+    assert s.stopping.is_empty()
+    act(mut s, .Stop { session: "b", run: "new" })
+    assert s.stopping == "new"
+}
+
+test "128 file rows, narrow view, keyboard filtering and selection retain the correct item" {
+    let s = entered()
+    s.book.session = "S"
+    s.view = .Some(am.Session { id: "S", folder: "/demo", phase: "partial", run: "A", valid: 127, issues: 1, seq: 3 })
+    s.files = [am.Entry { path: "链接", status: "link", detail: "不跟随符号链接" }]
+    for i in 1..am.PAGE {
+        s.files.push(am.Entry { path: "$i.txt", status: "ok", version: "sha256:0123456789abcdef" })
+    }
+    s.more = true
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(4096, 640.0, 570.0)
+    scene.prefer(.Instant)
+    let body = ui.key("root").child("body")
+    let entry = body.child("results").child("files:S:A:0:false").child("file:链接")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, entry)
+    assert s.selected == "链接"
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let filter = body.child("check").child("filter")
+    scene.input(mut s, .Focus { id: filter })
+    scene.input(mut s, .Key { key: .Enter })
+    assert s.exceptions
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let .Some(rect) = scene.rect_of(body.child("composer").child("commands").child("start")) else { assert false; return }
+    assert rect.x + rect.w <= 640.0 && rect.y + rect.h <= 570.0
+    click(mut scene, mut s, body.child("results").child("pager").child("next"))
+    assert s.offset == am.PAGE && s.files.is_empty()
+    let .Some(next) = next_request(s, 0) else { assert false; return }
+    assert next.offset == am.PAGE && next.after == 3
+    let revision = s.revision
+    received(mut s, next, revision, am.Reply { status: "conflict", seq: 4, run: "B" }, 1)
+    let .Some(reset) = next_request(s, 1) else { assert false; return }
+    assert reset.after == 0 && reset.offset == 0 && s.view.is_none()
+}
+
+priv fn box(scene: ui.Scene<Msg>, id: ui.Id) -> ui.Rect {
+    let .Some(r) = scene.rect_of(id) else { assert false; return ui.Rect.new(0.0, 0.0, 0.0, 0.0) }
+    r
+}
+
+priv fn aligned(a: f32, b: f32) -> bool { (a - b).abs() <= 1.0 }
+
+test "native window chrome, shared row columns and composer keep their alignment across the sidebar breakpoint" {
+    let s = entered()
+    s.book.session = "A"
+    s.view = .Some(am.Session { id: "A", folder: "/demo", run: "scan", seq: 3, phase: "partial", valid: 1, issues: 1 })
+    s.files = [
+        am.Entry { path: "a", status: "ok", version: "sha256:000000000000", size: 2048 },
+        am.Entry { path: "b", status: "link", detail: "不跟随符号链接" }
+    ]
+    let sh = ui.FakeShell {}
+    for width in [640.0f32, 823.0f32, 824.0f32, 1280.0f32] {
+        s.book.dark = !s.book.dark
+        let scene = ui.Scene.open<Msg>(500, width, 600.0)
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let root = ui.key("root")
+        let body = root.child("body")
+        let header = box(scene, body.child("header"))
+        assert header.y >= 32.0
+        if width >= 824.0 {
+            let nav = box(scene, root.child("nav").child("top"))
+            assert aligned(nav.y + nav.h * 0.5, header.y + header.h * 0.5)
+        }
+        let results = body.child("results")
+        let headings = results.child("headers")
+        let line = results.child("files:A:scan:0:false")
+        let first = line.child("file:a")
+        let second = line.child("file:b")
+        for key in ["name", "version", "status"] {
+            let expected = box(scene, headings.child(key))
+            assert aligned(expected.x, box(scene, first.child(key)).x)
+            assert aligned(expected.x, box(scene, second.child(key)).x)
+        }
+        assert aligned(box(scene, first.child("name")).w, name_width(width))
+        let size = box(scene, headings.child("size"))
+        let bytes = box(scene, first.child("bytes"))
+        assert aligned(size.x + size.w, bytes.x + bytes.w)
+        let r = box(scene, first)
+        assert aligned(r.h, box(scene, second).h)
+        let composer = box(scene, body.child("composer"))
+        assert aligned(composer.x, body_origin(width)) && aligned(composer.w, content_width(width))
+        assert aligned(composer.x, header.x) && aligned(composer.w, header.w)
+        assert aligned(composer.x, r.x) && aligned(composer.w, r.w)
+        let start = box(scene, body.child("composer").child("commands").child("start"))
+        assert start.x + start.w <= width && start.y + start.h <= 600.0
+    }
+}
+
+test "no partial paste above the protocol byte budget; selected text can still be replaced" {
+    let s = entered()
+    let full = ""
+    for _ in 0..am.MAX_NOTE_BYTES { full.push("a") }
+    act(mut s, .Typed { value: full.clone() })
+    act(mut s, .Typed { value: "新" })
+    assert s.note.doc.text() == full
+    assert !s.notice.is_empty()
+    s.note.selected = ui.doc.Selection { anchor: 0, caret: 3 }
+    act(mut s, .Typed { value: "新" })
+    assert s.note.doc.len() == am.MAX_NOTE_BYTES && s.note.doc.text().starts_with("新")
+}
+
+test "offline, incompatible version, and disk failure keep a pending command out of new dispatch" {
+    let s = entered()
+    queue_start(mut s, "id", "one", "two")
+    s.dirty = false
+    let .Some(create) = next_request(s, 0) else { assert false; return }
+    received(mut s, create, 0, am.Reply { status: "version", message: "重启服务" }, 1)
+    assert !s.online && s.book.pending.is_some() && next_request(s, 2).is_none()
+    s.save_error = true
+    assert next_request(s, 4_000_000_000).is_none()
+    s.save_error = false
+    assert next_request(s, 4_000_000_000) == .Some(create.clone())
+}
+
+test "clearing preedit, escape and raw space preserve drafted text and restore typing" {
+    let s = entered()
+    let scene = ui.Scene.open<Msg>(1024, 824.0, 570.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let composer = ui.key("root").child("body").child("composer")
+    let note = composer.child("note")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, note)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Commit { text: "ABC " })
+    scene.input(mut s, .Preedit { text: "ni hao", cursor_end: 6 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    scene.input(mut s, .Key { key: .Space })
+    assert !s.start && composing(s.note) && draft_for(s.book) == "ABC "
+    scene.input(mut s, .Preedit { text: "" })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !composing(s.note)
+    scene.input(mut s, .Commit { text: "你好", composed: true })
+    scene.input(mut s, .Preedit { text: "jian cha", cursor_end: 8 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Escape })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !composing(s.note) && s.cancel_ime && !s.start && scene.focused() == note
+    scene.input(mut s, .Key { key: .Space })
+    scene.input(mut s, .Commit { text: "123" })
+    assert draft_for(s.book) == "ABC 你好 123"
+    scene.input(mut s, .Preedit { text: "wo", cursor_end: 2 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, composer.child("commands").child("cancel"))
+    assert !composing(s.note) && !s.start && draft_for(s.book) == "ABC 你好 123"
+}
+
+test "detail counts update the sidebar immediately and a delayed list cannot rewind them" {
+    let s = entered()
+    s.book.session = "id"
+    let old = am.Session { id: "id", folder: "/demo", seq: 1 }
+    let current = am.Session { valid: 1, seq: 4, phase: "done", ..old.clone() }
+    s.sessions = [old.clone()]
+    received(mut s, am.Request { op: "show", session: "id" }, 0,
+        am.Reply { status: "ok", view: .Some(current.clone()) }, 0)
+    assert s.sessions[0] == current
+    received(mut s, am.Request { op: "list" }, 0, am.Reply { status: "ok", sessions: [old.clone()] }, 5)
+    assert s.sessions[0] == current
+    let newer = am.Session { seq: 5, ..current.clone() }
+    received(mut s, am.Request { op: "list" }, 0, am.Reply { status: "ok", sessions: [move newer] }, 6)
+    assert s.sessions[0] == current && s.due_view == 0
+}
+
+
+test "a growing report keeps its reading position and an accessibility action only stops the matching run" {
+    let s = entered()
+    s.book.session = "case"
+    s.view = .Some(am.Session { id: "case", folder: "/demo", run: "task", phase: "running", valid: 26, seq: 5 })
+    for i in 0..26 { s.files.push(am.Entry { path: "项目/配置-$i.json", status: "ok" }) }
+    let scene = ui.Scene.open<Msg>(1024, 640.0, 610.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let report = body.child("results").child("files:case:task:0:false")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let list = box(scene, report)
+    let before = scene.a11y_count()
+    assert before > 5
+    scene.input(mut s, .Wheel { x: list.x + 40.0, y: list.y + 30.0, dy: 160.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let scroll = scene.scroll_of(report)
+    assert scroll > 0.0
+    let anchor = report.child("file:项目/配置-6.json")
+    let y = box(scene, anchor).y
+    let items = s.files.clone()
+    items.push(am.Entry { path: "新文件", status: "ok" })
+    let view = am.Session { id: "case", folder: "/demo", run: "task", phase: "running", valid: 27, seq: 6 }
+    received(mut s, am.Request { op: "show", session: "case", after: 5 }, 0,
+        am.Reply { status: "ok", view: .Some(move view), items: move items }, 1)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.files.len() == 27 && aligned(scene.scroll_of(report), scroll) && aligned(box(scene, anchor).y, y)
+    let stop = body.child("composer").child("commands").child("start")
+    scene.input(mut s, .Voice { id: stop })
+    assert s.stopping.is_empty()
+    scene.input(mut s, .Activate { id: stop })
+    assert s.stopping == "task"
+}

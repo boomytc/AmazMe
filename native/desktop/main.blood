@@ -1,0 +1,222 @@
+namespace desktop
+
+priv struct Options {
+    folder: str = ""
+    session: str = ""
+    snap: str = ""
+    dark: bool = false
+    width: u64 = 1120
+    height: u64 = 760
+}
+
+priv fn options(args: [str]) -> Option<Options> {
+    let opts = Options {}
+    let i = 0u64
+    while i < args.len() {
+        let key = args[i]
+        i += 1
+        if key == "--dark" { opts.dark = true; continue }
+        if i == args.len() || args[i].is_empty() { return .None }
+        match key {
+            "--folder" => opts.folder = args[i].clone()
+            "--session" => opts.session = args[i].clone()
+            "--width" => opts.width = std.num.parse_u64(args[i]) ?? 0
+            "--height" => opts.height = std.num.parse_u64(args[i]) ?? 0
+            "--snap" => opts.snap = args[i].clone()
+            _ => return .None
+        }
+        i += 1
+    }
+    if (!opts.folder.is_empty() && (!opts.session.is_empty() || !opts.folder.starts_with("/"))) ||
+        opts.width < 600 || opts.width > 4096 || opts.height < 520 || opts.height > 2400 { return .None }
+    .Some(move opts)
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    let spec = ui.app.WindowSpec.standard(s.width, s.height)
+    spec.kind = .Standard { initial_size: ui.Size { w: s.width, h: s.height }, min: .Some(ui.Size { w: 600.0, h: 520.0 }) }
+    spec.capacity = 4096
+    spec.theme = if s.book.dark { .Dark } else { .Light }
+    sh.window_with(ui.app.MAIN, "AmazMe", spec)
+    sh.every("service", std.time.millis(if s.busy { 24 } else if running(s) { 100 } else { 350 }), Msg.Tick)
+}
+
+priv fn load_book(file: str) -> Option<Book> needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(file) ?? true) { return .Some(Book {}) }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file, 16_777_216) catch { std.sys.IoError { .. } => return .None }
+    let book = std.json.decode<Book>(data.to_str() catch { std.Malformed { .. } => return .None }) catch { std.json.Bad { .. } => return .None }
+    .Some(move book)
+}
+
+priv fn save_book(file: str, mut s: State) needs { std.sys.Fs } {
+    if !s.dirty { return }
+    let encoded = std.json.encode(s.book)
+    if encoded.len() > 16_777_216 { s.save_error = true; return }
+    let bytes = std.bytes.of_str(encoded)
+    if s.book.pending.is_some() {
+        std.sys.Fs.write_durable(file, bytes, .Ordered) catch { std.sys.IoError { .. } => { s.save_error = true; return } }
+    } else {
+        std.sys.Fs.write_atomic(file, bytes) catch { std.sys.IoError { .. } => { s.save_error = true; return } }
+    }
+    s.dirty = false
+    s.save_error = false
+}
+
+priv fn take_actions(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>)
+    needs { ui.desktop.Host, ui.WindowHost, std.sys.Random } {
+    if s.picking {
+        s.picking = false
+        let paths = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+            title: .Some("选择要检查的项目"), prompt: .Some("选择目录"), can_choose_files: false, can_choose_directories: true
+        }) catch { ui.desktop.Error.Unsupported | ui.desktop.Error.Failed { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => { s.notice = "无法打开系统目录选择器。"; .None } }
+        if paths is .Some(items) && !items.is_empty() { navigate(mut s, "", items[0]) }
+        runner.invalidate_all()
+    }
+    if s.paste || !s.copy.is_empty() {
+        let _ = runner.with_window(ui.app.MAIN) { mut w =>
+            if s.paste {
+                if w.clipboard_read() is .Some(value) && !value.is_empty() { add_text(mut s, value); remember(mut s) }
+            } else if w.clipboard_write(s.copy) {
+                if s.cut { insert(mut s.note, ""); remember(mut s) }
+            } else { s.notice = "未能写入剪贴板。" }
+        }
+        s.paste = false
+        s.copy = ""
+        s.cut = false
+        runner.invalidate_all()
+    }
+    if s.start {
+        s.start = false
+        let id = if s.book.session.is_empty() { client.new_id() } else { s.book.session.clone() }
+        queue_start(mut s, id, client.new_id(), client.new_id())
+        runner.invalidate_all()
+    }
+    if !s.stopping.is_empty() {
+        let id = client.new_id()
+        if id.is_empty() { s.notice = "未能生成停止请求号。" }
+        else {
+            s.book.pending = .Some(Pending { generation: s.book.generation,
+                command: am.Request { op: "stop", session: s.book.session.clone(), expected: s.stopping.clone(), id: move id } })
+            s.dirty = true
+        }
+        s.stopping = ""
+        runner.invalidate_all()
+    }
+}
+
+priv struct Query { request: am.Request, revision: u64 }
+priv struct Response { query: Query, reply: am.Reply }
+
+priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    loop {
+        let q = queries.recv() catch { std.sync.ChannelClosed {} => return }
+        let reply = client.call(q.request)
+        if responses.send(Response { query: move q, reply: move reply }) is .Err(_) { return }
+    }
+}
+
+priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>) -> u8
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs } {
+    let runner = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer runner.close()
+    let shown = false
+    let previous_cursor = ui.ImeCursor.inactive()
+    while runner.next(mut s, shell, draw, update) {
+        shown = true
+        take_actions(mut s, mut runner)
+        if runner.window(ui.app.MAIN) is .Some(info) {
+            let _ = runner.with_window(ui.app.MAIN) { mut w =>
+                if s.cancel_ime && w.set_ime_cursor(ui.ImeCursor.inactive()) {
+                    s.cancel_ime = false
+                    previous_cursor = ui.ImeCursor.inactive()
+                }
+                let cursor = input_cursor(s, info, w)
+                if cursor != previous_cursor && w.set_ime_cursor(cursor) { previous_cursor = cursor }
+            }
+        }
+        let now = std.perf.now_ns()
+        if move responses.try_recv() is .Ok(message) {
+            received(mut s, message.query.request, message.query.revision, move message.reply, now)
+            runner.invalidate_all()
+        }
+        let failed = s.save_error
+        save_book(file, mut s)
+        if s.save_error != failed { runner.invalidate_all() }
+        if next_request(s, now) is .Some(req) {
+            s.busy = queries.try_send(Query { request: req.clone(), revision: s.revision }) is .Ok(_)
+        }
+    }
+    save_book(file, mut s)
+    if shown && !s.save_error { 0 } else { 2 }
+}
+
+priv fn live(mut s: State, file: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Random, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    let requests = std.sync.Channel.new<Query>(1)
+    let responses = std.sync.Channel.new<Response>(1)
+    defer requests.release()
+    defer responses.release()
+    scope {
+        let job = fork { worker(requests, responses) }
+        let result = pump(mut s, file, requests, responses)
+        requests.close()
+        responses.close()
+        job.cancel()
+        result
+    }
+}
+
+/// Snapshot is read-only. It never restores or submits a pending command.
+priv fn snapshot(mut s: State, file: str) -> u8
+    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let list = am.Request { op: "list" }
+    received(mut s, list, 0, client.call(list), 0)
+    if !s.book.session.is_empty() {
+        let show = am.Request { op: "show", session: s.book.session.clone() }
+        let rev = s.revision
+        received(mut s, show, rev, client.call(show), 0)
+    }
+    let w = ui.Window.open(s.width, s.height, "AmazMe", if s.book.dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
+    if !w.is_open() { return 3 }
+    defer w.close()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    scene.prefer(.Instant)
+    let kind = scene.step_host(s, mut w)
+    let _ = w.present_offscreen(mut scene, kind, true)
+    if w.screenshot(file) { 0 } else { 4 }
+}
+
+priv fn launch(opts: Options, file: str) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
+    let s = new_state(move book)
+    s.width = opts.width.to_f32()
+    s.height = opts.height.to_f32()
+    if opts.dark { s.book.dark = true }
+    if !opts.session.is_empty() { navigate(mut s, opts.session, "") }
+    if !opts.folder.is_empty() { navigate(mut s, "", opts.folder) }
+    if !opts.snap.is_empty() { return snapshot(mut s, opts.snap) }
+    live(mut s, file)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Clock.Live,
+        std.sys.Unix.Live, std.sys.Net.Live, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+        let .Some(opts) = options(std.os.args().view_of()) else {
+            std.sys.Stdio.eprintln("用法：desktop [--folder 目录绝对路径 | --session 会话号] [--snap 文件] [--dark] [--width 宽] [--height 高]")
+            return 2
+        }
+        let .Some(root) = std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME") else { std.sys.Stdio.eprintln("请从 AmazMe 启动工作台。"); return 2 }
+        let dir = std.path.join(root, "desktop")
+        let file = std.path.join(dir, "drafts.json")
+        if !opts.snap.is_empty() { return launch(opts, file) }
+        std.sys.Fs.make_dir_all(dir) catch { _ => { std.sys.Stdio.eprintln("无法创建草稿目录。"); return 2 } }
+        let lock = std.sys.Fs.try_lock_path(std.path.join(dir, "drafts.lock")) catch { _ => {
+            std.sys.Stdio.eprintln("无法取得草稿写入锁。"); return 2
+        } }
+        let .Some(handle) = move lock else { std.sys.Stdio.eprintln("此实例的工作台已打开。"); return 2 }
+        defer handle.release()
+        launch(opts, file)
+    }
+}

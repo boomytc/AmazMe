@@ -1,0 +1,73 @@
+namespace wire
+
+// A request carries the version and capability on every frame, including
+// pipelined requests. Replies are bounded pages of a single session view.
+pub const MAX_REQUEST: u64 = 65_536
+pub const MAX_REPLY: u64 = 8_388_608
+
+@derive(std.Json)
+pub struct Endpoint {
+    pub v: u64
+    pub token: str
+    pub socket: str
+    pub pid: u32
+}
+
+@derive(std.Json)
+pub struct Envelope {
+    pub v: u64
+    pub token: str
+    pub request: am.Request
+}
+
+pub enum Frame { Pending, Bad, Message { body: str } }
+
+pub fn encode<T: std.Json>(value: T) -> std.bytes.Bytes {
+    let text = std.json.encode(value)
+    let out = std.bytes.Bytes.new()
+    out.push_u32_be(text.len().to_u32())
+    out.push_str(text)
+    out
+}
+
+// Check the advertised size before allocating a body. UTF-8 is decoded
+// only after receiving the last byte. Keep any following frames intact.
+pub fn take(mut input: std.bytes.Bytes, limit: u64) -> Frame {
+    if input.len() < 4 { return .Pending }
+    let size = std.bytes.load_u32_be(input.view_of(), 0).to_u64()
+    if size == 0 || size > limit { return .Bad }
+    if input.len() < 4 + size { return .Pending }
+    let body = input.to_str_range(4, 4 + size) catch { std.Malformed { .. } => return .Bad }
+    input.consume(4 + size)
+    .Message { body }
+}
+
+test "a byte at a time, including splits inside a scalar, followed by two messages" {
+    let e = Envelope { v: am.PROTOCOL, token: "t", request: am.Request { op: "check", note: "核对 🧭" } }
+    let packet = encode(e)
+    let buf = std.bytes.Bytes.new()
+    for i in 0..(packet.len() - 1) {
+        buf.push_byte(packet.byte(i))
+        assert take(mut buf, MAX_REQUEST) is .Pending
+    }
+    buf.push_byte(packet.byte(packet.len() - 1))
+    buf.push_bytes(packet.view_of())
+    for _ in 0..2 {
+        let .Message { body } = take(mut buf, MAX_REQUEST) else { assert false; return }
+        assert std.json.decode<Envelope>(body)?.request == e.request
+    }
+    assert buf.len() == 0
+}
+
+test "zero, oversized and malformed UTF-8 frames cannot reach the command parser" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_be(0)
+    assert take(mut b, MAX_REQUEST) is .Bad
+    b.clear()
+    b.push_u32_be(65_537)
+    assert take(mut b, MAX_REQUEST) is .Bad
+    b.clear()
+    b.push_u32_be(1)
+    b.push_byte(255)
+    assert take(mut b, MAX_REQUEST) is .Bad
+}

@@ -1,0 +1,13 @@
+Package {
+    name: "service"
+    version: "0.1.0"
+    entry: "service.main"
+    caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Process]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "am" }
+        Dep { name: "wire" }
+        Dep { name: "journal", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

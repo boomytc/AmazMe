@@ -1,0 +1,10 @@
+Package {
+    name: "ctl"
+    version: "0.1.0"
+    entry: "ctl.main"
+    caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Process]
+    deps: [
+        Dep { name: "am" }
+        Dep { name: "client", caps: [.Env, .Fs, .Net, .Clock, .Random] }
+    ]
+}
