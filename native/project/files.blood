@@ -141,10 +141,17 @@ priv fn load(dir: std.os.DirFd, leaf: str) -> Option<Snapshot> needs { std.os.Li
     .Some(Snapshot { version: digest(text), content: move text, mode: st.mode, identity: identity(st) })
 }
 
+priv const RULES_UNAVAILABLE: str = "AGENTS.md could not be read safely. Tell the user and ask for applicable project instructions before editing."
+
+// Distinguish failed reads from an absent file. The prompt applies the UTF-8
+// cutoff and its notice after the whole snapshot has been validated.
 pub fn instructions(w: agent.Work) -> str needs { std.os.Libc } {
-    let root = open_parent(w, ".") catch { std.os.Errno { .. } => return "" }
+    let root = open_parent(w, ".") catch { std.os.Errno { .. } => return RULES_UNAVAILABLE }
     defer std.os.DirFd.close_quiet(move root)
-    let data = load(root, "AGENTS.md") catch { std.os.Errno { .. } => return "" }
-    if data is .Some(file) { return short(file.content, 8192) }
+    let data = load(root, "AGENTS.md") catch { std.os.Errno { .. } => return RULES_UNAVAILABLE }
+    if move data is .Some(file) {
+        let Snapshot { content, .. } = move file
+        return move content
+    }
     ""
 }

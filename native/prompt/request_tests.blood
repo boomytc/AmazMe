@@ -46,6 +46,17 @@ test "model, limits, thinking and instruction boundaries" {
     assert build(w, "").is_empty() && build(agent.Work {}, "").is_empty()
 }
 
+test "project guidance preserves 32768 bytes and truncates outside the quoted data at a UTF-8 boundary" {
+    let prefix = std.text.repeat("界", 10922)
+    let whole = "${prefix}ok"
+    assert whole.len() == 32768
+    let system = system_prompt(agent.Work {}, whole)
+    assert system.contains(std.json.encode(whole)) && !system.contains("Guidance truncated")
+    let cut = system_prompt(agent.Work {}, "${prefix}跨界")
+    assert cut.contains("${std.json.encode(prefix)}\n[Guidance truncated.")
+    assert !cut.contains("跨")
+}
+
 test "only matched tool groups are replayed with reasoning, reordered by call ID" {
     let w = agent.Work { messages: [
         agent.Message { role: "tool", call_id: "one", text: "PRIVATE_PAST" },

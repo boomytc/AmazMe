@@ -20,6 +20,40 @@ priv fn confirm(w: agent.Work, r: agent.Result) -> agent.Work {
     next
 }
 
+test "root guidance distinguishes missing, complete and inaccessible snapshots" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc } {
+        std.test.with_temp_dir("guidance") { dir =>
+            let base = "$dir/project"
+            let home = "$dir/profile"
+            let path = "$base/AGENTS.md"
+            std.sys.Fs.make_dir_all(home)?
+            std.sys.Fs.make_dir_all(base)?
+            std.sys.write_text("$dir/AGENTS.md", "outside")?
+            let w = agent.Work { folder: base.clone(), root: authorize(base, home) }
+            assert instructions(w).is_empty()
+            for count in [3000u64, 5600u64] {
+                let rules = std.text.repeat("规则", count)
+                std.sys.write_text(path, rules)?
+                assert instructions(w) == rules
+            }
+            assert RULES_UNAVAILABLE.contains("AGENTS.md")
+            let stale = w.clone()
+            stale.root = "changed"
+            assert instructions(stale) == RULES_UNAVAILABLE
+            std.sys.write_text(path, "invalid\0text")?
+            assert instructions(w) == RULES_UNAVAILABLE
+            std.sys.Fs.remove(path)?
+            std.os.link("$dir/AGENTS.md", path)?
+            assert instructions(w) == RULES_UNAVAILABLE
+            std.sys.Fs.remove(path)?
+            let f = directory(base)?
+            defer std.os.DirFd.close_quiet(move f)
+            std.os.symlinkat("$dir/AGENTS.md", f, "AGENTS.md")?
+            assert instructions(w) == RULES_UNAVAILABLE
+        }?
+    }
+}
+
 test "a prepared file is untouched; the confirmed content binds once to its path and runtime" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc } {
         std.test.with_temp_dir("file-edits") { dir =>

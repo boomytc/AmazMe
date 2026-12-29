@@ -72,6 +72,9 @@ class Provider(tls.Handler):
 
 
 def scenario(lab, server):
+    # The first marker is beyond 8 KiB. A multibyte character straddles 32 KiB.
+    rules = ("a" * 8192 + "after-8k").ljust(32767, "b")
+    (lab.folder / "AGENTS.md").write_text(rules + "跨omitted-tail")
     marker = "sample-" + secrets.token_hex(6)
     (lab.folder / "样例.txt").write_text(marker + "\n")
     lab.agent("create", str(lab.folder), "--session", "s", "--id", "open")
@@ -93,6 +96,9 @@ def scenario(lab, server):
         assert {"read", "update_plan"} <= {tool["function"]["name"] for tool in request["tools"]}
         assert tls.TOKEN not in json.dumps(request)
     first, second, third = [request["messages"] for request in server.records]
+    system = first[0]["content"]
+    assert f'Project guidance: "{rules}"\n[Guidance truncated.' in system
+    assert "omitted-tail" not in system
     assert marker not in json.dumps(first) and second[:-3] == first and third[:-2] == second
     action, report, receipt = second[-3:]
     assert action["reasoning_content"] == PRIVATE
