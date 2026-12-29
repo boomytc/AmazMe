@@ -1,7 +1,7 @@
 namespace desktop
 
-/// Inspection is read-only, ephemeral and scoped to a session. No path is read
-/// directly by the desktop. The service resolves all paths under its held root.
+/// File browsing is scoped to a session. Before creation, the service only
+/// accepts name lookups for the directory identity chosen in the desktop.
 @derive(std.Json)
 priv struct SearchArgs {
     path: str = "."
@@ -187,10 +187,14 @@ priv fn visit_directory(mut s: State, path: str) {
     pick_tab(mut s, "list")
 }
 
+priv fn reference_path(path: str) -> str {
+    if path.contains("\n") || path.contains("\r") || path.contains("\t") { std.json.encode(path) } else { path.clone() }
+}
+
 priv fn reference(mut s: State, path: str, line: u64) {
     if path.is_empty() || blocked(s) || composing(s.note) || s.book.intent != "send" { return }
     if s.conversation.view is .Some(c) && (c.archived || c.readonly) { return }
-    let escaped = if path.contains("\n") || path.contains("\r") || path.contains("\t") { std.json.encode(path) } else { path.clone() }
+    let escaped = reference_path(path)
     let ref_text = if line == 0 { escaped.clone() } else { "$escaped:$line" }
     let prefix = if s.note.selected.end() > 0 { " " } else { "" }
     let value = "$prefix$ref_text "

@@ -1,0 +1,37 @@
+namespace service
+
+test "mention before create accepts only the stamped name lookup and rebuilds the read-only worker" {
+    let q = agent.Request {
+        op: "inspect", call: "find", after: 5, folder: "/fixture", expected: "1:2"
+        text: std.json.encode(NameSearch { pattern: "入口" })
+    }
+    let .Some(w) = mention_work(q) else { assert false; return }
+    assert w.readonly && w.kind == "inspect" && w.run == "mention" && w.folder == "/fixture" && w.root == "1:2"
+    assert w.session.is_empty() && w.messages.is_empty() && w.restore.is_none() && w.checkout.is_none()
+    assert w.call is .Some(c) && c.name == "find" && c.arguments == q.text
+    for op in ["list", "read", "grep", "git_status", "git_diff", "expand", "resources", "bash", "write", "mcp_list"] {
+        assert mention_work(agent.Request { call: op.clone(), ..q.clone() }).is_none()
+    }
+    assert mention_work(agent.Request { after: 0, ..q.clone() }).is_none()
+    assert mention_work(agent.Request { session: "existing", ..q.clone() }).is_none()
+    assert mention_work(agent.Request { expected: "invalid", ..q.clone() }).is_none()
+    assert mention_work(agent.Request { folder: "/fixture/.git", ..q.clone() }).is_none()
+    assert mention_work(agent.Request { text: std.json.encode(NameSearch { path: "src", pattern: "*" }), ..q.clone() }).is_none()
+    assert mention_work(agent.Request { text: std.json.encode(NameSearch { pattern: std.text.repeat("示", 86) }), ..q.clone() }).is_none()
+}
+
+test "mention response strips all fields except accessible names and pagination" {
+    let wire = agent.Reply {
+        status: "ok", more: true, message: "private", content: "private", run: "private", patch: "private"
+        entries: [
+            agent.Inspection { path: "private", kind: "dir" },
+            agent.Inspection { path: ".git/private" },
+            agent.Inspection { path: "../private" },
+            agent.Inspection { path: "代码/入口", text: "private", status: "private", line: 4 },
+        ]
+    }
+    let answer = mention_files("/fixture", wire)
+    assert answer.status == "ok" && answer.more && answer.entries.len() == 1
+    assert answer.entries[0] == (agent.Inspection { path: "代码/入口" })
+    assert !std.json.encode(answer).contains("private")
+}

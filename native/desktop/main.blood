@@ -65,20 +65,28 @@ priv fn save_book(file: str, mut s: State) needs { std.sys.Fs } {
 }
 
 priv fn take_actions(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>)
-    needs { ui.desktop.Host, ui.WindowHost, std.sys.Random } {
+    needs { ui.desktop.Host, ui.WindowHost, std.sys.Random, std.sys.Fs } {
     if s.picking {
         s.picking = false
         let paths = ui.desktop.open_files(ui.desktop.OpenFileOptions {
             title: .Some(if s.book.chat { "打开项目" } else { "选择要检查的项目" }),
             prompt: .Some("选择目录"), can_choose_files: false, can_choose_directories: true
         }) catch { ui.desktop.Error.Unsupported | ui.desktop.Error.Failed { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => { s.notice = "无法打开系统目录选择器。"; .None } }
-        if paths is .Some(items) && !items.is_empty() { navigate(mut s, "", items[0]) }
+        if paths is .Some(items) && !items.is_empty() { select_folder(mut s, items[0]) }
         runner.invalidate_all()
     }
     if s.paste || !s.copy.is_empty() {
         let _ = runner.with_window(ui.app.MAIN) { mut w =>
             if s.paste {
-                if w.clipboard_read() is .Some(value) && !value.is_empty() { add_text(mut s, value); remember(mut s) }
+                if w.clipboard_read() is .Some(value) && !value.is_empty() {
+                    let edit_at = s.note.selected.start()
+                    let revision = s.note.doc.rev()
+                    add_text(mut s, value)
+                    remember(mut s)
+                    if s.note.doc.rev() != revision && (s.slash.mention || value.contains("@")) {
+                        refresh_slash(mut s, edit_at)
+                    }
+                }
             } else if w.clipboard_write(s.copy) {
                 if s.cut { insert(mut s.note, ""); remember(mut s) }
             } else { s.notice = "未能写入剪贴板。" }
@@ -274,7 +282,7 @@ priv fn launch(opts: Options, file: str, pid: u32) -> u8
     if !blocked(s) || !opts.snap.is_empty() {
         if s.book.chat == opts.check { change_mode(mut s) }
         if !opts.session.is_empty() && opts.session != s.book.session { navigate(mut s, opts.session, "") }
-        if !opts.folder.is_empty() { navigate(mut s, "", opts.folder) }
+        if !opts.folder.is_empty() { select_folder(mut s, opts.folder) }
     }
     if !opts.snap.is_empty() { return snapshot(mut s, opts.snap) }
     live(mut s, file)

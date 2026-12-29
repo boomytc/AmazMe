@@ -1,0 +1,193 @@
+namespace desktop
+
+priv fn mention_demo() -> State {
+    let s = chat_demo()
+    remember_folder(mut s, "/demo", "1:42")
+    s.due_list = std.u64.MAX
+    s.conversation.due_config = std.u64.MAX
+    s
+}
+
+priv fn mention_results() -> agent.Reply {
+    agent.Reply { status: "ok", more: true, message: "hidden", entries: [
+        agent.Inspection { path: "目录", kind: "dir" },
+        agent.Inspection { path: ".env" }, agent.Inspection { path: "src/../secret" },
+        agent.Inspection { path: "./bad" }, agent.Inspection { path: "/tmp/bad" },
+        agent.Inspection { path: "应用/代码 示例.blood", text: "hidden" },
+        agent.Inspection { path: "目录/代码 示例.md" },
+    ] }
+}
+
+priv fn deliver_names(mut s: State) {
+    let .Some(q) = completion_request(s) else { assert false; return }
+    let rev = s.revision
+    chat_received(mut s, q, rev, mention_results(), 1)
+}
+
+test "mention on the first message is only a debounced metadata query and one undoable edit" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "请查看 @" })
+    assert completing(s) && !can_post(s) && s.slash.due > 0
+    let .Some(old) = completion_request(s) else { assert false; return }
+    assert std.json.decode<SearchArgs>(old.text)?.pattern == "*"
+    act(mut s, .Typed { value: "代码 示" })
+    let due = s.slash.due
+    assert chat_request(s, due - 1).is_none()
+    let .Some(q) = chat_request(s, due) else { assert false; return }
+    assert q.op == "inspect" && q.call == "find" && q.id.is_empty() && q.session.is_empty() && q.after > old.after
+    assert q.folder == "/demo" && q.expected == "1:42" && !q.text.contains("请查看")
+    assert std.json.decode<SearchArgs>(q.text)?.pattern == "代码 示"
+    act(mut s, .Return { mods: ui.Mods {}, stamp: 1 })
+    let rev = s.revision
+    chat_received(mut s, old, rev, mention_results(), 1)
+    assert s.slash.loading && s.slash.rows.is_empty() && !blocked(s)
+    chat_received(mut s, q, rev, mention_results(), 2)
+    assert !s.slash.loading && s.slash.rows.len() == 2 && s.slash.partial
+    assert s.slash.rows[0].label == "应用/" && s.slash.catalog.is_empty()
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert !completing(s) && draft_for(s.book) == "请查看 应用/代码 示例.blood " && !blocked(s)
+    assert s.book.session.is_empty() && s.inspector.pending.is_none() && s.book.outgoing.is_none()
+    act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert s.note.doc.text() == "请查看 @代码 示" && !blocked(s)
+    let restored = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    assert !completing(restored) && mention_bound(restored.book) && restored.note.doc.text() == "请查看 @代码 示"
+}
+
+test "mention respects IME preedit, explicit acceptance, suffix, dismissal and other completion kinds" {
+    for input in ["name@host", "https://host/@a", "@../outside", "@/private", "a @b\nword", "a @x\ty"] {
+        assert mention_before(input, input.len()).is_none()
+    }
+    let s = slash_state()
+    act(mut s, .Typed { value: " 后面的内容" })
+    act(mut s, .Position { at: 0, extend: false })
+    act(mut s, .Typed { value: "看 @" })
+    let .Some(req) = completion_request(s) else { assert false; return }
+    assert req.folder.is_empty() && req.expected.is_empty() && req.session == "s"
+    act(mut s, .Compose { text: "dai", stamp: 3 })
+    act(mut s, .Return { mods: ui.Mods {}, stamp: 4 })
+    assert !completing(s) && !blocked(s) && completion_request(s).is_none()
+    act(mut s, .Compose { text: "", stamp: 5 })
+    act(mut s, .Typed { value: "代码" })
+    deliver_names(mut s)
+    act(mut s, .Return { mods: ui.Mods {}, stamp: 6 })
+    assert completing(s) && s.note.doc.text() == "看 @代码 后面的内容"
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+    act(mut s, .Return { mods: ui.Mods {}, stamp: 100_000_000 })
+    assert draft_for(s.book) == "看 目录/代码 示例.md 后面的内容" && !blocked(s) && !completing(s)
+    let b = slash_state()
+    act(mut b, .Typed { value: "@代码" })
+    let .Some(q) = completion_request(b) else { assert false; return }
+    let rev = b.revision
+    act(mut b, .Edit { key: .Escape, mods: ui.Mods {} })
+    chat_received(mut b, q, rev, mention_results(), 0)
+    act(mut b, .Typed { value: " 保留" })
+    assert !completing(b) && b.note.doc.text() == "@代码 保留"
+    act(mut b, .Typed { value: " /rev" })
+    assert completing(b) && !b.slash.mention && completion_request(b) is .Some(r) && r.op == "resources"
+}
+
+test "mention refuses stale clicks and replies after project, mode or branch changes and honors backoff" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "@" })
+    let .Some(q) = completion_request(s) else { assert false; return }
+    let rev = s.revision
+    let click = Msg.Complete { generation: s.book.generation, name: "应用/代码 示例.blood" }
+    act(mut s, .ChangeMode)
+    chat_received(mut s, q, rev, mention_results(), 3)
+    act(mut s, click)
+    assert !completing(s) && s.note.doc.text().is_empty() && !s.book.chat
+    act(mut s, .ChangeMode)
+    assert s.note.doc.text() == "@" && !completing(s)
+    navigate(mut s, "", "/other")
+    act(mut s, .Typed { value: "@" })
+    assert completion_request(s).is_none() && s.slash.failure
+    remember_folder(mut s, "/other", "1:44")
+    act(mut s, .Typed { value: "代码" })
+    chat_received(mut s, q, rev, mention_results(), 0)
+    assert s.slash.loading && s.slash.rows.is_empty()
+    let .Some(next) = completion_request(s) else { assert false; return }
+    let current = s.revision
+    let now = s.slash.due
+    chat_received(mut s, next, current, agent.Reply { status: "error" }, now)
+    assert completion_request(s).is_none() && s.slash.failure
+    act(mut s, .Typed { value: "1" })
+    assert completion_request(s, now + 900_000_000).is_none()
+    let b = slash_state()
+    act(mut b, .Typed { value: "@代码" })
+    let .Some(p) = completion_request(b) else { assert false; return }
+    let old = b.revision
+    install_chat(mut b, agent.Reply { status: "ok", view: .Some(agent.Session {
+        id: "s", folder: "/demo", root: "1:43", branch: "feature", seq: 21
+    }) })
+    chat_received(mut b, p, old, mention_results(), 1)
+    assert !completing(b) && b.note.doc.text().is_empty() && !blocked(b)
+    act(mut b, .New)
+    act(mut b, .Typed { value: "@" })
+    assert completion_request(b) is .Some(r) && r.expected == "1:43" && r.session.is_empty()
+}
+
+test "mention works in the narrow shared menu without submitting a suggestion or overflowing a draft" {
+    for width in [600.0f32, 1120.0f32] {
+        let s = mention_demo()
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let field = body.child("composer").child("note")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, field)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Commit { text: "看 @代码 示例" })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("slash")).is_none()
+        assert transcript_height(s, 520.0, width) == transcript_slot(s, 520.0, width)
+        deliver_names(mut s)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let menu = box(scene, body.child("slash"))
+        let composer = box(scene, body.child("composer"))
+        assert menu.h == 10.0 + 2.0 * PICK_HEIGHT && scene.rect_of(body.child("slash").child("heading")).is_none()
+        assert aligned(menu.x, composer.x) && aligned(menu.w, composer.w)
+        assert menu.y + menu.h <= composer.y && composer.y + composer.h <= 520.0
+        if width == 600.0 { scene.input(mut s, .Key { key: .Tab }) }
+        else { click(mut scene, mut s, body.child("slash").child("option:应用/代码 示例.blood")) }
+        assert s.note.doc.text() == "看 应用/代码 示例.blood " && !blocked(s)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("slash")).is_none()
+    }
+    let b = mention_demo()
+    act(mut b, .Typed { value: "${std.text.repeat("a", PROMPT_BYTES - 2)} @" })
+    deliver_names(mut b)
+    act(mut b, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert !b.notice.is_empty() && b.note.doc.len() == PROMPT_BYTES && !blocked(b)
+}
+
+test "an interruption during completion reports the connection loss without swallowing the text" {
+    for fragment in ["@file", "/skill:"] {
+        let s = slash_state()
+        act(mut s, .Typed { value: fragment.clone() })
+        let .Some(query) = completion_request(s) else { assert false; return }
+        let revision = s.revision
+        chat_received(mut s, query, revision, agent.Reply { status: "offline" }, 97)
+        assert !s.online && connection_alert(s) && !completing(s)
+        assert s.note.doc.text() == fragment && draft_for(s.book) == fragment
+        assert !blocked(s) && s.book.outgoing.is_none()
+    }
+}
+
+test "the first send binds the selected directory and keeps the draft if the path is replaced" {
+    let s = mention_demo()
+    act(mut s, .Typed { value: "检查 @代码" })
+    deliver_names(mut s)
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    let body = s.note.doc.to_str()
+    act(mut s, .Start)
+    let .Some(plan) = std.mem.replace(mut s.conversation.plan, .None) else { assert false; return }
+    submit_agent(mut s, move plan, "send", "session", "create")
+    s.dirty = false
+    let .Some(q) = chat_request(s, 0) else { assert false; return }
+    assert q.op == "create" && q.expected == "1:42" && q.folder == "/demo"
+    chat_received(mut s, q, 1, agent.Reply { status: "conflict" }, 1)
+    assert s.book.outgoing.is_none() && s.book.session.is_empty() && !s.notice.is_empty()
+    assert s.note.doc.text() == body && draft_for(s.book) == body && !blocked(s)
+}

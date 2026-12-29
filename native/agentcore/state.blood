@@ -284,7 +284,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         return "invalid"
     }
     if req.op == "create" {
-        if s.view.seq != 0 { return "conflict" }
+        if s.view.seq != 0 || (!req.expected.is_empty() && req.expected != root) { return "conflict" }
         if root.is_empty() || root == "invalid" || !req.folder.starts_with("/") || req.folder.len() > 4096 ||
             !req.parent.is_empty() { return "invalid" }
         s.view = agent.Session {

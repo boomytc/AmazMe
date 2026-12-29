@@ -1,0 +1,135 @@
+namespace desktop
+
+// A saved pathname alone must not opt a replacement directory into discovery.
+// Session-bound requests always use the service's original binding instead.
+@derive(std.Json)
+priv struct SelectedFolder {
+    folder: str = ""
+    root: str = ""
+}
+
+priv fn remember_folder(mut s: State, folder: str, root: str) {
+    if s.book.selection.folder == folder && s.book.selection.root == root { return }
+    s.book.selection = SelectedFolder { folder: folder.clone(), root: root.clone() }
+    s.dirty = true
+}
+
+priv fn selected_root(folder: str) -> str needs { std.sys.Fs } {
+    if !agent.project_root(folder) { return "" }
+    let st = std.sys.Fs.lstat(folder) catch { std.sys.IoError { .. } => return "" }
+    if !(st.kind is .Dir) || st.file_id().is_none() || st.mode & 0o444 == 0 || st.mode & 0o111 == 0 { return "" }
+    "${st.dev}:${st.inode}"
+}
+
+priv fn select_folder(mut s: State, folder: str) needs { std.sys.Fs } {
+    navigate(mut s, "", folder)
+    if !s.book.chat { return }
+    s.slash = Slash {}
+    remember_folder(mut s, folder, selected_root(folder))
+}
+
+priv fn mention_bound(b: Book) -> bool {
+    !b.session.is_empty() || (b.folder == b.selection.folder && !b.selection.root.is_empty() && b.selection.root != "invalid")
+}
+
+// Work in UTF-8 byte offsets like ui.doc. Do not match the @ in an email,
+// a URL, or text under the caret. A new mention takes precedence over an
+// earlier one, even if its file name has spaces.
+priv fn mention_before(text: str, caret: u64) -> Option<u64> {
+    if caret == 0 || caret > text.len() { return .None }
+    let bytes: [u8] = text
+    if caret < bytes.len && bytes[caret] > 32 { return .None }
+    let i = caret
+    while i > 0 && caret - i <= 256 {
+        i -= 1
+        if bytes[i] < 32 { return .None }
+        if bytes[i] != '@' { continue }
+        if i > 0 && bytes[i - 1] > 32 { return .None }
+        let query = text[i+1..caret]
+        if query.starts_with(" ") || query.starts_with("/") || query.starts_with("../") || query.contains("/../") { return .None }
+        return .Some(i)
+    }
+    .None
+}
+
+priv fn refresh_mention(mut s: State, edit_at: u64) {
+    let caret = s.note.selected.caret
+    let .Some(start) = mention_before(s.note.doc.text(), caret) else { s.slash = Slash {}; return }
+    let query = s.note.doc.text()[start + 1..caret].clone()
+    // Allow a space in the current name or one committed/pasted chunk,
+    // without consuming prose typed after the menu was dismissed.
+    if edit_at > start && query.contains(" ") && !(s.slash.mention && same_composer(s) && s.slash.start == start) {
+        s.slash = Slash {}
+        return
+    }
+    let ready = (s.online || (!s.conversation.config_known && s.connection.is_empty())) && mention_bound(s.book)
+    s.slash = Slash {
+        mention: true, ticket: s.book.generation, generation: s.book.generation, revision: s.revision
+        key: draft_key(s.book), folder: s.book.folder.clone(), start, caret, query: move query
+        loading: ready, failure: !ready, due: std.num.max(s.next_mention, std.perf.now_ns() + 180_000_000)
+    }
+}
+
+priv fn mention_request(s: State) -> Option<agent.Request> {
+    if !mention_bound(s.book) { return .None }
+    let args = SearchArgs { pattern: if s.slash.query.is_empty() { "*" } else { s.slash.query.clone() } }
+    let req = agent.Request {
+        op: "inspect", call: "find", text: std.json.encode(args), session: s.book.session.clone(), after: s.slash.ticket
+    }
+    if req.session.is_empty() {
+        req.folder = s.book.folder.clone()
+        req.expected = s.book.selection.root.clone()
+    }
+    .Some(move req)
+}
+
+priv fn mention_path(folder: str, path: str) -> bool {
+    if !agent.relative_source(path) || !agent.project_path(folder, path) { return false }
+    for part in path.split("/") { if part == "." { return false } }
+    true
+}
+
+priv fn mention_reply(mut s: State, req: agent.Request, revision: u64, reply: agent.Reply, now: u64) {
+    if revision != s.revision || !same_composer(s) || !s.slash.mention || !s.slash.loading ||
+        s.slash.generation != s.book.generation || !(mention_request(s) is .Some(current) && current == req) { return }
+    s.slash.loading = false
+    s.slash.failure = reply.status != "ok"
+    // Never automatically repeat a failed lookup. Fast follow-up edits are
+    // coalesced into a single fresh request after the cooldown.
+    if s.slash.failure { s.next_mention = now + 1_000_000_000; return }
+    s.slash.partial = reply.more
+    let query = std.text.ascii_lower_str(s.slash.query)
+    for item in reply.entries {
+        if s.slash.rows.len() == 300 { s.slash.partial = true; break }
+        if item.kind != "file" || !mention_path(s.book.folder, item.path) { continue }
+        let name = project(item.path)
+        let folded = std.text.ascii_lower_str(name)
+        let path = std.text.ascii_lower_str(item.path)
+        let rank = if folded == query || path == query { 3u64 }
+            else if folded.starts_with(query) || path.starts_with(query) { 2u64 }
+            else if folded.contains(query) { 1u64 } else { 0u64 }
+        let parent = item.path[0..item.path.len() - name.len()].clone()
+        s.slash.rows.push(Completion { name: item.path.clone(), label: visible_name(parent), kind: "文件", rank })
+    }
+    s.slash.rows.sort_by { a, b =>
+        if a.rank > b.rank { .Less } else if a.rank < b.rank { .Greater } else { std.bytes.cmp(a.name, b.name) }
+    }
+}
+
+priv fn pick_mention(mut s: State, path: str, mut cmds: ui.Cmds<Msg>) {
+    if !mention_path(s.book.folder, path) || !mention_bound(s.book) { return }
+    let start = s.slash.start
+    let end = s.slash.caret
+    let value = reference_path(path)
+    if end == s.note.doc.len() { value.push(" ") }
+    if s.note.doc.len() - (end - start) + value.len() > PROMPT_BYTES {
+        s.notice = "草稿过长，无法插入路径。"
+        return
+    }
+    s.slash = Slash {}
+    s.note.selected = ui.doc.Selection { anchor: start, caret: end }
+    insert(mut s.note, value)
+    remember(mut s)
+    s.focus_on_open = true
+    cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+}

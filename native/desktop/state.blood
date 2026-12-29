@@ -18,6 +18,7 @@ priv struct Pending {
 
 @derive(std.Json)
 priv struct Book {
+    selection: SelectedFolder = SelectedFolder {}
     edits: Vec<LocalEdit> = []
     session: str = ""
     folder: str = ""
@@ -73,6 +74,7 @@ priv struct State {
     inspector: Inspector = Inspector {}
     note: Editor
     slash: Slash = Slash {}
+    next_mention: u64 = 0
     width: f32 = 1120.0
     height: f32 = 760.0
     nav: bool = false
@@ -365,6 +367,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if settings_gate(mut s, msg) { return }
     if finding_text(s) && (msg is .Focus | .Typed { .. } | .Compose { .. } | .Position { .. } | .Edit { .. } | .Return { .. } | .Start) { return }
     let rev = s.note.doc.rev()
+    let edit_at = s.note.selected.start()
     let planned = s.conversation.plan.is_some()
     match msg {
         .Connection { .. } => {}
@@ -465,7 +468,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if s.note.doc.rev() != rev && (msg is .Typed { .. } | .Edit { .. } | .Return { .. }) {
         remember(mut s)
-        refresh_slash(mut s)
+        refresh_slash(mut s, edit_at)
     }
     if s.slash.ticket != 0 && !same_composer(s) { s.slash = Slash {} }
 }

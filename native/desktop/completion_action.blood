@@ -9,6 +9,7 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
     }
     let hit = for row in s.slash.rows { if row.name == name { break true } } else { false }
     if !hit { return }
+    if s.slash.mention { pick_mention(mut s, name, mut cmds); return }
     let resource = name.starts_with("/skill:") || name.starts_with("/prompt:")
     let end = s.slash.caret
     let text = s.note.doc.text()
@@ -59,7 +60,7 @@ priv fn slash_key(mut s: State, key: ui.KeyIn, mods: ui.Mods, mut cmds: ui.Cmds<
         .Escape => s.slash = Slash {}
         // Return while the list is still changing must not select a
         // provisional match or create an empty session for a bare slash.
-        .Enter if !s.slash.moved && (s.slash.loading || s.slash.query.is_empty()) => {}
+        .Enter if !s.slash.moved && (s.slash.loading || (!s.slash.mention && s.slash.query.is_empty())) => {}
         .Down => if n > 0 { s.slash.index = (s.slash.index + 1) % n; s.slash.moved = true }
         .Up => if n > 0 { s.slash.index = (s.slash.index + n - 1) % n; s.slash.moved = true }
         .Tab | .Enter => if s.slash.index < n {

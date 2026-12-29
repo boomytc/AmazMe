@@ -12,7 +12,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         return .Some(agent.Request { op: "timeline", session: s.book.session.clone(), after: s.conversation.trail.after })
     }
     if inspecting(s) && s.inspector.pending is .Some(query) { return .Some(query.clone()) }
-    if completion_request(s) is .Some(query) { return .Some(query.clone()) }
+    if !s.slash.mention && completion_request(s, now) is .Some(query) { return .Some(query.clone()) }
     if inbox_query(s, now) is .Some(q) { return .Some(q.clone()) }
     if graph_query(s, now) is .Some(q) { return .Some(q.clone()) }
     if showing_evidence(s) && s.conversation.audit.pending is .Some(q) { return .Some(q.clone()) }
@@ -24,7 +24,8 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if s.due_list <= now {
         return .Some(agent.Request { op: "list", expected: if s.conversation.archive { "archived" } else { "" }, offset: s.session_offset })
     }
-    .None
+    // File name lookups wait for a typing pause and yield to due state refreshes.
+    completion_request(s, now)
 }
 
 priv fn problem(reply: agent.Reply) -> str {
@@ -57,7 +58,9 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
                 s.book.session = ""
             }
         }
-        s.notice = problem(reply)
+        s.notice = if req.op == "create" && !req.expected.is_empty() && reply.status == "conflict" {
+            "项目目录已变化，请重新选择。"
+        } else { problem(reply) }
         return
     }
     if p.then_send is .Some(next) {
@@ -167,6 +170,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false)
         s.dirty = true
     }
     if current.folder != s.book.folder { s.book.folder = current.folder.clone(); s.dirty = true }
+    remember_folder(mut s, current.folder, current.root)
     if !(current.pending is .Some(call) && current_review(s, current, call)) {
         s.conversation.reviewing = ""
         if s.conversation.panel == "review" { s.conversation.panel = "" }
@@ -202,10 +206,10 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     s.busy = false
     if evidence_op(req.op) { evidence_received(mut s, req, revision, move reply, now); return }
     if !s.book.chat { return }
-    if req.op == "resources" && req.after != 0 {
-        completion_reply(mut s, req, revision, reply)
-        return
-    }
+    // Only a query belonging to the still-open palette can change connectivity.
+    let names = req.op == "inspect" && req.call == "find" && req.after != 0
+    let catalog = req.op == "resources" && req.after != 0
+    if (names || catalog) && (revision != s.revision || !(completion_request(s) is .Some(q) && q == req)) { return }
     if req.op == "queue" && !current_inbox(s, req, revision) { return }
     let finding = text_retrieval(req.op)
     if finding && !lookup_matches(s, req, revision) { return }
@@ -216,6 +220,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     // Only transport or protocol loss leaves delivery unconfirmed.
     if reply.status == "offline" || reply.status == "version" {
         if showing_inbox(s) { reset_inbox(mut s) }
+        if names || catalog { s.slash = Slash {} }
         s.online = false
         s.connection = problem(reply)
         s.backoff = now + 2_500_000_000
@@ -224,6 +229,8 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     s.online = true
     s.connection = ""
     s.backoff = 0
+    if names { mention_reply(mut s, req, revision, reply, now); return }
+    if catalog { completion_reply(mut s, req, revision, reply); return }
     if req.op == "queue" { inbox_received(mut s, move reply, now); return }
     if req.op == "usage" { usage_response(mut s, req, revision, reply); return }
     if finding { lookup_received(mut s, req, move reply); return }

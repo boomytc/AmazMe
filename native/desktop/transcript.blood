@@ -328,7 +328,7 @@ priv fn transcript_slot(s: State, height: f32, width: f32) -> f32 {
 
 priv fn transcript_height(s: State, height: f32, width: f32) -> f32 {
     let available = transcript_slot(s, height, width)
-    if !completing(s) { return available }
+    if !completing(s) || s.slash.rows.is_empty() { return available }
     std.f32.max(60.0, available - menu_size(s, height, width) - body_gap(height))
 }
 

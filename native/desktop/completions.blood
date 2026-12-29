@@ -3,6 +3,8 @@ namespace desktop
 // This state is intentionally absent from Book. Do not reopen a palette
 // while restoring drafts, navigating branches or replaying a pending send.
 priv struct Slash {
+    mention: bool = false
+    due: u64 = 0
     ticket: u64 = 0
     key: str = ""
     folder: str = ""
@@ -138,16 +140,16 @@ priv fn candidates(mut menu: Slash, bound: bool) {
     menu.moved = false
 }
 
-priv fn refresh_slash(mut s: State) {
+priv fn refresh_slash(mut s: State, edit_at: u64) {
     if !can_complete(s) || composing(s.note) || s.note.selected.anchor != s.note.selected.caret || attached(s) > 0 {
         s.slash = Slash {}
         return
     }
     let caret = s.note.selected.caret
-    let .Some((start, query)) = word_before(s.note.doc.text(), caret) else { s.slash = Slash {}; return }
+    let .Some((start, query)) = word_before(s.note.doc.text(), caret) else { refresh_mention(mut s, edit_at); return }
     let bound = !s.book.session.is_empty()
     if start > 0 && !bound { s.slash = Slash {}; return }
-    if !same_composer(s) || s.slash.start != start {
+    if s.slash.mention || !same_composer(s) || s.slash.start != start {
         s.slash = Slash {
             ticket: s.book.generation, key: draft_key(s.book), folder: s.book.folder.clone(), revision: s.revision
             start, loading: bound && s.online, failure: bound && !s.online
@@ -159,15 +161,17 @@ priv fn refresh_slash(mut s: State) {
     candidates(mut s.slash, bound)
 }
 
-// This request lists metadata only. No text, provisional IME input,
-// credentials or requested command leaves the composer during filtering.
-priv fn completion_request(s: State) -> Option<agent.Request> {
-    if !completing(s) || !s.slash.loading || s.book.session.is_empty() { return .None }
+// Slash filtering stays local. For @ only the committed name fragment
+// and the selected project are used for the read-only lookup.
+priv fn completion_request(s: State, now: u64 = std.u64.MAX) -> Option<agent.Request> {
+    if !completing(s) || !s.slash.loading || now < s.slash.due { return .None }
+    if s.slash.mention { return mention_request(s) }
+    if s.book.session.is_empty() { return .None }
     .Some(agent.Request { op: "resources", session: s.book.session.clone(), after: s.slash.ticket })
 }
 
 priv fn completion_reply(mut s: State, req: agent.Request, revision: u64, reply: agent.Reply) {
-    if !same_composer(s) || revision != s.revision || req.session != s.book.session ||
+    if s.slash.mention || !same_composer(s) || revision != s.revision || req.session != s.book.session ||
         req.after != s.slash.ticket || !s.slash.loading { return }
     s.slash.loading = false
     s.slash.failure = reply.status != "ok"

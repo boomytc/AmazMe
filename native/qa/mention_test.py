@@ -1,0 +1,157 @@
+"""Local @-completion protocol and optional isolated window acceptance."""
+import json
+import os
+from pathlib import Path
+import sys
+
+from service_test import Lab, until
+
+
+def identity(path):
+    st = path.stat()
+    return f"{st.st_dev}:{st.st_ino}"
+
+
+def arguments(pattern, **extra):
+    return json.dumps(dict({"path": ".", "pattern": pattern, "offset": 0, "limit": 0}, **extra),
+                      ensure_ascii=False, separators=(",", ":"))
+
+
+def check(bindir):
+    with Lab(bindir) as lab:
+        root = lab.folder
+        folder = str(root)
+        for item in ("代码/入口 范例.TXT", ".env", ".git/info", ".config/pi/session",
+                     "nested/instance/endpoint.json", "linked", "locked/sample"):
+            path = root / item
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("DO-NOT-COPY")
+        (root / "nested/instance/.amazme-native-v1").touch(mode=0o600)
+        os.link(root / "linked", root / "alias")
+        (root / "secret-link").symlink_to(lab.secret)
+        (root / "locked").chmod(0)
+
+        def ask(**flow):
+            return lab.ask("agent", flow=flow)["flow"]
+
+        def lookup(**changes):
+            return ask(**dict(query, **changes))
+
+        query = dict(op="inspect", folder=folder, expected=identity(root),
+                     call="find", text=arguments("*"), after=1)
+        try:
+            assert not ask(op="list")["sessions"]
+            reply = lookup()
+            assert reply["status"] == "ok" and not reply["more"], reply
+            names = {row["path"] for row in reply["entries"]}
+            assert names == {"first.txt", "second-中文.bin", "代码/入口 范例.TXT"}, names
+            assert not reply["message"] and "DO-NOT-COPY" not in str(reply)
+            assert all(row["kind"] == "file" and not row["text"] for row in reply["entries"])
+            assert lookup(text=arguments("入口 范例.txt"))["entries"][0]["path"] == "代码/入口 范例.TXT"
+            for call in ("list", "read", "grep", "expand", "git_status", "git_diff",
+                         "write", "edit", "undo", "bash", "mcp_call", "mcp_list"):
+                assert lookup(call=call)["status"] == "error", call
+            for invalid in (dict(after=0), dict(expected=""), dict(expected="invalid"), dict(expected="1:1"),
+                            dict(branch="other"), dict(session="missing"), dict(id="unsafe"),
+                            dict(op="expand"), dict(op="resources"), dict(text="{}"), dict(text=arguments("")),
+                            dict(text=arguments("*", content="x")), dict(text=arguments("*", path="..")),
+                            dict(text=arguments("*", path="代码")), dict(text=arguments("测" * 86))):
+                reject = lookup(**invalid)
+                assert reject["status"] == "error" and not reject["entries"], invalid
+            for outside in (lab.home, lab.root, root / "nested/instance", root / ".git"):
+                assert lookup(folder=str(outside), expected=identity(outside))["status"] == "error"
+            link = lab.root / "directory-link"
+            link.symlink_to(root)
+            assert lookup(folder=str(link))["status"] == "error"
+            root.chmod(0)
+            try:
+                assert lookup()["status"] == "error"
+            finally:
+                root.chmod(0o700)
+            assert not ask(op="list")["sessions"]
+        finally:
+            (root / "locked").chmod(0o700)
+
+        # Only this explicit fixture command creates a session.
+        sid = "mention-session"
+        create = dict(op="create", folder=folder, id="create", session=sid, expected=identity(root))
+        assert ask(**create)["status"] == "ok"
+        before = ask(op="show", session=sid)
+        bound = dict(op="inspect", session=sid, call="find", after=8, text=arguments("范例.txt"))
+        assert ask(**bound)["entries"][0]["path"] == "代码/入口 范例.TXT"
+        assert lookup(session=sid)["status"] == "error"
+        assert not ask(**dict(bound, after=0))["entries"]  # Ordinary find still matches case.
+        assert ask(op="show", session=sid) == before
+        for i in range(310):
+            (root / f"many-{i}").touch()
+        partial = lookup(text=arguments("many-"))
+        assert partial["more"] and len(partial["entries"]) == 300
+        root.rename(lab.root / "old")
+        root.mkdir()
+        (root / "replacement").touch()
+        assert lookup()["status"] == ask(**bound)["status"] == "error"
+        assert not lookup()["entries"] and ask(op="show", session=sid) == before
+        # A replay still acknowledges the original creation. A fresh request
+        # may never bind a stale suggestion to a replacement directory.
+        assert ask(**create)["status"] == "ok"
+        assert ask(**dict(create, id="new", session="stale"))["status"] == "conflict"
+        assert [s["id"] for s in ask(op="list")["sessions"]] == [sid]
+        print("ok • first-draft and session name lookup, project binding, privacy, limits and unchanged transcript")
+
+
+def window(bindir):
+    """For the foreground acceptance runner only. Never open a window by default."""
+    from desktop_test import Workbench
+    with Lab(bindir) as lab:
+        path = "目录/中文 说明.md"
+        (lab.folder / "目录").mkdir()
+        (lab.folder / path).write_text("DO-NOT-COPY")
+        ui = Workbench(lab)
+
+        def type_query(text):
+            until(lambda: ui.info().get("focused", {}).get("description") == "对话输入", "focus on the composer")
+            ui.act("type", text)
+            until(lambda: ui.note() == text and text in ui.drafts(), "committed mention in focused editor and on disk")
+            ui.visible("项目文件", "填入")
+
+        with ui.open("--folder", str(lab.folder), "--width", "600", "--height", "520", isolated=True):
+            type_query("检查 @中文 说")
+            ui.act("escape")
+            until(lambda: ui.note() == "检查 @中文 说" and "项目文件" not in ui.labels(), "Esc keeps text")
+            ui.act("select-all")
+            type_query("检查 @中文 说")
+            ui.act("tab")
+            until(lambda: ui.note() == f"检查 {path} " and ui.drafts() == [f"检查 {path} "], "Tab inserts only the path")
+            # Opening the file browser creates a local session without posting
+            # to a model. It must use the identity that produced the suggestion.
+            original = lab.root / "original-project"
+            lab.folder.rename(original)
+            lab.folder.mkdir()
+            ui.act("press", "工作区")
+            ui.visible("项目目录已变化，请重新选择。")
+            assert ui.note() == f"检查 {path} " and ui.drafts() == [f"检查 {path} "]
+            lab.folder.rmdir()
+            original.rename(lab.folder)
+        assert not lab.ask("agent", flow={"op": "list"})["flow"]["sessions"]
+        sid = "mention-window"
+        lab.agent("create", str(lab.folder), "--session", sid)
+        before = lab.agent("show", sid)
+        with ui.open("--session", sid, isolated=True):
+            type_query("@说明.md")
+            ui.act("return")
+            until(lambda: ui.note() == path + " ", "Enter fills without sending")
+            ui.act("select-all")
+            type_query("@说明.md")
+            ui.act("press", "填入")
+            until(lambda: path + " " in ui.drafts(), "AX selection saves a plain path")
+        assert lab.agent("show", sid) == before
+        print("ok • @ file references via Escape, Tab, Return and click without session creation or dispatch")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--window"):
+        raise SystemExit("usage: mention_test.py BINDIR [--window]")
+    binaries = Path(sys.argv[1]).resolve(strict=True)
+    check(binaries)
+    if len(sys.argv) == 3:
+        window(binaries)

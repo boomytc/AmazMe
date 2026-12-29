@@ -117,9 +117,12 @@ case "$action" in
                 /usr/bin/python3 -B console/verify.py "$bin/console"
                 if [[ "$window" == 1 ]]; then
                     /usr/bin/python3 -B qa/desktop_test.py "$bin"
+                    /usr/bin/python3 -B qa/mention_test.py "$bin" --window
                     /usr/bin/python3 -B qa/terminal_test.py "$bin"
                     /usr/bin/python3 -B qa/file_window_test.py "$bin"
                     BLOOD="$blood" /usr/bin/python3 -B qa/offline.py "$bin"
+                else
+                    /usr/bin/python3 -B qa/mention_test.py "$bin"
                 fi
             fi
         fi

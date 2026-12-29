@@ -390,7 +390,8 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
         let title = if just_open { project(s.book.folder) } else if req.op == "plan" { "只读任务计划" }
             else { short(first_line[0..line_end(first_line, 0)].clone(), 120) }
         let create = agent.Request { op: "create", session: session_id.clone(), id: create_id.clone(), title: move title,
-            model: agent.MODEL, folder: s.book.folder.clone() }
+            model: agent.MODEL, folder: s.book.folder.clone()
+            expected: if s.book.folder == s.book.selection.folder { s.book.selection.root.clone() } else { "" } }
         req.session = session_id.clone()
         s.book.session = session_id.clone()
         reset_conversation(mut s)
