@@ -241,6 +241,7 @@ pub fn interrupt(mut store: Store, work: agent.Work, now: u64)
 priv fn recover(mut db: bsqlite.Database, now: u64) needs { std.sys.Fs } fails { bsqlite.Error } {
     // Open returns no handle until every in-flight mutation has been fenced.
     let rows = db.query("SELECT sid,seq FROM sessions ORDER BY rowid")?
+    verify_index_count(mut db, rows.len())?
     for i in 0..rows.len() {
         let id = cell(rows, i, 0)?
         let seq = integer(rows, i, 1)?

@@ -80,6 +80,9 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if !reason.is_empty() { return agent.Reply { status: "invalid", message: reason.clone() } }
     }
     if decision != "ok" { return refusal(decision) }
+    if req.op == "pin" && pinned_count(mut db)? >= PINNED_LIMIT {
+        return agent.Reply { status: "conflict", message: "最多可同时固定 64 个会话，请先取消固定其他会话。" }
+    }
     if req.op == "unregister" {
         let status = unregister(mut db, req)?
         if status != "ok" { return refusal(status) }
@@ -107,7 +110,8 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if n != 1 { fail .Corrupt }
     }
     expand(mut db, mut state, mut out)?
-    persist(mut db, before, state, req.op, out, link)?
+    let event_at = if req.op == "pin" || req.op == "unpin" { now } else { 0u64 }
+    persist(mut db, before, state, req.op, out, link, event_at)?
     if req.op == "stop" { deliver(mut db, state, out)? }
     let reply = agent.Reply {
         status: "ok", seq: state.view.seq, run: state.view.run.clone(), view: .Some(state.view.clone())

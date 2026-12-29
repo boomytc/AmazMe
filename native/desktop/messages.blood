@@ -2,7 +2,7 @@ namespace desktop
 
 priv fn list_scope(s: State) -> str {
     if s.conversation.archive { "archived" }
-    else if s.navigation.attention && s.conversation.query.is_empty() { "attention" }
+    else if s.navigation.attention { "attention" }
     else { "" }
 }
 
@@ -103,7 +103,11 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     }
     if req.op == "pin" || req.op == "unpin" {
         if reply.view is .Some(v) && v.id == s.book.session {
-            s.conversation.view = .Some(v.clone())
+            if s.conversation.view is .Some(cur) && cur.branch != v.branch {
+                s.conversation.view = .Some(agent.Session { pinned: v.pinned, seq: v.seq, ..cur.clone() })
+            } else {
+                s.conversation.view = .Some(v.clone())
+            }
             sync_conversation_row(mut s)
         }
         return
@@ -123,32 +127,50 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     }
 }
 
-priv fn sync_conversation_row(mut s: State) {
+priv fn sync_conversation_row(mut s: State, from_list: bool = false) {
     let .Some(c) = s.conversation.view else { return }
-    if s.navigation.attention && !needs_attention(c) {
+    let other_branch = c.readonly && c.detail == "正在查看其他分支。"
+    if s.navigation.attention && !other_branch && !needs_attention(c) {
         s.conversation.sessions.retain(|row: agent.Session| -> bool { row.id != c.id || row.seq > c.seq })
         s.navigation.matches.retain(|row: agent.Session| -> bool { row.id != c.id || row.seq > c.seq })
     }
     if c.archived || c.pinned == 0 {
+        for row in s.conversation.pinned {
+            if row.id == c.id && row.seq > c.seq { s.due_view = 0 }
+        }
         s.conversation.pinned.retain(|row: agent.Session| -> bool { row.id != c.id || row.seq > c.seq })
     } else {
         let updated = for row in mut s.conversation.pinned {
             if row.id != c.id { continue }
             if row.seq > c.seq { s.due_view = 0; break true }
-            row = c.clone()
+            if other_branch {
+                row.pinned = c.pinned
+                row.seq = c.seq
+            } else if c.seq >= row.seq {
+                row = c.clone()
+            }
             break true
         } else { false }
-        if !updated && !s.conversation.archive {
-            let next = Vec.new<agent.Session>()
-            next.push(c.clone())
-            for row in s.conversation.pinned { next.push(row.clone()) }
-            s.conversation.pinned = move next
+        if !updated && !other_branch && !s.conversation.archive {
+            if from_list {
+                if !s.navigation.attention { s.due_view = 0 }
+            } else {
+                let next = Vec.new<agent.Session>()
+                next.push(c.clone())
+                for row in s.conversation.pinned { next.push(row.clone()) }
+                s.conversation.pinned = move next
+            }
         }
     }
     for row in mut s.conversation.sessions {
         if row.id != c.id { continue }
         if row.seq > c.seq { s.due_view = 0; return }
-        row = c.clone()
+        if other_branch {
+            row.pinned = c.pinned
+            row.seq = c.seq
+        } else {
+            row = c.clone()
+        }
         return
     }
 }
@@ -175,7 +197,13 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false)
     file_published(mut s, current)
     if s.conversation.view is .Some(old) && (old.plan != current.plan || old.phase != current.phase ||
         needs_attention(old) != needs_attention(current) || old.pinned != current.pinned) {
-        if needs_attention(old) != needs_attention(current) || old.pinned != current.pinned { s.due_list = 0 }
+        if needs_attention(old) != needs_attention(current) {
+            s.due_list = 0
+            if s.navigation.pending_known {
+                if needs_attention(current) { s.navigation.pending_count += 1 }
+                else { s.navigation.pending_count = s.navigation.pending_count.saturating_sub(1) }
+            }
+        } else if old.pinned != current.pinned { s.due_list = 0 }
         s.conversation.board.due = 0
         // Another client may have approved the same still-pending call.
         // Its seal can survive into queued, executing or unknown.
@@ -286,14 +314,18 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         if req.offset != s.session_offset || req.expected != list_scope(s) { return }
         s.due_list = now + 2_500_000_000
         if reply.status == "ok" {
+            s.navigation.pending_known = true
             s.navigation.pending_count = reply.attention
+            if reply.attention == 0 && s.conversation.view is .Some(c) && needs_attention(c) {
+                s.due_view = 0
+            }
             if req.expected.is_empty() { s.conversation.pinned = reply.pinned.clone() }
             if filtering(s) { filtered_sessions(mut s, reply, now) }
             else {
                 s.conversation.sessions = move reply.sessions
                 s.session_more = reply.more
             }
-            sync_conversation_row(mut s)
+            sync_conversation_row(mut s, true)
         } else { s.notice = problem(reply) }
         return
     }

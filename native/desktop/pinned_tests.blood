@@ -89,3 +89,69 @@ test "pinned sessions render without duplication, disambiguate same-name project
     }, 5)
     assert s.conversation.sessions.len() == 2 && s.conversation.sessions[0].id == "pa" && s.conversation.sessions[1].id == "ub"
 }
+
+test "bell clears in archive and attention views when pinned attention resolves, attention search stays indexed, and remote pin races sync cleanly" {
+    let pin_wait = agent.Session { id: "pw", folder: "/work/demo", title: "紧急审批", phase: "approval", run: "r1", pinned: 100, seq: 5 }
+    let s = seeded_chat(pin_wait.clone())
+    s.online = true
+    s.due_view = std.u64.MAX
+    let .Some(r0) = chat_request(s, 0) else { assert false; return }
+    chat_received(mut s, r0, s.revision, agent.Reply {
+        status: "ok", attention: 1,
+        pinned: [pin_wait.clone()],
+        sessions: [pin_wait.clone()]
+    }, 1)
+    assert has_attention(s)
+    // Switch to Archive view while pinned still holds stale approval; remote resolves it (attention = 0).
+    act(mut s, chat(.Archive))
+    let .Some(r_arc) = chat_request(s, 2) else { assert false; return }
+    assert r_arc.op == "list" && r_arc.expected == "archived"
+    chat_received(mut s, r_arc, s.revision, agent.Reply { status: "ok", attention: 0 }, 3)
+    assert !has_attention(s) && s.due_view == 0
+    // Switch to Attention view + type a search query: scope MUST stay "attention" (indexed) and bell clears on attention = 0.
+    s.due_view = std.u64.MAX
+    act(mut s, navigation(.Attention))
+    act(mut s, chat(.Find { value: "紧急" }))
+    let .Some(r_attn) = chat_request(s, 4) else { assert false; return }
+    assert r_attn.op == "list" && r_attn.expected == "attention"
+    chat_received(mut s, r_attn, s.revision, agent.Reply { status: "ok", attention: 0, sessions: [] }, 5)
+    assert !has_attention(s)
+    // Exit filters back to normal view; remote client unpins "pw" before show refreshes.
+    act(mut s, chat(.SearchDone))
+    act(mut s, navigation(.Attention))
+    s.due_view = std.u64.MAX
+    let .Some(r_norm) = chat_request(s, 6) else { assert false; return }
+    assert r_norm.op == "list" && r_norm.expected.is_empty()
+    let unpinned_pw = agent.Session { pinned: 0, phase: "done", seq: 6, ..pin_wait.clone() }
+    chat_received(mut s, r_norm, s.revision, agent.Reply { status: "ok", attention: 0, pinned: [], sessions: [move unpinned_pw] }, 7)
+    // Must NOT re-insert stale pin_wait into pinned, and must schedule view refresh immediately.
+    assert s.conversation.pinned.is_empty() && s.due_view == 0
+    // Conversely, if a session has pinned != 0 but is not in reply.pinned, sidebar still shows it in its project group (never vanishes).
+    let overflow = agent.Session { id: "ov", folder: "/work/overflow", title: "溢出固定", phase: "done", pinned: 50, seq: 2 }
+    s.conversation.sessions = [overflow.clone()]
+    s.conversation.pinned.clear()
+    let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(ui.key("root").child("nav").child("chats-0-false").child("project:/work/overflow").child("items").child("ov")).is_some()
+    // Historical branch view keeps pin state, omits branch in pin command, and timeline labels pin/unpin in Chinese.
+    let hist = agent.Session { id: "pw", folder: "/work/demo", title: "紧急审批", branch: "alt", pinned: 100, seq: 7,
+        readonly: true, detail: "正在查看其他分支。" }
+    s.book.session = "pw"
+    s.book.branch = "alt"
+    s.conversation.view = .Some(hist.clone())
+    s.conversation.pinned = [pin_wait.clone()]
+    act(mut s, command(hist, "unpin"))
+    let .Some(up) = s.conversation.plan.clone() else { assert false; return }
+    assert up.op == "unpin" && up.branch.is_empty()
+    submit_agent(mut s, up, "cmd-hist-unpin", "", "")
+    s.dirty = false
+    let .Some(sent) = chat_request(s, 8) else { assert false; return }
+    chat_received(mut s, sent, s.revision, agent.Reply { status: "ok", seq: 8,
+        view: .Some(agent.Session { branch: "main", pinned: 0, seq: 8, ..pin_wait.clone() }) }, 9)
+    assert s.conversation.view is .Some(cur) && cur.branch == "alt" && cur.pinned == 0 && cur.readonly
+    assert event_title(agent.Activity { kind: "pin" }) == "固定会话"
+    assert event_title(agent.Activity { kind: "unpin" }) == "取消固定"
+}

@@ -13,6 +13,7 @@ priv struct Reminder { session: str, run: str, phase: str }
 priv struct Navigation {
     collapsed: Vec<str> = []
     attention: bool = false
+    pending_known: bool = false
     pending_count: u64 = 0
     reminder: Option<Reminder> = .None
     matches: Vec<agent.Session> = []
@@ -125,7 +126,7 @@ priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {
                 return
             }
             let id = for record in s.conversation.sessions {
-                if record.folder == folder && (s.conversation.archive || record.pinned == 0) { break record.id.clone() }
+                if record.folder == folder && !shown_pinned(s, record.id) { break record.id.clone() }
             } else {
                 for record in s.conversation.pinned {
                     if record.folder == folder { break record.id.clone() }
@@ -148,7 +149,14 @@ priv fn has_pending(items: [agent.Session]) -> bool {
     false
 }
 
+priv fn shown_pinned(s: State, id: str) -> bool {
+    if s.conversation.archive { return false }
+    for row in s.conversation.pinned { if row.id == id { return true } }
+    false
+}
+
 priv fn has_attention(s: State) -> bool {
+    if s.navigation.pending_known { return s.navigation.pending_count > 0 }
     s.navigation.pending_count > 0 || has_pending(s.conversation.sessions.view_of()) ||
         has_pending(s.conversation.pinned.view_of())
 }
@@ -221,7 +229,7 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
     let room = nav_space(v.width()) - NAV_CONTROL - 2.0 * bloodlineui.SPACE_SM - 16.0 - 6.0
     let group = nav_label(mut v, name, room - 2.0, font)
     let waiting = for c in s.conversation.sessions {
-        if (s.conversation.archive || c.pinned == 0) && c.folder == folder && needs_attention(c) { break true }
+        if !shown_pinned(s, c.id) && c.folder == folder && needs_attention(c) { break true }
     } else { false }
     let current = active && !expanded
     v.col("project:$folder", ui.Box {}) { mut v =>
@@ -255,7 +263,7 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
         if expanded {
             v.col("items", ui.Box { pad: ui.Insets { left: NAV_INDENT } }) { mut v =>
                 for c in s.conversation.sessions {
-                    if (s.conversation.archive || c.pinned == 0) && c.folder == folder { chat_row(s, mut v, t, c) }
+                    if !shown_pinned(s, c.id) && c.folder == folder { chat_row(s, mut v, t, c) }
                 }
             }
         }
@@ -272,7 +280,7 @@ priv fn project_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
     let seen: Vec<str> = []
     for c in s.conversation.sessions {
-        if !s.conversation.archive && c.pinned != 0 { continue }
+        if shown_pinned(s, c.id) { continue }
         let found = for key in seen { if key == c.folder { break true } } else { false }
         if found { continue }
         seen.push(c.folder.clone())

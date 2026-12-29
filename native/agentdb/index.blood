@@ -33,6 +33,11 @@ priv fn verify_index(mut db: bsqlite.Database, v: agent.Session)
     }
 }
 
+priv fn verify_index_count(mut db: bsqlite.Database, expected: u64)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if integer(db.query("SELECT COUNT(*) FROM session_index")?, 0, 0)? != expected { fail .Corrupt }
+}
+
 priv fn upgrade_index(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     db.transaction_immediate(|mut tx: bsqlite.Database| {
         let _ = tx.exec("""
@@ -43,7 +48,7 @@ priv fn upgrade_index(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsq
                 attention INTEGER NOT NULL,
                 updated INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS session_index_attention ON session_index(archived,attention,updated DESC,sid);
+            CREATE INDEX IF NOT EXISTS session_index_attention ON session_index(archived,attention,pinned DESC,updated DESC,sid);
             CREATE INDEX IF NOT EXISTS session_index_pinned ON session_index(archived,pinned DESC,updated DESC,sid);
             DELETE FROM session_index;
             """)?
@@ -66,6 +71,10 @@ priv fn upgrade_index(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsq
 
 priv fn attention_count(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
     integer(db.query("SELECT COUNT(*) FROM session_index WHERE archived=0 AND attention=1")?, 0, 0)?
+}
+
+priv fn pinned_count(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    integer(db.query("SELECT COUNT(*) FROM session_index WHERE archived=0 AND pinned>0")?, 0, 0)?
 }
 
 priv fn pinned_sessions(mut db: bsqlite.Database) -> Vec<agent.Session>

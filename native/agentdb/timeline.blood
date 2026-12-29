@@ -59,12 +59,13 @@ priv fn attempt_info(mut db: bsqlite.Database, sid: str, id: u64, mut item: agen
     item.output = integer(rows, 0, 8)?
 }
 
-priv fn freeze(mut db: bsqlite.Database, s: agentcore.State, kind: str, link: EventLink)
+priv fn freeze(mut db: bsqlite.Database, s: agentcore.State, kind: str, link: EventLink, event_at: u64 = 0)
     needs { std.sys.Fs } fails { bsqlite.Error } {
     if kind == "partial" { return }
     let v = s.view
+    let at = if event_at != 0 { event_at } else { v.updated }
     let item = agent.Activity {
-        seq: v.seq, at: v.updated, run: v.run.clone(), branch: v.branch.clone(), source: link.source.clone()
+        seq: v.seq, at, run: v.run.clone(), branch: v.branch.clone(), source: link.source.clone()
         phase: v.phase.clone(), kind: kind.clone(), usage_known: v.usage_known
     }
     if kind == "claim" && agentcore.in_flight(s) {

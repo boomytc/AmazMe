@@ -110,9 +110,10 @@ priv fn load(mut db: bsqlite.Database, sid: str) -> agentcore.State needs { std.
 }
 
 priv fn persist(mut db: bsqlite.Database, before: u64, state: agentcore.State, kind: str, out: Vec<agent.Message>,
-    link: EventLink = EventLink {})
+    link: EventLink = EventLink {}, event_at: u64 = 0)
     needs { std.sys.Fs } fails { bsqlite.Error } {
     let v = state.view
+    let at = if event_at != 0 { event_at } else { v.updated }
     if v.seq <= before || !agentcore.valid_pause(state) || !agentcore.valid_inputs(state) ||
         !agentcore.valid_steps(v) { fail .Corrupt }
     if before == 0 {
@@ -134,8 +135,8 @@ priv fn persist(mut db: bsqlite.Database, before: u64, state: agentcore.State, k
         }
     }
     let _ = db.exec_params("INSERT INTO events VALUES(?,?,?,?,?,?)",
-        [text(v.id),num(v.seq),text(v.run),text(kind),text(v.phase),num(v.updated)])?
-    freeze(mut db, state, kind, link)?
+        [text(v.id),num(v.seq),text(v.run),text(kind),text(v.phase),num(at)])?
+    freeze(mut db, state, kind, link, at)?
     store_graph(mut db, state)?
     if state.audit.seq != 0 { store_review(mut db, state)? }
     if v.pending.is_none() && kind != "partial" {

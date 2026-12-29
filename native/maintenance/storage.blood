@@ -11,8 +11,8 @@ priv struct Stats {
     schema: u64 = 0
 }
 
-priv fn number(rows: bsqlite.RowSet, i: u64 = 0) -> u64 fails { Fault } {
-    let .Some(value) = rows.cell(i, 0) else { fail .Damaged }
+priv fn number(rows: bsqlite.RowSet, i: u64 = 0, col: u64 = 0) -> u64 fails { Fault } {
+    let .Some(value) = rows.cell(i, col) else { fail .Damaged }
     let .Some(n) = value.as_i64() else { fail .Damaged }
     if n < 0 { fail .Damaged }
     n.to_u64()
@@ -106,6 +106,9 @@ priv fn agent_info(path: str, dest: Option<Destination>, mut stats: Stats, quiet
     if stats.schema >= 6 { tables(mut db, ["reviews"])? }
     if stats.schema >= 7 { tables(mut db, ["session_index"])? }
     stats.sessions = number(db.query("SELECT COUNT(*) FROM sessions")?)?
+    if stats.schema >= 7 && number(db.query("SELECT COUNT(*) FROM session_index")?)? != stats.sessions {
+        fail .Damaged
+    }
     stats.messages = number(db.query("SELECT COUNT(*) FROM messages")?)?
     if stats.schema >= 2 { stats.changes = number(db.query("SELECT COUNT(*) FROM changes")?)? }
     if quiet && (!db.query("SELECT 1 FROM ready LIMIT 1")?.is_empty() ||
@@ -118,6 +121,17 @@ priv fn agent_info(path: str, dest: Option<Destination>, mut stats: Stats, quiet
             let body = text(rows, i)?
             let s = std.json.Cursor.new(body).field("view")?.decode<agent.Session>()?
             guard_project(dest, s.folder, s.root)?
+            if stats.schema >= 7 {
+                let idx = db.query_params("SELECT archived,pinned,attention,updated FROM session_index WHERE sid=?",
+                    [bsqlite.OwnedVal.text(s.id)])?
+                if idx.len() != 1 { fail .Damaged }
+                let want_archived = if s.archived { 1u64 } else { 0u64 }
+                let want_attention = if agent.needs_attention(s) { 1u64 } else { 0u64 }
+                if number(idx, 0, 0)? != want_archived || number(idx, 0, 1)? != s.pinned ||
+                    number(idx, 0, 2)? != want_attention || number(idx, 0, 3)? != s.updated {
+                    fail .Damaged
+                }
+            }
             if agent.active(s) {
                 if quiet { fail .Active }
                 stats.active += 1

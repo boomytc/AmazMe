@@ -36,6 +36,9 @@ priv fn fork(mut db: bsqlite.Database, sid: str, parent: str, branch: str, at: u
 
 priv fn list(mut db: bsqlite.Database, req: agent.Request)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !req.expected.is_empty() && req.expected != "archived" && req.expected != "attention" {
+        return refusal("invalid")
+    }
     let attention = attention_count(mut db)?
     let rows = if req.expected == "attention" {
         db.query_params("""
@@ -102,7 +105,7 @@ priv fn show(mut db: bsqlite.Database, req: agent.Request)
     let visible = if branch == v.branch { v.clone() } else {
         agent.Session {
             id: v.id.clone(), title: v.title.clone(), folder: v.folder.clone(), root: v.root.clone()
-            branch: branch.clone(), seq: v.seq, archived: v.archived, model: v.model.clone()
+            branch: branch.clone(), seq: v.seq, archived: v.archived, pinned: v.pinned, model: v.model.clone()
             updated: v.updated, readonly: true, detail: "正在查看其他分支。"
         }
     }

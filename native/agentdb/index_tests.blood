@@ -164,3 +164,35 @@ test "v6 to v7 migration rebuilds session_index and reopen catches index corrupt
         assert false
     }
 }
+
+test "pin enforces 64-session limit, records actual event time, preserves pin on non-active branches and rejects invalid list scopes" {
+    provide { std.sys.MemFs } {
+        let d = open("/limits-pin.db")?
+        defer close(move d)
+        assert request(mut d, agent.Request { op: "list", expected: "bogus" }, 1)?.status == "invalid"
+        for i in 0u64..65u64 {
+            make_session(mut d, "p-$i", 10 + i)?
+        }
+        for i in 0u64..64u64 {
+            let ok = request(mut d, agent.Request { op: "pin", id: "pin-$i", session: "p-$i" }, 1000 + i)?
+            assert ok.status == "ok"
+        }
+        // The 65th active pin is rejected cleanly instead of silently vanishing from the pinned list.
+        let over = request(mut d, agent.Request { op: "pin", id: "pin-64", session: "p-64" }, 2000)?
+        assert over.status == "conflict" && over.message.contains("64")
+        assert show_one(mut d, "p-64")?.pinned == 0
+        // Pin event preserves session updated time (10) while recording the real audit timestamp (1000) in timeline.
+        assert show_one(mut d, "p-0")?.updated == 10
+        let tl = request(mut d, agent.Request { op: "timeline", session: "p-0" }, 2001)?
+        assert tl.status == "ok" && tl.timeline.len() == 2
+        assert tl.timeline[1].kind == "pin" && tl.timeline[1].at == 1000
+        // Viewing a historical/non-active branch of a pinned session preserves its pinned state.
+        assert request(mut d, agent.Request { op: "fork", id: "fk", session: "p-0", branch: "alt" }, 2002)?.status == "ok"
+        let main_view = request(mut d, agent.Request { op: "show", session: "p-0", branch: "main" }, 2003)?
+        assert main_view.status == "ok" && main_view.view is .Some(v) && v.branch == "main" && v.readonly && v.pinned == 1000
+        // Unpinning one frees a slot for p-64.
+        assert request(mut d, agent.Request { op: "unpin", id: "unpin-0", session: "p-0" }, 2004)?.status == "ok"
+        assert request(mut d, agent.Request { op: "pin", id: "pin-64-ok", session: "p-64" }, 2005)?.status == "ok"
+        assert request(mut d, agent.Request { op: "list" }, 2006)?.pinned.len() == 64
+    }
+}
