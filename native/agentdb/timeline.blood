@@ -1,0 +1,143 @@
+namespace agentdb
+
+// The projection is append-only and shares the transaction and cursor of
+// events. Neither streamed text nor its revision count is a task transition.
+priv fn upgrade_timeline(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("""
+        BEGIN IMMEDIATE;
+        CREATE TABLE activity(
+            sid TEXT NOT NULL, seq INTEGER NOT NULL, body TEXT NOT NULL,
+            PRIMARY KEY(sid,seq), FOREIGN KEY(sid,seq) REFERENCES events(sid,seq)
+        );
+        CREATE TABLE context_marks(
+            sid TEXT NOT NULL, seq INTEGER NOT NULL, role TEXT NOT NULL,
+            PRIMARY KEY(sid,seq), FOREIGN KEY(sid,seq) REFERENCES messages(sid,seq)
+        );
+        CREATE INDEX mark_role ON context_marks(sid,role,seq);
+        INSERT INTO context_marks
+            SELECT e.sid,m.seq,'summary' FROM events e JOIN messages m ON m.sid=e.sid AND m.seq=e.seq-1
+            WHERE e.kind='compact';
+        PRAGMA user_version=3;
+        COMMIT;
+        """)?
+}
+
+priv struct EventLink {
+    attempt: u64 = 0
+    tool: str = ""
+    source: str = ""
+}
+
+priv fn event_link(s: agentcore.State) -> EventLink {
+    let link = EventLink { attempt: s.attempt }
+    if s.next == "verify" { link.tool = "read" }
+    else if s.next != "model" && s.cursor < s.calls.len() {
+        let name = s.calls[s.cursor].name
+        if agentcore.access(name) != "unsupported" || (s.undo != 0 && name == "undo") {
+            link.tool = name.clone()
+        }
+    }
+    move link
+}
+
+priv fn attempt_info(mut db: bsqlite.Database, sid: str, id: u64, mut item: agent.Activity)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("""
+        SELECT run,branch,kind,phase,started,ended,billed,input,output
+        FROM attempts WHERE sid=? AND attempt=?
+        """, [text(sid),num(id)])?
+    if rows.is_empty() && item.legacy { return }
+    item.attempt = id
+    item.run = cell(rows, 0, 0)?
+    item.branch = cell(rows, 0, 1)?
+    item.work = cell(rows, 0, 2)?
+    item.state = cell(rows, 0, 3)?
+    item.started = integer(rows, 0, 4)?
+    item.ended = integer(rows, 0, 5)?
+    item.usage_known = item.work != "model" || integer(rows, 0, 6)? == 1
+    item.input = integer(rows, 0, 7)?
+    item.output = integer(rows, 0, 8)?
+}
+
+priv fn freeze(mut db: bsqlite.Database, s: agentcore.State, kind: str, link: EventLink)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if kind == "partial" { return }
+    let v = s.view
+    let item = agent.Activity {
+        seq: v.seq, at: v.updated, run: v.run.clone(), branch: v.branch.clone(), source: link.source.clone()
+        phase: v.phase.clone(), kind: kind.clone(), usage_known: v.usage_known
+    }
+    if kind == "claim" && agentcore.in_flight(s) {
+        item.attempt = s.attempt
+        item.tool = event_link(s).tool.clone()
+        item.work = if s.next == "verify" { "tool" } else { s.next.clone() }
+        item.started = v.updated
+        item.state = "running"
+        item.usage_known = item.work != "model"
+    } else if link.attempt != 0 {
+        attempt_info(mut db, v.id, link.attempt, mut item)?
+        item.tool = link.tool.clone()
+    }
+    // A late bill for a previous run does not describe the currently active
+    // run. Its start, end and usage are read only from that attempt's ledger.
+    if item.run == v.run {
+        item.used = v.used
+        item.budget = v.budget
+        item.reserved = v.reserved
+        item.turn = v.turn
+        item.context_note = v.context_note.clone()
+        item.context_bytes = v.context_bytes
+        item.children = v.children.clone()
+        for c in s.waiting { if !c.returned { item.waiting += 1 } }
+    } else { item.phase = "" }
+    let _ = db.exec_params("INSERT INTO activity VALUES(?,?,?)",
+        [text(v.id),num(v.seq),text(std.json.encode(item))])?
+}
+
+priv fn archived_event(mut db: bsqlite.Database, sid: str, rows: bsqlite.RowSet, index: u64)
+    -> agent.Activity needs { std.sys.Fs } fails { bsqlite.Error } {
+    let seq = integer(rows, index, 0)?
+    let row = db.query_params("SELECT body FROM activity WHERE sid=? AND seq=?", [text(sid),num(seq)])?
+    if !row.is_empty() {
+        let item = decode<agent.Activity>(cell(row, 0, 0)?)?
+        if item.seq != seq { fail .Corrupt }
+        return move item
+    }
+    // v1/2 stored only the name, phase, run and time. A successful claim's
+    // watermark is exactly its attempt ID. Never infer other missing links
+    // by comparing clocks or examining the transcript.
+    let old = agent.Activity {
+        seq, run: cell(rows, index, 1)?, kind: cell(rows, index, 2)?
+        phase: cell(rows, index, 3)?, at: integer(rows, index, 4)?, legacy: true
+    }
+    if old.kind == "claim" {
+        attempt_info(mut db, sid, seq, mut old)?
+        if !old.branch.is_empty() {
+            let branch = db.query_params("SELECT parent FROM branches WHERE sid=? AND name=?",
+                [text(sid),text(old.branch)])?
+            if !branch.is_empty() { old.source = cell(branch, 0, 0)? }
+        }
+    }
+    move old
+}
+
+priv fn timeline(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let sid = req.session
+    let session = db.query_params("SELECT seq FROM sessions WHERE sid=?", [text(sid)])?
+    if session.is_empty() { return refusal("missing") }
+    let head = integer(session, 0, 0)?
+    if req.after > head { return agent.Reply { status: "conflict", seq: head } }
+    let rows = db.query_params("""
+        SELECT seq,run,kind,phase,at FROM events WHERE sid=? AND seq>? AND kind!='partial'
+        ORDER BY seq LIMIT ?
+        """, [text(sid),num(req.after),num(agent.PAGE + 1)])?
+    let reply = agent.Reply { status: "ok", more: rows.len() > agent.PAGE }
+    for i in 0..std.num.min(rows.len(), agent.PAGE) {
+        let item = archived_event(mut db, sid, rows, i)?
+        reply.seq = item.seq
+        reply.timeline.push(move item)
+    }
+    if !reply.more { reply.seq = head }
+    move reply
+}

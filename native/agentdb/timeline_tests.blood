@@ -1,0 +1,101 @@
+namespace agentdb
+
+priv fn activity_page(mut d: Store, sid: str, after: u64 = 0)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    request(mut d, agent.Request { op: "timeline", session: sid.clone(), after }, 1)?
+}
+
+test "timeline uses a monotonic cursor across live appends without disclosing transcripts" {
+    provide { std.sys.MemFs } {
+        let d = open("/activity.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        for i in 0..12 {
+            let _ = send(mut d, "s", "r$i", "hidden prompt")?
+            let w = take(mut d, "model")?
+            let _ = partial(mut d, w, "hidden preview", 6)?
+            assert complete(mut d, w, answer("hidden answer"), 8)?
+        }
+        let p = activity_page(mut d, "s")?
+        assert p.status == "ok" && p.timeline.len() == agent.PAGE && p.more
+        assert p.seq == p.timeline[p.timeline.len()-1].seq
+        let encoded = std.json.encode(p)
+        assert !encoded.contains("hidden") && !encoded.contains("/demo") && !encoded.contains("1:123")
+        assert p.view.is_none() && p.messages.is_empty() && !encoded.contains("partial")
+        let _ = send(mut d, "s", "next", "hidden")?
+        let w = take(mut d, "model")?
+        let _ = partial(mut d, w, "hidden", 12)?
+        let second = activity_page(mut d, "s", p.seq)?
+        assert !second.more && second.timeline[0].seq > p.seq && second.seq > w.attempt
+        assert p.timeline.len() + second.timeline.len() == 39
+        let last = second.timeline[second.timeline.len()-1]
+        assert last.work == "model" && last.attempt == w.attempt && last.state == "running" && !last.usage_known
+        assert activity_page(mut d, "s", second.seq)?.timeline.is_empty()
+        assert complete(mut d, w, answer("hidden"), 15)?
+        let third = activity_page(mut d, "s", second.seq)?
+        assert third.timeline.len() == 1
+        let finish = third.timeline[0]
+        assert finish.attempt == w.attempt && finish.work == "model" && finish.state == "settled"
+        assert finish.input == 55 && finish.output == 9 && finish.started == 3 && finish.ended == 15
+        assert finish.usage_known && finish.used == 64 && finish.phase == "done"
+        assert activity_page(mut d, "s", third.seq+1)?.status == "conflict"
+    }
+}
+
+test "approval, interruption, child delivery and late billing keep distinct durable transitions" {
+    provide { std.sys.MemFs } {
+        let d = open("/activity.db")?
+        defer close(move d)
+        prepare_write(mut d, "s")?
+        let first = activity_page(mut d, "s")?
+        let queued = first.timeline[first.timeline.len()-1]
+        assert queued.phase == "approval" && queued.tool == "write" && queued.work == "prepare"
+        assert request(mut d, permission("s", "approve"), 9)?.status == "ok"
+        let w = take(mut d, "tool")?
+        assert interrupt(mut d, w, 12)?
+        let page = activity_page(mut d, "s", first.seq)?
+        assert page.timeline.len() == 3 && page.timeline[0].kind == "approve"
+        assert page.timeline[2].state == "unknown" && page.timeline[2].attempt == w.attempt
+        assert !std.json.encode(page).contains("file-version-1") && !std.json.encode(page).contains("report.md")
+        parallel(mut d)?
+        let member = take(mut d, "model")?
+        let _ = complete(mut d, member, answer("private report"), 14)?
+        let reports = activity_page(mut d, "team")?
+        let wait = reports.timeline[reports.timeline.len()-1]
+        assert wait.kind == "report" && wait.waiting == 1 && wait.children.len() == 2
+        let other = take(mut d, "model")?
+        let _ = request(mut d, agent.Request { op: "stop", id: "stop", expected: "r", session: "team" }, 15)?
+        assert !complete(mut d, other, answer("late"), 16)?
+        let late = activity_page(mut d, other.session)?
+        let paid = late.timeline[late.timeline.len()-1]
+        assert paid.kind == "usage" && paid.state == "cancelled" && paid.input == 55 && paid.output == 9
+    }
+}
+
+test "v2 claim rows retain authoritative usage and branch ancestry without inventing event details" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/legacy.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let _ = request(mut d, agent.Request { op: "fork", session: "s", id: "fork", branch: "alt" }, 1)?
+            let _ = send(mut d, "s", "run", "details")?
+            let w = take(mut d, "model")?
+            let _ = complete(mut d, w, answer("confidential"), 6)?
+            let _ = request(mut d, agent.Request { op: "compact", session: "s", id: "c", text: "short" }, 8)?
+            let _ = d.db.exec("DROP TABLE activity; DROP TABLE context_marks; PRAGMA user_version=2")?
+        }
+        let d = open("/legacy.db")?
+        defer close(move d)
+        let all = activity_page(mut d, "s")?
+        let attempt = all.timeline[3]
+        assert attempt.legacy && attempt.source == "main" && attempt.branch == "alt" && attempt.kind == "claim"
+        assert attempt.work == "model" && attempt.input == 55 && attempt.output == 9
+        assert !std.json.encode(all).contains("confidential")
+        let _ = send(mut d, "s", "new", "new")?
+        let fresh = activity_page(mut d, "s", all.seq)?
+        assert !fresh.timeline[0].legacy && fresh.timeline[0].branch == "alt"
+        let w = take(mut d, "model")?
+        assert w.messages.len() == 2 && w.messages[0].text.contains("short")
+    }
+}

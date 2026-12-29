@@ -136,6 +136,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         gap(mut feed, 4.0)
     }
     if s.offset == 0 && chat.view is .Some(c) {
+        if !c.context_note.is_empty() { plain_rows(mut feed, c.context_note, available, "warning"); gap(mut feed, 6.0) }
         if !chat.preview.source.is_empty() && agent.active(c) {
             segment(mut feed, Segment { kind: "author", label: "AmazMe   ·   正在回复", height: 34.0 })
             append_markdown(mut feed, chat.preview, available)
@@ -220,6 +221,9 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
             else if c.used > 0 { "${c.used} tokens  ·  第 ${c.turn} 轮" }
             else { "" }
         line(mut v, "status", status, t.muted, 13.0, false)
+        if s.offset == 0 && state.tail {
+            bloodlineui.action(mut v, "timeline", "时间线", t, bloodlineui.Action { height: 30.0, kind: .Ghost }, chat(.Panel { name: "timeline" }))
+        }
         if !c.children.is_empty() && s.offset == 0 && state.tail {
             bloodlineui.action(mut v, "tasks", "子任务 ${c.children.len()}", t, bloodlineui.Action { height: 30.0, kind: .Ghost }, chat(.Panel { name: "details" }))
         }

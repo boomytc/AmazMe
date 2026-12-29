@@ -108,7 +108,7 @@ test "manual delegation, denial and a failed child all reach the requester witho
     }
 }
 
-test "a child that cannot be dispatched wakes the parent without another user request" {
+test "a large escaped tool result is shortened before dispatching the same child" {
     provide { std.sys.MemFs } {
         let d = open("/queue.db")?
         defer close(move d)
@@ -121,9 +121,13 @@ test "a child that cannot be dispatched wakes the parent without another user re
         // Escaping doubles the size of this otherwise legal tool response.
         let too_big = agent.Result { text: std.text.repeat("\n", 100000) }
         assert complete(mut d, inspect, too_big, 5)?
+        let resumed = take(mut d, "model")?
+        assert resumed.session == member.session && resumed.messages[1].text == "Verify"
+        assert resumed.messages[3].text.contains("Output shortened")
+        assert complete(mut d, resumed, answer("Checked"), 6)?
         let parent = take(mut d, "model")?
-        assert parent.session == "s" && parent.messages[2].text.contains("limited")
-        assert show_one(mut d, member.session)?.phase == "limited"
+        assert parent.session == "s" && parent.messages[2].text == "Checked"
+        assert show_one(mut d, member.session)?.phase == "done"
     }
 }
 

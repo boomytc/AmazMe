@@ -5,7 +5,7 @@ priv fn exists(mut db: bsqlite.Database, id: str, branch: str) -> bool
     !db.query_params("SELECT 1 FROM branches WHERE sid=? AND name=?", [text(id),text(branch)])?.is_empty()
 }
 
-priv fn fork(mut db: bsqlite.Database, sid: str, parent: str, branch: str, at: u64)
+priv fn fork(mut db: bsqlite.Database, sid: str, parent: str, branch: str, at: u64, inherit: bool = true)
     -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     if exists(mut db, sid, branch)? { return false }
     let cut = at
@@ -26,6 +26,7 @@ priv fn fork(mut db: bsqlite.Database, sid: str, parent: str, branch: str, at: u
         if row.len() == 2 && decode<agent.Message>(cell(row, 1, 0)?)?.role == "tool" { return false }
     }
     let _ = db.exec_params("INSERT INTO branches VALUES(?,?,?,?)", [text(sid),text(branch),text(parent),num(cut)])?
+    if !inherit { return true }
     let _ = db.exec_params("""
         INSERT INTO history(sid,branch,seq)
         SELECT sid,?,seq FROM history WHERE sid=? AND branch=? AND seq<=?
@@ -100,43 +101,4 @@ priv fn show(mut db: bsqlite.Database, req: agent.Request)
         reply.messages.push(move message)
     }
     move reply
-}
-
-// Read backwards to the last user-confirmed summary. If the context budget
-// is reached, keep whole groups beginning at a user instruction. Never send
-// a partial answer or a suffix starting with a dangling tool result.
-priv fn context(mut db: bsqlite.Database, v: agent.Session)
-    -> Vec<agent.Message> needs { std.sys.Fs } fails { bsqlite.Error } {
-    let reverse = Vec.new<agent.Message>()
-    let bytes = 0u64
-    let offset = 0u64
-    let done = false
-    let keep = 0u64
-    while !done {
-        let rows = history(mut db, v.id, v.branch, offset)?
-        let n = std.num.min(agent.PAGE, rows.len())
-        done = rows.len() <= agent.PAGE
-        offset += n
-        for i in 0..n {
-            let raw = cell(rows, i, 0)?
-            let m = decode<agent.Message>(raw)?
-            if m.role == "interrupted" { continue }
-            if m.role == "dispatch" || m.role == "proposal" { m.role = "assistant" }
-            if m.role == "guidance" { m.role = "user" }
-            if bytes + raw.len() > agentcore.CONTEXT_BYTES { done = true; break }
-            bytes += raw.len()
-            let summary = m.role == "summary"
-            if summary {
-                m.role = "user"
-                m.text = "Earlier conversation summary supplied by the user:\n${m.text}"
-                done = true
-            }
-            if m.role == "user" { keep = reverse.len() + 1 }
-            reverse.push(move m)
-            if summary { break }
-        }
-    }
-    let messages = Vec.new<agent.Message>()
-    for i in 0..keep { messages.push(reverse[keep - i - 1].clone()) }
-    move messages
 }

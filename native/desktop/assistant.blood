@@ -75,7 +75,7 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if inspecting(s) {
         bloodlineui.action(mut v, "update-files", "刷新", t, bloodlineui.Action { kind: .Ghost }, browse(.Refresh))
         let review = s.inspector.prior_panel == "review" && s.conversation.view is .Some(c) && c.pending is .Some(p) && current_review(s, c, p)
-        bloodlineui.action(mut v, "close-files", if review { "返回审批" } else { "返回对话" }, t, bloodlineui.Action {}, browse(.Close))
+        bloodlineui.action(mut v, "close-files", if review { "返回审批" } else if s.inspector.prior_panel == "timeline" { "返回时间线" } else { "返回对话" }, t, bloodlineui.Action {}, browse(.Close))
         return
     }
     if !s.book.folder.is_empty() {
@@ -92,6 +92,7 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 
 priv fn prompt_hint(b: Book) -> str {
     match b.intent {
+        "handoff" => "填写交接说明，包括已完成的工作、证据和下一步"
         "rename" => "输入新的会话名称"
         "fork" => "新分支名可用英文字母、数字、下划线和短横线"
         "goal" => "输入目标与验收条件"
@@ -104,6 +105,7 @@ priv fn prompt_hint(b: Book) -> str {
 
 priv fn submit_label(intent: str) -> str {
     match intent {
+        "handoff" => "确认交接"
         "rename" => "重命名"
         "fork" => "创建分支"
         "goal" => "设定目标"
@@ -187,11 +189,13 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if inspecting(s) { workspace(s, mut v, t); return }
     if s.conversation.panel == "settings" { settings(s, mut v, t); return }
     if s.conversation.view is .Some(c) {
+        if showing_trail(s) { timeline(s, mut v, t, c); return }
         if s.conversation.panel == "details" { details(s, mut v, t, c); return }
         if s.conversation.panel == "review" && c.pending is .Some(p) && current_review(s, c, p) {
             review(s, mut v, t, c, p)
             return
         }
+        if s.book.intent == "handoff" { handoff_form(s, mut v, t, c); return }
         dialogue(s, mut v, t, c)
     } else { greeting(s, mut v, t) }
 }

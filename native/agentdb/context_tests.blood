@@ -1,0 +1,140 @@
+namespace agentdb
+
+test "necessary instructions exceeding the window pause without a charge until a human supplies a summary" {
+    provide { std.sys.MemFs } {
+        let d = open("/required.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "Keep my instructions")?
+        let first = take(mut d, "model")?
+        for i in 0..7 {
+            let req = agent.Request {
+                session: "s", id: "directive-$i", op: "steer", expected: "r", text: std.text.repeat("a", 32760)
+            }
+            assert request(mut d, req, 4)?.status == "ok"
+        }
+        assert complete(mut d, first, answer("received"), 5)?
+        assert claim(mut d, 6)?.is_none() && claim(mut d, 7)?.is_none()
+        let limited = show_one(mut d, "s")?
+        assert limited.phase == "limited" && !limited.context_note.is_empty() && limited.turn == 1
+        assert limited.reserved == 0 && limited.used == 64
+        let note = agent.Request { op: "compact", session: "s", id: "manual", text: "My shorter task" }
+        assert request(mut d, note, 8)?.status == "ok"
+        let retry = agent.Request { session: "s", op: "retry", id: "again", expected: "r" }
+        assert request(mut d, retry, 9)?.status == "ok"
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 1 && next.messages[0].text.contains(note.text)
+        assert show_one(mut d, "s")?.context_note.is_empty()
+    }
+}
+
+test "handoff is an idempotent clean branch with a human summary, no work or second charge" {
+    provide { std.sys.MemFs } {
+        let cmd = agent.Request {
+            op: "handoff", session: "s", expected: "main", branch: "next", id: "handoff1"
+            text: "Human instructions. Verify the new export."
+        }
+        let ack = agent.Reply {}
+        {
+            let d = open("/handoff.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let _ = send(mut d, "s", "old", "private task")?
+            let w = take(mut d, "model")?
+            assert request(mut d, cmd, 4)?.status == "conflict"
+            let _ = complete(mut d, w, answer("private reply"), 5)?
+            let bad = cmd.clone()
+            bad.text = "  "
+            assert request(mut d, bad, 6)?.status == "invalid"
+            bad.text = "not a summary"
+            bad.branch = "main"
+            assert request(mut d, bad, 6)?.status == "conflict"
+            ack = request(mut d, cmd, 7)?
+            assert ack.status == "ok" && ack.run.is_empty() && claim(mut d, 8)?.is_none()
+            let state = show_one(mut d, "s")?
+            assert state.branch == "next" && state.phase == "idle" && state.used == 0 && state.input == 55
+            let current = request(mut d, agent.Request { session: "s", op: "show" }, 8)?
+            assert current.messages.len() == 1 && current.messages[0].role == "summary" && current.messages[0].text == cmd.text
+            let old = request(mut d, agent.Request { session: "s", op: "show", branch: "main" }, 9)?
+            assert old.messages.len() == 2 && old.messages[1].text == "private reply"
+            let trace = activity_page(mut d, "s")?
+            let end = trace.timeline[trace.timeline.len()-1]
+            assert end.kind == "handoff" && end.branch == "next" && end.source == "main"
+        }
+        let d = open("/handoff.db")?
+        defer close(move d)
+        assert claim(mut d, 10)?.is_none()
+        let _ = send(mut d, "s", "fresh", "continue")?
+        assert request(mut d, cmd, 11)? == ack
+        let w = take(mut d, "model")?
+        assert w.messages.len() == 2 && w.messages[0].text.contains(cmd.text)
+        assert !std.json.encode(w.messages).contains("private") && w.messages[1].text == "continue"
+    }
+}
+
+test "a full group crossing a history page keeps all call pairs, a manual anchor and later instructions" {
+    provide { std.sys.MemFs } {
+        let d = open("/context.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = request(mut d, agent.Request { op: "compact", session: "s", id: "summary", text: "人类摘要" }, 1)?
+        let _ = send(mut d, "s", "r", "Original request")?
+        let first = take(mut d, "model")?
+        let batch = agent.Result { input: 25, output: 18, usage_known: true }
+        for i in 0..32 {
+            batch.calls.push(agent.Call { name: "grep", id: "c$i", arguments: "{}" })
+        }
+        let _ = complete(mut d, first, batch, 5)?
+        let value = std.text.repeat("一二三", 4000)
+        for i in 0..32 {
+            let tool = take(mut d, "tool")?
+            if i == 1 {
+                let steer = agent.Request { op: "steer", session: "s", id: "steer", text: "Keep this change", expected: "r" }
+                assert request(mut d, steer, 6)?.status == "ok"
+            }
+            let result = agent.Result { text: "lead$i$value tail$i" }
+            assert complete(mut d, tool, result, 7+i)?
+        }
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 37 && next.messages[0].text.contains("omitted")
+        assert next.messages[1].text.contains("人类摘要") && next.messages[2].text == "Original request"
+        assert next.messages[3].calls.len() == 32 && next.messages[36].text == "Keep this change"
+        for i in 0..32 {
+            let x = next.messages[4+i]
+            assert x.role == "tool" && x.call_id == "c$i" && x.text.starts_with("lead$i") && x.text.ends_with("tail$i")
+            assert x.text.contains("shortened")
+        }
+        let view = show_one(mut d, "s")?
+        assert view.context_bytes == std.json.encode(next.messages).len() && view.context_bytes <= agentcore.CONTEXT_BYTES
+        assert !view.context_note.is_empty() && view.used == 43 && view.turn == 2
+        let events = activity_page(mut d, "s", next.attempt-1)?
+        assert events.timeline.len() == 1 && events.timeline[0].context_note == view.context_note
+        assert complete(mut d, next, answer("ok"), 41)?
+        let last = show_one(mut d, "s")?
+        assert last.used == 107 && last.input == 80 && last.output == 27 && last.turn == 2
+        let history = request(mut d, agent.Request { op: "show", session: "s" }, 42)?
+        assert history.messages[0].text.contains(value) && !std.json.encode(history).contains("AmazMe: Some prior")
+    }
+}
+
+test "an oversized assistant group is omitted whole without losing a newer instruction or fabricating a summary" {
+    provide { std.sys.MemFs } {
+        let d = open("/oversize.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "preserve the task")?
+        let model = take(mut d, "model")?
+        let r = tool_request("grep", "expensive")
+        r.text = std.text.repeat("a", 110000)
+        r.reasoning = std.text.repeat("z", 115000)
+        let _ = complete(mut d, model, r, 4)?
+        let work = take(mut d, "tool")?
+        let _ = request(mut d, agent.Request { op: "steer", session: "s", expected: "r", id: "fix", text: "New instruction" }, 6)?
+        let _ = complete(mut d, work, agent.Result { text: "confirmed" }, 7)?
+        let second = take(mut d, "model")?
+        assert second.messages.len() == 3 && second.messages[0].text.contains("omitted")
+        assert second.messages[1].text == "preserve the task" && second.messages[2].text == "New instruction"
+        assert second.messages[1].role == "user" && !std.json.encode(second.messages).contains("confirmed")
+        assert !std.json.encode(second.messages).contains("summary")
+    }
+}

@@ -50,7 +50,7 @@ test "an old approved write without a private snapshot must be prepared again af
             defer close(move d)
             prepare_write(mut d, "s")?
             assert request(mut d, permission("s", "approve"), 8)?.status == "ok"
-            let _ = d.db.exec("DROP TABLE snapshots; DROP TABLE changes; DROP TABLE intents; PRAGMA user_version=1")?
+            let _ = d.db.exec("DROP TABLE context_marks; DROP TABLE activity; DROP TABLE snapshots; DROP TABLE changes; DROP TABLE intents; PRAGMA user_version=1")?
         }
         let d = open("/previous.db")?
         defer close(move d)

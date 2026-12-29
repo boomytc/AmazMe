@@ -113,19 +113,25 @@ priv fn take_actions(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>)
 }
 
 priv enum Query {
+    Restart
     Check { request: am.Request, revision: u64 }
     Dialog { request: agent.Request, revision: u64 }
 }
 priv enum Response {
+    Restart { status: str, message: str }
     Check { request: am.Request, revision: u64, reply: am.Reply }
     Dialog { request: agent.Request, revision: u64, reply: agent.Reply }
 }
 
 priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
     loop {
         let q = queries.recv() catch { std.sync.ChannelClosed {} => return }
         let result = match q {
+            .Restart => {
+                let reply = boot.start()
+                Response.Restart { status: move reply.status, message: move reply.message }
+            }
             .Check { request, revision } => Response.Check { request: request.clone(), revision, reply: client.call(request) }
             .Dialog { request, revision } => Response.Dialog { request: request.clone(), revision, reply: client.ask(request) }
         }
@@ -157,6 +163,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         let now = std.perf.now_ns()
         if move responses.try_recv() is .Ok(message) {
             match move message {
+                .Restart { status, message } => service_started(mut s, status, message, now)
                 .Check { request, revision, reply } => {
                     s.busy = false
                     if !s.book.chat { received(mut s, request, revision, move reply, now) }
@@ -168,7 +175,8 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         let failed = s.save_error
         save_book(file, mut s)
         if s.save_error != failed { runner.invalidate_all() }
-        if s.book.chat {
+        if request_restart(mut s, queries) { runner.invalidate_all() }
+        else if s.book.chat {
             if chat_request(s, now) is .Some(req) {
                 s.busy = queries.try_send(.Dialog { request: req.clone(), revision: s.revision }) is .Ok(_)
             }
@@ -181,7 +189,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
 }
 
 priv fn live(mut s: State, file: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Random, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Process, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let requests = std.sync.Channel.new<Query>(1)
     let responses = std.sync.Channel.new<Response>(1)
     defer requests.release()
@@ -228,7 +236,7 @@ priv fn snapshot(mut s: State, file: str) -> u8
 }
 
 priv fn launch(opts: Options, file: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
     let s = new_state(move book)
     s.width = opts.width.to_f32()

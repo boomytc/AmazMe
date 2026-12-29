@@ -136,6 +136,7 @@ priv fn child(mut s: State, id: str, a: Assignment, amount: u64, review: bool) -
     let member = State { view: move v, owner_run: s.view.run.clone() }
     let messages = Vec.new<agent.Message>()
     emit(mut member, mut messages, agent.Message { role: "user", text: a.task.clone() })
+    member.task_start = member.view.seq
     queue(mut member, "model")
     s.view.children.push(id.clone())
     s.waiting.push(Slot { id: id.clone(), allocation: amount })

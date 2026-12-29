@@ -1,5 +1,14 @@
 namespace ctl
 
+test "timeline cursors and user-authored handoff have separate read and write semantics" {
+    let page = parse_agent(["timeline", "s", "--after", "73"])
+    assert page is .Some(p) && p.after == 73 && !writes(p.op)
+    assert parse_agent(["timeline", "s", "--offset", "99"]).is_none()
+    assert parse_agent(["handoff", "s", "next"]).is_none()
+    let cmd = parse_agent(["handoff", "s", "next", "明确说明", "--id", "handoff1"])
+    assert cmd is .Some(c) && c.branch == "next" && c.text == "明确说明" && c.id == "handoff1" && writes(c.op)
+}
+
 test "history previews are reads and undo accepts a change reference only" {
     let rows = parse_agent(["changes", "s", "--offset", "32", "--after", "120"])
     assert rows is .Some(r) && r.offset == 32 && r.after == 120 && !writes(r.op)

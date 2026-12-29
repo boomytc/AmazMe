@@ -204,6 +204,55 @@ def workspace(bindir):
         print("ok • native project tree and real Git diff, no model turn")
 
 
+def restart(bindir):
+    with Lab(bindir) as lab:
+        (lab.home / ".amazme-native-v1").touch()
+        endpoint = lab.home / "endpoint.json"
+        service = lab.proc.pid
+
+        def pid():
+            try:
+                return json.loads(endpoint.read_text())["pid"]
+            except FileNotFoundError:
+                return None
+
+        def session(op, **fields):
+            result = lab.ctl("agent", flow={"op": op, "session": "resume", **fields})["flow"]
+            assert result["status"] == "ok"
+            return result
+
+        session("create", id="open", folder=str(lab.folder))
+        ui = Workbench(lab)
+        try:
+            with ui.open("--session", "resume"):
+                ui.visible("时间线")
+                ui.act("press", "时间线")
+                ui.visible("交接")
+                ui.evidence("timeline")
+                ui.act("press", "交接")
+                ui.visible("交接到新分支")
+                ui.act("type", "next")
+                ui.act("return")
+                ui.act("type", "交接说明")
+                ui.act("cmd-return")
+                until(lambda: session("show")["view"]["branch"] == "next", "branch selected")
+                lab.crash()
+                ui.visible("重启服务")
+                assert pid() == service
+                ui.act("press", "重启服务")
+                until(lambda: pid() not in (None, service), "new service generation")
+                ui.visible("本机已连接")
+                current = session("show")
+                assert current["view"]["phase"] == "idle" and not current["run"]
+                assert [m["text"] for m in current["messages"]] == ["交接说明"]
+            print("ok • native handoff, foreground service restart and persisted branch")
+        finally:
+            if pid() not in (None, service):
+                lab.ctl("shutdown")
+                until(lambda: pid() is None, "restarted service stopped")
+
+
 if __name__ == "__main__":
     main(Path(sys.argv[1]))
     workspace(Path(sys.argv[1]))
+    restart(Path(sys.argv[1]))

@@ -50,6 +50,7 @@ priv fn cascade(mut db: bsqlite.Database, mut parent: agentcore.State, now: u64)
         if !s.view.readonly || s.view.parent != parent.view.id || s.owner_run != parent.view.run { fail .Corrupt }
         let before = s.view.seq
         let live = agentcore.in_flight(s)
+        let link = if live { event_link(s) } else { EventLink {} }
         let out = Vec.new<agent.Message>()
         let command = agent.Request {
             op: "stop", id: "owner-stop", session: item.id.clone(), expected: s.view.run.clone()
@@ -57,7 +58,7 @@ priv fn cascade(mut db: bsqlite.Database, mut parent: agentcore.State, now: u64)
         if agentcore.decide(mut s, command, "", now, mut out) != "ok" { fail .Corrupt }
         if live { cancel_attempt(mut db, s)? }
         agentcore.account_child(mut parent, item, s.view)
-        persist(mut db, before, s, "parent-stop", out)?
+        persist(mut db, before, s, "parent-stop", out, link)?
     }
 }
 

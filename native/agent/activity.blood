@@ -1,0 +1,32 @@
+namespace agent
+
+/// One immutable, redacted transition. seq is a session cursor, not a
+/// timestamp. Input and output identify one attempt, not additional charges.
+@derive(std.Json, Eq)
+pub struct Activity {
+    pub seq: u64 = 0
+    pub at: u64 = 0
+    pub run: str = ""
+    pub branch: str = ""
+    pub source: str = ""
+    pub kind: str = ""
+    pub phase: str = ""
+    pub attempt: u64 = 0
+    pub work: str = ""
+    pub state: str = ""
+    pub tool: str = ""
+    pub started: u64 = 0
+    pub ended: u64 = 0
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub usage_known: bool = false
+    pub used: u64 = 0
+    pub reserved: u64 = 0
+    pub budget: u64 = 0
+    pub turn: u64 = 0
+    pub children: Vec<str> = []
+    pub waiting: u64 = 0
+    pub context_note: str = ""
+    pub context_bytes: u64 = 0
+    pub legacy: bool = false
+}

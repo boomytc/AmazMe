@@ -6,6 +6,9 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         if s.dirty || s.save_error { return .None }
         return .Some(p.request.clone())
     }
+    if showing_trail(s) && s.conversation.trail.pending {
+        return .Some(agent.Request { op: "timeline", session: s.book.session.clone(), after: s.conversation.trail.after })
+    }
     if inspecting(s) && s.inspector.pending is .Some(query) { return .Some(query.clone()) }
     if s.conversation.due_config <= now { return .Some(agent.Request { op: "config" }) }
     if !s.book.session.is_empty() && s.due_view <= now {
@@ -56,6 +59,10 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         open_inspector(mut s, tab)
         return
     }
+    if req.op == "handoff" {
+        let name = handoff_key(s.book)
+        s.book.drafts.retain(|d: Draft| -> bool { d.key != name || d.generation > p.generation })
+    }
     if !p.key.is_empty() {
         s.book.drafts.retain(|d: Draft| -> bool { d.key != p.key || d.generation > p.generation })
         if p.key == draft_key(s.book) && draft_for(s.book).is_empty() && !composing(s.note) {
@@ -66,6 +73,7 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         }
     }
     if req.session != s.book.session { return }
+    if req.op == "handoff" { set_intent(mut s, "send", 0) }
     s.conversation.panel = ""
     s.conversation.reviewing = ""
     s.conversation.stale = true
@@ -92,6 +100,10 @@ priv fn install_chat(mut s: State, move reply: agent.Reply) {
     let .Some(current) = reply.view else { return }
     if current.id != s.book.session { return }
     if s.conversation.view is .Some(previous) && previous.seq > current.seq { return }
+    if showing_trail(s) && !s.conversation.trail.more && current.seq > s.conversation.trail.cursor &&
+        !(s.conversation.view is .Some(old) && old.phase == "generating" && current.phase == "generating") {
+        s.conversation.trail.pending = true
+    }
     if current.branch != s.book.branch {
         if composing(s.note) { s.cancel_ime = true }
         s.book.branch = current.branch.clone()
@@ -135,8 +147,9 @@ priv fn install_chat(mut s: State, move reply: agent.Reply) {
 priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
     s.busy = false
     if !s.book.chat { return }
+    reachability(mut s, reply.status)
     let workspace_request = req.op == "inspect" || req.op == "changes" || req.op == "preview"
-    if reply.status == "offline" || reply.status == "version" || (reply.status == "error" && !workspace_request) {
+    if reply.status == "offline" || reply.status == "version" || (reply.status == "error" && !workspace_request && req.op != "timeline") {
         s.online = false
         s.connection = problem(reply)
         s.backoff = now + 2_500_000_000
@@ -145,6 +158,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     s.online = true
     s.connection = ""
     s.backoff = 0
+    if req.op == "timeline" { trail_update(mut s, req, revision, move reply); return }
     if workspace_request { inspected(mut s, req, revision, move reply); return }
     if !req.id.is_empty() { acknowledge_chat(mut s, req, reply); return }
     if req.op == "config" {

@@ -203,6 +203,10 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
         v.row("error", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
             line(mut v, "reason", message, t.warning, 14.0, true)
             v.describe_live_polite()
+            if s.offline && !s.online {
+                let pending = s.restart_requested || s.restarting
+                bloodlineui.action(mut v, "restart", if pending { "正在重启" } else { "重启服务" }, t, bloodlineui.Action { disabled: pending }, Msg.RestartService)
+            }
             bloodlineui.action(mut v, "retry", if s.online { "重试" } else { "重新连接" }, t, bloodlineui.Action {}, Msg.Refresh)
         }
     }
@@ -287,7 +291,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 if s.book.chat { conversation(s, mut v, t) }
                 else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
                 else { welcome(s, mut v, t) }
-                if !s.book.folder.is_empty() && !inspecting(s) { composer(s, mut v, t) }
+                if !s.book.folder.is_empty() && !inspecting(s) && !showing_trail(s) { composer(s, mut v, t) }
             }
         }
     }
@@ -297,6 +301,9 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'r' }, cmd, if inspecting(s) { browse(.Refresh) } else { .Refresh })
     if s.book.chat {
         if can_post(s) { v.key(.Enter, cmd, .Start) }
+        if s.conversation.view.is_some() {
+            v.key(.Char { ch: 't' }, ui.Mods { cmd: true, shift: true }, chat(.Panel { name: "timeline" }))
+        }
         if !s.book.folder.is_empty() {
             let shifted = ui.Mods { cmd: true, shift: true }
             v.key(.Char { ch: 'p' }, cmd, browse(.Open { tab: "find" }))

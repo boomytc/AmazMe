@@ -27,13 +27,13 @@ priv fn decode<T: std.Json>(raw: str) -> T fails { bsqlite.Error } {
 
 priv fn init(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     let version = integer(db.query("PRAGMA user_version")?, 0, 0)?
-    if version > 2 { fail .Unsupported }
+    if version > 3 { fail .Unsupported }
     let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA fullfsync=ON")?
     if cell(db.query("PRAGMA journal_mode")?, 0, 0)? != "wal" ||
         integer(db.query("PRAGMA synchronous")?, 0, 0)? != 2 ||
         integer(db.query("PRAGMA foreign_keys")?, 0, 0)? != 1 ||
         integer(db.query("PRAGMA fullfsync")?, 0, 0)? != 1 { fail .Unsupported }
-    if version == 2 { return }
+    if version >= 2 { return }
     if version == 1 { upgrade_files(mut db)?; return }
     // Messages are immutable. Forks add only references to the visible prefix.
     // The state document, audit position, command receipt, queue and attempt
@@ -85,6 +85,7 @@ pub fn open(path: str, now: u64 = 0) -> Store needs { std.sys.Fs } fails { bsqli
     let db = bsqlite.Database.open_rw(path)?
     errdefer bsqlite.Database.close(move db)
     init(mut db)?
+    if integer(db.query("PRAGMA user_version")?, 0, 0)? == 2 { upgrade_timeline(mut db)? }
     recover(mut db, now)?
     Store { db: move db }
 }
@@ -103,7 +104,8 @@ priv fn load(mut db: bsqlite.Database, sid: str) -> agentcore.State needs { std.
     move state
 }
 
-priv fn persist(mut db: bsqlite.Database, before: u64, state: agentcore.State, kind: str, out: Vec<agent.Message>)
+priv fn persist(mut db: bsqlite.Database, before: u64, state: agentcore.State, kind: str, out: Vec<agent.Message>,
+    link: EventLink = EventLink {})
     needs { std.sys.Fs } fails { bsqlite.Error } {
     let v = state.view
     if v.seq <= before { fail .Corrupt }
@@ -120,9 +122,13 @@ priv fn persist(mut db: bsqlite.Database, before: u64, state: agentcore.State, k
         let _ = db.exec_params("INSERT INTO messages VALUES(?,?,?)",
             [text(v.id),num(message.seq),text(std.json.encode(message))])?
         let _ = db.exec_params("INSERT INTO history VALUES(?,?,?)", [text(v.id),text(v.branch),num(message.seq)])?
+        if message.role == "user" || message.role == "summary" {
+            let _ = db.exec_params("INSERT INTO context_marks VALUES(?,?,?)", [text(v.id),num(message.seq),text(message.role)])?
+        }
     }
     let _ = db.exec_params("INSERT INTO events VALUES(?,?,?,?,?,?)",
         [text(v.id),num(v.seq),text(v.run),text(kind),text(v.phase),num(v.updated)])?
+    freeze(mut db, state, kind, link)?
     if v.pending.is_none() && kind != "partial" {
         let _ = db.exec_params("DELETE FROM intents WHERE sid=?", [text(v.id)])?
     }

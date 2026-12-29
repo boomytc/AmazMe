@@ -50,6 +50,8 @@ pub struct Message {
 
 @derive(std.Json, Eq)
 pub struct Session {
+    pub context_note: str = ""
+    pub context_bytes: u64 = 0
     pub id: str = ""
     pub folder: str = ""
     pub root: str = ""
@@ -86,6 +88,7 @@ pub struct Session {
 
 @derive(std.Json, Eq)
 pub struct Reply {
+    pub timeline: Vec<Activity> = []
     pub entries: Vec<Inspection> = []
     pub changes: Vec<Change> = []
     pub patch: str = ""

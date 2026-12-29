@@ -1,0 +1,200 @@
+namespace agentdb
+
+// The provider accepts at most 512 messages. Leave headroom for a whole
+// call group, a deterministic notice and the user instructions it protects.
+priv const WINDOW_ROWS: u64 = 448
+priv const TOOL_LIMIT: u64 = 24_576
+priv const NOTICE: str = "[AmazMe: Some prior messages or tool output were omitted to fit context. Check current state before acting. Never repeat an operation solely because its result is missing.]"
+
+priv struct Window {
+    reverse: Vec<agent.Message> = []
+    bytes: u64 = 2
+    shortened: bool = false
+    overflow: bool = false
+}
+
+priv fn tool_excerpt(mut m: agent.Message, limit: u64) {
+    if m.role != "tool" || m.text.len() <= limit { return }
+    let start = m.text.floor_char_boundary((limit - 96) * 3 / 4)
+    let end = m.text.floor_char_boundary(m.text.len() - (limit - 96) / 4)
+    m.text = "${m.text[0..start]}\n[Output shortened. Request a narrower range.]\n${m.text[end..m.text.len()]}"
+}
+
+priv fn as_input(mut m: agent.Message) {
+    if m.role == "dispatch" || m.role == "proposal" { m.role = "assistant" }
+    if m.role == "guidance" { m.role = "user" }
+    if m.role == "summary" {
+        m.role = "user"
+        m.text = "Earlier conversation summary supplied by the user:\n${m.text}"
+    }
+}
+
+// Read backwards only until the latest manual summary or the first overflow.
+// Complete the oldest tool group even if it straddles a database page.
+priv fn read_window(mut db: bsqlite.Database, v: agent.Session)
+    -> Window needs { std.sys.Fs } fails { bsqlite.Error } {
+    let w = Window {}
+    let offset = 0u64
+    loop {
+        let rows = history(mut db, v.id, v.branch, offset)?
+        let n = std.num.min(agent.PAGE, rows.len())
+        offset += n
+        for i in 0..n {
+            let m = decode<agent.Message>(cell(rows, i, 0)?)?
+            if m.role == "interrupted" { continue }
+            let summary = m.role == "summary"
+            let tool = m.role == "tool"
+            as_input(mut m)
+            if tool && m.text.len() > TOOL_LIMIT {
+                w.shortened = true
+                tool_excerpt(mut m, TOOL_LIMIT)
+            }
+            w.bytes += std.json.encode(m).len() + 1
+            w.reverse.push(move m)
+            w.overflow = w.bytes > agentcore.CONTEXT_BYTES || w.reverse.len() > WINDOW_ROWS
+            if summary || (w.overflow && !tool) || w.reverse.len() > WINDOW_ROWS + 32 { return move w }
+        }
+        if rows.len() <= agent.PAGE { return move w }
+    }
+}
+
+// These marks reference immutable messages. A long tool result cannot evict
+// the actual task, a later correction, or a human-authored summary. There
+// is no hidden model request and no write to the transcript during fitting.
+priv fn anchors(mut db: bsqlite.Database, s: agentcore.State)
+    -> Vec<agent.Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let v = s.view
+    let required = Vec.new<agent.Message>()
+    let latest = db.query_params("""
+        SELECT a.seq FROM context_marks a JOIN history h ON h.sid=a.sid AND h.seq=a.seq
+        WHERE a.sid=? AND a.role='summary' AND h.branch=? ORDER BY a.seq DESC LIMIT 1
+        """, [text(v.id),text(v.branch)])?
+    if !latest.is_empty() {
+        let row = db.query_params("SELECT body FROM messages WHERE sid=? AND seq=?",
+            [text(v.id),num(integer(latest, 0, 0)?)])?
+        let m = decode<agent.Message>(cell(row, 0, 0)?)?
+        if m.role != "summary" { fail .Corrupt }
+        as_input(mut m)
+        required.push(move m)
+    }
+    if s.task_start == 0 {
+        // A task started on an older schema has the original concatenation
+        // of user inputs, but no per-message marks. Do not invent any.
+        if !s.objective.is_empty() {
+            required.push(agent.Message { role: "user", text: s.objective.clone(), run: v.run.clone() })
+        }
+        return move required
+    }
+    let users = db.query_params("""
+        SELECT a.seq FROM context_marks a JOIN history h ON h.sid=a.sid AND h.seq=a.seq
+        WHERE a.sid=? AND a.role='user' AND a.seq>=? AND h.branch=? ORDER BY a.seq LIMIT ?
+        """, [text(v.id),num(s.task_start),text(v.branch),num(WINDOW_ROWS+1)])?
+    if users.len() > WINDOW_ROWS { return [] }
+    let bytes = 0u64
+    for i in 0..users.len() {
+        let row = db.query_params("SELECT body FROM messages WHERE sid=? AND seq=?",
+            [text(v.id),num(integer(users, i, 0)?)])?
+        let raw = cell(row, 0, 0)?
+        bytes += raw.len()
+        if bytes > agentcore.CONTEXT_BYTES { return [] }
+        let m = decode<agent.Message>(raw)?
+        if m.role != "user" { fail .Corrupt }
+        required.push(move m)
+    }
+    move required
+}
+
+// Work from the newest complete assistant+results group toward older turns.
+// Calls, arguments and reasoning stay whole. A group that still cannot fit
+// after shortening its result text is omitted together with all older tools.
+priv fn fit(w: Window, required: Vec<agent.Message>, task_start: u64) -> Vec<agent.Message> {
+    if required.is_empty() || required.len() > WINDOW_ROWS { return [] }
+    let needed = Set.new<u64>()
+    let room = agentcore.CONTEXT_BYTES - 512
+    for m in required {
+        let size = std.json.encode(m).len() + 1
+        if size > room { return [] }
+        room -= size
+        let _ = needed.insert(m.seq)
+    }
+    let remaining = WINDOW_ROWS - required.len()
+    let tail = Vec.new<agent.Message>()
+    let start = 0u64
+    while start < w.reverse.len() {
+        let at = start
+        while at < w.reverse.len() && w.reverse[at].role == "tool" { at += 1 }
+        if at == w.reverse.len() { break }
+        let head = w.reverse[at]
+        if head.calls.len() != at - start { break }
+        if needed.contains(head.seq) {
+            tail.push(head.clone())
+            start = at + 1
+            continue
+        }
+        if at + 1 - start > remaining { break }
+        let matches = for i in 0..head.calls.len() {
+            let result = w.reverse[at - 1 - i]
+            if result.run != head.run || result.call_id != head.calls[i].id { break false }
+        } else { true }
+        if !matches { break }
+        let accepted = false
+        for limit in [TOOL_LIMIT, 4096u64, 1024u64, 256u64] {
+            let group = Vec.new<agent.Message>()
+            let bytes = 0u64
+            for i in start..at+1 {
+                let m = w.reverse[i].clone()
+                tool_excerpt(mut m, limit)
+                bytes += std.json.encode(m).len() + 1
+                group.push(move m)
+            }
+            if bytes <= room {
+                room -= bytes
+                remaining -= group.len()
+                for m in group { tail.push(m.clone()) }
+                accepted = true
+                break
+            }
+            if at == start { break }
+        }
+        if !accepted { break }
+        start = at + 1
+    }
+    // Discard any incomplete older turn. Earlier required messages which
+    // fell outside the suffix are reinserted in their original sequence.
+    let n = tail.len()
+    while n > 0 && tail[n-1].seq < task_start && tail[n-1].role != "user" { n -= 1 }
+    let result = Vec.new<agent.Message>()
+    for m in required {
+        if n == 0 || m.seq < tail[n-1].seq { result.push(m.clone()) }
+    }
+    for i in 0..n { result.push(tail[n-1-i].clone()) }
+    move result
+}
+
+priv fn context(mut db: bsqlite.Database, mut s: agentcore.State)
+    -> Vec<agent.Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let w = read_window(mut db, s.view)?
+    let list = Vec.new<agent.Message>()
+    s.view.context_bytes = 0
+    s.view.context_note = ""
+    let trim = w.overflow || (w.bytes + 512 > agentcore.CONTEXT_BYTES && w.shortened)
+    if trim || w.shortened {
+        list.push(agent.Message { role: "user", text: NOTICE })
+        s.view.context_note = if trim { "已按上下文上限裁剪历史，保留本次任务和补充要求。完整记录仍可查看。" }
+            else { "已缩短过长的工具输出，完整结果仍保留在历史中。" }
+    }
+    if trim {
+        let selected = fit(w, anchors(mut db, s)?, s.task_start)
+        if selected.is_empty() {
+            s.view.context_note = "任务和补充要求已超出上下文上限，请提供人工摘要后重试。"
+            return []
+        }
+        for m in selected { list.push(m.clone()) }
+    } else {
+        for i in 0..w.reverse.len() { list.push(w.reverse[w.reverse.len()-1-i].clone()) }
+    }
+    if list.is_empty() || list[0].role != "user" { return [] }
+    s.view.context_bytes = std.json.encode(list).len()
+    if s.view.context_bytes > agentcore.CONTEXT_BYTES { fail .Corrupt }
+    move list
+}

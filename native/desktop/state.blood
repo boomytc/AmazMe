@@ -35,7 +35,7 @@ priv struct Book {
 }
 
 priv enum Msg {
-    ChangeMode, Chat { cmd: ChatCmd }, Browse { action: Browse }
+    RestartService, ChangeMode, Chat { cmd: ChatCmd }, Browse { action: Browse }
     Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, New,
     Visit { session: str, folder: str }
     Page { offset: u64 }, Sessions { offset: u64 }, Filter, Inspect { path: str }, Copy { value: str }
@@ -64,6 +64,9 @@ priv struct State {
     more: bool = false
     exceptions: bool = false
     online: bool = false
+    offline: bool = false
+    restart_requested: bool = false
+    restarting: bool = false
     notice: str = ""
     connection: str = ""
     save_error: bool = false
@@ -241,6 +244,7 @@ priv fn sync_sidebar(mut s: State) {
 
 priv fn received(mut s: State, req: am.Request, revision: u64, move reply: am.Reply, now: u64) {
     s.busy = false
+    reachability(mut s, reply.status)
     if reply.status == "offline" || reply.status == "error" || reply.status == "version" {
         s.online = false
         s.connection = if reply.message.is_empty() { "未连接本地服务" } else { reply.message.clone() }
@@ -317,17 +321,23 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let rev = s.note.doc.rev()
     let planned = s.conversation.plan.is_some()
     match msg {
+        .RestartService => if s.offline && !s.restarting && !s.online { s.restart_requested = true }
         .Browse { action } => inspect_action(mut s, action, mut cmds)
         .ChangeMode => if !blocked(s) && !composing(s.note) { change_mode(mut s) }
         .Chat { cmd } => {
             chat_action(mut s, cmd)
+            if cmd is .Intent { name: "handoff", .. } && s.book.intent == "handoff" {
+                s.focus_on_open = false
+                cmds.focus(ui.key("root").child("body").child("handoff").child("destination").child("branch"))
+            }
+            if cmd is .FocusSummary { cmds.focus(ui.key("root").child("body").child("composer").child("note")) }
             if cmd is .Search && s.conversation.focus_search { cmds.focus(ui.key("root").child("nav").child("search").child("query")) }
         }
         .Tick => {
             if s.conversation.focus_search && s.book.chat && s.conversation.searching {
                 cmds.focus(ui.key("root").child("nav").child("search").child("query"))
                 s.conversation.focus_search = false
-            } else if s.focus_on_open && !s.book.folder.is_empty() && !s.nav && !inspecting(s) {
+            } else if s.focus_on_open && !s.book.folder.is_empty() && !s.nav && !inspecting(s) && !showing_trail(s) {
                 s.focus_on_open = false
                 s.note.focused = true
                 cmds.focus(ui.key("root").child("body").child("composer").child("note"))
@@ -377,7 +387,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Release => s.note.drag = false
         .Return { mods, stamp } => {
             if composing(s.note) || (s.note.preedit_end > 0 && stamp < s.note.preedit_end + 90_000_000) { return }
-            if mods.shift { add_text(mut s, "\n") }
+            if mods.shift || (s.book.chat && s.book.intent == "handoff" && !mods.cmd) { add_text(mut s, "\n") }
             else { start_input(mut s) }
         }
         .Edit { key, mods } => editing(mut s, key, mods)

@@ -38,7 +38,7 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
             // preimage. Their approval must not authorize a new write.
             agentcore.refresh_preview(mut s)
         }
-        let messages = if s.next == "model" { context(mut db, s.view)? } else { Vec.new<agent.Message>() }
+        let messages = if s.next == "model" { context(mut db, mut s)? } else { Vec.new<agent.Message>() }
         let before = s.view.seq
         let reserved = s.view.reserved
         let out = Vec.new<agent.Message>()
@@ -113,6 +113,7 @@ priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u6
     let ongoing = cell(rows, 0, 0)? == "running"
     let bill = w.kind == "model" && integer(rows, 0, 2)? == 0 && r.usage_known
     if !ongoing && !bill { return false }
+    let link = if ongoing { event_link(s) } else { EventLink { attempt: w.attempt } }
     if w.kind == "model" {
         agentcore.account(mut s, w.run, integer(rows, 0, 1)?, r)
         if bill {
@@ -140,7 +141,7 @@ priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u6
     if bill { reconcile(mut db, mut s)? }
     let action = if ongoing { "completed" } else { "usage" }
     expand(mut db, mut s, mut out)?
-    persist(mut db, before, s, action, out)?
+    persist(mut db, before, s, action, out, link)?
     if ongoing {
         deliver(mut db, s, out)?
     } else if bill {
@@ -168,13 +169,14 @@ priv fn lost(mut tx: bsqlite.Database, mut s: agentcore.State, now: u64)
     needs { std.sys.Fs } fails { bsqlite.Error } {
     let before = s.view.seq
     let at = if now == 0 { s.view.updated } else { now }
+    let link = event_link(s)
     let out = Vec.new<agent.Message>()
     agentcore.interrupt(mut s, at, mut out)
     let phase = if s.view.phase == "unknown" { "unknown" } else { "interrupted" }
     let n = tx.exec_params("UPDATE attempts SET phase=?,ended=? WHERE sid=? AND attempt=? AND phase='running'",
         [text(phase),num(at),text(s.view.id),num(s.attempt)])?
     if n != 1 { fail .Corrupt }
-    persist(mut tx, before, s, "recovery", out)?
+    persist(mut tx, before, s, "recovery", out, link)?
     deliver(mut tx, s, out)?
 }
 

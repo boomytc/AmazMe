@@ -19,6 +19,8 @@ priv fn start_undo(mut s: State, req: agent.Request, source: agent.Change) -> bo
     s.undo = source.id
     s.cursor = 0
     s.view.run = req.id.clone()
+    s.view.context_note = ""
+    s.view.context_bytes = 0
     s.view.turn = 0
     s.view.rounds = 0
     s.view.budget = 0

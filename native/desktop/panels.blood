@@ -57,6 +57,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if s.conversation.view is .Some(c) {
             bloodlineui.divider(mut v, "usage-edge", t, false)
             section(mut v, "used", "当前会话", t)
+            bloodlineui.action(mut v, "timeline", "查看用量时间线", t, bloodlineui.Action {}, chat(.Panel { name: "timeline" }))
             if c.budget > 0 { body_text(mut v, "run", "当前运行   ${c.turn} / ${c.rounds} 轮    预算 ${c.budget} tokens", t) }
             body_text(mut v, "usage", "输入 ${c.input}    输出 ${c.output}    已用 ${c.used}    预留 ${c.reserved}", t)
             if !c.usage_known { body_text(mut v, "unknown", "尚有用量未确认，以上数字可能不完整。", t) }
@@ -71,7 +72,9 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
         section(mut v, "current", chat_title(c), t)
         body_text(mut v, "directory", c.folder, t)
         if !c.detail.is_empty() { body_text(mut v, "state", c.detail, t) }
+        if !c.context_note.is_empty() { body_text(mut v, "context", c.context_note, t) }
         v.row("edit", ui.Box { gap: 8.0 }) { mut v =>
+            bloodlineui.action(mut v, "timeline", "时间线", t, bloodlineui.Action {}, chat(.Panel { name: "timeline" }))
             bloodlineui.action(mut v, "rename", "重命名", t, bloodlineui.Action { disabled }, chat(.Intent { name: "rename" }))
             bloodlineui.action(mut v, "changes", "变更历史", t, bloodlineui.Action { disabled: blocked(s) }, browse(.Open { tab: "changes" }))
             bloodlineui.action(mut v, "compact", "压缩上下文", t, bloodlineui.Action { disabled }, chat(.Intent { name: "compact" }))
@@ -110,7 +113,10 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
         bloodlineui.divider(mut v, "branches-edge", t, false)
         section(mut v, "branch-title", "对话分支", t)
         body_text(mut v, "history", "从某条消息或当前末尾创建分支。项目文件会保持原状。", t)
-        bloodlineui.action(mut v, "fork", "从当前末尾创建分支", t, bloodlineui.Action { disabled }, chat(.Intent { name: "fork" }))
+        v.row("branches", ui.Box { gap: 8.0 }) { mut v =>
+            bloodlineui.action(mut v, "fork", "从当前末尾创建分支", t, bloodlineui.Action { disabled }, chat(.Intent { name: "fork" }))
+            bloodlineui.action(mut v, "handoff", "交接到新分支", t, bloodlineui.Action { disabled }, chat(.Intent { name: "handoff" }))
+        }
         for branch in s.conversation.branches {
             v.row("branch:$branch", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
                 line(mut v, "title", branch, t.text, 14.0, branch == c.branch)

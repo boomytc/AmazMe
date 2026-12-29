@@ -113,9 +113,10 @@ priv fn open_inspector(mut s: State, tab: str) {
 priv fn close_inspector(mut s: State) {
     let review = s.inspector.prior_panel == "review" && s.conversation.view is .Some(c) &&
         c.pending is .Some(p) && current_review(s, c, p)
-    s.conversation.panel = if review { "review" } else { "" }
+    let trail = s.inspector.prior_panel == "timeline"
+    s.conversation.panel = if review { "review" } else if trail { "timeline" } else { "" }
     s.inspector.pending = .None
-    s.focus_on_open = !review
+    s.focus_on_open = !review && !trail
     s.conversation.search_focused = false
 }
 

@@ -74,6 +74,24 @@ amazme_agent restore demo
 
 `show` 返回最近一页，页内从旧到新，`more` 表示还有更早消息。翻页时把已取条数作为 `--offset`，同时传首次取得的 `--after SEQ`，会话变化导致冲突时重取第一页。`list` 也支持 `--offset`。
 
+## 时间线和交接
+
+```sh
+amazme_agent timeline demo
+amazme_agent timeline demo --after 42
+amazme_agent handoff demo next '已核查导出分支。后续只需确认空输入和失败返回。' --id handoff1
+amazme_agent show demo
+amazme_agent show demo --branch main
+```
+
+`timeline` 按会话序号递增返回最多 32 条记录。将示例的 42 换成上一页回复顶层的 `seq`，有 `more` 时继续翻页，追踪后续进展也沿用同一游标。时间线跳过流式正文，所以序号允许有间隔。它包含运行、审批、子任务进度和尝试状态，不展示提示词、工具参数、凭据或路径。旧记录标为 `legacy`，只展示原库能确认的信息。
+
+`started` 和 `ended` 使用 Unix 毫秒时间。`input` 与 `output` 记录该次尝试的用量，`usage_known` 表示是否已经确认。迟到账单可能更新同一 `attempt`，统计时按该编号取最新记录。`used`、`reserved` 是当时的运行累计值，不能逐行相加。
+
+`handoff` 需要空闲会话和未用过的分支名。新分支只带入人写的说明，原分支仍可查看和切回。会话的工作目录和目标不变，不复制旧运行、工具批准或已核验状态。交接本身不会调用模型。说明也可用 `-` 从标准输入读取。
+
+模型上下文过长时，服务会保留当前任务、后续指令和最近的人写摘要，先缩短工具输出，再按完整调用组裁剪历史。查看 `view.context_note` 和 `view.context_bytes` 可了解最近一次请求的裁剪情况和上下文字节数。原消息仍可查看。自动裁剪不生成摘要，也不额外调用模型。若仅保留必要说明仍超出容量，请提供较短的 `compact` 摘要后再重试，或用 `handoff` 另开分支。
+
 ## 查看和撤销文件改动
 
 ```sh

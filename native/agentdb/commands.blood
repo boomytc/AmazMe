@@ -35,6 +35,10 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     let before = state.view.seq
     let parent = state.view.branch.clone()
     let live = agentcore.in_flight(state)
+    let link = EventLink {}
+    if req.op == "approve" || req.op == "deny" || req.op == "resolve" || (req.op == "stop" && live) {
+        link = event_link(state)
+    }
     let out = Vec.new<agent.Message>()
     let source = Option.None<agent.Change>
     if req.op == "undo" {
@@ -50,7 +54,11 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     let decision = agentcore.decide(mut state, req, root, now, mut out, source)
     if decision != "ok" { return refusal(decision) }
     if req.op == "switch" && !exists(mut db, req.session, req.branch)? { return refusal("missing") }
-    if req.op == "fork" && !fork(mut db, req.session, parent, req.branch, req.at)? { return refusal("conflict") }
+    if req.op == "fork" || req.op == "handoff" {
+        if !fork(mut db, req.session, parent, req.branch, req.at, req.op == "fork")? { return refusal("conflict") }
+        link.source = parent.clone()
+    }
+    if req.op == "switch" { link.source = parent.clone() }
     if req.op == "stop" {
         if live { cancel_attempt(mut db, state)? }
         if !state.waiting.is_empty() { cascade(mut db, mut state, now)? }
@@ -62,7 +70,7 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if n != 1 { fail .Corrupt }
     }
     expand(mut db, mut state, mut out)?
-    persist(mut db, before, state, req.op, out)?
+    persist(mut db, before, state, req.op, out, link)?
     if req.op == "stop" { deliver(mut db, state, out)? }
     let reply = agent.Reply {
         status: "ok", seq: state.view.seq, run: state.view.run.clone(), view: .Some(state.view.clone())
@@ -81,6 +89,7 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "")
     if req.op == "list" { return list(mut store.db, req)? }
     if !agentcore.identifier(req.session) { return refusal("invalid") }
     if req.op == "show" { return show(mut store.db, req)? }
+    if req.op == "timeline" { return timeline(mut store.db, req)? }
     if req.op == "changes" || req.op == "preview" { return files(mut store.db, req)? }
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
         submit(mut db, req, now, root)?

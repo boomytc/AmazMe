@@ -15,6 +15,8 @@ priv struct Outgoing {
 
 priv enum ChatCmd {
     Panel { name: str }
+    BranchName { value: str }, FocusSummary
+    Events { step: str }, Detail { seq: u64 }
     Intent { name: str, at: u64 = 0 }
     Queue { run: str, steer: bool }
     Command { request: agent.Request }
@@ -35,6 +37,7 @@ priv enum ChatCmd {
 
 priv struct Conversation {
     view: Option<agent.Session> = .None
+    trail: Trail = Trail {}
     sessions: Vec<agent.Session> = []
     messages: Vec<agent.Message> = []
     branches: Vec<str> = []
@@ -72,6 +75,7 @@ priv fn blocked(s: State) -> bool {
 
 priv fn reset_conversation(mut s: State) {
     s.inspector = Inspector {}
+    s.conversation.trail = Trail {}
     s.conversation.view = .None
     s.conversation.messages.clear()
     s.conversation.documents.clear()
@@ -137,7 +141,7 @@ priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
 }
 
 priv fn writable(s: State) -> bool {
-    if !s.book.chat || inspecting(s) || s.conversation.search_focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
+    if !s.book.chat || inspecting(s) || showing_trail(s) || s.conversation.search_focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
     if s.book.session.is_empty() { return true }
     s.conversation.view is .Some(c) && !c.archived && !c.readonly && !s.conversation.stale && c.id == s.book.session && c.branch == s.book.branch
 }
@@ -148,6 +152,7 @@ priv fn can_post(s: State) -> bool {
         return s.conversation.view is .Some(c) && c.phase == "unknown" && c.pending is .Some(p) && current_review(s, c, p)
     }
     if s.conversation.view is .Some(c) && (agent.active(c) || c.phase == "unknown") { return false }
+    if s.book.intent == "handoff" { return !s.book.session.is_empty() && branch_warning(s, branch_name(s.book)).is_empty() }
     if s.book.intent == "send" || s.book.intent == "child" { return s.conversation.configured }
     !s.book.session.is_empty()
 }
@@ -163,6 +168,7 @@ priv fn start_input(mut s: State) {
     if s.book.intent == "rename" && text.len() > 512 { s.notice = "会话名称最多 512 字节。"; return }
     if s.book.intent == "goal" && text.len() > 8192 { s.notice = "目标最多 8,192 字节。"; return }
     let req = match s.book.intent {
+        "handoff" => agent.Request { op: "handoff", session: session.clone(), expected: s.book.branch.clone(), branch: branch_name(s.book), text: text.clone() }
         "rename" => agent.Request { op: "rename", session: session.clone(), title: std.text.trim(text) }
         "fork" => agent.Request { op: "fork", session: session.clone(), branch: std.text.trim(text), at: s.book.fork_at }
         "resolve" => {
@@ -224,10 +230,15 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .SearchFocus => { s.conversation.search_focused = true; s.conversation.focus_search = false }
         .SearchBlur => s.conversation.search_focused = false
         .Find { value } => search_for(mut s, value)
+        .BranchName { value } => name_branch(mut s, value)
+        .FocusSummary => s.conversation.search_focused = false
+        .Events { step } => trail_page(mut s, step)
+        .Detail { seq } => s.conversation.trail.selected = if s.conversation.trail.selected == seq { 0 } else { seq }
         .PreviewPage { index } => s.conversation.preview_page = index
         .Panel { name } => {
             s.nav = false
             s.conversation.panel = if s.conversation.panel == name { "" } else { name.clone() }
+            if showing_trail(s) { trail_page(mut s, "refresh") }
             if s.conversation.panel == "settings" { s.conversation.due_config = 0 }
             if s.conversation.panel.is_empty() { s.focus_on_open = true }
         }
@@ -319,7 +330,7 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
     }
     req.id = id.clone()
     let owns = match req.op {
-        "send" | "steer" | "followup" | "compact" | "rename" | "fork" | "resolve" | "delegate" => true
+        "send" | "steer" | "followup" | "compact" | "rename" | "fork" | "resolve" | "delegate" | "handoff" => true
         "goal" => !req.text.is_empty()
         _ => false
     }

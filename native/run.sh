@@ -130,6 +130,7 @@ case "$action" in
             if [[ "$action" == test ]]; then
                 /usr/bin/python3 -B qa/service_test.py "$bin"
                 /usr/bin/python3 -B qa/browse_test.py "$bin"
+                /usr/bin/python3 -B qa/timeline_test.py "$bin"
                 BLOOD="$blood" "$here/mcp/verify.sh"
                 /usr/bin/python3 -B console/verify.py "$bin/console"
                 if [[ "$window" == 1 ]]; then /usr/bin/python3 -B qa/desktop_test.py "$bin"; fi
