@@ -32,7 +32,7 @@ def check(source, tmp):
         linked = subprocess.check_output(["/usr/bin/otool", "-L", program], text=True)
         assert all(row.strip().startswith(("/usr/lib/", "/System/Library/")) for row in linked.splitlines()[1:])
         assert not any(token in linked for token in ("libnode", "/Electron.framework/", "/WebKit.framework/"))
-    print("ok • verified arm64 app and eight helpers with only system libraries", flush=True)
+    print("ok • verified arm64 app and ten helpers with only system libraries", flush=True)
     helper = tmp / "window"
     subprocess.run(["/usr/bin/swiftc", Path(__file__).with_name("window.swift"), "-o", helper], check=True)
     home = tmp / "private profile"

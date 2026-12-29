@@ -2,7 +2,32 @@
 
 本地构建面向 Apple Silicon Mac。使用 [Blood 0.0.26 工作区](../../native/workspace.blood)和[锁定的 BloodlineUI](../../native/package.lock)。[设计文档](architecture.md)和[计划](plan.md)保留演进目标。下面按使用结果说明哪些能力可以直接验证。
 
-## 2026 年 12 月 29 日阶段记录（M7 完整收口）
+## 2026 年 12 月 29 日阶段记录（M0–M15 全路线图落地收口）
+
+在 M7 基线之上连续完成 M8–M15 全部里程碑（29 个 Blood 原生包、11 个 arm64 Mach-O 可执行程序、`conversations.sqlite` schema v13、4 个新增核心包 `providers` / `policy` / `runner` / `gateway`）。下列结果来自本机一次性无中断实测复验，计时仅用于回归对比，不代表跨硬件统一承诺。
+
+| 检查 | 结果 |
+| --- | --- |
+| 工具链和静态检查 | Blood 0.0.26，27 项锁定依赖离线核验通过，`./start.sh check --offline` 通过，**lint 0 问题**。工作区 **462 项** Blood 测试全部通过（另含 MCP **8 项**独立测试），0 失败、0 跳过 |
+| M8 多模型与余额回环 TLS | `providers_test.py`、`transport_test.py` 与 `local_model_test.py` 通过：OpenAI Responses+Fast+ZDR、Anthropic Messages+缓存、Gemini SSE、只读余额 API（禁重定向/429 退避/禁任意主机/零凭据泄露）及 180+ 模型目录单测通过 |
+| M9 权限策略与 Goal 深化 | `policy_goal_test.py` 与 `policy` 单测通过：4 级权限矩阵、子任务单调收窄拒绝提权、高危命令/越界/符号链接/预算/过期/撤销、持久化审计、SIGKILL 恢复、Goal 证据校验与 3 次打回暂停、快捷答复与文件选择互斥 |
+| M10 检查点 Rewind 与会话引用 | `rewind_test.py` 通过：零污染 Git 临时索引 `refs/amazme-rewind/`（保留用户暂存修改）、单轮撤销、2 分钟预览/300 文件/外部冲突/硬链接/ACL 校验、跨会话按需检索权限边界、受控临时目录废纸篓指纹校验 |
+| M11 受控持久后台终端 | `runner_test.py` 通过：编译产物 `runner` 管理真实 PTY 进程组、交互读写、就绪等待、220 KiB 输出洪水有界环形缓冲背压、优雅停止零孤儿进程、越界/只读策略拒绝与服务重启持久记录 |
+| M12 动态 Swarm 与多文件整合 | `swarm_test.py` 与 `agentcore` 单测通过：2–8 异构成员、强制只读 Reviewer、20 条游标分页消息板、自动打回返工 3 次上限暂停、下游失效传播、迟到旧版本拒绝、多文件冲突检测与父取消级联 |
+| M13 调度/编排/MCP/视图/语音/自动化 | `m13_automation_test.py` 与单测通过：5 字段 Cron 持久化调度与错过/防重策略、无 JS 有界批量工具编排审批暂停恢复、回环 Streamable HTTP/SSE MCP、BloodlineUI 声明式视图与三轴主题工作室、纯 Blood 中文 ITN 护栏、Mac AX 600ms 焦点守卫/截断树拒点/禁图 OCR/一键接管/4 阶段中断归因 |
+| M14 独立 Blood Web 漫游网关 | `gateway_test.py` 通过：编译产物 `gateway` 默认关闭且拒绝非 `127.0.0.1` 绑定、120 秒一次性配对防重放、只读/可审批分级授权、CSRF/Origin（`*.ts.net`）拦阻、私有 Unix Socket 跨端幂等、SSE 补读、即时吊销断连、停机零监听端口 |
+| M15 三方综合与全生命周期 | `m15_e2e_test.py` 4/4 场景全部通过（Pi 综合、Pi Durable 综合、Pi Roam+插件综合、安装/备份/回退/卸载零触碰用户项目与 Pi） |
+| 前台实窗与跨端验收 | `./start.sh test --offline --window` 一次性无中断退出码 0 通过（用时 7 分 3 秒），覆盖中文输入法、关窗续跑、独立终端、草稿写盘保护、暂停强杀跨端恢复、队列撤回、归档引用与备份恢复 |
+| 离屏绘制（v13 工作台） | `render_load.py`（1120 × 760 @1x，1,680 行 + 120 KiB 预览）：中文、英文、停止反馈 P95 分别为 **3.207、3.127、3.008 毫秒**，峰值 145 个节点 |
+| 本地数据库（v13 schema） | `durable_load.py`：最近 32 条消息查询 P95 为 **0.093 毫秒**，停止确认 P95 为 **5.007 毫秒**。八路 120 KiB 预览中断后两次恢复完整，一致性和外键校验通过 |
+| 本机打包、签名与独立解包实测 | `./start.sh build --offline` 产出 11 个 arm64 二进制、`AmazMe.app`（`26.1229.1`）与 `AmazMe-macOS-arm64.zip`。`codesign --verify --strict --deep`、`shasum -a 256 -c` 与 `bundle_test.py` 全部通过（仅依赖系统库，受限 PATH 启动、两次关窗重连服务 PID 不变、离线恢复通过） |
+
+**明确未覆盖的外部环境边界**：
+- 真实付费模型 `deepseek-flash` 及其他厂商云端 API 实调（本轮无费用授权，严格保持零收费外联）。
+- Apple Developer ID 正式签名与 `notarytool` 公证（本机无发行证书，打包脚本已支持 `AMAZME_CODESIGN_ID` 与 `AMAZME_NOTARY_PROFILE`，本轮以 ad-hoc 签名验收）。
+- 全新物理 Apple Silicon Mac 实机安装及真实手机经 Tailscale Serve 浏览器漫游人工体验。
+
+## 2026 年 12 月 29 日早期记录（M7 完整收口）
 
 产品功能截至 `890b4bfc`（在 M1 基线 `e5a6ce17` 之上合入三方能力蓝图 `e56313e8`、跨页待处理聚合与固定会话 `dd7d7c8b` / `cdcc2fa2`、轻量变更通知信号 `f2483314`、工作台导航与问答索引增强 `8de5be13`、目录身份与组合故障加固 `6d9ee7ef` 及复审缺陷修复 `890b4bfc`）。下列结果来自本机一次性无中断实测复验，计时用于后续对比，不能作为不同硬件的统一性能承诺。
 

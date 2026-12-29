@@ -6,8 +6,13 @@ priv struct MediaPreviewState {
     zoom_pct: u64 = 100
 }
 
+priv fn is_video_mime(mime: str) -> bool {
+    mime == "video/mp4" || mime == "video/quicktime" || mime == "video/webm"
+}
+
 priv fn add_media_item(mut media: MediaPreviewState, item: agent.ImageAttachment) -> bool {
     if item.hash.is_empty() || media.items.len() >= 12 { return false }
+    if !item.mime.starts_with("image/") && !is_video_mime(item.mime) { return false }
     for existing in media.items {
         if existing.hash == item.hash { return false }
     }

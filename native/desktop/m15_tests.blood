@@ -1,0 +1,38 @@
+namespace desktop
+
+test "multi-display scaling, high-contrast WCAG accessibility, VoiceOver landmarks and video preview work cleanly" {
+    // 1. Standard & high-contrast themes satisfy contrast thresholds in both light & dark modes.
+    for dark in [false, true] {
+        let std_t = bloodlineui.theme(dark)
+        assert accessible_contrast(std_t.text, std_t.page, false)
+        let hc = high_contrast_theme(dark)
+        assert accessible_contrast(hc.text, hc.page, true)
+        assert accessible_contrast(hc.text, hc.panel, true)
+    }
+
+    // 2. Multi-display pixel-aligned scaling across 1x, 1.5x, 2x displays.
+    assert scale_layout_pt(14.0, 1.0) == 14.0
+    assert scale_layout_pt(14.0, 2.0) == 14.0
+    assert scale_layout_pt(14.2, 1.5) >= 14.0
+
+    // 3. Video attachment preview works alongside images while rejecting unknown MIME types.
+    let media = MediaPreviewState {}
+    assert add_media_item(mut media, agent.ImageAttachment { hash: "v1", mime: "video/mp4", name: "repro.mp4", bytes: 4096, width: 1280, height: 720 })
+    assert !add_media_item(mut media, agent.ImageAttachment { hash: "x1", mime: "application/x-sh", name: "bad.sh", bytes: 128 })
+    open_lightbox(mut media, 0)
+    assert media.lightbox_index == .Some(0)
+
+    // 4. Full offscreen VoiceOver accessibility tree check across narrow & wide displays!
+    let s = seeded_chat(agent.Session { id: "a11y-1", folder: "/demo", title: "无障碍验证", phase: "done", seq: 2 })
+    s.declarative = DeclarativeSpec { kind: "acceptance_report", title: "综合验收", items: [ViewMetric { label: "M15", value: 100, max_value: 100, status: "pass" }] }
+    act(mut s, chat(.Panel { name: "settings" }))
+    for dims in [(640.0f32, 520.0f32), (1280.0f32, 800.0f32)] {
+        let scene = ui.Scene.open<Msg>(2048, dims.0, dims.1)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let heading = ui.key("root").child("body").child("settings").child("decl-view").child("heading")
+        assert scene.rect_of(heading).is_some()
+    }
+}

@@ -33,10 +33,10 @@ def build(temp):
         (temp / name).mkdir()
     source = temp / "source"
     (source / "workload").mkdir()
-    for name in ("agent", "agentcore", "agentdb"):
+    for name in ("agent", "policy", "agentcore", "agentdb"):
         shutil.copytree(NATIVE / name, source / name)
     (source / "workspace.blood").write_text(
-        'Workspace { toolchain: "' + version + '", members: ["agent","agentcore","agentdb","workload"] }\n'
+        'Workspace { toolchain: "' + version + '", members: ["agent","policy","agentcore","agentdb","workload"] }\n'
     )
     locked = re.search(r'LockedDep\s*\{\s*name:\s*"bsqlite".*?\n    \}', (NATIVE / "package.lock").read_text(), re.S)
     if not locked:
