@@ -1,0 +1,247 @@
+namespace wire
+
+// Acquiring an instance is distinct from addressing one. Only a service
+// launcher may claim an empty private directory. Clients and maintenance
+// never write a marker merely by looking up the endpoint.
+priv const MARKER: str = ".amazme-native-v1"
+
+pub struct Instance {
+    pub home: str
+    pub id: str
+    pub socket: str
+}
+
+priv fn valid_key(value: str) -> bool {
+    if value.is_empty() || value.len() > 48 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { continue }
+        if i == 0 || (c != '-' && c != '_') { return false }
+    }
+    true
+}
+
+pub fn data_path(path: str) -> Option<str> {
+    if !path.starts_with("/") || path.ends_with("/") || path.len() > 4096 || path.contains("//") { return .None }
+    for byte in std.bytes.of_str(path) { if byte < 32 || byte == 127 { return .None } }
+    let normal = if path.starts_with("/tmp/") || path.starts_with("/var/") { "/private$path" } else { path.clone() }
+    for item in normal.split("/") {
+        if item == "." || item == ".." || item.len() > 255 { return .None }
+    }
+    let lower = "${std.text.ascii_lower_str(normal)}/"
+    for reserved in ["/.config/pi/", "/.pi/", "/library/application support/pi/", "/library/logs/pi/",
+        "/library/caches/pi/", "/.local/share/pi/", "/.local/state/pi/", "/.cache/pi/",
+        "/pi roam.app/", "/pi roam dev.app/", "/library/keychains/"] {
+        if lower.contains(reserved) { return .None }
+    }
+    .Some(move normal)
+}
+
+priv fn select_path() -> Option<str> needs { std.sys.Env } fails { std.Malformed } {
+    let key = std.sys.Env.var_strict("AMAZME_NATIVE_INSTANCE")? ?? "dev"
+    if !valid_key(key) { return .None }
+    if std.sys.Env.var_strict("AMAZME_NATIVE_HOME")? is .Some(custom) { return data_path(custom) }
+    let .Some(user) = std.sys.Env.var_strict("HOME")? else { return .None }
+    data_path("$user/Library/Application Support/AmazMe/native/v1/$key")
+}
+
+priv fn reject() -> std.os.Errno { std.os.Errno { code: std.os.EACCES } }
+
+priv fn owned(info: std.sys.CStat) -> bool { std.os.current_euid() == .Some(std.sys.stat_uid(info)) }
+
+priv fn identity(st: std.sys.Stat) -> str { "${st.dev}:${st.inode}" }
+
+priv fn entry(dir: std.os.DirFd, name: str) -> Option<std.sys.CStat> needs { std.os.Libc } fails { std.os.Errno } {
+    let info = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None
+        e => fail e
+    }
+    .Some(info)
+}
+
+priv fn regular(info: std.sys.CStat, private_file: bool) -> bool {
+    let st = std.sys.stat_meta(info)
+    owned(info) && st.kind is .File && st.nlink == 1 && st.mode & 0o7022 == 0 &&
+        (!private_file || st.mode & 0o777 == 0o600)
+}
+
+priv fn marked(dir: std.os.DirFd) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(marker) = entry(dir, MARKER)? else { return false }
+    if !regular(marker, true) || std.sys.stat_meta(marker).len != 0 { fail reject() }
+    true
+}
+
+priv fn claim(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno } {
+    let cursor = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    if cursor.next(dir, mut buf, 4096)?.is_none() {
+        let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
+        let file = dir.open_at_bytes(MARKER, flags, 0o600) catch {
+            std.os.Errno { code } if code == std.os.EEXIST => {
+                if !marked(dir)? { fail reject() }
+                return
+            }
+            e => fail e
+        }
+        defer std.os.close_quiet(move file)
+        std.os.sync_ordered(file)?
+    }
+    // A second legitimate starter may already have observed the empty
+    // directory and won O_EXCL. Validate the winner instead of replacing it.
+    if !marked(dir)? { fail reject() }
+}
+
+priv fn descend(parent: std.os.DirFd, leaf: str, create: bool) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let existing = parent.open_dir_at_nofollow(leaf) catch {
+        std.os.Errno { code } if create && code == std.os.ENOENT => {
+            parent.mkdir_at_bytes(leaf, 0o700) catch {
+                std.os.Errno { code } if code == std.os.EEXIST => return parent.open_dir_at_nofollow(leaf)?
+                e => fail e
+            }
+            return parent.open_dir_at_nofollow(leaf)?
+        }
+        e => fail e
+    }
+    move existing
+}
+
+priv fn confirm(dir: std.os.DirFd, path: str, private_dir: bool) -> str
+    needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno }
+{
+    let raw = dir.borrow().fstat()?
+    let info = std.sys.stat_meta(raw)
+    let root = std.sys.stat_uid(raw) == 0
+    if info.file_id().is_none() || (!owned(raw) && !root) { fail reject() }
+    if private_dir {
+        if !owned(raw) || info.mode & 0o7777 != 0o700 || !dir.access_bytes(".", 7) { fail reject() }
+    } else if info.mode & 0o022 != 0 {
+        if !root || info.mode & 0o1000 == 0 || (path != "/private/tmp" && path != "/private/var/tmp") { fail reject() }
+    }
+    // resolve() still accepts wrong-case aliases on APFS. Blood's Darwin
+    // canonical path query uses F_GETPATH and preserves the stored spelling.
+    let .Some(actual) = std.sys.pal_watch_darwin_canonical(path) else { fail reject() }
+    if path != actual || std.sys.stat_meta(std.os.lstat(path)?).file_id() != info.file_id() { fail reject() }
+    identity(info)
+}
+
+pub fn safe_ancestor(dir: std.os.DirFd, path: str) -> bool needs { std.os.Libc, std.sys.Fs } {
+    let _ = confirm(dir, path, false) catch { std.os.Errno { .. } => return false }
+    true
+}
+
+priv fn directory(path: str, create: bool) -> std.os.DirFd
+    needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno }
+{
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let prefix = ""
+    for name in path.split("/") {
+        if name.is_empty() { continue }
+        let next = descend(dir, name, create)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+        prefix.push("/$name")
+        let _ = confirm(dir, prefix, prefix == path)?
+    }
+    if prefix != path { fail reject() }
+    move dir
+}
+
+priv fn socket_node(info: std.sys.CStat) -> bool {
+    owned(info) && std.sys.stat_meta(info).nlink == 1 && std.sys.stat_mode(info) & 0o170777 == 0o140600
+}
+
+priv fn protected_files(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno } {
+    if entry(dir, "am.sock")? is .Some(raw) && !socket_node(raw) { fail reject() }
+    for name in [".service.lock", "endpoint.json", "events.sqlite", "conversations.sqlite",
+        "events.sqlite-wal", "events.sqlite-shm", "events.sqlite-journal", "conversations.sqlite-wal",
+        "conversations.sqlite-shm", "conversations.sqlite-journal"] {
+        if entry(dir, name)? is .Some(raw) {
+            if !regular(raw, name == "endpoint.json") || (name == ".service.lock" && std.sys.stat_meta(raw).len != 0) {
+                fail reject()
+            }
+        }
+    }
+}
+
+priv fn acquire(path: str, create: bool, binding: str) -> Instance
+    needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno }
+{
+    let dir = directory(path, create && binding.is_empty())?
+    defer std.os.DirFd.close_quiet(move dir)
+    let id = identity(std.sys.stat_meta(dir.borrow().fstat()?))
+    if !binding.is_empty() && id != binding { fail reject() }
+    if !marked(dir)? {
+        if !create || !binding.is_empty() { fail reject() }
+        claim(dir)?
+    }
+    protected_files(dir)?
+    if confirm(dir, path, true)? != id { fail reject() }
+    let st = std.sys.stat_meta(dir.borrow().fstat()?)
+    let base = if path.len() > 80 { "/tmp/amazme-v1-${st.dev}-${st.inode}" } else { path.clone() }
+    Instance { home: path.clone(), id, socket: "$base/am.sock" }
+}
+
+pub fn instance(create: bool = false, binding: str = "") -> Option<Instance>
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc }
+{
+    let selected = select_path() catch { std.Malformed { .. } => return .None }
+    let .Some(path) = move selected else { return .None }
+    let result = acquire(path, create, binding) catch { std.os.Errno { .. } => return .None }
+    .Some(move result)
+}
+
+// A long native instance path requires a short Unix socket name. Claim
+// its dedicated private directory only under the instance lock. Refuse
+// any existing directory containing anything except our stale socket.
+pub fn short_directory(root: Instance) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let parent = std.path.parent(root.socket) catch { std.NotFound {} => return false }
+    if !parent.starts_with("/tmp/amazme-v1-") { return false }
+    let .Some(base) = data_path(parent) else { return false }
+    let dir = directory(base, true) catch { std.os.Errno { .. } => return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    let cursor = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    let first = cursor.next(dir, mut buf, 4096) catch { std.os.Errno { .. } => return false }
+    let .Some(e) = first else { return true }
+    let name = buf.to_str_range(e.name_off, e.name_off + e.name_len) catch { std.Malformed { .. } => return false }
+    if name != "am.sock" { return false }
+    let st = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return false }
+    let rest = cursor.next(dir, mut buf, 4096) catch { std.os.Errno { .. } => return false }
+    rest.is_none() && socket_node(st)
+}
+
+pub fn valid_socket(root: Instance, path: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+    if path != root.socket { return false }
+    let parent = std.path.parent(path) catch { std.NotFound {} => return false }
+    let .Some(base) = data_path(parent) else { return false }
+    let dir = directory(base, false) catch { std.os.Errno { .. } => return false }
+    defer std.os.DirFd.close_quiet(move dir)
+    if base == root.home {
+        let checked = dir.borrow().fstat() catch { std.os.Errno { .. } => return false }
+        if identity(std.sys.stat_meta(checked)) != root.id { return false }
+    }
+    let st = dir.fstatat("am.sock", std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => return false }
+    socket_node(st)
+}
+
+pub fn desktop(root: Instance, create: bool) -> bool needs { std.sys.Fs, std.os.Libc } {
+    let result = try {
+        let dir = directory(root.home, false)?
+        defer std.os.DirFd.close_quiet(move dir)
+        if identity(std.sys.stat_meta(dir.borrow().fstat()?)) != root.id || !marked(dir)? { return false }
+        if !create && entry(dir, "desktop")?.is_none() { return true }
+        let ui = descend(dir, "desktop", create)?
+        defer std.os.DirFd.close_quiet(move ui)
+        let st = ui.borrow().fstat()?
+        if !owned(st) || std.sys.stat_mode(st) & 0o022 != 0 { return false }
+        let _ = confirm(ui, "${root.home}/desktop", false)?
+        for file in ["drafts.json", ".drafts.lock.lock"] {
+            if entry(ui, file)? is .Some(raw) && !regular(raw, false) { return false }
+        }
+        true
+    }
+    match result { .Ok(ok) => ok, .Err(_) => false }
+}

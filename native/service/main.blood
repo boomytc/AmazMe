@@ -46,9 +46,10 @@ priv fn publish(path: str, ep: wire.Endpoint) needs { std.sys.Fs } fails { std.s
     staged.commit()?
 }
 
-priv fn serve(home: str, worker: str) -> u8
-    needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock,
+priv fn serve(root: wire.Instance, worker: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Clock,
         std.sys.Stdio, std.os.Libc } fails { std.sys.IoError, std.os.Errno, bsqlite.Error } {
+    let home = root.home
     if !private_dir(home) {
         std.sys.Stdio.eprintln("服务目录必须由当前用户独占，权限为 0700。")
         return 2
@@ -58,17 +59,13 @@ priv fn serve(home: str, worker: str) -> u8
         return 4
     }
     defer lock.release()
-    let dir = std.sys.Fs.lstat(home)?
-    // Darwin limits both the socket pathname and its private staging name.
-    let short = "/tmp/amazme-v1-${dir.dev}-${dir.inode}"
-    let use_short = home.len() > 80
-    let base = if use_short { short.clone() } else { home.clone() }
-    if use_short {
-        if !std.sys.Fs.exists(base)? { std.sys.Fs.create_dir_mode(base, 0o700)? }
-        if !private_dir(base) { return 2 }
-    }
+    let .Some(bound) = wire.instance(false, root.id) else { return 2 }
+    if bound.home != home { return 2 }
+    let base = std.path.parent(bound.socket) catch { std.NotFound {} => return 2 }
+    let use_short = base != home
+    if use_short && !wire.short_directory(bound) { return 2 }
     defer { if use_short { release_dir(base) } }
-    let socket = "$base/am.sock"
+    let socket = bound.socket
     // An unclean shutdown may leave our previous socket behind. Never unlink
     // a non-socket or a foreign socket, even if the name matches.
     if std.sys.Fs.exists(socket)? {
@@ -103,10 +100,15 @@ priv fn serve(home: str, worker: str) -> u8
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess,
         std.sys.SystemFs, std.sys.Clock.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Random.Live, std.os.Libc } {
-        let .Some(home) = std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME") else { return 2 }
         let args = std.os.args()
-        if !home.starts_with("/") || home == "/" || args.len() != 1 || !args[0].starts_with("/") { return 2 }
-        serve(home, args[0]) catch {
+        if args.len() != 1 || !args[0].starts_with("/") || std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME").is_none() { return 2 }
+        let id = std.sys.Env.var_strict("AMAZME_NATIVE_BINDING") catch { std.Malformed { .. } => return 2 }
+        let .Some(root) = wire.instance(id.is_none(), id ?? "") else {
+            std.sys.Stdio.eprintln("实例目录不安全、已有无关文件或绑定已改变。")
+            return 2
+        }
+        if !wire.desktop(root, false) { return 2 }
+        serve(root, args[0]) catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("原生服务启动或通信失败。请检查数据目录与权限。"); 6 }
             std.os.Errno { code } => { std.sys.Stdio.eprintln("系统调用失败 ($code)。"); 6 }
             _ => { std.sys.Stdio.eprintln("无法验证或提交本地事件，已停止派发。"); 5 }

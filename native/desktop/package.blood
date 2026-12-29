@@ -2,6 +2,7 @@ Package {
     name: "desktop"
     version: "0.1.0"
     entry: "desktop.main"
+    ffi: Ffi {}
     caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Scheduler, .Process]
     deps: [
         Dep { name: "boot", caps: [.Env, .Fs, .Net, .Clock, .Random, .Process] }

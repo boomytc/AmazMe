@@ -76,7 +76,7 @@ priv fn output(r: am.Reply) -> u8 needs { std.sys.Stdio } {
 }
 
 priv fn execute(args: [str]) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     if args.len() == 1 && (args[0] == "help" || args[0] == "--help") {
         std.sys.Stdio.eprintln(HELP)
         return 0
@@ -113,7 +113,7 @@ priv fn execute(args: [str]) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live,
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Unix.Live, std.os.Libc, std.sys.Net.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio, std.sys.SystemProcess } {
         let args = std.os.args()
         if !args.is_empty() && args[0] == "agent" { return assistant(args.view_of()[1..args.len()]) }

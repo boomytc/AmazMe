@@ -48,16 +48,7 @@ priv fn key(path: str) -> str {
 }
 
 priv fn checked_path(path: str) -> str fails { Fault } {
-    if !path.starts_with("/") || path.len() > 4096 || path.ends_with("/") || path.contains("//") || path.contains("\0") {
-        fail .Unsafe
-    }
-    for p in path.split("/") { if p == "." || p == ".." { fail .Unsafe } }
-    let normal = if path.starts_with("/tmp/") || path.starts_with("/var/") { "/private$path" } else { path.clone() }
-    let lower = "${key(normal)}/"
-    for name in ["/.config/pi/", "/library/application support/pi/", "/library/logs/pi/", "/library/caches/pi/",
-        "/applications/pi roam.app/", "/applications/pi roam dev.app/", "/library/keychains/"] {
-        if lower.contains(name) { fail .Unsafe }
-    }
+    let .Some(normal) = wire.data_path(path) else { fail .Unsafe }
     move normal
 }
 

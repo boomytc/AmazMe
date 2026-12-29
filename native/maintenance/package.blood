@@ -5,6 +5,7 @@ Package {
     caps: [.Env, .Fs, .Clock, .Stdio, .Random]
     ffi: Ffi { symbols: ["renameatx_np"] }
     deps: [
+        Dep { name: "wire" }
         Dep { name: "agent" }
         Dep { name: "am" }
         Dep { name: "journal", caps: [.Clock, .Fs, .Stdio] }

@@ -87,7 +87,7 @@ priv fn plain_message(s: Screen, text: str) -> Option<str> {
 }
 
 priv fn attach(mut s: Screen, cmd: Intent) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio }
     fails { std.sys.IoError }
 {
     let .Some(q) = attachment_query(s, cmd) else {

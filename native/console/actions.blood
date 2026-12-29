@@ -35,7 +35,7 @@ priv fn receive(mut s: Screen, id: str, reply: agent.Reply, force: bool) -> u8
 }
 
 priv fn show(mut s: Screen, id: str, force: bool) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
     fails { std.sys.IoError }
 {
     let after = if force || s.view.id != id { 0u64 } else { s.view.seq }
@@ -44,7 +44,7 @@ priv fn show(mut s: Screen, id: str, force: bool) -> u8
 }
 
 priv fn write(mut s: Screen, mut request: agent.Request) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
     fails { std.sys.IoError }
 {
     request.id = client.new_id()
@@ -74,7 +74,7 @@ priv fn write(mut s: Screen, mut request: agent.Request) -> u8
 }
 
 priv fn create(mut s: Screen, path: str, title: str) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
     fails { std.sys.IoError }
 {
     let target = if path.is_empty() { s.folder.clone() } else {
@@ -179,7 +179,7 @@ priv fn request(s: Screen, cmd: Intent) -> Option<agent.Request> {
 }
 
 priv fn query(s: Screen, cmd: Intent) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio }
     fails { std.sys.IoError }
 {
     let r = agent.Request { session: s.view.id.clone(), op: cmd.op.clone() }
@@ -218,7 +218,7 @@ priv fn query(s: Screen, cmd: Intent) -> u8
 }
 
 priv fn execute(mut s: Screen, cmd: Intent) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
     fails { std.sys.IoError }
 {
     if cmd.op == "attachments" { put(staged_preview(s.attached))?; return 0 }

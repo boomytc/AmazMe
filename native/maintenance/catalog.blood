@@ -96,7 +96,7 @@ priv struct Destination {
 }
 
 priv fn destination(path: str, source: std.os.DirFd) -> Destination
-    needs { std.os.Libc } fails { std.os.Errno, Fault }
+    needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, Fault }
 {
     let target = checked_path(path)?
     let parent = std.path.parent(target) catch { std.NotFound {} => fail .Unsafe }
@@ -117,8 +117,7 @@ priv fn destination(path: str, source: std.os.DirFd) -> Destination
         let st = std.sys.stat_meta(info)
         let anchor = identity(st)
         if anchor == root || st.file_id().is_none() || entry(dir, MARKER)?.is_some() { fail .Unsafe }
-        // A user-controlled ancestor cannot be replaced by another account.
-        if st.mode & 0o022 != 0 && st.mode & 0o1000 == 0 { fail .Unsafe }
+        if !wire.safe_ancestor(dir, prefix) { fail .Unsafe }
         let _ = d.ids.insert(anchor.clone())
         let _ = d.paths.insert(key(prefix))
         d.anchor = move anchor

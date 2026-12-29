@@ -1,0 +1,16 @@
+namespace wire
+
+test "profile keys and reserved names are independent of the shell and the current HOME" {
+    assert valid_key("dev") && valid_key("Demo_2-a")
+    assert !valid_key("") && !valid_key("_first") && !valid_key("-flag") && !valid_key("x/y")
+    assert !valid_key("1234567890123456789012345678901234567890123456789")
+    for path in ["/", "relative", "/a//b", "/a/../b", "/a/./b", "/alias/", "/a/\0",
+        "/home/test/.config/Pi/custom", "/home/test/Library/Application Support/PI",
+        "/home/test/Library/Logs/pi/nested", "/home/test/Library/Caches/Pi/temp",
+        "/Applications/Pi Roam.app/Contents/native", "/x/.pi", "/x/Library/Keychains"] {
+        assert data_path(path).is_none()
+    }
+    assert data_path("/tmp/实例 1") == .Some("/private/tmp/实例 1")
+    assert data_path("/var/tmp/实例 2") == .Some("/private/var/tmp/实例 2")
+    assert data_path("/home/Library/Application Support/Piano/test").is_some()
+}

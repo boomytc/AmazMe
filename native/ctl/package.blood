@@ -2,6 +2,7 @@ Package {
     name: "ctl"
     version: "0.1.0"
     entry: "ctl.main"
+    ffi: Ffi {}
     caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Process]
     deps: [
         Dep { name: "boot", caps: [.Env, .Fs, .Net, .Clock, .Random, .Process] }

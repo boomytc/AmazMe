@@ -1,11 +1,11 @@
 namespace boot
 
-priv fn launch(home: str) needs { std.sys.Process } fails { std.sys.IoError, std.NotFound } {
+priv fn launch(home: str, id: str) needs { std.sys.Process } fails { std.sys.IoError, std.NotFound } {
     let bin = std.path.parent(std.sys.Process.self_path()?)?
     let cmd = std.sys.command("$bin/service")
     cmd.cwd = home.clone()
     cmd.args = ["$bin/scan"]
-    cmd.env = .Some(["AMAZME_NATIVE_HOME=$home"])
+    cmd.env = .Some(["AMAZME_NATIVE_HOME=$home", "AMAZME_NATIVE_BINDING=$id"])
     // No terminal, pipes, session or process group shared with the window.
     let opts = std.sys.SpawnOptions.piped()
     opts.stdin = .Null
@@ -23,35 +23,16 @@ priv fn launch(home: str) needs { std.sys.Process } fails { std.sys.IoError, std
     }
 }
 
-priv fn initialize(home: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists(home)? {
-        let parent = std.path.parent(home) catch { std.NotFound {} => return false }
-        std.sys.Fs.make_dir_all(parent)?
-        std.sys.Fs.create_dir_mode(home, 0o700) catch {
-            std.sys.IoError { kind: .Exists, .. } => if !std.sys.Fs.exists(home)? { return false }
-            e => fail e
-        }
-    }
-    let dir = std.sys.Fs.lstat(home)?
-    if !(dir.kind is .Dir) || dir.mode & 0o077 != 0 { return false }
-    let marker = "$home/.amazme-native-v1"
-    if !std.sys.Fs.exists(marker)? {
-        if !std.sys.Fs.list(home)?.is_empty() && !std.sys.Fs.exists(marker)? { return false }
-        std.sys.Fs.write_atomic(marker, [])?
-    }
-    std.sys.Fs.lstat(marker)?.kind is .File
-}
-
 pub fn start() -> am.Reply
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Process } {
     let status = am.Request { op: "status" }
     let old = client.call(status)
     if old.status != "offline" { return old }
-    let .Some(home) = client.profile() else { return old }
-    if !(initialize(home) ?? false) {
-        return am.Reply { status: "error", message: "请使用独立的私有数据目录。" }
+    let .Some(target) = client.startup_target() else {
+        return am.Reply { status: "error", message: "实例路径或权限不安全。请使用当前用户的空目录，权限为 0700。" }
     }
-    launch(home) catch {
+    let (home, id) = move target
+    launch(home, id) catch {
         std.sys.IoError { .. } | std.NotFound {} => return am.Reply { status: "error", message: "无法启动本地服务，请检查原生产物和目录权限。" }
     }
     // Two racing clients can launch. Only the process with the kernel lock

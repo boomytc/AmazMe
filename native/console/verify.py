@@ -23,14 +23,17 @@ repo = base / "示例 project"
 home.mkdir(mode=0o700)
 repo.mkdir()
 env = {"HOME": str(home), "AMAZME_NATIVE_HOME": str(home)}
-endpoint = dict(v=1, pid=os.getpid(), socket=str(home / "console.sock"), token="x" * 64)
+endpoint = dict(v=1, pid=os.getpid(), socket=str(home / "am.sock"), token="x" * 64)
+(home / ".amazme-native-v1").touch(mode=0o600)
 (home / "endpoint.json").write_text(json.dumps(endpoint))
+(home / "endpoint.json").chmod(0o600)
 requests = []
 sessions = {}
 events = {}
 failures = []
 listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 listener.bind(endpoint["socket"])
+Path(endpoint["socket"]).chmod(0o600)
 listener.listen(8)
 
 

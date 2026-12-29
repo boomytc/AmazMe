@@ -125,7 +125,7 @@ priv enum Response {
 }
 
 priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Process } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Process } {
     loop {
         let q = queries.recv() catch { std.sync.ChannelClosed {} => return }
         let result = match q {
@@ -193,7 +193,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
 }
 
 priv fn live(mut s: State, file: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Process, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Process, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let requests = std.sync.Channel.new<Query>(1)
     let responses = std.sync.Channel.new<Response>(1)
     let writes = std.sync.Channel.new<KeyWrite>(1)
@@ -218,7 +218,7 @@ priv fn live(mut s: State, file: str) -> u8
 
 /// Snapshot is read-only. It never restores or submits a pending command.
 priv fn snapshot(mut s: State, file: str) -> u8
-    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock } {
     let rev = s.revision
     if s.book.chat {
         let config = agent.Request { op: "config" }
@@ -248,7 +248,7 @@ priv fn snapshot(mut s: State, file: str) -> u8
 }
 
 priv fn launch(opts: Options, file: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
     let s = new_state(move book)
     s.width = opts.width.to_f32()
@@ -266,12 +266,11 @@ priv fn launch(opts: Options, file: str) -> u8
 
 pub fn main() -> u8 {
     provide { std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live,
-        std.sys.Unix.Live, std.sys.Net.Live, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
+        std.sys.Unix.Live, std.os.Libc, std.sys.Net.Live, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let .Some(opts) = options(std.os.args().view_of()) else {
             std.sys.Stdio.eprintln("用法：desktop [--check] [--folder 目录绝对路径 | --session 会话号] [--snap 文件] [--dark] [--width 宽] [--height 高]")
             return 2
         }
-        let .Some(root) = client.profile() else { std.sys.Stdio.eprintln("请从 AmazMe 启动工作台。"); return 2 }
         if opts.snap.is_empty() {
             let started = boot.start()
             if started.status != "ok" {
@@ -279,10 +278,13 @@ pub fn main() -> u8 {
                 if started.status != "offline" { return 2 }
             }
         }
+        let .Some(root) = client.profile(opts.snap.is_empty()) else {
+            std.sys.Stdio.eprintln("无法打开受保护的实例或草稿目录。")
+            return 2
+        }
         let dir = std.path.join(root, "desktop")
         let file = std.path.join(dir, "drafts.json")
         if !opts.snap.is_empty() { return launch(opts, file) }
-        std.sys.Fs.make_dir_all(dir) catch { _ => { std.sys.Stdio.eprintln("无法创建草稿目录。"); return 2 } }
         let lock = std.sys.Fs.try_lock_path(std.path.join(dir, "drafts.lock")) catch { _ => {
             std.sys.Stdio.eprintln("无法取得草稿写入锁。"); return 2
         } }

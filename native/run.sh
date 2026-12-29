@@ -81,32 +81,6 @@ fresh() {
     [[ -z "$changed" ]]
 }
 
-instance() {
-    local key="${AMAZME_NATIVE_INSTANCE:-dev}" data marker
-    [[ "$key" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$ ]] || fail 'invalid instance name'
-    data="${AMAZME_NATIVE_HOME:-$HOME/Library/Application Support/AmazMe/native/v1/$key}"
-    [[ "$data" == /* && "$data" != / && ! -L "$data" ]] || fail 'use an absolute private data directory'
-    case "$data/" in
-        "$HOME/.config/pi/"*|"$HOME/Library/Application Support/Pi/"*|"$HOME/Library/Caches/Pi/"*|"$HOME/Library/Logs/Pi/"*)
-            fail 'refusing a Pi directory' ;;
-    esac
-    if [[ "$action" == start || "$action" == dev || "$action" == agent || "$action" == chat ]]; then
-        mkdir -p "$data"
-    elif [[ ! -d "$data" ]]; then
-        echo 'AmazMe: native service is offline' >&2
-        exit 3
-    fi
-    data="$(cd "$data" && pwd -P)"
-    [[ "$data" != / && -O "$data" && "$(stat -f '%Lp' "$data")" == 700 ]] || fail 'profile must belong to you and have mode 0700'
-    marker="$data/.amazme-native-v1"
-    if [[ ! -f "$marker" || -L "$marker" ]]; then
-        [[ "$action" == start || "$action" == dev || "$action" == agent || "$action" == chat ]] || fail 'unrecognized instance'
-        [[ -z "$(find "$data" -mindepth 1 -maxdepth 1 -print -quit)" || ( -f "$marker" && ! -L "$marker" ) ]] || fail 'choose an empty private directory for a new instance'
-        (set -C; : > "$marker") 2>/dev/null || [[ -f "$marker" && ! -L "$marker" ]] || fail 'cannot initialize profile'
-    fi
-    export AMAZME_NATIVE_HOME="$data"
-}
-
 action="${1:-dev}"
 if (( $# )); then shift; fi
 case "$action" in
@@ -130,6 +104,7 @@ case "$action" in
             if [[ "$action" == build ]]; then "$here/mac/bundle.sh" "$bin"; fi
             if [[ "$action" == test ]]; then
                 /usr/bin/python3 -B qa/service_test.py "$bin"
+                /usr/bin/python3 -B qa/profile_test.py "$bin"
                 /usr/bin/python3 -B qa/browse_test.py "$bin"
                 /usr/bin/python3 -B qa/timeline_test.py "$bin"
                 /usr/bin/python3 -B qa/resources_test.py "$bin"
@@ -150,7 +125,6 @@ case "$action" in
             *) fail 'check maintenance arguments with ./start.sh help' ;;
         esac
         if ! fresh; then (prepare; build_all) >&2; fi
-        if [[ "$action" == doctor || "$action" == backup ]]; then instance; fi
         exec "$bin/maintenance" "$action" "$@"
         ;;
     auth)
@@ -174,7 +148,6 @@ case "$action" in
         if [[ "$action" == ctl && "${1:-help}" == help ]]; then exec "$bin/ctl" help; fi
         if [[ "$action" == agent && "${1:-help}" == help ]]; then exec "$bin/ctl" agent help; fi
         if [[ "$action" == chat && ( "${1:-}" == -h || "${1:-}" == --help ) ]]; then exec "$bin/console" --help; fi
-        instance
         case "$action" in
             start) exec "$bin/ctl" start ;;
             agent|chat)

@@ -145,8 +145,8 @@ priv fn run(action: str, args: [str]) -> Report
 {
     let now = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
     if action == "doctor" || action == "backup" {
-        let .Some(path) = std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME") else { fail .Unsafe }
-        return profile(action, checked_path(path)?, if action == "backup" { args[1].clone() } else { "" }, now)?
+        let .Some(root) = wire.instance() else { fail .Unsafe }
+        return profile(action, root.home, if action == "backup" { args[1].clone() } else { "" }, now)?
     }
     archive(action, checked_path(args[1])?, if action == "restore" { args[2].clone() } else { "" }, now)?
 }

@@ -255,7 +255,7 @@ priv fn print_agent(r: agent.Reply) -> u8 needs { std.sys.Stdio } {
 }
 
 priv fn assistant(args: [str]) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
     if args.len == 1 && (args[0] == "help" || args[0] == "--help") {
         std.sys.Stdio.eprintln(AGENT_HELP)
         return 0

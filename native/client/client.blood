@@ -62,14 +62,15 @@ priv fn stopped(home: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
 }
 
 pub fn call(req: am.Request) -> am.Reply
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
-    let .Some(home) = profile() else { return offline() }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock } {
+    let .Some(root) = wire.instance() else { return offline() }
+    let home = root.home
     let data = std.sys.Fs.read_regular_bounded_nofollow("$home/endpoint.json", 4096) catch { std.sys.IoError { .. } => return offline() }
     let ep = std.json.decode_bytes<wire.Endpoint>(data.view_of()) catch { std.json.Bad { .. } => return offline() }
     if ep.v != am.PROTOCOL {
         return am.Reply { status: "version", message: "本地协议版本不一致，请重启 AmazMe 原生服务。" }
     }
-    if ep.token.len() != 64 || !ep.socket.starts_with("/") { return offline() }
+    if ep.token.len() != 64 || !wire.valid_socket(root, ep.socket) { return offline() }
     let fd = std.sys.Unix.connect(ep.socket) catch { std.sys.IoError { .. } => return offline() }
     defer std.sys.Net.close_quiet(move fd)
     let peer = std.sys.Unix.peer(fd) catch { std.sys.IoError { .. } => return offline() }
@@ -89,24 +90,23 @@ pub fn call(req: am.Request) -> am.Reply
 }
 
 pub fn ask(req: agent.Request) -> agent.Reply
-    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock } {
     let r = call(am.Request { op: "agent", flow: .Some(req.clone()) })
     if r.flow is .Some(answer) { return answer.clone() }
     agent.Reply { status: r.status.clone(), message: r.message.clone() }
 }
 
-/// Finder starts the application without a shell or development variables.
-pub fn profile() -> Option<str> needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME") is .Some(custom) {
-        if !custom.starts_with("/") || custom == "/" { return .None }
-        return .Some(custom.clone())
-    }
-    let .Some(base) = std.sys.Env.var_non_empty("HOME") else { return .None }
-    if !base.starts_with("/") { return .None }
-    let key = std.sys.Env.var_non_empty("AMAZME_NATIVE_INSTANCE") ?? "dev"
-    if key.is_empty() || key.len() > 48 { return .None }
-    for b in std.bytes.of_str(key) {
-        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return .None }
-    }
-    .Some("$base/Library/Application Support/AmazMe/native/v1/$key")
+/// Only the explicit launcher may initialize a new private instance.
+pub fn startup_target() -> Option<(str, str)> needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let .Some(root) = wire.instance(true) else { return .None }
+    if !wire.desktop(root, false) { return .None }
+    .Some((root.home.clone(), root.id.clone()))
+}
+
+/// Finder and terminal launches share the same protected profile. A
+/// snapshot may inspect existing drafts but must never create a directory.
+pub fn profile(create_desktop: bool = false) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let .Some(root) = wire.instance() else { return .None }
+    if !wire.desktop(root, create_desktop) { return .None }
+    .Some(root.home.clone())
 }

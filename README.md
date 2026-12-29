@@ -48,7 +48,7 @@ open native/build/AmazMe.app
 | 管理后台 | `./start.sh start`、`./start.sh status`、`./start.sh stop` |
 | 备份和恢复 | 先停止服务，使用 `doctor`、`backup`、`verify` 和 `restore`。[操作方法与备份范围](native/maintenance/README.md) |
 
-默认实例位于 `~/Library/Application Support/AmazMe/native/v1/dev`。用 `AMAZME_NATIVE_INSTANCE` 选择实例，或用 `AMAZME_NATIVE_HOME` 指定权限为 0700 的独立空目录。旧版会话、插件和 Pi 服务不参与运行。
+默认实例位于 `~/Library/Application Support/AmazMe/native/v1/dev`。用 `AMAZME_NATIVE_INSTANCE` 选择实例，或用 `AMAZME_NATIVE_HOME` 指定绝对路径。新实例可以使用尚未创建的路径，或当前用户拥有、权限为 0700 的空目录。双击应用、命令行和维护工具都会检查路径拼写、权限和目录身份，拒绝符号链接、其他用户可写的父目录和 Pi 专属路径。仅查询状态不会创建目录。旧版会话、插件和 Pi 服务不参与运行。
 
 `./start.sh status` 显示正在执行的目录检查和编程助手工作进程。挂起任务、等待批准和等待回答的会话不占用工作进程。在桌面按 ⌘⇧A 查看等待你操作的会话。
 

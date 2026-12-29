@@ -47,6 +47,7 @@ class PauseLab(Lab):
         if self.proc is None:
             if not (self.source / ".offline-pause").is_file():
                 raise ValueError("Expected the fixture built by pause_test.py build")
+            (self.home / ".amazme-native-v1").touch(mode=0o600, exist_ok=False)
             subprocess.run([self.source / "pauseseed", self.home, self.folder], check=True, cwd=self.root,
                            env=self.env, timeout=10)
             exe = self.bin / "executor"
