@@ -58,8 +58,11 @@ pub struct RedeemInput {
     pub csrf: str = ""
 }
 
-/// Atomic single-use pairing code redemption: rejects expired or replayed codes.
+/// Atomic single-use pairing code redemption: rejects expired, replayed, or malformed credentials.
 pub fn redeem_pairing(mut store: AuthStore, input: RedeemInput, now_ms: u64) -> Option<DeviceSession> {
+    if input.code.is_empty() || input.device_id.is_empty() || input.token.is_empty() || input.csrf.is_empty() {
+        return .None
+    }
     for i in 0..store.tickets.len() {
         if store.tickets[i].code != input.code { continue }
         if store.tickets[i].consumed || now_ms > store.tickets[i].expires_at { return .None }
@@ -86,14 +89,45 @@ pub fn authenticate(store: AuthStore, token: str, now_ms: u64) -> Option<DeviceS
     .None
 }
 
+priv fn valid_port(port: str) -> bool {
+    if port.is_empty() || port.len() > 5 { return false }
+    let n = std.num.parse_u64(port) catch { std.Malformed { .. } | std.Overflow {} => return false }
+    n >= 1 && n <= 65535
+}
+
+priv fn valid_hostname(host: str) -> bool {
+    if host.is_empty() || host.len() > 253 || host.starts_with(".") || host.ends_with(".") || host.contains("..") {
+        return false
+    }
+    for b in std.bytes.of_str(host) {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '.' {
+            continue
+        }
+        return false
+    }
+    true
+}
+
+/// Strictly parse and allowlist HTTP Origin headers (scheme + host + optional port only).
+/// Rejects userinfo (`@`), path (`/`), query (`?`), fragment (`#`), and non-allowlisted hosts.
 pub fn allowed_origin(origin: str, lan_origin: str) -> bool {
     if origin.is_empty() { return true }
-    if origin.starts_with("http://127.0.0.1:") || origin == "http://127.0.0.1" ||
-        origin.starts_with("http://localhost:") || origin == "http://localhost" ||
-        origin.starts_with("https://127.0.0.1:") || origin.starts_with("https://localhost:") {
-        return true
+    let https = origin.starts_with("https://")
+    let http = origin.starts_with("http://")
+    if !https && !http { return false }
+    let authority = if https { origin[8..origin.len()] } else { origin[7..origin.len()] }
+    if authority.is_empty() { return false }
+    for b in std.bytes.of_str(authority) {
+        if b <= 32 || b == 127 || b == '/' || b == '?' || b == '#' || b == '@' || b == '\\' { return false }
     }
-    if origin.starts_with("https://") && origin.ends_with(".ts.net") { return true }
+    let colon = authority.find(":") catch { std.NotFound {} => authority.len() }
+    let host = authority[0..colon]
+    if colon < authority.len() {
+        let port = authority[colon + 1..authority.len()]
+        if !valid_port(port) { return false }
+    }
+    if host == "127.0.0.1" || host == "localhost" { return true }
+    if https && host.ends_with(".ts.net") && host.len() > 7 && valid_hostname(host) { return true }
     if !lan_origin.is_empty() && origin == lan_origin { return true }
     false
 }

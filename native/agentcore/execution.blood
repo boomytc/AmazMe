@@ -18,7 +18,8 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
     let w = agent.Work {
         session: s.view.id.clone(), run: s.view.run.clone(), branch: s.view.branch.clone()
         folder: s.view.folder.clone(), root: s.view.root.clone(), attempt: s.attempt
-        kind: s.next.clone(), model: s.view.model.clone(), goal: s.view.goal.clone()
+        kind: s.next.clone(), model: s.view.model.clone(), provider: s.view.provider.clone()
+        thinking: s.view.thinking.clone(), fast_mode: s.view.fast_mode, goal: s.view.goal.clone()
         readonly: s.view.readonly, review: s.view.review
     }
     w.checkout = s.author.clone()
@@ -193,6 +194,29 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
             remember_result(mut s, result, r.seal)
         }
         report_tool(mut s, mut out, result)
+        advance(mut s, mut out, false)
+    }
+    checkpoint(mut s)
+    true
+}
+
+/// Runtime M9 policy auto-approval transition for a freshly prepared write/command call.
+pub fn auto_approve_pending(mut s: State, reason: str) -> bool {
+    if s.view.phase != "approval" || s.view.pending.is_none() { return false }
+    queue(mut s, "tool")
+    s.view.detail = reason.clone()
+    checkpoint(mut s)
+    true
+}
+
+/// Runtime M9 policy denial transition for a prepared write/command call.
+pub fn deny_pending_by_policy(mut s: State, reason: str, mut out: Vec<agent.Message>) -> bool {
+    if s.view.phase != "approval" || s.view.pending.is_none() { return false }
+    s.view.pending = .None
+    if s.revision || s.transfer.is_some() || s.undo != 0 {
+        end(mut s, mut out, "stopped", reason)
+    } else {
+        report_tool(mut s, mut out, "Policy denied this request: $reason")
         advance(mut s, mut out, false)
     }
     checkpoint(mut s)

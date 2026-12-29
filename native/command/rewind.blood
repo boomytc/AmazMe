@@ -1,12 +1,36 @@
 namespace command
 
+priv fn valid_rewind_ref(ref_name: str) -> bool {
+    if !ref_name.starts_with("refs/amazme-rewind/") || ref_name.len() > 200 || ref_name.contains("..") {
+        return false
+    }
+    for b in std.bytes.of_str(ref_name) {
+        if b <= 32 || b == 127 || b == '~' || b == '^' || b == ':' || b == '?' || b == '*' || b == '[' || b == '\\' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn valid_sha1_hex(s: str) -> bool {
+    if s.len() != 40 { return false }
+    for b in std.bytes.of_str(s) {
+        if (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') { continue }
+        return false
+    }
+    true
+}
+
 /// Zero-pollution Git checkpoint snapshot using a private temporary GIT_INDEX_FILE
 /// and `git write-tree` stored under `refs/amazme-rewind/<sid>/<turn>`.
 /// Never modifies the user's `.git/index`, working tree, commits, or stash.
 pub fn capture_rewind_tree(repo: str, tmp_index: str, ref_name: str) -> Option<str>
-    needs { std.sys.Process }
+    needs { std.sys.Process, std.sys.Fs }
 {
-    if repo.is_empty() || tmp_index.is_empty() || !ref_name.starts_with("refs/amazme-rewind/") { return .None }
+    if repo.is_empty() || tmp_index.is_empty() || !valid_rewind_ref(ref_name) { return .None }
+    // Ensure a fresh private temporary index so stale entries from earlier captures cannot leak.
+    let _ = try { std.sys.Fs.remove(tmp_index)?; true } catch { std.sys.IoError { .. } => false }
+    defer { let _ = try { std.sys.Fs.remove(tmp_index)?; true } catch { std.sys.IoError { .. } => false } }
     let env_vars: Vec<str> = [
         "GIT_INDEX_FILE=$tmp_index"
         "GIT_TERMINAL_PROMPT=0"
@@ -27,12 +51,12 @@ pub fn capture_rewind_tree(repo: str, tmp_index: str, ref_name: str) -> Option<s
     let r2 = std.sys.Process.run_status(wt) catch { std.sys.IoError { .. } => return .None }
     if r2.timed_out || !(r2.status is .Code { code: 0 }) { return .None }
     let tree = r2.stdout.trim()
-    if tree.len() != 40 { return .None }
+    if !valid_sha1_hex(tree) { return .None }
 
     let upd = std.sys.command("/usr/bin/git")
     upd.cwd = repo.clone()
     upd.env = .Some(env_vars)
-    upd.args = ["update-ref", ref_name.clone(), tree.clone()]
+    upd.args = ["update-ref", "--", ref_name.clone(), tree.clone()]
     let r3 = std.sys.Process.run_status(upd) catch { std.sys.IoError { .. } => return .None }
     if r3.timed_out || !(r3.status is .Code { code: 0 }) { return .None }
     .Some(tree.clone())
@@ -41,11 +65,11 @@ pub fn capture_rewind_tree(repo: str, tmp_index: str, ref_name: str) -> Option<s
 pub fn rewind_tree_diff(repo: str, from_tree: str, to_tree: str) -> Option<str>
     needs { std.sys.Process }
 {
-    if from_tree.len() != 40 || to_tree.len() != 40 { return .None }
+    if !valid_sha1_hex(from_tree) || !valid_sha1_hex(to_tree) { return .None }
     let cmd = std.sys.command("/usr/bin/git")
     cmd.cwd = repo.clone()
     cmd.env = .Some(["GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
-    cmd.args = ["diff-tree", "-p", "--no-renames", from_tree.clone(), to_tree.clone()]
+    cmd.args = ["diff-tree", "-p", "--no-renames", from_tree.clone(), to_tree.clone(), "--"]
     let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
     if r.timed_out || !(r.status is .Code { code: 0 }) { return .None }
     .Some(r.stdout.clone())

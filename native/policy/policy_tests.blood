@@ -52,27 +52,49 @@ test "four-mode policy matrix enforces roots, symlinks, high-risk commands, netw
     let approved_merge = iso.clone()
     approved_merge.main_merge_approved = true
     assert evaluate(approved_merge, merge_act, 100).decision == "allow"
+    // Command allowlist enforced in isolated_auto as well
+    let iso_allow = PolicyGrant { mode: "isolated_auto", allowed_roots: ["/proj"], command_allow: ["blood test"], isolated_worktree: true }
+    assert evaluate(iso_allow, safe_cmd, 100).decision == "allow"
+    assert evaluate(iso_allow, Action { kind: "command", resolved_path: "/proj", command: "python3 a.py", in_isolated_worktree: true }, 100).decision == "require_approval"
+    // Traversal, empty path, revoked readonly, and network command under network_allowed=false
+    assert evaluate(wa, Action { kind: "write", resolved_path: "/proj/sub/../../etc/passwd" }, 100).decision == "deny"
+    assert evaluate(wa, Action { kind: "write", resolved_path: "" }, 100).decision == "deny"
+    assert evaluate(PolicyGrant { mode: "readonly", revoked: true, allowed_roots: ["/proj"] }, base_write, 100).decision == "deny"
+    assert evaluate(wa, Action { kind: "command", resolved_path: "/proj", command: "curl https://example.com" }, 100).decision == "deny"
 }
 
 test "monotonic narrowing refuses every form of privilege escalation" {
     let parent = PolicyGrant {
-        mode: "workspace_auto", allowed_roots: ["/proj"], network_allowed: false
-        max_cost_micros: 5000, max_rounds: 12, expires_at: 9000, main_merge_approved: true
+        mode: "workspace_auto", allowed_roots: ["/proj"], command_allow: ["blood test"], network_allowed: false
+        max_cost_micros: 5000, used_cost_micros: 4000, max_rounds: 12, used_rounds: 2, expires_at: 9000, main_merge_approved: true
     }
-    // Valid narrowed child (readonly + subdir + tighter budget)
+    // Valid narrowed child (readonly + subdir + tighter remaining budget)
     let ok = narrow_grant(parent, PolicyGrant {
         mode: "readonly", allowed_roots: ["/proj/sub"], max_cost_micros: 1000, max_rounds: 4, expires_at: 5000
     })
-    assert ok is .Some(child) && child.mode == "readonly" && !child.main_merge_approved && child.max_cost_micros == 1000
+    assert ok is .Some(child) && child.mode == "readonly" && !child.main_merge_approved && child.max_cost_micros == 1000 && child.command_allow == ["blood test"]
 
-    // Mode escalation refused
-    assert narrow_grant(parent, PolicyGrant { mode: "isolated_auto", allowed_roots: ["/proj"] }).is_none()
+    // workspace_auto -> isolated_auto IS monotonic narrowing (restricts auto writes to isolated worktree)
+    assert narrow_grant(parent, PolicyGrant { mode: "isolated_auto", allowed_roots: ["/proj"] }).is_some()
+
+    // isolated_auto -> workspace_auto IS escalation (refused!)
+    let iso_parent = PolicyGrant { mode: "isolated_auto", allowed_roots: ["/proj"], isolated_worktree: true }
+    assert narrow_grant(iso_parent, PolicyGrant { mode: "workspace_auto", allowed_roots: ["/proj"] }).is_none()
+
+    // ask_each -> isolated_auto or workspace_auto IS escalation (refused!)
+    let ask_parent = PolicyGrant { mode: "ask_each", allowed_roots: ["/proj"] }
+    assert narrow_grant(ask_parent, PolicyGrant { mode: "isolated_auto", allowed_roots: ["/proj"] }).is_none()
+    assert narrow_grant(ask_parent, PolicyGrant { mode: "workspace_auto", allowed_roots: ["/proj"] }).is_none()
+
+    // Command allowlist widening refused
+    assert narrow_grant(parent, PolicyGrant { mode: "isolated_auto", allowed_roots: ["/proj"], command_allow: ["python3"] }).is_none()
     // Network escalation refused
     assert narrow_grant(parent, PolicyGrant { mode: "workspace_auto", allowed_roots: ["/proj"], network_allowed: true }).is_none()
-    // Root escape refused
+    // Root escape & traversal refused
     assert narrow_grant(parent, PolicyGrant { mode: "readonly", allowed_roots: ["/other"] }).is_none()
-    // Budget escalation refused
-    assert narrow_grant(parent, PolicyGrant { mode: "readonly", allowed_roots: ["/proj"], max_cost_micros: 9000 }).is_none()
+    assert narrow_grant(parent, PolicyGrant { mode: "readonly", allowed_roots: ["/proj/../other"] }).is_none()
+    // Remaining budget escalation refused (parent has only 1000 micros remaining!)
+    assert narrow_grant(parent, PolicyGrant { mode: "readonly", allowed_roots: ["/proj"], max_cost_micros: 2000 }).is_none()
 }
 
 test "automation shield revokes cleanly without resurrection and enforces human takeover" {

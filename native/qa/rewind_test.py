@@ -73,6 +73,14 @@ def check(bindir):
         r = lab.ask("agent", flow=dict(op="save_checkpoint", id="cp1", session="rw1", text=json.dumps(cp)))["flow"]
         assert r["status"] == "ok" and r["content"] == "refs/amazme-rewind/rw1/1", r
 
+        # Invalid ref_name outside refs/amazme-rewind/ is rejected!
+        bad_cp = dict(cp, ref_name="refs/heads/main")
+        assert lab.ask("agent", flow=dict(op="save_checkpoint", id="cp-bad", session="rw1", text=json.dumps(bad_cp)))["flow"]["status"] == "invalid"
+
+        # Execute op=rewind against saved checkpoint -> updates backup_tree cleanly!
+        rw_res = lab.ask("agent", flow=dict(op="rewind", id="rw-exec1", session="rw1", at=1, expected=end_tree))["flow"]
+        assert rw_res["status"] == "ok" and end_tree in rw_res["content"], rw_res
+
         # Cross-session search refused before reference is granted.
         denied = lab.ask("agent", flow=dict(op="session_search", session="rw1", expected="ref-src", text="连接池"))["flow"]
         assert denied["status"] == "denied", denied

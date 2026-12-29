@@ -25,6 +25,16 @@ def check(bindir):
         }
         r = lab.ask("agent", flow=dict(op="swarm_create", id="sc1", session="sw-main", text=json.dumps(run)))["flow"]
         assert r["status"] == "ok", r
+        # Idempotent replay returns identical receipt; cross-session overwrite with same swarm_id is blocked!
+        assert lab.ask("agent", flow=dict(op="swarm_create", id="sc1", session="sw-main", text=json.dumps(run)))["flow"] == r
+        assert lab.ask("agent", flow=dict(op="create", id="c2", session="sw-other", folder=str(lab.folder), title="另一会话"))["flow"]["status"] == "ok"
+        hijack = lab.ask("agent", flow=dict(op="swarm_create", id="sc-hijack", session="sw-other", text=json.dumps(run)))["flow"]
+        assert hijack["status"] == "conflict", hijack
+        # Spoofed post from non-member is denied!
+        spoof = lab.ask("agent", flow=dict(op="swarm_post", id="sp-bad", session="sw-main", text=json.dumps({
+            "swarm_id": "sw-alpha", "sender": "impostor", "channel": "@all", "body": "forged"
+        })))["flow"]
+        assert spoof["status"] == "denied", spoof
 
         # Post 25 board entries to verify 20-item cursor pagination!
         for i in range(25):

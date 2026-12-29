@@ -24,6 +24,16 @@ test "gateway enforces loopback-only bind, single-use pairing anti-replay, CSRF/
 
     // Evil Origin & bad CSRF rejected even for approve_and_send device!
     assert authorize_mutation(store, MutationAuth { token: rw.token.clone(), csrf: rw.csrf.clone(), origin: "https://evil.example.com", op: "approve" }, 6000) == "403_origin"
+    assert !allowed_origin("https://evil.com/.ts.net", "https://mac.local:8443")
+    assert !allowed_origin("https://evil.com?.ts.net", "https://mac.local:8443")
+    assert !allowed_origin("http://127.0.0.1:80@evil.com", "https://mac.local:8443")
+    assert !allowed_origin("http://localhost:evil", "https://mac.local:8443")
+    assert !allowed_origin("https://.ts.net", "")
+    assert allowed_origin("https://my-mac.ts.net", "")
+    assert allowed_origin("http://127.0.0.1:8080", "")
+    // Empty token/csrf in redeem_pairing must be rejected
+    assert issue_pairing(mut store, "CODE-EMPT", "readonly", "Empty", 1000)
+    assert redeem_pairing(mut store, RedeemInput { code: "CODE-EMPT", device_id: "d-e", token: "", csrf: "c" }, 2000).is_none()
     assert authorize_mutation(store, MutationAuth { token: rw.token.clone(), csrf: "wrong-csrf", origin: "https://my-mac.ts.net", op: "approve" }, 6000) == "403_csrf"
     assert authorize_mutation(store, MutationAuth { token: rw.token.clone(), csrf: rw.csrf.clone(), origin: "https://my-mac.ts.net", op: "approve" }, 6000) == "ok"
     assert authorize_mutation(store, MutationAuth { token: rw.token.clone(), csrf: rw.csrf.clone(), origin: "https://mac.local:8443", op: "send" }, 6000) == "ok"

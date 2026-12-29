@@ -44,6 +44,22 @@ class Provider(tls.Handler):
             return
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.records.append(body)
+        if getattr(self.server, "policy_file", None):
+            target = self.server.policy_file
+            has_tool = any(m.get("role") == "tool" for m in body["messages"])
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if not has_tool:
+                self.wfile.write(calls(("w1", "write", {"path": target, "content": "auto-written\n"})))
+                finish = "tool_calls"
+            else:
+                self.wfile.write(tls.delta("POLICY_DONE"))
+                finish = "stop"
+            self.wfile.write(tls.frame({"choices": [{"delta": {}, "finish_reason": finish}],
+                                        "usage": {"prompt_tokens": 50, "completion_tokens": 4}}))
+            self.wfile.write(b"data: [DONE]\r\n\r\n")
+            return
         turn = len(self.server.records)
         if turn > 3:
             self.send_error(409)
@@ -114,6 +130,10 @@ def scenario(lab, server):
     assert v["phase"] == "done" and v["turn"] == 3 and not v["preview"]
     assert v["steps_run"] == "r" and v["steps"] == DONE and v["evidence"] == ["file"]
     assert v["usage_known"] and (v["input"], v["output"], v["used"], v["reserved"]) == (306, 15, 321, 0)
+    # Verify M8 usage_ledger is populated live by service/agentdb!
+    ud = lab.ask("agent", flow=dict(op="usage_detail", session="s"))["flow"]
+    assert ud["status"] == "ok" and ud["usage_detail"]["session_input"] == 306 and ud["usage_detail"]["session_output"] == 15, ud
+    assert ud["usage_detail"]["global_tokens"] >= 321, ud
     rows = final["messages"]
     assert [m["call_id"] for m in rows if m["role"] == "tool"] == ["start", "file", "finish"]
     assert rows[-1]["role"] == "assistant" and rows[-1]["text"] == PREFIX + marker
@@ -124,6 +144,33 @@ def scenario(lab, server):
     lab.start()
     assert lab.agent(*cmd) == ack
     assert lab.agent("show", "s") == final and len(server.records) == 3
+
+    # Runtime M9 policy enforcement inside live service loop:
+    # 1. workspace_auto auto-approves in-workspace write without manual approve RPC!
+    server.policy_file = "auto.txt"
+    lab.agent("create", str(lab.folder), "--session", "s-auto", "--id", "open-auto")
+    assert lab.ask("agent", flow=dict(op="set_policy", id="p-auto", session="s-auto", text=json.dumps({
+        "mode": "workspace_auto", "allowed_roots": [str(lab.folder)]
+    })))["flow"]["status"] == "ok"
+    lab.agent("send", "s-auto", "写入 auto.txt", "--id", "run-auto", "--rounds", "3")
+    auto_done = lab.agent("watch", "s-auto")
+    assert auto_done["view"]["phase"] == "done" and (lab.folder / "auto.txt").read_text() == "auto-written\n", auto_done
+    audit_auto = json.loads(lab.ask("agent", flow=dict(op="policy_audit", session="s-auto"))["flow"]["content"])
+    assert any(a["action"] == "tool:write" and a["decision"] == "allow" for a in audit_auto), audit_auto
+
+    # 2. readonly policy denies write at runtime and never creates file!
+    server.policy_file = "ro-blocked.txt"
+    lab.agent("create", str(lab.folder), "--session", "s-ro", "--id", "open-ro")
+    assert lab.ask("agent", flow=dict(op="set_policy", id="p-ro", session="s-ro", text=json.dumps({
+        "mode": "readonly", "allowed_roots": [str(lab.folder)]
+    })))["flow"]["status"] == "ok"
+    lab.agent("send", "s-ro", "写入 ro-blocked.txt", "--id", "run-ro", "--rounds", "3")
+    ro_done = lab.agent("watch", "s-ro")
+    assert ro_done["view"]["phase"] == "done" and not (lab.folder / "ro-blocked.txt").exists(), ro_done
+    assert any("Policy denied" in m.get("text", "") for m in ro_done["messages"]), ro_done["messages"]
+    audit_ro = json.loads(lab.ask("agent", flow=dict(op="policy_audit", session="s-ro"))["flow"]["content"])
+    assert any(a["action"] == "tool:write" and a["decision"] == "deny" for a in audit_ro), audit_ro
+    server.policy_file = None
 
 
 def check():

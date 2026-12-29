@@ -48,19 +48,34 @@ priv struct ManagedJob {
     exit_code: i64 = -1
 }
 
+priv const SANDBOX_NO_NET: str = """
+(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath (param "ROOT")) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
+(deny network*)
+"""
+
+priv const SANDBOX_NET: str = """
+(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath (param "ROOT")) (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/ttys[0-9]+$"))
+"""
+
 priv fn drain(mut job: ManagedJob, wait_ms: u64 = 10) needs { pty.PtySys, std.os.Libc } {
     if job.exited { return }
     let buf = std.bytes.Bytes.with_capacity(4096)
-    let timeout = std.time.millis(wait_ms.to_i64())
-    loop {
+    let first = true
+    for _ in 0..64 {
         buf.clear()
+        let timeout = if first { std.time.millis(wait_ms.to_i64()) } else { std.time.millis(0) }
+        first = false
         let n = job.pty.read_within(mut buf, timeout) catch {
             std.sys.IoError { .. } => 0u64
         }
         if n > 0 {
             ring_append(mut job.log, buf.view_of()[0..n])
-            // After first chunk, switch to non-blocking drain.
-            if wait_ms > 0 { break }
             continue
         }
         break
@@ -71,10 +86,21 @@ priv fn drain(mut job: ManagedJob, wait_ms: u64 = 10) needs { pty.PtySys, std.os
     }
 }
 
-priv fn stop_job(move job: ManagedJob) -> i64 needs { pty.PtySys, std.os.Libc } {
+priv fn stop_job(move job: ManagedJob) -> i64 needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
     let ManagedJob { pty: p, exited, exit_code, .. } = move job
     if !exited {
         let terminated = try { p.signal(.Terminate)?; true } catch { std.sys.IoError { .. } => false }
+        // Brief graceful SIGTERM window before SIGKILL escalation.
+        let deadline = std.sys.Clock.now() + 150_000_000
+        let scratch = std.bytes.Bytes.with_capacity(256)
+        while std.sys.Clock.now() < deadline {
+            if p.try_wait() is .Some(st) {
+                let _ = p.close()
+                return if st.code() is .Some(c) { c.to_i64() } else { -15 }
+            }
+            scratch.clear()
+            let _ = p.read_within(mut scratch, std.time.millis(15)) catch { std.sys.IoError { .. } => 0u64 }
+        }
         let st = p.kill_and_close()
         return if st.code() is .Some(c) { c.to_i64() } else if terminated { -15 } else { -9 }
     }
@@ -82,7 +108,7 @@ priv fn stop_job(move job: ManagedJob) -> i64 needs { pty.PtySys, std.os.Libc } 
     exit_code
 }
 
-priv fn stop_all(move jobs: Vec<ManagedJob>) needs { pty.PtySys, std.os.Libc } {
+priv fn stop_all(move jobs: Vec<ManagedJob>) needs { pty.PtySys, std.os.Libc, std.sys.Clock } {
     while !jobs.is_empty() {
         let j = jobs.pop() catch { std.NotFound {} => continue }
         let _ = stop_job(move j)
@@ -100,36 +126,61 @@ priv fn find_job(jobs: [ManagedJob], id: str) -> Option<u64> {
     .None
 }
 
+priv fn live_jobs(mut jobs: Vec<ManagedJob>) -> u64 needs { pty.PtySys, std.os.Libc } {
+    let n = 0u64
+    for i in 0..jobs.len() {
+        drain(mut jobs[i], 0)
+        if !jobs[i].exited { n += 1 }
+    }
+    n
+}
+
 priv fn handle(cmd: Command, mut jobs: Vec<ManagedJob>) -> Response
-    needs { pty.PtySys, std.os.Libc, std.sys.Clock }
+    needs { pty.PtySys, std.os.Libc, std.sys.Clock, std.sys.Fs }
 {
     match cmd.op {
         "start" => {
-            if cmd.job_id.is_empty() || cmd.program.is_empty() || cmd.cwd.is_empty() {
+            if cmd.job_id.is_empty() || cmd.program.is_empty() || cmd.cwd.is_empty() || cmd.program.contains("\0") {
                 return Response { ok: false, status: "invalid", error: "缺少必要参数" }
             }
-            if jobs.len() >= MAX_CONCURRENT_JOBS {
+            if live_jobs(mut jobs) >= MAX_CONCURRENT_JOBS || jobs.len() >= 16 {
                 return Response { ok: false, status: "limit", error: "后台终端并发已达上限 (4)" }
             }
             if find_job(jobs.view_of(), cmd.job_id).is_some() {
                 return Response { ok: false, status: "conflict", error: "作业编号已存在" }
             }
+            // Canonicalize cwd and allowed_root to block symlink escapes!
+            let raw_root = if cmd.allowed_root.is_empty() { cmd.cwd.clone() } else { cmd.allowed_root.clone() }
+            let canon_root = std.sys.Fs.resolve(raw_root) catch {
+                std.sys.IoError { .. } => return Response { ok: false, status: "denied", error: "授权工作区目录无效" }
+            }
+            let canon_cwd = std.sys.Fs.resolve(cmd.cwd) catch {
+                std.sys.IoError { .. } => return Response { ok: false, status: "denied", error: "工作目录无效" }
+            }
+            if canon_root.contains("\0") || canon_cwd.contains("\0") {
+                return Response { ok: false, status: "denied", error: "目录路径非法" }
+            }
+            let symlink_escape = !policy.path_allowed(canon_cwd, [canon_root.clone()])
             // Enforce M9 policy before spawning any managed background PTY.
-            let roots: Vec<str> = if cmd.allowed_root.is_empty() { [cmd.cwd.clone()] } else { [cmd.allowed_root.clone()] }
             let grant = policy.PolicyGrant {
-                mode: cmd.policy_mode.clone(), allowed_roots: move roots
+                mode: cmd.policy_mode.clone(), allowed_roots: [canon_root.clone()]
                 network_allowed: cmd.network_allowed, isolated_worktree: cmd.in_isolated_worktree
             }
             let full_cmd = "${cmd.program} ${std.text.join(cmd.args, " ")}"
             let verdict = policy.evaluate(grant, policy.Action {
-                kind: "command", resolved_path: cmd.cwd.clone(), command: full_cmd.clone()
+                kind: "command", path: cmd.cwd.clone(), resolved_path: canon_cwd.clone()
+                is_symlink_escape: symlink_escape, command: full_cmd.clone()
                 in_isolated_worktree: cmd.in_isolated_worktree
             }, std.sys.Clock.now() / 1_000_000)
             if verdict.decision != "allow" {
                 return Response { ok: false, status: "denied", error: verdict.reason }
             }
+            // Enforce OS-level Seatbelt sandbox (write boundary + optional network deny).
+            let profile = if cmd.network_allowed { SANDBOX_NET } else { SANDBOX_NO_NET }
+            let sb_args: Vec<str> = ["-D", "ROOT=$canon_root", "-p", profile, "--", cmd.program.clone()]
+            for a in cmd.args { sb_args.push(a.clone()) }
             let opts = pty.SpawnOptions {
-                cwd: cmd.cwd.clone()
+                cwd: canon_cwd.clone()
                 env: .Clear([
                     ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
                     ("TERM", "xterm-256color")
@@ -137,7 +188,7 @@ priv fn handle(cmd: Command, mut jobs: Vec<ManagedJob>) -> Response
                 ])
                 size: pty.WinSize.new(24, 100)
             }
-            let child = pty.Pty.spawn(cmd.program, cmd.args.view_of(), opts) catch {
+            let child = pty.Pty.spawn("/usr/bin/sandbox-exec", sb_args.view_of(), opts) catch {
                 std.sys.IoError { .. } => return Response { ok: false, status: "failed", error: "启动受控后台终端失败" }
             }
             let pid = child.process_id().raw().to_u64()
@@ -223,7 +274,7 @@ priv fn handle(cmd: Command, mut jobs: Vec<ManagedJob>) -> Response
     }
 }
 
-priv fn serve() needs { std.sys.Stdio, std.os.Libc, pty.PtySys, std.sys.Clock } fails { std.sys.IoError } {
+priv fn serve() needs { std.sys.Stdio, std.os.Libc, pty.PtySys, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let jobs = Vec.new<ManagedJob>()
     defer stop_all(move jobs)
     let buf = std.bytes.Bytes.new()
@@ -256,7 +307,7 @@ priv fn serve() needs { std.sys.Stdio, std.os.Libc, pty.PtySys, std.sys.Clock } 
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock, std.sys.Fs } {
     provide { std.os.Libc, pty.PtySys } {
         serve() catch { std.sys.IoError { .. } => return 4 }
         0

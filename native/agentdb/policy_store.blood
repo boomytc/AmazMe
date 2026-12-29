@@ -34,32 +34,59 @@ priv fn get_policy(mut db: bsqlite.Database, req: agent.Request)
     agent.Reply { status: "ok", content: raw }
 }
 
+priv fn load_policy_grant(mut db: bsqlite.Database, sid: str) -> Option<policy.PolicyGrant>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT grant FROM policy_grants WHERE sid=?", [text(sid)])?
+    if rows.is_empty() { return .None }
+    let raw = cell(rows, 0, 0)?
+    .Some(std.json.decode<policy.PolicyGrant>(raw) catch { std.json.Bad { .. } => fail .Corrupt })
+}
+
+priv fn log_policy_audit(mut db: bsqlite.Database, rec: policy.AuditRecord)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT INTO policy_audit(sid,run,action,decision,reason,at) VALUES(?,?,?,?,?,?)",
+        [text(rec.sid), text(rec.run), text(rec.action), text(rec.decision), text(rec.reason), num(rec.at)])?
+}
+
 priv fn set_policy(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?
     if state.view.seq == 0 { return refusal("missing") }
     let grant = std.json.decode<policy.PolicyGrant>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
     if policy.mode_rank(grant.mode).is_none() { return refusal("invalid") }
-    // Ensure policy roots always default to session folder if omitted, never arbitrary escalation for child sessions.
+    // Readonly subagent/review sessions may never be escalated beyond readonly.
+    if state.view.readonly && grant.mode != "readonly" {
+        log_policy_audit(mut db, policy.AuditRecord { sid: req.session.clone(), run: state.view.run.clone(), action: "set_policy", decision: "deny", reason: "只读子会话禁止提权", at: now })?
+        return agent.Reply { status: "denied", message: "只读会话仅允许 readonly 策略。" }
+    }
+    // Ensure policy roots default to session folder and never escape the bound workspace folder.
     if grant.allowed_roots.is_empty() { grant.allowed_roots.push(state.view.folder.clone()) }
-    if !state.view.parent.is_empty() {
-        let prows = db.query_params("SELECT grant FROM policy_grants WHERE sid=?", [text(state.view.parent)])?
-        if !prows.is_empty() {
-            let raw_p = cell(prows, 0, 0)?
-            let pgrant = std.json.decode<policy.PolicyGrant>(raw_p) catch { std.json.Bad { .. } => fail .Corrupt }
-            let .Some(narrowed) = policy.narrow_grant(pgrant, grant) else {
-                let _ = db.exec_params("INSERT INTO policy_audit(sid,run,action,decision,reason,at) VALUES(?,?,?,?,?,?)",
-                    [text(req.session), text(state.view.run), text("set_policy"), text("deny"), text("子任务禁止提权"), num(now)])?
-                return agent.Reply { status: "denied", message: "子任务权限只能单调收窄，不能高于父任务。" }
-            }
-            grant = move narrowed
+    for r in grant.allowed_roots {
+        if !policy.path_allowed(r, [state.view.folder.clone()]) {
+            log_policy_audit(mut db, policy.AuditRecord { sid: req.session.clone(), run: state.view.run.clone(), action: "set_policy", decision: "deny", reason: "授权根目录越界", at: now })?
+            return agent.Reply { status: "denied", message: "策略目录不能超出当前会话绑定的工作区。" }
         }
+    }
+    if !state.view.parent.is_empty() {
+        let parent_state = load(mut db, state.view.parent)?
+        let pgrant = if load_policy_grant(mut db, state.view.parent)? is .Some(pg) {
+            move pg
+        } else {
+            policy.PolicyGrant {
+                mode: if parent_state.view.readonly { "readonly" } else { "ask_each" }
+                allowed_roots: [parent_state.view.folder.clone()]
+            }
+        }
+        let .Some(narrowed) = policy.narrow_grant(pgrant, grant) else {
+            log_policy_audit(mut db, policy.AuditRecord { sid: req.session.clone(), run: state.view.run.clone(), action: "set_policy", decision: "deny", reason: "子任务禁止提权", at: now })?
+            return agent.Reply { status: "denied", message: "子任务权限只能单调收窄，不能高于父任务。" }
+        }
+        grant = move narrowed
     }
     let encoded = std.json.encode(grant)
     let _ = db.exec_params("INSERT OR REPLACE INTO policy_grants VALUES(?,?,?)",
         [text(req.session), text(encoded), num(now)])?
-    let _ = db.exec_params("INSERT INTO policy_audit(sid,run,action,decision,reason,at) VALUES(?,?,?,?,?,?)",
-        [text(req.session), text(state.view.run), text("set_policy:${grant.mode}"), text("allow"), text("更新会话权限策略"), num(now)])?
+    log_policy_audit(mut db, policy.AuditRecord { sid: req.session.clone(), run: state.view.run.clone(), action: "set_policy:${grant.mode}", decision: "allow", reason: "更新会话权限策略", at: now })?
     agent.Reply { status: "ok", content: move encoded }
 }
 

@@ -203,17 +203,21 @@ priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPa
     if !opts.system.is_empty() {
         out.field_str("system", opts.system)
     }
-    if opts.model.supports_reasoning && opts.thinking != "off" {
-        let budget = match opts.thinking {
+    if opts.model.supports_reasoning && opts.thinking != "off" && max_out > 1024 {
+        let want = match opts.thinking {
             "minimal" | "low" => 2048u64
             "medium" => 8192u64
             "high" => 16384u64
             "max" => 32768u64
             _ => 4096u64
         }
-        out.field_object("thinking") { mut f =>
-            f.field_str("type", "enabled")
-            f.field_u64("budget_tokens", budget)
+        // Anthropic requires thinking.budget_tokens < max_tokens.
+        let budget = std.num.min(want, max_out - 1024)
+        if budget >= 1024 {
+            out.field_object("thinking") { mut f =>
+                f.field_str("type", "enabled")
+                f.field_u64("budget_tokens", budget)
+            }
         }
     }
     out.key("messages")
@@ -516,7 +520,11 @@ priv fn decode_gemini_events(events: [str]) -> DecodedStream fails { std.json.Ba
                             if p.opt_field("functionCall")? is .Some(fc) {
                                 let name = fc.opt_str("name")? ?? ""
                                 let id = "gem-${res.calls.len() + 1}"
-                                res.calls.push(agent.Call { id, name, arguments: "{}" })
+                                let args_str = if fc.opt_field("args")? is .Some(ac) {
+                                    let raw_a = ac.raw()?
+                                    std.bytes.to_str(raw_a) catch { std.Malformed { .. } => "{}" }
+                                } else { "{}" }
+                                res.calls.push(agent.Call { id, name, arguments: move args_str })
                             }
                         }
                     }

@@ -21,6 +21,11 @@ test "swarm enforces runtime readonly policy, auto-repair 3-cap, downstream inva
     assert rev_pol.mode == "readonly"
     assert policy.evaluate(rev_pol, policy.Action { kind: "write", resolved_path: "/repo/src/a.blood", in_isolated_worktree: true }, 2000).decision == "deny"
 
+    // A workspace_auto parent narrows writable swarm members down to isolated_auto!
+    let wa_parent = policy.PolicyGrant { mode: "workspace_auto", allowed_roots: ["/repo"] }
+    let .Some(wa_writer) = member_policy(wa_parent, writer_a) else { assert false; return }
+    assert wa_writer.mode == "isolated_auto" && wa_writer.isolated_worktree
+
     let run = agent.SwarmRun { swarm_id: "sw1", sid: "s1", goal_id: "g1", members: [writer_a, writer_b, reviewer] }
     assert validate_swarm(run).is_empty()
 

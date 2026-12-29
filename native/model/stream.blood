@@ -188,18 +188,24 @@ priv fn accept_responses(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
             let id = ev.opt_str("call_id")? ?? (ev.opt_str("item_id")? ?? "")
             let name = ev.opt_str("name")? ?? ""
             let args = ev.opt_str("arguments")? ?? "{}"
+            if id.len() > 256 || name.len() > 128 || args.len() > MAX_FIELD - s.arguments { fail .Limit }
+            s.arguments += args.len()
             s.frame.calls.push(Call { id: id.clone(), name: name.clone(), arguments: args.clone() })
         }
         "response.completed" => {
             s.frame.finish = if s.frame.calls.is_empty() { "stop" } else { "tool_calls" }
             if ev.opt_field("response")? is .Some(resp) {
                 if resp.opt_field("usage")? is .Some(u) {
+                    let input = u.opt_u64("input_tokens")? ?? 0
+                    let output = u.opt_u64("output_tokens")? ?? 0
+                    let cached = if u.opt_field("input_tokens_details")? is .Some(d) {
+                        d.opt_u64("cached_tokens")? ?? 0
+                    } else { 0u64 }
+                    if input > 1_000_000_000 || output > 1_000_000_000 || cached > input { fail .Protocol }
                     s.frame.usage = true
-                    s.frame.prompt = u.opt_u64("input_tokens")? ?? 0
-                    s.frame.completion = u.opt_u64("output_tokens")? ?? 0
-                    if u.opt_field("input_tokens_details")? is .Some(d) {
-                        s.frame.cached = d.opt_u64("cached_tokens")? ?? 0
-                    }
+                    s.frame.prompt = input
+                    s.frame.completion = output
+                    s.frame.cached = cached
                 }
             }
             finish(s.frame)?
@@ -220,10 +226,14 @@ priv fn accept_anthropic(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
         "message_start" => {
             if ev.opt_field("message")? is .Some(msg) {
                 if msg.opt_field("usage")? is .Some(u) {
+                    let input = u.opt_u64("input_tokens")? ?? 0
+                    let cached = u.opt_u64("cache_read_input_tokens")? ?? 0
+                    let cw = u.opt_u64("cache_creation_input_tokens")? ?? 0
+                    if input > 1_000_000_000 || cached > 1_000_000_000 || cw > 1_000_000_000 { fail .Protocol }
                     s.frame.usage = true
-                    s.frame.prompt = u.opt_u64("input_tokens")? ?? 0
-                    s.frame.cached = u.opt_u64("cache_read_input_tokens")? ?? 0
-                    s.frame.cache_write = u.opt_u64("cache_creation_input_tokens")? ?? 0
+                    s.frame.prompt = input
+                    s.frame.cached = cached
+                    s.frame.cache_write = cw
                 }
             }
         }
@@ -233,6 +243,7 @@ priv fn accept_anthropic(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
                     if s.frame.calls.len() >= MAX_CALLS { fail .Limit }
                     let id = cb.opt_str("id")? ?? ""
                     let name = cb.opt_str("name")? ?? ""
+                    if id.len() > 256 || name.len() > 128 { fail .Limit }
                     s.frame.calls.push(Call { id: id.clone(), name: name.clone() })
                     s.active_tool = .Some(s.frame.calls.len() - 1)
                 } else { s.active_tool = .None }
@@ -267,10 +278,15 @@ priv fn accept_anthropic(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
                 }
             }
             if ev.opt_field("usage")? is .Some(u) {
-                s.frame.completion = u.opt_u64("output_tokens")? ?? s.frame.completion
+                let comp = u.opt_u64("output_tokens")? ?? s.frame.completion
+                if comp > 1_000_000_000 { fail .Protocol }
+                s.frame.completion = comp
             }
         }
         "message_stop" => {
+            for c in mut s.frame.calls {
+                if c.arguments.is_empty() { c.arguments = "{}" }
+            }
             finish(s.frame)?
             s.done = true
         }
@@ -284,10 +300,14 @@ priv fn accept_gemini(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
     let ev = document(bytes)?
     if ev.opt_field("error")?.is_some() { fail .Provider }
     if ev.opt_field("usageMetadata")? is .Some(u) {
+        let prompt = u.opt_u64("promptTokenCount")? ?? s.frame.prompt
+        let comp = u.opt_u64("candidatesTokenCount")? ?? s.frame.completion
+        let cached = u.opt_u64("cachedContentTokenCount")? ?? s.frame.cached
+        if prompt > 1_000_000_000 || comp > 1_000_000_000 || cached > prompt { fail .Protocol }
         s.frame.usage = true
-        s.frame.prompt = u.opt_u64("promptTokenCount")? ?? s.frame.prompt
-        s.frame.completion = u.opt_u64("candidatesTokenCount")? ?? s.frame.completion
-        s.frame.cached = u.opt_u64("cachedContentTokenCount")? ?? s.frame.cached
+        s.frame.prompt = prompt
+        s.frame.completion = comp
+        s.frame.cached = cached
     }
     if ev.opt_field("candidates")? is .Some(cands_v) {
         let cands = cands_v
@@ -301,7 +321,14 @@ priv fn accept_gemini(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
                         if p.opt_field("functionCall")? is .Some(fc) {
                             if s.frame.calls.len() >= MAX_CALLS { fail .Limit }
                             let name = fc.opt_str("name")? ?? ""
-                            s.frame.calls.push(Call { id: "gem-${s.frame.calls.len() + 1}", name: name.clone(), arguments: "{}" })
+                            if name.len() > 128 { fail .Limit }
+                            let args_str = if fc.opt_field("args")? is .Some(ac) {
+                                let raw_a = ac.raw()?
+                                if raw_a.len > MAX_FIELD - s.arguments { fail .Limit }
+                                s.arguments += raw_a.len
+                                std.bytes.to_str(raw_a) catch { std.Malformed { .. } => fail .ToolCalls }
+                            } else { "{}" }
+                            s.frame.calls.push(Call { id: "gem-${s.frame.calls.len() + 1}", name: name.clone(), arguments: move args_str })
                         }
                     }
                 }

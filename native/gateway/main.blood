@@ -1,32 +1,84 @@
 namespace gateway
 
+priv const MAX_CONNS: u64 = 15
+priv const MAX_REQ_BYTES: u64 = 262_144
+priv const READ_TIMEOUT_NS: u64 = 5_000_000_000
+
 priv const WEB_HTML: str = """
 <!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AmazMe 漫游工作台</title>
-<style>body{font-family:-apple-system,sans-serif;margin:0;padding:16px;background:#111;color:#f2f2f2}
+<style>body{font-family:-apple-system,sans-serif;margin:0;padding:14px;background:#111;color:#f2f2f2}
 .card{background:#1c1c1e;border-radius:10px;padding:12px;margin:10px 0}
-button{background:#0a84ff;color:#fff;border:none;border-radius:8px;padding:8px 14px;font-size:14px}
-input{padding:8px;border-radius:8px;border:1px solid #444;background:#222;color:#fff;width:70%}</style>
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button{background:#0a84ff;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-size:14px;cursor:pointer}
+button.danger{background:#ff453a}button.sec{background:#3a3a3c}
+input{padding:8px;border-radius:8px;border:1px solid #444;background:#222;color:#fff;flex:1;min-width:140px}
+pre{white-space:pre-wrap;word-break:break-word;margin:6px 0;font-size:13px}</style>
 </head>
 <body><h2>AmazMe 轻量漫游</h2>
-<div class="card"><input id="code" placeholder="输入一次性配对码"><button onclick="pair()">配对</button></div>
+<div class="card row"><input id="code" placeholder="输入一次性配对码"><button onclick="pair()">配对</button></div>
 <div id="status" class="card">等待配对（仅监听 127.0.0.1，推荐经 Tailscale Serve 私网 HTTPS 访问）</div>
-<div id="list"></div>
+<div id="sessions" class="card"></div>
+<div id="detail" class="card" style="display:none"></div>
 <script>
-let tok="",csrf="";
+let tok="",csrf="",scope="",activeSid="",lastId=0,sseCtrl=null;
+function h(mut){const x={"Authorization":"Bearer "+tok};if(mut){x["Content-Type"]="application/json";x["X-AmazMe-CSRF"]=csrf;}return x;}
 async function pair(){
-  const r=await fetch("/api/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:document.getElementById("code").value})});
+  const r=await fetch("/api/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:document.getElementById("code").value.trim()})});
   const d=await r.json();
   if(!r.ok){document.getElementById("status").textContent="配对失败: "+(d.error||r.status);return;}
-  tok=d.token;csrf=d.csrf;document.getElementById("status").textContent="已连接设备 "+d.device_id+" ("+d.scope+")";
-  load();
+  tok=d.token;csrf=d.csrf;scope=d.scope;
+  document.getElementById("status").textContent="已连接 "+d.device_id+" ("+scope+")";
+  await load();startSse();
 }
 async function load(){
-  const r=await fetch("/api/sessions",{headers:{"Authorization":"Bearer "+tok}});
-  const d=await r.json();
-  document.getElementById("list").textContent=JSON.stringify(d,null,2);
+  const r=await fetch("/api/sessions",{headers:h(false)});
+  if(r.status===401){document.getElementById("status").textContent="凭据已失效或被吊销";return;}
+  const d=await r.json();const box=document.getElementById("sessions");box.innerHTML="";
+  const list=(d.flow&&d.flow.sessions)||[];
+  for(const s of list){
+    const b=document.createElement("button");b.className="sec";b.style.margin="4px";
+    b.textContent=(s.title||s.id)+" ["+s.phase+"]";
+    b.onclick=()=>openSession(s.id);box.appendChild(b);
+  }
+}
+async function openSession(sid){
+  activeSid=sid;
+  const r=await fetch("/api/agent",{method:"POST",headers:h(false),body:JSON.stringify({op:"show",session:sid})});
+  const d=await r.json();const f=d.flow||{};const v=f.view||{};
+  const box=document.getElementById("detail");box.style.display="block";box.innerHTML="";
+  const title=document.createElement("h3");title.textContent=(v.title||sid)+" ("+(v.phase||"")+")";box.appendChild(title);
+  if(v.pending&&scope==="approve_and_send"){
+    const bar=document.createElement("div");bar.className="row";
+    const ok=document.createElement("button");ok.textContent="批准 "+v.pending.name;
+    ok.onclick=()=>act({op:"approve",id:"web-"+Date.now(),session:sid,call:v.pending.id,seal:v.pending.seal});
+    const no=document.createElement("button");no.className="danger";no.textContent="拒绝";
+    no.onclick=()=>act({op:"deny",id:"web-"+Date.now(),session:sid,call:v.pending.id,seal:v.pending.seal});
+    bar.append(ok,no);box.appendChild(bar);
+  }
+  for(const m of (f.messages||[])){const p=document.createElement("pre");p.textContent="["+m.role+"] "+m.text;box.appendChild(p);}
+  if(scope==="approve_and_send"){
+    const row=document.createElement("div");row.className="row";
+    const inp=document.createElement("input");inp.placeholder="发送追问或任务...";
+    const btn=document.createElement("button");btn.textContent="发送";
+    btn.onclick=async()=>{if(!inp.value.trim())return;await act({op:"send",id:"web-"+Date.now(),session:sid,text:inp.value.trim()});inp.value="";};
+    row.append(inp,btn);box.appendChild(row);
+  }
+}
+async function act(payload){
+  const r=await fetch("/api/agent",{method:"POST",headers:h(true),body:JSON.stringify(payload)});
+  if(r.ok){await load();if(activeSid)await openSession(activeSid);}
+}
+async function startSse(){
+  if(sseCtrl)sseCtrl.abort();sseCtrl=new AbortController();
+  try{
+    const r=await fetch("/api/events?after="+lastId,{headers:h(false),signal:sseCtrl.signal});
+    if(!r.ok||!r.body)return;
+    const dec=new TextDecoder();const rd=r.body.getReader();
+    while(true){const {done,value}=await rd.read();if(done)break;const txt=dec.decode(value,{stream:true});if(txt.includes("event: revoked")){document.getElementById("status").textContent="设备已被 Mac 端即时吊销";return;}if(txt.includes("event: update")){await load();if(activeSid)await openSession(activeSid);}}
+  }catch(_){}
 }
 </script></body></html>
 """
@@ -46,6 +98,20 @@ priv struct HttpRequest {
     query: str = ""
     headers: Vec<(str, str)> = []
     body: str = ""
+}
+
+priv struct Conn {
+    fd: std.os.Fd
+    rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    sent: u64 = 0
+    since_ns: u64 = 0
+    close_after_tx: bool = false
+    sse: bool = false
+    sse_token: str = ""
+    sse_device_id: str = ""
+    sse_cursor: u64 = 0
+    sse_epoch: u64 = 0
 }
 
 priv fn ascii_lower(s: str) -> str {
@@ -70,10 +136,9 @@ priv fn bearer_from(req: HttpRequest) -> str {
     ""
 }
 
-priv fn parse_http(raw: str) -> Option<HttpRequest> {
+priv fn parse_http(raw: str) -> Option<(HttpRequest, u64)> {
     let sep = raw.find("\r\n\r\n") catch { std.NotFound {} => return .None }
     let head = raw[0..sep].clone()
-    let body = raw[sep + 4..raw.len()].clone()
     let lines = head.split("\r\n")
     if lines.is_empty() { return .None }
     let parts = lines[0].split(" ")
@@ -83,47 +148,30 @@ priv fn parse_http(raw: str) -> Option<HttpRequest> {
     let path = target[0..qpos].clone()
     let query = if qpos < target.len() { target[qpos + 1..target.len()].clone() } else { "" }
     let headers = Vec.new<(str, str)>()
+    let want_len = 0u64
     for i in 1..lines.len() {
         let line = lines[i]
         let colon = line.find(":") catch { std.NotFound {} => continue }
         let k = ascii_lower(line[0..colon].trim())
         let v = line[colon + 1..line.len()].trim()
+        if k == "content-length" {
+            want_len = std.num.parse_u64(v) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+            if want_len > MAX_REQ_BYTES { return .None }
+        }
         headers.push((move k, move v))
     }
-    .Some(HttpRequest { method: parts[0].clone(), path, query, headers: move headers, body })
+    let body_start = sep + 4
+    if raw.len() < body_start + want_len { return .None }
+    let body = raw[body_start..body_start + want_len].clone()
+    .Some((HttpRequest { method: parts[0].clone(), path, query, headers: move headers, body }, want_len))
 }
 
-priv fn send_response(fd: std.os.Fd, status: str, content_type: str, body: str) needs { std.sys.Net } {
+priv fn queue_response(mut c: Conn, status: str, content_type: str, body: str) {
     let resp = "HTTP/1.1 $status\r\nContent-Type: $content_type\r\nContent-Length: ${body.len()}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n$body"
-    let sent = try { std.sys.Net.send(fd, std.bytes.of_str(resp))?; true } catch { std.sys.IoError { .. } => false }
-    if !sent { return }
-}
-
-priv fn read_http_request(fd: std.os.Fd) -> Option<HttpRequest> needs { std.sys.Net } {
-    let buf = std.bytes.Bytes.with_capacity(4096)
-    let header_end = Option.None<u64>
-    let want_len = 0u64
-    loop {
-        if buf.len() > 262_144 { return .None }
-        let n = std.sys.Net.recv_upto(fd, mut buf, 8192) catch { std.sys.IoError { .. } => return .None }
-        if n == 0 { break }
-        let txt = buf.to_str() catch { std.Malformed { .. } => return .None }
-        if header_end.is_none() {
-            let pos = txt.find("\r\n\r\n") catch { std.NotFound {} => txt.len() }
-            if pos < txt.len() {
-                header_end = .Some(pos)
-                if parse_http(txt) is .Some(pre) {
-                    let cl = header_value(pre, "content-length")
-                    if !cl.is_empty() {
-                        want_len = std.num.parse_u64(cl) catch { std.Malformed { .. } | std.Overflow {} => return .None }
-                    }
-                }
-            }
-        }
-        if header_end is .Some(h) && buf.len() >= h + 4 + want_len { break }
-    }
-    let final_txt = buf.to_str() catch { std.Malformed { .. } => return .None }
-    parse_http(final_txt)
+    c.tx = std.bytes.Bytes.new()
+    c.tx.push_str(resp)
+    c.sent = 0
+    c.close_after_tx = true
 }
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } {
@@ -144,7 +192,254 @@ priv fn parse_after(query: str) -> u64 {
     0u64
 }
 
-priv fn serve(port: u16, admin_token: str) -> u8
+priv fn query_once(query: str) -> bool {
+    for part in query.split("&") {
+        if part == "once=1" { return true }
+    }
+    false
+}
+
+priv fn close_conn(move c: Conn) needs { std.sys.Net } {
+    let Conn { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn close_all(move conns: Vec<Conn>) needs { std.sys.Net } {
+    while !conns.is_empty() {
+        let c = conns.pop() catch { std.NotFound {} => continue }
+        close_conn(move c)
+    }
+    match conns.into_empty() {
+        .Ok(_) => ()
+        .Err(rest) => close_all(move rest)
+    }
+}
+
+priv fn flush_conn(mut c: Conn) -> bool needs { std.sys.Net } {
+    while c.sent < c.tx.len() {
+        let n = std.sys.Net.send_from(c.fd, c.tx, c.sent) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return true
+            std.sys.IoError { .. } => return false
+        }
+        if n == 0 { return false }
+        c.sent += n
+    }
+    c.tx = std.bytes.Bytes.new()
+    c.sent = 0
+    !c.close_after_tx
+}
+
+priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admin_token: str, bound: u16,
+    mut event_seq: u64, mut shutdown: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random }
+{
+    let t = now_ms()
+    if req.method == "GET" && req.path == "/" {
+        queue_response(mut c, "200 OK", "text/html; charset=utf-8", WEB_HTML)
+        return
+    }
+    if req.method == "GET" && req.path == "/health" {
+        queue_response(mut c, "200 OK", "application/json", "{\"status\":\"ok\",\"bind\":\"127.0.0.1\",\"port\":$bound}")
+        return
+    }
+    if req.path.starts_with("/admin/") {
+        if bearer_from(req) != admin_token {
+            queue_response(mut c, "401 Unauthorized", "application/json", "{\"error\":\"admin_auth\"}")
+            return
+        }
+        if req.method == "POST" && req.path == "/admin/shutdown" {
+            queue_response(mut c, "200 OK", "application/json", "{\"status\":\"stopping\"}")
+            shutdown = true
+            return
+        }
+        if req.method == "POST" && req.path == "/admin/pair" {
+            let p = std.json.decode<AdminPairReq>(req.body) catch { std.json.Bad { .. } => AdminPairReq {} }
+            let code = rand_hex(6)
+            if code.is_empty() || !issue_pairing(mut store, code, p.scope, p.device_name, t) {
+                queue_response(mut c, "400 Bad Request", "application/json", "{\"error\":\"invalid_scope\"}")
+                return
+            }
+            queue_response(mut c, "200 OK", "application/json", "{\"code\":${std.json.encode(code)},\"scope\":${std.json.encode(p.scope)},\"ttl_ms\":$PAIRING_TTL_MS}")
+            return
+        }
+        if req.method == "POST" && req.path == "/admin/revoke" {
+            let r = std.json.decode<RevokeReq>(req.body) catch { std.json.Bad { .. } => RevokeReq {} }
+            let ok = revoke_device(mut store, r.device_id)
+            queue_response(mut c, if ok { "200 OK" } else { "404 Not Found" }, "application/json", "{\"revoked\":$ok}")
+            return
+        }
+        queue_response(mut c, "404 Not Found", "application/json", "{\"error\":\"not_found\"}")
+        return
+    }
+    if req.method == "POST" && req.path == "/api/pair" {
+        let origin = header_value(req, "origin")
+        if !allowed_origin(origin, store.allowed_lan_origin) {
+            queue_response(mut c, "403 Forbidden", "application/json", "{\"error\":\"403_origin\"}")
+            return
+        }
+        let pr = std.json.decode<PairReq>(req.body) catch { std.json.Bad { .. } => PairReq {} }
+        let dev_id = rand_hex(6)
+        let tok = rand_hex(24)
+        let csrf = rand_hex(16)
+        if dev_id.is_empty() || tok.is_empty() || csrf.is_empty() {
+            queue_response(mut c, "500 Internal Server Error", "application/json", "{\"error\":\"rng_failed\"}")
+            return
+        }
+        let .Some(dev) = redeem_pairing(mut store, RedeemInput { code: pr.code, device_id: "web-$dev_id", token: tok, csrf }, t) else {
+            queue_response(mut c, "401 Unauthorized", "application/json", "{\"error\":\"invalid_or_expired_code\"}")
+            return
+        }
+        queue_response(mut c, "200 OK", "application/json", std.json.encode(dev))
+        return
+    }
+    let tok = bearer_from(req)
+    let origin = header_value(req, "origin")
+    if req.method == "GET" && req.path == "/api/sessions" {
+        if authenticate(store, tok, t).is_none() {
+            queue_response(mut c, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}")
+            return
+        }
+        if !allowed_origin(origin, store.allowed_lan_origin) {
+            queue_response(mut c, "403 Forbidden", "application/json", "{\"error\":\"403_origin\"}")
+            return
+        }
+        let reply = client.call(am.Request { op: "agent", flow: .Some(agent.Request { op: "list" }) })
+        queue_response(mut c, "200 OK", "application/json", std.json.encode(reply))
+        return
+    }
+    if req.method == "GET" && req.path == "/api/events" {
+        let .Some(dev) = authenticate(store, tok, t) else {
+            queue_response(mut c, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}")
+            return
+        }
+        if !allowed_origin(origin, store.allowed_lan_origin) {
+            queue_response(mut c, "403 Forbidden", "application/json", "{\"error\":\"403_origin\"}")
+            return
+        }
+        let after = parse_after(req.query)
+        let cur = if event_seq > after { event_seq } else { after + 1 }
+        if cur > event_seq { event_seq = cur }
+        let list_reply = client.call(am.Request { op: "agent", flow: .Some(agent.Request { op: "list" }) })
+        let body = "id: $cur\nevent: snapshot\ndata: ${std.json.encode(list_reply)}\n\nid: ${cur + 1}\nevent: auth\ndata: {\"device\":${std.json.encode(dev.device_id)},\"epoch\":${store.revocation_epoch}}\n\n"
+        if query_once(req.query) {
+            queue_response(mut c, "200 OK", "text/event-stream; charset=utf-8", body)
+            return
+        }
+        // True long-lived streaming SSE connection!
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n$body"
+        c.tx = std.bytes.Bytes.new()
+        c.tx.push_str(head)
+        c.sent = 0
+        c.close_after_tx = false
+        c.sse = true
+        c.sse_token = tok.clone()
+        c.sse_device_id = dev.device_id.clone()
+        c.sse_cursor = event_seq
+        c.sse_epoch = store.revocation_epoch
+        return
+    }
+    if req.method == "POST" && req.path == "/api/agent" {
+        let flow = std.json.decode<agent.Request>(req.body) catch {
+            std.json.Bad { .. } => {
+                queue_response(mut c, "400 Bad Request", "application/json", "{\"error\":\"bad_json\"}")
+                return
+            }
+        }
+        if agent.mutates(flow.op) {
+            let csrf = header_value(req, "x-amazme-csrf")
+            let verdict = authorize_mutation(store, MutationAuth { token: tok.clone(), csrf, origin, op: flow.op.clone() }, t)
+            if verdict != "ok" {
+                let status = if verdict == "401" { "401 Unauthorized" } else { "403 Forbidden" }
+                queue_response(mut c, status, "application/json", "{\"error\":${std.json.encode(verdict)}}")
+                return
+            }
+        } else {
+            if authenticate(store, tok, t).is_none() {
+                queue_response(mut c, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}")
+                return
+            }
+            if !allowed_origin(origin, store.allowed_lan_origin) {
+                queue_response(mut c, "403 Forbidden", "application/json", "{\"error\":\"403_origin\"}")
+                return
+            }
+        }
+        let mutated = agent.mutates(flow.op)
+        let reply = client.call(am.Request { op: "agent", flow: .Some(move flow) })
+        if mutated && reply.status == "ok" { event_seq += 1 }
+        queue_response(mut c, "200 OK", "application/json", std.json.encode(reply))
+        return
+    }
+    queue_response(mut c, "404 Not Found", "application/json", "{\"error\":\"not_found\"}")
+}
+
+priv fn wait_events(listener: std.os.Fd, conns: [Conn]) needs { std.os.Libc } {
+    let batch = std.os.poll_batch(listener.borrow().raw_fd(), std.os.POLLIN)
+    let count = 1u64
+    for c in conns {
+        if count >= 16 { break }
+        let mask = if c.tx.len() > c.sent { std.os.POLLIN | std.os.POLLOUT } else { std.os.POLLIN }
+        batch.items[count] = std.os.PollFd.new(c.fd.borrow(), mask)
+        count += 1
+    }
+    let timeout = if conns.len == 0 { -1i32 } else { 50i32 }
+    let _ = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(count), timeout) catch { std.os.Errno { .. } => 0i32 }
+}
+
+priv fn step_conn(mut c: Conn, mut store: AuthStore, admin_token: str, bound: u16,
+    mut event_seq: u64, mut shutdown: bool, now_ns: u64, t_ms: u64) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random }
+{
+    if c.sse {
+        // Immediately sever active SSE stream if device is revoked or expired!
+        if authenticate(store, c.sse_token, t_ms).is_none() {
+            c.tx.push_str("event: revoked\ndata: {\"device\":${std.json.encode(c.sse_device_id)}}\n\n")
+            c.close_after_tx = true
+            let _ = flush_conn(mut c)
+            return false
+        }
+        if c.sse_cursor < event_seq && c.tx.len() == c.sent {
+            c.sse_cursor = event_seq
+            c.tx = std.bytes.Bytes.new()
+            c.tx.push_str("id: $event_seq\nevent: update\ndata: {\"seq\":$event_seq,\"epoch\":${store.revocation_epoch}}\n\n")
+            c.sent = 0
+        }
+        if c.tx.len() > c.sent && !flush_conn(mut c) { return false }
+        let tmp = std.bytes.Bytes.with_capacity(64)
+        let rn = std.sys.Net.recv_upto(c.fd, mut tmp, 64) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 1u64
+            std.sys.IoError { .. } => 0u64
+        }
+        return rn != 0
+    }
+    if c.tx.len() > c.sent || c.close_after_tx {
+        return flush_conn(mut c)
+    }
+    if now_ns.saturating_sub(c.since_ns) > READ_TIMEOUT_NS {
+        // Slow-header / idle-client timeout prevents loopback DoS.
+        queue_response(mut c, "408 Request Timeout", "application/json", "{\"error\":\"timeout\"}")
+        let _ = flush_conn(mut c)
+        return false
+    }
+    let n = std.sys.Net.recv_upto(c.fd, mut c.rx, 8192) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => 1u64
+        std.sys.IoError { .. } => 0u64
+    }
+    if n == 0 || c.rx.len() > MAX_REQ_BYTES { return false }
+    if c.rx.len() > 0 {
+        let parsed: Option<str> = try { .Some(c.rx.to_str()?) } catch { std.Malformed { .. } => .None }
+        let .Some(txt) = parsed else {
+            queue_response(mut c, "400 Bad Request", "application/json", "{\"error\":\"bad_utf8\"}")
+            return flush_conn(mut c)
+        }
+        if parse_http(txt) is .Some((req, _)) {
+            handle_request(mut c, req, mut store, admin_token, bound, mut event_seq, mut shutdown)
+            return flush_conn(mut c)
+        }
+    }
+    true
+}
+
+priv fn serve(port: u16, admin_token: str, lan_origin: str) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio }
 {
     let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port }
@@ -152,117 +447,52 @@ priv fn serve(port: u16, admin_token: str) -> u8
         std.sys.IoError { .. } => return 3
     }
     defer std.sys.Net.close_quiet(move listener)
+    let _ = std.sys.Net.set_nonblocking(listener, true) catch { std.sys.IoError { .. } => return 3 }
     let bound = std.sys.Net.local_port(listener) catch { std.sys.IoError { .. } => return 3 }
     let ready = "{\"status\":\"listening\",\"host\":\"127.0.0.1\",\"port\":$bound,\"admin_token\":${std.json.encode(admin_token)},\"tailscale_guide\":${std.json.encode(tailscale_serve_guide(bound))}}\n"
     let wrote = try { std.sys.Stdio.write_out(ready)?; true } catch { std.sys.IoError { .. } => false }
     if !wrote { return 4 }
 
-    let store = AuthStore {}
+    let store = AuthStore { allowed_lan_origin: lan_origin.clone() }
+    let conns = Vec.new<Conn>()
+    defer close_all(move conns)
+    let event_seq = 1u64
+    let shutdown = false
+
     loop {
-        let conn = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => continue }
-        defer std.sys.Net.close_quiet(move conn)
-        let .Some(req) = read_http_request(conn) else {
-            send_response(conn, "400 Bad Request", "application/json", "{\"error\":\"bad_request\"}")
-            continue
+        if shutdown {
+            // Flush pending shutdown response before exiting.
+            for c in mut conns {
+                if c.tx.len() > c.sent { let _ = flush_conn(mut c) }
+            }
+            return 0
         }
-        let t = now_ms()
-        if req.method == "GET" && req.path == "/" {
-            send_response(conn, "200 OK", "text/html; charset=utf-8", WEB_HTML)
-            continue
-        }
-        if req.method == "GET" && req.path == "/health" {
-            send_response(conn, "200 OK", "application/json", "{\"status\":\"ok\",\"bind\":\"127.0.0.1\",\"port\":$bound}")
-            continue
-        }
-        // Admin endpoints (Mac local controller only)
-        if req.path.starts_with("/admin/") {
-            if bearer_from(req) != admin_token {
-                send_response(conn, "401 Unauthorized", "application/json", "{\"error\":\"admin_auth\"}")
+        wait_events(listener, conns.view_of())
+        // Accept any pending loopback connections without blocking.
+        for _ in 0..8 {
+            if conns.len() >= MAX_CONNS { break }
+            let fd = std.sys.Net.accept(listener) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => break
+                std.sys.IoError { .. } => break
+            }
+            let nb_ok = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
+            if !nb_ok {
+                std.sys.Net.close_quiet(move fd)
                 continue
             }
-            if req.method == "POST" && req.path == "/admin/shutdown" {
-                send_response(conn, "200 OK", "application/json", "{\"status\":\"stopping\"}")
-                return 0
-            }
-            if req.method == "POST" && req.path == "/admin/pair" {
-                let p = std.json.decode<AdminPairReq>(req.body) catch { std.json.Bad { .. } => AdminPairReq {} }
-                let code = rand_hex(6)
-                if code.is_empty() || !issue_pairing(mut store, code, p.scope, p.device_name, t) {
-                    send_response(conn, "400 Bad Request", "application/json", "{\"error\":\"invalid_scope\"}")
-                    continue
-                }
-                send_response(conn, "200 OK", "application/json", "{\"code\":${std.json.encode(code)},\"scope\":${std.json.encode(p.scope)},\"ttl_ms\":$PAIRING_TTL_MS}")
-                continue
-            }
-            if req.method == "POST" && req.path == "/admin/revoke" {
-                let r = std.json.decode<RevokeReq>(req.body) catch { std.json.Bad { .. } => RevokeReq {} }
-                let ok = revoke_device(mut store, r.device_id)
-                send_response(conn, if ok { "200 OK" } else { "404 Not Found" }, "application/json", "{\"revoked\":$ok}")
-                continue
-            }
-            send_response(conn, "404 Not Found", "application/json", "{\"error\":\"not_found\"}")
-            continue
+            conns.push(Conn { fd: move fd, since_ns: std.sys.Clock.now() })
         }
-        // Public pairing code redemption (single-use, 120s TTL)
-        if req.method == "POST" && req.path == "/api/pair" {
-            let pr = std.json.decode<PairReq>(req.body) catch { std.json.Bad { .. } => PairReq {} }
-            let dev_id = "web-${rand_hex(6)}"
-            let tok = rand_hex(24)
-            let csrf = rand_hex(16)
-            let .Some(dev) = redeem_pairing(mut store, RedeemInput { code: pr.code, device_id: dev_id, token: tok, csrf }, t) else {
-                send_response(conn, "401 Unauthorized", "application/json", "{\"error\":\"invalid_or_expired_code\"}")
-                continue
+        let now_ns = std.sys.Clock.now()
+        let t_ms = now_ns / 1_000_000
+        let i = 0u64
+        while i < conns.len() {
+            if step_conn(mut conns[i], mut store, admin_token, bound, mut event_seq, mut shutdown, now_ns, t_ms) {
+                i += 1
+            } else {
+                let dead = conns.swap_remove(i) catch { std.NotFound {} => break }
+                close_conn(move dead)
             }
-            send_response(conn, "200 OK", "application/json", std.json.encode(dev))
-            continue
         }
-        // Authenticated device endpoints
-        let tok = bearer_from(req)
-        if req.method == "GET" && req.path == "/api/sessions" {
-            if authenticate(store, tok, t).is_none() {
-                send_response(conn, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}")
-                continue
-            }
-            let reply = client.call(am.Request { op: "agent", flow: .Some(agent.Request { op: "list" }) })
-            send_response(conn, "200 OK", "application/json", std.json.encode(reply))
-            continue
-        }
-        if req.method == "GET" && req.path == "/api/events" {
-            let .Some(dev) = authenticate(store, tok, t) else {
-                send_response(conn, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}")
-                continue
-            }
-            let after = parse_after(req.query)
-            let list_reply = client.call(am.Request { op: "agent", flow: .Some(agent.Request { op: "list" }) })
-            let sse_body = "id: ${after + 1}\nevent: snapshot\ndata: ${std.json.encode(list_reply)}\n\nid: ${after + 2}\nevent: auth\ndata: {\"device\":${std.json.encode(dev.device_id)},\"epoch\":${store.revocation_epoch}}\n\n"
-            send_response(conn, "200 OK", "text/event-stream; charset=utf-8", sse_body)
-            continue
-        }
-        if req.method == "POST" && req.path == "/api/agent" {
-            let flow = std.json.decode<agent.Request>(req.body) catch {
-                std.json.Bad { .. } => {
-                    send_response(conn, "400 Bad Request", "application/json", "{\"error\":\"bad_json\"}")
-                    continue
-                }
-            }
-            if agent.mutates(flow.op) {
-                let csrf = header_value(req, "x-amazme-csrf")
-                let origin = header_value(req, "origin")
-                let verdict = authorize_mutation(store, MutationAuth { token: tok.clone(), csrf, origin, op: flow.op.clone() }, t)
-                if verdict != "ok" {
-                    let status = if verdict == "401" { "401 Unauthorized" } else { "403 Forbidden" }
-                    send_response(conn, status, "application/json", "{\"error\":${std.json.encode(verdict)}}")
-                    continue
-                }
-            } else if authenticate(store, tok, t).is_none() {
-                send_response(conn, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}")
-                continue
-            }
-            let reply = client.call(am.Request { op: "agent", flow: .Some(move flow) })
-            send_response(conn, "200 OK", "application/json", std.json.encode(reply))
-            continue
-        }
-        send_response(conn, "404 Not Found", "application/json", "{\"error\":\"not_found\"}")
     }
 }
 
@@ -271,11 +501,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
     let enabled = false
     let host = "127.0.0.1"
     let port = 0u16
+    let lan_origin = ""
     let i = 0u64
     while i < args.len() {
         let a = args[i]
         if a == "--enable" { enabled = true }
         else if a == "--host" && i + 1 < args.len() { i += 1; host = args[i].clone() }
+        else if a == "--lan-origin" && i + 1 < args.len() { i += 1; lan_origin = args[i].clone() }
         else if a == "--port" && i + 1 < args.len() {
             i += 1
             let p = std.num.parse_u64(args[i]) catch { std.Malformed { .. } | std.Overflow {} => return 2 }
@@ -289,6 +521,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Clock,
     provide { std.os.Libc, std.sys.Unix.Live } {
         let admin = rand_hex(24)
         if admin.is_empty() { return 3 }
-        serve(port, admin)
+        serve(port, admin, lan_origin)
     }
 }

@@ -465,7 +465,10 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             if pos < req.model.len() {
                 let p = req.model[0..pos]
                 let m = req.model[pos + 1..req.model.len()]
-                if p.is_empty() || m.is_empty() { return "invalid" }
+                if p.is_empty() || p.len() > 48 || m.is_empty() { return "invalid" }
+                for b in std.bytes.of_str(p) {
+                    if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return "invalid" }
+                }
                 s.view.provider = p.clone()
                 s.view.model = m.clone()
             } else {

@@ -178,17 +178,55 @@ pub fn partial(mut store: Store, work: agent.Work, value: str, now: u64)
     })?
 }
 
+priv fn json_str_field(raw: str, key: str) -> Option<str> {
+    try { std.json.Cursor.new(raw).opt_str(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn apply_runtime_policy(mut db: bsqlite.Database, mut s: agentcore.State, w: agent.Work,
+    mut out: Vec<agent.Message>, now: u64) needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if s.view.phase != "approval" { return }
+    let .Some(grant) = load_policy_grant(mut db, w.session)? else { return }
+    let .Some(call) = s.view.pending.clone() else { return }
+    let kind = match call.name {
+        "integrate" => "merge_main"
+        "bash" => "command"
+        "write" | "edit" | "undo" | "revise" => "write"
+        _ => "mcp"
+    }
+    let cmd_str = if kind == "command" { json_str_field(call.arguments, "command") ?? "" } else { "" }
+    let rel_path = json_str_field(call.arguments, "path") ?? ""
+    let resolved = if rel_path.is_empty() { w.folder.clone() }
+        else if rel_path.starts_with("/") { rel_path.clone() }
+        else { "${w.folder}/$rel_path" }
+    let action = policy.Action {
+        kind: kind.clone(), path: move rel_path, resolved_path: move resolved
+        command: move cmd_str, in_isolated_worktree: s.author.is_some()
+    }
+    let verdict = policy.evaluate(grant, action, now)
+    log_policy_audit(mut db, policy.AuditRecord {
+        sid: w.session.clone(), run: w.run.clone(), action: "tool:${call.name}"
+        decision: verdict.decision.clone(), reason: verdict.reason.clone(), at: now
+    })?
+    if verdict.decision == "allow" {
+        let _ = agentcore.auto_approve_pending(mut s, verdict.reason)
+    } else if verdict.decision == "deny" {
+        let _ = agentcore.deny_pending_by_policy(mut s, verdict.reason, mut out)
+    }
+}
+
 priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u64)
     -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     if w.attempt > std.i64.MAX.to_u64() || r.input > 1_000_000_000 || r.output > 1_000_000_000 { fail .Usage }
     let rows = db.query_params("""
-        SELECT phase,reserved,billed FROM attempts WHERE sid=? AND attempt=? AND run=? AND branch=? AND kind=?
+        SELECT phase,reserved,billed,started FROM attempts WHERE sid=? AND attempt=? AND run=? AND branch=? AND kind=?
         """, [text(w.session),num(w.attempt),text(w.run),text(w.branch),text(w.kind)])?
     if rows.is_empty() { return false }
     let s = load(mut db, w.session)?
     let before = s.view.seq
     let ongoing = cell(rows, 0, 0)? == "running"
     let bill = w.kind == "model" && integer(rows, 0, 2)? == 0 && r.usage_known
+    let started = integer(rows, 0, 3)?
     if !ongoing && !bill { return false }
     let link = if ongoing { event_link(s) } else { EventLink { attempt: w.attempt } }
     if w.kind == "model" {
@@ -196,6 +234,11 @@ priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u6
         if bill {
             let _ = db.exec_params("UPDATE attempts SET billed=1,input=?,output=? WHERE sid=? AND attempt=?",
                 [num(r.input),num(r.output),text(w.session),num(w.attempt)])?
+            let prov = if w.provider.is_empty() { "deepseek" } else { w.provider.clone() }
+            let role = if s.view.readonly { "subagent" } else { "main" }
+            record_usage_tx(mut db, w.session, w.attempt, w.run, s.view.turn, prov, w.model, role,
+                r.input + r.output, r.input, r.output, r.cached, r.cache_write,
+                now.saturating_sub(started), 0, false, now)?
         }
     }
     let out = Vec.new<agent.Message>()
@@ -219,6 +262,7 @@ priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u6
             result = agent.Result { failed: true, detail: "预览缺少可信的文件版本，已阻止写入。" }
         }
         if !agentcore.complete(mut s, w, result, now, mut out) { fail .Corrupt }
+        apply_runtime_policy(mut db, mut s, w, mut out, now)?
         let phase = if result.failed { "failed" } else { "settled" }
         let _ = db.exec_params("UPDATE attempts SET phase=?,ended=? WHERE sid=? AND attempt=?",
             [text(phase),num(now),text(w.session),num(w.attempt)])?

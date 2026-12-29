@@ -94,15 +94,23 @@ priv fn list_attachments(mut db: bsqlite.Database, req: agent.Request)
     agent.Reply { status: "ok", attachments: move out }
 }
 
-pub fn record_usage_entry(mut store: Store, sid: str, seq: u64, run: str, turn: u64,
+priv fn record_usage_tx(mut db: bsqlite.Database, sid: str, seq: u64, run: str, turn: u64,
     provider: str, model: str, role: str, context_tokens: u64, input_tokens: u64, output_tokens: u64,
     cache_read: u64, cache_write: u64, duration_ms: u64, cost_micros: u64, compacted: bool, now: u64)
     needs { std.sys.Fs } fails { bsqlite.Error } {
-    let _ = store.db.exec_params("INSERT OR REPLACE INTO usage_ledger VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+    let _ = db.exec_params("INSERT OR REPLACE INTO usage_ledger VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
         text(sid), num(seq), text(run), num(turn), text(provider), text(model), text(role),
         num(context_tokens), num(input_tokens), num(output_tokens), num(cache_read), num(cache_write),
         num(duration_ms), num(cost_micros), bsqlite.OwnedVal.bool(compacted), num(now)
     ])?
+}
+
+pub fn record_usage_entry(mut store: Store, sid: str, seq: u64, run: str, turn: u64,
+    provider: str, model: str, role: str, context_tokens: u64, input_tokens: u64, output_tokens: u64,
+    cache_read: u64, cache_write: u64, duration_ms: u64, cost_micros: u64, compacted: bool, now: u64)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    record_usage_tx(mut store.db, sid, seq, run, turn, provider, model, role,
+        context_tokens, input_tokens, output_tokens, cache_read, cache_write, duration_ms, cost_micros, compacted, now)?
 }
 
 priv fn usage_detail(mut db: bsqlite.Database, req: agent.Request)

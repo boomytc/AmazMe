@@ -52,12 +52,38 @@ def check(bindir):
                 })
                 assert not denied["ok"] and denied["status"] == "denied", denied
 
-                # 2. Policy enforcement: readonly mode blocks spawning!
+                # 2. Policy enforcement: readonly mode & symlink cwd escape block spawning!
                 ro = rpc(proc, {
                     "op": "start", "job_id": "bad-ro", "program": "/bin/echo", "args": ["hi"],
                     "cwd": str(work), "allowed_root": str(work), "policy_mode": "readonly"
                 })
                 assert not ro["ok"] and ro["status"] == "denied", ro
+
+                esc_link = work / "escape-link"
+                os.symlink("/tmp", esc_link)
+                sym = rpc(proc, {
+                    "op": "start", "job_id": "bad-sym", "program": "/bin/echo", "args": ["hi"],
+                    "cwd": str(esc_link), "allowed_root": str(work), "policy_mode": "workspace_auto"
+                })
+                assert not sym["ok"] and sym["status"] == "denied", sym
+
+                # 2b. OS-level Seatbelt sandbox blocks out-of-root writes AND network sockets when network_allowed=false!
+                outside_probe = lab.root / "outside-write.txt"
+                sb = rpc(proc, {
+                    "op": "start", "job_id": "sb-check", "program": "/usr/bin/python3",
+                    "args": ["-u", "-c", (
+                        f"import socket; "
+                        f"w='FAIL'; n='FAIL'\n"
+                        f"try:\n open({str(outside_probe)!r}, 'w').write('x')\nexcept PermissionError:\n w='BLOCKED'\n"
+                        f"try:\n s=socket.socket(); s.bind(('127.0.0.1', 0)); s.close()\nexcept OSError:\n n='BLOCKED'\n"
+                        f"print('SB:' + w + ':' + n, flush=True)"
+                    )],
+                    "cwd": str(work), "allowed_root": str(work), "policy_mode": "workspace_auto", "network_allowed": False
+                })
+                assert sb["ok"], sb
+                wsb = rpc(proc, {"op": "wait", "job_id": "sb-check", "cursor": 0, "expect": "SB:BLOCKED:BLOCKED", "timeout_ms": 4000})
+                assert wsb["ok"] and wsb["matched"] and not outside_probe.exists(), wsb
+                rpc(proc, {"op": "stop", "job_id": "sb-check"})
 
                 # 3. Interactive PTY process: read readiness, write stdin, read incremental cursor, stop cleanly!
                 st = rpc(proc, {

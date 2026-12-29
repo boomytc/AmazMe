@@ -26,6 +26,9 @@ priv fn parse_cron_field(field: str, min_val: u64, max_val: u64, value: u64) -> 
 
 /// Validate and match a standard 5-field cron expression (`min hour dom month dow`).
 pub fn cron_matches(expr: str, min: u64, hour: u64, dom: u64, month: u64, dow: u64) -> Option<bool> {
+    if min > 59 || hour > 23 || dom < 1 || dom > 31 || month < 1 || month > 12 || dow > 6 {
+        return .None
+    }
     let raw = expr.trim().split(" ")
     let fields = Vec.new<str>()
     for f in raw {
@@ -64,6 +67,9 @@ test "scheduler parses 5-field cron, applies missed-run policies and deduplicate
     assert cron_matches("*/5 9-17 * * 1-5", 14, 10, 29, 12, 2) == .Some(false)
     assert cron_matches("0 8 * * *", 0, 8, 1, 1, 0) == .Some(true)
     assert cron_matches("bad cron", 0, 0, 1, 1, 0).is_none()
+    // Out-of-range calendar inputs (e.g. dom=0 or month=0) return .None instead of underflowing!
+    assert cron_matches("*/5 * */2 * *", 0, 0, 0, 0, 0).is_none()
+    assert cron_matches("0 0 1 1 *", 60, 0, 1, 1, 0).is_none()
 
     let job = agent.ScheduleJob { id: "j1", kind: "cron", expr: "*/5 * * * *", miss_policy: "skip", dedup_key: "nightly", next_at: 100_000 }
     assert schedule_should_fire(job, 90_000, 300_000, []) == "wait"

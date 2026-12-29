@@ -62,17 +62,30 @@ class MultiHandler(BaseHTTPRequestHandler):
         elif self.path == "/v1/messages":
             assert self.headers.get("x-api-key") == TOKEN
             assert self.headers.get("anthropic-version") == "2023-06-01"
-            self.wfile.write(
-                b'data: {"type":"message_start","message":{"usage":{"input_tokens":40,"cache_read_input_tokens":20,"cache_creation_input_tokens":5}}}\r\n\r\n'
-                b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"CLAUDE-OK"}}\r\n\r\n'
-                b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":8}}\r\n\r\n'
-                b'data: {"type":"message_stop"}\r\n\r\n'
-            )
+            if body.get("model") == "claude-tool-zero":
+                self.wfile.write(
+                    b'data: {"type":"message_start","message":{"usage":{"input_tokens":12}}}\r\n\r\n'
+                    b'data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu-1","name":"git_status","input":{}}}\r\n\r\n'
+                    b'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":4}}\r\n\r\n'
+                    b'data: {"type":"message_stop"}\r\n\r\n'
+                )
+            else:
+                self.wfile.write(
+                    b'data: {"type":"message_start","message":{"usage":{"input_tokens":40,"cache_read_input_tokens":20,"cache_creation_input_tokens":5}}}\r\n\r\n'
+                    b'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"CLAUDE-OK"}}\r\n\r\n'
+                    b'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":8}}\r\n\r\n'
+                    b'data: {"type":"message_stop"}\r\n\r\n'
+                )
         elif self.path.startswith("/v1beta/models/"):
             assert self.headers.get("x-goog-api-key") == TOKEN
-            self.wfile.write(
-                b'data: {"candidates":[{"content":{"parts":[{"text":"GEMINI-OK"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":25,"candidatesTokenCount":9,"cachedContentTokenCount":12}}\r\n\r\n'
-            )
+            if "tool" in self.path:
+                self.wfile.write(
+                    b'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{"path":"demo.txt"}}}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":6}}\r\n\r\n'
+                )
+            else:
+                self.wfile.write(
+                    b'data: {"candidates":[{"content":{"parts":[{"text":"GEMINI-OK"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":25,"candidatesTokenCount":9,"cachedContentTokenCount":12}}\r\n\r\n'
+                )
         else:
             self.wfile.write(
                 b'data: {"choices":[{"delta":{"content":"CHAT-OK"}}]}\r\n\r\n'
@@ -163,10 +176,32 @@ def check():
                 b_lim = run_req(base, env, {"protocol": "deepseek", "mode": "balance", "url": f"https://127.0.0.1:{port}/balance/limit", "key": TOKEN})
                 assert b_lim["kind"] == "error" and b_lim["code"] == "rate_limit", b_lim
 
-                # 5. Disallowed external arbitrary host rejected before connecting
-                bad = run_req(base, env, {"protocol": "openai", "url": "https://evil.example.com/v1/chat/completions", "key": TOKEN,
-                                          "body": json.dumps({"model": "gpt-5", "stream": True, "messages": [{"role": "user", "content": "hi"}]})})
-                assert bad["kind"] == "error" and bad["code"] == "input", bad
+                # 5. Disallowed external hosts, SSRF userinfo bypass & non-local plaintext HTTP rejected before connecting!
+                for bad_url in (
+                    "https://evil.example.com/v1/chat/completions",
+                    "https://127.0.0.1:443@evil.example.com/v1/chat/completions",
+                    f"http://127.0.0.1:{port}/v1/chat/completions",
+                ):
+                    bad = run_req(base, env, {"protocol": "openai", "url": bad_url, "key": TOKEN,
+                                              "body": json.dumps({"model": "gpt-5", "stream": True, "messages": [{"role": "user", "content": "hi"}]})})
+                    assert bad["kind"] == "error" and bad["code"] == "input", (bad_url, bad)
+
+                # 6. Gemini functionCall preserves JSON arguments; Anthropic 0-arg tool_use defaults cleanly to "{}"!
+                g_tool = run_req(base, env, {
+                    "protocol": "gemini", "url": f"https://127.0.0.1:{port}/v1beta/models/gemini-tool:streamGenerateContent?alt=sse",
+                    "key": TOKEN,
+                    "body": json.dumps({"contents": [{"role": "user", "parts": [{"text": "read demo"}]}]})
+                })
+                assert g_tool["kind"] == "done" and g_tool["finish"] == "tool_calls", g_tool
+                assert json.loads(g_tool["calls"][0]["arguments"]) == {"path": "demo.txt"}, g_tool
+
+                a_tool = run_req(base, env, {
+                    "protocol": "anthropic", "url": f"https://127.0.0.1:{port}/v1/messages",
+                    "key": TOKEN,
+                    "body": json.dumps({"model": "claude-tool-zero", "stream": True, "max_tokens": 64,
+                                        "messages": [{"role": "user", "content": [{"type": "text", "text": "status"}]}]})
+                })
+                assert a_tool["kind"] == "done" and a_tool["finish"] == "tool_calls" and a_tool["calls"][0]["arguments"] == "{}", a_tool
             finally:
                 server.shutdown()
                 thread.join(3)

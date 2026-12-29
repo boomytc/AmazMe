@@ -68,11 +68,28 @@ priv fn bearer_token(key: [u8]) -> bool {
     true
 }
 
-priv fn allowed_url(url: str) -> bool {
+priv fn valid_loopback_prefix(url: str, scheme: str) -> bool {
+    if !url.starts_with(scheme) { return false }
+    let rest = url[scheme.len()..url.len()]
+    let slash = rest.find("/") catch { std.NotFound {} => return false }
+    let port_str = rest[0..slash]
+    if port_str.is_empty() || port_str.len() > 5 { return false }
+    let port = std.num.parse_u64(port_str) catch { std.Malformed { .. } | std.Overflow {} => return false }
+    port >= 1 && port <= 65535
+}
+
+priv fn allowed_url(url: str, protocol: str = "deepseek") -> bool {
     if url.is_empty() || url.len() > 512 { return false }
     for b in std.bytes.of_str(url) {
-        if b <= 32 || b == 127 { return false }
+        if b <= 32 || b == 127 || b == '\\' { return false }
     }
+    // Reject userinfo (`@`) anywhere in authority!
+    let scheme_end = url.find("://") catch { std.NotFound {} => return false }
+    let after = url[scheme_end + 3..url.len()]
+    let path_at = after.find("/") catch { std.NotFound {} => return false }
+    if after[0..path_at].contains("@") { return false }
+    if valid_loopback_prefix(url, "https://127.0.0.1:") { return true }
+    if protocol == "local" && valid_loopback_prefix(url, "http://127.0.0.1:") { return true }
     url.starts_with("https://api.deepseek.com/") ||
         url.starts_with("https://api.openai.com/") ||
         url.starts_with("https://api.anthropic.com/") ||
@@ -80,9 +97,7 @@ priv fn allowed_url(url: str) -> bool {
         url.starts_with("https://openrouter.ai/") ||
         url.starts_with("https://api.moonshot.cn/") ||
         url.starts_with("https://api.minimax.chat/") ||
-        url.starts_with("https://api.commandcode.ai/") ||
-        url.starts_with("https://127.0.0.1:") ||
-        url.starts_with("http://127.0.0.1:")
+        url.starts_with("https://api.commandcode.ai/")
 }
 
 priv fn begin(request: [u8], mut s: Stream) -> Transfer needs { Transport } fails { std.json.Bad, Failure } {
@@ -96,7 +111,7 @@ priv fn begin(request: [u8], mut s: Stream) -> Transfer needs { Transport } fail
     s.balance_mode = mode == "balance"
     let token = envelope.field("key")?.as_str_raw()?
     if protocol != "local" && !bearer_token(token) { fail .Input }
-    if !url.is_empty() && !allowed_url(url) { fail .Input }
+    if !url.is_empty() && !allowed_url(url, protocol) { fail .Input }
     let body = if s.balance_mode { "" } else { envelope.field("body")?.as_str()? }
     defer std.text.zeroize(mut body)
     if !s.balance_mode { validate_body(body, protocol)? }

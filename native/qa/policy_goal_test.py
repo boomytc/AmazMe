@@ -29,6 +29,16 @@ def check(bindir):
         p1 = lab.ask("agent", flow=dict(op="set_policy", id="pol1", session="goal-s1", text=json.dumps(grant)))["flow"]
         assert p1["status"] == "ok" and "isolated_auto" in p1["content"], p1
 
+        # Out-of-workspace root is denied by service!
+        bad_root = lab.ask("agent", flow=dict(op="set_policy", id="pol-bad", session="goal-s1", text=json.dumps({
+            "mode": "workspace_auto", "allowed_roots": ["/"]
+        })))["flow"]
+        assert bad_root["status"] == "denied", bad_root
+
+        # Idempotent replay of set_policy returns the identical receipt!
+        p1_dup = lab.ask("agent", flow=dict(op="set_policy", id="pol1", session="goal-s1", text=json.dumps(grant)))["flow"]
+        assert p1_dup == p1, (p1_dup, p1)
+
         # Restart service (SIGKILL) and confirm policy survives durably.
         lab.crash()
         lab.start()

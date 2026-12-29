@@ -45,7 +45,7 @@ def check(bindir):
 
     with Lab(bindir) as lab:
         with subprocess.Popen(
-            [str(gw_bin), "--enable", "--port", "0"],
+            [str(gw_bin), "--enable", "--port", "0", "--lan-origin", "https://mac.local:8443"],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=lab.root, env=lab.env
         ) as proc:
             try:
@@ -55,11 +55,20 @@ def check(bindir):
                 admin = ready["admin_token"]
                 base = f"http://127.0.0.1:{port}"
 
-                # 2. Serves lightweight zero-external-dep HTML & health
+                # 2. Serves lightweight zero-external-dep HTML & health; slowloris client does NOT block gateway!
                 st, ct, html = http_req(f"{base}/")
                 assert st == 200 and "text/html" in ct and "AmazMe" in html
                 st, _, _ = http_req(f"{base}/api/sessions")
                 assert st == 401
+
+                slow = socket.create_connection(("127.0.0.1", port), timeout=5)
+                slow.sendall(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+                try:
+                    # While slow client holds an incomplete HTTP request open, normal requests still succeed immediately!
+                    st_h, _, _ = http_req(f"{base}/health")
+                    assert st_h == 200, st_h
+                finally:
+                    slow.close()
 
                 # 3. Issue readonly & approve_and_send pairing codes via admin API
                 st, _, ro_code_body = http_req(f"{base}/admin/pair", "POST", {"scope": "readonly", "device_name": "Phone"},
@@ -72,6 +81,11 @@ def check(bindir):
                 assert st == 200, rw_code_body
                 rw_code = json.loads(rw_code_body)["code"]
 
+                # Evil Origin rejected even on /api/pair (including .ts.net path/userinfo bypasses)!
+                for bad_origin in ("https://evil.com/.ts.net", "http://127.0.0.1:80@evil.com", "https://evil.example"):
+                    st_po, _, b_po = http_req(f"{base}/api/pair", "POST", {"code": ro_code}, {"Origin": bad_origin})
+                    assert st_po == 403 and "403_origin" in b_po, (bad_origin, st_po, b_po)
+
                 # Redeem once succeeds, replay fails!
                 st, _, ro_dev_s = http_req(f"{base}/api/pair", "POST", {"code": ro_code})
                 assert st == 200, ro_dev_s
@@ -79,14 +93,14 @@ def check(bindir):
                 st_replay, _, _ = http_req(f"{base}/api/pair", "POST", {"code": ro_code})
                 assert st_replay == 401
 
-                st, _, rw_dev_s = http_req(f"{base}/api/pair", "POST", {"code": rw_code})
+                st, _, rw_dev_s = http_req(f"{base}/api/pair", "POST", {"code": rw_code}, {"Origin": "https://mac.local:8443"})
                 assert st == 200, rw_dev_s
                 rw_dev = json.loads(rw_dev_s)
 
-                # 4. Readonly device can list sessions & read SSE, CANNOT create/send/approve!
+                # 4. Readonly device can list sessions & read one-shot SSE, CANNOT create/send/approve!
                 st, _, sess = http_req(f"{base}/api/sessions", headers={"Authorization": f"Bearer {ro_dev['token']}"})
                 assert st == 200 and json.loads(sess)["status"] == "ok", sess
-                st, ct, sse = http_req(f"{base}/api/events?after=0", headers={"Authorization": f"Bearer {ro_dev['token']}"})
+                st, ct, sse = http_req(f"{base}/api/events?after=0&once=1", headers={"Authorization": f"Bearer {ro_dev['token']}"})
                 assert st == 200 and "text/event-stream" in ct and "event: snapshot" in sse, sse
                 st, _, ro_mut = http_req(
                     f"{base}/api/agent", "POST",
@@ -95,13 +109,14 @@ def check(bindir):
                 )
                 assert st == 403 and "403_scope" in ro_mut, (st, ro_mut)
 
-                # 5. Evil Origin & wrong CSRF rejected even for approve_and_send device!
-                st_org, _, b_org = http_req(
-                    f"{base}/api/agent", "POST",
-                    {"op": "create", "id": "bad-org", "session": "s-org", "folder": str(lab.folder)},
-                    {"Authorization": f"Bearer {rw_dev['token']}", "X-AmazMe-CSRF": rw_dev["csrf"], "Origin": "https://evil.example"}
-                )
-                assert st_org == 403 and "403_origin" in b_org, (st_org, b_org)
+                # 5. Evil Origin (incl. bypass tricks) & wrong CSRF rejected even for approve_and_send device!
+                for bad_origin in ("https://evil.example", "https://evil.com/.ts.net", "http://127.0.0.1:80@evil.com"):
+                    st_org, _, b_org = http_req(
+                        f"{base}/api/agent", "POST",
+                        {"op": "create", "id": "bad-org", "session": "s-org", "folder": str(lab.folder)},
+                        {"Authorization": f"Bearer {rw_dev['token']}", "X-AmazMe-CSRF": rw_dev["csrf"], "Origin": bad_origin}
+                    )
+                    assert st_org == 403 and "403_origin" in b_org, (bad_origin, st_org, b_org)
                 st_csrf, _, b_csrf = http_req(
                     f"{base}/api/agent", "POST",
                     {"op": "create", "id": "bad-csrf", "session": "s-csrf", "folder": str(lab.folder)},
@@ -109,22 +124,56 @@ def check(bindir):
                 )
                 assert st_csrf == 403 and "403_csrf" in b_csrf, (st_csrf, b_csrf)
 
-                # 6. Legitimate approve_and_send mutation proxies to real core service & idempotency holds across web + local client!
-                create_cmd = {"op": "create", "id": "web-c1", "session": "web-s1", "folder": str(lab.folder), "title": "移动漫游任务"}
-                hdrs = {"Authorization": f"Bearer {rw_dev['token']}", "X-AmazMe-CSRF": rw_dev["csrf"], "Origin": "https://mac.ts.net"}
-                st1, _, r1 = http_req(f"{base}/api/agent", "POST", create_cmd, hdrs)
-                assert st1 == 200 and json.loads(r1)["flow"]["status"] == "ok", r1
-                # Replay same idempotent command from local Unix Socket client -> identical receipt!
-                local_dup = lab.ask("agent", flow=create_cmd)["flow"]
-                assert local_dup["seq"] == json.loads(r1)["flow"]["seq"]
+                # 6. Open a TRUE live long-lived SSE stream for rw_dev, receive live update, then verify instant revoke breaks active SSE!
+                sse_sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+                sse_sock.settimeout(3)
+                try:
+                    sse_req = (
+                        f"GET /api/events?after=0 HTTP/1.1\r\n"
+                        f"Host: 127.0.0.1:{port}\r\n"
+                        f"Authorization: Bearer {rw_dev['token']}\r\n"
+                        f"Origin: https://mac.ts.net\r\n\r\n"
+                    ).encode()
+                    sse_sock.sendall(sse_req)
+                    init_buf = b""
+                    while b"event: auth\n" not in init_buf:
+                        chunk = sse_sock.recv(4096)
+                        assert chunk, "SSE closed before initial auth event"
+                        init_buf += chunk
+                    assert b"text/event-stream" in init_buf and b"event: snapshot" in init_buf, init_buf
 
-                # 7. Instant revocation immediately terminates device access!
-                st_rev, _, _ = http_req(f"{base}/admin/revoke", "POST", {"device_id": rw_dev["device_id"]},
-                                        {"Authorization": f"Bearer {admin}"})
-                assert st_rev == 200
+                    # Legitimate approve_and_send mutation proxies to real core service & pushes live SSE `event: update`!
+                    create_cmd = {"op": "create", "id": "web-c1", "session": "web-s1", "folder": str(lab.folder), "title": "移动漫游任务"}
+                    hdrs = {"Authorization": f"Bearer {rw_dev['token']}", "X-AmazMe-CSRF": rw_dev["csrf"], "Origin": "https://mac.ts.net"}
+                    st1, _, r1 = http_req(f"{base}/api/agent", "POST", create_cmd, hdrs)
+                    assert st1 == 200 and json.loads(r1)["flow"]["status"] == "ok", r1
+                    # Replay same idempotent command from local Unix Socket client -> identical receipt!
+                    local_dup = lab.ask("agent", flow=create_cmd)["flow"]
+                    assert local_dup["seq"] == json.loads(r1)["flow"]["seq"]
+
+                    upd_buf = b""
+                    while b"event: update\n" not in upd_buf:
+                        chunk = sse_sock.recv(4096)
+                        assert chunk, "SSE closed before update event"
+                        upd_buf += chunk
+
+                    # 7. Instant revocation immediately breaks the ACTIVE open SSE socket!
+                    st_rev, _, _ = http_req(f"{base}/admin/revoke", "POST", {"device_id": rw_dev["device_id"]},
+                                            {"Authorization": f"Bearer {admin}"})
+                    assert st_rev == 200
+                    tail = b""
+                    while True:
+                        chunk = sse_sock.recv(4096)
+                        if not chunk:
+                            break
+                        tail += chunk
+                    assert b"event: revoked" in tail, tail
+                finally:
+                    sse_sock.close()
+
                 st_after, _, _ = http_req(f"{base}/api/sessions", headers={"Authorization": f"Bearer {rw_dev['token']}"})
                 assert st_after == 401
-                st_sse_after, _, _ = http_req(f"{base}/api/events?after=1", headers={"Authorization": f"Bearer {rw_dev['token']}"})
+                st_sse_after, _, _ = http_req(f"{base}/api/events?after=1&once=1", headers={"Authorization": f"Bearer {rw_dev['token']}"})
                 assert st_sse_after == 401
 
                 # 8. Shutdown gateway and verify zero listening port remains!

@@ -127,6 +127,37 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     move reply
 }
 
+priv fn run_ext_mutation(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !req.id.is_empty() {
+        if !agentcore.identifier(req.id) { return refusal("invalid") }
+        if replay(mut db, req)? is .Some(prior) { return prior.clone() }
+    }
+    let reply = match req.op {
+        "attach_image" => attach_image(mut db, req, now)?
+        "set_policy" => set_policy(mut db, req, now)?
+        "revoke_policy" => revoke_policy(mut db, req, now)?
+        "save_checkpoint" => save_checkpoint(mut db, req, now)?
+        "rewind" => rewind_checkpoint(mut db, req, now)?
+        "add_session_ref" => add_session_ref(mut db, req, now)?
+        "bg_save" => save_bg_job(mut db, req, now)?
+        "bg_stop" => stop_bg_job(mut db, req, now)?
+        "swarm_create" => swarm_create(mut db, req, now)?
+        "swarm_post" => swarm_post(mut db, req, now)?
+        "swarm_review" => swarm_review(mut db, req, now)?
+        "swarm_cancel" => swarm_cancel(mut db, req, now)?
+        "schedule_save" => save_schedule(mut db, req, now)?
+        "schedule_delete" => delete_schedule(mut db, req)?
+        "automation_set" => set_automation(mut db, req, now)?
+        _ => refusal("invalid")
+    }
+    if !req.id.is_empty() && reply.status == "ok" {
+        let _ = db.exec_params("INSERT INTO commands VALUES(?,?,?,?)",
+            [text(req.session), text(req.id), text(std.json.encode(req)), text(std.json.encode(reply))])?
+    }
+    move reply
+}
+
 pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", expansion: Option<str> = .None)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if req.at > std.i64.MAX.to_u64() || req.offset > 2_147_483_647 || req.after > std.i64.MAX.to_u64() ||
@@ -145,87 +176,27 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     if !agentcore.identifier(req.session) { return refusal("invalid") }
     if req.op == "usage_detail" { return usage_detail(mut store.db, req)? }
     if req.op == "attachments" { return list_attachments(mut store.db, req)? }
-    if req.op == "attach_image" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            attach_image(mut db, req, now)?
-        })?
-    }
     if req.op == "policy" { return get_policy(mut store.db, req)? }
     if req.op == "policy_audit" { return list_policy_audit(mut store.db, req)? }
-    if req.op == "set_policy" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            set_policy(mut db, req, now)?
-        })?
-    }
-    if req.op == "revoke_policy" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            revoke_policy(mut db, req, now)?
-        })?
-    }
     if req.op == "checkpoints" { return list_checkpoints(mut store.db, req)? }
-    if req.op == "save_checkpoint" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            save_checkpoint(mut db, req, now)?
-        })?
-    }
     if req.op == "session_refs" { return list_session_refs(mut store.db, req)? }
-    if req.op == "add_session_ref" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            add_session_ref(mut db, req, now)?
-        })?
-    }
     if req.op == "session_search" || req.op == "session_recent" || req.op == "session_read" {
         return query_referenced_session(mut store.db, req)?
     }
     if req.op == "bg_jobs" { return list_bg_jobs(mut store.db, req)? }
-    if req.op == "bg_save" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            save_bg_job(mut db, req, now)?
-        })?
-    }
-    if req.op == "bg_stop" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            stop_bg_job(mut db, req, now)?
-        })?
-    }
     if req.op == "swarm_show" { return swarm_show(mut store.db, req)? }
     if req.op == "swarm_board" { return swarm_board(mut store.db, req)? }
-    if req.op == "swarm_create" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            swarm_create(mut db, req, now)?
-        })?
-    }
-    if req.op == "swarm_post" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            swarm_post(mut db, req, now)?
-        })?
-    }
-    if req.op == "swarm_review" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            swarm_review(mut db, req, now)?
-        })?
-    }
-    if req.op == "swarm_cancel" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            swarm_cancel(mut db, req, now)?
-        })?
-    }
     if req.op == "schedules" { return list_schedules(mut store.db, req)? }
     if req.op == "automation_get" { return get_automation(mut store.db, req)? }
-    if req.op == "schedule_save" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            save_schedule(mut db, req, now)?
-        })?
-    }
-    if req.op == "schedule_delete" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            delete_schedule(mut db, req)?
-        })?
-    }
-    if req.op == "automation_set" {
-        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-            set_automation(mut db, req, now)?
-        })?
+    match req.op {
+        "attach_image" | "set_policy" | "revoke_policy" | "save_checkpoint" | "rewind" |
+        "add_session_ref" | "bg_save" | "bg_stop" | "swarm_create" | "swarm_post" |
+        "swarm_review" | "swarm_cancel" | "schedule_save" | "schedule_delete" | "automation_set" => {
+            return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+                run_ext_mutation(mut db, req, now)?
+            })?
+        }
+        _ => {}
     }
     if req.op == "locate" { return locate(mut store.db, req)? }
     if req.op == "show" { return show(mut store.db, req)? }
