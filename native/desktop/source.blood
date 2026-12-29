@@ -21,6 +21,7 @@ priv struct Preview {
     changed: bool = false
     partial: bool = false
     raw: str = ""
+    fragment: Option<agent.Excerpt> = .None
     rows: Vec<CodeLine> = []
     width: f32 = 0.0
     offset: f32 = 0.0
@@ -130,6 +131,7 @@ priv fn receive_preview(mut p: Preview, move reply: agent.Reply, width: f32) {
     p.next = if reply.more && reply.seq > p.first { reply.seq } else { 0 }
     p.partial = reply.more && p.next == 0
     p.raw = move reply.message
+    prepare_excerpt(mut p)
     p.offset = 0.0
     layout_preview(mut p, width)
 }
@@ -174,6 +176,7 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             bloodlineui.action(mut v, "insert", if p.highlight > 0 { "引用行号" } else { "插入路径" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
                 browse(.Insert { path: p.path.clone(), line: p.highlight }))
         }
+        attach_action(s, mut v, t)
         bloodlineui.action(mut v, "copy", if diff { "复制差异" } else { "复制本页" }, t,
             bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: p.raw.is_empty() || loading || !s.inspector.failure.is_empty() }, browse(.CopyContents))
     }
@@ -191,9 +194,13 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if p.op == "preview" { change_buttons(s, mut v, t); return }
     if p.op == "artifact" { delivery_controls(s, mut v, t); return }
     v.row("file-meta", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-        let label = if p.changed { "文件版本已变更，请重新核对。" }
+        let label = if p.changed { "文件版本已变更，请刷新后核对。" }
             else if p.partial { "仅显示部分输出。" }
             else if diff { "工作区与暂存区对比" }
+            else if !loading && p.fragment is .Some(f) && can_attach(s) {
+                let mark = if f.partial_line { "（截断）" } else { "" }
+                "第 ${p.first}–${f.page_last} 行  ·  附 ${f.first}–${f.last}$mark  ·  SHA-256  ${short(p.version, 10)}"
+            }
             else if p.version.is_empty() { "从第 ${p.first} 行开始" }
             else { "从第 ${p.first} 行开始   ·   SHA-256  ${short(p.version, 12)}" }
         line(mut v, "position", label, if p.changed || p.partial { t.warning } else { t.muted }, 13.0, false)

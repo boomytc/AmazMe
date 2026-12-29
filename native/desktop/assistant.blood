@@ -154,10 +154,13 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let hint = if pending { "等待服务确认" } else if in_ime { "正在输入" }
         else if s.book.intent == "handoff" { "⌘ 回车确认" } else if !ordinary { "草稿独立保存" }
         else if !s.conversation.configured { "点按模型名查看配置方法" }
+        else if attached(s) > 0 { "已附文件快照" }
         else if active { "" } else if s.book.command_enter { "⌘ 回车发送" } else { "Shift + 回车换行" }
     line(mut v, "help", hint, t.muted, 13.0, false)
     if in_ime {
         bloodlineui.action(mut v, "cancel", "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
+    } else if ordinary && !active && attached(s) > 0 {
+        detach_action(s, mut v, t)
     } else if !active && ordinary && s.note.doc.len() > 0 && !(s.conversation.view is .Some(c) && (c.archived || c.phase == "unknown" || !c.goal.is_empty())) {
         bloodlineui.action(mut v, "use-goal", "设为目标", t, bloodlineui.Action { kind: .Ghost, disabled: !writable(s) }, chat(.UseGoal))
     } else if active && s.conversation.view is .Some(c) && c.run != c.plan && s.note.doc.len() > 0 && ordinary {

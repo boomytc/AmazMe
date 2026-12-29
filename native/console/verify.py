@@ -70,6 +70,10 @@ def handle(req):
     if op == "timeline":
         assert req["after"] == 7
         return dict(status="ok", seq=10, more=True, timeline=[dict(seq=10, branch="main", kind="claim", tool="read")])
+    if op == "inspect":
+        assert req["call"] == "read" and not req["folder"] and not req["id"]
+        assert json.loads(req["text"]) == {"path": "目录/file name.txt", "offset": 18, "limit": 40}
+        return dict(status="ok", message="只读\n第二行\x1b[2J", run="a" * 64, seq=20, more=True)
     if op == "resources":
         return dict(status="ok", entries=[dict(kind="skill", path="/skill:review", status="project", text="Check files"),
                                           dict(kind="prompt", path="/prompt:sample", status="profile", text="Example")])
@@ -83,6 +87,14 @@ def handle(req):
     row["seq"] += 1
     if op == "send":
         if req["text"] in ("/skill:review sample", "/prompt:sample one"):
+            row.update(phase="done")
+            return dict(status="ok")
+        if req["text"].startswith("核对快照"):
+            assert req["text"].count("文件快照") == 1 and "a" * 64 in req["text"]
+            assert "18 │ 只读" in req["text"] and "19 │ 第二行" in req["text"]
+            row.update(phase="done")
+            return dict(status="ok")
+        if req["text"] == "没有附件":
             row.update(phase="done")
             return dict(status="ok")
         assert req["text"] == "stream-test"
@@ -196,6 +208,17 @@ assert len([r for r in requests if r["op"] == "send"]) == 1
 
 run("/skill:review sample\n/prompt:sample one\n")
 assert [r["text"] for r in requests if r["op"] == "send"][-2:] == ["/skill:review sample", "/prompt:sample one"]
+
+# The first attachment binds the project without sending its path or contents as a title.
+start = len(requests)
+preview = run('/attach "目录/file name.txt" 18\n/attachments\n/detach\n/attachments\n')
+assert "尚未附加文件片段" in preview and preview.count("18 │ 只读") == 2 and "U+001B" in preview
+assert [r["op"] for r in requests[start:]] == ["create", "show", "inspect"]
+assert not requests[start]["title"] and not requests[start]["text"]
+start = len(requests)
+run('/attach "目录/file name.txt" 18\n核对快照\n没有附件\n')
+assert [r["op"] for r in requests[start:]].count("inspect") == 1
+assert [r["text"] for r in requests[start:] if r["op"] == "send"][-1] == "没有附件"
 
 master, slave = pty.openpty()
 proc = subprocess.Popen([binary, "--session", "waiting"], stdin=slave, stdout=slave, stderr=slave,

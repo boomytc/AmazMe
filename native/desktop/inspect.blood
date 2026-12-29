@@ -57,6 +57,7 @@ priv enum Browse {
     ChangePage { offset: u64 }
     Undo { session: str, change: u64, version: str }
     Insert { path: str, line: u64 = 0 }
+    Attach { key: str, path: str, version: str, first: u64, selected: u64 }
 }
 
 priv fn browse(move action: Browse) -> Msg { .Browse { action: move action } }
@@ -235,6 +236,7 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
         .Highlight { line } => if s.inspector.preview.op == "read" {
             let selected = s.inspector.preview.highlight
             s.inspector.preview.highlight = if selected == line { 0 } else { line }
+            prepare_excerpt(mut s.inspector.preview)
             for row in mut s.inspector.preview.rows {
                 row.tone = if row.number == s.inspector.preview.highlight { "target" } else { "" }
             }
@@ -247,6 +249,7 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
         .Change { id } => show_patch(mut s, id)
         .ChangePage { offset } => history_query(mut s, offset)
         .Undo { session, change, version } => request_restore(mut s, session, change, version)
+        .Attach { key, path, version, first, selected } => attach(mut s, key, path, version, first, selected)
         .Insert { path, line } => reference(mut s, path, line)
         .Query { value } => s.inspector.pattern = value.clone()
         .Submit => {

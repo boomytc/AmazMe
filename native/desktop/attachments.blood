@@ -1,0 +1,111 @@
+namespace desktop
+
+/// Store only byte ranges in the draft. The editor already owns the snapshot
+/// bytes. Only an untouched range can be removed with the one-click action.
+@derive(std.Json, Copy)
+priv struct Attached { start: u64, end: u64 }
+
+priv fn preserved(s: State, key: str) -> Vec<Attached> {
+    let kept: Vec<Attached> = []
+    if !s.book.chat || s.book.intent != "send" { return kept }
+    for d in s.book.drafts {
+        if d.key != key || d.parts.is_empty() { continue }
+        let old = std.bytes.of_str(d.note)
+        let next = std.bytes.of_str(s.note.doc.text())
+        let n = std.num.min(old.len(), next.len())
+        let prefix = 0u64
+        while prefix < n && old[prefix] == next[prefix] { prefix += 1 }
+        let suffix = 0u64
+        while suffix < n - prefix && old[old.len() - 1 - suffix] == next[next.len() - 1 - suffix] { suffix += 1 }
+        for part in d.parts {
+            if part.start >= part.end || part.end > old.len() { continue }
+            if part.end <= prefix { kept.push(part) }
+            else if part.start >= old.len() - suffix {
+                kept.push(Attached { start: next.len() - (old.len() - part.start), end: next.len() - (old.len() - part.end) })
+            }
+        }
+        break
+    }
+    move kept
+}
+
+priv fn attached(s: State) -> u64 {
+    let key = draft_key(s.book)
+    for d in s.book.drafts { if d.key == key { return d.parts.len() } }
+    0
+}
+
+priv fn detach(mut s: State, key: str, generation: u64) {
+    if !s.book.chat || blocked(s) || composing(s.note) || s.book.intent != "send" || draft_key(s.book) != key { return }
+    for d in s.book.drafts {
+        if d.key != key || d.generation != generation || d.parts.is_empty() || d.note != s.note.doc.text() { continue }
+        let p = d.parts[d.parts.len() - 1]
+        if p.start >= p.end || p.end > d.note.len() ||
+            d.note.floor_char_boundary(p.start) != p.start || d.note.floor_char_boundary(p.end) != p.end { return }
+        let sel = ui.doc.Selection { anchor: p.start, caret: p.end }
+        apply_edit(mut s.note, .Replace { selection: sel, text: "" })
+        remember(mut s)
+        s.focus_on_open = true
+        return
+    }
+}
+
+priv fn detach_action(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let key = draft_key(s.book)
+    for d in s.book.drafts {
+        if d.key != key || d.parts.is_empty() { continue }
+        let label = if d.parts.len() > 1 { "撤回末个片段（${d.parts.len()}）" } else { "撤回片段" }
+        bloodlineui.action(mut v, "detach", label, t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) },
+            Msg.Detach { key: key.clone(), generation: d.generation })
+        v.describe_click_label("从草稿移除最近附上的文件快照")
+        return
+    }
+}
+
+priv fn prepare_excerpt(mut p: Preview) {
+    p.fragment = if p.op == "read" && !p.partial && !p.changed {
+        agent.source_excerpt(p.path, p.version, p.raw, p.first, p.highlight, p.next > p.first)
+    } else { .None }
+}
+
+priv fn can_attach(s: State) -> bool {
+    let p = s.inspector.preview
+    if !inspecting(s) || !can_reference(s) || s.inspector.pending.is_some() || !s.inspector.failure.is_empty() ||
+        s.inspector.prior_panel == "review" || p.op != "read" || p.fragment.is_none() || composing(s.note) || s.conversation.stale { return false }
+    let .Some(c) = s.conversation.view else { return false }
+    if c.id != s.book.session || c.branch != s.book.branch || c.folder != s.book.folder || agent.active(c) || c.phase == "unknown" { return false }
+    let value = s.note.doc.text().trim()
+    !value.starts_with("/skill:") && !value.starts_with("/prompt:")
+}
+
+priv fn attach_action(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !can_attach(s) { return }
+    let p = s.inspector.preview
+    let .Some(f) = p.fragment else { return }
+    let full = s.note.doc.len() + f.text.len() + 2 > PROMPT_BYTES
+    let label = if full { "草稿过长" } else { "附至草稿" }
+    bloodlineui.action(mut v, "attach", label, t, bloodlineui.Action { height: 30.0, disabled: full },
+        browse(.Attach { key: draft_key(s.book), path: p.path.clone(), version: p.version.clone(), first: p.first, selected: p.highlight }))
+    v.describe_click_label("将 ${p.path} 第 ${f.first} 到 ${f.last} 行快照附至草稿，不发送")
+}
+
+priv fn attach(mut s: State, key: str, path: str, version: str, first: u64, selected: u64) {
+    if !can_attach(s) || draft_key(s.book) != key { return }
+    let p = s.inspector.preview
+    if path != p.path || version != p.version || first != p.first || selected != p.highlight { return }
+    let .Some(f) = p.fragment else { return }
+    let start = s.note.doc.len()
+    let text = "\n\n${f.text}"
+    if start + text.len() > PROMPT_BYTES { return }
+    // Append in one native document edit. No replacement of the selection,
+    // clipboard round-trip, second inspection or automatic model request.
+    apply_edit(mut s.note, .Replace { selection: cursor(start), text: move text })
+    if s.note.doc.len() <= start { return }
+    // Keep typing the question above the frozen source, including on a fresh draft.
+    s.note.selected = cursor(start)
+    remember(mut s)
+    for d in mut s.book.drafts {
+        if d.key == key { d.parts.push(Attached { start, end: d.note.len() }); break }
+    }
+    close_inspector(mut s)
+}

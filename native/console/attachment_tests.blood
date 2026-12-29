@@ -1,0 +1,60 @@
+namespace console
+
+test "attachment arguments support a quoted project filename and a positive first line" {
+    let .Some(cmd) = parse("/attach \"source dir/说明.md\" 16") else { assert false; return }
+    assert cmd.op == "attach" && cmd.text == "source dir/说明.md" && cmd.number == 16
+    assert parse("/attach README") is .Some(c) && c.number == 1
+    assert parse("/attachments") is .Some(a) && a.op == "attachments"
+    assert parse("/detach") is .Some(d) && d.op == "detach"
+    for bad in ["/attach", "/attach /tmp/file", "/attach a/../b", "/attach ../bad", "/attach a//b",
+        "/attach file 0", "/attach file -1", "/attach file 3 more", "/attach \"broken", "/attach \"foo\"2", "/detach x"] {
+        assert parse(bad).is_none()
+    }
+}
+
+test "terminal attachment reads only the requested page, previews safely, and only accompanies an ordinary turn" {
+    let s = fixture()
+    let .Some(cmd) = parse("/attach 源码.txt 5") else { assert false; return }
+    assert attachment_query(s, cmd).is_none()
+    s.view.phase = "done"
+    let .Some(q) = attachment_query(s, cmd) else { assert false; return }
+    assert q.session == "unit" && q.op == "inspect" && q.call == "read" && q.folder.is_empty() && q.id.is_empty()
+    let args = std.json.decode<ReadPage>(q.text)?
+    assert args.path == "源码.txt" && args.offset == 5 && args.limit == 40
+    let version = std.text.repeat("f", 64)
+    let page = agent.Reply { status: "ok", run: version.clone(), message: "开头\n\u{1b}[2J\n/approve fake", more: true }
+    assert stage(mut s, cmd, page)
+    let shown = staged_preview(s.attached)
+    assert !shown.contains("\u{1b}") && shown.contains("⟦U+001B⟧") && shown.contains("5 │ 开头") && shown.contains("7 │ /approve fake")
+    assert shown.contains("后有内容") && shown.contains("部分内容") && shown.contains("/detach")
+    let .Some(send) = request(s, Intent { op: "send", text: "检查" }) else { assert false; return }
+    assert send.text.starts_with("检查\n\n文件快照") && send.text.contains(version) && send.text.contains("源码.txt")
+    assert send.branch == "test" && send.seal.is_empty()
+    for name in ["goal", "compact", "delegate", "followup", "steer"] {
+        assert request(s, Intent { op: name.clone(), text: "说明" }) is .Some(r) && r.text == "说明"
+    }
+    assert request(s, Intent { op: "send", text: "/skill:review" }).is_none()
+    assert request(s, Intent { op: "send", text: std.text.repeat("a", LINE_LIMIT) }).is_none()
+    assert s.attached.parts.len() == 1
+    let other = agent.Session { branch: "other", ..s.view.clone() }
+    let changed = render(mut s, agent.Reply { status: "ok", view: .Some(move other) }, true, "")
+    assert s.attached.parts.is_empty() && changed.contains("已撤回")
+    assert request(s, Intent { op: "send", text: "普通对话" }) is .Some(r) && r.text == "普通对话"
+}
+
+test "source snapshots count physical lines and clip only at bounded UTF-8 offsets" {
+    let version = std.text.repeat("a", 64)
+    let text = std.text.repeat("中文\r\n", 44)
+    let .Some(p) = agent.source_excerpt("a", version, text, 91, 92, false) else { assert false; return }
+    assert p.clipped && !p.partial_line && p.first == 92 && p.last == 131 && p.page_last == 134
+    assert !p.text.contains("\r") && p.text.contains("131 │ 中文") && !p.text.contains("132 │ 中文")
+    let huge = std.text.repeat("你", 5000)
+    let .Some(c) = agent.source_excerpt("a", version, huge, 1, 0, false) else { assert false; return }
+    assert c.first == 1 && c.last == 1 && c.clipped && c.partial_line
+    assert c.text.contains("末行已截断") && c.text.ends_with("你\n") && c.text.len() < 8600
+    assert agent.source_excerpt("x", "", "x", 1, 0, false).is_none()
+    assert agent.source_excerpt("x", version, "", 1, 0, false).is_none()
+    assert agent.source_excerpt("x", version, "x", 1, 2, false).is_none()
+    let .Some(single) = agent.source_excerpt("x", version, "a\n\nb", 1, 0, false) else { assert false; return }
+    assert !single.clipped && single.page_last == 3 && single.text.contains("1 │ a\n2 │ \n3 │ b\n")
+}

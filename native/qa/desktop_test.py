@@ -5,6 +5,7 @@ The helper refuses a PID or executable mismatch and stops when focus leaves
 the window. It never selects an input source or accesses the system clipboard.
 """
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -217,6 +218,38 @@ def workspace(bindir):
         print("ok • native tree, real Git diff, skill preview and draft, no model turn")
 
 
+def attachments(bindir):
+    with Lab(bindir) as lab:
+        ws = Workbench(lab)
+        source = lab.folder / "first.txt"
+        source.write_text("初版\nsecond line\n")
+        version = hashlib.sha256(source.read_bytes()).hexdigest()
+        with ws.open("--folder", lab.folder):
+            ws.act("type", "检查代码")
+            until(lambda: ws.drafts() == ["检查代码"], "initial text")
+            ws.act("press", "工作区")
+            ws.visible("first.txt")
+            names = [r.get("title") or r.get("value", "") for r in ws.info()["ax"] if r["role"] == "AXButton"]
+            label, = [n for n in names if "first.txt" in n]
+            ws.act("press", label)
+            ws.visible("附至草稿")
+            ws.evidence("preview-file")
+            source.write_text("updated outside the app\n")
+            ws.act("press", "附至草稿")
+            ws.visible("撤回片段")
+            until(lambda: any(version in d for d in ws.drafts()), "draft source version")
+            text, = ws.drafts()
+            assert "初版" in text and "updated outside" not in text and text.startswith("检查代码")
+        with ws.open():
+            ws.visible("撤回片段")
+            ws.evidence("attachment")
+            ws.act("press", "撤回片段")
+            until(lambda: ws.drafts() == ["检查代码"], "only the attachment removed")
+        rows = lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
+        assert len(rows) == 1 and rows[0]["phase"] == "idle" and not rows[0]["turn"]
+        print("ok • originally previewed bytes, persisted excerpt and removal without a model turn")
+
+
 def navigation(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
@@ -306,4 +339,5 @@ if __name__ == "__main__":
     main(Path(sys.argv[1]))
     workspace(Path(sys.argv[1]))
     navigation(Path(sys.argv[1]))
+    attachments(Path(sys.argv[1]))
     restart(Path(sys.argv[1]))

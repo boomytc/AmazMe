@@ -1,0 +1,104 @@
+namespace desktop
+
+priv fn snapshot_preview() -> State {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+    act(mut s, .Typed { value: "请先核对" })
+    s.note.selected = ui.doc.Selection { anchor: 0, caret: s.note.doc.len() }
+    act(mut s, browse(.Open { tab: "grep" }))
+    act(mut s, browse(.Read { path: "源码/文件:1.blood", line: 102 }))
+    inspected_reply(mut s, agent.Reply { status: "ok", run: std.text.repeat("a", 64), seq: 104, more: true,
+        message: "第九十九\n前文一\n前文二\n命中行\r\n\t下一行\n" })
+    s
+}
+
+priv fn hit_snapshot(s: State) -> Msg {
+    let p = s.inspector.preview
+    browse(.Attach { key: draft_key(s.book), path: p.path.clone(), version: p.version.clone(), first: p.first, selected: p.highlight })
+}
+
+test "attach the frozen read page instead of wrapped rows, then remove it after reopening the draft" {
+    let s = snapshot_preview()
+    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let body = ui.key("root").child("body")
+    let attach = body.child("file-title").child("attach")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let button = box(scene, attach)
+    let copy = box(scene, body.child("file-title").child("copy"))
+    assert button.x + button.w <= copy.x && copy.x + copy.w <= 600.0
+    click(mut scene, mut s, attach)
+    assert !inspecting(s) && s.conversation.plan.is_none() && s.book.outgoing.is_none() && s.copy.is_empty()
+    let saved = draft_for(s.book)
+    assert saved.starts_with("请先核对\n\n文件快照") && saved.contains("源码/文件:1.blood") && saved.contains(std.text.repeat("a", 64))
+    assert saved.contains("预览第 99–103 行，后有内容") && saved.contains("摘录第 102–103 行")
+    assert saved.contains("102 │ 命中行\n103 │ \t下一行\n") && !saved.contains("前文")
+    let reopened = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    assert attached(reopened) == 1 && reopened.note.doc.text() == saved
+    act(mut reopened, .Typed { value: "补充问题" })
+    scene.invalidate()
+    let _ = scene.step_outline(reopened, mut sh, ui.OutlineText {})
+    click(mut scene, mut reopened, body.child("composer").child("commands").child("detach"))
+    assert reopened.note.doc.text() == "请先核对补充问题" && attached(reopened) == 0
+    assert draft_for(reopened.book) == reopened.note.doc.text() && reopened.conversation.plan.is_none()
+    act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert draft_for(s.book) == "请先核对" && attached(s) == 0
+}
+
+test "stale highlights, versions, failed reads, and special drafts can never acquire a file attachment" {
+    let s = snapshot_preview()
+    let old = hit_snapshot(s)
+    act(mut s, browse(.Highlight { line: 101 }))
+    act(mut s, old)
+    assert attached(s) == 0
+    act(mut s, browse(.Refresh))
+    let pending = hit_snapshot(s)
+    act(mut s, pending)
+    assert attached(s) == 0
+    inspected_reply(mut s, agent.Reply { status: "ok", run: std.text.repeat("f", 64), message: "替代内容\n" })
+    assert s.inspector.preview.changed && !can_attach(s)
+    act(mut s, old)
+    assert s.note.doc.text() == "请先核对"
+    act(mut s, browse(.Refresh))
+    inspected_reply(mut s, agent.Reply { status: "error", message: "没有权限" })
+    act(mut s, old)
+    assert attached(s) == 0 && s.copy.is_empty()
+    let other = snapshot_preview()
+    for name in ["answer", "plan", "handoff", "resolve", "fork", "goal", "child"] {
+        other.book.intent = name.clone()
+        assert !can_attach(other)
+    }
+    other.book.intent = "send"
+    for phase in ["approval", "unknown", "question", "generating"] {
+        other.conversation.view = .Some(agent.Session { id: "s", folder: "/demo", phase: phase.clone() })
+        assert !can_attach(other)
+    }
+    other.conversation.view = .Some(agent.Session { id: "s", folder: "/demo", phase: "done" })
+    other.note = editor(std.text.repeat("x", PROMPT_BYTES - 16))
+    act(mut other, old)
+    assert attached(other) == 0 && other.note.doc.len() == PROMPT_BYTES - 16
+}
+
+test "untouched snippets survive edits before them and can be removed individually" {
+    let s = snapshot_preview()
+    let initial = hit_snapshot(s)
+    act(mut s, initial)
+    let original = s.note.doc.to_str()
+    act(mut s, browse(.Open { tab: "list" }))
+    act(mut s, browse(.Read { path: "second" }))
+    inspected_reply(mut s, agent.Reply { status: "ok", run: std.text.repeat("c", 64), message: "another" })
+    let second = hit_snapshot(s)
+    act(mut s, second)
+    assert attached(s) == 2 && s.note.doc.text().contains("1 │ another")
+    s.note.selected = cursor(0)
+    act(mut s, .Typed { value: "注意 " })
+    let key = draft_key(s.book)
+    let generation = s.book.generation
+    act(mut s, .Detach { key: key.clone(), generation: generation - 1 })
+    assert attached(s) == 2
+    act(mut s, .Detach { key: key.clone(), generation })
+    assert s.note.doc.text() == "注意 $original" && attached(s) == 1
+    let next = s.book.generation
+    act(mut s, .Detach { key: key.clone(), generation: next })
+    assert s.note.doc.text() == "注意 请先核对" && attached(s) == 0
+}

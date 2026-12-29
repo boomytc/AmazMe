@@ -2,6 +2,7 @@ namespace console
 
 priv struct Screen {
     tty: bool
+    attached: Attachments = Attachments {}
     cwd: str
     folder: str
     view: agent.Session = agent.Session {}
@@ -221,6 +222,10 @@ priv fn render(mut s: Screen, reply: agent.Reply, force: bool, code: str) -> str
     let delta = if matching { old.preview.clone() } else { "" }
     let out = ""
     if switched { out.push(break_line(mut s)) }
+    if !matches_source(s.attached, v) {
+        s.attached = Attachments {}
+        out.push("已切换项目、会话或分支，暂存的文件快照已撤回。\n")
+    }
     let after = if switched { 0u64 } else { old.seq }
     for row in reply.messages {
         if row.seq <= after { continue }

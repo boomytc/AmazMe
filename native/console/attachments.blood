@@ -1,0 +1,108 @@
+namespace console
+
+@derive(std.Json)
+priv struct ReadPage {
+    path: str
+    offset: u64
+    limit: u64 = agent.EXCERPT_LINES
+}
+
+priv struct Attachments {
+    session: str = ""
+    branch: str = ""
+    folder: str = ""
+    parts: Vec<agent.Excerpt> = []
+}
+
+priv fn attach_intent(value: str) -> Option<Intent> {
+    if value.is_empty() { return .None }
+    let path = ""
+    let tail = ""
+    if value.starts_with("\"") {
+        let i = 1u64
+        while i < value.len() {
+            let b = std.bytes.of_str(value)[i]
+            if b == '"' { break }
+            if b == '\\' { i += 1 }
+            i += 1
+        }
+        if i >= value.len() || (i + 1 < value.len() && std.bytes.of_str(value)[i + 1] != 32) { return .None }
+        path = std.json.decode<str>(value[0..i+1]) catch { std.json.Bad { .. } => return .None }
+        tail = value[i+1..value.len()].trim()
+    } else {
+        let args = value.splitn(" ", 2)
+        path = args[0].clone()
+        if args.len() == 2 { tail = args[1].trim() }
+    }
+    if !agent.relative_source(path) { return .None }
+    let first = if tail.is_empty() { 1u64 } else { number(tail) ?? 0 }
+    if first == 0 { return .None }
+    .Some(Intent { op: "attach", text: move path, number: first })
+}
+
+priv fn attachment_query(s: Screen, cmd: Intent) -> Option<agent.Request> {
+    let v = s.view
+    if cmd.op != "attach" || s.lost || v.id.is_empty() || v.archived || v.readonly || agent.active(v) || v.phase == "unknown" ||
+        !agent.relative_source(cmd.text) || cmd.number == 0 { return .None }
+    let content = std.json.encode(ReadPage { path: cmd.text.clone(), offset: cmd.number })
+    .Some(agent.Request { op: "inspect", session: v.id.clone(), call: "read", text: move content })
+}
+
+priv fn matches_source(a: Attachments, v: agent.Session) -> bool {
+    a.parts.is_empty() || (v.id == a.session && v.branch == a.branch && v.folder == a.folder)
+}
+
+priv fn staged_size(a: Attachments) -> u64 {
+    let size = 0u64
+    for p in a.parts { size += p.text.len() + 2 }
+    size
+}
+
+priv fn staged_preview(a: Attachments) -> str {
+    if a.parts.is_empty() { return "尚未附加文件片段。\n" }
+    let out = "仅本终端暂存，尚未发送。\n"
+    for p in a.parts { out.push("│ ${safe(p.text, true)}\n") }
+    out.push("共 ${a.parts.len()} 个快照，下一条普通消息会附上这些内容。/detach 可全部撤回。\n")
+    move out
+}
+
+priv fn stage(mut s: Screen, cmd: Intent, reply: agent.Reply) -> bool {
+    if reply.status != "ok" || attachment_query(s, cmd).is_none() || !matches_source(s.attached, s.view) { return false }
+    let .Some(part) = agent.source_excerpt(cmd.text, reply.run, reply.message, cmd.number, 0, reply.more) else { return false }
+    if staged_size(s.attached) + part.text.len() + 2 >= LINE_LIMIT { return false }
+    s.attached.session = s.view.id.clone()
+    s.attached.folder = s.view.folder.clone()
+    s.attached.branch = s.view.branch.clone()
+    s.attached.parts.push(move part)
+    true
+}
+
+priv fn plain_message(s: Screen, text: str) -> Option<str> {
+    if s.attached.parts.is_empty() { return .Some(text.clone()) }
+    if !matches_source(s.attached, s.view) || s.view.archived || s.view.readonly ||
+        text.len() + staged_size(s.attached) > LINE_LIMIT || resource(text.trim()) { return .None }
+    let out = text.clone()
+    for p in s.attached.parts { out.push("\n\n"); out.push(p.text) }
+    .Some(move out)
+}
+
+priv fn attach(mut s: Screen, cmd: Intent) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let .Some(q) = attachment_query(s, cmd) else {
+        put("请在可写会话空闲时附加项目内的文件。\n")?
+        return 1
+    }
+    let reply = client.ask(q)
+    if reply.status != "ok" {
+        put(problem(reply))?
+        return if reply.status == "offline" { 3 } else { 1 }
+    }
+    if !stage(mut s, cmd, reply) {
+        put("文件片段为空、版本无效或已超出输入上限，本次未附加。\n")?
+        return 1
+    }
+    put(staged_preview(s.attached))?
+    0
+}

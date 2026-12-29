@@ -1,0 +1,69 @@
+namespace agent
+
+/// A frozen, displayable fragment of an already authorized inspect/read
+/// response. This layer has no filesystem access and never follows a path.
+pub struct Excerpt {
+    pub first: u64
+    pub last: u64
+    pub page_last: u64
+    pub clipped: bool
+    pub partial_line: bool
+    pub text: str
+}
+
+pub const EXCERPT_LINES: u64 = 40
+pub const EXCERPT_BYTES: u64 = 8192
+
+pub fn relative_source(path: str) -> bool {
+    if path.is_empty() || path.len() > 4096 || path.starts_with("/") || path.contains("\0") { return false }
+    for part in path.split("/") { if part.is_empty() || part == ".." { return false } }
+    true
+}
+
+priv fn file_version(version: str) -> bool {
+    if version.len() != 64 { return false }
+    for b in std.bytes.of_str(version) {
+        if !(b >= '0' && b <= '9') && !(b >= 'a' && b <= 'f') && !(b >= 'A' && b <= 'F') { return false }
+    }
+    true
+}
+
+/// Count source lines, never displayed wraps. A terminal newline belongs to
+/// the preceding source line. A very long line is clipped on a UTF-8 boundary.
+pub fn source_excerpt(path: str, version: str, raw: str, page_first: u64, selected: u64, more: bool) -> Option<Excerpt> {
+    if !relative_source(path) || !file_version(version) || raw.is_empty() || page_first == 0 ||
+        page_first > std.u64.MAX - raw.len() { return .None }
+    let first = if selected == 0 { page_first } else { selected }
+    if first < page_first { return .None }
+    let pos = 0u64
+    let page_last = page_first - 1
+    let last = 0u64
+    let remaining = EXCERPT_BYTES
+    let partial_line = false
+    let body = ""
+    while pos < raw.len() {
+        page_last += 1
+        let end = std.bytes.find_byte(std.bytes.of_str(raw), pos, raw.len(), 10u8)
+        let next = std.num.min(end + 1, raw.len())
+        if page_last >= first && page_last - first < EXCERPT_LINES && remaining > 0 {
+            let stop = if end > pos && std.bytes.of_str(raw)[end - 1] == 13 && end < raw.len() { end - 1 } else { end }
+            let boundary = std.text.floor_char_boundary(raw, pos + std.num.min(stop - pos, remaining))
+            if boundary > pos || stop == pos {
+                last = page_last
+                body.push("$last │ ")
+                body.push(raw[pos..boundary])
+                body.push("\n")
+                partial_line = boundary < stop
+            }
+            remaining = remaining.saturating_sub(next - pos)
+        }
+        pos = next
+    }
+    if last == 0 { return .None }
+    let clipped = more || page_first != 1 || first != page_first || last != page_last || partial_line
+    let range = if partial_line { "末行已截断" } else if clipped { "部分内容" } else { "完整文件" }
+    let following = if more { "，后有内容" } else { "" }
+    let title = "文件快照  ${std.json.encode(path)}  ·  SHA-256 $version"
+    let info = "预览第 $page_first–$page_last 行$following  ·  摘录第 $first–$last 行（$range）"
+    .Some(Excerpt { first, last, page_last, clipped, partial_line, text: "$title\n$info\n$body" })
+}

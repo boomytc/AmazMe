@@ -54,6 +54,8 @@ priv fn write(mut s: Screen, mut request: agent.Request) -> u8
     }
     s.challenge = ""
     let reply = client.ask(request)
+    // A lost acknowledgement must never cause a second, unintended attachment.
+    if request.op == "send" && (reply.status == "ok" || reply.status == "offline") { s.attached = Attachments {} }
     if reply.status != "ok" {
         put(problem(reply))?
         if reply.status == "offline" {
@@ -146,7 +148,10 @@ priv fn request(s: Screen, cmd: Intent) -> Option<agent.Request> {
         "goal" => r.text = if cmd.text == "-" { "" } else { cmd.text.clone() }
         "send" | "delegate" | "compact" => {
             if agent.active(v) || v.phase == "unknown" { return .None }
-            r.text = cmd.text.clone()
+            if cmd.op == "send" {
+                let .Some(text) = plain_message(s, cmd.text) else { return .None }
+                r.text = move text
+            } else { r.text = cmd.text.clone() }
         }
         _ => return .None
     }
@@ -193,6 +198,8 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
     fails { std.sys.IoError }
 {
+    if cmd.op == "attachments" { put(staged_preview(s.attached))?; return 0 }
+    if cmd.op == "detach" { s.attached = Attachments {}; put("已撤回全部文件快照。\n")?; return 0 }
     if cmd.op == "help" { put("$HELP\n")?; return 0 }
     if cmd.op == "sessions" { return query(s, cmd)? }
     if cmd.op == "new" { return create(mut s, cmd.text, "")? }
@@ -204,7 +211,7 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
     }
     if s.lost { put("会话状态待确认。请先用 /status 或 /resume 会话号 重新连接。\n")?; return 1 }
     if s.view.id.is_empty() {
-        let resources = cmd.op == "skills" || cmd.op == "expand"
+        let resources = cmd.op == "skills" || cmd.op == "expand" || cmd.op == "attach"
         if !resources && cmd.op != "goal" && cmd.op != "send" && cmd.op != "delegate" && cmd.op != "plan" {
             put("尚未选择会话。请用 /sessions 查看，或用 /new 创建。\n")?
             return 1
@@ -214,6 +221,7 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
         if status != 0 { return status }
     }
     match cmd.op {
+        "attach" => return attach(mut s, cmd)?
         "changes" | "preview" | "history" | "skills" | "expand" | "timeline" | "graph" |
         "artifacts" | "versions" | "artifact" | "verify" => return query(s, cmd)?
         _ => {}
@@ -224,6 +232,7 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
         if deciding { put("未执行。请核对当前预览和短码，使用 /status 刷新。\n")? }
         else if s.view.phase == "question" { put("请用 /answer 加回答继续，或用 /stop 停止。\n")? }
         else if agent.active(s.view) { put("任务正在运行。可用 /steer 纠正、/followup 追加或 /stop 停止。\n")? }
+        else if cmd.op == "send" && !s.attached.parts.is_empty() { put("请使用普通消息并确保连同快照不超过 32768 字节，或先 /detach。未发送。\n")? }
         else { put("当前状态不允许此操作，请用 /status 检查。\n")? }
         return 1
     }
