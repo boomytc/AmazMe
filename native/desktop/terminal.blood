@@ -1,0 +1,57 @@
+namespace desktop
+
+// Only a foreground gesture may launch a manual shell. Never serialize it
+// in Book, restore it on reconnect or accept input from a message or model.
+@derive(Eq)
+priv struct ManualTerminal {
+    session: str
+    folder: str
+    root: str
+    branch: str
+}
+
+priv fn terminal_target(c: agent.Session) -> ManualTerminal {
+    ManualTerminal { session: c.id.clone(), folder: c.folder.clone(), root: c.root.clone(), branch: c.branch.clone() }
+}
+
+priv fn can_open_terminal(s: State, target: ManualTerminal) -> bool {
+    if !inspecting(s) || !s.online || s.conversation.stale || s.inspector.opening_terminal ||
+        s.inspector.tab != "list" || s.inspector.directory != "." || viewing(s.inspector) ||
+        s.inspector.pending.is_some() || !s.inspector.failure.is_empty() || blocked(s) || composing(s.note) { return false }
+    let .Some(c) = s.conversation.view else { return false }
+    !c.id.is_empty() && !c.root.is_empty() && c.root != "invalid" && !c.readonly && !c.archived && c.phase != "unknown" &&
+        c.id == s.book.session && c.folder == s.book.folder && c.branch == s.book.branch && terminal_target(c) == target
+}
+
+priv fn terminal_action(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let .Some(c) = s.conversation.view else { return }
+    if c.archived || c.readonly { return }
+    let target = terminal_target(c)
+    let busy = s.inspector.opening_terminal || s.inspector.terminal.is_some()
+    bloodlineui.action(mut v, "terminal", if busy { "正在打开…" } else { "打开终端" }, t,
+        bloodlineui.Action { height: 30.0, disabled: busy || !can_open_terminal(s, target) },
+        browse(.Terminal { target: target.clone() }))
+}
+
+priv fn request_terminal(mut s: State, queries: std.sync.Channel<Query>) -> bool {
+    if s.busy { return false }
+    let .Some(target) = s.inspector.terminal else { return false }
+    let allowed = can_open_terminal(s, target)
+    let start = allowed && queries.try_send(.Terminal { target: target.clone(), dark: s.book.dark }) is .Ok(_)
+    s.inspector.terminal = .None
+    if !start {
+        if allowed { s.notice = "暂时无法打开终端，请重试。" }
+        return true
+    }
+    s.inspector.opening_terminal = true
+    s.busy = true
+    true
+}
+
+priv fn terminal_result(mut s: State, target: ManualTerminal, opened: bool) {
+    s.busy = false
+    s.inspector.opening_terminal = false
+    if !opened && inspecting(s) && s.book.session == target.session {
+        s.notice = "终端未能打开。请检查项目位置和本机终端程序。"
+    }
+}

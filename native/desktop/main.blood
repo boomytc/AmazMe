@@ -114,11 +114,13 @@ priv fn take_actions(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>)
 }
 
 priv enum Query {
+    Terminal { target: ManualTerminal, dark: bool }
     Restart
     Check { request: am.Request, revision: u64 }
     Dialog { request: agent.Request, revision: u64 }
 }
 priv enum Response {
+    Terminal { target: ManualTerminal, pid: u32 }
     Restart { status: str, message: str, pid: u32 }
     Check { request: am.Request, revision: u64, reply: am.Reply }
     Dialog { request: agent.Request, revision: u64, reply: agent.Reply }
@@ -129,6 +131,7 @@ priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Res
     loop {
         let q = queries.recv() catch { std.sync.ChannelClosed {} => return }
         let result = match q {
+            .Terminal { target, dark } => Response.Terminal { target: target.clone(), pid: boot.terminal(target.folder, target.root, dark) }
             .Restart => {
                 let pid = 0u32
                 let reply = boot.start_tracked(mut pid)
@@ -168,6 +171,10 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         let now = std.perf.now_ns()
         if move responses.try_recv() is .Ok(message) {
             match move message {
+                .Terminal { target, pid } => {
+                    if pid != 0 { s.children.push(pid) }
+                    terminal_result(mut s, target, pid != 0)
+                }
                 .Restart { status, message, pid } => {
                     if pid != 0 { s.children.push(pid) }
                     service_started(mut s, status, message, now)
@@ -184,7 +191,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         let failed = s.save_error
         save_book(file, mut s)
         if s.save_error != failed { runner.invalidate_all() }
-        if request_restart(mut s, queries) { runner.invalidate_all() }
+        if request_restart(mut s, queries) || request_terminal(mut s, queries) { runner.invalidate_all() }
         else if s.book.chat {
             if chat_request(s, now) is .Some(req) {
                 s.busy = queries.try_send(.Dialog { request: req.clone(), revision: s.revision }) is .Ok(_)

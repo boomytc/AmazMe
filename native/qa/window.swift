@@ -2,7 +2,7 @@
 // clipboard, input-source switching, System Events or global event posting.
 // swiftc native/qa/window.swift -o "$TMPDIR/window"
 // window PID ABSOLUTE_BINARY activate|wait|number|info|close|latency
-// window PID ABSOLUTE_BINARY cmd-return|cmd-dot|cmd-w|cmd-q|escape|return|shift-return|space
+// window PID ABSOLUTE_BINARY ctrl-c|cmd-return|cmd-dot|cmd-w|cmd-q|escape|return|shift-return|space
 // window PID ABSOLUTE_BINARY press 'Button title'
 // window PID ABSOLUTE_BINARY type 'Unicode text'  OR  keys 'pinyin'
 import AppKit
@@ -191,6 +191,7 @@ case "close":
     requireFocus()
     guard AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { stop("AX close failed") }
 case "cmd-return": send(36, .maskCommand)
+case "ctrl-c": send(8, .maskControl)
 case "cmd-dot": send(47, .maskCommand)
 case "cmd-w": send(13, .maskCommand)
 case "cmd-q": send(12, .maskCommand)

@@ -1,0 +1,65 @@
+namespace terminal
+
+// Paste does not imply Return or Tab. The same guard covers native
+// multi-character commits, which can come from an input method.
+priv fn plain(value: str) -> bool {
+    for ch in std.text.chars(value) {
+        if ch < 32 || (ch >= 127 && ch <= 159) || ch == 0x2028 || ch == 0x2029 ||
+            ch == 0x200b || ch == 0xfeff || std.text.is_term_hazard(ch) { return false }
+    }
+    true
+}
+
+priv fn paste_ok(value: str) -> bool { !value.is_empty() && value.len() <= 4096 && plain(value) }
+
+// Strip OSC, APC, DCS, PM and SOS strings before the VT parser sees them.
+// State spans arbitrary PTY read boundaries. CSI text styling, cursor and
+// screen controls remain available. Never allocate a control-string buffer.
+@derive(Copy)
+priv enum StreamMode { Ground, Escape, String, End }
+
+@derive(Copy)
+priv struct Stream {
+    mode: StreamMode = .Ground
+    remaining: u8 = 0
+}
+
+priv fn display(mut stream: Stream, input: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(input.len)
+    for b in input {
+        if stream.remaining > 0 && b >= 128 && b < 192 {
+            stream.remaining -= 1
+            if stream.mode is .Ground { out.push_byte(b) }
+            continue
+        }
+        stream.remaining = if b >= 194 && b <= 223 { 1u8 } else if b >= 224 && b <= 239 { 2u8 }
+            else if b >= 240 && b <= 244 { 3u8 } else { 0u8 }
+        if stream.mode is .String || stream.mode is .End {
+            if b == 7 || b == 24 || b == 26 || b == 156 || (stream.mode is .End && b == 92) {
+                stream.mode = .Ground
+            } else {
+                stream.mode = if b == 27 { .End } else { .String }
+            }
+            continue
+        }
+        if b == 27 { stream.mode = .Escape; continue }
+        if b == 144 || b == 152 || b == 157 || b == 158 || b == 159 ||
+            (stream.mode is .Escape && (b == ']' || b == '_' || b == 'P' || b == '^' || b == 'X')) {
+            stream.mode = .String
+            continue
+        }
+        if stream.mode is .Escape { out.push_byte(27); stream.mode = .Ground }
+        out.push_byte(b)
+    }
+    move out
+}
+
+// Output is display-only. In particular a program cannot write the
+// clipboard, issue keystrokes, request a paste or open a URL, even if a
+// future version of the parser accepts another extension.
+priv fn receive(mut pane: ui.terminal.PaneState, mut stream: Stream, input: [u8], now: u64) {
+    let clean = display(mut stream, input)
+    if clean.is_empty() { return }
+    let ignored = Vec.new<ui.terminal.PaneAction>()
+    pane.feed(clean.view_of(), now, mut ignored)
+}

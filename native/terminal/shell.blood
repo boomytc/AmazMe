@@ -1,0 +1,88 @@
+namespace terminal
+
+priv struct Target {
+    folder: str
+    root: str
+    dark: bool = false
+}
+
+priv fn options(args: [str]) -> Option<Target> {
+    if (args.len != 4 && args.len != 5) || args[0] != "--folder" || args[2] != "--root" ||
+        (args.len == 5 && args[4] != "--dark") { return .None }
+    let path = args[1]
+    if !path.starts_with("/") || path == "/" || path.len() > 4096 || !plain(path) { return .None }
+    let n = 0u64
+    for field in args[3].split(":") {
+        let number = std.num.parse_u64(field) catch { std.Overflow {} | std.Malformed { .. } => return .None }
+        if "$number" != field || number == 0 { return .None }
+        n += 1
+    }
+    if n != 2 { return .None }
+    .Some(Target { folder: path.clone(), root: args[3].clone(), dark: args.len == 5 })
+}
+
+// This dedicated process changes directory once, before opening the window.
+// Spawn inherits the pinned directory, never a pathname looked up a second time.
+priv extern service Directory {
+    fn enter(fd: i32) -> i32 fails { std.os.Errno } = "fchdir"
+}
+
+priv fn physical(path: str) -> str {
+    if path.starts_with("/tmp/") || path.starts_with("/var/") || path == "/tmp" || path == "/var" {
+        return "/private$path"
+    }
+    path.clone()
+}
+
+priv fn identity(dir: std.os.DirFd) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let st = std.sys.stat_meta(dir.borrow().fstat()?)
+    "${st.dev}:${st.inode}"
+}
+
+priv fn bind(target: Target) -> bool needs { std.os.Libc, Directory } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    defer std.os.DirFd.close_quiet(move dir)
+    if identity(dir)? == target.root { return false }
+    for name in physical(target.folder).split("/") {
+        if name.is_empty() || name == "." { continue }
+        if name == ".." { return false }
+        let child = dir.open_dir_at_nofollow(name)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move child
+    }
+    if identity(dir)? != target.root { return false }
+    Directory.enter(dir.raw_fd())? == 0
+}
+
+priv fn environment(home: str) -> Vec<(str, str)> {
+    [
+        ("HOME", home.clone()), ("ZDOTDIR", "/var/empty"), ("HISTFILE", "/dev/null"),
+        ("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("LANG", "en_US.UTF-8"),
+        ("PATH", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"),
+        ("SHELL", "/bin/zsh"), ("PS1", "%1~ %# ")
+    ]
+}
+
+priv fn win_size(grid: vt.GridSize) -> pty.WinSize {
+    pty.WinSize.new(std.num.min(grid.rows, 65535u64).to_u16(), std.num.min(grid.cols, 65535u64).to_u16())
+}
+
+priv fn spawn(home: str, grid: vt.GridSize) -> pty.Pty
+    needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    let opts = pty.SpawnOptions { env: .Clear(environment(home)), size: win_size(grid) }
+    let shell = pty.Pty.spawn("/bin/zsh", ["-f", "-i"], opts)?
+    errdefer { let _ = shell.kill_and_close() }
+    let .Some(fd) = shell.wait_handle().as_raw_fd() else { fail std.sys.io_of(std.os.EINVAL, "pty") }
+    std.os.fcntl_nonblocking(fd, true) catch { std.os.Errno { code } => fail std.sys.io_of(code, "pty") }
+    move shell
+}
+
+priv fn flush(mut shell: pty.Pty, mut queue: ui.terminal.TxQueue)
+    needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    if queue.is_empty() { return }
+    let n = shell.write_some(queue.pending_view()) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return
+        e => fail e
+    }
+    queue.consume(n)
+}

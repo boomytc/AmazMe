@@ -1,0 +1,116 @@
+namespace terminal
+
+priv fn notice(mut s: Screen, message: str) {
+    if s.notice == message { return }
+    s.notice = message.clone()
+    s.pane.dirty = true
+}
+
+priv fn accept(mut s: Screen, actions: Vec<ui.terminal.PaneAction>, user: bool) {
+    if !s.ended.is_empty() { return }
+    for action in actions {
+        match action {
+            .SendBytes(bytes) if user => {
+                if !s.outbound.enqueue(bytes.view_of()) {
+                    // Losing part of a line and then delivering Return could
+                    // submit a different command. Fail closed instead.
+                    s.ended = "输入队列已满，终端已断开"
+                    s.pane.dirty = true
+                    return
+                }
+            }
+            .ResizePty { size, .. } => s.resize = .Some(size)
+            _ => {}
+        }
+    }
+}
+
+priv fn keyboard(mut s: Screen, event: ui.terminal.PaneInput, now: u64) -> Option<str> {
+    if event is .Paste(text) && !paste_ok(text) {
+        notice(mut s, "仅可粘贴单行纯文本，最多 4096 字节")
+        return .None
+    }
+    if event is .Commit { text, .. } && !paste_ok(text) {
+        notice(mut s, "输入含有换行或控制字符，未发送")
+        return .None
+    }
+    if event is .Paste || event is .Key || event is .Commit { notice(mut s, "") }
+    let actions = Vec.new<ui.terminal.PaneAction>()
+    s.pane.handle_input(event, now, mut actions)
+    let user = event is .Key || event is .Commit || event is .Paste || event is .PointerDown ||
+        event is .PointerUp || event is .PointerMove || event is .Scroll
+    accept(mut s, actions, user)
+    // Only an explicit Copy gesture can write to the system clipboard.
+    if event is .Copy {
+        for a in actions {
+            if a is .CopyText(text) { return .Some(text.clone()) }
+        }
+    }
+    .None
+}
+
+priv fn translate(mut s: Screen, raw: ui.engine.HostEvent, marked: str) -> Option<ui.terminal.PaneInput> {
+    let ev = raw
+    if ev.kind == ui.engine.EV_RESIZE {
+        ev.b = std.num.max(ev.b - (BAR * 16.0).to_i32(), 16i32)
+    } else if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_UP {
+        s.x = ev.a.to_f32() / 16.0
+        s.y = ev.b.to_f32() / 16.0 - BAR
+        if ev.kind == ui.engine.EV_DOWN && s.y < 0.0 { return .None }
+        ev.b -= (BAR * 16.0).to_i32()
+    } else if ev.kind == ui.engine.EV_SCROLL && s.y < 0.0 {
+        return .None
+    }
+    let context = ui.terminal.InputContext {
+        overlay_open: !(s.pane.overlay is .None), has_selection: s.pane.selection.is_some(), platform: .MacOs
+    }
+    ui.terminal.translate_host_event(ev, s.pane.metrics, s.pane.term.size(), s.x, s.y, context, marked, mut s.tracker)
+}
+
+priv fn host_event(mut s: Screen, w: ui.Window, mut scene: ui.Scene<u8>, raw: ui.engine.HostEvent, now: u64)
+    needs { ui.WindowHost } {
+    let ev = ui.engine.HostEvent { t_ns: now, ..raw }
+    let command = ui.terminal.mods_from_host_for(ev.mods, .MacOs).super_key
+    if ev.kind == ui.engine.EV_QUIT || (ev.kind == ui.engine.EV_KEY &&
+        ((command && (ev.a == 119 || ev.a == 87 || ev.a == 113 || ev.a == 81)) ||
+        (!s.ended.is_empty() && s.pane.overlay is .None &&
+        (ev.a == ui.engine.HOST_KEY_ENTER || ev.a == ui.engine.HOST_KEY_ESCAPE)))) {
+        s.quit = true
+        return
+    }
+    if ev.kind == ui.engine.EV_RESIZE {
+        if ev.a <= 0 || ev.b <= 0 { return }
+        s.width = ev.a.to_f32() / 16.0
+        s.height = ev.b.to_f32() / 16.0
+        let next = metrics(w)
+        if next.scale_factor != s.pane.metrics.scale_factor { s.pane.set_metrics(next, FONT) }
+        scene.input_with(mut s, ui.Input.Resize { width: s.width, height: s.height }, draw, noop)
+        s.pane.dirty = true
+    }
+    let marked = if (ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT) && w.has_cap(ui.CAP_IME) {
+        ui.field_ime_text(w.host_handle(), ev)
+    } else { "" }
+    let .Some(input) = translate(mut s, ev, marked) else { return }
+    if input is .Paste {
+        if s.ended.is_empty() && w.clipboard_read() is .Some(text) {
+            let _ = keyboard(mut s, .Paste(text.clone()), now)
+        }
+        return
+    }
+    if keyboard(mut s, input, now) is .Some(text) { let _ = w.clipboard_write(text) }
+}
+
+priv fn events(mut s: Screen, mut w: ui.Window, mut scene: ui.Scene<u8>, mut batch: buf<ui.engine.HostEvent>, wait: u64)
+    needs { ui.WindowHost, std.sys.Clock } {
+    let n = {
+        let data = std.buf.slice_mut<ui.engine.HostEvent>(mut batch, 0, batch.len())
+        w.poll(wait, mut data)
+    }
+    for i in 0..n {
+        host_event(mut s, w, mut scene, batch.get(i), std.sys.Clock.now())
+        if s.quit { return }
+    }
+    let effects = Vec.new<ui.terminal.PaneAction>()
+    s.pane.tick(std.sys.Clock.now(), mut effects)
+    accept(mut s, effects, false)
+}

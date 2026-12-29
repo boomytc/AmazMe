@@ -7,7 +7,7 @@ root="$(cd "$here/.." && pwd -P)"
 bin="$here/build"
 offline="${BLOOD_OFFLINE:-0}"
 stage=""
-products=(scan executor model service ctl console maintenance desktop)
+products=(scan executor model service ctl console maintenance desktop terminal)
 
 fail() { printf 'AmazMe: %s\n' "$*" >&2; exit 2; }
 usage() {
@@ -114,6 +114,7 @@ case "$action" in
                 /usr/bin/python3 -B console/verify.py "$bin/console"
                 if [[ "$window" == 1 ]]; then
                     /usr/bin/python3 -B qa/desktop_test.py "$bin"
+                    /usr/bin/python3 -B qa/terminal_test.py "$bin"
                     BLOOD="$blood" /usr/bin/python3 -B qa/offline.py "$bin"
                 fi
             fi

@@ -56,8 +56,8 @@ class Workbench:
             subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(window), target], check=True)
 
     @contextmanager
-    def open(self, *args):
-        env = dict(os.environ, AMAZME_NATIVE_HOME=str(self.lab.home))
+    def open(self, *args, isolated=False):
+        env = dict(self.lab.env) if isolated else dict(os.environ, AMAZME_NATIVE_HOME=str(self.lab.home))
         with (self.lab.root / "desktop.log").open("ab") as log:
             self.proc = subprocess.Popen([self.exe, *args], cwd=self.lab.root, env=env,
                                          stdin=subprocess.DEVNULL, stdout=log, stderr=log)

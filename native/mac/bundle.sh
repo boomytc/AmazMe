@@ -23,11 +23,13 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$res/AmazMe.icns"
 cp "$bin/desktop" "$code/AmazMe"
-for name in ctl console service scan executor model maintenance; do
+for name in ctl console service scan executor model maintenance terminal; do
     cp "$bin/$name" "$code/$name"
     codesign --force --sign - --timestamp=none --identifier "app.amazingboom.amazme.blood.dev.$name" "$code/$name"
     codesign --verify --strict "$code/$name"
-    if otool -L "$code/$name" | grep -Ei '/(WebKit|Electron|SwiftUI|AppKit)\.framework|libnode'; then
+    forbidden='/(WebKit|Electron|SwiftUI|AppKit)\.framework|libnode'
+    if [[ "$name" == terminal ]]; then forbidden='/(WebKit|Electron|SwiftUI)\.framework|libnode'; fi
+    if otool -L "$code/$name" | grep -Ei "$forbidden"; then
         echo "Unexpected UI or JS runtime in $name" >&2
         exit 1
     fi

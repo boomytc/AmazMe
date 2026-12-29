@@ -1,0 +1,100 @@
+namespace terminal
+
+priv fn description(status: pty.ExitStatus) -> str {
+    match status {
+        .Exited(0) => "已退出 · 按回车关闭"
+        .Exited(code) => "已退出 ($code) · 按回车关闭"
+        .Signaled(signal) => "信号 $signal · 按回车关闭"
+        .Unknown => "连接已断开 · 按回车关闭"
+    }
+}
+
+// Bounded reads keep the native input queue responsive during large output.
+priv fn pump(mut s: Screen, mut shell: pty.Pty, now: u64) -> bool
+    needs { std.os.Libc, pty.PtySys } fails { std.sys.IoError } {
+    if s.resize is .Some(size) {
+        shell.resize(win_size(size))?
+        s.resize = .None
+    }
+    flush(mut shell, mut s.outbound)?
+    let data = std.bytes.Bytes.new()
+    let drained = false
+    while data.len() < 32768 {
+        let n = shell.read_some(mut data) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { drained = true; break }
+            e => fail e
+        }
+        if n == 0 { drained = true; break }
+    }
+    if !data.is_empty() { receive(mut s.pane, mut s.stream, data.view_of(), now) }
+    if drained {
+        if shell.try_wait() is .Some(status) { s.ended = description(status) }
+        else if shell.is_eof() { s.ended = description(.Unknown) }
+    }
+    !drained
+}
+
+priv fn interactive(mut s: Screen, mut w: ui.Window, mut scene: ui.Scene<u8>, mut batch: buf<ui.engine.HostEvent>,
+    move shell: pty.Pty) needs { ui.WindowHost, std.os.Libc, std.sys.Clock, pty.PtySys } {
+    defer { let _ = shell.kill_and_close() }
+    let urgent = true
+    while !s.quit && s.ended.is_empty() && w.is_open() {
+        events(mut s, mut w, mut scene, mut batch, if urgent { 0u64 } else { 24u64 })
+        if s.quit || !s.ended.is_empty() || !w.is_open() { break }
+        urgent = pump(mut s, mut shell, std.sys.Clock.now()) catch {
+            std.sys.IoError { .. } => { s.ended = "连接已断开 · 按回车关闭"; break }
+        }
+        s.pane.set_password_input(shell.line_mode().is_password_prompt())
+        paint(mut s, mut w, mut scene)
+    }
+}
+
+priv fn launch(target: Target, home: str, signal: bool) -> u8
+    needs { ui.WindowHost, std.os.Libc, std.sys.Clock, pty.PtySys, std.sys.Stdio } {
+    let w = ui.Window.open(WIDTH, HEIGHT, "AmazMe · 终端", if target.dark { .Dark } else { .Light },
+        .Standard { start_hidden: true, min_w_pt: 500.0, min_h_pt: 270.0 })
+    if !w.is_open() { return 4 }
+    defer w.close()
+    let s = setup(target, metrics(w))
+    let scene = ui.Scene.open<u8>(4096, WIDTH, HEIGHT)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let batch = std.buf.filled<ui.engine.HostEvent>(256,
+        ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let shell = spawn(home, s.pane.term.size()) catch {
+        _ => { std.sys.Stdio.eprintln("无法启动本地终端。"); return 5 }
+    }
+    let _ = w.set_cursor(.Text)
+    s.pane.dirty = true
+    paint(mut s, mut w, mut scene)
+    w.set_visible(true)
+    if signal {
+        std.sys.Stdio.write_out_no_sigpipe("R") catch {
+            std.sys.IoError { .. } => { let _ = shell.kill_and_close(); return 5 }
+        }
+    }
+    interactive(mut s, mut w, mut scene, mut batch, move shell)
+    // Release the process and PTY before waiting for the user to dismiss
+    // the transcript. Never reconnect or submit another shell command.
+    s.pane.dirty = true
+    while !s.quit && w.is_open() {
+        paint(mut s, mut w, mut scene)
+        events(mut s, mut w, mut scene, mut batch, 128)
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.Clock.Live, std.os.Libc, Directory, pty.PtySys, ui.WindowHost } {
+        let .Some(target) = options(std.os.args().view_of()) else {
+            std.sys.Stdio.eprintln("用法：terminal --folder 目录绝对路径 --root 设备号:目录编号 [--dark]")
+            return 2
+        }
+        let home = std.sys.Env.var_non_empty("HOME") ?? "/var/empty"
+        if !home.starts_with("/") || !plain(home) || !(bind(target) catch { std.os.Errno { .. } => false }) {
+            std.sys.Stdio.eprintln("无法确认项目目录，目录可能已移动或替换。")
+            return 3
+        }
+        launch(target, home, std.sys.Env.var_non_empty("AMAZME_TERMINAL_READY") == .Some("1"))
+    }
+}

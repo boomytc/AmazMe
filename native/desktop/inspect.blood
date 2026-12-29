@@ -20,6 +20,8 @@ priv struct TreeEntry {
 }
 
 priv struct Inspector {
+    terminal: Option<ManualTerminal> = .None
+    opening_terminal: bool = false
     tab: str = "list"
     directory: str = "."
     pattern: str = ""
@@ -40,6 +42,7 @@ priv struct Inspector {
 }
 
 priv enum Browse {
+    Terminal { target: ManualTerminal }
     Open { tab: str = "list" }
     Close, Back, Refresh, Submit, Parent, Root, CopyContents
     Select { tab: str }
@@ -66,6 +69,7 @@ priv fn searching(tab: str) -> bool { tab == "find" || tab == "grep" }
 priv fn viewing(i: Inspector) -> bool { !i.preview.op.is_empty() }
 
 priv fn request_inspection(mut s: State, op: str, move body: str) {
+    s.inspector.terminal = .None
     if s.book.session.is_empty() { return }
     s.inspector.pending = .Some(agent.Request { op: "inspect", session: s.book.session.clone(), call: op.clone(), text: move body })
     s.inspector.failure = ""
@@ -92,6 +96,7 @@ priv fn load_listing(mut s: State) {
 }
 
 priv fn pick_tab(mut s: State, tab: str) {
+    s.inspector.terminal = .None
     if !(tab == "list" || tab == "find" || tab == "grep" || tab == "git_status" || tab == "changes" || tab == "resources" || tab == "artifacts") { return }
     s.inspector.preview = Preview {}
     s.inspector.history = ChangeHistory {}
@@ -125,6 +130,7 @@ priv fn open_inspector(mut s: State, tab: str) {
 }
 
 priv fn close_inspector(mut s: State) {
+    s.inspector.terminal = .None
     let review = s.inspector.prior_panel == "review" && s.conversation.view is .Some(c) &&
         c.pending is .Some(p) && current_review(s, c, p)
     let trail = s.inspector.prior_panel == "timeline"
@@ -197,6 +203,9 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
     if !s.book.chat || (!inspecting(s) && !(action is .Open { .. })) { return }
     match action {
         .Open { tab } => open_inspector(mut s, tab)
+        .Terminal { target } => if can_open_terminal(s, target) && s.inspector.terminal.is_none() {
+            s.inspector.terminal = .Some(target.clone())
+        }
         .Select { tab } => pick_tab(mut s, tab)
         .Close => close_inspector(mut s)
         .Back => {

@@ -119,6 +119,7 @@ priv fn query_bar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 else if i.tab == "list" && i.summary.is_empty() { "${i.tree.len()} 项" } else { i.summary.clone() }
             let caption = if hint.is_empty() { path.clone() } else { "$path    ·    $hint" }
             line(mut v, "scope", caption, t.muted, 13.0, false)
+            if !directory && i.tab == "list" { terminal_action(s, mut v, t) }
         }
     }
 }

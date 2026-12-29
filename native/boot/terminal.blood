@@ -1,0 +1,39 @@
+namespace boot
+
+// A manual terminal never receives an agent payload, a user's draft, or
+// an inherited credential. The helper pins the directory before starting zsh.
+priv fn open_terminal(folder: str, root: str, dark: bool) -> u32
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { return 0 }
+    let st = std.sys.Fs.lstat(folder)?
+    if !(st.kind is .Dir) || st.file_id().is_none() || "${st.dev}:${st.inode}" != root { return 0 }
+    let bin = std.path.parent(std.sys.Process.self_path()?)?
+    let cmd = std.sys.command("$bin/terminal")
+    cmd.cwd = "/"
+    cmd.args = ["--folder", folder.clone(), "--root", root.clone()]
+    if dark { cmd.args.push("--dark") }
+    cmd.env = .Some(["HOME=$home", "LANG=en_US.UTF-8", "PATH=/usr/bin:/bin:/usr/sbin:/sbin", "AMAZME_TERMINAL_READY=1"])
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Null
+    opts.stderr = .Null
+    opts.detached = true
+    let child = std.sys.spawn_io(cmd, opts)?
+    let ack = std.bytes.Bytes.new()
+    let n = child.read_stdout_within(mut ack, 5_000_000_000) ?? 0
+    if n != 1 || ack.view_of()[0] != 'R' {
+        child.abort()
+        return 0
+    }
+    match child.detach() {
+        .Ok(pid) => pid
+        .Err(problem) => {
+            let std.sys.IoDetachError { child: running, .. } = move problem
+            running.abort()
+            0
+        }
+    }
+}
+
+pub fn terminal(folder: str, root: str, dark: bool) -> u32 needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    open_terminal(folder, root, dark) catch { std.sys.IoError { .. } | std.NotFound {} => 0 }
+}

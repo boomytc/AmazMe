@@ -23,7 +23,7 @@ def check(source, tmp):
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", bundle], check=True)
     code = bundle / "Contents" / "MacOS"
     app = code / "AmazMe"
-    expected = {"AmazMe", "console", "ctl", "service", "model", "scan", "executor", "maintenance"}
+    expected = {"AmazMe", "console", "ctl", "service", "model", "scan", "executor", "maintenance", "terminal"}
     assert {entry.name for entry in code.iterdir()} == expected
     assert {entry.name for entry in (bundle / "Contents/Resources").iterdir()} == {"LICENSE", "AmazMe.icns"}
     for program in code.iterdir():
@@ -32,7 +32,7 @@ def check(source, tmp):
         linked = subprocess.check_output(["/usr/bin/otool", "-L", program], text=True)
         assert all(row.strip().startswith(("/usr/lib/", "/System/Library/")) for row in linked.splitlines()[1:])
         assert not any(token in linked for token in ("libnode", "/Electron.framework/", "/WebKit.framework/"))
-    print("ok • verified arm64 app and seven helpers with only system libraries", flush=True)
+    print("ok • verified arm64 app and eight helpers with only system libraries", flush=True)
     helper = tmp / "window"
     subprocess.run(["/usr/bin/swiftc", Path(__file__).with_name("window.swift"), "-o", helper], check=True)
     home = tmp / "private profile"

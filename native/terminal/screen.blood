@@ -1,0 +1,119 @@
+namespace terminal
+
+priv const BAR: f32 = 46.0
+priv const FONT: f32 = 14.0
+priv const WIDTH: f32 = 960.0
+priv const HEIGHT: f32 = 610.0
+
+priv struct Screen {
+    pane: ui.terminal.PaneState
+    tracker: ui.terminal.InputTracker
+    outbound: ui.terminal.TxQueue
+    stream: Stream = Stream {}
+    resize: Option<vt.GridSize> = .None
+    width: f32 = WIDTH
+    height: f32 = HEIGHT
+    name: str
+    dark: bool
+    x: f32 = 0.0
+    y: f32 = 0.0
+    notice: str = ""
+    ended: str = ""
+    quit: bool = false
+}
+
+priv fn metrics(w: ui.Window) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let m = ui.terminal.CellMetrics.default_mono()
+    m.pad_x = 16.0
+    m.pad_y = 12.0
+    if w.window_display() is .Some(d) && d.scale > 0.0 { m.scale_factor = d.scale * w.ui_scale() }
+    let width = w.measure_text("MMMMMMMMMM", FONT, ui.FACE_MONO, "")
+    if width >= 40.0 { m.cell_w = width / 10.0 }
+    if w.font_metrics(FONT, ui.FACE_MONO) is .Some(f) && f.valid() {
+        m.ascent = f.ascent
+        m.descent = f.descent
+        m.cell_h = std.f32.max(20.0, f.line_h() * 1.16)
+    }
+    m
+}
+
+priv fn rgb(c: u32) -> vt.Rgb {
+    vt.Rgb.new(((c >> 16) & 255).to_u8(), ((c >> 8) & 255).to_u8(), (c & 255).to_u8())
+}
+
+priv fn setup(target: Target, m: ui.terminal.CellMetrics) -> Screen {
+    let size = m.grid_for(WIDTH, HEIGHT - BAR)
+    let t = bloodlineui.theme(target.dark)
+    let kind: ui.terminal.ThemeKind = if target.dark { .Dark } else { .Light }
+    let colors = ui.terminal.Theme.for_kind(kind)
+    colors.bg = rgb(t.panel)
+    colors.fg = rgb(t.text)
+    colors.cursor = rgb(t.accent)
+    colors.cursor_text = rgb(t.on_accent)
+    colors.selection_bg = rgb(t.accent)
+    colors.selection_alpha = 0.25
+    let pane = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, kind, 5000, .MacOs)
+    pane.set_custom_theme(move colors, kind)
+    pane.set_metrics(m, FONT)
+    let name = std.path.file_name(target.folder) ?? "项目"
+    Screen {
+        pane: move pane, tracker: ui.terminal.InputTracker.new(), outbound: ui.terminal.TxQueue.with_cap(65536)
+        name, dark: target.dark
+    }
+}
+
+priv fn draw(s: Screen, mut v: ui.View<u8>) {
+    let t = bloodlineui.theme(s.dark)
+    let bar = v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), clip_children: true })
+    let grid = s.pane.term.size()
+    let ended = !s.ended.is_empty()
+    let message = if ended { s.ended.clone() } else if !s.notice.is_empty() { s.notice.clone() }
+        else if s.width < 660.0 { "本机账户  ·  zsh" } else { "本机账户  ·  zsh  ·  ${grid.cols} × ${grid.rows}" }
+    let ink = if ended || !s.notice.is_empty() { t.warning } else { t.muted }
+    let limit = if s.width < 660.0 { 14u64 } else { 40u64 }
+    let cut = s.name.floor_char_boundary(std.num.min(limit, s.name.len()))
+    let name = if cut < s.name.len() { "${s.name[0..cut]}…" } else { s.name.clone() }
+    v.col("root", ui.Box.fill()) { mut v =>
+        v.row("header", ui.Box {
+            h: .Fixed { pt: BAR }, align: .Center, gap: bloodlineui.SPACE_MD
+            pad: ui.Insets { left: 88.0, right: bloodlineui.SPACE_LG }, style: bar
+        }) { mut v =>
+            bloodlineui.text(mut v, "title", "终端", t, bloodlineui.Text { strong: true })
+            if !ended && s.notice.is_empty() {
+                bloodlineui.text(mut v, "project", name, t, bloodlineui.Text { muted: true })
+            }
+            v.spacer("space", .Fill, .Hug)
+            bloodlineui.text(mut v, "state", message, t, bloodlineui.Text { ink: .Some(ink), size: 13.0 })
+        }
+        ui.terminal.view_pane(s.pane, mut v)
+    }
+}
+
+priv fn noop(mut _s: Screen, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8> { cmds }
+
+priv fn position_ime(mut w: ui.Window, s: Screen) needs { ui.WindowHost } {
+    if !w.has_cap(ui.CAP_IME) { return }
+    if s.pane.snap.cursor is .Visible { row, col, .. } && s.ended.is_empty() {
+        let m = s.pane.metrics
+        let x = m.pad_x + col.to_f32() * m.cell_w
+        let y = BAR + m.pad_y + row.to_f32() * m.cell_h
+        let _ = w.set_ime_cursor(ui.ImeCursor.at(ui.Rect.new(x, y, m.cell_w, m.cell_h), 0, 0))
+    } else {
+        let _ = w.set_ime_cursor(ui.ImeCursor.inactive())
+    }
+}
+
+priv fn paint(mut s: Screen, mut w: ui.Window, mut scene: ui.Scene<u8>) needs { ui.WindowHost } {
+    if !s.pane.dirty && !w.has_pending_submit() { return }
+    let frame = ui.engine.FrameKind.Idle
+    if s.pane.dirty {
+        s.pane.dirty = false
+        scene.invalidate()
+        frame = scene.step_host_with(s, mut w, draw)
+        position_ime(mut w, s)
+    }
+    if !(frame is .Idle) || w.has_pending_submit() {
+        let _ = w.present(mut scene, frame, scene.wants_frame())
+        if !w.has_pending_submit() { s.pane.mark_presented() }
+    }
+}

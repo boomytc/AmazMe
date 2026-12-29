@@ -1,0 +1,55 @@
+namespace desktop
+
+test "the root terminal button stays centered and a queued gesture cannot be replayed or redirected" {
+    let c = agent.Session { id: "s", folder: "/demo", root: "3:21", seq: 3 }
+    let target = terminal_target(c)
+    for width in [600.0f32, 823.0f32, 824.0f32, 1120.0f32] {
+        let s = seeded_chat(c.clone())
+        act(mut s, .Typed { value: "unrelated message" })
+        act(mut s, browse(.Open {}))
+        assert !can_open_terminal(s, target)
+        inspected_reply(mut s, agent.Reply { status: "ok" })
+        assert can_open_terminal(s, target)
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.open<Msg>(1024, width, 560.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let row = ui.key("root").child("body").child("location")
+        let button = box(scene, row.child("terminal"))
+        let heading = box(scene, row.child("scope"))
+        assert button.x >= heading.x + heading.w && button.x + button.w <= width
+        assert aligned(button.y + button.h / 2.0, heading.y + heading.h / 2.0)
+        click(mut scene, mut s, row.child("terminal"))
+        assert s.inspector.terminal == .Some(target.clone())
+        let reopened = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+        assert reopened.inspector.terminal.is_none() && draft_for(reopened.book) == "unrelated message"
+        assert reopened.book.outgoing.is_none() && s.conversation.plan.is_none()
+        act(mut s, browse(.Close))
+        assert s.inspector.terminal.is_none()
+    }
+}
+
+test "manual terminal excludes stale folders, old branches, missing service and read-only reviewers" {
+    let c = agent.Session { id: "s", folder: "/demo", root: "3:21", seq: 3 }
+    let target = terminal_target(c)
+    let s = seeded_chat(c.clone())
+    act(mut s, browse(.Open {}))
+    inspected_reply(mut s, agent.Reply { status: "ok" })
+    s.online = false
+    assert !can_open_terminal(s, target)
+    s.online = true
+    for reason in ["root", "branch", "unknown", "readonly", "archive"] {
+        let changed = c.clone()
+        match reason {
+            "root" => changed.root = "3:22"
+            "branch" => changed.branch = "alt"
+            "unknown" => changed.phase = "unknown"
+            "readonly" => changed.readonly = true
+            _ => changed.archived = true
+        }
+        install_chat(mut s, agent.Reply { status: "ok", view: .Some(move changed) })
+        act(mut s, browse(.Terminal { target: target.clone() }))
+        assert s.inspector.terminal.is_none()
+    }
+}
