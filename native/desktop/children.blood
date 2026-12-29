@@ -1,0 +1,21 @@
+namespace desktop
+
+// Starting a new session lets a helper outlive its parent. Until that parent
+// exits, POSIX still requires it to reap its own children. Never wait on a
+// caller-supplied or observed service PID, nor on an unrelated child.
+priv fn reap_children(mut ids: Vec<u32>) needs { std.sys.ProcSys } {
+    if ids.is_empty() { return }
+    let n = 0u64
+    while n < ids.len() {
+        let pid = ids[n].to_i32()
+        let status = std.sys.SpawnStatus { value: 0 }
+        let result = if pid > 0 {
+            std.sys.ProcSys.wait(pid, mut status, std.sys.WNOHANG) catch {
+                std.os.Errno { code } if code == std.os.EINTR => 0
+                std.os.Errno { .. } => -1
+            }
+        } else { -1 }
+        if result == 0 { n += 1 }
+        else { let _ = ids.swap_remove(n) catch { std.NotFound {} => return } }
+    }
+}

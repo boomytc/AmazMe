@@ -119,7 +119,7 @@ priv enum Query {
     Dialog { request: agent.Request, revision: u64 }
 }
 priv enum Response {
-    Restart { status: str, message: str }
+    Restart { status: str, message: str, pid: u32 }
     Check { request: am.Request, revision: u64, reply: am.Reply }
     Dialog { request: agent.Request, revision: u64, reply: agent.Reply }
 }
@@ -130,8 +130,9 @@ priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Res
         let q = queries.recv() catch { std.sync.ChannelClosed {} => return }
         let result = match q {
             .Restart => {
-                let reply = boot.start()
-                Response.Restart { status: move reply.status, message: move reply.message }
+                let pid = 0u32
+                let reply = boot.start_tracked(mut pid)
+                Response.Restart { status: move reply.status, message: move reply.message, pid }
             }
             .Check { request, revision } => Response.Check { request: request.clone(), revision, reply: client.call(request) }
             .Dialog { request, revision } => Response.Dialog { request: request.clone(), revision, reply: client.ask(request) }
@@ -142,13 +143,14 @@ priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Res
 
 priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>,
     writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<bool>) -> u8
-    needs { ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs } {
+    needs { ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys } {
     let runner = ui.app.Runner.open<ui.app.Main, Msg>()
     defer runner.close()
     let shown = false
     let previous_cursor = ui.ImeCursor.inactive()
     while runner.next(mut s, shell, draw, update) {
         shown = true
+        reap_children(mut s.children)
         key_pump(mut s, mut runner, writes, saved)
         take_actions(mut s, mut runner)
         if runner.window(ui.app.MAIN) is .Some(info) {
@@ -166,7 +168,10 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         let now = std.perf.now_ns()
         if move responses.try_recv() is .Ok(message) {
             match move message {
-                .Restart { status, message } => service_started(mut s, status, message, now)
+                .Restart { status, message, pid } => {
+                    if pid != 0 { s.children.push(pid) }
+                    service_started(mut s, status, message, now)
+                }
                 .Check { request, revision, reply } => {
                     s.busy = false
                     if !s.book.chat { received(mut s, request, revision, move reply, now) }
@@ -193,7 +198,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
 }
 
 priv fn live(mut s: State, file: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Process, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let requests = std.sync.Channel.new<Query>(1)
     let responses = std.sync.Channel.new<Response>(1)
     let writes = std.sync.Channel.new<KeyWrite>(1)
@@ -247,10 +252,11 @@ priv fn snapshot(mut s: State, file: str) -> u8
     if w.screenshot(file) { 0 } else { 4 }
 }
 
-priv fn launch(opts: Options, file: str) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
+priv fn launch(opts: Options, file: str, pid: u32) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
     let s = new_state(move book)
+    if pid != 0 { s.children.push(pid) }
     s.width = opts.width.to_f32()
     s.conversation.viewport = s.width
     s.height = opts.height.to_f32()
@@ -265,14 +271,15 @@ priv fn launch(opts: Options, file: str) -> u8
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live,
+    provide { std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.ProcSys, std.sys.SystemFs, std.sys.Clock.Live,
         std.sys.Unix.Live, std.os.Libc, std.sys.Net.Live, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let .Some(opts) = options(std.os.args().view_of()) else {
             std.sys.Stdio.eprintln("用法：desktop [--check] [--folder 目录绝对路径 | --session 会话号] [--snap 文件] [--dark] [--width 宽] [--height 高]")
             return 2
         }
+        let pid = 0u32
         if opts.snap.is_empty() {
-            let started = boot.start()
+            let started = boot.start_tracked(mut pid)
             if started.status != "ok" {
                 std.sys.Stdio.eprintln(started.message)
                 if started.status != "offline" { return 2 }
@@ -284,12 +291,12 @@ pub fn main() -> u8 {
         }
         let dir = std.path.join(root, "desktop")
         let file = std.path.join(dir, "drafts.json")
-        if !opts.snap.is_empty() { return launch(opts, file) }
+        if !opts.snap.is_empty() { return launch(opts, file, pid) }
         let lock = std.sys.Fs.try_lock_path(std.path.join(dir, "drafts.lock")) catch { _ => {
             std.sys.Stdio.eprintln("无法取得草稿写入锁。"); return 2
         } }
         let .Some(handle) = move lock else { std.sys.Stdio.eprintln("此实例的工作台已打开。"); return 2 }
         defer handle.release()
-        launch(opts, file)
+        launch(opts, file, pid)
     }
 }

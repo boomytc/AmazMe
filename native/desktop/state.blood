@@ -55,6 +55,7 @@ priv enum Msg {
 }
 
 priv struct State {
+    children: Vec<u32> = []
     usage: UsagePanel = UsagePanel {}
     setup: KeySetup = KeySetup {}
     book: Book

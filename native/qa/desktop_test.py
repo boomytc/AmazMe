@@ -477,7 +477,20 @@ def restart(bindir):
                 current = session("show")
                 assert current["view"]["phase"] == "idle" and not current["run"]
                 assert [m["text"] for m in current["messages"]] == ["交接说明"]
-            print("ok • native handoff, foreground service restart and persisted branch")
+                # Stopping a helper while its original parent is still open
+                # must leave no zombie. Live helpers may outlive the GUI.
+                started = pid()
+                assert started and started != service
+                assert lab.ctl("shutdown")["status"] == "ok"
+                until(lambda: pid() is None, "endpoint removed")
+                until(lambda: not subprocess.run(["/bin/ps", "-p", str(started), "-o", "pid="],
+                                                capture_output=True).stdout.strip(), "service reaped by desktop")
+                ui.visible("重启服务")
+                ui.act("press", "重启服务")
+                ui.visible("本机已连接")
+                assert pid() not in (None, service, started)
+                assert session("show")["view"]["branch"] == "next"
+            print("ok • native handoff, desktop reaped restarted service, reconnected to persisted branch")
         finally:
             if pid() not in (None, service):
                 lab.ctl("shutdown")
