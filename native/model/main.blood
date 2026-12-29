@@ -2,20 +2,12 @@ namespace model
 
 // One request on a private pipe. Do not accept a URL, headers or credentials
 // in process arguments. A worker never retries a possibly billable request.
-priv const ENDPOINT: str = "https://api.deepseek.com/chat/completions"
 priv const MODEL: str = "deepseek-flash"
 priv const MAX_BODY: u64 = 4 * 1024 * 1024
 priv const MAX_INPUT: u64 = MAX_BODY * 2
-priv const CONNECT_MS: i32 = 12_000
-priv const TOTAL_MS: i32 = 240_000
-priv const IDLE_S: i32 = 60
-
-priv extern service Transport {
-    fn parent() -> i32 = "getppid"
-    fn open(url: [u8], auth: [u8], body: [u8], connect_ms: i32, total_ms: i32, idle_s: i32) -> u64 = "am_https_open"
-    fn next(handle: u64, mut data: [u8], mut status: i32) -> i32 = "am_https_next"
-    fn close(handle: u64) = "am_https_close"
-}
+priv const CONNECT_MS: u64 = 12_000
+priv const TOTAL_MS: u64 = 240_000
+priv const IDLE_S: u64 = 60
 
 priv fn check_owner(owner: i32) needs { Transport } fails { Failure } {
     if Transport.parent() != owner { fail .Detached }
@@ -52,7 +44,7 @@ priv fn bearer_token(key: [u8]) -> bool {
     true
 }
 
-priv fn begin(request: [u8]) -> u64 needs { Transport } fails { std.json.Bad, Failure } {
+priv fn begin(request: [u8]) -> Transfer needs { Transport } fails { std.json.Bad, Failure } {
     let envelope = document(request)?
     validate_object(envelope)?
     let token = envelope.field("key")?.as_str_raw()?
@@ -64,10 +56,11 @@ priv fn begin(request: [u8]) -> u64 needs { Transport } fails { std.json.Bad, Fa
     defer std.bytes.Bytes.zeroize(mut auth)
     auth.push_str("Authorization: Bearer ")
     auth.push_bytes(token)
-    Transport.open(ENDPOINT, auth.view_of(), body, CONNECT_MS, TOTAL_MS, IDLE_S)
+    auth.push_byte(0)
+    connect(auth.view_of(), body)?
 }
 
-priv fn start(owner: i32) -> u64 needs { std.sys.Stdio, std.os.Libc, Transport } fails { Failure } {
+priv fn start(owner: i32) -> Transfer needs { std.sys.Stdio, std.os.Libc, Transport } fails { Failure } {
     let line = std.bytes.Bytes.with_capacity(MAX_INPUT)
     defer std.bytes.Bytes.zeroize(mut line)
     let started = std.perf.now_ns()
@@ -81,38 +74,15 @@ priv fn start(owner: i32) -> u64 needs { std.sys.Stdio, std.os.Libc, Transport }
         let n = std.sys.Stdio.read_in_max(mut line, std.num.min(MAX_INPUT - at, 65536)) catch { _ => fail .Input }
         if n == 0 || std.bytes.find_byte(line.view_of(), at, line.len(), '\n') < line.len() { break }
     }
-    let handle = begin(line.view_of()) catch { _ => fail .Input }
-    if handle == 0 { fail .Transport }
-    handle
+    begin(line.view_of()) catch { std.json.Bad { .. } => fail .Input, _ => ? }
 }
 
 priv fn pump(mut s: Stream, owner: i32) needs { std.sys.Stdio, std.os.Libc, Transport }
     fails { std.sys.IoError, Failure }
 {
-    let handle = start(owner)?
-    defer Transport.close(handle)
-    let buffer = Vec.filled<u8>(65536, 0)
-    let status = 0i32
-    while !s.done {
-        check_owner(owner)?
-        let n = Transport.next(handle, mut buffer.items.slice_mut(0, buffer.len()), mut status)
-        if status >= 200 {
-            s.frame.status = status.to_u64()
-            if status != 200 { fail .Http }
-        }
-        match n {
-            -1 => continue
-            -3 => fail .Timeout
-            -4 => fail .Tls
-            -5 => fail .Protocol
-            0 => fail .Truncated
-            _ => {
-                if n < 0 || status != 200 || n.to_u64() > buffer.len() { fail .Transport }
-                feed(mut s, buffer.view_of()[0..n.to_u64()])?
-            }
-        }
-    }
-    check_owner(owner)?
+    let connection = start(owner)?
+    defer close_transfer(move connection)
+    response(connection, mut s, owner)?
 }
 
 priv fn run(owner: i32) -> u8 needs { std.sys.Stdio, std.os.Libc, Transport } fails { std.sys.IoError } {

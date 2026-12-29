@@ -1,0 +1,155 @@
+namespace model
+
+priv struct Inbox {
+    data: Vec<u8> = Vec.filled<u8>(MAX_CHUNK, 0)
+    used: u64 = 0
+    paused: bool = false
+}
+
+// curl can deliver several chunks from one perform/pause call. Pause before
+// consuming a second chunk. curl will redeliver it when explicitly resumed.
+@c_fn("amazme_receive")
+pub fn receive(data: u64, size: u64, count: u64, token: u64) -> u64 needs { Transport } {
+    if size != 1 || count > MAX_CHUNK || (count > 0 && data == 0) { return ABORT }
+    if count == 0 { return 0 }
+    std.hot.try_with_box_mut<Inbox, u64>(token) { mut box =>
+        if box.used != 0 { box.paused = true; return PAUSE }
+        let _ = Transport.copy(mut box.data.items.slice_mut(0, count), data, count)
+        box.used = count
+        count
+    } ?? ABORT
+}
+
+priv linear struct Transfer {
+    easy: u64 = 0
+    multi: u64 = 0
+    headers: u64 = 0
+    auth_len: u64 = 0
+    token: u64 = 0
+    attached: bool = false
+}
+
+priv fn close_transfer(move t: Transfer) needs { Transport } {
+    let Transfer { easy, multi, headers, auth_len, token, attached } = move t
+    if attached { let _ = Transport.detach(multi, easy) }
+    if easy != 0 { Transport.close(easy) }
+    if multi != 0 { let _ = Transport.cleanup(multi) }
+    if token != 0 { let _ = std.hot.try_box_drop<Inbox>(token) }
+    if headers != 0 {
+        // curl_slist.data is its first field. Only the first item is secret.
+        let ptr = 0u64
+        let _ = Transport.first(mut ptr, headers, std.mem.size_of<u64>())
+        if ptr != 0 { let _ = Transport.wipe(ptr, auth_len, 0, auth_len) }
+        Transport.free(headers)
+    }
+    Transport.finish()
+}
+
+priv fn check_curl(rc: i32) fails { Failure } {
+    match rc {
+        0 => {}
+        28 => fail .Timeout
+        35 | 60 | 77 => fail .Tls
+        _ => fail .Transport
+    }
+}
+
+priv fn add_header(mut t: Transfer, line: [u8]) needs { Transport } fails { Failure } {
+    if line.len < 2 || line[line.len - 1] != 0 { fail .Input }
+    for i in 0..line.len - 1 {
+        if line[i] == 0 || line[i] == '\r' || line[i] == '\n' { fail .Input }
+    }
+    let head = Transport.append(t.headers, line)
+    if head == 0 { fail .Transport }
+    t.headers = head
+}
+
+priv fn connect(auth: [u8], body: str) -> Transfer needs { Transport } fails { Failure } {
+    if auth.len < 2 || auth.len > 8192 || body.is_empty() || body.len() > MAX_BODY { fail .Input }
+    check_curl(Transport.init(3))?
+    let t = Transfer { easy: Transport.easy(), multi: Transport.multi(), auth_len: auth.len - 1 }
+    errdefer close_transfer(move t)
+    if t.easy == 0 || t.multi == 0 { fail .Transport }
+    let .Ok(token) = std.hot.try_box_new(Inbox {}) else { fail .Transport }
+    t.token = token
+    add_header(mut t, auth)?
+    add_header(mut t, "Content-Type: application/json\0")?
+    add_header(mut t, "Accept: text/event-stream\0")?
+    add_header(mut t, "Expect:\0")?
+    let h = t.easy
+    check_curl(Transport.string(h, CURLOPT_URL, c"https://api.deepseek.com/chat/completions"))?
+    check_curl(Transport.string(h, CURLOPT_PROTOCOLS_STR, c"https"))?
+    check_curl(Transport.string(h, CURLOPT_PROXY, c""))?
+    check_curl(Transport.option(h, CURLOPT_FOLLOWLOCATION, 0))?
+    check_curl(Transport.option(h, CURLOPT_SSL_VERIFYPEER, 1))?
+    check_curl(Transport.option(h, CURLOPT_SSL_VERIFYHOST, 2))?
+    check_curl(Transport.option(h, CURLOPT_NOSIGNAL, 1))?
+    check_curl(Transport.option(h, CURLOPT_CONNECTTIMEOUT_MS, CONNECT_MS))?
+    check_curl(Transport.option(h, CURLOPT_TIMEOUT_MS, TOTAL_MS))?
+    check_curl(Transport.option(h, CURLOPT_LOW_SPEED_LIMIT, 1))?
+    check_curl(Transport.option(h, CURLOPT_LOW_SPEED_TIME, IDLE_S))?
+    check_curl(Transport.option(h, CURLOPT_HTTPHEADER, t.headers))?
+    check_curl(Transport.option(h, CURLOPT_POSTFIELDSIZE_LARGE, body.len()))?
+    check_curl(Transport.body(h, CURLOPT_COPYPOSTFIELDS, body))?
+    let writer = Transport.receiver()
+    if writer.is_null() { fail .Transport }
+    check_curl(Transport.option(h, CURLOPT_WRITEFUNCTION, writer.raw()))?
+    check_curl(Transport.option(h, CURLOPT_WRITEDATA, token))?
+    if Transport.attach(t.multi, h) != 0 { fail .Transport }
+    t.attached = true
+    move t
+}
+
+priv fn finished(t: Transfer) needs { Transport } fails { Failure } {
+    let left = 0i32
+    let ptr = Transport.read(t.multi, mut left)
+    if ptr == 0 { fail .Transport }
+    let message = Completion {}
+    let _ = Transport.message(mut message, ptr, std.mem.size_of<Completion>())
+    if message.kind != 1 || message.easy != t.easy { fail .Transport }
+    check_curl(message.result)?
+    fail .Truncated
+}
+
+priv fn deliver(t: Transfer, mut s: Stream, status: u64) -> u64 needs { std.sys.Stdio, Transport }
+    fails { std.sys.IoError, Failure }
+{
+    let .Some(box) = std.hot.try_box_take<Inbox>(t.token) else { fail .Transport }
+    defer std.hot.box_put(t.token, move box)
+    let used = box.used
+    if used != 0 {
+        let mime = 0u64
+        check_curl(Transport.info(t.easy, CURLINFO_CONTENT_TYPE, mut mime))?
+        if status != 200 || mime == 0 || Transport.span(mime, c"; ") != 17 ||
+            Transport.compare(mime, c"text/event-stream", 17) != 0 { fail .Protocol }
+        feed(mut s, box.data.view_of()[0..used])?
+        box.used = 0
+    }
+    used
+}
+
+priv fn response(t: Transfer, mut s: Stream, owner: i32) needs { std.sys.Stdio, Transport }
+    fails { std.sys.IoError, Failure }
+{
+    while !s.done {
+        check_owner(owner)?
+        let paused = std.hot.try_with_box_mut<Inbox, bool>(t.token) { mut box =>
+            let was = box.paused
+            box.paused = false
+            was
+        } ?? false
+        if paused { check_curl(Transport.pause(t.easy, 0))? }
+        let running = 0i32
+        if Transport.drive(t.multi, mut running) != 0 { fail .Transport }
+        let status = 0u64
+        check_curl(Transport.info(t.easy, CURLINFO_RESPONSE_CODE, mut status))?
+        if status >= 200 {
+            s.frame.status = status
+            if status != 200 { fail .Http }
+        }
+        let used = deliver(t, mut s, status)?
+        if running == 0 && !s.done { finished(t)? }
+        if used == 0 && Transport.poll(t.multi, 0, 0, 100, 0) != 0 { fail .Transport }
+    }
+    check_owner(owner)?
+}

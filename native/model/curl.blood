@@ -1,0 +1,65 @@
+namespace model
+
+// The model worker owns one transfer on one thread. The system libcurl
+// performs HTTPS and certificate verification. No borrowed Blood pointer
+// survives a call. Option numbers are the stable curl/curl.h ABI on Darwin.
+priv const MAX_CHUNK: u64 = 16_384
+priv const PAUSE: u64 = 0x1000_0001
+priv const ABORT: u64 = 0xffff_ffff
+
+priv const CURLOPT_LOW_SPEED_LIMIT: i32 = 19
+priv const CURLOPT_LOW_SPEED_TIME: i32 = 20
+priv const CURLOPT_FOLLOWLOCATION: i32 = 52
+priv const CURLOPT_SSL_VERIFYPEER: i32 = 64
+priv const CURLOPT_SSL_VERIFYHOST: i32 = 81
+priv const CURLOPT_NOSIGNAL: i32 = 99
+priv const CURLOPT_TIMEOUT_MS: i32 = 155
+priv const CURLOPT_CONNECTTIMEOUT_MS: i32 = 156
+priv const CURLOPT_WRITEDATA: i32 = 10001
+priv const CURLOPT_URL: i32 = 10002
+priv const CURLOPT_PROXY: i32 = 10004
+priv const CURLOPT_HTTPHEADER: i32 = 10023
+priv const CURLOPT_COPYPOSTFIELDS: i32 = 10165
+priv const CURLOPT_PROTOCOLS_STR: i32 = 10318
+priv const CURLOPT_WRITEFUNCTION: i32 = 20011
+priv const CURLOPT_POSTFIELDSIZE_LARGE: i32 = 30120
+priv const CURLINFO_RESPONSE_CODE: i32 = 0x200002
+priv const CURLINFO_CONTENT_TYPE: i32 = 0x100012
+
+@repr(C)
+@derive(Copy)
+priv struct Completion {
+    kind: i32 = 0
+    easy: u64 = 0
+    result: i32 = 0
+}
+
+priv extern service Transport {
+    fn parent() -> i32 = "getppid"
+    fn init(flags: u64) -> i32 = "curl_global_init"
+    fn finish() = "curl_global_cleanup"
+    fn easy() -> u64 = "curl_easy_init"
+    fn close(handle: u64) = "curl_easy_cleanup"
+    fn multi() -> u64 = "curl_multi_init"
+    fn cleanup(multi: u64) -> i32 = "curl_multi_cleanup"
+    fn append(head: u64, @ptr line: [u8]) -> u64 = "curl_slist_append"
+    fn free(head: u64) = "curl_slist_free_all"
+    fn option(handle: u64, key: i32, ...value: u64) -> i32 = "curl_easy_setopt"
+    fn string(handle: u64, key: i32, ...value: std.ffi.CStr) -> i32 = "curl_easy_setopt"
+    fn body(handle: u64, key: i32, ...@ptr value: [u8]) -> i32 = "curl_easy_setopt"
+    fn info(handle: u64, key: i32, ...mut result: u64) -> i32 = "curl_easy_getinfo"
+    fn attach(multi: u64, easy: u64) -> i32 = "curl_multi_add_handle"
+    fn detach(multi: u64, easy: u64) -> i32 = "curl_multi_remove_handle"
+    fn pause(easy: u64, bitmask: i32) -> i32 = "curl_easy_pause"
+    fn poll(multi: u64, fds: u64, count: u32, ms: i32, ready: u64) -> i32 = "curl_multi_poll"
+    fn drive(multi: u64, mut running: i32) -> i32 = "curl_multi_perform"
+    fn read(multi: u64, mut remaining: i32) -> u64 = "curl_multi_info_read"
+    fn copy(@ptr mut out: [u8], src: u64, n: u64) -> u64 = "memcpy"
+    fn message(mut out: Completion, src: u64, n: u64) -> u64 = "memcpy"
+    fn first(mut data: u64, src: u64, n: u64) -> u64 = "memcpy"
+    fn wipe(data: u64, cap: u64, byte: i32, n: u64) -> i32 = "memset_s"
+    fn compare(src: u64, prefix: std.ffi.CStr, n: u64) -> i32 = "strncasecmp"
+    fn span(src: u64, delimiters: std.ffi.CStr) -> u64 = "strcspn"
+    @c_symbol("amazme_receive")
+    fn receiver() -> std.ffi.CFn<fn(u64, u64, u64, u64) -> u64>
+}

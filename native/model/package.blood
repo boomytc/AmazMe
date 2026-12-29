@@ -4,11 +4,13 @@ Package {
     entry: "model.main"
     caps: [.Env, .Stdio, .Net, .Clock]
     ffi: Ffi {
-        symbols: ["getppid", "am_https_open", "am_https_next", "am_https_close"]
-        macos: Link {
-            c_sources: ["https.c"]
-            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
-            libs: ["curl"]
-        }
+        symbols: [
+            "getppid", "curl_global_init", "curl_global_cleanup", "curl_easy_init", "curl_easy_cleanup",
+            "curl_multi_init", "curl_multi_cleanup", "curl_slist_append", "curl_slist_free_all",
+            "curl_easy_setopt", "curl_easy_getinfo", "curl_easy_pause", "curl_multi_add_handle",
+            "curl_multi_remove_handle", "curl_multi_perform", "curl_multi_poll", "curl_multi_info_read",
+            "memcpy", "memset_s", "strncasecmp", "strcspn", "amazme_receive"
+        ]
+        macos: Link { libs: ["curl"] }
     }
 }
