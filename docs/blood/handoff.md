@@ -1,6 +1,6 @@
 # AmazMe 阶段交接
 
-更新于 2026 年 12 月 29 日。**M1 已交付。** 当前产品可以在 Apple Silicon Mac 上使用。后续阶段已有可用功能，仍有发布和可靠性工作。继续时先读本页，再按任务查看[验收与边界](acceptance.md)、[工作台](workbench.md)、[运行时](runtime.md)、[架构](architecture.md)和[路线图](plan.md)。[早期实验](experiments.md)里的旧版本仅供追溯。
+更新于 2026 年 12 月 29 日。**M1 已交付，M7–M15 总体蓝图已获批。** 当前产品可以在 Apple Silicon Mac 上使用。继续时先读本页，再按任务查看[演进蓝图](blueprint.md)、[验收与边界](acceptance.md)、[工作台](workbench.md)、[运行时](runtime.md)、[架构](architecture.md)和[路线图](plan.md)。[早期实验](experiments.md)里的旧版本仅供追溯。
 
 **产品方向**　AmazMe 是全栈 Blood 探索项目。以 Pi、Pi Durable 和 Pi Roam 为能力参照，优先让真实编程任务从发起一直走到可核实的交付。当前用原生实现独立演进，旧插件和协议不作为兼容目标。
 

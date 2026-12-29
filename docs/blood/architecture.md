@@ -1,6 +1,6 @@
 # AmazMe 原生架构
 
-AmazMe 是 Apple Silicon Mac 上的本地编程工作台。产品运行在独立的 [Blood 0.0.26 工作区](../../native/workspace.blood)中。这里记录已经落地的进程和数据边界。后续目标见[重构计划](plan.md)，实际通过的路径见[验收记录](acceptance.md)。
+AmazMe 是 Apple Silicon Mac 上的本地编程工作台。产品运行在独立的 [Blood 0.0.26 工作区](../../native/workspace.blood)中。这里记录已经落地的进程和数据边界。后续目标见[重构计划](plan.md)与[产品能力对照审计与演进蓝图](blueprint.md)，实际通过的路径见[验收记录](acceptance.md)。
 
 ## 从一次任务看进程分工
 
