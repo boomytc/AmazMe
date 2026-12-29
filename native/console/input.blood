@@ -50,6 +50,7 @@ priv const HELP: str = """
     /verify 版本          与磁盘上的文件核对
     /preview 变更号       查看文件差异
     /undo 变更号          申请恢复，仍需审阅和批准
+    /request              核对当前待批准或待核查操作的原始参数
     /approve 短码         仅在交互终端批准本次预览
     /deny [原因]          拒绝本次操作
     /resolve 核查结果     手动核实中断操作后记录实际结果
@@ -135,7 +136,7 @@ priv fn parse(line: str) -> Option<Intent> {
             cmd.branch = parts[1].clone()
             cmd.number = n
         }
-        "pause" | "queue" | "drafts" => if !arg.is_empty() { return .None }
+        "pause" | "queue" | "drafts" | "request" => if !arg.is_empty() { return .None }
         "withdraw" => {
             let .Some(index) = number(arg) else { return .None }
             if index == 0 || index > agent.QUEUE_LIMIT { return .None }

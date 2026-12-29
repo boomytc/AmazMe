@@ -103,7 +103,7 @@ priv fn info(s: Screen) -> str {
     move text
 }
 
-priv fn approval(mut s: Screen, code: str) -> str {
+priv fn approval(mut s: Screen, code: str, full: bool = false) -> str {
     s.challenge = ""
     let v = s.view
     if v.phase != "approval" && v.phase != "unknown" { return "" }
@@ -112,6 +112,18 @@ priv fn approval(mut s: Screen, code: str) -> str {
     let header = if reset { "操作中断，实际结果未知" } else { "请核对操作" }
     let text = "╭─ $header  ·  ${safe(c.name)}  ·  ${safe(c.id)}\n"
     text.push("│ 工程 ${safe(v.folder)}\n│ ${safe(c.preview, true)}\n╰─ 预览结束\n")
+    if c.name == "undo" || c.name == "integrate" || c.name == "revise" {
+        text.push("差异可能省略内容。参数不含完整文件，请另行核对源文件或目标版本。\n")
+    } else if c.name == "edit" || c.name == "write" {
+        text.push("差异可能省略长行或中间部分。\n")
+    }
+    if full {
+        if c.arguments.is_empty() {
+            text.push("当前操作没有可显示的原始参数。\n")
+        } else {
+            text.push("╭─ 原始参数  ·  ${c.arguments.len()} 字节  ·  控制字符已转义\n│ ${safe(c.arguments, true)}\n╰─ 参数结束\n")
+        }
+    } else if !c.arguments.is_empty() { text.push("查看原始参数  /request\n") }
     if !s.tty {
         text.push("标准输入和输出都必须连接交互终端。请运行 ./start.sh chat --session ${safe(v.id)} 核对。\n")
     } else if reset {

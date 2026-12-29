@@ -255,6 +255,21 @@ priv fn query(s: Screen, cmd: Intent) -> u8
     0
 }
 
+// The short code is valid only for the displayed approval. Revalidate
+// before both disclosure and decision, even between periodic refreshes.
+priv fn recheck(mut s: Screen) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError }
+{
+    let id = s.view.id.clone()
+    let fresh = client.ask(agent.Request { op: "show", session: id.clone(), after: s.view.seq })
+    if fresh.status == "unchanged" && fresh.seq == s.view.seq && fresh.run == s.view.run { return 0 }
+    s.challenge = ""
+    put("操作状态有变化，本次指令未执行。请重新核对。\n")?
+    let code = receive(mut s, id, fresh, true, s.tty)?
+    if code == 0 { 1 } else { code }
+}
+
 priv fn execute(mut s: Screen, cmd: Intent) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
     fails { std.sys.IoError }
@@ -279,6 +294,18 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
             else { "操作对象已变化，本次指令未执行。请先用 /status 核对。\n" })?
         if cmd.op == "send" { put(retain_input(mut s, cmd.text))? }
         return 1
+    }
+    if cmd.op == "request" {
+        s.challenge = ""
+        if s.view.id.is_empty() || (s.view.phase != "approval" && s.view.phase != "unknown") || s.view.pending.is_none() {
+            put("当前没有待批准或待核查的操作。\n")?
+            return 1
+        }
+        let rc = recheck(mut s)?
+        if rc != 0 { return rc }
+        let code = if s.tty && s.view.phase == "approval" { client.new_id() } else { "" }
+        put(approval(mut s, code, true))?
+        return 0
     }
     if s.view.id.is_empty() {
         let resources = cmd.op == "skills" || cmd.op == "expand" || cmd.op == "attach"
@@ -320,13 +347,8 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
         return 1
     }
     if deciding {
-        let fresh = client.ask(agent.Request { op: "show", session: r.session.clone(), after: s.view.seq })
-        if fresh.status != "unchanged" || fresh.seq != s.view.seq || fresh.run != s.view.run {
-            s.challenge = ""
-            put("操作状态有变化，本次指令未执行。请重新核对。\n")?
-            let code = receive(mut s, r.session, fresh, true)?
-            return if code == 0 { 1 } else { code }
-        }
+        let rc = recheck(mut s)?
+        if rc != 0 { return rc }
     }
     let req = r.clone()
     write(mut s, mut req, cmd.text)?

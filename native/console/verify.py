@@ -210,6 +210,13 @@ def challenge(output):
 
 session("waiting")
 pending("waiting", "first")
+raw_argument = json.dumps({"path": "目录/脚本.txt", "old_text": "before",
+                           "new_text": "中" * 4096 + "MID-CHECK\u202e" + "a" * 4096 + "END-CHECK"},
+                          ensure_ascii=False)
+sessions["waiting"]["pending"]["arguments"] = raw_argument
+session("details")
+pending("details", "prior")
+sessions["details"]["pending"]["arguments"] = raw_argument
 session("busy", "generating")
 session("pipe_busy", "generating")
 session("park", "generating").update(rounds=6)
@@ -218,6 +225,7 @@ thread = threading.Thread(target=serve, daemon=True)
 thread.start()
 assert not run("")
 assert "/approve" in run("", "--help")
+assert "没有待批准" in run("/request\n", code=1)
 run(" \r\n/status\n/quit\n")
 assert not requests
 resources = run("/skills\n/expand /skill:review sample\n")
@@ -226,6 +234,8 @@ assert not any(r["op"] == "send" for r in requests)
 assert "已停止" in run("/stop", "--session", "pipe_busy")
 assert "/continue" in run("/pause\n", "--session", "park", code=4)
 assert "已完成" in run("/continue 只读\n", "--session", "park")
+dump = run("/request\n", "--session", "waiting", code=4)
+assert "END-CHECK" in dump and "U+202E" in dump and "批准仅此一次" not in dump
 run("/approve 00000000\n", "--session", "waiting", code=4)
 assert not any(r["op"] == "approve" for r in requests)
 text = run("stream-test\n", "--folder", ".")
@@ -251,7 +261,21 @@ proc = subprocess.Popen([binary, "--session", "waiting"], stdin=slave, stdout=sl
                         env=env, cwd=repo)
 os.close(slave)
 try:
+    summary = read_to()
+    assert "/request" in summary and "MID-CHECK" not in summary
+    initial = challenge(summary)
+    start = len(requests)
+    send("/request")
+    detail = read_to()
+    assert raw_argument.replace("\u202e", "⟦U+202E⟧") in detail and "\u202e" not in detail
+    stale = challenge(detail)
+    send("/request")
     first = challenge(read_to())
+    assert len({initial, stale, first}) == 3
+    for old in (initial, stale):
+        send("/approve " + old)
+        assert "未执行" in read_to()
+    assert len(requests) - start >= 2 and all(r["op"] == "show" and not r["id"] for r in requests[start:])
     send("")
     read_to()
     send("/approve")
@@ -268,6 +292,24 @@ try:
     assert "已完成" in approved, approved
     grants = [r for r in requests if r["op"] == "approve"]
     assert len(grants) == 1 and grants[0]["call"] == "replacement"
+    send("/request")
+    assert "没有待批准" in read_to()
+    send("/resume details")
+    old = challenge(read_to())
+    start = len(requests)
+    pending("details", "now")
+    sessions["details"]["pending"]["arguments"] = '{"path":"now.txt"}'
+    send("/request")
+    changed = read_to()
+    assert "操作状态有变化" in changed and "END-CHECK" not in changed and "now.txt" not in changed
+    send("/request")
+    current = read_to()
+    assert "now.txt" in current and "END-CHECK" not in current and challenge(current) != old
+    send("/approve " + old)
+    assert "未执行" in read_to()
+    assert all(r["op"] == "show" for r in requests[start:])
+    send("/resume waiting")
+    assert "已完成" in read_to()
     for cmd, expected in [
         ("/sessions", "测试会话"), ("/goal 测试目标", "测试目标"),
         ("/fork alt 3", "alt"), ("/changes", "sample.txt"),

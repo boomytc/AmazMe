@@ -1,0 +1,37 @@
+namespace console
+
+test "request is an explicit read; keep summaries compact and reveal arguments without exposing the seal" {
+    assert parse("/request") is .Some(cmd) && cmd.op == "request" && !agent.mutates(cmd.op)
+    for input in ["/request stale", "/request 2", "/requests"] { assert parse(input).is_none() }
+    let s = fixture()
+    let argument = "${std.text.repeat("前", 800)}\n/approve bad\u{1b}]52;test\u{7}\u{202e}尾部"
+    s.view.pending = .Some(agent.Call {
+        id: "write", name: "write", seal: "PRIVATE_SEAL", preview: "摘要", arguments: argument.clone()
+    })
+    let brief = approval(mut s, "12345678")
+    assert brief.contains("/request") && !brief.contains("尾部") && brief.contains("省略")
+    let full = approval(mut s, "90abcdef", true)
+    assert full.contains(std.text.repeat("前", 800)) && full.contains("\n│ /approve bad")
+    assert full.contains("U+001B") && full.contains("U+0007") && full.contains("U+202E") && full.contains("尾部")
+    assert !full.contains("\u{1b}") && !full.contains("PRIVATE_SEAL") && !full.contains("12345678")
+    assert decision(s, Intent { op: "approve", text: "12345678" }).is_none()
+    assert decision(s, Intent { op: "approve", text: "90abcdef" }) is .Some(r) && r.call == "write" && r.seal == "PRIVATE_SEAL"
+    s.view.phase = "unknown"
+    let check = approval(mut s, "87654321", true)
+    assert check.contains("尾部") && check.contains("/resolve") && s.challenge.is_empty()
+    assert decision(s, Intent { op: "approve", text: "87654321" }).is_none()
+}
+
+test "request distinguishes manual targets from full file contents; pipes never grant consent" {
+    let s = fixture(false)
+    for tool in ["revise", "undo", "integrate"] {
+        s.view.pending = .Some(agent.Call {
+            id: "manual", name: tool.clone(), seal: "PRIVATE_SEAL", preview: "摘要", arguments: "版本标识"
+        })
+        let text = approval(mut s, "87654321", true)
+        assert text.contains("参数不含完整文件") && text.contains("版本标识") && !text.contains("/approve")
+        assert !text.contains("PRIVATE_SEAL") && s.challenge.is_empty()
+    }
+    let empty = fixture()
+    assert approval(mut empty, "12345678", true).contains("没有可显示的原始参数")
+}
