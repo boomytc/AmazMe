@@ -6,6 +6,7 @@ priv struct Part {
     body: str
     language: str = ""
     code: bool = false
+    rule: bool = false
     heading: bool = false
     muted: bool = false
     list_id: u64 = 0
@@ -144,12 +145,16 @@ priv fn document(source: str) -> Document {
                     marker = ""
                 }
                 .Code { text, info } => {
+                    interactive = true
                     doc.parts.push(Part { body: std.text.from_utf8_lossy(text.slice(batch.text)),
                         language: std.text.from_utf8_lossy(info.slice(batch.text)), code: true })
                     marker = ""
                 }
-                .Raw { text } => doc.parts.push(Part { body: std.text.from_utf8_lossy(text.slice(batch.text)), code: true })
-                .Rule => doc.parts.push(Part { body: "────────", muted: true })
+                .Raw { text } => {
+                    interactive = true
+                    doc.parts.push(Part { body: std.text.from_utf8_lossy(text.slice(batch.text)), code: true })
+                }
+                .Rule => doc.parts.push(Part { body: "", rule: true })
             }
         }
     }

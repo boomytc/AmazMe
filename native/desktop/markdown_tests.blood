@@ -168,3 +168,40 @@ test "once a streaming row is valid again it reflows without carrying stale span
     assert profile.lists.len() == 2
     assert markdown_selection(profile, profile.token, 0, "list") == .Some(list.clone())
 }
+
+test "fenced code keeps the language in its copy tip and preserves source beyond a wrapped first line" {
+    let word = std.text.repeat("W", 81)
+    let snippet = "\t测试 = $word\n\t下一行\n"
+    let text = "~~~blood\n$snippet~~~\n\n---\n\n结束"
+    for width in [600.0f32, 824.0f32, 1260.0f32] {
+        let s = reading(text)
+        rebuild_feed(mut s, width)
+        let f = s.conversation.feed
+        assert f.rows[1].kind == "code" && f.rows[1].raw == "blood" && f.rows[1].height == 28.0
+        assert f.rows[1].label.starts_with("    测试") && f.rows[1].key.len() == 64
+        let changed = reading("~~~blood\n下一个版本\n~~~")
+        copy_tool(mut changed, "md:code:0:${f.rows[1].key}")
+        assert changed.copy.is_empty()
+        let rule = for i in 0..f.rows.len() { if f.rows[i].kind == "rule" { break i } } else { assert false; return }
+        assert f.rows[rule].height == 5.0 && f.rows[rule].label.is_empty()
+        let scene = ui.Scene.open<Msg>(1024, width, 580.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let head = pick_row_id(1)
+        let copy = head.child("copy")
+        let code = box(scene, head.child("text"))
+        assert code.x + code.w <= box(scene, copy).x
+        assert box(scene, copy).x + 27.0 <= box(scene, head.child("fork")).x
+        assert scene.rect_of(copy.child("glyph")).is_none() && sidebar_button(scene, copy, "复制代码")
+        hover_control(mut scene, mut s, copy)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(copy.child("glyph")).is_some() && box(scene, head.child("text")) == code
+        assert s.hint.text.contains("blood") && scene.rect_of(pick_row_id(rule).child("rule")).is_some()
+        click(mut scene, mut s, copy)
+        assert s.copy == snippet && !blocked(s)
+        click(mut scene, mut s, head.child("copy-message"))
+        assert s.copy == text && !blocked(s)
+    }
+}

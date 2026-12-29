@@ -48,7 +48,7 @@ priv fn assistant_segments(mut feed: Transcript, doc: Document, m: agent.Message
 }
 
 priv fn listen_message(mut v: ui.View<Msg>, row: Segment) {
-    if row.message.is_none() { return }
+    if row.message.is_none() && !(row.kind == "code" && !row.key.is_empty()) { return }
     // Keep wheel and selection available to the parent, without changing
     // geometry or focus order when a pointer enters or leaves the message.
     v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move _event => .Pass }

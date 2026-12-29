@@ -84,6 +84,7 @@ priv fn markdown_selection(doc: Document, id: str, index: u64, kind: str) -> Opt
     }
     if index >= doc.parts.len() { return .None }
     let part = doc.parts[index]
+    if kind == "code" && part.code && !part.body.is_empty() { return .Some(part.body.clone()) }
     let .Some(grid) = part.table else { return .None }
     if kind == "table" { return .Some(part.body.clone()) }
     if kind == "tsv" && !grid.align.is_empty() { return .Some(grid_tsv(grid)) }

@@ -26,7 +26,7 @@ test "reply selection follows native mixed runs and code across paragraphs in ei
         let row = pick_row_id(1).child("text")
         let a = box(scene, row.child("run:1"))
         let chip = box(scene, row.child("run:3").child("code"))
-        let b = box(scene, pick_row_id(6).child("text"))
+        let b = box(scene, pick_row_id(5).child("text"))
         let x = win.measure_text("版", 14.0, ui.FACE_BOLD, "")
         let end = win.measure_text("第二", 13.0, ui.FACE_MONO, "")
         reply_drag(mut scene, mut s, a, x, chip, win.measure_text("abc", 13.0, ui.FACE_MONO, ""))

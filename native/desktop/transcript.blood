@@ -99,7 +99,7 @@ priv fn prose_columns(text: str, start: u64, room: f32, marks: [InlineSpan], bas
 }
 
 priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, actions: bool = false,
-    marks: [InlineSpan] = [], selectable: bool = false) {
+    marks: [InlineSpan] = [], selectable: bool = false, copy_code: bool = false) {
     let next_mark = 0u64
     feed.blocks += 1
     if value.is_empty() { return }
@@ -112,29 +112,30 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, acti
     while start < value.len() {
         let end = line_end(value, start)
         let text = value[start..end]
-        let columns = std.f32.max(10.0, room / 8.1).to_u64()
         let at = 0u64
         loop {
             // Preserve source indentation exactly. Prose uses the same
             // punctuation-aware line breaks as tables and list items.
             let origin = start + at
+            let code_head = copy_code && origin == 0
+            let available = (if first { room - MESSAGE_ACTIONS } else { room }) - (if code_head { 34.0f32 } else { 0.0f32 })
             while next_mark < marks.len && marks[next_mark].end <= origin { next_mark += 1 }
             let tail = marks[next_mark..marks.len]
             let styled = true
             let label = if code {
+                let columns = std.f32.max(1.0, available / 8.1).to_u64()
                 let from = at
                 let split = ui.tokens.wrap_break(text, at, text.len(), columns)
                 at = if split.next <= at { text.len() } else { split.next }
                 text[from..at].clone()
             } else {
-                let available = if first { room - MESSAGE_ACTIONS } else { room }
                 let limit = prose_columns(text, at, if title { available / 1.20 } else { available }, tail, start, mut styled)
                 if styled && tail.len > 0 { prose_line(text, limit, mut at, start, tail, room) }
                 else { reading_line(text, limit, mut at) }
             }
             let runs = if styled && tail.len > 0 { line_spans(tail, origin, label) } else { [] }
             segment(mut feed, Segment { block: feed.blocks, source_at: origin, kind: kind.clone(), label: move label, runs: move runs,
-                selectable, hard_break: at >= text.len() && end < value.len(), height: if first { 28.0 } else { height } })
+                selectable, hard_break: at >= text.len() && end < value.len(), height: if first || code_head { 28.0 } else { height } })
             first = false
             if at >= text.len() { break }
         }
@@ -142,9 +143,17 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, acti
     }
 }
 
-priv fn code_rows(mut feed: Transcript, text: str, name: str, width: f32, selectable: bool) {
-    segment(mut feed, Segment { kind: "source", block: feed.blocks + 1, label: if name.is_empty() { "代码" } else { name.clone() }, raw: text.clone(), height: 34.0 })
-    plain_rows(mut feed, std.text.replace(text, "\t", "    "), width, "code", false, [], selectable)
+priv fn code_rows(mut feed: Transcript, doc: Document, index: u64, width: f32, selectable: bool, actions: bool) {
+    let part = doc.parts[index]
+    let first = feed.rows.len()
+    plain_rows(mut feed, std.text.replace(part.body, "\t", "    "), width, "code", actions, [], selectable, true)
+    if first == feed.rows.len() {
+        segment(mut feed, Segment { kind: "code", block: feed.blocks, height: if actions { 28.0 } else { 20.0 } })
+        return
+    }
+    feed.rows[first].seq = index
+    feed.rows[first].key = doc.token.clone()
+    feed.rows[first].raw = visible_name(short(part.language, 96))
     gap(mut feed, 6.0)
 }
 
@@ -155,7 +164,8 @@ priv fn append_markdown(mut feed: Transcript, doc: Document, width: f32, live: b
         if i > 0 { gap(mut feed, if part.list_id != 0 && doc.parts[i-1].list_id != 0 { 3.0 } else { 6.0 }) }
         if part.table is .Some(table) { table_rows(mut feed, part, table, doc, i, width, live) }
         else if part.list_id > 0 { list_rows(mut feed, doc, i, width, actions && i == 0) }
-        else if part.code { code_rows(mut feed, part.body, part.language, width, selectable) }
+        else if part.code { code_rows(mut feed, doc, i, width, selectable, actions && i == 0) }
+        else if part.rule { segment(mut feed, Segment { kind: "rule", height: if actions && i == 0 { 28.0 } else { 5.0 } }) }
         else {
             let kind = if part.heading { "heading" } else if part.muted { "quote" } else { "body" }
             plain_rows(mut feed, part.body, width, kind, actions && i == 0, part.spans.view_of(), selectable)
@@ -307,19 +317,20 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
     if !row.cells.is_empty() { render_cells(mut v, key, row, t, branchable, hint); return }
     if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t, branchable, hint); return }
     if row.kind == "grid-raw" { render_raw_table(mut v, key, row, t, branchable, hint); return }
-    let code = row.kind == "code" || row.kind == "source" || row.kind == "payload"
+    let code = row.kind == "code" || row.kind == "payload"
     let band = pick_band(pick, index, row)
     let background = if code { t.page } else { t.panel }
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 6.0, align: .Center,
         pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style: v.style(ui.Style { bg: .Some(bloodlineui.color(background)) }) }) { mut v =>
-        if row.kind == "author" || row.kind == "source" {
-            line(mut v, "role", row.label, if code { t.muted } else { t.text }, 14.0, true)
+        if row.kind == "rule" { bloodlineui.divider(mut v, "rule", t, false) }
+        else if row.kind == "author" {
+            line(mut v, "role", row.label, t.text, 14.0, true)
             if branchable && row.seq > 0 {
                 icon_button(mut v, "fork", .Fork, "从这里分支", t, bloodlineui.Action { kind: .Ghost, height: 28.0 },
                     chat(.Intent { name: "fork", at: row.seq }))
             }
             if !row.raw.is_empty() {
-                icon_button(mut v, "copy", .Copy, if code { "复制代码" } else { "复制" }, t, bloodlineui.Action { kind: .Ghost, height: 28.0 },
+                icon_button(mut v, "copy", .Copy, "复制", t, bloodlineui.Action { kind: .Ghost, height: 28.0 },
                     Msg.Copy { value: row.raw.clone() })
             }
         } else if row.kind == "payload" {
@@ -344,6 +355,11 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
             v.text_box("text", row.label, .Fill, .Hug, v.style(ui.Style { font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
         }
         if selectable_text(row) { pick_input(mut v, index, pick) }
+        if row.kind == "code" && !row.key.is_empty() {
+            let reveal = v.hover_within(v.scope_id()) || (hint.keyboard && hint.owner == v.scope_id().child("copy"))
+            icon_button(mut v, "copy", .Copy, "复制代码", t, bloodlineui.Action { kind: .Ghost, height: 27.0 },
+                chat(.CopyTool { key: "md:code:${row.seq}:${row.key}" }), row.raw, reveal)
+        }
         message_actions(mut v, row, t, branchable, hint, v.scope_id())
     }
     listen_message(mut v, row)

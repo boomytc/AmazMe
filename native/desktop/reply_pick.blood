@@ -159,7 +159,7 @@ priv fn pick_tip(win: ui.Window, scene: ui.Scene<Msg>, feed: Transcript, pick: R
             target = i
             if pick.y >= box.y && pick.y < box.y + box.h { x = pick.x; break }
             x = if up { box.x } else { box.x + box.w }
-        } else if row.kind != "gap" && row.kind != "source" { break }
+        } else if row.kind != "gap" { break }
         if up {
             if i == 0 || pick.y >= box.y { break }
             i -= 1
@@ -193,7 +193,7 @@ priv fn picked_reply(s: State) -> str {
     for i in lo.row..hi.row+1 {
         let row = s.conversation.feed.rows[i]
         if row.origin != s.pick.origin { return "" }
-        if row.kind == "gap" || row.kind == "source" { continue }
+        if row.kind == "gap" { continue }
         if !selectable_text(row) { return "" }
         if i != lo.row {
             let prior = s.conversation.feed.rows[previous]
