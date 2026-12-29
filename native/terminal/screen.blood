@@ -78,9 +78,9 @@ priv fn draw(s: Screen, mut v: ui.View<u8>) {
             h: .Fixed { pt: BAR }, align: .Center, gap: bloodlineui.SPACE_MD
             pad: ui.Insets { left: 88.0, right: bloodlineui.SPACE_LG }, style: bar
         }) { mut v =>
-            bloodlineui.text(mut v, "title", "终端", t, bloodlineui.Text { strong: true })
+            icons.icon(mut v, "title", .Terminal, 18.0, t.text)
             if !ended && s.notice.is_empty() {
-                bloodlineui.text(mut v, "project", name, t, bloodlineui.Text { muted: true })
+                bloodlineui.text(mut v, "project", name, t, bloodlineui.Text { strong: true })
             }
             v.spacer("space", .Fill, .Hug)
             bloodlineui.text(mut v, "state", message, t, bloodlineui.Text { ink: .Some(ink), size: 13.0 })

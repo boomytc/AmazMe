@@ -5,6 +5,7 @@ Package {
     ffi: Ffi {}
     caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Scheduler, .Process]
     deps: [
+        Dep { name: "icons" }
         Dep { name: "boot", caps: [.Env, .Fs, .Net, .Clock, .Random, .Process] }
         Dep { name: "agent" }
         Dep { name: "vault", caps: [.Process] }

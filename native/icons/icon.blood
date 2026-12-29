@@ -1,0 +1,57 @@
+namespace icons
+
+priv fn scaled(x: f64, y: f64, scale: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x.to_f32() * scale, y.to_f32() * scale)
+}
+
+priv fn parse(symbol: Symbol) -> svg.PathBuf {
+    let d = path(symbol)
+    let out = svg.path_buf_new(16)
+    svg.parse_path_d(std.bytes.of_str(d), svg.Span { start: 0, end: d.len() }, mut out)
+    move out
+}
+
+priv fn paint(mut canvas: ui.canvas.Ctx, symbol: Symbol, size: f32, ink: u32) {
+    let scale = size / 24.0
+    let style = ui.canvas.StrokeStyle {
+        width: scale * tenths(symbol).to_f32() / 10.0, caps: ui.CAP_ROUND, ink: ui.Color.from_rgb(ink, 1.0)
+    }
+    let current = ui.canvas.Pt.new(0.0, 0.0)
+    let start = current
+    let geometry = parse(symbol)
+    for cmd in geometry.cmds {
+        match cmd {
+            .Move { x, y } => {
+                start = scaled(x, y, scale)
+                current = start
+            }
+            .Line { x, y } => {
+                let end = scaled(x, y, scale)
+                canvas.line(current, end, style)
+                current = end
+            }
+            .Quad { cx, cy, x, y } => {
+                let end = scaled(x, y, scale)
+                canvas.quad_bezier(current, scaled(cx, cy, scale), end, style)
+                current = end
+            }
+            .Cubic { c1x, c1y, c2x, c2y, x, y } => {
+                let end = scaled(x, y, scale)
+                canvas.cubic_bezier(current, scaled(c1x, c1y, scale), scaled(c2x, c2y, scale), end, style)
+                current = end
+            }
+            .Close => {
+                if current.x != start.x || current.y != start.y { canvas.line(current, start, style) }
+                current = start
+            }
+        }
+    }
+}
+
+/// A decorative square in logical points. Set the accessible name on the
+/// enclosing control. Ink uses BloodlineUI's encoded sRGB 0xRRGGBB.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, symbol: Symbol, size: f32, ink: u32) {
+    if size <= 0.0 || !std.f32.is_finite(size) { return }
+    v.canvas_static(key, ui.Size { w: size, h: size }) { mut ctx => paint(mut ctx, symbol, size, ink) }
+    v.decorative()
+}
