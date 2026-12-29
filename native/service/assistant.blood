@@ -93,8 +93,9 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             a.check = true
             a.wake = true
         }
-        let sid = if reply.view is .Some(v) { v.id.clone() } else { req.session.clone() }
-        let sseq = if reply.view is .Some(v) { v.seq } else { 0 }
+        let multi = req.op == "integrate" || req.op == "child" || req.op == "plan" || req.op == "cancel_task"
+        let sid = if multi { "" } else if reply.view is .Some(v) { v.id.clone() } else { req.session.clone() }
+        let sseq = if multi { 0u64 } else if reply.view is .Some(v) { v.seq } else { 0 }
         a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: move sid, session_seq: sseq })
     }
     // Private provider state may be needed when continuing a tool round,
@@ -280,7 +281,8 @@ priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.
         } else {
             let _ = agentdb.interrupt(mut a.db, w, wall())?
         }
-        a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
+        let sid = if w.readonly { "" } else { w.session.clone() }
+        a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: move sid })
         a.wake = true
         a.check = true
     }

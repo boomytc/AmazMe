@@ -359,14 +359,14 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.pick.origin != 0 && !(msg is .Tick | .Hint { .. } | .Chat { cmd: .Scroll { .. } } | .PickText { .. }) { s.pick = ReplyPick {} }
     if msg is .Draft { action } { draft_action(mut s, action); return }
     if s.safety.closing && !finishing_input(msg) { return }
-    if msg is .Confirm { action } { handle_confirm(mut s, action); return }
-    if s.confirm.is_some() && !finishing_input(msg) { return }
-    if msg is .PickText { index, action } { pick_action(mut s, index, action); return }
     if msg is .Connection { action } { connection_action(mut s, action); return }
     if connection_alert(s) && !finishing_input(msg) {
         if msg is .RestartService && s.offline && !s.restarting && !s.retrying && !s.online { s.restart_requested = true }
         return
     }
+    if msg is .Confirm { action } { handle_confirm(mut s, action); return }
+    if s.confirm.is_some() && !finishing_input(msg) { return }
+    if msg is .PickText { index, action } { pick_action(mut s, index, action); return }
     if msg is .Hint { event } { update_hint(mut s.hint, event); return }
     // The UI can deliver a delayed field focus immediately after a pointer
     // move. Only the hint owner can dismiss a different control's hover.
@@ -447,7 +447,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if save_failed(s) { s.safety.due = 0; return }
             if s.book.chat && reading_history(s) { latest_chat(mut s) }
             if s.book.chat && filtering(s) { restart_search(mut s) }
-            s.conversation.due_config = 0; s.due_list = 0; s.due_view = 0; s.backoff = 0; s.notice = ""; s.dirty = true
+            s.conversation.due_config = 0; s.conversation.archived_due = 0; s.due_list = 0; s.due_view = 0; s.backoff = 0; s.notice = ""; s.dirty = true
         }
         .Start => start_input(mut s)
         .Stop { session, run } => if s.view is .Some(item) && am.active(item) && item.run == run &&

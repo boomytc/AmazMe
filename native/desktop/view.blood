@@ -181,7 +181,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
             if s.conversation.searching { search_field(s, mut v, t) }
             chat_sessions(s, mut v, t)
         } else { check_sessions(s, mut v, t) }
-        if !s.book.chat || (!filtering(s) && !s.conversation.archive) {
+        if !s.book.chat || !filtering(s) {
             pager(mut v, s.session_offset, s.session_more, true, t, if s.book.chat { agent.PAGE } else { am.PAGE })
         }
         if s.book.chat && s.conversation.archive {
@@ -290,12 +290,12 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     let compact = v.width() < BREAKPOINT
     let pad = body_padding(v.width())
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
+        qa_index_overlay(s, mut v, t)
         if s.safety.closing { draft_dialog(s, mut v, t) }
         else if connection_alert(s) { connection_dialog(s, mut v, t) }
         else if s.confirm.is_some() { confirm_dialog(s, mut v, t) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t) }
         else { hint_overlay(s.hint, mut v, t) }
-        qa_index_overlay(s, mut v, t)
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
         if !compact || s.nav { side(s, mut v, t, compact) }
         if !compact { bloodlineui.divider(mut v, "edge", t, true) }

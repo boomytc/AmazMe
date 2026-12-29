@@ -63,13 +63,19 @@ priv fn archived_folded(s: State, folder: str) -> bool {
 
 priv fn session_has_draft(s: State, session_id: str) -> bool {
     if session_id.is_empty() { return false }
-    if s.book.session == session_id && !std.text.trim(s.note.doc.text()).is_empty() { return true }
+    if s.book.session == session_id &&
+        (!std.text.trim(s.note.doc.text()).is_empty() || !std.text.trim(s.note.marked).is_empty()) {
+        return true
+    }
     let chat_prefix = "chat:$session_id:"
     let int_prefix = "integrate:$session_id:"
+    let handoff_prefix = "handoff-branch:$session_id:"
     for d in s.book.drafts {
         if std.text.trim(d.note).is_empty() { continue }
         if s.book.chat {
-            if d.key.starts_with(chat_prefix) || d.key.starts_with(int_prefix) { return true }
+            if d.key.starts_with(chat_prefix) || d.key.starts_with(int_prefix) || d.key.starts_with(handoff_prefix) {
+                return true
+            }
         } else if d.key == session_id {
             return true
         }
@@ -393,9 +399,20 @@ priv fn archived_dock(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0) }) { mut v =>
             icons.icon(mut v, "icon", .Archive, 13.0, t.muted)
             let count = s.conversation.archived_sessions.len()
-            let title = if count > 0 { "归档会话 ($count)" } else { "归档会话" }
+            let plus = if s.conversation.archived_more || s.conversation.archived_offset > 0 { "+" } else { "" }
+            let title = if count > 0 { "归档会话 ($count$plus)" } else { "归档会话" }
             line(mut v, "title", title, t.muted, 12.0, true)
             v.describe_heading()
+            if s.conversation.archived_offset > 0 {
+                let prev = s.conversation.archived_offset.saturating_sub(agent.PAGE)
+                icon_button(mut v, "prev", .ChevronLeft, "上一页归档", t,
+                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, chat(.ArchivedPage { offset: prev }))
+            }
+            if s.conversation.archived_more {
+                let next = s.conversation.archived_offset + agent.PAGE
+                icon_button(mut v, "next", .ChevronRight, "下一页归档", t,
+                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, chat(.ArchivedPage { offset: next }))
+            }
             icon_button(mut v, "close", .Close, "收起归档区", t,
                 bloodlineui.Action { kind: .Ghost, height: 24.0 }, chat(.Archive))
         }

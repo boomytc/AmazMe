@@ -556,6 +556,16 @@ def watch_signals(lab):
         missed = receive(catchup)
         assert missed["seq"] == ack["seq"] and missed["list"] and missed["attention"]
 
+    # Pipelined stray bytes after watch must close cleanly without spinning or leaking a watcher slot.
+    with lab.connect() as stray:
+        stray.sendall(lab.packet("watch") + lab.packet("status"))
+        assert receive(stray)["status"] == "ok"
+        stray.settimeout(2)
+        try:
+            assert stray.recv(1) == b""
+        except ConnectionResetError:
+            pass
+
     # Fill MAX_WATCHERS (8) and verify 9th watch is rejected cleanly without blocking normal RPCs.
     holders = []
     try:

@@ -160,6 +160,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         refresh_pick(mut s, mut runner)
         take_actions(file, mut s, mut runner)
         if runner.window(ui.app.MAIN) is .Some(info) {
+            if info.h != s.conversation.viewport_h { s.conversation.viewport_h = info.h }
             if info.w != s.conversation.viewport { rebuild_feed(mut s, info.w); runner.invalidate_all() }
             let _ = runner.with_window(ui.app.MAIN) { mut w =>
                 if s.conversation.search_focused { previous_cursor = ui.ImeCursor.inactive() }
@@ -299,6 +300,7 @@ priv fn launch(opts: Options, file: str) -> u8
     s.width = opts.width.to_f32()
     s.conversation.viewport = s.width
     s.height = opts.height.to_f32()
+    s.conversation.viewport_h = s.height
     if opts.dark { s.book.dark = true }
     if !blocked(s) || !opts.snap.is_empty() {
         if s.book.chat == opts.check { change_mode(mut s) }

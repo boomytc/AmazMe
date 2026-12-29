@@ -1,9 +1,7 @@
 namespace desktop
 
 priv fn list_scope(s: State) -> str {
-    if s.conversation.archive { "archived" }
-    else if s.navigation.attention { "attention" }
-    else { "" }
+    if s.navigation.attention { "attention" } else { "" }
 }
 
 priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
@@ -26,6 +24,9 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if in_settings(s) && s.usage.pending { return .Some(agent.Request { op: "usage", text: s.usage.period.clone() }) }
     if !s.book.session.is_empty() && s.due_view <= now {
         return .Some(chat_page_request(s))
+    }
+    if s.conversation.archive && s.conversation.archived_due <= now {
+        return .Some(agent.Request { op: "list", expected: "archived", offset: s.conversation.archived_offset })
     }
     if s.due_list <= now {
         return .Some(agent.Request { op: "list", expected: list_scope(s), offset: s.session_offset })
@@ -52,6 +53,7 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     s.book.outgoing = .None
     s.dirty = true
     s.due_list = 0
+    if s.conversation.archive { s.conversation.archived_due = 0 }
     s.due_view = 0
     if req.op == "take" || req.op == "withdraw" {
         inbox_acknowledged(mut s, p, reply)
@@ -151,7 +153,7 @@ priv fn sync_conversation_row(mut s: State, from_list: bool = false) {
             }
             break true
         } else { false }
-        if !updated && !other_branch && !s.conversation.archive {
+        if !updated && !other_branch {
             if from_list {
                 if !s.navigation.attention { s.due_view = 0 }
             } else {
@@ -315,6 +317,20 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     }
     if revision != s.revision { return }
     if req.op == "list" {
+        if req.expected == "archived" {
+            if !s.conversation.archive || req.offset != s.conversation.archived_offset { return }
+            s.conversation.archived_due = now + (if s.watch_live { 15_000_000_000 } else { 2_500_000_000 })
+            if reply.status == "ok" {
+                s.navigation.pending_known = true
+                s.navigation.pending_count = reply.attention
+                if reply.attention == 0 && s.conversation.view is .Some(c) && needs_attention(c) {
+                    s.due_view = 0
+                }
+                s.conversation.archived_sessions = move reply.sessions
+                s.conversation.archived_more = reply.more
+            } else { s.notice = problem(reply) }
+            return
+        }
         if req.offset != s.session_offset || req.expected != list_scope(s) { return }
         s.due_list = now + (if s.watch_live { 15_000_000_000 } else { 2_500_000_000 })
         if reply.status == "ok" {
@@ -323,16 +339,11 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
             if reply.attention == 0 && s.conversation.view is .Some(c) && needs_attention(c) {
                 s.due_view = 0
             }
-            if req.expected == "archived" && !filtering(s) {
-                s.conversation.archived_sessions = move reply.sessions
-                s.conversation.archived_more = reply.more
-            } else {
-                if req.expected.is_empty() { s.conversation.pinned = reply.pinned.clone() }
-                if filtering(s) { filtered_sessions(mut s, reply, now) }
-                else {
-                    s.conversation.sessions = move reply.sessions
-                    s.session_more = reply.more
-                }
+            if req.expected.is_empty() { s.conversation.pinned = reply.pinned.clone() }
+            if filtering(s) { filtered_sessions(mut s, reply, now) }
+            else {
+                s.conversation.sessions = move reply.sessions
+                s.session_more = reply.more
             }
             sync_conversation_row(mut s, true)
         } else { s.notice = problem(reply) }
@@ -355,12 +366,16 @@ priv fn apply_notice(mut s: State, n: wire.Notice) {
     if n.kind == "shutdown" {
         s.watch_live = false
         s.due_list = 0
+        if s.conversation.archive { s.conversation.archived_due = 0 }
         s.due_view = 0
         return
     }
     if s.book.chat {
         if !n.kind.is_empty() && n.kind != "agent" { return }
-        if n.list || n.attention { s.due_list = 0 }
+        if n.list || n.attention {
+            s.due_list = 0
+            if s.conversation.archive { s.conversation.archived_due = 0 }
+        }
         if !s.book.session.is_empty() && (n.session.is_empty() || n.session == s.book.session) {
             if n.session_seq == 0 || !(s.conversation.view is .Some(c) && c.seq >= n.session_seq) {
                 s.due_view = 0
@@ -383,6 +398,7 @@ priv fn watch_connected(mut s: State, seq: u64) {
     s.watch_live = true
     if seq == 0 || seq != s.watch_seq {
         s.due_list = 0
+        if s.conversation.archive { s.conversation.archived_due = 0 }
         s.due_view = 0
     }
     s.watch_seq = seq
@@ -391,5 +407,6 @@ priv fn watch_connected(mut s: State, seq: u64) {
 priv fn watch_disconnected(mut s: State) {
     s.watch_live = false
     s.due_list = 0
+    if s.conversation.archive { s.conversation.archived_due = 0 }
     s.due_view = 0
 }

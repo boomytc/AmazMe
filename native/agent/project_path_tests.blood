@@ -51,6 +51,7 @@ test "APFS path normalization equates NFC/NFD Latin, Hangul, Kana and Unicode ca
     assert normalize_nfd("\u{D55C}\u{AE00}") == "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}"
     assert normalize_nfd("\u{304C}\u{3071}\u{30AC}") == "\u{304B}\u{3099}\u{306F}\u{309A}\u{30AB}\u{3099}"
     assert normalize_nfd("a\u{0301}\u{0327}") == normalize_nfd("a\u{0327}\u{0301}")
+    assert normalize_nfd("e\u{0301}\u{0323}") == normalize_nfd("e\u{0323}\u{0301}")
     assert apfs_key("/work/caf\u{00E9}/./src/", false) == apfs_key("/work/cafe\u{0301}/src", false)
     assert apfs_key("/work/Caf\u{00E9}/Sub", true) == apfs_key("/work/CAFE\u{0301}/sub", true)
 }

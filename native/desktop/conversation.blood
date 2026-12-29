@@ -28,7 +28,7 @@ priv enum ChatCmd {
     Queue { run: str, steer: bool }
     Command { request: agent.Request }
     Review { session: str, run: str, call: str, seal: str }
-    UseGoal, Archive, Search, SearchDone, SearchFocus, SearchBlur
+    UseGoal, Archive, ArchivedPage { offset: u64 }, Search, SearchDone, SearchFocus, SearchBlur
     Find { value: str }
     PreviewPage { index: u64 }
     History { older: bool }
@@ -51,7 +51,9 @@ priv struct Conversation {
     sessions: Vec<agent.Session> = []
     pinned: Vec<agent.Session> = []
     archived_sessions: Vec<agent.Session> = []
+    archived_offset: u64 = 0
     archived_more: bool = false
+    archived_due: u64 = 0
     messages: Vec<agent.Message> = []
     branches: Vec<str> = []
     documents: Vec<Document> = []
@@ -61,6 +63,7 @@ priv struct Conversation {
     prompt_cursor: Option<u64> = .None
     scroll_target: Option<f32> = .None
     viewport: f32 = 1120.0
+    viewport_h: f32 = 760.0
     due_config: u64 = 0
     config_known: bool = false
     configured: bool = false
@@ -139,7 +142,9 @@ priv fn change_mode(mut s: State) {
     s.conversation.sessions.clear()
     s.conversation.pinned.clear()
     s.conversation.archived_sessions.clear()
+    s.conversation.archived_offset = 0
     s.conversation.archived_more = false
+    s.conversation.archived_due = 0
     s.confirm = .None
     s.navigation = Navigation {}
     s.conversation.archive = false
@@ -347,12 +352,19 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             s.conversation.archive = !s.conversation.archive
             if s.conversation.archive {
                 s.conversation.archived_sessions.clear()
+                s.conversation.archived_offset = 0
                 s.conversation.archived_more = false
+                s.conversation.archived_due = 0
+            } else {
+                s.due_list = 0
             }
-            s.session_offset = 0
-            s.session_more = false
-            s.due_list = 0
             s.revision += 1
+        }
+        .ArchivedPage { offset } => {
+            s.conversation.archived_offset = offset
+            s.conversation.archived_sessions.clear()
+            s.conversation.archived_more = false
+            s.conversation.archived_due = 0
         }
         .History { older } => turn_history(mut s, older)
         .ChooseAnswer { at, index } => use_choice(mut s, at, index)

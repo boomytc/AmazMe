@@ -231,6 +231,28 @@ test "wide-window Q&A index renders ticks, hover previews, reduced-motion jump a
     act(mut s, navigation(.ToggleBookmark { seq: 1 }))
     assert is_bookmarked(s.book, "s", "alt", 1) && is_bookmarked(s.book, "s", "main", 3)
 
+    // Rail stays strictly inside left body padding (no overlap with body content) and hides over file editor.
+    let rail_box = box(scene, rail)
+    assert rail_box.x >= SIDEBAR_WIDTH + 1.0 && rail_box.x + rail_box.w <= body_origin(1180.0)
+    // Live resized viewport_h drives scroll clamp (smaller viewport => larger max_scroll).
+    s.conversation.viewport_h = 420.0
+    s.book.reduced_motion = true
+    act(mut s, navigation(.JumpTurn { seq: 3 }))
+    let scroll_short = s.conversation.scroll
+    s.conversation.viewport_h = 900.0
+    act(mut s, navigation(.JumpTurn { seq: 3 }))
+    assert s.conversation.scroll <= scroll_short
+    // Opening a file buffer hides Q&A index immediately.
+    s.buffer = .Some(FileBuffer {
+        source: LocalEdit {
+            target: FileTarget { session: "s", branch: "main", root: "1:1", path: "a.txt" }
+            expected: "sha256:0", text: "hi"
+        }
+        field: editor("hi"), epoch: 1, crlf: false
+    })
+    assert !show_qa_index(s, 1180.0)
+    s.buffer = .None
+
     // Wide overlay rail must not block clicking sidebar items on the left.
     let other = agent.Session { id: "s2", folder: "/demo", title: "另一个会话", phase: "done", seq: 2 }
     s.conversation.sessions = [c.clone(), other.clone()]
@@ -238,4 +260,60 @@ test "wide-window Q&A index renders ticks, hover previews, reduced-motion jump a
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, ui.key("root").child("nav").child("chats-0-false").child("project:/demo").child("items").child("s2"))
     assert s.book.session == "s2"
+}
+
+test "service disconnect during confirm dialog never deadlocks connection modal, and archived dock keeps active list live with paging" {
+    let active = agent.Session { id: "a1", folder: "/work/alpha", title: "活跃会话", phase: "done", seq: 3 }
+    let arc1 = agent.Session { id: "arc-1", folder: "/work/alpha", title: "归档一", phase: "done", archived: true, seq: 2 }
+    let arc2 = agent.Session { id: "arc-2", folder: "/work/alpha", title: "归档二", phase: "done", archived: true, seq: 1 }
+    let s = seeded_chat(active.clone())
+    s.online = true
+    s.session_offset = 32
+    s.conversation.sessions = [active.clone()]
+    s.due_view = std.u64.MAX
+
+    // 1. Open confirm dialog, then trigger connection alert: connection modal must accept Dismiss without deadlock.
+    act(mut s, confirm_open(ConfirmTarget {
+        kind: "archive", name: "活跃会话", detail: "确认归档", confirm_label: "归档"
+        request: .Some(agent.Request { op: "archive", session: "a1", branch: "main" })
+    }))
+    assert s.confirm.is_some()
+    s.connection = "本机服务已断开"
+    s.offline = true
+    s.quiet_connection = false
+    assert connection_alert(s)
+    act(mut s, .Connection { action: .Dismiss })
+    assert !connection_alert(s) && s.quiet_connection && s.confirm.is_some()
+    act(mut s, .Confirm { action: .Cancel })
+    assert s.confirm.is_none()
+    s.connection = ""
+    s.offline = false
+
+    // 2. Open archived dock: active session_offset stays 32, archived fetches first, then active list still refreshes!
+    act(mut s, chat(.Archive))
+    assert s.conversation.archive && s.session_offset == 32
+    let .Some(r_arc) = chat_request(s, 0) else { assert false; return }
+    assert r_arc.op == "list" && r_arc.expected == "archived" && r_arc.offset == 0
+    chat_received(mut s, r_arc, s.revision, agent.Reply { status: "ok", more: true, sessions: [arc1.clone()] }, 1)
+    assert s.conversation.archived_more && s.conversation.archived_sessions.len() == 1
+    // Next tick refreshes active list at preserved offset 32 even while archived dock stays open!
+    let .Some(r_live) = chat_request(s, 2) else { assert false; return }
+    assert r_live.op == "list" && r_live.expected.is_empty() && r_live.offset == 32
+    chat_received(mut s, r_live, s.revision, agent.Reply { status: "ok", sessions: [active.clone()] }, 3)
+    // Watch notice invalidates BOTH active and archived lists (and current view for broad notice).
+    apply_notice(mut s, wire.Notice { seq: 10, kind: "agent", list: true, attention: true })
+    assert s.due_list == 0 && s.conversation.archived_due == 0 && s.due_view == 0
+    s.due_view = std.u64.MAX
+    // Paging inside archived dock requests offset = PAGE without disturbing active offset.
+    act(mut s, chat(.ArchivedPage { offset: agent.PAGE }))
+    let .Some(r_arc2) = chat_request(s, 4) else { assert false; return }
+    assert r_arc2.op == "list" && r_arc2.expected == "archived" && r_arc2.offset == agent.PAGE && s.session_offset == 32
+    chat_received(mut s, r_arc2, s.revision, agent.Reply { status: "ok", more: false, sessions: [arc2.clone()] }, 5)
+    assert s.conversation.archived_sessions.len() == 1 && s.conversation.archived_sessions[0].id == "arc-2"
+
+    // 3. Sidebar draft indicator also detects handoff-branch drafts and active IME preedit.
+    s.book.drafts.push(Draft { key: "handoff-branch:a2:main", note: "交接摘要", generation: 1 })
+    assert session_has_draft(s, "a2")
+    s.note.marked = "zhongwen"
+    assert session_has_draft(s, "a1")
 }

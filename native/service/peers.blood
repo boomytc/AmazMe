@@ -242,6 +242,7 @@ priv fn serve_one(mut p: Peer, ep: wire.Endpoint, mut control: Control, mut db: 
             if std.sys.Clock.now() - p.since > 5_000_000_000 { return false }
             return flush(mut p)
         }
+        if p.rx.len() != 0 { return false }
         if p.pending.clone() is .Some(n) {
             p.pending = .None
             p.tx = wire.encode(n)

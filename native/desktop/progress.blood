@@ -8,6 +8,7 @@ priv struct TrackerTimer {
     run: str = ""
     active_ms: u64 = 0
     resumed_ns: u64 = 0
+    active: bool = false
 }
 
 priv fn tracker_running(c: agent.Session) -> bool {
@@ -16,8 +17,10 @@ priv fn tracker_running(c: agent.Session) -> bool {
 }
 
 priv fn sync_tracker_timer(mut s: State, now_ns: u64) -> bool {
+    if now_ns == 0 { return false }
     let before_sec = s.conversation.tracker.active_ms / 1000
     let .Some(c) = s.conversation.view else {
+        s.conversation.tracker.active = false
         s.conversation.tracker.resumed_ns = 0
         return false
     }
@@ -29,12 +32,13 @@ priv fn sync_tracker_timer(mut s: State, now_ns: u64) -> bool {
     if s.conversation.tracker.session != c.id || s.conversation.tracker.run != c.run {
         s.conversation.tracker = TrackerTimer {
             session: c.id.clone(), run: c.run.clone()
-            active_ms: 0, resumed_ns: if active { now_ns } else { 0 }
+            active_ms: 0, resumed_ns: if active { now_ns } else { 0 }, active
         }
         return false
     }
     if active {
-        if s.conversation.tracker.resumed_ns == 0 {
+        if !s.conversation.tracker.active {
+            s.conversation.tracker.active = true
             s.conversation.tracker.resumed_ns = now_ns
         } else if now_ns > s.conversation.tracker.resumed_ns {
             let delta_ms = (now_ns - s.conversation.tracker.resumed_ns) / 1_000_000
@@ -43,10 +47,11 @@ priv fn sync_tracker_timer(mut s: State, now_ns: u64) -> bool {
                 s.conversation.tracker.resumed_ns += delta_ms * 1_000_000
             }
         }
-    } else if s.conversation.tracker.resumed_ns != 0 {
+    } else if s.conversation.tracker.active {
         if now_ns > s.conversation.tracker.resumed_ns {
             s.conversation.tracker.active_ms += (now_ns - s.conversation.tracker.resumed_ns) / 1_000_000
         }
+        s.conversation.tracker.active = false
         s.conversation.tracker.resumed_ns = 0
     }
     (s.conversation.tracker.active_ms / 1000) != before_sec

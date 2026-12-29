@@ -130,3 +130,33 @@ test "disk-full write failure and crash preserve committed state while corrupt i
         }
     }
 }
+
+test "unmounted or relocated intermediate directories never bypass persisted ancestor fencing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        std.test.with_temp_dir("agentdb-missing-mid") { base =>
+            let db_path = "$base/conv.sqlite"
+            let parent = "$base/parent"
+            let mid = "$parent/mid"
+            let child = "$mid/child"
+            std.sys.Fs.make_dir_all(child)?
+            let parent_id = real_dir_id(parent)?
+            let child_id = real_dir_id(child)?
+            let d = open(db_path)?
+            defer close(move d)
+
+            // Quarantine parent write, then move intermediate `mid` out from under `parent`.
+            prepare_write(mut d, "p", parent, parent_id)?
+            assert decide_pending(mut d, "p", "approve", 7)?.status == "ok"
+            let _ = take(mut d, "tool")?
+            prepare_write(mut d, "c", child, child_id)?
+            assert decide_pending(mut d, "c", "approve", 8)?.status == "ok"
+
+            let escaped = "$base/escaped-mid"
+            std.sys.Fs.rename(mid, escaped)?
+            // Live dir_lineage on the stale path stops at parent, yet persisted ancestors still fence child.
+            let walked = dir_lineage(child)
+            assert walked.contains(parent_id) && !walked.contains(child_id)
+            assert claim(mut d, 9)?.is_none()
+        }?
+    }
+}

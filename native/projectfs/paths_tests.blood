@@ -43,3 +43,37 @@ test "lineage detects renamed parent/child relationships and APFS NFD/NFC or cas
         }?
     }
 }
+
+test "lineage never follows symlinked or unreadable intermediate directories while persisted ancestors preserve fencing" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.os.Libc } {
+        std.test.with_temp_dir("projectfs-symlink-eacces") { base =>
+            let parent = "$base/parent"
+            let mid = "$parent/mid"
+            let child = "$mid/child"
+            std.sys.Fs.make_dir_all(child)?
+            let parent_id = dir_id(parent)?
+            let child_id = dir_id(child)?
+            let saved_child = lineage(child)
+            assert saved_child.contains(parent_id) && saved_child.contains(child_id)
+
+            // Swap intermediate `mid` to a symlink pointing outside `parent`.
+            let escaped = "$base/escaped-mid"
+            std.sys.Fs.rename(mid, escaped)?
+            std.os.symlink(escaped, mid)?
+            let walked = lineage(child)
+            assert !walked.contains(child_id)
+            assert shares_tree(parent, parent_id, [], child, child_id, saved_child.view_of())
+
+            // Restore real `mid` and make it unreadable (EACCES).
+            std.sys.Fs.remove(mid)?
+            std.sys.Fs.rename(escaped, mid)?
+            let mid_dir = std.os.DirFd.open_dir_nofollow(mid)?
+            defer std.os.DirFd.close_quiet(move mid_dir)
+            std.os.fchmod(mid_dir.borrow().raw_fd(), 0)?
+            let locked_walk = lineage(child)
+            let fenced = shares_tree(parent, parent_id, [], child, child_id, saved_child.view_of())
+            std.os.fchmod(mid_dir.borrow().raw_fd(), 0o700)?
+            assert !locked_walk.contains(child_id) && fenced
+        }?
+    }
+}

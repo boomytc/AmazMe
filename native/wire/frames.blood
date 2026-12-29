@@ -32,9 +32,13 @@ pub struct Notice {
     pub session_seq: u64 = 0
 }
 
+priv fn empty_notice(n: Notice) -> bool {
+    n.seq == 0 && n.kind.is_empty() && !n.list && !n.attention && n.session.is_empty() && n.session_seq == 0
+}
+
 pub fn coalesce_notice(base: Notice, next: Notice) -> Notice {
-    if base.seq == 0 { return next.clone() }
-    if next.seq == 0 { return base.clone() }
+    if empty_notice(base) { return next.clone() }
+    if empty_notice(next) { return base.clone() }
     let same_session = !base.session.is_empty() && base.session == next.session
     let same_kind = base.kind.is_empty() || next.kind.is_empty() || base.kind == next.kind
     Notice {
@@ -122,4 +126,10 @@ test "change notices round-trip and coalesce safely across sessions and kinds" {
 
     let stopping = coalesce_notice(cross, Notice { seq: 8, kind: "shutdown" })
     assert stopping.kind == "shutdown" && stopping.seq == 8
+
+    // Post-restart catch-up notice (seq == 0) must keep its list/attention flags when coalesced.
+    let reset = Notice { seq: 0, list: true, attention: true }
+    let partial = Notice { seq: 1, kind: "agent", list: false, attention: false, session: "s2", session_seq: 0 }
+    let kept = coalesce_notice(reset, partial)
+    assert kept.seq == 1 && kept.list && kept.attention && kept.session.is_empty()
 }
