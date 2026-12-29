@@ -1,0 +1,233 @@
+namespace console
+
+priv struct Screen {
+    tty: bool
+    cwd: str
+    folder: str
+    view: agent.Session = agent.Session {}
+    branches: Vec<str> = []
+    challenge: str = ""
+    streaming: bool = false
+    lost: bool = false
+}
+
+priv fn busy(s: Screen) -> bool {
+    !s.lost && agent.active(s.view) && s.view.phase != "approval"
+}
+
+// Only trusted UI lines are flush left. Print embedded control characters as
+// visible code points. This handles ESC/OSC, C1, bidi and alternate newlines.
+priv fn safe(text: str, multiline: bool = false) -> str {
+    let out = ""
+    let i = 0u64
+    while i < text.len() {
+        let d = std.text.decode_char(text, i)
+        i += d.len
+        let cp = d.c
+        if cp == 10 && multiline { out.push("\n│ "); continue }
+        if cp < 32 || (cp >= 127 && cp <= 159) || cp == 0x061c || cp == 0x200e || cp == 0x200f ||
+            (cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069) || cp == 0xfeff {
+            out.push("⟦U+${std.text.fmt_hex_u64_upper(cp.to_u64(), 4)}⟧")
+        } else { out.push_char(cp) }
+    }
+    move out
+}
+
+priv fn short(value: str, max: u64) -> str {
+    if value.len() <= max { return safe(value) }
+    "${safe(value[0..value.floor_char_boundary(max)])}…"
+}
+
+priv fn label(phase: str) -> str {
+    match phase {
+        "idle" => "就绪"
+        "queued" => "等待执行"
+        "generating" => "生成中"
+        "preparing" => "准备操作"
+        "executing" => "执行工具"
+        "waiting" => "等待子助手或复核"
+        "approval" => "等待批准"
+        "unknown" => "结果待核查"
+        "done" => "已完成"
+        "failed" => "失败"
+        "interrupted" => "已中断"
+        "limited" => "已达限额"
+        "stopped" => "已停止"
+        _ => safe(phase)
+    }
+}
+
+priv fn summary(v: agent.Session) -> str {
+    let text = "会话 ${safe(v.id)}  ·  ${safe(v.branch)}  ·  ${label(v.phase)}"
+    if v.readonly { text.push("  ·  只读") }
+    if v.archived { text.push("  ·  已归档") }
+    if v.verified { text.push("  ·  已复核") }
+    if v.turn > 0 {
+        text.push("  ·  第 ${v.turn} 轮  ·  用量 ${v.used}/${v.budget}")
+        if !v.usage_known { text.push("（部分待确认）") }
+    }
+    if v.queued > 0 { text.push("  ·  已排队 ${v.queued}") }
+    text.push("\n")
+    if !v.detail.is_empty() { text.push("│ ${safe(v.detail, true)}\n") }
+    move text
+}
+
+priv fn info(s: Screen) -> str {
+    let text = "工程 ${safe(s.folder)}\n"
+    let v = s.view
+    if v.id.is_empty() { text.push("尚未创建会话。输入消息即可开始。\n"); return move text }
+    text.push(summary(v))
+    text.push("标题 ${safe(v.title)}  ·  模型 ${safe(v.model)}\n")
+    if !v.goal.is_empty() { text.push("目标\n│ ${safe(v.goal, true)}\n") }
+    if s.branches.len() > 1 {
+        text.push("分支")
+        for name in s.branches { text.push("  ${safe(name)}") }
+        text.push("\n")
+    }
+    for child in v.children { text.push("子助手  /resume ${safe(child)}\n") }
+    move text
+}
+
+priv fn approval(mut s: Screen, code: str) -> str {
+    s.challenge = ""
+    let v = s.view
+    if v.phase != "approval" && v.phase != "unknown" { return "" }
+    let .Some(c) = v.pending else { return "当前没有可核验的预览。请用 /status 刷新。\n" }
+    let reset = v.phase == "unknown"
+    let header = if reset { "操作中断，实际结果未知" } else { "请核对操作" }
+    let text = "╭─ $header  ·  ${safe(c.name)}  ·  ${safe(c.id)}\n"
+    text.push("│ 工程 ${safe(v.folder)}\n│ ${safe(c.preview, true)}\n╰─ 预览结束\n")
+    if !s.tty {
+        text.push("标准输入和输出都必须连接交互终端。请运行 ./start.sh chat --session ${safe(v.id)} 核对。\n")
+    } else if reset {
+        text.push("请先检查实际状态，再输入 /resolve 核查结果。不会自动重试。\n")
+    } else if code.len() >= 8 && !c.preview.is_empty() && !c.seal.is_empty() && !c.id.is_empty() && !v.run.is_empty() {
+        s.challenge = code[0..8].clone()
+        text.push("批准仅此一次  /approve ${s.challenge}    拒绝  /deny [原因]    回车不批准\n")
+    } else { text.push("无法安全批准。请用 /status 重新获取预览。\n") }
+    move text
+}
+
+priv fn message(m: agent.Message) -> str {
+    let role = match m.role {
+        "user" => "你"
+        "assistant" => "助手"
+        "dispatch" => "委派"
+        "proposal" => "待核验答复"
+        "guidance" => "核查反馈"
+        "summary" => "会话摘要"
+        "interrupted" => "已中断的答复"
+        "tool" => "工具回执"
+        _ => "记录"
+    }
+    let out = ""
+    if m.role == "tool" {
+        out.push("↳ #${m.seq} ${safe(m.call_id)}  ${short(m.text, 540)}\n")
+    } else if !m.text.is_empty() {
+        out.push("$role  #${m.seq}\n│ ${safe(m.text, true)}\n")
+    }
+    for c in m.calls {
+        out.push("→ ${safe(c.name)}  ·  ${safe(c.id)}  ${short(c.arguments, 240)}\n")
+    }
+    move out
+}
+
+priv fn messages(rows: [agent.Message], offset: u64, more: bool) -> str {
+    let out = ""
+    for m in rows { out.push(message(m)) }
+    if more { out.push("较早消息  /history ${offset + rows.len}\n") }
+    move out
+}
+
+priv fn page(reply: agent.Reply, cmd: Intent) -> str {
+    let out = ""
+    let next = cmd.number
+    match cmd.op {
+        "sessions" => {
+            for v in reply.sessions {
+                out.push("${safe(v.id)}  ${label(v.phase)}  ${short(v.title, 96)}  ·  ${short(v.folder, 180)}\n")
+            }
+            if reply.sessions.is_empty() { out.push("没有更多会话。\n") }
+            else { out.push("继续会话  /resume 会话号\n") }
+            next += reply.sessions.len()
+        }
+        "changes" | "preview" => {
+            for c in reply.changes {
+                out.push("#${c.id}  ${safe(c.branch)}  ·  ${safe(c.tool)}  ${safe(c.path)}  ${c.before_size} → ${c.after_size} 字节")
+                if c.created { out.push("（新建）") }
+                if c.reverses != 0 { out.push("（恢复 #${c.reverses}）") }
+                out.push("\n")
+            }
+            if reply.changes.is_empty() { out.push("没有更多文件变更。\n") }
+            if cmd.op == "preview" { out.push("│ ${safe(reply.patch, true)}\n") }
+            next += reply.changes.len()
+        }
+        "history" => return messages(reply.messages.view_of(), cmd.number, reply.more)
+        _ => {}
+    }
+    if reply.more { out.push("下一页  /${cmd.op} $next\n") }
+    move out
+}
+
+priv fn break_line(mut s: Screen) -> str {
+    if !s.streaming { return "" }
+    s.streaming = false
+    "\n"
+}
+
+// The service publishes cumulative previews and then a committed message.
+// Deduplicate only a matching prefix in the same session, branch and run.
+priv fn render(mut s: Screen, reply: agent.Reply, force: bool, code: str) -> str {
+    let .Some(v) = reply.view else { return "" }
+    let old = s.view.clone()
+    let switched = old.id != v.id || old.branch != v.branch
+    let matching = !switched && old.run == v.run
+    let delta = if matching { old.preview.clone() } else { "" }
+    let out = ""
+    if switched { out.push(break_line(mut s)) }
+    let after = if switched { 0u64 } else { old.seq }
+    for row in reply.messages {
+        if row.seq <= after { continue }
+        let answer = row.role == "assistant" || row.role == "interrupted" || row.role == "proposal"
+        if answer && row.run == old.run && !delta.is_empty() && row.text.starts_with(delta) {
+            if !s.streaming { out.push("│ ") }
+            out.push(safe(row.text[delta.len()..row.text.len()], true))
+            out.push("  #${row.seq}\n")
+            if row.role == "interrupted" { out.push("答复已中断。\n") }
+            if row.role == "proposal" { out.push("答复等待核验。\n") }
+            for c in row.calls { out.push("→ ${safe(c.name)}  ·  ${safe(c.id)}  ${short(c.arguments, 240)}\n") }
+            s.streaming = false
+            delta = ""
+        } else {
+            out.push(break_line(mut s))
+            out.push(message(row))
+        }
+    }
+    if switched && reply.more { out.push("较早消息  /history ${reply.messages.len()}\n") }
+    let changed = switched || old.phase != v.phase || old.run != v.run || old.turn != v.turn
+    s.view = v.clone()
+    s.folder = v.folder.clone()
+    s.branches = reply.branches.clone()
+    s.lost = false
+    if force || switched {
+        out.push(break_line(mut s))
+        out.push(info(s))
+    } else if changed || v.detail != old.detail {
+        out.push(break_line(mut s))
+        if agent.active(v) { out.push("· ${label(v.phase)}  ·  第 ${v.turn} 轮\n") }
+        else { out.push(summary(v)) }
+    }
+    if v.phase == "approval" || v.phase == "unknown" {
+        out.push(break_line(mut s))
+        out.push(approval(mut s, code))
+    } else { s.challenge = "" }
+    if !v.preview.is_empty() {
+        let start = if v.preview.starts_with(delta) { delta.len() } else { 0u64 }
+        if start < v.preview.len() {
+            if !s.streaming { out.push(if start == 0 { "助手\n│ " } else { "│ " }) }
+            out.push(safe(v.preview[start..v.preview.len()], true))
+            s.streaming = true
+        }
+    }
+    move out
+}

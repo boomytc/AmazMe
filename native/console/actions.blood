@@ -1,0 +1,199 @@
+namespace console
+
+priv fn put(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if !text.is_empty() { std.sys.Stdio.write_out_no_sigpipe(text)? }
+}
+
+priv fn problem(reply: agent.Reply) -> str {
+    let text = if !reply.message.is_empty() { safe(reply.message) } else {
+        match reply.status {
+            "offline" => "服务未连接，请检查本地服务。"
+            "missing" => "找不到会话或变更。"
+            "denied" => "当前会话不允许这项操作。"
+            "conflict" => "会话已更新，请检查 /status。"
+            "invalid" => "参数无效，请检查目录或使用 /help。"
+            _ => "操作未完成。"
+        }
+    }
+    "提示  $text  [${safe(reply.status)}]\n"
+}
+
+priv fn receive(mut s: Screen, id: str, reply: agent.Reply, force: bool) -> u8
+    needs { std.sys.Stdio, std.sys.Random } fails { std.sys.IoError }
+{
+    if reply.status == "unchanged" { return 0 }
+    if reply.status != "ok" || !(reply.view is .Some(v) && v.id == id) {
+        s.lost = true
+        s.challenge = ""
+        put(break_line(mut s))?
+        put(problem(reply))?
+        return if reply.status == "offline" { 3 } else { 1 }
+    }
+    let code = if s.tty && reply.view is .Some(current) && current.phase == "approval" { client.new_id() } else { "" }
+    put(render(mut s, reply, force, code))?
+    0
+}
+
+priv fn show(mut s: Screen, id: str, force: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError }
+{
+    let after = if force || s.view.id != id { 0u64 } else { s.view.seq }
+    let reply = client.ask(agent.Request { op: "show", session: id.clone(), after })
+    receive(mut s, id, reply, force)?
+}
+
+priv fn write(mut s: Screen, mut request: agent.Request) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError }
+{
+    request.id = client.new_id()
+    if request.session.is_empty() || request.id.is_empty() {
+        put("无法生成安全请求号，未发送。\n")?
+        return 1
+    }
+    s.challenge = ""
+    let reply = client.ask(request)
+    if reply.status != "ok" {
+        put(problem(reply))?
+        if reply.status == "offline" {
+            s.lost = true
+            put("回执未知，请勿重复提交。会话 ${safe(request.session)}  请求 ${safe(request.id)}\n")?
+            return 3
+        }
+        if s.view.id == request.session {
+            let _ = show(mut s, request.session, true)?
+        }
+        return 1
+    }
+    let verbose = request.op == "create" || request.op == "delegate" || request.op == "goal" || request.op == "switch" ||
+        request.op == "fork" || request.op == "steer" || request.op == "followup"
+    show(mut s, request.session, verbose)?
+}
+
+priv fn create(mut s: Screen, path: str, title: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError }
+{
+    let target = if path.is_empty() { s.folder.clone() } else {
+        let .Some(folder) = folder(s.cwd, path) else {
+            put("请提供项目目录，父级目录请使用绝对路径。\n")?
+            return 2
+        }
+        folder.clone()
+    }
+    let r = agent.Request { op: "create", id: "", session: client.new_id(), folder: move target, title: short(title, 48) }
+    write(mut s, mut r)?
+}
+
+// No command can introduce a call ID or approval seal. Both come from the
+// displayed snapshot and are checked again by the service transaction.
+priv fn decision(s: Screen, cmd: Intent) -> Option<agent.Request> {
+    let v = s.view
+    if !s.tty || s.lost || v.id.is_empty() || v.run.is_empty() { return .None }
+    let .Some(c) = v.pending else { return .None }
+    if c.seal.is_empty() || c.id.is_empty() { return .None }
+    match cmd.op {
+        "approve" => if v.phase != "approval" || c.preview.is_empty() || s.challenge.is_empty() ||
+            cmd.text != s.challenge { return .None }
+        "deny" => if v.phase != "approval" { return .None }
+        "resolve" => if v.phase != "unknown" || cmd.text.is_empty() { return .None }
+        _ => return .None
+    }
+    .Some(agent.Request {
+        op: cmd.op.clone(), session: v.id.clone(), branch: v.branch.clone(),
+        expected: v.run.clone(), call: c.id.clone(), seal: c.seal.clone(),
+        text: if cmd.op == "approve" { "" } else { cmd.text.clone() }
+    })
+}
+
+priv fn request(s: Screen, cmd: Intent) -> Option<agent.Request> {
+    let v = s.view
+    let r = agent.Request { op: cmd.op.clone(), session: v.id.clone(), branch: v.branch.clone() }
+    if s.lost || v.id.is_empty() { return .None }
+    match cmd.op {
+        "approve" | "deny" | "resolve" => return decision(s, cmd)
+        "stop" | "retry" | "steer" | "followup" => {
+            if v.run.is_empty() { return .None }
+            r.expected = v.run.clone()
+            r.text = cmd.text.clone()
+        }
+        "fork" | "switch" => { r.branch = cmd.text.clone(); r.at = cmd.number }
+        "undo" => r.change = cmd.number
+        "goal" => r.text = if cmd.text == "-" { "" } else { cmd.text.clone() }
+        "send" | "delegate" | "compact" => {
+            if agent.active(v) || v.phase == "unknown" { return .None }
+            r.text = cmd.text.clone()
+        }
+        _ => return .None
+    }
+    .Some(move r)
+}
+
+priv fn query(s: Screen, cmd: Intent) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let r = agent.Request { session: s.view.id.clone(), op: cmd.op.clone() }
+    match cmd.op {
+        "sessions" => { r.op = "list"; r.session = ""; r.offset = cmd.number }
+        "history" | "changes" => {
+            if cmd.op == "history" { r.op = "show"; r.branch = s.view.branch.clone() }
+            r.offset = cmd.number
+            if cmd.number > 0 { r.after = s.view.seq }
+        }
+        "preview" => r.change = cmd.number
+        _ => return 2
+    }
+    let reply = client.ask(r)
+    if reply.status != "ok" {
+        put(problem(reply))?
+        return if reply.status == "offline" { 3 } else { 1 }
+    }
+    put(page(reply, cmd))?
+    0
+}
+
+priv fn execute(mut s: Screen, cmd: Intent) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError }
+{
+    if cmd.op == "help" { put("$HELP\n")?; return 0 }
+    if cmd.op == "sessions" { return query(s, cmd)? }
+    if cmd.op == "new" { return create(mut s, cmd.text, "")? }
+    if cmd.op == "resume" { return show(mut s, cmd.text, true)? }
+    if cmd.op == "status" {
+        if s.view.id.is_empty() { put(info(s))?; return 0 }
+        let id = s.view.id.clone()
+        return show(mut s, id, true)?
+    }
+    if s.lost { put("会话状态待确认。请先用 /status 或 /resume 会话号 重新连接。\n")?; return 1 }
+    if s.view.id.is_empty() {
+        if cmd.op != "goal" && cmd.op != "send" && cmd.op != "delegate" {
+            put("尚未选择会话。请用 /sessions 查看，或用 /new 创建。\n")?
+            return 1
+        }
+        let status = create(mut s, "", cmd.text)?
+        if status != 0 { return status }
+    }
+    if cmd.op == "changes" || cmd.op == "preview" || cmd.op == "history" { return query(s, cmd)? }
+    let deciding = cmd.op == "approve" || cmd.op == "deny" || cmd.op == "resolve"
+    let .Some(r) = request(s, cmd) else {
+        if deciding && !s.tty { put("管道模式禁止批准、拒绝或核查操作。\n")?; return 4 }
+        if deciding { put("未执行。请核对当前预览和短码，使用 /status 刷新。\n")? }
+        else if agent.active(s.view) { put("任务正在运行。可用 /steer 纠正、/followup 追加或 /stop 停止。\n")? }
+        else { put("当前状态不允许此操作，请用 /status 检查。\n")? }
+        return 1
+    }
+    if deciding {
+        let fresh = client.ask(agent.Request { op: "show", session: r.session.clone(), after: s.view.seq })
+        if fresh.status != "unchanged" || fresh.seq != s.view.seq || fresh.run != s.view.run {
+            s.challenge = ""
+            put("操作状态有变化，本次指令未执行。请重新核对。\n")?
+            let code = receive(mut s, r.session, fresh, true)?
+            return if code == 0 { 1 } else { code }
+        }
+    }
+    let req = r.clone()
+    write(mut s, mut req)?
+}

@@ -1,0 +1,131 @@
+namespace console
+
+priv const HELP: str = """
+    AmazMe · 终端助手
+    ./start.sh chat [--folder 目录 | --session 会话号]
+
+    直接输入消息并回车。以 / 开头的正文请写成 //。发送消息将调用模型，可能产生费用。
+    /new [目录]           创建会话，缺省使用当前选定目录
+    /sessions [偏移]      查看会话列表
+    /resume 会话号        恢复对话和运行进度
+    /history [偏移]       查看最近消息或翻页
+    /status               会话、分支、目标、用量和待处理操作
+    /goal 目标            设置目标，使用 /goal - 清除
+    /delegate 任务        交给只读子助手调查
+    /steer 说明           在下一轮纠正当前任务
+    /followup 任务        追加后续工作
+    /stop                 请求停止当前运行
+    /retry                手动重试失败或已停止的任务
+    /fork 分支名 [序号]   从当前对话分出新分支
+    /switch 分支名        切换分支
+    /compact 摘要         用自己的摘要压缩上下文
+    /changes [偏移]       查看本次会话的文件变更
+    /preview 变更号       查看文件差异
+    /undo 变更号          申请恢复，仍需审阅和批准
+    /approve 短码         仅在交互终端批准本次预览
+    /deny [原因]          拒绝本次操作
+    /resolve 核查结果     手动核实中断操作后记录实际结果
+    /help                 查看命令
+    /quit                 离开终端，后台任务继续
+    """
+
+priv const LINE_LIMIT: u64 = 32768
+
+priv struct Intent {
+    op: str
+    text: str = ""
+    number: u64 = 0
+}
+
+priv fn identifier(value: str) -> bool {
+    if value.is_empty() || value.len() > 96 { return false }
+    for b in std.bytes.of_str(value) {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+            b == '_' || b == '-' { continue }
+        return false
+    }
+    true
+}
+
+priv fn number(s: str) -> Option<u64> {
+    let value = std.num.parse_u64(s) catch { std.Overflow {} | std.Malformed { .. } => return .None }
+    if value > std.i64.MAX.to_u64() { return .None }
+    .Some(value)
+}
+
+priv fn parse(line: str) -> Option<Intent> {
+    if line.len() > LINE_LIMIT || line.contains("\0") { return .None }
+    let text = line.trim()
+    if text.is_empty() { return .Some(Intent { op: "empty" }) }
+    if !text.starts_with("/") { return .Some(Intent { op: "send", text: line.clone() }) }
+    if text.starts_with("//") { return .Some(Intent { op: "send", text: text[1..text.len()].clone() }) }
+    let pieces = text[1..text.len()].clone().splitn(" ", 2)
+    if pieces.is_empty() { return .None }
+    let op = pieces[0]
+    let arg = if pieces.len() == 2 { pieces[1].trim() } else { "" }
+    let cmd = Intent { op: op.clone(), text: arg.clone() }
+    match op {
+        "help" | "quit" | "status" | "retry" | "stop" => if !arg.is_empty() { return .None }
+        "sessions" | "history" | "changes" | "preview" | "undo" => {
+            if !arg.is_empty() {
+                let .Some(n) = number(arg) else { return .None }
+                cmd.number = n
+            }
+            if cmd.number == 0 && (op == "preview" || op == "undo") { return .None }
+        }
+        "resume" | "switch" => if !identifier(arg) { return .None }
+        "fork" => {
+            let tokens = arg.split_whitespace()
+            if tokens.is_empty() || tokens.len() > 2 || !identifier(tokens[0]) { return .None }
+            cmd.text = tokens[0].clone()
+            if tokens.len() == 2 {
+                let .Some(n) = number(tokens[1]) else { return .None }
+                cmd.number = n
+            }
+        }
+        "goal" | "compact" | "delegate" | "resolve" | "steer" | "followup" => {
+            if arg.is_empty() || (op == "goal" && arg.len() > 8192) { return .None }
+        }
+        "new" | "approve" | "deny" => {}
+        _ => return .None
+    }
+    .Some(move cmd)
+}
+
+priv fn folder(cwd: str, path: str) -> Option<str> {
+    if path.is_empty() || path == "." { return .Some(cwd.clone()) }
+    if path.contains("\0") || path.len() > 4096 { return .None }
+    for part in path.split("/") { if part == ".." { return .None } }
+    if path.starts_with("/") { return .Some(path.clone()) }
+    .Some("$cwd/$path")
+}
+
+priv struct Input {
+    pending: std.bytes.Bytes = std.bytes.Bytes.new()
+    overflow: bool = false
+    eof: bool = false
+}
+
+priv enum Line { Wait, Invalid, Eof, Ready { text: str } }
+
+// Consume complete logical lines. Never turn the tail of an oversized line
+// into a second command, even if the tail happens to look like an approval.
+priv fn next_line(mut input: Input) -> Line {
+    let end = std.bytes.find_byte_opt(input.pending.view_of(), '\n')
+    if end.is_none() && !input.eof {
+        if input.pending.len() > LINE_LIMIT + 1 {
+            input.pending.clear()
+            input.overflow = true
+        }
+        return .Wait
+    }
+    if input.pending.is_empty() && !input.overflow { return .Eof }
+    let at = end ?? input.pending.len()
+    let n = if at > 0 && input.pending.byte(at-1) == 13 { at-1 } else { at }
+    let invalid = input.overflow || n > LINE_LIMIT
+    let value: Option<str> = if invalid { .None } else { try input.pending.to_str_range(0, n) }
+    input.pending.consume(if end.is_some() { at + 1 } else { at })
+    input.overflow = false
+    let .Some(text) = move value else { return .Invalid }
+    .Ready { text }
+}

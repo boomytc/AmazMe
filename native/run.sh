@@ -7,7 +7,7 @@ root="$(cd "$here/.." && pwd -P)"
 bin="$here/build"
 offline="${BLOOD_OFFLINE:-0}"
 stage=""
-products=(scan executor model service ctl desktop)
+products=(scan executor model service ctl console desktop)
 
 fail() { printf 'AmazMe: %s\n' "$*" >&2; exit 2; }
 usage() {
@@ -15,6 +15,7 @@ usage() {
 ./start.sh dev [--check] [--folder /path | --session ID] [--dark]
 ./start.sh start | status | stop
 ./start.sh agent help | auth
+./start.sh chat [--folder /path | --session ID]
 ./start.sh ctl help
 ./start.sh check | build | test [--offline] [--window]
 AMAZME_NATIVE_INSTANCE selects a local profile (default dev).
@@ -88,7 +89,7 @@ instance() {
         "$HOME/.config/pi/"*|"$HOME/Library/Application Support/Pi/"*|"$HOME/Library/Caches/Pi/"*|"$HOME/Library/Logs/Pi/"*)
             fail 'refusing a Pi directory' ;;
     esac
-    if [[ "$action" == start || "$action" == dev || "$action" == agent ]]; then
+    if [[ "$action" == start || "$action" == dev || "$action" == agent || "$action" == chat ]]; then
         mkdir -p "$data"
     elif [[ ! -d "$data" ]]; then
         echo 'AmazMe: native service is offline' >&2
@@ -98,7 +99,7 @@ instance() {
     [[ "$data" != / && -O "$data" && "$(stat -f '%Lp' "$data")" == 700 ]] || fail 'profile must belong to you and have mode 0700'
     marker="$data/.amazme-native-v1"
     if [[ ! -f "$marker" || -L "$marker" ]]; then
-        [[ "$action" == start || "$action" == dev || "$action" == agent ]] || fail 'unrecognized instance'
+        [[ "$action" == start || "$action" == dev || "$action" == agent || "$action" == chat ]] || fail 'unrecognized instance'
         [[ -z "$(find "$data" -mindepth 1 -maxdepth 1 -print -quit)" || ( -f "$marker" && ! -L "$marker" ) ]] || fail 'choose an empty private directory for a new instance'
         (set -C; : > "$marker") 2>/dev/null || [[ -f "$marker" && ! -L "$marker" ]] || fail 'cannot initialize profile'
     fi
@@ -130,6 +131,7 @@ case "$action" in
                 /usr/bin/python3 -B qa/service_test.py "$bin"
                 /usr/bin/python3 -B qa/browse_test.py "$bin"
                 BLOOD="$blood" "$here/mcp/verify.sh"
+                /usr/bin/python3 -B console/verify.py "$bin/console"
                 if [[ "$window" == 1 ]]; then /usr/bin/python3 -B qa/desktop_test.py "$bin"; fi
             fi
         fi
@@ -146,19 +148,21 @@ case "$action" in
             exec "$bin/ctl" auth
         fi
         ;;
-    start|dev|status|stop|ctl|agent)
-        if [[ "$action" != dev && "$action" != ctl && "$action" != agent && $# -gt 0 ]]; then fail 'unexpected argument'; fi
-        if [[ "$action" == dev || "$action" == start || "$action" == agent ]]; then
+    start|dev|status|stop|ctl|agent|chat)
+        if [[ "$action" != dev && "$action" != ctl && "$action" != agent && "$action" != chat && $# -gt 0 ]]; then fail 'unexpected argument'; fi
+        if [[ "$action" == dev || "$action" == start || "$action" == agent || "$action" == chat ]]; then
             if ! fresh; then (prepare; build_all) >&2; fi
         fi
         [[ -x "$bin/ctl" ]] || fail 'run ./start.sh build first'
         if [[ "$action" == ctl && "${1:-help}" == help ]]; then exec "$bin/ctl" help; fi
         if [[ "$action" == agent && "${1:-help}" == help ]]; then exec "$bin/ctl" agent help; fi
+        if [[ "$action" == chat && ( "${1:-}" == -h || "${1:-}" == --help ) ]]; then exec "$bin/console" --help; fi
         instance
         case "$action" in
             start) exec "$bin/ctl" start ;;
-            agent)
-                "$bin/ctl" start >&2
+            agent|chat)
+                if ! answer="$("$bin/ctl" start)"; then printf '%s\n' "$answer" >&2; exit 1; fi
+                if [[ "$action" == chat ]]; then exec "$bin/console" "$@"; fi
                 exec "$bin/ctl" agent "$@"
                 ;;
             dev) exec "$bin/desktop" "$@" ;;

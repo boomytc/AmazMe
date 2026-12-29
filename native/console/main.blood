@@ -1,0 +1,144 @@
+namespace console
+
+priv fn refresh(mut s: Screen) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError }
+{
+    let id = s.view.id.clone()
+    show(mut s, id, false)?
+}
+
+priv fn leave(mut s: Screen) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    put(break_line(mut s))?
+    if s.tty {
+        if agent.active(s.view) {
+            put("任务仍保存在后台。继续查看  ./start.sh chat --session ${safe(s.view.id)}\n")?
+        } else { put("已离开终端助手。\n")? }
+        return 0
+    }
+    match s.view.phase {
+        "approval" | "unknown" => 4
+        "failed" | "limited" | "interrupted" => 5
+        _ => 0
+    }
+}
+
+priv fn turn(mut s: Screen, line: Line) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+    fails { std.sys.IoError }
+{
+    let parsed: Option<Intent> = if line is .Ready(text) { parse(text) } else { .None }
+    let .Some(cmd) = move parsed else {
+        put(break_line(mut s))?
+        put("无法识别输入，请用 /help 查看命令。每行限 32768 字节 UTF-8 文本。\n")?
+        return 2
+    }
+    if cmd.op == "empty" { return 0 }
+    if cmd.op == "quit" { return 9 }
+    put(break_line(mut s))?
+    if !s.tty && (cmd.op == "approve" || cmd.op == "deny" || cmd.op == "resolve") {
+        put("管道模式禁止批准、拒绝或核查操作。\n")?
+        return 4
+    }
+    execute(mut s, cmd)?
+}
+
+priv fn run(mut s: Screen, session: str) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.os.Libc }
+    fails { std.sys.IoError }
+{
+    if s.tty {
+        put("AmazMe  ·  ${agent.MODEL}    /help 命令    /stop 停止任务    /quit 离开\n")?
+        put("发送消息将调用模型，可能产生费用。工具操作请先核对预览。\n")?
+        if session.is_empty() { put("工程 ${safe(s.folder)}\n")? }
+    }
+    if !session.is_empty() {
+        let code = show(mut s, session, true)?
+        if code != 0 { return code }
+    }
+    let input = Input {}
+    let queued: Option<Line> = .None
+    let prompted = false
+    let next = std.sys.Clock.now()
+    loop {
+        let active = busy(s)
+        if active && std.sys.Clock.now() >= next {
+            let rc = refresh(mut s)?
+            if rc != 0 && !s.tty { return rc }
+            next = std.sys.Clock.now() + 140_000_000
+            continue
+        }
+        // A pipeline serializes normal messages. Still accept an explicit
+        // /stop or correction while a turn is in progress.
+        if active && !s.tty && (queued.is_some() || (input.eof && input.pending.is_empty())) {
+            std.sys.Clock.sleep(std.time.millis(50))
+            continue
+        }
+        if s.tty && !active && !prompted {
+            put("› ")?
+            prompted = true
+        }
+        let line = if queued is .Some(saved) {
+            let event = saved.clone()
+            queued = .None
+            move event
+        } else { next_line(mut input) }
+        if line is .Wait {
+            let n = std.os.term_poll(0, std.os.POLLIN, if active { 70i32 } else { -1i32 })
+            if n == 0 || n == -std.os.EINTR { continue }
+            if n < 0 { return 1 }
+            if std.sys.Stdio.read_in_max(mut input.pending, 4096)? == 0 { input.eof = true }
+            continue
+        }
+        if line is .Eof {
+            if active && !s.tty { continue }
+            return leave(mut s)?
+        }
+        if active && !s.tty && line is .Ready(text) {
+            if parse(text) is .Some(input_cmd) {
+                match input_cmd.op {
+                    "stop" | "steer" | "followup" | "approve" | "deny" | "resolve" | "empty" => {}
+                    _ => { queued = .Some(line.clone()); continue }
+                }
+            }
+        }
+        prompted = false
+        let rc = turn(mut s, line)?
+        if rc == 9 { return leave(mut s)? }
+        if rc != 0 && !s.tty { return rc }
+    }
+}
+
+pub fn main() -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
+{
+    let args = std.os.args()
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.write_out_no_sigpipe("$HELP\n") catch { std.sys.IoError { .. } => return 1 }
+        return 0
+    }
+    let cwd = std.sys.Fs.resolve(".") catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("无法确定当前工作目录。"); return 2 }
+    }
+    let session = ""
+    let root = cwd.clone()
+    if args.len() == 2 && args[0] == "--folder" && !args[1].is_empty() && !args[1].starts_with("--") {
+        let .Some(path) = folder(cwd, args[1]) else {
+            std.sys.Stdio.eprintln("请使用绝对路径或当前目录下的子目录。")
+            return 2
+        }
+        root = path.clone()
+    } else if args.len() == 2 && args[0] == "--session" && identifier(args[1]) {
+        session = args[1].clone()
+    } else if !args.is_empty() {
+        std.sys.Stdio.eprintln(HELP)
+        return 2
+    }
+    let tty = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1)
+    let s = Screen { tty, cwd: move cwd, folder: move root }
+    provide { std.os.Libc } {
+        run(mut s, session) catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("终端连接已中断，后台任务可能仍在运行。"); 1 }
+        }
+    }
+}

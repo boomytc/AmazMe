@@ -1,0 +1,223 @@
+"""Exercise the built console against an isolated Unix socket and a private PTY."""
+import atexit
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+binary = Path(sys.argv[1]).resolve()
+scratch = tempfile.TemporaryDirectory(prefix="am-console-", dir="/tmp")
+atexit.register(scratch.cleanup)
+base = Path(scratch.name).resolve()
+home = base / "isolated"
+repo = base / "示例 project"
+home.mkdir(mode=0o700)
+repo.mkdir()
+env = {"HOME": str(home), "AMAZME_NATIVE_HOME": str(home)}
+endpoint = dict(v=1, pid=os.getpid(), socket=str(home / "console.sock"), token="x" * 64)
+(home / "endpoint.json").write_text(json.dumps(endpoint))
+requests = []
+sessions = {}
+events = {}
+failures = []
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+listener.bind(endpoint["socket"])
+listener.listen(8)
+
+
+def session(sid, phase="idle"):
+    row = dict(id=sid, title="测试会话", folder=str(repo), branch="main",
+               run="one", phase=phase, seq=1, preview="", messages=[])
+    sessions[sid] = row
+    return row
+
+
+def pending(sid, call):
+    state = sessions[sid]
+    state["seq"] += 1
+    state.update(phase="approval", pending=dict(id=call, name="edit",
+                 seal="PRIVATE_" + call, preview="before\n+ after\x1b]52;c;unsafe\x07"))
+
+
+def handle(req):
+    op, sid = req["op"], req["session"]
+    requests.append(req)
+    if op == "list":
+        return dict(status="ok", sessions=[sessions["waiting"]])
+    if op == "create":
+        assert req["id"] and req["folder"] == str(repo)
+        session(sid)
+        return dict(status="ok")
+    row = sessions[sid]
+    if op == "show":
+        if events.get(sid):
+            row.update(events[sid].pop(0))
+            row["seq"] += 1
+        if req["after"] == row["seq"]:
+            return dict(status="unchanged", seq=row["seq"], run=row["run"])
+        view = row.copy()
+        history = view.pop("messages")
+        return dict(status="ok", view=view, messages=history, seq=row["seq"], branches=["main", "alt"])
+    if op == "changes" or op == "preview":
+        return dict(status="ok", changes=[dict(id=7, path="sample.txt", tool="edit", branch="main")],
+                    patch="diff body" if op == "preview" else "")
+    assert req["id"]
+    row["seq"] += 1
+    if op == "send":
+        assert req["text"] == "stream-test"
+        row.update(phase="generating", turn=1)
+        answer = "流式🌱完成\n\x1b[2Junsafe\x1b]52;c;paste\x07\u202e"
+        events[sid] = [dict(preview="流式🌱"), dict(preview="流式🌱完成"),
+                       dict(phase="done", preview="", messages=[
+                           dict(seq=5, run="one", role="assistant", text=answer, reasoning="PRIVATE_REASONING")])]
+    elif op in ("approve", "deny", "resolve"):
+        assert req["call"] == row["pending"]["id"] and req["seal"] == row["pending"]["seal"]
+        assert req["expected"] == row["run"]
+        row.update(phase="done", pending=None)
+    elif op == "stop":
+        assert req["expected"] == row["run"]
+        row.update(phase="stopped")
+    elif op == "goal":
+        row.update(goal=req["text"])
+    elif op in ("fork", "switch"):
+        row.update(branch=req["branch"])
+    elif op == "undo":
+        assert req["change"] == 7 and req["branch"] == row["branch"]
+        pending(sid, "undo")
+    elif op == "delegate":
+        row.update(phase="done", children=["helper"])
+    else:
+        raise AssertionError(op)
+    return dict(status="ok")
+
+
+def receive(conn, size):
+    data = bytearray()
+    while len(data) < size:
+        block = conn.recv(size - len(data))
+        assert block
+        data.extend(block)
+    return data
+
+
+def serve():
+    while True:
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            return
+        try:
+            with conn:
+                conn.settimeout(4)
+                size = struct.unpack(">I", receive(conn, 4))[0]
+                assert 0 < size <= 65536
+                msg = json.loads(receive(conn, size))
+                assert msg["token"] == endpoint["token"] and msg["request"]["op"] == "agent"
+                body = json.dumps(dict(status="ok", flow=handle(msg["request"]["flow"])),
+                                  ensure_ascii=False).encode()
+                conn.sendall(struct.pack(">I", len(body)) + body)
+        except Exception as e:
+            failures.append(e)
+            return
+
+
+def run(text, *args, code=0):
+    result = subprocess.run([binary, *args], input=text.encode(), cwd=repo, env=env,
+                            capture_output=True, timeout=8)
+    assert not failures, failures
+    assert result.returncode == code, (args, result.returncode, result.stdout[-480:], result.stderr[-200:])
+    assert b"\x1b" not in result.stdout and b"PRIVATE_" not in result.stdout
+    return result.stdout.decode()
+
+
+def send(command):
+    os.write(master, (command + "\n").encode())
+
+
+def read_to(marker="› "):
+    until = time.monotonic() + 6
+    data = bytearray()
+    while marker.encode() not in data and time.monotonic() < until:
+        if select.select([master], [], [], .1)[0]:
+            data.extend(os.read(master, 65536))
+    assert not failures, failures
+    assert marker.encode() in data and b"\x1b" not in data and b"PRIVATE_" not in data, bytes(data[-500:])
+    return data.decode()
+
+
+def challenge(output):
+    assert "+ after" in output
+    return re.search(r"批准仅此一次  /approve ([0-9a-f]{8})", output).group(1)
+
+
+session("waiting")
+pending("waiting", "first")
+session("busy", "generating")
+session("pipe_busy", "generating")
+thread = threading.Thread(target=serve, daemon=True)
+thread.start()
+assert not run("")
+assert "/approve" in run("", "--help")
+run(" \r\n/status\n/quit\n")
+assert not requests
+assert "已停止" in run("/stop", "--session", "pipe_busy")
+run("/approve 00000000\n", "--session", "waiting", code=4)
+assert not any(r["op"] == "approve" for r in requests)
+text = run("stream-test\n", "--folder", ".")
+assert text.count("流式🌱完成") == 1 and "U+001B" in text and "U+202E" in text, text
+assert len([r for r in requests if r["op"] == "send"]) == 1
+
+master, slave = pty.openpty()
+proc = subprocess.Popen([binary, "--session", "waiting"], stdin=slave, stdout=slave, stderr=slave,
+                        env=env, cwd=repo)
+os.close(slave)
+try:
+    first = challenge(read_to())
+    send("")
+    read_to()
+    send("/approve")
+    assert "未执行" in read_to()
+    assert not any(r["op"] == "approve" for r in requests)
+    pending("waiting", "replacement")
+    send("/approve " + first)
+    second = challenge(read_to())
+    assert not any(r["op"] == "approve" for r in requests)
+    send("/approve " + first)
+    assert "未执行" in read_to()
+    send("/approve " + second)
+    approved = read_to()
+    assert "已完成" in approved, approved
+    grants = [r for r in requests if r["op"] == "approve"]
+    assert len(grants) == 1 and grants[0]["call"] == "replacement"
+    for cmd, expected in [
+        ("/sessions", "测试会话"), ("/goal 测试目标", "测试目标"),
+        ("/fork alt 3", "alt"), ("/changes", "sample.txt"),
+        ("/preview 7", "diff body"), ("/undo 7", "/approve"),
+        ("/deny 不恢复", "已完成"), ("/switch main", "main"),
+        ("/delegate 复核", "已完成")
+    ]:
+        send(cmd)
+        assert expected in read_to(), cmd
+    send("/resume busy")
+    read_to("生成中")
+    send("/stop")
+    assert "已停止" in read_to()
+    send("/quit")
+    assert proc.wait(timeout=3) == 0
+finally:
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+    os.close(master)
+    listener.close()
+assert not failures, failures
+print("console socket + PTY passed (private fixture, no provider)")

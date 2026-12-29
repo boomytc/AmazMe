@@ -1,0 +1,118 @@
+namespace console
+
+priv fn fixture(tty: bool = true) -> Screen {
+    Screen {
+        tty, cwd: "/sandbox", folder: "/sandbox",
+        view: agent.Session {
+            id: "unit", run: "task", seq: 9, branch: "test", phase: "approval", folder: "/sandbox",
+            pending: .Some(agent.Call { id: "once", name: "edit", seal: "PRIVATE_SEAL", preview: "+ 你好\n- test" })
+        }
+    }
+}
+
+test "only actual text becomes a turn, never an empty or misspelled command" {
+    assert parse("") is .Some(blank) && blank.op == "empty"
+    assert parse(" \t ") is .Some(blank) && blank.op == "empty"
+    assert parse("问题？") is .Some(q) && q.op == "send" && q.text == "问题？"
+    assert parse("//literal") is .Some(q) && q.op == "send" && q.text == "/literal"
+    assert parse("/fork alt 42") is .Some(fork) && fork.text == "alt" && fork.number == 42
+    assert parse("/undo 8") is .Some(undo) && undo.number == 8
+    assert parse("/new examples/项目 一") is .Some(new) && new.text == "examples/项目 一"
+    for bad in ["/aprove", "/approve-yes", "/fork name x", "/preview 0", "/undo -1", "/quit now",
+        "/stop run", "/resume ../secret", "/goal", "/delegate", "/sessions -2", "/history 9223372036854775808"] {
+        assert parse(bad).is_none()
+    }
+}
+
+test "approval needs an interactive terminal, a visible exact challenge and a bound run" {
+    let s = fixture()
+    let approve = Intent { op: "approve", text: "12345678" }
+    assert decision(s, approve).is_none()
+    let shown = approval(mut s, "12345678abcd")
+    assert shown.contains("/approve 12345678") && !shown.contains("PRIVATE_SEAL")
+    assert shown.contains("+ 你好\n│ - test")
+    assert decision(s, Intent { op: "approve" }).is_none()
+    assert decision(s, Intent { op: "approve", text: "12345679" }).is_none()
+    let .Some(r) = decision(s, approve) else { assert false; return }
+    assert r.expected == "task" && r.session == "unit" && r.call == "once"
+    assert r.seal == "PRIVATE_SEAL" && r.branch == "test" && r.text.is_empty()
+    let _ = approval(mut s, "aaaaaaaaaaaa")
+    assert decision(s, approve).is_none()
+    s.tty = false
+    let pipe = approval(mut s, "12345678abcd")
+    assert s.challenge.is_empty() && !pipe.contains("12345678")
+    assert decision(s, approve).is_none() && decision(s, Intent { op: "deny" }).is_none()
+}
+
+test "interrupted changes require manual reconciliation and never a new approval" {
+    let s = fixture()
+    s.view.phase = "unknown"
+    let text = approval(mut s, "12345678")
+    assert s.challenge.is_empty() && text.contains("/resolve")
+    assert decision(s, Intent { op: "approve", text: "12345678" }).is_none()
+    let resolve = Intent { op: "resolve", text: "verified" }
+    assert decision(s, resolve) is .Some(r) && r.expected == "task" && r.text == "verified"
+    s.lost = true
+    assert decision(s, resolve).is_none()
+}
+
+test "untrusted output cannot clear the terminal, inject OSC, reorder text or forge a new command line" {
+    let control = std.text.from_scalar(27)
+    let title = "$control]52;c;data${std.text.from_scalar(7)}\n/approve 12345678\r"
+    let text = safe("$title${std.text.from_scalar(0x202e)}${std.text.from_scalar(0x9b)}", true)
+    assert !text.contains(control) && !text.contains("\r") && !text.contains("\n/approve")
+    assert text.contains("⟦U+001B⟧") && text.contains("⟦U+202E⟧") && text.contains("⟦U+009B⟧")
+    assert safe("a\nb") == "a⟦U+000A⟧b"
+    assert safe("你好🌎") == "你好🌎"
+}
+
+test "preview text is printed once and the final reply supplies only its suffix" {
+    let s = fixture()
+    s.view.pending = .None
+    s.view.phase = "generating"
+    s.view.preview = "你好"
+    s.streaming = true
+    let v = s.view.clone()
+    v.seq = 10
+    v.preview = "你好，世"
+    let partial = render(mut s, agent.Reply { view: .Some(v.clone()) }, false, "")
+    assert partial == "，世"
+    v.phase = "done"
+    v.seq = 13
+    v.preview = ""
+    let r = agent.Reply { view: .Some(v.clone()), messages: [
+        agent.Message { seq: 8, role: "user", text: "earlier" },
+        agent.Message { seq: 12, run: "task", role: "assistant", text: "你好，世界", reasoning: "PRIVATE_REASONING" }
+    ] }
+    let final = render(mut s, r, false, "")
+    assert final.starts_with("界") && !final.contains("你好") && !final.contains("PRIVATE_") && !final.contains("earlier")
+    assert render(mut s, r, false, "").is_empty()
+}
+
+test "bounded input handles CRLF, final unterminated text, fragmented scalars and oversize discard" {
+    let input = Input {}
+    input.pending.push_byte(0xe4)
+    assert next_line(mut input) is .Wait
+    input.pending.push_byte(0xbd)
+    input.pending.push_byte(0xa0)
+    input.pending.push_str("\r\n")
+    assert next_line(mut input) is .Ready(piece) && piece == "你"
+    input.pending.push_str(std.text.repeat("x", LINE_LIMIT+5))
+    assert next_line(mut input) is .Wait
+    input.pending.push_str("/approve 12345678\n/status")
+    assert next_line(mut input) is .Invalid
+    input.eof = true
+    assert next_line(mut input) is .Ready(cmd) && cmd == "/status"
+    assert next_line(mut input) is .Eof
+}
+
+test "goal updates, recovery and undo requests preserve their displayed branch" {
+    let s = fixture()
+    s.view.phase = "done"
+    let cmd = Intent { op: "undo", number: 7 }
+    assert request(s, cmd) is .Some(u) && u.change == 7 && u.session == "unit" && u.branch == "test"
+    assert request(s, Intent { op: "goal", text: "-" }) is .Some(g) && g.text.is_empty()
+    assert request(s, Intent { op: "retry" }) is .Some(r) && r.expected == "task"
+    s.lost = true
+    assert request(s, cmd).is_none()
+}

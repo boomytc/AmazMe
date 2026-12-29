@@ -1,0 +1,11 @@
+Package {
+    name: "console"
+    version: "0.1.0"
+    entry: "console.main"
+    caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "agent" }
+        Dep { name: "client", caps: [.Env, .Fs, .Net, .Clock, .Random] }
+    ]
+}

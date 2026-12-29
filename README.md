@@ -24,6 +24,7 @@ open native/build/AmazMe.app
 | 浏览文件与代码 | 选择“工作区”。⌘P 浏览文件，⌘⇧F 搜索，⌘⇧G 查看 Git 状态和未暂存差异。浏览不会调用模型 |
 | 查看历史与撤销 | 打开“工作区 → 历史”，确认版本和反向差异后申请恢复，批准后执行。撤销恢复记录可重做 |
 | 只在本机核对目录 | `./start.sh dev --check --folder "$PWD"`，列出版本与例外，无模型调用 |
+| 终端对话 | `./start.sh chat`，使用 `/help` 查看[输入、恢复与审批方式](native/console/README.md) |
 | 无头运行 | `./start.sh agent help`，详见[命令行与审批](native/ctl/README.md) |
 | 管理后台 | `./start.sh start`、`./start.sh status`、`./start.sh stop` |
 
