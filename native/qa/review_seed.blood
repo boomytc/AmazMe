@@ -1,0 +1,50 @@
+namespace reviewseed
+
+// The provider and its reviewer are synthetic. Both reads go through the
+// production project tool, and only a new and empty QA database is accepted.
+@derive(std.Json)
+priv struct Proposal { answer: str, checks: Vec<agent.Check> }
+
+priv fn prepare(home: str, folder: str) -> u8
+    needs { std.os.Libc, std.sys.Fs, std.sys.Random } fails { bsqlite.Error } {
+    let path = "$home/conversations.sqlite"
+    if std.sys.Fs.exists(path) ?? true { return 2 }
+    let db = agentdb.open(path)?
+    defer agentdb.close(move db)
+    let root = project.authorize(folder, home)
+    if root == "invalid" { return 3 }
+    let create = agent.Request { op: "create", id: "new", session: "sample", folder: folder.clone(), goal: "核对项目报告" }
+    if agentdb.request(mut db, create, 1, root)?.status != "ok" { return 4 }
+    let req = agent.Request { op: "send", id: "turn", session: "sample", text: "检查报告与样例内容一致。" }
+    if agentdb.request(mut db, req, 2)?.status != "ok" { return 5 }
+    let .Some(w1) = agentdb.claim(mut db, 3)? else { return 6 }
+    let read = agent.Call { id: "sample-read", name: "read", arguments: "{\"path\":\"report.md\"}" }
+    if !agentdb.complete(mut db, w1, agent.Result { calls: [move read], usage_known: true, input: 110, output: 12 }, 4)? { return 7 }
+    let .Some(w2) = agentdb.claim(mut db, 5)? else { return 8 }
+    let result = project.invoke(w2)
+    if result.failed || result.seal.len() != 64 || !agentdb.complete(mut db, w2, result, 6)? { return 9 }
+    let .Some(w3) = agentdb.claim(mut db, 7)? else { return 10 }
+    let args = Proposal {
+        answer: "| 文件 | 状态 |\n| --- | --- |\n| report.md | 已检查 |\n\n1. 保留报告。\n2. 记录版本。"
+        checks: [agent.Check { proof: "result", check: "报告内容正确", sources: ["sample-read"] }]
+    }
+    let offer = agent.Call { id: "sample-proposal", name: "finish_goal", arguments: std.json.encode(args) }
+    if !agentdb.complete(mut db, w3, agent.Result { calls: [move offer], usage_known: true, input: 140, output: 52 }, 8)? { return 11 }
+    let .Some(w4) = agentdb.claim(mut db, 9)? else { return 12 }
+    let verdict = agent.Result { text: "{\"pass\":true,\"reason\":\"已比对样例内容。\"}", usage_known: true, input: 135, output: 9 }
+    if !w4.review || !agentdb.complete(mut db, w4, verdict, 10)? { return 13 }
+    let .Some(w5) = agentdb.claim(mut db, 11)? else { return 14 }
+    if !w5.review || !agentdb.complete(mut db, w5, project.invoke(w5), 12)? { return 15 }
+    if agentdb.claim(mut db, 13)?.is_some() { return 16 }
+    let records = agentdb.request(mut db, agent.Request { op: "reviews", session: "sample" }, 14)?
+    if records.reviews.len() != 1 || records.reviews[0].phase != "passed" { return 17 }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.os.Libc } {
+        let args = std.os.args()
+        if args.len() != 2 || !args[0].starts_with("/") || !args[1].starts_with("/") { return 1 }
+        prepare(args[0], args[1]) catch { _ => 20u8 }
+    }
+}

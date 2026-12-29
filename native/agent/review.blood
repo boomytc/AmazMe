@@ -1,0 +1,48 @@
+namespace agent
+
+@derive(std.Json, Eq)
+pub struct Check {
+    pub check: str = ""
+    pub proof: str = ""
+    pub sources: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct Evidence {
+    pub id: str = ""
+    pub tool: str = ""
+    pub seq: u64 = 0
+    pub excerpt: str = ""
+    pub files: Vec<u64> = []
+}
+
+@derive(std.Json, Eq)
+pub struct FileCheck {
+    pub path: str = ""
+    pub version: str = ""
+    pub status: str = "pending"
+    pub observed: str = ""
+}
+
+/// The reviewer verdict and the final post-verification decision are
+/// different facts. Manual file checks never mutate either of them.
+@derive(std.Json, Eq)
+pub struct Review {
+    pub session: str = ""
+    pub branch: str = ""
+    pub run: str = ""
+    pub seq: u64 = 0
+    pub round: u64 = 0
+    pub started: u64 = 0
+    pub ended: u64 = 0
+    pub reviewer: str = ""
+    pub phase: str = "reviewing"
+    pub decision: str = "pending"
+    pub reason: str = ""
+    pub detail: str = ""
+    pub goal: str = ""
+    pub answer: str = ""
+    pub checks: Vec<Check> = []
+    pub proofs: Vec<Evidence> = []
+    pub files: Vec<FileCheck> = []
+}

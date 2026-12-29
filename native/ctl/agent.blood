@@ -11,6 +11,9 @@ priv const AGENT_HELP: str = """
       ctl agent show SID [--branch NAME] [--offset N] [--after SEQ]
       ctl agent watch SID [--after SEQ]
       ctl agent timeline SID [--after SEQ]
+      ctl agent reviews SID [--run RUN] [--branch NAME] [--after NEXT]
+      ctl agent review SID SEQ
+      ctl agent verify_review SID SEQ FILE_INDEX
       ctl agent resources SID
       ctl agent expand SID TEXT
       ctl agent isolate MAIN [--title TEXT] [--branch NAME]
@@ -75,7 +78,8 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
             "--goal" if r.op == "create" => r.goal = value.clone()
             "--branch" if r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "plan" ||
                 r.op == "artifacts" || r.op == "unregister" || r.op == "isolate" || r.op == "integrate" ||
-                r.op == "pause" || r.op == "resume" => r.branch = value.clone()
+                r.op == "pause" || r.op == "resume" || r.op == "reviews" => r.branch = value.clone()
+            "--run" if r.op == "reviews" => r.expected = value.clone()
             "--change" if r.op == "artifacts" => {
                 let .Some(n) = natural(value) else { return false }
                 if n == 0 || n > std.i64.MAX.to_u64() { return false }
@@ -104,7 +108,7 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
                 r.offset = n
             }
             "--after" if r.op == "watch" || r.op == "show" || r.op == "changes" || r.op == "timeline" ||
-                r.op == "artifacts" || r.op == "search" => {
+                r.op == "artifacts" || r.op == "search" || r.op == "reviews" => {
                 let .Some(n) = natural(value) else { return false }
                 r.after = n
             }
@@ -134,7 +138,9 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         "search" => 2u64
         "locate" => 4u64
         "create" | "show" | "watch" | "archive" | "restore" | "changes" | "timeline" | "resources" => 2u64
-        "artifacts" | "isolate" => 2u64
+        "artifacts" | "isolate" | "reviews" => 2u64
+        "review" => 3u64
+        "verify_review" => 4u64
         "artifact" | "verify_artifact" | "unregister" => 3u64
         "graph" => if args.len == 2 { 2u64 } else { 3u64 }
         "preview" | "undo" | "expand" | "plan" => 3u64
@@ -166,6 +172,11 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
                 r.change = change
             }
             "rename" => r.title = args[2].clone()
+            "review" | "verify_review" => {
+                let .Some(seq) = natural(args[2]) else { return .None }
+                if seq == 0 || seq > std.i64.MAX.to_u64() { return .None }
+                r.at = seq
+            }
             "stop" | "retry" | "steer" | "followup" | "approve" | "deny" | "resolve" | "answer" => r.expected = args[2].clone()
             "graph" | "cancel_task" | "integrate" | "pause" | "resume" => r.expected = args[2].clone()
             "take" => {
@@ -183,6 +194,11 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         if args[3].is_empty() { return .None }
         match r.op {
             "take" | "steer" | "followup" | "handoff" | "integrate" => r.text = args[3].clone()
+            "verify_review" => {
+                let .Some(index) = natural(args[3]) else { return .None }
+                if index > 2_147_483_647 { return .None }
+                r.offset = index
+            }
             "locate" => {
                 let .Some(seq) = natural(args[3]) else { return .None }
                 if seq == 0 || seq > std.i64.MAX.to_u64() { return .None }

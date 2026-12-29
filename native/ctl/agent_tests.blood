@@ -130,3 +130,16 @@ test "stdin is exact UTF-8, raw mutations need stable ids, diagnostics contain n
         assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
     }
 }
+
+test "review commands use the immutable review sequence and a zero-based file ordinal, never user paths" {
+    let page = parse_agent(["reviews", "s", "--run", "r", "--branch", "main", "--after", "45"])
+    assert page is .Some(p) && p.expected == "r" && p.branch == "main" && p.after == 45 && !writes(p.op)
+    assert parse_agent(["review", "s", "44"]) is .Some(a) && a.at == 44 && !writes(a.op)
+    let read = parse_agent(["verify_review", "s", "44", "0"])
+    assert read is .Some(w) && w.at == 44 && w.offset == 0 && !writes(w.op)
+    assert parse_agent(["review", "s", "0"]).is_none()
+    assert parse_agent(["reviews", "s", "--id", "new"]).is_none()
+    assert parse_agent(["verify_review", "s", "44"]).is_none()
+    assert parse_agent(["verify_review", "s", "44", "report.md"]).is_none()
+    assert parse_agent(["verify_review", "s", "44", "0", "--seal", "unwanted"]).is_none()
+}

@@ -65,6 +65,7 @@ priv fn control_pause(mut s: State, req: agent.Request, mut out: Vec<agent.Messa
     }
     // A user signal supersedes work proposed before the signal. Close only
     // outstanding calls, in order, then persist one ordinary user message.
+    close_review(mut s, "stopped", "继续时指令已变更，先前的验收已取消。")
     while s.cursor < s.calls.len() {
         report_tool(mut s, mut out, "Cancelled before execution: the user updated the request while paused.")
     }

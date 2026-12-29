@@ -9,9 +9,9 @@ priv fn inspection_error(description: str) -> agent.Reply {
 priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
     needs { std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
     if !reader.is_empty() { return inspection_error("请等待当前读取结束。") }
-    if q.op == "verify_artifact" {
-        let .Some(w) = agentdb.artifact_work(mut a.db, q)? else { return artifact_missing() }
-        if project.authorize(w.folder, a.home) != w.root { return artifact_reply(w, .None, true) }
+    if q.op == "verify_artifact" || q.op == "verify_review" {
+        let .Some(w) = verification_work(mut a, q)? else { return verification_missing(q) }
+        if project.authorize(w.folder, a.home) != w.root { return verification_reply(q, w, .None, true) }
         return start_reader(a, q, w, mut reader)
     }
     let resource = q.op != "inspect"
@@ -56,7 +56,7 @@ priv fn start_reader(a: Assistant, q: agent.Request, w: agent.Work, mut reader: 
     let job = spawn_step(a.bin, a.home, w, move packet) catch {
         std.sys.IoError { .. } => return inspection_error("无法启动文件浏览进程。")
     }
-    if q.op == "send" { job.directive = .Some(q.clone()) }
+    if q.op == "send" || w.run == "verify_artifact" { job.directive = .Some(q.clone()) }
     reader.push(move job)
     agent.Reply { status: "pending" }
 }
@@ -72,15 +72,14 @@ priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Rep
     let w = job.work.clone()
     dispose_step(move job)
     if w.run == "verify_artifact" {
-        let .Some(mark) = artifact_change(w) else { return .Some(artifact_missing()) }
-        let req = agent.Request { op: "verify_artifact", session: w.session.clone(), change: mark.id }
-        let .Some(current) = agentdb.artifact_work(mut a.db, req)? else { return .Some(artifact_missing()) }
-        if current != w { return .Some(artifact_missing()) }
+        let .Some(q) = directive else { return .Some(artifact_missing()) }
+        let .Some(current) = verification_work(mut a, q)? else { return .Some(verification_missing(q)) }
+        if current != w { return .Some(verification_missing(q)) }
         let denied = project.authorize(w.folder, a.home) != w.root
         if state is .Finished && result is .Some(found) && !found.failed {
-            return .Some(artifact_reply(w, found.inspection, denied))
+            return .Some(verification_reply(q, w, found.inspection, denied))
         }
-        return .Some(artifact_reply(w, .None, denied))
+        return .Some(verification_reply(q, w, .None, denied))
     }
     if directive is .Some(q) && agentdb.receipt(mut a.db, q)? is .Some(prior) { return .Some(prior.clone()) }
     if state is .Finished && result is .Some(r) {

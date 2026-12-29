@@ -16,6 +16,7 @@ priv struct Outgoing {
 priv enum ChatCmd {
     ContinueRun { session: str, run: str, ticket: str, note: bool, generation: u64 }
     Author { item: AuthorAction }
+    Evidence { action: EvidenceAction }
     Panel { name: str }
     BranchName { value: str }, FocusSummary
     ChooseAnswer { at: u64, index: u64 }
@@ -43,6 +44,7 @@ priv struct Conversation {
     view: Option<agent.Session> = .None
     trail: Trail = Trail {}
     board: Board = Board {}
+    audit: Acceptance = Acceptance {}
     sessions: Vec<agent.Session> = []
     messages: Vec<agent.Message> = []
     branches: Vec<str> = []
@@ -83,6 +85,7 @@ priv fn reset_conversation(mut s: State) {
     s.inspector = Inspector {}
     s.conversation.trail = Trail {}
     s.conversation.board = Board {}
+    s.conversation.audit = Acceptance {}
     s.conversation.view = .None
     s.conversation.messages.clear()
     s.conversation.documents.clear()
@@ -150,7 +153,7 @@ priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
 }
 
 priv fn writable(s: State) -> bool {
-    if s.conversation.panel == "authors" || in_settings(s) { return false }
+    if s.conversation.panel == "authors" || in_settings(s) || showing_evidence(s) { return false }
     if !s.book.chat || inspecting(s) || showing_trail(s) || showing_graph(s) || s.conversation.search_focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
     if s.book.session.is_empty() { return true }
     s.conversation.view is .Some(c) && !c.archived && !c.readonly && !s.conversation.stale && c.id == s.book.session && c.branch == s.book.branch
@@ -240,6 +243,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
     match cmd {
         .ContinueRun { session, run, ticket, note, generation } => continue_run(mut s, session, run, ticket, note, generation)
         .Author { item } => author_action(mut s, item)
+        .Evidence { action } => evidence_action(mut s, action)
         .UseGoal => if writable(s) && !running(s) && s.book.intent == "send" &&
             !std.text.trim(s.note.doc.text()).is_empty() && !(s.conversation.view is .Some(c) && (c.phase == "unknown" || !c.goal.is_empty())) {
             if s.note.doc.len() > 8192 { s.notice = "目标最多 8,192 字节。"; return }

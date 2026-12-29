@@ -1,0 +1,205 @@
+namespace desktop
+
+@derive(Copy)
+priv enum EvidencePage { Checks, Receipts, Files, Answer, Receipt { index: u64 }, File { index: u64 } }
+
+@derive(Copy)
+priv enum EvidenceAction {
+    Open, Back, Refresh, Earlier, Later
+    Read { index: u64, ticket: u64 }
+    Show { page: EvidencePage, ticket: u64 }
+    Verify { index: u64, ticket: u64 }
+}
+
+priv struct Observation { index: u64, status: str, version: str }
+
+priv struct Acceptance {
+    records: Vec<agent.Review> = []
+    previous: Vec<u64> = []
+    after: u64 = 0
+    next: u64 = 0
+    selected: u64 = 0
+    detail: Option<agent.Review> = .None
+    observations: Vec<Observation> = []
+    page: EvidencePage = .Checks
+    parents: Vec<EvidencePage> = []
+    pending: Option<agent.Request> = .None
+    error: str = ""
+    ticket: u64 = 0
+}
+
+priv fn evidence(action: EvidenceAction) -> Msg { chat(.Evidence { action }) }
+priv fn showing_evidence(s: State) -> bool { s.book.chat && s.conversation.panel == "acceptance" }
+priv fn evidence_op(op: str) -> bool { op == "reviews" || op == "review" || op == "verify_review" }
+
+priv fn invalidate_evidence(mut s: State) {
+    s.revision += 1
+    s.conversation.audit.ticket = s.revision
+    s.conversation.audit.pending = .None
+    s.conversation.audit.error = ""
+}
+
+priv fn close_record(mut s: State) {
+    invalidate_evidence(mut s)
+    s.conversation.audit.selected = 0
+    s.conversation.audit.detail = .None
+    s.conversation.audit.page = .Checks
+    s.conversation.audit.parents.clear()
+    s.conversation.audit.observations.clear()
+}
+
+priv fn list_reviews(mut s: State) {
+    close_record(mut s)
+    s.conversation.audit.records.clear()
+    s.conversation.audit.next = 0
+    s.conversation.audit.pending = .Some(agent.Request {
+        op: "reviews", session: s.book.session.clone(), after: s.conversation.audit.after
+    })
+}
+
+priv fn read_review(mut s: State, seq: u64) {
+    close_record(mut s)
+    s.conversation.audit.selected = seq
+    s.conversation.audit.pending = .Some(agent.Request { op: "review", session: s.book.session.clone(), at: seq })
+}
+
+priv fn go_to_evidence(mut s: State, page: EvidencePage) {
+    let .Some(record) = s.conversation.audit.detail else { return }
+    let prior = s.conversation.audit.page
+    match page {
+        .Receipt { index } => if index < record.proofs.len() { s.conversation.audit.parents.push(prior) } else { return }
+        .File { index } => if index < record.files.len() { s.conversation.audit.parents.push(prior) } else { return }
+        _ => s.conversation.audit.parents.clear()
+    }
+    s.conversation.audit.page = page
+    invalidate_evidence(mut s)
+}
+
+priv fn inspect_version(mut s: State, index: u64) {
+    let audit = s.conversation.audit
+    let .Some(record) = audit.detail else { return }
+    if !s.online || !(audit.page is .File { index: at } && index == at) || index >= record.files.len() ||
+        record.session != s.book.session || record.seq != audit.selected || record.files[index].version.is_empty() { return }
+    // The service resolves the sealed path and expected version by record
+    // and file index. Never accept a path from an editor, label or actor.
+    let request = agent.Request { op: "verify_review", session: record.session.clone(), at: record.seq, offset: index }
+    invalidate_evidence(mut s)
+    s.conversation.audit.observations.retain(|entry: Observation| -> bool { entry.index != index })
+    s.conversation.audit.pending = .Some(move request)
+}
+
+priv fn evidence_action(mut s: State, action: EvidenceAction) {
+    if !s.book.chat || s.book.session.is_empty() || !(s.conversation.view is .Some(c) && c.id == s.book.session) { return }
+    if action is .Open {
+        if blocked(s) || composing(s.note) { return }
+        s.nav = false
+        s.note.focused = false
+        s.focus_on_open = false
+        s.conversation.panel = "acceptance"
+        s.conversation.audit = Acceptance {}
+        list_reviews(mut s)
+        return
+    }
+    if !showing_evidence(s) { return }
+    let selected = s.conversation.audit.selected
+    if action is .Back {
+        if !s.conversation.audit.parents.is_empty() {
+            s.conversation.audit.page = s.conversation.audit.parents.pop() ?? .Checks
+            invalidate_evidence(mut s)
+        } else if selected > 0 { close_record(mut s) }
+        else {
+            s.conversation.panel = "details"
+            s.conversation.audit = Acceptance {}
+            s.revision += 1
+        }
+        return
+    }
+    if s.conversation.audit.pending.is_some() { return }
+    let token = s.conversation.audit.ticket
+    match action {
+        .Refresh => if selected != 0 { read_review(mut s, selected) } else { list_reviews(mut s) }
+        .Earlier => if selected == 0 && s.conversation.audit.next > 0 {
+            let prior = s.conversation.audit.after
+            s.conversation.audit.previous.push(prior)
+            s.conversation.audit.after = s.conversation.audit.next
+            list_reviews(mut s)
+        }
+        .Later => if selected == 0 && !s.conversation.audit.previous.is_empty() {
+            s.conversation.audit.after = s.conversation.audit.previous.pop() ?? 0
+            list_reviews(mut s)
+        }
+        .Read { index, ticket } => if selected == 0 && ticket == token && index < s.conversation.audit.records.len() {
+            let id = s.conversation.audit.records[index].seq
+            read_review(mut s, id)
+        }
+        .Show { page, ticket } => if ticket == token { go_to_evidence(mut s, page) }
+        .Verify { index, ticket } => if ticket == token { inspect_version(mut s, index) }
+        _ => {}
+    }
+}
+
+priv fn apply_evidence(mut a: Acceptance, req: agent.Request, move reply: agent.Reply) {
+    if reply.status != "ok" { a.error = problem(reply); return }
+    if req.op == "reviews" {
+        if reply.more && (reply.next == 0 || (req.after > 0 && reply.next >= req.after)) {
+            a.error = "验收记录位置已失效，请刷新。"
+            return
+        }
+        for item in reply.reviews {
+            if item.session != req.session || item.seq == 0 { a.error = "验收记录与当前会话不符。"; return }
+        }
+        a.records = move reply.reviews
+        a.next = if reply.more { reply.next } else { 0 }
+        return
+    }
+    if req.at == 0 || req.at != a.selected { a.error = "验收记录已切换。"; return }
+    if req.op == "review" {
+        if reply.seq != req.at || reply.reviews.len() != 1 { a.error = "未找到对应的验收记录。"; return }
+        let item = reply.reviews[0]
+        let matches = for original in a.records {
+            if original.seq == item.seq && original.branch == item.branch && original.run == item.run { break true }
+        } else { false }
+        if !matches || item.seq != req.at || item.session != req.session { a.error = "记录来源不符，请返回列表刷新。"; return }
+        for i in 0..a.records.len() {
+            if a.records[i].seq != item.seq { continue }
+            a.records[i].phase = item.phase.clone()
+            a.records[i].detail = item.detail.clone()
+            a.records[i].reason = item.reason.clone()
+            a.records[i].ended = item.ended
+            break
+        }
+        a.detail = .Some(item.clone())
+        return
+    }
+    if reply.seq != req.at || !(a.page is .File { index } && index == req.offset) ||
+        !(a.detail is .Some(r) && r.session == req.session && r.seq == req.at && req.offset < r.files.len()) {
+        a.error = "文件核对结果与当前验收记录不符。"
+        return
+    }
+    a.observations.push(Observation { index: req.offset, status: move reply.verification, version: move reply.current_version })
+}
+
+priv fn evidence_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
+    if req.session != s.book.session || !(s.conversation.audit.pending is .Some(q) && req == q) { return }
+    // Sidebar filtering can advance the global revision without changing the viewed record.
+    if revision < s.conversation.audit.ticket { return }
+    // An explicit disk check belongs to this visit. Do not replay it if a
+    // different pane was opened while the response was in flight.
+    s.conversation.audit.pending = .None
+    if !showing_evidence(s) {
+        s.conversation.audit.error = "页面已切换，请重新读取。"
+        return
+    }
+    reachability(mut s, reply.status)
+    if reply.status == "offline" || reply.status == "version" {
+        s.online = false
+        s.connection = problem(reply)
+        s.backoff = now + 2_500_000_000
+        s.conversation.audit.error = if req.op == "verify_review" { "未核对。重新连接后请再次点击核对磁盘。" } else { "连接已断开，恢复后请刷新记录。" }
+        return
+    }
+    s.online = true
+    s.connection = ""
+    s.backoff = 0
+    apply_evidence(mut s.conversation.audit, req, move reply)
+}

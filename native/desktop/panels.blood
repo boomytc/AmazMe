@@ -97,14 +97,15 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
                 bloodlineui.action(mut v, "open", "隔离开发", t, bloodlineui.Action { disabled: blocked(s) }, author_cmd(.Open))
             }
         }
-        section(mut v, "goal-title", "目标与子任务", t)
+        v.row("goal-title", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
+            line(mut v, "title", "目标与子任务", t.text, bloodlineui.BODY_SIZE, true)
+            v.describe_heading()
+            bloodlineui.action(mut v, "reviews", "验收记录", t, bloodlineui.Action { disabled: blocked(s) }, evidence(.Open))
+        }
         if !c.goal.is_empty() {
             body_text(mut v, "goal", c.goal, t)
-            let state = if c.verified { "已通过独立复核" } else { "等待验收" }
-            body_text(mut v, "verification", "$state   ·   退回 ${c.rejections} 次   ·   ${c.evidence.len()} 份工具回执", t)
-            for i in 0..c.evidence.len() {
-                body_text(mut v, "evidence:$i", c.evidence[i], t)
-            }
+            let state = if c.verified { "已通过独立复核" } else { "尚未通过验收" }
+            body_text(mut v, "verification", "$state   ·   退回 ${c.rejections} 次   ·   当前有 ${c.evidence.len()} 份可用回执", t)
         }
         v.row("subtasks", ui.Box { gap: 8.0 }) { mut v =>
             bloodlineui.action(mut v, "goal", if c.goal.is_empty() { "设定目标" } else { "修改目标" }, t,

@@ -1,0 +1,159 @@
+namespace desktop
+
+priv fn status_at_review(status: str) -> str {
+    match status {
+        "current" => "验收时一致"
+        "changed" => "验收时已变动"
+        "error" => "验收时核对失败"
+        "skipped" => "验收时跳过"
+        _ => "验收时未核对"
+    }
+}
+
+priv fn observation_status(status: str) -> str {
+    match status {
+        "current" => "本次核对一致"
+        "changed" => "磁盘文件已有变动"
+        "missing" => "文件已不在原处"
+        "denied" => "项目或文件不可读取"
+        _ => "本次核对未完成"
+    }
+}
+
+priv fn evidence_link(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, title: str, caption: str, target: EvidencePage, ticket: u64) {
+    let st = v.style(ui.Style { radius: bloodlineui.CONTROL_RADIUS, bg: .Some(bloodlineui.color(t.page)),
+        hover_bg: .Some(bloodlineui.color(t.raised)), pressed_bg: .Some(bloodlineui.color(t.accent_soft)), focus_for: v.scope_id().child(key) })
+    v.row(key, ui.Box { align: .Center, gap: bloodlineui.SPACE_SM, pad: ui.Insets.xy(bloodlineui.CONTROL_INSET, bloodlineui.SPACE_SM), style: st }) { mut v =>
+        v.col("text", ui.Box { gap: bloodlineui.SPACE_XS }) { mut v =>
+            line(mut v, "title", title, t.text, bloodlineui.BODY_SIZE, true)
+            line(mut v, "caption", caption, t.muted, bloodlineui.META_SIZE, false)
+        }
+        bloodlineui.text(mut v, "open", "›", t, bloodlineui.Text { ink: .Some(t.accent), size: 17.0 })
+    }
+    v.on_click(evidence(.Show { page: target, ticket }))
+    v.describe(ui.SELECTABLE, "$title，$caption")
+    v.describe_click_label(if target is .Receipt { .. } { "查看工具回执" } else { "查看文件版本" })
+}
+
+priv fn proof_link(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, item: agent.Evidence, index: u64, ticket: u64) {
+    let summary = if item.excerpt.is_empty() { "没有回执摘录" }
+        else { short(item.excerpt, std.num.min(220u64, line_end(item.excerpt, 0))) }
+    let source = if item.seq == 0 { item.tool.clone() } else { "${item.tool}   ·   回执 #${item.seq}" }
+    evidence_link(mut v, t, key, "$source   ·   ${item.files.len()} 个文件", summary, .Receipt { index }, ticket)
+}
+
+priv fn review_checks(a: Acceptance, r: agent.Review, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.scroll("checks:${r.seq}", ui.Box { gap: bloodlineui.SPACE_MD, h: .Fill }) { mut v =>
+        if !r.goal.is_empty() {
+            section(mut v, "target", "本轮目标", t)
+            bloodlineui.text(mut v, "goal", r.goal, t, bloodlineui.Text { fill: true })
+        }
+        if !r.detail.is_empty() {
+            let title = if r.phase == "rejected" { "退回原因" } else if r.phase == "passed" { "验收结论" } else { "验收进度" }
+            section(mut v, "result", title, t)
+            body_text(mut v, "detail", r.detail, t)
+        }
+        section(mut v, "reviewer", "复核意见   ·   ${reviewer_opinion(r.decision)}", t)
+        if !r.reason.is_empty() { body_text(mut v, "reason", r.reason, t) }
+        bloodlineui.divider(mut v, "line", t, false)
+        if r.checks.is_empty() { body_text(mut v, "empty", "此轮没有记录检查项。", t) }
+        for i in 0..r.checks.len() {
+            let check = r.checks[i]
+            v.col("check:$i", ui.Box { gap: bloodlineui.SPACE_SM }) { mut v =>
+                bloodlineui.text(mut v, "description", "${i + 1}.  ${check.check}", t, bloodlineui.Text { fill: true, strong: true })
+                v.describe_heading()
+                if check.proof == "answer" {
+                    body_text(mut v, "answer", "依据为候选答复，未引用工具。", t)
+                } else if check.sources.is_empty() {
+                    body_text(mut v, "missing", "未记录对应回执。", t)
+                } else {
+                    for j in 0..check.sources.len() {
+                        let k = for p in 0..r.proofs.len() { if r.proofs[p].id == check.sources[j] { break p } } else { r.proofs.len() }
+                        if k < r.proofs.len() { proof_link(mut v, t, "source:$j", r.proofs[k], k, a.ticket) }
+                        else { body_text(mut v, "missing:$j", "未找到对应工具回执。", t) }
+                    }
+                }
+            }
+        }
+        bloodlineui.divider(mut v, "end", t, false)
+        body_text(mut v, "run", "运行  ${r.run}    ·    记录 #${r.seq}", t)
+        if !r.reviewer.is_empty() { body_text(mut v, "member", "独立复核会话  ${r.reviewer}", t) }
+        if r.ended > 0 { body_text(mut v, "ended", "结束于  ${stamp(r.ended, true)}", t) }
+    }
+}
+
+priv fn review_proofs(a: Acceptance, r: agent.Review, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if r.proofs.is_empty() { reading_note(mut v, t, "本轮未引用工具回执。"); return }
+    v.scroll("receipts:${r.seq}", ui.Box { h: .Fill, gap: bloodlineui.SPACE_SM }) { mut v =>
+        for i in 0..r.proofs.len() { proof_link(mut v, t, "proof:$i", r.proofs[i], i, a.ticket) }
+    }
+}
+
+priv fn file_link(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, file: agent.FileCheck, index: u64, ticket: u64) {
+    let summary = "${status_at_review(file.status)}   ·   SHA-256  ${short(file.version, 16)}"
+    evidence_link(mut v, t, key, file.path, summary, .File { index }, ticket)
+}
+
+priv fn proof_excerpt(a: Acceptance, r: agent.Review, index: u64, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let proof = r.proofs[index]
+    v.scroll("receipt:${r.seq}:$index", ui.Box { h: .Fill, gap: bloodlineui.SPACE_MD }) { mut v =>
+        section(mut v, "title", "${proof.tool}   ·   工具回执摘录", t)
+        body_text(mut v, "identity", "消息 #${proof.seq}    ·    调用 ${proof.id}", t)
+        let excerpt = if proof.excerpt.is_empty() { "没有可显示的摘录。" } else { proof.excerpt.clone() }
+        bloodlineui.text(mut v, "excerpt", excerpt, t, bloodlineui.Text { fill: true, mono: true, size: 13.0 })
+        if !proof.files.is_empty() {
+            section(mut v, "title-files", "关联文件", t)
+            for i in 0..proof.files.len() {
+                let k = proof.files[i]
+                if k < r.files.len() { file_link(mut v, t, "file:$i", r.files[k], k, a.ticket) }
+                else { body_text(mut v, "missing:$i", "未找到记录中的文件版本。", t) }
+            }
+        }
+    }
+}
+
+priv fn review_files(a: Acceptance, r: agent.Review, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if r.files.is_empty() { reading_note(mut v, t, "本轮没有需要核对的文件版本。"); return }
+    v.scroll("files:${r.seq}", ui.Box { h: .Fill, gap: bloodlineui.SPACE_SM }) { mut v =>
+        for i in 0..r.files.len() { file_link(mut v, t, "file:$i", r.files[i], i, a.ticket) }
+    }
+}
+
+priv fn digest_text(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str, version: str) {
+    if version.is_empty() { return }
+    v.col(key, ui.Box { gap: bloodlineui.SPACE_XS }) { mut v =>
+        body_text(mut v, "label", label, t)
+        bloodlineui.text(mut v, "version", version, t, bloodlineui.Text { fill: true, mono: true, size: 13.0 })
+    }
+}
+
+priv fn review_file(s: State, r: agent.Review, index: u64, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let a = s.conversation.audit
+    let file = r.files[index]
+    let busy = a.pending.is_some()
+    v.scroll("version:${r.seq}:$index", ui.Box { h: .Fill, gap: bloodlineui.SPACE_MD }) { mut v =>
+        bloodlineui.text(mut v, "path", file.path, t, bloodlineui.Text { fill: true, strong: true })
+        v.describe_heading()
+        let historical = status_at_review(file.status)
+        bloodlineui.text(mut v, "then", historical, t, bloodlineui.Text { ink: .Some(if file.status == "current" { t.success } else { t.warning }) })
+        digest_text(mut v, t, "expected", "记录版本   ·   SHA-256", file.version)
+        digest_text(mut v, t, "observed", "验收时读到的版本", file.observed)
+        bloodlineui.divider(mut v, "line", t, false)
+        if !a.error.is_empty() { body_text(mut v, "failure", a.error, t) }
+        else if busy { body_text(mut v, "progress", "正在读取磁盘文件…", t) }
+        else {
+            let current: Option<Observation> = for item in a.observations { if item.index == index { break .Some(item.clone()) } } else { .None }
+            if current is .Some(o) {
+                let ink = if o.status == "current" { t.success } else { t.warning }
+                bloodlineui.text(mut v, "now", observation_status(o.status), t, bloodlineui.Text { strong: true, ink: .Some(ink) })
+                v.describe_live_polite()
+                digest_text(mut v, t, "actual", "本次读到的版本", o.version)
+            } else { body_text(mut v, "unchecked", "尚未手动核对磁盘。", t) }
+        }
+    }
+    v.row("verify-file", ui.Box { gap: bloodlineui.SPACE_SM, align: .Center }) { mut v =>
+        line(mut v, "note", "只读核对，不更改原验收结论。", t.muted, bloodlineui.META_SIZE, false)
+        bloodlineui.action(mut v, "verify", if busy { "核对中…" } else { "核对磁盘" }, t,
+            bloodlineui.Action { disabled: busy || !s.online || file.version.is_empty() }, evidence(.Verify { index, ticket: a.ticket }))
+    }
+}

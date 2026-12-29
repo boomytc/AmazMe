@@ -207,6 +207,9 @@ test "a file first inspected by the reviewer also needs a matching version" {
         unrelated.call = read.call.clone()
         assert !active(mut d, unrelated)? && active(mut d, probe)?
         assert complete(mut d, probe, agent.Result { failed: true, detail: "file removed" }, 8)?
+        let review = latest_review(mut d)?
+        assert review.checks[0].proof == "answer" && review.proofs.is_empty()
+        assert review.decision == "pass" && review.phase == "rejected" && review.files[0].status == "error"
         assert !show_one(mut d, "s")?.verified
         assert take(mut d, "model")?.session == "s"
     }
@@ -238,6 +241,9 @@ test "changed file after independent review invalidates proof even after reopeni
         assert verify.review && verify.readonly && verify.session == "v"
         let changed = agent.Result { seal: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
         assert complete(mut d, verify, changed, 9)?
+        let review = latest_review(mut d, "v")?
+        assert review.decision == "pass" && review.phase == "rejected" && review.files[0].status == "changed"
+        assert review.files[0].observed == changed.seal && review.files[0].version == CHECKED_VERSION
         let result = show_one(mut d, "v")?
         assert !result.verified && result.evidence.is_empty() && result.rejections == 1
         let fix = take(mut d, "model")?

@@ -306,7 +306,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
                 else { welcome(s, mut v, t) }
                 if !s.book.folder.is_empty() && !inspecting(s) && !showing_trail(s) && !showing_graph(s) &&
-                    s.conversation.panel != "authors" && !in_settings(s) { composer(s, mut v, t) }
+                    s.conversation.panel != "authors" && !in_settings(s) && !showing_evidence(s) { composer(s, mut v, t) }
             }
         }
     }

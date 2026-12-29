@@ -275,6 +275,23 @@ amazme_agent watch demo
 
 目标持续生效，空闲时用 `amazme_agent goal demo ''` 清除。模型提交答复和验收项，执行项引用本轮的有效回执，独立只读助手复核。引用的 `read`、`write`、`edit` 文件以及复核助手读取的文件会在通过前再次检查内容指纹。目录、搜索和命令等其他结果依据已有回执复核，不会自动重跑命令。检查 `view.verified`、`view.evidence` 和 `view.rejections`。验收未通过或额度不足时，先查明剩余工作，再决定是否重试。
 
+### 追溯验收证据
+
+```sh
+amazme_agent reviews demo
+amazme_agent reviews demo --branch main --run run1
+amazme_agent review demo 44
+amazme_agent verify_review demo 44 0
+```
+
+`reviews` 按最新轮次在前列出当前会话各分支的验收记录，每页最多 16 条。若 `more` 为真，保留筛选条件并将 `next` 传给 `--after`。把示例中的 44 替换为目标记录的 `reviews[i].seq`，用 `review` 查看候选答复、目标和逐项检查。旧版未保留完整证据的运行没有验收记录。
+
+在返回的 `reviews[0]` 中，`checks` 的 `answer` 项只检查答复本身，`result` 项的 `sources` 对应 `proofs[].id`。每份回执给出工具名、消息序号、摘录和文件下标。`files` 还包含复核者另外读取的文件，记录当时的预期版本和复查结果。可能含密钥的片段会隐藏。
+
+`decision` 和 `reason` 是复核意见。即使意见为 `pass`，也要等最终 `phase` 为 `passed` 才算通过。`reviewing` 与 `verifying` 仍在处理中。退回、停止或中断时请查看 `detail`。
+
+`verify_review` 的最后一项是 `files` 中从 0 开始的下标，只读核对该路径当前的内容指纹。`verification` 返回 `current`、`changed`、`missing`、`denied` 或 `error`。它不会向客户端返回文件正文、重跑原操作或改写当时的结论。
+
 ```sh
 amazme_agent delegate demo '独立核查边界条件，只报告依据和限制。' --title '只读检查' --id read1
 amazme_agent show demo

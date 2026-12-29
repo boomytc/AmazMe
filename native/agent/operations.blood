@@ -14,7 +14,7 @@ pub fn mutates(op: str) -> bool {
 
 test "read queries never wake workers or require a mutation id" {
     for name in ["show", "list", "search", "locate", "timeline", "graph", "changes", "preview",
-        "artifacts", "artifact", "inspect", "verify_artifact", "status", "config"] {
+        "artifacts", "artifact", "inspect", "verify_artifact", "status", "config", "reviews", "review", "verify_review"] {
         assert !mutates(name)
     }
     assert mutates("resume") && mutates("pause") && mutates("integrate") && mutates("send")

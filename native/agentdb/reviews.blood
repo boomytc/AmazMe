@@ -1,0 +1,190 @@
+namespace agentdb
+
+// Existing verified flags don't prove what the reviewer saw. Migrate only
+// the index, never fabricate a historical pass from old session metadata.
+priv fn upgrade_reviews(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("""
+        BEGIN IMMEDIATE;
+        CREATE TABLE reviews(
+            sid TEXT NOT NULL, seq INTEGER NOT NULL, run TEXT NOT NULL, branch TEXT NOT NULL,
+            reviewer TEXT NOT NULL UNIQUE REFERENCES sessions(sid), phase TEXT NOT NULL,
+            summary TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY(sid,seq),
+            FOREIGN KEY(sid,seq) REFERENCES events(sid,seq),
+            FOREIGN KEY(sid,branch) REFERENCES branches(sid,name)
+        );
+        CREATE INDEX review_runs ON reviews(sid,run,seq);
+        CREATE INDEX review_branches ON reviews(sid,branch,seq);
+        PRAGMA user_version=6;
+        COMMIT;
+        """)?
+}
+
+// Retain the continuation while needed, then keep the finished record
+// only in reviews. Neither new requests nor late billing can rewrite it.
+priv fn encoded_state(s: agentcore.State) -> str {
+    if s.audit.seq == 0 || agentcore.reviewing(s.audit) { return std.json.encode(s) }
+    let compact = s.clone()
+    compact.audit = agent.Review {}
+    std.json.encode(compact)
+}
+
+priv fn validate_sources(mut db: bsqlite.Database, s: agentcore.State)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let a = s.audit
+    if s.view.phase != "waiting" || s.next != "review" || s.waiting.len() != 1 ||
+        s.waiting[0].id != a.reviewer || a.phase != "reviewing" || a.decision != "pending" { fail .Corrupt }
+    let child = load(mut db, a.reviewer)?
+    if !child.view.review || !child.view.readonly || child.view.parent != a.session ||
+        child.owner_run != a.run || child.view.root != s.view.root { fail .Corrupt }
+    for p in a.proofs {
+        if p.seq == 0 || p.seq >= a.seq { fail .Corrupt }
+        let row = db.query_params("""
+            SELECT body FROM history h JOIN messages m ON m.sid=h.sid AND m.seq=h.seq
+            WHERE h.sid=? AND h.branch=? AND h.seq=?
+            """, [text(a.session),text(a.branch),num(p.seq)])?
+        let m = decode<agent.Message>(cell(row, 0, 0)?)?
+        if m.role != "tool" || m.run != a.run || m.seq != p.seq || m.call_id != p.id { fail .Corrupt }
+    }
+}
+
+priv fn store_review(mut db: bsqlite.Database, s: agentcore.State) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let a = s.audit.clone()
+    if a.session != s.view.id || a.branch != s.view.branch || a.run != s.view.run || a.seq > s.view.seq ||
+        a.checks.is_empty() || a.reviewer.is_empty() || a.proofs.len() > 32 || a.files.len() > 192 { fail .Corrupt }
+    if !agentcore.reviewing(a) { a.ended = s.view.updated }
+    if a.phase == "passed" {
+        if !s.view.verified || a.decision != "pass" || a.reason.is_empty() { fail .Corrupt }
+        for f in a.files {
+            if f.status != "current" || f.observed != f.version { fail .Corrupt }
+        }
+    }
+    let body = std.json.encode(a)
+    a.goal = ""
+    a.answer = ""
+    a.checks.clear()
+    a.proofs.clear()
+    a.files.clear()
+    let summary = std.json.encode(a)
+    if a.seq == s.view.seq {
+        validate_sources(mut db, s)?
+        let _ = db.exec_params("INSERT INTO reviews VALUES(?,?,?,?,?,?,?,?)",
+            [text(a.session),num(a.seq),text(a.run),text(a.branch),text(a.reviewer),text(a.phase),text(summary),text(body)])?
+    } else {
+        let n = db.exec_params("""
+            UPDATE reviews SET phase=?,summary=?,body=? WHERE sid=? AND seq=? AND run=? AND branch=?
+            AND reviewer=? AND phase IN ('reviewing','verifying')
+            """, [text(a.phase),text(summary),text(body),text(a.session),num(a.seq),text(a.run),text(a.branch),text(a.reviewer)])?
+        if n != 1 { fail .Corrupt }
+    }
+}
+
+priv fn review_row(mut db: bsqlite.Database, req: agent.Request)
+    -> Option<agent.Review> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if req.at == 0 || req.at > std.i64.MAX.to_u64() { return .None }
+    let row = db.query_params("SELECT body,run,branch,reviewer,phase FROM reviews WHERE sid=? AND seq=?",
+        [text(req.session),num(req.at)])?
+    if row.is_empty() { return .None }
+    let a = decode<agent.Review>(cell(row, 0, 0)?)?
+    if a.session != req.session || a.seq != req.at || a.run != cell(row, 0, 1)? || a.branch != cell(row, 0, 2)? ||
+        a.reviewer != cell(row, 0, 3)? || a.phase != cell(row, 0, 4)? { fail .Corrupt }
+    if (!req.branch.is_empty() && req.branch != a.branch) ||
+        (!req.expected.is_empty() && req.expected != a.run) { return .None }
+    .Some(move a)
+}
+
+priv fn hidden(value: str) -> bool {
+    let lower = std.text.ascii_lower_str(value)
+    key_material(lower) || lower.contains("api_key") || lower.contains("api-key") ||
+        lower.contains("independently verify the proposed answer") || lower.contains("tool excerpts:")
+}
+
+priv fn review_text(value: str) -> str {
+    if hidden(value) { return "〔可能含有敏感信息，已隐藏〕" }
+    value.clone()
+}
+
+// This projection never joins call arguments, grants, worker prompts,
+// chain-of-thought, or live file contents. Even an embedded credential
+// pasted into an excerpt or a verdict is withheld from this projection.
+priv fn public_review(mut a: agent.Review) {
+    a.session = review_text(a.session)
+    a.branch = review_text(a.branch)
+    a.run = review_text(a.run)
+    a.reason = review_text(a.reason)
+    a.detail = review_text(a.detail)
+    a.answer = review_text(a.answer)
+    a.goal = review_text(a.goal)
+    for f in mut a.files { f.path = review_text(f.path) }
+    for p in mut a.proofs {
+        p.excerpt = review_text(p.excerpt)
+        if hidden(p.id) {
+            let alias = "〔回执 ${p.seq}〕"
+            for c in mut a.checks {
+                for i in 0..c.sources.len() {
+                    if c.sources[i] == p.id { c.sources[i] = alias.clone() }
+                }
+            }
+            p.id = alias.clone()
+        }
+    }
+    for c in mut a.checks { c.check = review_text(c.check) }
+}
+
+priv fn reviews(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if req.op == "review" {
+        if req.at == 0 { return refusal("invalid") }
+        let .Some(a) = review_row(mut db, req)? else { return refusal("missing") }
+        public_review(mut a)
+        return agent.Reply { status: "ok", seq: a.seq, run: a.run.clone(), reviews: [move a] }
+    }
+    let head = db.query_params("SELECT seq FROM sessions WHERE sid=?", [text(req.session)])?
+    if head.is_empty() { return refusal("missing") }
+    let upper = if req.after == 0 { std.i64.MAX.to_u64() } else { req.after }
+    let rows = if !req.expected.is_empty() {
+        db.query_params("""
+            SELECT summary FROM reviews WHERE sid=? AND run=? AND seq<? AND (?='' OR branch=?) ORDER BY seq DESC LIMIT 17
+            """, [text(req.session),text(req.expected),num(upper),text(req.branch),text(req.branch)])?
+    } else if !req.branch.is_empty() {
+        db.query_params("SELECT summary FROM reviews WHERE sid=? AND branch=? AND seq<? ORDER BY seq DESC LIMIT 17",
+            [text(req.session),text(req.branch),num(upper)])?
+    } else {
+        db.query_params("SELECT summary FROM reviews WHERE sid=? AND seq<? ORDER BY seq DESC LIMIT 17",
+            [text(req.session),num(upper)])?
+    }
+    let reply = agent.Reply { status: "ok", seq: integer(head, 0, 0)?, more: rows.len() > 16 }
+    for i in 0..std.num.min(rows.len(), 16u64) {
+        let a = decode<agent.Review>(cell(rows, i, 0)?)?
+        if a.session != req.session || a.seq == 0 || a.seq >= upper { fail .Corrupt }
+        public_review(mut a)
+        if reply.more { reply.next = a.seq }
+        reply.reviews.push(move a)
+    }
+    move reply
+}
+
+/// The authenticated caller selects only a review and an ordinal. A lookup
+/// after worker completion checks the original binding again. No side
+/// effects, new approvals or current file contents enter the transcript.
+pub fn review_work(mut store: Store, req: agent.Request)
+    -> Option<agent.Work> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let selector = agent.Request {
+        op: "verify_review", session: req.session.clone(), id: req.id.clone(), at: req.at
+        offset: req.offset, branch: req.branch.clone(), expected: req.expected.clone()
+    }
+    if req != selector { return .None }
+    let .Some(binding) = project(mut store, req.session)? else { return .None }
+    let .Some(a) = review_row(mut store.db, req)? else { return .None }
+    if req.offset >= a.files.len() { return .None }
+    let f = a.files[req.offset]
+    if hidden(f.path) { return .None }
+    let (folder, root) = move binding
+    let c = agent.Change {
+        id: a.seq, session: a.session.clone(), branch: a.branch.clone(), path: f.path.clone(), version: f.version.clone()
+    }
+    .Some(agent.Work {
+        session: a.session.clone(), checkout: checkout(mut store, a.session)?, branch: a.branch.clone(), run: "verify_artifact"
+        kind: "inspect", readonly: true, folder: move folder, root: move root
+        call: .Some(agent.Call { id: "inspect", name: "artifact_verify", arguments: std.json.encode(c) })
+    })
+}

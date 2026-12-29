@@ -1,5 +1,25 @@
 namespace service
 
+priv fn verification_work(mut a: Assistant, q: agent.Request)
+    -> Option<agent.Work> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if q.op == "verify_review" { return agentdb.review_work(mut a.db, q)? }
+    agentdb.artifact_work(mut a.db, q)?
+}
+
+priv fn verification_missing(q: agent.Request) -> agent.Reply {
+    if q.op == "verify_review" { return agent.Reply { status: "missing", message: "请选择有效的验收记录和文件。" } }
+    artifact_missing()
+}
+
+priv fn verification_reply(q: agent.Request, w: agent.Work, result: Option<agent.Reply>, denied: bool) -> agent.Reply {
+    let r = artifact_reply(w, result, denied)
+    if q.op == "verify_review" {
+        r.seq = q.at
+        r.changes.clear()
+    }
+    move r
+}
+
 priv fn artifact_missing() -> agent.Reply {
     agent.Reply { status: "missing", message: "请选择已登记的版本和有效的项目会话。" }
 }

@@ -31,7 +31,7 @@ pub fn valid(_key: str) -> bool { false }
 """
 
 
-def build(dest):
+def build(dest, *, review=False):
     """Compile only a private fixture. No repository or normal build output writes."""
     dest = Path(dest).resolve()
     if dest.exists():
@@ -42,7 +42,9 @@ def build(dest):
     with tempfile.TemporaryDirectory(prefix="pause-build-", dir=dest.parent) as stage:
         stage = Path(stage)
         work = stage / "src"
-        seed = work / "pauseseed"
+        kind = "review" if review else "pause"
+        target = kind + "seed"
+        seed = work / target
         seed.mkdir(parents=True)
         source = (NATIVE / "workspace.blood").read_text()
         members = re.search(r"members:\s*\[([^\]]+)\]", source).group(1)
@@ -54,9 +56,13 @@ def build(dest):
                 if member != "vault" or f.name == "package.blood":
                     shutil.copyfile(f, work / member / f.name)
         (work / "vault/keychain.blood").write_text(DISABLED)
-        shutil.copyfile(QA / "pause_seed.blood", seed / "main.blood")
-        (seed / "package.blood").write_text(MANIFEST)
-        (work / "workspace.blood").write_text(source.replace("members: [", 'members: ["pauseseed", ', 1))
+        shutil.copyfile(QA / (kind + "_seed.blood"), seed / "main.blood")
+        manifest = MANIFEST.replace("pauseseed", target)
+        if review:
+            manifest = manifest.replace(".Env, .Fs,", ".Env, .Random, .Fs,", 1).replace(
+                "    deps: [", '    ffi: Ffi {}\n    deps: [\n        Dep { name: "project", caps: [.Env, .Fs, .Random], allow_ffi: true }')
+        (seed / "package.blood").write_text(manifest)
+        (work / "workspace.blood").write_text(source.replace("members: [", f'members: ["{target}", ', 1))
         lock = (NATIVE / "package.lock").read_text()
         (work / "package.lock").write_text(lock)
         cache = stage / "cache/v1/pkgs"
@@ -80,9 +86,9 @@ def build(dest):
         blood("load", ".", "--frozen")
         out = stage / "bin"
         out.mkdir(mode=0o700)
-        for name in ["pauseseed", "ctl", "service", "executor", "scan"]:
+        for name in [target, "ctl", "service", "executor", "scan"] + (["maintenance"] if review else []):
             blood("build", name + ".main", "--offline", "--frozen", "-o", out / name)
-        (out / ".offline-pause").touch()
+        (out / (".offline-" + kind)).touch()
         out.rename(dest)
 
 

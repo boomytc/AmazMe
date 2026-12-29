@@ -3,6 +3,7 @@ namespace agentcore
 @derive(std.Json, Eq)
 pub struct Proof {
     pub id: str
+    pub seq: u64 = 0
     pub tool: str
     pub excerpt: str
     pub files: Vec<FileVersion> = []
@@ -28,16 +29,9 @@ pub struct Slot {
 }
 
 @derive(std.Json)
-priv struct Check {
-    check: str
-    proof: str
-    sources: Vec<str> = []
-}
-
-@derive(std.Json)
 priv struct Candidate {
     answer: str
-    checks: Vec<Check>
+    checks: Vec<agent.Check>
 }
 
 @derive(std.Json)
@@ -69,7 +63,9 @@ priv fn remember(mut s: State, result: str, files: Vec<FileVersion>) {
         let _ = s.receipts.remove(0) ?? Proof { id: "", tool: "", excerpt: "" }
         let _ = s.view.evidence.remove(0) ?? ""
     }
-    s.receipts.push(Proof { id: c.id.clone(), tool: c.name.clone(), excerpt: clip(result, 1200), files: files.clone() })
+    s.receipts.push(Proof {
+        id: c.id.clone(), seq: s.view.seq+1, tool: c.name.clone(), excerpt: clip(result, 1200), files: files.clone()
+    })
     s.view.evidence.push(c.id.clone())
 }
 
@@ -91,7 +87,7 @@ priv fn review_task(mut s: State) -> Option<Assignment> {
             for id in c.sources {
                 let matched = false
                 for proof in s.receipts {
-                    if proof.id != id { continue }
+                    if proof.id != id || proof.seq == 0 { continue }
                     matched = true
                     if !selected.contains(proof) { selected.push(proof.clone()) }
                     include_files(mut files, proof.files)
@@ -112,6 +108,7 @@ priv fn review_task(mut s: State) -> Option<Assignment> {
         Tool excerpts: ${std.json.encode(selected)}
         """
     if body.len() > 120_000 { return .None }
+    capture(mut s, candidate, selected)
     s.candidate = candidate.answer.clone()
     s.verify_files = move files
     s.verify_index = 0
@@ -140,6 +137,11 @@ priv fn child(mut s: State, id: str, a: Assignment, amount: u64, review: bool) -
     queue(mut member, "model")
     s.view.children.push(id.clone())
     s.waiting.push(Slot { id: id.clone(), allocation: amount })
+    if review {
+        s.review_round = std.num.max(s.review_round, s.view.rejections) + 1
+        s.audit.round = s.review_round
+        s.audit.reviewer = id.clone()
+    }
     s.view.reserved += amount
     if !review { s.delegates += 1 }
     Child { state: move member, messages: move messages }
@@ -203,17 +205,34 @@ pub fn account_child(mut s: State, slot: Slot, child_view: agent.Session) {
 }
 
 priv fn reviewed(mut s: State, slot: Slot, mut out: Vec<agent.Message>) {
-    let verdict = std.json.decode<Verdict>(slot.report) catch {
-        std.json.Bad { .. } => Verdict { pass: false, reason: "Invalid review response." }
+    if !reviewing(s.audit) || slot.id != s.audit.reviewer {
+        settle_review(mut s, false, false, "旧版验收没有完整的回执记录，请重新核查。", mut out)
+        return
     }
-    let pass = slot.succeeded && verdict.pass && !verdict.reason.trim().is_empty() &&
-        s.steer.is_empty() && s.follow.is_empty()
+    for file in slot.files { let _ = file_index(mut s.audit, file) }
+    if !slot.succeeded {
+        settle_review(mut s, false, false, clip(slot.report, 2048), mut out)
+        return
+    }
+    let verdict = std.json.decode<Verdict>(slot.report) catch {
+        std.json.Bad { .. } => Verdict { pass: false, reason: "" }
+    }
+    if verdict.reason.trim().is_empty() {
+        s.audit.decision = "invalid"
+        settle_review(mut s, false, true, "验收回复无效或没有提供理由。", mut out)
+        return
+    }
+    s.audit.decision = if verdict.pass { "pass" } else { "reject" }
+    s.audit.reason = clip(verdict.reason, 2048)
+    let pass = verdict.pass && s.steer.is_empty() && s.follow.is_empty()
     let detail = if s.steer.is_empty() && s.follow.is_empty() { clip(verdict.reason, 2048) }
         else { "User instructions changed while reviewing. Check the new request." }
     // The reviewer may have relied on other files as well, even for a
     // response the author originally marked as answer-only.
     if pass { include_files(mut s.verify_files, slot.files) }
     if pass && !s.verify_files.is_empty() {
+        s.audit.phase = "verifying"
+        s.audit.detail = "复核意见已收到，正在检查文件版本。"
         s.review_note = detail.clone()
         queue(mut s, "verify")
         return
@@ -222,6 +241,8 @@ priv fn reviewed(mut s: State, slot: Slot, mut out: Vec<agent.Message>) {
 }
 
 priv fn settle_review(mut s: State, pass: bool, available: bool, detail: str, mut out: Vec<agent.Message>) {
+    let phase = if pass { "passed" } else if available { "rejected" } else { "interrupted" }
+    close_review(mut s, phase, detail)
     report_tool(mut s, mut out, "Independent review: ${if pass { "passed" } else { "rejected" }}. $detail")
     if pass {
         s.view.verified = true
@@ -246,6 +267,7 @@ pub fn deliver(mut s: State, member: State, result: str, now: u64, mut out: Vec<
     let v = member.view
     if s.view.phase != "waiting" || s.view.run != member.owner_run || v.parent != s.view.id ||
         agent.active(v) || !v.readonly { return false }
+    if (s.next == "review") != v.review || v.run != v.id || v.root != s.view.root { return false }
     let index = s.waiting.len()
     for i in 0..s.waiting.len() {
         if s.waiting[i].id == v.id && !s.waiting[i].returned { index = i; break }

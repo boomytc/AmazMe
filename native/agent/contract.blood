@@ -106,6 +106,7 @@ pub struct Reply {
     pub current_version: str = ""
     pub graph: Option<Graph> = .None
     pub timeline: Vec<Activity> = []
+    pub reviews: Vec<Review> = []
     pub entries: Vec<Inspection> = []
     pub changes: Vec<Change> = []
     pub patch: str = ""

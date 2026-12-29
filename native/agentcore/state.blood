@@ -24,6 +24,8 @@ pub struct State {
     pub verify_files: Vec<FileVersion> = []
     pub verify_index: u64 = 0
     pub review_note: str = ""
+    pub audit: agent.Review = agent.Review {}
+    pub review_round: u64 = 0
     pub delegates: u64 = 0
     pub owner_run: str = ""
     pub waiting: Vec<Slot> = []
@@ -103,6 +105,7 @@ priv fn report_tool(mut s: State, mut out: Vec<agent.Message>, text: str) {
 // Close every outstanding provider call before another user can speak. A
 // cancelled tool is represented as an error, never as a successful result.
 priv fn end(mut s: State, mut out: Vec<agent.Message>, phase: str, detail: str) {
+    close_review(mut s, if phase == "stopped" { "stopped" } else { "interrupted" }, detail)
     if !s.view.preview.is_empty() {
         emit(mut s, mut out, agent.Message { role: "interrupted", text: s.view.preview.clone() })
     }
@@ -204,6 +207,7 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
 }
 
 priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
+    s.review_round = 0
     s.graph = agent.Graph {}
     s.reports.clear()
     s.undo = 0

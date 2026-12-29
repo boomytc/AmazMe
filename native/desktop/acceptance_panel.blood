@@ -1,0 +1,137 @@
+namespace desktop
+
+priv fn verdict(phase: str) -> str {
+    match phase {
+        "reviewing" => "独立复核中"
+        "verifying" => "核对文件中"
+        "passed" => "已通过"
+        "rejected" => "已退回"
+        "interrupted" => "验收中断"
+        "stopped" => "验收停止"
+        _ => "尚无结论"
+    }
+}
+
+priv fn verdict_ink(t: bloodlineui.Theme, phase: str) -> u32 {
+    match phase {
+        "passed" => t.success
+        "reviewing" | "verifying" => t.accent
+        _ => t.warning
+    }
+}
+
+priv fn reviewer_opinion(decision: str) -> str {
+    match decision {
+        "pass" => "建议通过"
+        "reject" => "建议退回"
+        "invalid" => "复核意见无效"
+        "unavailable" => "未取得意见"
+        _ => "等待复核"
+    }
+}
+
+priv fn round_title(r: agent.Review) -> str {
+    if r.round == 0 { "记录 #${r.seq}" } else { "第 ${r.round} 轮" }
+}
+
+priv fn evidence_status(mut v: ui.View<Msg>, t: bloodlineui.Theme, r: agent.Review) {
+    let ink = verdict_ink(t, r.phase)
+    dot(mut v, ink)
+    v.text_box("phase", verdict(r.phase), .Fixed { pt: 76.0 }, .Hug, v.style(ui.Style {
+        font: ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_SEMIBOLD }, color: .Some(bloodlineui.color(ink))
+    }))
+}
+
+priv fn reading_note(mut v: ui.View<Msg>, t: bloodlineui.Theme, text: str) {
+    v.col("notice", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+        bloodlineui.text(mut v, "text", text, t, bloodlineui.Text { muted: true })
+        v.describe_live_polite()
+    }
+}
+
+priv fn record_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, r: agent.Review, index: u64, ticket: u64) {
+    let key = "review:${r.seq}"
+    let st = v.style(ui.Style { radius: bloodlineui.CONTROL_RADIUS, hover_bg: .Some(bloodlineui.color(t.page)),
+        pressed_bg: .Some(bloodlineui.color(t.accent_soft)), focus_for: v.scope_id().child(key) })
+    v.col(key, ui.Box { gap: bloodlineui.SPACE_XS, pad: ui.Insets.all(bloodlineui.CONTROL_INSET), style: st }) { mut v =>
+        v.row("summary", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
+            evidence_status(mut v, t, r)
+            line(mut v, "round", "${round_title(r)}   ·   ${r.branch}", t.text, bloodlineui.BODY_SIZE, true)
+            if r.started != 0 { bloodlineui.text(mut v, "date", stamp(r.started, true), t, bloodlineui.Text { muted: true, size: bloodlineui.META_SIZE }) }
+            bloodlineui.text(mut v, "arrow", "›", t, bloodlineui.Text { muted: true })
+        }
+        let caption = if !r.detail.is_empty() { r.detail.clone() } else if !r.reason.is_empty() { r.reason.clone() }
+            else { "运行 ${r.run}" }
+        line(mut v, "caption", short(caption, std.num.min(300u64, line_end(caption, 0))), t.muted, bloodlineui.META_SIZE, false)
+    }
+    v.on_click(evidence(.Read { index, ticket }))
+    v.describe(ui.SELECTABLE, "${round_title(r)}，分支 ${r.branch}，运行 ${r.run}，${verdict(r.phase)}")
+    v.describe_click_label("查看验收依据")
+}
+
+priv fn record_list(a: Acceptance, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.row("review-pages", ui.Box { gap: bloodlineui.SPACE_XS, align: .Center }) { mut v =>
+        line(mut v, "label", "所有分支   ·   第 ${a.previous.len() + 1} 页", t.muted, bloodlineui.META_SIZE, false)
+        bloodlineui.action(mut v, "later", "上一页", t, bloodlineui.Action { height: 30.0, kind: .Ghost,
+            disabled: a.previous.is_empty() || a.pending.is_some() }, evidence(.Later))
+        bloodlineui.action(mut v, "earlier", "下一页", t, bloodlineui.Action { height: 30.0,
+            disabled: a.next == 0 || a.pending.is_some() }, evidence(.Earlier))
+    }
+    if a.pending.is_some() { reading_note(mut v, t, "正在读取验收记录…"); return }
+    if !a.error.is_empty() { reading_note(mut v, t, a.error); return }
+    if a.records.is_empty() { reading_note(mut v, t, "此会话暂无可查看的独立验收记录。"); return }
+    v.scroll("reviews:${a.after}", ui.Box { h: .Fill, gap: bloodlineui.SPACE_XS }) { mut v =>
+        for i in 0..a.records.len() { record_row(mut v, t, a.records[i], i, a.ticket) }
+    }
+}
+
+priv fn evidence_tabs(a: Acceptance, r: agent.Review, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let ticket = a.ticket
+    let pending = a.pending.is_some()
+    v.row("review-status", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
+        evidence_status(mut v, t, r)
+        line(mut v, "source", "${round_title(r)}   ·   分支 ${r.branch}", t.text, bloodlineui.BODY_SIZE, true)
+        if r.started != 0 { bloodlineui.text(mut v, "date", stamp(r.started, true), t, bloodlineui.Text { muted: true, size: bloodlineui.META_SIZE }) }
+    }
+    v.row("review-tabs", ui.Box { align: .Center, gap: bloodlineui.SPACE_XS }) { mut v =>
+        bloodlineui.action(mut v, "checks", "检查项 ${r.checks.len()}", t, bloodlineui.Action { selected: a.page is .Checks, disabled: pending },
+            evidence(.Show { page: .Checks, ticket }))
+        bloodlineui.action(mut v, "proofs", "工具回执 ${r.proofs.len()}", t,
+            bloodlineui.Action { selected: a.page is .Receipts | .Receipt { .. }, disabled: pending }, evidence(.Show { page: .Receipts, ticket }))
+        bloodlineui.action(mut v, "files", "文件版本 ${r.files.len()}", t, bloodlineui.Action { selected: a.page is .Files | .File { .. }, disabled: pending },
+            evidence(.Show { page: .Files, ticket }))
+        bloodlineui.action(mut v, "answer", "候选答复", t, bloodlineui.Action { selected: a.page is .Answer, disabled: pending },
+            evidence(.Show { page: .Answer, ticket }))
+    }
+}
+
+priv fn acceptance_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let a = s.conversation.audit
+    let back = if !a.parents.is_empty() { "返回上层" } else if a.selected == 0 { "返回管理" } else { "返回列表" }
+    v.row("review-head", ui.Box { gap: bloodlineui.SPACE_SM, align: .Center }) { mut v =>
+        bloodlineui.action(mut v, "back", back, t, bloodlineui.Action { height: 30.0 }, evidence(.Back))
+        line(mut v, "title", "目标验收记录", t.text, bloodlineui.SECTION_SIZE, true)
+        v.describe_heading()
+        bloodlineui.action(mut v, "refresh", "刷新", t, bloodlineui.Action { height: 30.0, kind: .Ghost, disabled: a.pending.is_some() }, evidence(.Refresh))
+    }
+    v.key(.Escape, ui.Mods {}, evidence(.Back))
+    if a.selected == 0 { record_list(a, mut v, t); return }
+    let .Some(r) = a.detail else {
+        reading_note(mut v, t, if a.error.is_empty() { "正在读取验收依据…" } else { a.error.clone() })
+        return
+    }
+    evidence_tabs(a, r, mut v, t)
+    match a.page {
+        .Checks => review_checks(a, r, mut v, t)
+        .Receipts => review_proofs(a, r, mut v, t)
+        .Receipt { index } => proof_excerpt(a, r, index, mut v, t)
+        .Files => review_files(a, r, mut v, t)
+        .File { index } => review_file(s, r, index, mut v, t)
+        .Answer => {
+            v.scroll("answer:${r.seq}", ui.Box { h: .Fill, gap: bloodlineui.SPACE_SM }) { mut v =>
+                section(mut v, "title", "提交复核时的候选答复", t)
+                body_text(mut v, "text", if r.answer.is_empty() { "未记录候选答复。" } else { r.answer.clone() }, t)
+            }
+        }
+    }
+}

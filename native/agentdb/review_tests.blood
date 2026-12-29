@@ -1,0 +1,215 @@
+namespace agentdb
+
+priv fn offer_review(mut d: Store, text: str = "verified output")
+    -> agent.Work needs { std.sys.Fs } fails { bsqlite.Error } {
+    start_session(mut d, "s")?
+    let _ = request(mut d, agent.Request { op: "goal", id: "set", session: "s", text: "Check the file" }, 2)?
+    let _ = send(mut d, "s", "r", "Check")?
+    let author = take(mut d, "model")?
+    let action = tool_request("read", "proof")
+    action.reasoning = "hidden reasoning"
+    let _ = complete(mut d, author, action, 4)?
+    let read = take(mut d, "tool")?
+    let _ = complete(mut d, read, agent.Result { text: text.clone(), seal: CHECKED_VERSION }, 5)?
+    let submit = take(mut d, "model")?
+    let _ = complete(mut d, submit, proposal("finish", "proof"), 6)?
+    take(mut d, "model")?
+}
+
+priv fn latest_review(mut d: Store, sid: str = "s") -> agent.Review needs { std.sys.Fs } fails { bsqlite.Error } {
+    let page = request(mut d, agent.Request { op: "reviews", session: sid.clone() }, 0)?
+    if page.status != "ok" || page.reviews.is_empty() { fail .NotFound }
+    let id = page.reviews[0].seq
+    let r = request(mut d, agent.Request { op: "review", session: sid.clone(), at: id }, 0)?
+    if r.seq != id || r.reviews.len() != 1 { fail .Corrupt }
+    r.reviews[0].clone()
+}
+
+priv fn agreed() -> agent.Result { answer("{\"pass\":true,\"reason\":\"checked\"}") }
+
+test "review records retain the checked receipts and separate an opinion from final verification" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/audit.db")?
+            defer close(move d)
+            let reviewer = offer_review(mut d)?
+            let first = latest_review(mut d)?
+            assert first.reviewer == reviewer.session && first.phase == "reviewing" && first.decision == "pending"
+            assert first.ended == 0 && first.started == 6 && first.round == 1 && first.answer == "delivered"
+            assert first.checks[0].proof == "result" && first.checks[0].sources[0] == first.proofs[0].id
+            let p = first.proofs[0]
+            assert p.excerpt == "verified output" && p.tool == "read" && p.seq < first.seq
+            assert first.files[p.files[0]].path == "report.md" && first.files[0].status == "pending"
+            assert !std.json.encode(first).contains("hidden reasoning")
+            let visible = request(mut d, agent.Request { op: "show", session: reviewer.session.clone() }, 0)?
+            assert !std.json.encode(visible).contains("Independently verify")
+            assert reviewer.messages[0].text.contains("Independently verify")
+            assert complete(mut d, reviewer, answer("{\"pass\":false,\"reason\":\"not specific\"}"), 7)?
+            let rejected = latest_review(mut d)?
+            assert rejected.phase == "rejected" && rejected.decision == "reject" && rejected.reason == "not specific"
+            assert rejected.ended == 7 && rejected.files[0].status == "skipped"
+            let repair = take(mut d, "model")?
+            assert complete(mut d, repair, proposal("repair", "proof"), 8)?
+            let second = take(mut d, "model")?
+            assert complete(mut d, second, agreed(), 9)?
+            let v = latest_review(mut d)?
+            assert v.seq > first.seq && v.round == 2 && v.reviewer != first.reviewer
+            assert v.phase == "verifying" && v.decision == "pass" && v.ended == 0 && v.files[0].status == "pending"
+            let _ = take(mut d, "tool")?
+        }
+        let d = open("/audit.db", 10)?
+        defer close(move d)
+        assert latest_review(mut d)?.phase == "verifying"
+        let resumed = take(mut d, "tool")?
+        assert complete(mut d, resumed, agent.Result { seal: CHECKED_VERSION }, 11)?
+        let passed = latest_review(mut d)?
+        assert passed.phase == "passed" && passed.ended == 11 && passed.files[0].status == "current"
+        assert passed.files[0].observed == CHECKED_VERSION && passed.files[0].version == CHECKED_VERSION
+        assert load(mut d.db, "s")?.audit.seq == 0
+        let forked = agent.Request { op: "fork", session: "s", branch: "next", id: "fork" }
+        assert request(mut d, forked, 12)?.status == "ok"
+        let list = request(mut d, agent.Request { op: "reviews", session: "s", expected: "r", branch: "main" }, 0)?
+        assert list.reviews.len() == 2 && list.reviews[1].phase == "rejected"
+        assert list.reviews[0].answer.is_empty() && list.reviews[0].proofs.is_empty() && list.reviews[0].files.is_empty()
+        let req = agent.Request { op: "verify_review", session: "s", at: passed.seq }
+        let w = review_work(mut d, req)? ?? agent.Work {}
+        assert w.kind == "inspect" && w.readonly && w.branch == "main" && w.folder == "/demo" && w.root == "1:123"
+        assert w.call is .Some(c) && c.name == "artifact_verify" && c.arguments.contains("report.md")
+        req.offset = 1
+        assert review_work(mut d, req)?.is_none()
+        req.offset = 0
+        req.text = "another-path"
+        assert review_work(mut d, req)?.is_none()
+        req.text = ""
+        req.branch = "next"
+        assert review_work(mut d, req)?.is_none()
+        req.branch = ""
+        req.expected = "different"
+        assert review_work(mut d, req)?.is_none()
+        req.op = "review"
+        assert request(mut d, req, 0)?.status == "missing"
+        req.expected = ""
+        start_session(mut d, "other")?
+        req.session = "other"
+        assert request(mut d, req, 0)?.status == "missing"
+        assert latest_review(mut d)? == passed && claim(mut d, 20)?.is_none()
+    }
+}
+
+test "review cancellation closes evidence once, rejects a wrong member and ignores late completion" {
+    provide { std.sys.MemFs } {
+        let d = open("/stopped-review.db")?
+        defer close(move d)
+        let reviewer = offer_review(mut d, "X-API-Key: synthetic_test_secret")?
+        let parent = load(mut d.db, "s")?
+        let fake = load(mut d.db, reviewer.session)?
+        fake.view.phase = "done"
+        fake.view.review = false
+        let out = Vec.new<agent.Message>()
+        assert !agentcore.deliver(mut parent, fake, agreed().text, 7, mut out)
+        fake.view.review = true
+        fake.owner_run = "foreign"
+        assert !agentcore.deliver(mut parent, fake, agreed().text, 7, mut out)
+        assert request(mut d, stopped_request(), 8)?.status == "ok"
+        let stopped = latest_review(mut d)?
+        assert stopped.phase == "stopped" && stopped.decision == "unavailable" && stopped.ended == 8
+        assert stopped.files[0].status == "skipped" && !std.json.encode(stopped).contains("synthetic_test_secret")
+        assert !complete(mut d, reviewer, agreed(), 9)?
+        assert latest_review(mut d)? == stopped && !show_one(mut d, "s")?.verified
+    }
+}
+
+test "reviewer interruption on restart records an unavailable verdict and version five has no invented records" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/aborted.db")?
+            defer close(move d)
+            let _ = offer_review(mut d)?
+        }
+        {
+            let d = open("/aborted.db", 10)?
+            defer close(move d)
+            let interrupted = latest_review(mut d)?
+            assert interrupted.phase == "interrupted" && interrupted.ended == 10
+            assert interrupted.decision == "unavailable" && interrupted.files[0].status == "skipped"
+            assert claim(mut d, 11)?.is_none()
+            let _ = d.db.exec("DROP TABLE reviews; PRAGMA user_version=5")?
+        }
+        let d = open("/aborted.db", 12)?
+        defer close(move d)
+        assert request(mut d, agent.Request { op: "reviews", session: "s" }, 0)?.reviews.is_empty()
+    }
+}
+
+test "superseding a paused version check closes the pass opinion without confirming it" {
+    provide { std.sys.MemFs } {
+        let d = open("/revised.db")?
+        defer close(move d)
+        let reviewer = offer_review(mut d)?
+        assert complete(mut d, reviewer, agreed(), 7)?
+        assert request(mut d, pause_request(), 8)?.status == "ok"
+        assert latest_review(mut d)?.phase == "verifying"
+        assert request(mut d, signal_request("hold", "revise", "Change scope"), 9)?.status == "ok"
+        let a = latest_review(mut d)?
+        assert a.phase == "stopped" && a.decision == "pass" && a.files[0].status == "skipped"
+        assert a.ended == 9 && !show_one(mut d, "s")?.verified
+        let next = take(mut d, "model")?
+        assert next.session == "s" && !next.review && next.messages[next.messages.len()-1].text == "Change scope"
+    }
+}
+
+test "an in-flight review from a prior schema cannot obtain a pass without the recorded evidence" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/prior.db")?
+            defer close(move d)
+            let reviewer = offer_review(mut d)?
+            assert complete(mut d, reviewer, agreed(), 7)?
+            let _ = d.db.exec("""
+                DROP TABLE reviews;
+                UPDATE sessions SET state=json_remove(state,'$.audit','$.review_round') WHERE sid='s';
+                PRAGMA user_version=5;
+                """)?
+        }
+        let d = open("/prior.db", 9)?
+        defer close(move d)
+        let job = take(mut d, "tool")?
+        assert complete(mut d, job, agent.Result { seal: CHECKED_VERSION }, 10)?
+        let after = show_one(mut d, "s")?
+        assert !after.verified && after.phase == "interrupted"
+        assert request(mut d, agent.Request { op: "reviews", session: "s" }, 0)?.reviews.is_empty()
+    }
+}
+
+test "review pages traverse runs newest first without repeating a record after a new pass" {
+    provide { std.sys.MemFs } {
+        let d = open("/pages.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = request(mut d, agent.Request { op: "goal", id: "set", session: "s", text: "Answer only" }, 2)?
+        let page = agent.Request { op: "reviews", session: "s" }
+        for i in 0..18 {
+            let _ = send(mut d, "s", "turn-$i", "Answer")?
+            let author = take(mut d, "model")?
+            let args = """
+                {"answer":"done","checks":[{"check":"explained","proof":"answer"}]}
+                """
+            let c = agent.Call { id: "candidate", name: "finish_goal", arguments: args }
+            assert complete(mut d, author, agent.Result { usage_known: true, calls: [move c] }, 4)?
+            let reviewer = take(mut d, "model")?
+            assert complete(mut d, reviewer, agreed(), 6)?
+            if i == 16 {
+                let first = request(mut d, page, 0)?
+                assert first.more && first.reviews.len() == 16 && first.next == first.reviews[15].seq
+                assert first.reviews[0].run == "turn-16" && first.reviews[15].run == "turn-1"
+                page.after = first.next
+            }
+        }
+        let last = request(mut d, page, 0)?
+        assert !last.more && last.next == 0 && last.reviews.len() == 1 && last.reviews[0].run == "turn-0"
+        page.after = 0
+        page.expected = "turn-10"
+        let only = request(mut d, page, 0)?
+        assert only.reviews.len() == 1 && only.reviews[0].run == "turn-10" && only.reviews[0].round == 1
+    }
+}

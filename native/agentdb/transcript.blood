@@ -104,6 +104,7 @@ priv fn show(mut db: bsqlite.Database, req: agent.Request)
     for i in 0..n {
         let message = decode<agent.Message>(cell(rows, n - 1 - i, 0)?)?
         message.reasoning = ""
+        if v.review && message.role == "user" { message.text = "独立验收的内部指令已隐藏，请在父会话查看验收记录。" }
         reply.messages.push(move message)
     }
     move reply

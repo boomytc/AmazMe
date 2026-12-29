@@ -1,0 +1,174 @@
+namespace desktop
+
+priv fn audit_stub() -> agent.Review {
+    agent.Review { seq: 91, round: 2, session: "demo", run: "original", branch: "feature", started: 1_765_096_304_000,
+        phase: "rejected", decision: "pass", detail: "复核后发现导出文件已变化。", reason: "已确认导出与测试结果。" }
+}
+
+priv fn audit_full() -> agent.Review {
+    let r = audit_stub()
+    r.goal = "导出并核对列顺序"
+    r.answer = "已保留筛选结果。"
+    r.checks = [agent.Check { check: "导出文件包含筛选后的行。", proof: "result", sources: ["read-3"] },
+        agent.Check { check: "已解释保留筛选结果的方式。", proof: "answer" }]
+    r.proofs = [agent.Evidence { id: "read-3", tool: "read", excerpt: "订单号,金额\nA-1,120\nA-2,180", seq: 87, files: [0] }]
+    r.files = [agent.FileCheck { path: "输出/结果.csv", version: std.text.repeat("a", 64),
+        observed: std.text.repeat("b",64), status: "changed" }]
+    r
+}
+
+priv fn audited_state() -> State {
+    let s = seeded_chat(agent.Session { id: "demo", branch: "main", folder: "/demo", goal: "导出并核对列顺序",
+        phase: "done", run: "new", rejections: 1, verified: true, evidence: ["other"] })
+    act(mut s, .Typed { value: "不发送的草稿" })
+    act(mut s, chat(.Panel { name: "details" }))
+    s
+}
+
+priv fn open_audit(mut s: State) {
+    act(mut s, evidence(.Open))
+    inspected_reply(mut s, agent.Reply { status: "ok", reviews: [audit_stub()] })
+    let ticket = s.conversation.audit.ticket
+    act(mut s, evidence(.Read { index: 0, ticket }))
+    inspected_reply(mut s, agent.Reply { status: "ok", reviews: [audit_full()], seq: 91 })
+}
+
+test "review history connects the actual check, tool receipt and recorded file without changing branches" {
+    let s = audited_state()
+    let original = std.json.encode(s.book)
+    let scene = ui.Scene.open<Msg>(2048, 1120.0, 850.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let body = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("details:demo").child("goal-title").child("reviews"))
+    assert showing_evidence(s) && !can_post(s)
+    let .Some(list) = chat_request(s, 0) else { assert false; return }
+    assert list.op == "reviews" && list.session == "demo" && list.branch.is_empty() && list.id.is_empty()
+    inspected_reply(mut s, agent.Reply { status: "ok", reviews: [audit_stub()] })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(body.child("composer")).is_none()
+    click(mut scene, mut s, body.child("reviews:0").child("review:91"))
+    assert chat_request(s, 0) is .Some(q) && q.op == "review" && q.at == 91 && q.id.is_empty()
+    inspected_reply(mut s, agent.Reply { status: "ok", reviews: [audit_full()], seq: 91 })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.audit.detail is .Some(r) && r.decision == "pass" && r.phase == "rejected"
+    assert verdict("rejected") == "已退回" && reviewer_opinion("pass") == "建议通过"
+    click(mut scene, mut s, body.child("checks:91").child("check:0").child("source:0"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.audit.page is .Receipt { index: 0 }
+    click(mut scene, mut s, body.child("receipt:91:0").child("file:0"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.audit.page is .File { index: 0 } && s.conversation.audit.pending.is_none()
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    click(mut scene, mut s, body.child("verify-file").child("verify"))
+    let .Some(check) = chat_request(s, 0) else { assert false; return }
+    assert check.op == "verify_review" && check.at == 91 && check.offset == 0 && check.session == "demo"
+    assert check.text.is_empty() && check.id.is_empty() && check.folder.is_empty()
+    inspected_reply(mut s, agent.Reply { status: "ok", seq: 91, verification: "current", current_version: std.text.repeat("a",64) })
+    assert s.conversation.audit.observations.len() == 1 && s.conversation.audit.observations[0].status == "current"
+    assert s.conversation.audit.detail is .Some(r) && r.phase == "rejected" && r.files[0].status == "changed"
+    assert s.conversation.view is .Some(c) && c.verified && c.branch == "main" && c.rejections == 1
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Escape })
+    assert s.conversation.audit.page is .Receipt { index: 0 }
+    act(mut s, evidence(.Back))
+    assert s.conversation.audit.page is .Checks
+    act(mut s, evidence(.Back))
+    assert s.conversation.audit.selected == 0 && s.conversation.audit.records.len() == 1
+    act(mut s, evidence(.Back))
+    assert s.conversation.panel == "details" && original == std.json.encode(s.book)
+}
+
+test "verification in flight cannot survive manual back, a stale index, a different review or an offline reply" {
+    let s = audited_state()
+    open_audit(mut s)
+    let start = s.conversation.audit.ticket
+    act(mut s, evidence(.Show { page: .File { index: 0 }, ticket: start }))
+    let first = s.conversation.audit.ticket
+    act(mut s, evidence(.Verify { index: 1, ticket: first }))
+    act(mut s, evidence(.Verify { index: 0, ticket: start }))
+    assert s.conversation.audit.pending.is_none()
+    act(mut s, evidence(.Verify { index: 0, ticket: first }))
+    let .Some(q) = chat_request(s, 0) else { assert false; return }
+    let ticket = s.revision
+    act(mut s, evidence(.Back))
+    chat_received(mut s, q, ticket, agent.Reply { status: "ok", verification: "current", seq: 91 }, 1)
+    assert s.conversation.audit.observations.is_empty()
+    let rev = s.conversation.audit.ticket
+    act(mut s, evidence(.Show { page: .File { index: 0 }, ticket: rev }))
+    let next = s.conversation.audit.ticket
+    act(mut s, evidence(.Verify { index: 0, ticket: next }))
+    inspected_reply(mut s, agent.Reply { status: "ok", verification: "current", seq: 92 })
+    assert !s.conversation.audit.error.is_empty() && s.conversation.audit.observations.is_empty()
+    let n = s.conversation.audit.ticket
+    act(mut s, evidence(.Verify { index: 0, ticket: n }))
+    inspected_reply(mut s, agent.Reply { status: "offline" })
+    assert !s.online && s.conversation.audit.pending.is_none()
+    assert !(chat_request(s, 9_000_000_000) is .Some(r) && r.op == "verify_review")
+    assert s.conversation.audit.detail is .Some(r) && r.files[0].status == "changed"
+}
+
+test "review pages validate the source and the cursor, empty history makes no verdict" {
+    let s = audited_state()
+    act(mut s, evidence(.Open))
+    inspected_reply(mut s, agent.Reply { status: "ok", reviews: [audit_stub()], next: 90, more: true })
+    act(mut s, evidence(.Earlier))
+    assert chat_request(s, 0) is .Some(q) && q.op == "reviews" && q.after == 90
+    inspected_reply(mut s, agent.Reply { status: "ok", next: 90, more: true })
+    assert !s.conversation.audit.error.is_empty() && s.conversation.audit.records.is_empty()
+    act(mut s, evidence(.Later))
+    inspected_reply(mut s, agent.Reply { status: "ok", reviews: [audit_stub()] })
+    let ticket = s.conversation.audit.ticket
+    act(mut s, evidence(.Read { index: 0, ticket }))
+    let mismatch = agent.Review { run: "wrong", ..audit_full() }
+    inspected_reply(mut s, agent.Reply { status: "ok", seq: 91, reviews: [move mismatch] })
+    assert s.conversation.audit.detail.is_none() && !s.conversation.audit.error.is_empty()
+    act(mut s, evidence(.Back))
+    act(mut s, evidence(.Refresh))
+    inspected_reply(mut s, agent.Reply { status: "ok" })
+    assert s.conversation.audit.records.is_empty() && s.conversation.audit.detail.is_none()
+    assert verdict("verifying") != verdict("passed") && verdict("reviewing") != verdict("passed") && verdict("") != verdict("passed")
+}
+
+test "compact acceptance tabs and disk controls stay within the available width" {
+    for width in [600.0f32, 823.0f32, 824.0f32, 1120.0f32] {
+        let s = audited_state()
+        open_audit(mut s)
+        s.book.dark = width >= 824.0
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let tabs = body.child("review-tabs")
+        let first = box(scene, tabs.child("checks"))
+        let last = box(scene, tabs.child("answer"))
+        assert aligned(first.y, last.y) && last.x + last.w <= width - body_padding(width)
+        click(mut scene, mut s, tabs.child("files"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, body.child("files:91").child("file:0"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let verify = box(scene, body.child("verify-file").child("verify"))
+        assert aligned(verify.x + verify.w, width - body_padding(width)) && verify.y + verify.h <= 520.0
+        assert s.conversation.audit.pending.is_none() && s.note.doc.text() == "不发送的草稿"
+    }
+}
+
+test "a version response delivered offscreen does not trigger a disk read on return" {
+    let s = audited_state()
+    open_audit(mut s)
+    go_to_evidence(mut s, .File { index: 0 })
+    inspect_version(mut s, 0)
+    let .Some(req) = chat_request(s, 0) else { assert false; return }
+    let revision = s.revision
+    s.conversation.panel = "branches"
+    chat_received(mut s, req, revision, agent.Reply { status: "ok", seq: 91, verification: "current" }, 1)
+    s.conversation.panel = "acceptance"
+    assert s.conversation.audit.observations.is_empty() && s.conversation.audit.pending.is_none()
+    assert !(chat_request(s, 1) is .Some(q) && q.op == "verify_review")
+}

@@ -1,0 +1,23 @@
+namespace service
+
+test "manual review verification exposes only the selected identifier and a validated digest" {
+    let version = std.text.repeat("a", 64)
+    let c = agent.Change { id: 44, session: "s", path: "report.md", version: version.clone() }
+    let w = agent.Work {
+        run: "verify_artifact", kind: "inspect", readonly: true
+        call: .Some(agent.Call { id: "inspect", name: "artifact_verify", arguments: std.json.encode(c) })
+    }
+    let req = agent.Request { op: "verify_review", session: "s", at: 44 }
+    let output = agent.Reply {
+        status: "ok", verification: "changed", current_version: version.clone()
+        content: "private content", message: "private data", entries: [agent.Inspection { text: "private bytes" }]
+    }
+    let verified = verification_reply(req, w, .Some(output.clone()), false)
+    assert verified.seq == 44 && verified.verification == "current" && verified.current_version == version
+    assert verified.changes.is_empty() && !std.json.encode(verified).contains("private")
+    output.current_version = "invalid"
+    let bad = verification_reply(req, w, .Some(output.clone()), false)
+    assert bad.verification == "error" && bad.current_version.is_empty()
+    let denied = verification_reply(req, w, .Some(move output), true)
+    assert denied.verification == "denied" && denied.seq == 44 && denied.current_version.is_empty()
+}

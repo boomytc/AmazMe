@@ -1,0 +1,70 @@
+namespace agentcore
+
+// A pending review exists in the continuation only while the reviewer or
+// one of the subsequent version checks is still outstanding. Its terminal
+// projection is written beside the transcript in the same transaction.
+pub fn reviewing(a: agent.Review) -> bool {
+    a.seq != 0 && (a.phase == "reviewing" || a.phase == "verifying")
+}
+
+priv fn file_index(mut a: agent.Review, file: FileVersion) -> u64 {
+    for i in 0..a.files.len() {
+        let f = a.files[i]
+        if f.path == file.path && f.version == file.version { return i }
+    }
+    a.files.push(agent.FileCheck { path: file.path.clone(), version: file.version.clone() })
+    a.files.len()-1
+}
+
+// Only validated source IDs from the current run enter the public record.
+// Never copy the reviewer prompt, raw call arguments or pending grants.
+priv fn capture(mut s: State, proposal: Candidate, selected: Vec<Proof>) {
+    let a = agent.Review {
+        session: s.view.id.clone(), branch: s.view.branch.clone(), run: s.view.run.clone()
+        seq: s.view.seq, started: s.view.updated, phase: "reviewing", goal: s.view.goal.clone()
+        answer: proposal.answer.clone(), checks: proposal.checks.clone(), detail: "等待独立验收。"
+    }
+    for p in selected {
+        let item = agent.Evidence { id: p.id.clone(), tool: p.tool.clone(), seq: p.seq, excerpt: p.excerpt.clone() }
+        for f in p.files {
+            let index = file_index(mut a, f)
+            item.files.push(index)
+        }
+        a.proofs.push(move item)
+    }
+    s.audit = move a
+}
+
+priv fn close_review(mut s: State, phase: str, detail: str) {
+    if !reviewing(s.audit) { return }
+    if s.audit.reviewer.is_empty() {
+        // A proposed review which never obtained a budget has not started.
+        s.audit = agent.Review {}
+        return
+    }
+    s.audit.phase = phase.clone()
+    s.audit.detail = clip(detail, 2048)
+    if s.audit.decision == "pending" { s.audit.decision = "unavailable" }
+    for file in mut s.audit.files {
+        if file.status == "pending" { file.status = "skipped" }
+    }
+}
+
+priv fn file_checked(mut s: State, r: agent.Result) -> bool {
+    let i = s.verify_index
+    if s.audit.phase != "verifying" || i >= s.audit.files.len() { return false }
+    let expected = s.verify_files[i]
+    if s.audit.files[i].path != expected.path || s.audit.files[i].version != expected.version { return false }
+    if r.failed || !fingerprint(r.seal) {
+        s.audit.files[i].status = "error"
+        return false
+    }
+    s.audit.files[i].observed = r.seal.clone()
+    if r.seal != expected.version {
+        s.audit.files[i].status = "changed"
+        return false
+    }
+    s.audit.files[i].status = "current"
+    s.audit.detail = "已复查 ${i+1} / ${s.audit.files.len()} 个文件版本。"
+    true
+}

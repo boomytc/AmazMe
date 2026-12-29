@@ -47,9 +47,15 @@ priv fn verification_read(s: State) -> agent.Call {
 }
 
 priv fn verify_result(mut s: State, r: agent.Result, mut out: Vec<agent.Message>) {
+    if !reviewing(s.audit) {
+        settle_review(mut s, false, false, "旧版验收没有完整记录，请重新核查。", mut out)
+        return
+    }
     let proof = s.verify_files[s.verify_index]
-    if r.failed || r.seal != proof.version || !s.steer.is_empty() || !s.follow.is_empty() {
-        let message = "The evidence changed or could not be confirmed: ${proof.path}. Read again and resubmit."
+    let updated = !s.steer.is_empty() || !s.follow.is_empty()
+    if !file_checked(mut s, r) || updated {
+        let message = if updated { "User instructions changed while verifying. Check the new request." }
+            else { "The evidence changed or could not be confirmed: ${proof.path}. Read again and resubmit." }
         invalidate(mut s)
         settle_review(mut s, false, true, message, mut out)
         return

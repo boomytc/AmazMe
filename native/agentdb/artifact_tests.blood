@@ -123,7 +123,7 @@ test "v4 migration backfills a bounded index across batches without losing histo
             let d = open("/prior.db")?
             defer close(move d)
             start_session(mut d, "s")?
-            let _ = d.db.exec("DROP TABLE artifacts; PRAGMA user_version=4")?
+            let _ = d.db.exec("DROP TABLE reviews; DROP TABLE artifacts; PRAGMA user_version=4")?
             for i in 1..67 {
                 let path = if i == 66 { "./1.txt" } else { "$i.txt" }
                 let data = agent.Snapshot { path: path.clone(), previous: "new", after: "v$i" }
