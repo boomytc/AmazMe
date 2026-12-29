@@ -8,56 +8,137 @@ priv struct Part {
     code: bool = false
     heading: bool = false
     muted: bool = false
+    list_id: u64 = 0
+    marker: str = ""
+    table: Option<MarkdownGrid> = .None
+}
+
+@derive(Copy)
+priv struct MarkdownList {
+    start: u64
+    end: u64
+    depth: u64
+    ordered: bool
+    first: u64
+    gutter: f32 = 22.0
 }
 
 priv struct Document {
     source: str = ""
     parts: Vec<Part> = []
+    lists: Vec<MarkdownList> = []
+    token: str = ""
 }
 
-priv fn inline_text(bytes: [u8], mut parser: md.Inlines) -> str {
-    let value = ""
-    let target = ""
-    parser.parse(bytes) { piece =>
-        match piece {
-            .Text { text } | .Code { text } | .Html { text } | .Autolink { text, .. } => value.push(std.text.from_utf8_lossy(text))
-            .Break { .. } => value.push("\n")
-            .Link { dest, safe, .. } => if safe { target = std.text.from_utf8_lossy(dest) }
-            .EndLink => if !target.is_empty() { value.push(" ($target)"); target = "" }
-            _ => {}
-        }
+priv struct InlineLabel {
+    value: str = ""
+    target: str = ""
+}
+
+priv fn collect_inline(mut out: InlineLabel, piece: md.Inline) {
+    match piece {
+        .Text { text } | .Code { text } | .Html { text } | .Autolink { text, .. } => out.value.push(std.text.from_utf8_lossy(text))
+        .Break { .. } => out.value.push("\n")
+        .Link { dest, safe, .. } => if safe { out.target = std.text.from_utf8_lossy(dest) }
+        .EndLink => if !out.target.is_empty() { out.value.push(" (${out.target})"); out.target = "" }
+        _ => {}
     }
-    value
+}
+
+priv fn inline_text(bytes: [u8], mut parser: md.Inlines, cell: bool = false) -> str {
+    let out = InlineLabel {}
+    if cell {
+        parser.parse_cell(bytes) { piece => collect_inline(mut out, piece) }
+    } else {
+        parser.parse(bytes) { piece => collect_inline(mut out, piece) }
+    }
+    out.value
+}
+
+// md reports the content endpoint before the final line terminator.
+priv fn copied_end(source: str, end: u64) -> u64 {
+    if end <= source.len() && source.len()-end <= 2 && source.is_char_boundary(end) {
+        let rest = source[end..source.len()]
+        if rest == "\n" || rest == "\r\n" || rest == "\r" { return source.len() }
+    }
+    end
+}
+
+priv fn raw_block(value: str, span: md.Span, text: [u8]) -> str {
+    if span.start < span.end && span.end <= value.len() &&
+        value.is_char_boundary(span.start) && value.is_char_boundary(span.end) {
+        return value[span.start..copied_end(value, span.end)].clone()
+    }
+    std.text.from_utf8_lossy(text)
 }
 
 priv fn document(source: str) -> Document {
     let doc = Document { source: source.clone() }
-    let prefix = ""
-    let quote = false
+    let marker = ""
+    let lists = Vec.new<u64>()
+    let quotes = 0u64
+    let interactive = false
     md.parse_events(source, .Gfm) { batch, mut inlines =>
-        for block in batch.events {
+        for i in 0..batch.events.len {
+            let block = batch.events[i]
             match block {
-                .Heading { text, .. } => doc.parts.push(Part { body: inline_text(text.slice(batch.text), mut inlines), heading: true })
-                .Item { task, .. } => prefix = match task {
-                    .Checked => "☑  "
-                    .Unchecked => "☐  "
-                    _ => "•  "
+                .Item { kind, position, task } => {
+                    let range = batch.sources[i]
+                    if position is .First { .. } || lists.is_empty() {
+                        doc.lists.push(MarkdownList {
+                            start: range.start, end: range.end, depth: lists.len(), first: doc.parts.len(),
+                            ordered: kind is .Ordered { .. }
+                        })
+                        lists.push(doc.lists.len())
+                    }
+                    let at = lists[lists.len()-1]-1
+                    doc.lists[at].end = copied_end(source, range.end)
+                    let check = match task {
+                        .Checked => "☑"
+                        .Unchecked => "☐"
+                        _ => ""
+                    }
+                    marker = if kind is .Ordered { start } {
+                        interactive = true
+                        if check.is_empty() { "$start." } else { "$start. $check" }
+                    } else if !check.is_empty() { check.clone() } else { "•" }
+                    let n = ui.tokens.str_width_with(marker, .Unicode).to_f32()
+                    doc.lists[at].gutter = std.f32.max(doc.lists[at].gutter, 9.0*n + 3.0)
                 }
-                .Quote { .. } => quote = true
-                .EndQuote { .. } => quote = false
-                .Para { text, .. } => {
-                    let body = inline_text(text.slice(batch.text), mut inlines)
-                    doc.parts.push(Part { body: "$prefix$body", muted: quote })
-                    prefix = ""
+                .EndList { count, .. } => {
+                    lists.truncate(lists.len().saturating_sub(count))
+                    marker = ""
                 }
-                .Code { text, info } => doc.parts.push(Part { body: std.text.from_utf8_lossy(text.slice(batch.text)),
-                    language: std.text.from_utf8_lossy(info.slice(batch.text)), code: true })
-                .Raw { text } | .Table { text, .. } => doc.parts.push(Part { body: std.text.from_utf8_lossy(text.slice(batch.text)), code: true })
+                .EndItem => marker = ""
+                .Quote { count } => quotes += count
+                .EndQuote { count } => quotes = quotes.saturating_sub(count)
+                .Para { text, .. } | .Heading { text, .. } => {
+                    let label = inline_text(text.slice(batch.text), mut inlines)
+                    let list_id = if lists.is_empty() { 0u64 } else { lists[lists.len()-1] }
+                    let body = if marker.is_empty() { label.clone() } else { "$marker  $label" }
+                    doc.parts.push(Part {
+                        body, list_id, marker: marker.clone(), muted: quotes > 0, heading: block is .Heading { .. }
+                    })
+                    marker = ""
+                }
+                .Table { text, layout } => {
+                    interactive = true
+                    let raw = raw_block(source, batch.sources[i], text.slice(batch.text))
+                    let grid = grid_data(text.slice(batch.text), batch.columns, layout, mut inlines)
+                    doc.parts.push(Part { body: move raw, table: .Some(move grid) })
+                    marker = ""
+                }
+                .Code { text, info } => {
+                    doc.parts.push(Part { body: std.text.from_utf8_lossy(text.slice(batch.text)),
+                        language: std.text.from_utf8_lossy(info.slice(batch.text)), code: true })
+                    marker = ""
+                }
+                .Raw { text } => doc.parts.push(Part { body: std.text.from_utf8_lossy(text.slice(batch.text)), code: true })
                 .Rule => doc.parts.push(Part { body: "────────", muted: true })
-                _ => {}
             }
         }
     }
+    if interactive { doc.token = std.enc.hex_32(std.crypto.sha256(source)) }
     if doc.parts.is_empty() && !source.is_empty() { doc.parts.push(Part { body: source.clone() }) }
     doc
 }

@@ -3,6 +3,8 @@ namespace desktop
 /// Each row has a known height. Scrolling realizes only the visible window,
 /// while copy actions retain the original, unwrapped message or code.
 priv struct Segment {
+    cells: Vec<CellRun> = []
+    gutter: f32 = 0.0
     kind: str
     label: str = ""
     key: str = ""
@@ -53,16 +55,17 @@ priv fn code_rows(mut feed: Transcript, text: str, name: str, width: f32) {
     gap(mut feed, 6.0)
 }
 
-priv fn append_markdown(mut feed: Transcript, doc: Document, width: f32) {
-    let first = true
-    for part in doc.parts {
-        if !first { gap(mut feed, 6.0) }
-        if part.code { code_rows(mut feed, part.body, part.language, width) }
+priv fn append_markdown(mut feed: Transcript, doc: Document, width: f32, live: bool = false) {
+    for i in 0..doc.parts.len() {
+        let part = doc.parts[i]
+        if i > 0 { gap(mut feed, if part.list_id != 0 && doc.parts[i-1].list_id != 0 { 3.0 } else { 6.0 }) }
+        if part.table is .Some(table) { table_rows(mut feed, part, table, doc, i, width, live) }
+        else if part.list_id > 0 { list_rows(mut feed, doc, i, width) }
+        else if part.code { code_rows(mut feed, part.body, part.language, width) }
         else {
             let kind = if part.heading { "heading" } else if part.muted { "quote" } else { "body" }
             plain_rows(mut feed, part.body, width, kind)
         }
-        first = false
     }
 }
 
@@ -88,6 +91,7 @@ priv fn page_text(text: str, at: u64) -> str {
 /// Resolve a copy only when requested. Collapsed receipts never duplicate
 /// their payload into each frame, and expanding parses at most one page.
 priv fn copy_tool(mut s: State, key: str) {
+    if key.starts_with("md:") { copy_markdown(mut s, key); return }
     for m in s.conversation.messages {
         if key == "result:${m.seq}" { s.copy = m.text.clone(); return }
         for p in m.calls {
@@ -149,7 +153,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         if !c.context_note.is_empty() { plain_rows(mut feed, c.context_note, available, "warning"); gap(mut feed, 6.0) }
         if !chat.preview.source.is_empty() && agent.active(c) && !agent.is_paused(c) {
             segment(mut feed, Segment { kind: "author", label: "AmazMe   ·   正在回复", height: 34.0 })
-            append_markdown(mut feed, chat.preview, available)
+            append_markdown(mut feed, chat.preview, available, true)
         }
         if !c.detail.is_empty() && (c.phase == "failed" || c.phase == "limited" || c.phase == "unknown" || c.phase == "interrupted" || c.phase == "stopped") {
             gap(mut feed, 8.0)
@@ -163,6 +167,9 @@ priv fn rebuild_feed(mut s: State, width: f32) {
 priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32) {
     let key = "row:$index"
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
+    if !row.cells.is_empty() { render_cells(mut v, key, row, t); return }
+    if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t); return }
+    if row.kind == "grid-title" || row.kind == "grid-raw" { render_table_bar(mut v, key, row, t); return }
     let code = row.kind == "code" || row.kind == "source" || row.kind == "payload"
     let user = row.kind == "request" || row.kind == "user"
     let background = if user { t.accent_soft } else if code { t.page } else { t.panel }

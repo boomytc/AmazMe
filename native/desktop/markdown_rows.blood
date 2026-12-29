@@ -1,0 +1,234 @@
+namespace desktop
+
+priv const TABLE_GAP: f32 = 16.0
+priv const TABLE_MIN: f32 = 70.0
+
+priv struct CellRun {
+    width: f32
+    label: str
+    align: ui.TextAlign = .Left
+    strong: bool = false
+}
+
+// Unicode width counts Han characters as two cells. Use a tighter
+// estimate for CJK text, and reserve extra space for wide Latin capitals.
+priv fn reading_unit(text: str) -> f32 {
+    let unit = 7.4f32
+    for byte in std.bytes.of_str(text) {
+        if byte > 127 || byte <= 32 { continue }
+        if byte == 'W' || byte == 'M' || byte == '@' || byte == '%' { return 13.8 }
+        if byte >= 'A' && byte <= 'Z' { unit = std.f32.max(unit, 10.8) }
+        else if byte == 'm' || byte == 'w' { unit = std.f32.max(unit, 11.2) }
+        else { unit = std.f32.max(unit, 8.8) }
+    }
+    unit
+}
+
+priv fn reading_line(text: str, columns: u64, mut at: u64) -> str {
+    let span = ui.tokens.next_wrapped_line(text, columns, mut at)
+    let end = span.end
+    if at == end && end < text.len() && end > span.start && text.byte(at) >= 128 {
+        let next = text[at..text.len()]
+        if next.starts_with("，") || next.starts_with("。") || next.starts_with("、") ||
+            next.starts_with("？") || next.starts_with("！") || next.starts_with("：") ||
+            next.starts_with("；") || next.starts_with("）") || next.starts_with("》") ||
+            next.starts_with("」") || next.starts_with("”") || next.starts_with("】") {
+            let prior = step(text, at, false, .Grapheme)
+            if prior > span.start && prior < at { end = prior; at = prior }
+        }
+    }
+    text[span.start..end].clone()
+}
+
+priv fn table_widths(table: MarkdownGrid, inner: f32) -> Vec<f32> {
+    let count = table.align.len()
+    if count == 1 { return [inner] }
+    let available = inner - TABLE_GAP * (count - 1).to_f32()
+    if available < TABLE_MIN * count.to_f32() { return [] }
+    // Give every column a readable minimum. Distribute the rest by the
+    // observed text width, capping the influence of an unbroken long URL.
+    let widths = Vec.filled(count, 1.0f32)
+    for i in 0..table.values.len() {
+        let cols = ui.tokens.str_width_with(table.values[i], .Unicode)
+        let extra = std.f32.max(1.0, std.num.min(cols, 32).to_f32() * 9.0 - TABLE_MIN)
+        let column = i % count
+        widths[column] = std.f32.max(widths[column], extra)
+    }
+    let desired = 0.0f32
+    for extra in widths { desired += extra }
+    let spare = available - TABLE_MIN * count.to_f32()
+    let bonus = std.f32.max(0.0, spare - desired) / count.to_f32()
+    for i in 0..count {
+        widths[i] = (TABLE_MIN + bonus + widths[i]*std.f32.min(1.0, spare/desired)).floor()
+    }
+    move widths
+}
+
+priv fn cell_alignment(align: md.Align) -> ui.TextAlign {
+    match align {
+        .Center => .Center
+        .Right => .Right
+        _ => .Left
+    }
+}
+
+// Wrap a single logical record into independently virtualized lines. All
+// cells stay on the same baseline, even when a neighboring cell has wrapped.
+priv fn table_lines(mut feed: Transcript, fields: [CellRun], header: bool, odd: bool, mut budget: u64) -> bool {
+    let offsets = Vec.filled(fields.len, 0u64)
+    let columns = Vec.new<u64>()
+    for field in fields {
+        let per = reading_unit(field.label)
+        columns.push(std.f32.max(2.0, (field.width - 2.0) / per).to_u64())
+    }
+    let start = true
+    loop {
+        if fields.len > budget { return false }
+        budget -= fields.len
+        let cells = Vec.new<CellRun>()
+        let more = false
+        for i in 0..fields.len {
+            let field = fields[i]
+            let value = reading_line(field.label, columns[i], mut offsets[i])
+            cells.push(CellRun { label: move value, align: field.align, width: field.width, strong: field.strong })
+            if offsets[i] <= field.label.len() { more = true }
+        }
+        let kind = if header { "grid-head" } else if odd { "grid-odd" } else { "grid-even" }
+        let height = if start && !more { 30.0f32 } else { 23.0f32 }
+        segment(mut feed, Segment { kind, cells: move cells, height })
+        start = false
+        if !more { return true }
+    }
+}
+
+priv fn table_body(mut feed: Transcript, table: MarkdownGrid, width: f32) -> bool {
+    let inner = width - 2.0 * MESSAGE_INSET - 2.0
+    if inner < 146.0 || table.align.is_empty() { return false }
+    let count = table.align.len()
+    let widths = table_widths(table, inner)
+    let rows = table.values.len()/count
+    let budget = 3072u64
+    if widths.is_empty() {
+        // Reflow wide tables as label/value pairs, repeating headers on
+        // every record so a small viewport never loses the column meaning.
+        let left = std.f32.min(150.0, (inner * 0.36).floor())
+        let right = inner - left - TABLE_GAP
+        for r in 1..std.num.max(rows, 2u64) {
+            for c in 0..count {
+                let tag = if table.values[c].is_empty() { "第 ${c+1} 列" } else { table.values[c].clone() }
+                let data = if rows == 1 { "" } else { table.values[r*count+c].clone() }
+                let pair: Vec<CellRun> = [
+                    CellRun { width: left, label: move tag, strong: true }
+                    CellRun { width: right, label: move data, align: cell_alignment(table.align[c]) }
+                ]
+                if !table_lines(mut feed, pair.view_of(), false, r%2 == 1, mut budget) { return false }
+            }
+            if r+1 < rows { gap(mut feed, 4.0) }
+        }
+        return true
+    }
+    for r in 0..rows {
+        let fields = Vec.new<CellRun>()
+        for c in 0..count {
+            fields.push(CellRun {
+                label: table.values[r*count+c].clone(), align: cell_alignment(table.align[c]),
+                width: widths[c], strong: r == 0
+            })
+        }
+        if !table_lines(mut feed, fields.view_of(), r == 0, r%2 == 0, mut budget) { return false }
+    }
+    true
+}
+
+priv fn table_rows(mut feed: Transcript, part: Part, table: MarkdownGrid, doc: Document, i: u64, width: f32, live: bool) {
+    let before = feed.rows.len()
+    let y = feed.total
+    let label = if table.align.is_empty() { "" } else {
+        let count = table.align.len()
+        "${table.values.len()/count - 1} 行 · $count 列"
+    }
+    segment(mut feed, Segment { kind: "grid-title", key: doc.token.clone(), seq: i, label: move label, height: 34.0 })
+    if (live && table.overflow) || !table_body(mut feed, table, width) {
+        feed.rows.truncate(before)
+        feed.heights.truncate(before)
+        feed.total = y
+        let title = if live { "表格原文" } else { "表格 · 原文显示" }
+        segment(mut feed, Segment { kind: "grid-raw", key: doc.token.clone(), seq: i, label: title.clone(), height: 34.0 })
+        plain_rows(mut feed, part.body.replace("\t", "    "), width, "code")
+    }
+}
+
+priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32) {
+    let part = doc.parts[i]
+    let index = part.list_id - 1
+    let group = doc.lists[index]
+    let indent = std.f32.min(4.0, group.depth.to_f32()) * 18.0
+    let gutter = group.gutter + indent
+    let start = if part.marker.is_empty() { 0u64 } else { part.marker.len()+2 }
+    let value = part.body[start..part.body.len()]
+    let unit = reading_unit(value)
+    let at = 0u64
+    loop {
+        let first = at == 0
+        let copy = group.ordered && i == group.first && first
+        let available = width - 2.0 * MESSAGE_INSET - gutter - 10.0 - (if copy { 100.0f32 } else { 0.0f32 })
+        let columns = std.f32.max(2.0, available/unit).to_u64()
+        let text = reading_line(value, columns, mut at)
+        segment(mut feed, Segment {
+            kind: if part.muted { "list-quote" } else { "list" },
+            label: move text, raw: if first { part.marker.clone() } else { "" },
+            key: if copy { doc.token.clone() } else { "" }, seq: index, gutter, height: if copy { 28.0 } else { 23.0 }
+        })
+        if at >= value.len() { break }
+    }
+}
+
+priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
+    let paper = if row.kind == "grid-head" { t.accent_soft } else if row.kind == "grid-odd" { t.page } else { t.panel }
+    v.row(key, ui.Box {
+        h: .Fixed { pt: row.height }, gap: TABLE_GAP, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0),
+        style: v.style(ui.Style { bg: .Some(bloodlineui.color(paper)) })
+    }) { mut v =>
+        for i in 0..row.cells.len() {
+            let field = row.cells[i]
+            let font = ui.Font { size_pt: 13.5, face: if field.strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+            let style = v.style(ui.Style { font, text_trim: .Cap, text_align: .Some(field.align),
+                color: .Some(bloodlineui.color(if field.strong { t.accent } else { t.text })) })
+            v.text_box("cell:$i", field.label, .Fixed { pt: field.width }, .Hug, style)
+        }
+    }
+}
+
+priv fn render_table_bar(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
+    v.row(key, ui.Box {
+        h: .Fixed { pt: row.height }, gap: 4.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
+    }) { mut v =>
+        line(mut v, "count", row.label, t.muted, 13.0, false)
+        let action = bloodlineui.Action { kind: .Ghost, height: 28.0 }
+        if row.kind == "grid-title" {
+            bloodlineui.action(mut v, "tsv", "复制 TSV", t, action,
+                chat(.CopyTool { key: "md:tsv:${row.seq}:${row.key}" }))
+            v.describe_click_label("复制表格为制表符分隔文本")
+        }
+        bloodlineui.action(mut v, "copy", "复制表格", t, action,
+            chat(.CopyTool { key: "md:table:${row.seq}:${row.key}" }))
+        v.describe_click_label("复制表格 Markdown 原文")
+    }
+}
+
+priv fn render_marker(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
+    v.row(key, ui.Box {
+        h: .Fixed { pt: row.height }, gap: 6.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
+    }) { mut v =>
+        v.text_box("marker", row.raw, .Fixed { pt: row.gutter }, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }, text_align: .Some(.Right),
+            text_trim: .Cap, color: .Some(bloodlineui.color(t.accent))
+        }))
+        line(mut v, "text", row.label, if row.kind == "list-quote" { t.muted } else { t.text }, 14.0, false)
+        if !row.key.is_empty() {
+            bloodlineui.action(mut v, "copy", "复制列表", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                chat(.CopyTool { key: "md:list:${row.seq}:${row.key}" }))
+            v.describe_click_label("复制有序列表 Markdown 原文")
+        }
+    }
+}

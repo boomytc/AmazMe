@@ -1,0 +1,104 @@
+namespace desktop
+
+// Keep shape and raw Markdown separate. A malformed or unusually large
+// table stays copyable, and never allocates a padded matrix of empty rows.
+priv const GRID_BYTES: u64 = 32_768
+priv const GRID_CELLS: u64 = 1024
+
+priv struct MarkdownGrid {
+    align: Vec<md.Align> = []
+    values: Vec<str> = []
+    overflow: bool = false
+}
+
+priv fn grid_data(text: [u8], columns: [md.TableColumn], layout: md.TableLayout, mut parser: md.Inlines) -> MarkdownGrid {
+    if layout.start >= layout.end || layout.end > columns.len || layout.body > text.len ||
+        layout.end - layout.start > 20 || text.len > GRID_BYTES { return MarkdownGrid {} }
+    let grid = MarkdownGrid {}
+    let bytes = 0u64
+    for col in columns[layout.start..layout.end] {
+        let header = inline_text(col.cell.slice(text), mut parser, true).replace("\t", " ")
+        bytes += header.len()
+        if bytes > GRID_BYTES * 2 { return MarkdownGrid {} }
+        grid.align.push(col.align)
+        grid.values.push(move header)
+    }
+    let count = grid.align.len()
+    let cursor = layout.body
+    let spans = Vec.new<md.Span>()
+    while cursor < text.len {
+        let end = std.bytes.find_byte(text, cursor, text.len, 10u8)
+        if end > cursor {
+            if grid.values.len() + count > GRID_CELLS || grid.values.len() / count > 192 { return MarkdownGrid {} }
+            let row = text[cursor..end]
+            md.split_table_row(row, mut spans)
+            if spans.len() > count { grid.overflow = true }
+            for i in 0..count {
+                let value = if i >= spans.len() { "" } else { inline_text(spans[i].slice(row), mut parser, true).replace("\t", " ") }
+                bytes += value.len()
+                if bytes > GRID_BYTES * 2 { return MarkdownGrid {} }
+                grid.values.push(move value)
+            }
+        }
+        cursor = end + 1
+    }
+    move grid
+}
+
+priv fn spreadsheet_formula(value: str) -> bool {
+    if value.starts_with("=") || value.starts_with("@") { return true }
+    if (!value.starts_with("+") && !value.starts_with("-")) || value.len() < 2 { return false }
+    // Keep signed numbers numeric. Expressions and commands remain text.
+    let point = false
+    for b in std.bytes.of_str(value)[1..value.len()] {
+        if b == '.' && !point { point = true; continue }
+        if b < '0' || b > '9' { return true }
+    }
+    false
+}
+
+priv fn grid_tsv(table: MarkdownGrid) -> str {
+    let result = ""
+    for i in 0..table.values.len() {
+        if i > 0 { result.push(if i % table.align.len() == 0 { "\n" } else { "\t" }) }
+        let value = table.values[i].replace("\t", " ").replace("\n", " ").replace("\r", " ")
+        // Neutralize formulas when a spreadsheet interprets the optional TSV export.
+        if spreadsheet_formula(value.trim()) { result.push("'") }
+        result.push(value)
+    }
+    move result
+}
+
+// Rows carry a small reference, not a full action payload. The digest also
+// prevents a click queued for an earlier streamed revision copying new bytes.
+priv fn markdown_selection(doc: Document, id: str, index: u64, kind: str) -> Option<str> {
+    if id.is_empty() || doc.token != id { return .None }
+    if kind == "list" {
+        if index >= doc.lists.len() { return .None }
+        let range = doc.lists[index]
+        if range.ordered && range.start < range.end && range.end <= doc.source.len() &&
+            doc.source.is_char_boundary(range.start) && doc.source.is_char_boundary(range.end) {
+            return .Some(doc.source[range.start..range.end].clone())
+        }
+        return .None
+    }
+    if index >= doc.parts.len() { return .None }
+    let part = doc.parts[index]
+    let .Some(grid) = part.table else { return .None }
+    if kind == "table" { return .Some(part.body.clone()) }
+    if kind == "tsv" && !grid.align.is_empty() { return .Some(grid_tsv(grid)) }
+    .None
+}
+
+priv fn copy_markdown(mut s: State, key: str) {
+    let parts = key.split(":")
+    if parts.len() != 4 { return }
+    let pos = std.num.parse_u64(parts[2]) catch { std.Malformed { .. } | std.Overflow {} => return }
+    let kind = parts[1]
+    let id = parts[3]
+    for doc in s.conversation.documents {
+        if markdown_selection(doc, id, pos, kind) is .Some(body) { s.copy = body.clone(); return }
+    }
+    if markdown_selection(s.conversation.preview, id, pos, kind) is .Some(body) { s.copy = body.clone(); return }
+    if markdown_selection(s.inspector.resources.doc, id, pos, kind) is .Some(body) { s.copy = body.clone() }
+}
