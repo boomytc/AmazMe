@@ -1,0 +1,95 @@
+namespace providers
+
+@derive(std.Json, Eq)
+pub struct UsageRecord {
+    pub seq: u64 = 0
+    pub run: str = ""
+    pub turn: u64 = 0
+    pub role: str = "main"
+    pub agent_id: str = ""
+    pub provider: str = "deepseek"
+    pub model: str = "deepseek-flash"
+    pub context_tokens: u64 = 0
+    pub input_tokens: u64 = 0
+    pub output_tokens: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_write: u64 = 0
+    pub duration_ms: u64 = 0
+    pub cost_micros: u64 = 0
+    pub compacted: bool = false
+}
+
+/// Three-perspective context and usage summary:
+/// 1. Context occupancy (resets on compaction)
+/// 2. Current turn usage (since latest human message seq, including subagents)
+/// 3. Session cumulative usage (deduplicating main + named subagents)
+@derive(std.Json, Eq)
+pub struct ContextMetrics {
+    pub context_tokens: u64 = 0
+    pub context_window: u64 = 128_000
+    pub fill_bps: u64 = 0
+    pub warning: bool = false
+    pub turn_input: u64 = 0
+    pub turn_output: u64 = 0
+    pub turn_cache_read: u64 = 0
+    pub turn_cache_write: u64 = 0
+    pub session_input: u64 = 0
+    pub session_output: u64 = 0
+    pub session_cache_read: u64 = 0
+    pub session_cache_write: u64 = 0
+    pub session_cost_micros: u64 = 0
+    pub cache_hit_bps: u64 = 0
+    pub recent_tps_tenths: Vec<u64> = []
+}
+
+pub fn estimate_cost_micros(spec: ModelSpec, input: u64, output: u64, cache_read: u64, cache_write: u64) -> u64 {
+    let uncached = input.saturating_sub(cache_read)
+    let in_cost = uncached.saturating_mul(spec.input_price_micros) / 1_000_000
+    let out_cost = output.saturating_mul(spec.output_price_micros) / 1_000_000
+    let cr_cost = cache_read.saturating_mul(spec.cache_read_micros) / 1_000_000
+    let cw_cost = cache_write.saturating_mul(spec.cache_write_micros) / 1_000_000
+    in_cost.saturating_add(out_cost).saturating_add(cr_cost).saturating_add(cw_cost)
+}
+
+pub fn compute_metrics(records: [UsageRecord], latest_human_seq: u64, context_window: u64) -> ContextMetrics {
+    let m = ContextMetrics { context_window: if context_window == 0 { 128_000 } else { context_window } }
+    let seen = Set.new<str>()
+    let rates = Vec.new<u64>()
+    for r in records {
+        // Deduplicate by (run, turn, agent_id, seq) so subagent rollups never double-count.
+        let key = "${r.run}:${r.turn}:${r.agent_id}:${r.seq}"
+        if !seen.insert(move key) { continue }
+        m.session_input += r.input_tokens
+        m.session_output += r.output_tokens
+        m.session_cache_read += r.cache_read
+        m.session_cache_write += r.cache_write
+        m.session_cost_micros += r.cost_micros
+        if r.seq >= latest_human_seq {
+            m.turn_input += r.input_tokens
+            m.turn_output += r.output_tokens
+            m.turn_cache_read += r.cache_read
+            m.turn_cache_write += r.cache_write
+        }
+        if r.role == "main" {
+            if r.compacted {
+                m.context_tokens = r.context_tokens
+            } else if r.context_tokens > 0 {
+                m.context_tokens = r.context_tokens
+            } else {
+                m.context_tokens = r.input_tokens + r.output_tokens
+            }
+        }
+        if r.duration_ms > 0 && r.output_tokens > 0 {
+            let tenths = r.output_tokens.saturating_mul(10_000) / r.duration_ms
+            rates.push(tenths)
+        }
+    }
+    m.fill_bps = std.num.min(m.context_tokens.saturating_mul(10_000) / m.context_window, 10_000)
+    m.warning = m.fill_bps >= 8_000
+    if m.session_input > 0 {
+        m.cache_hit_bps = std.num.min(m.session_cache_read.saturating_mul(10_000) / m.session_input, 10_000)
+    }
+    let start = if rates.len() > 7 { rates.len() - 7 } else { 0 }
+    for i in start..rates.len() { m.recent_tps_tenths.push(rates[i]) }
+    move m
+}

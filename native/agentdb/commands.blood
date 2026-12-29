@@ -134,9 +134,22 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
         return refusal("invalid")
     }
     if req.op == "usage" { return usage(mut store.db, req, now)? }
+    if req.op == "prefs" { return get_prefs(mut store.db, req)? }
+    if req.op == "set_prefs" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            set_prefs(mut db, req, now)?
+        })?
+    }
     if req.op == "list" { return list(mut store.db, req)? }
     if req.op == "search" { return search(mut store.db, req)? }
     if !agentcore.identifier(req.session) { return refusal("invalid") }
+    if req.op == "usage_detail" { return usage_detail(mut store.db, req)? }
+    if req.op == "attachments" { return list_attachments(mut store.db, req)? }
+    if req.op == "attach_image" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            attach_image(mut db, req, now)?
+        })?
+    }
     if req.op == "locate" { return locate(mut store.db, req)? }
     if req.op == "show" { return show(mut store.db, req)? }
     if req.op == "queue" {

@@ -1,0 +1,64 @@
+namespace agentdb
+
+test "v8 schema persists model selection, provider prefs, image attachments, manual rename priority and usage ledger" {
+    provide { std.sys.MemFs } {
+        let store = open("/m8-models.db", 1000)?
+        defer close(move store)
+
+        assert integer(store.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+        let created = request(mut store, agent.Request { op: "create", id: "c1", session: "s1", folder: "/proj/demo" }, 1000, "root-1")?
+        assert created.status == "ok"
+
+        // Switch session to heterogeneous model + thinking + fast mode.
+        let switched = request(mut store, agent.Request {
+            op: "set_model", id: "m1", session: "s1", model: "openai:gpt-5", expected: "high", text: "fast:on"
+        }, 1010)?
+        assert switched.status == "ok"
+        let .Some(v) = switched.view else { assert false; return }
+        assert v.provider == "openai" && v.model == "gpt-5" && v.thinking == "high" && v.fast_mode
+
+        // Manual rename takes precedence over late auto-title.
+        let manual = request(mut store, agent.Request { op: "rename", id: "rn1", session: "s1", title: "手动命名" }, 1020)?
+        assert manual.status == "ok" && manual.view is .Some(mv) && mv.manual_title
+        let late_auto = request(mut store, agent.Request { op: "rename", id: "rn2", session: "s1", title: "自动生成", expected: "auto" }, 1030)?
+        assert late_auto.status == "conflict"
+
+        // Provider prefs round-trip.
+        let saved = request(mut store, agent.Request { op: "set_prefs", id: "p1", text: "{\"global_default\":\"openai:gpt-5\"}" }, 1040)?
+        assert saved.status == "ok"
+        let loaded = request(mut store, agent.Request { op: "prefs" }, 1050)?
+        assert loaded.status == "ok" && loaded.content.contains("openai:gpt-5")
+
+        // Content-addressed image attachment round-trip.
+        let img = agent.ImageAttachment { hash: "sha256:deadbeef", mime: "image/png", name: "screen.png", bytes: 4096, width: 800, height: 600 }
+        let att = request(mut store, agent.Request { op: "attach_image", id: "a1", session: "s1", text: std.json.encode(img) }, 1060)?
+        assert att.status == "ok"
+        let listed = request(mut store, agent.Request { op: "attachments", session: "s1" }, 1070)?
+        assert listed.status == "ok" && listed.attachments.len() == 1 && listed.attachments[0].hash == "sha256:deadbeef"
+
+        // Three-perspective usage ledger & global cumulative total.
+        record_usage_entry(mut store, "s1", 1, "r1", 1, "openai", "gpt-5", "main", 42_000, 38_000, 4_000, 20_000, 1_000, 2_000, 450, false, 1080)?
+        let detail = request(mut store, agent.Request { op: "usage_detail", session: "s1" }, 1090)?
+        assert detail.status == "ok"
+        let .Some(u) = detail.usage_detail else { assert false; return }
+        assert u.context_tokens == 42_000 && u.session_input == 38_000 && u.session_output == 4_000 && u.global_tokens == 42_000
+    }
+}
+
+test "v7 database upgrades cleanly to v8 preserving existing sessions" {
+    provide { std.sys.MemFs } {
+        {
+            let store = open("/migrate8.db", 1000)?
+            defer close(move store)
+            let _ = request(mut store, agent.Request { op: "create", id: "c1", session: "legacy", folder: "/proj/old" }, 1000, "r-old")?
+            let _ = store.db.exec("DROP TABLE provider_prefs; DROP TABLE attachments; DROP TABLE usage_ledger; PRAGMA user_version=7;")?
+        }
+        {
+            let reopened = open("/migrate8.db", 2000)?
+            defer close(move reopened)
+            assert integer(reopened.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            let shown = request(mut reopened, agent.Request { op: "show", session: "legacy" }, 2000)?
+            assert shown.status == "ok" && shown.view is .Some(v) && v.id == "legacy"
+        }
+    }
+}

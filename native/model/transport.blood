@@ -64,8 +64,16 @@ priv fn add_header(mut t: Transfer, line: [u8]) needs { Transport } fails { Fail
     t.headers = head
 }
 
-priv fn connect(auth: [u8], body: str) -> Transfer needs { Transport } fails { Failure } {
-    if auth.len < 2 || auth.len > 8192 || body.is_empty() || body.len() > MAX_BODY { fail .Input }
+priv fn c_bytes(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 1)
+    b.push_str(s)
+    b.push_byte(0)
+    move b
+}
+
+priv fn connect_with(auth: [u8], body: str, protocol: str, url: str, balance_mode: bool, zdr: bool) -> Transfer needs { Transport } fails { Failure } {
+    if auth.len < 2 || auth.len > 8192 { fail .Input }
+    if !balance_mode && (body.is_empty() || body.len() > MAX_BODY) { fail .Input }
     check_curl(Transport.init(3))?
     let t = Transfer { easy: Transport.easy(), multi: Transport.multi(), auth_len: auth.len - 1 }
     errdefer close_transfer(move t)
@@ -73,12 +81,31 @@ priv fn connect(auth: [u8], body: str) -> Transfer needs { Transport } fails { F
     let .Ok(token) = std.hot.try_box_new(Inbox {}) else { fail .Transport }
     t.token = token
     add_header(mut t, auth)?
-    add_header(mut t, "Content-Type: application/json\0")?
-    add_header(mut t, "Accept: text/event-stream\0")?
+    if !balance_mode {
+        add_header(mut t, "Content-Type: application/json\0")?
+        add_header(mut t, "Accept: text/event-stream\0")?
+    } else {
+        add_header(mut t, "Accept: application/json\0")?
+    }
+    if protocol == "anthropic" {
+        add_header(mut t, "anthropic-version: 2023-06-01\0")?
+    }
+    if zdr {
+        add_header(mut t, "x-cmd-zdr: 1\0")?
+    }
     add_header(mut t, "Expect:\0")?
     let h = t.easy
-    check_curl(Transport.string(h, CURLOPT_URL, c"https://api.deepseek.com/chat/completions"))?
-    check_curl(Transport.string(h, CURLOPT_PROTOCOLS_STR, c"https"))?
+    if url.is_empty() {
+        check_curl(Transport.string(h, CURLOPT_URL, c"https://api.deepseek.com/chat/completions"))?
+    } else {
+        let u = c_bytes(url)
+        check_curl(Transport.body(h, CURLOPT_URL, u.view_of()))?
+    }
+    if url.starts_with("http://127.0.0.1:") {
+        check_curl(Transport.string(h, CURLOPT_PROTOCOLS_STR, c"http"))?
+    } else {
+        check_curl(Transport.string(h, CURLOPT_PROTOCOLS_STR, c"https"))?
+    }
     check_curl(Transport.string(h, CURLOPT_PROXY, c""))?
     check_curl(Transport.option(h, CURLOPT_FOLLOWLOCATION, 0))?
     check_curl(Transport.option(h, CURLOPT_SSL_VERIFYPEER, 1))?
@@ -89,8 +116,10 @@ priv fn connect(auth: [u8], body: str) -> Transfer needs { Transport } fails { F
     check_curl(Transport.option(h, CURLOPT_LOW_SPEED_LIMIT, 1))?
     check_curl(Transport.option(h, CURLOPT_LOW_SPEED_TIME, IDLE_S))?
     check_curl(Transport.option(h, CURLOPT_HTTPHEADER, t.headers))?
-    check_curl(Transport.option(h, CURLOPT_POSTFIELDSIZE_LARGE, body.len()))?
-    check_curl(Transport.body(h, CURLOPT_COPYPOSTFIELDS, body))?
+    if !balance_mode {
+        check_curl(Transport.option(h, CURLOPT_POSTFIELDSIZE_LARGE, body.len()))?
+        check_curl(Transport.body(h, CURLOPT_COPYPOSTFIELDS, body))?
+    }
     let writer = Transport.receiver()
     if writer.is_null() { fail .Transport }
     check_curl(Transport.option(h, CURLOPT_WRITEFUNCTION, writer.raw()))?
@@ -100,7 +129,7 @@ priv fn connect(auth: [u8], body: str) -> Transfer needs { Transport } fails { F
     move t
 }
 
-priv fn finished(t: Transfer) needs { Transport } fails { Failure } {
+priv fn finished(t: Transfer, mut s: Stream) needs { Transport } fails { Failure } {
     let left = 0i32
     let ptr = Transport.read(t.multi, mut left)
     if ptr == 0 { fail .Transport }
@@ -108,6 +137,13 @@ priv fn finished(t: Transfer) needs { Transport } fails { Failure } {
     let _ = Transport.message(mut message, ptr, std.mem.size_of<Completion>())
     if message.kind != 1 || message.easy != t.easy { fail .Transport }
     check_curl(message.result)?
+    if s.balance_mode {
+        let _ = document(s.data.view_of()) catch { _ => fail .Protocol }
+        s.frame.text = s.data.to_str() catch { _ => fail .Protocol }
+        s.frame.finish = "stop"
+        s.done = true
+        return
+    }
     fail .Truncated
 }
 
@@ -120,8 +156,13 @@ priv fn deliver(t: Transfer, mut s: Stream, status: u64) -> u64 needs { std.sys.
     if used != 0 {
         let mime = 0u64
         check_curl(Transport.info(t.easy, CURLINFO_CONTENT_TYPE, mut mime))?
-        if status != 200 || mime == 0 || Transport.span(mime, c"; ") != 17 ||
-            Transport.compare(mime, c"text/event-stream", 17) != 0 { fail .Protocol }
+        if s.balance_mode {
+            if status != 200 || mime == 0 || Transport.span(mime, c"; ") != 16 ||
+                Transport.compare(mime, c"application/json", 16) != 0 { fail .Protocol }
+        } else {
+            if status != 200 || mime == 0 || Transport.span(mime, c"; ") != 17 ||
+                Transport.compare(mime, c"text/event-stream", 17) != 0 { fail .Protocol }
+        }
         feed(mut s, box.data.view_of()[0..used])?
         box.used = 0
     }
@@ -148,7 +189,7 @@ priv fn response(t: Transfer, mut s: Stream, owner: i32) needs { std.sys.Stdio, 
             if status != 200 { fail .Http }
         }
         let used = deliver(t, mut s, status)?
-        if running == 0 && !s.done { finished(t)? }
+        if running == 0 && !s.done { finished(t, mut s)? }
         if used == 0 && Transport.poll(t.multi, 0, 0, 100, 0) != 0 { fail .Transport }
     }
     check_owner(owner)?

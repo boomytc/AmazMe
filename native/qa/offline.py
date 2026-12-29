@@ -23,8 +23,12 @@ MANIFEST = """Package {{
 """
 DISABLED = """namespace vault
 pub fn read() -> Option<str> needs { std.sys.Process } { .None }
+pub fn read_provider(_provider: str) -> Option<str> needs { std.sys.Process } { .None }
 pub fn save(_key: str) -> bool needs { std.sys.Process } { false }
+pub fn save_provider(_provider: str, _key: str) -> bool needs { std.sys.Process } { false }
+pub fn delete_provider(_provider: str) -> bool needs { std.sys.Process } { false }
 pub fn valid(_key: str) -> bool { false }
+pub fn valid_provider(_provider: str) -> bool { false }
 """
 
 

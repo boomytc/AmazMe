@@ -151,7 +151,7 @@ test "v6 to v7 migration rebuilds session_index and reopen catches index corrupt
         {
             let d = open("/migrate7.db", 20)?
             defer close(move d)
-            assert integer(d.db.query("PRAGMA user_version")?, 0, 0)? == 7
+            assert integer(d.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
             let list = request(mut d, agent.Request { op: "list" }, 21)?
             assert list.attention == 1 && list.pinned.len() == 1 && list.pinned[0].id == "s1"
             let _ = d.db.exec("DELETE FROM session_index WHERE sid='s1'")?

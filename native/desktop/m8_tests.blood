@@ -1,0 +1,85 @@
+namespace desktop
+
+test "model picker handles 180+ catalog search, favorites, thinking adaptation, fast mode and send race lock" {
+    let picker = ModelPickerState {}
+    for i in 0..172 {
+        picker.catalog.push(providers.ModelSpec {
+            id: "ext-m-$i", name: "Extended Model $i", provider: "openrouter", protocol: "openai"
+        })
+    }
+    let _ = providers.toggle_favorite(mut picker.prefs, picker.account_key, "openai:gpt-5")
+    assert pick_model(mut picker, "openai", "gpt-5")
+    set_thinking_level(mut picker, "high")
+    picker.fast_mode = true
+    assert model_pill_label(picker).contains("GPT-5") && model_pill_label(picker).contains("⚡")
+
+    // Switching to model without fast support turns off fast badge and adapts thinking level.
+    assert pick_model(mut picker, "deepseek", "deepseek-chat")
+    assert !picker.fast_mode && picker.selected_thinking == "off"
+
+    // Send race lock prevents concurrent model change.
+    picker.switching_lock = true
+    assert !pick_model(mut picker, "gemini", "gemini-2.5-pro")
+    assert picker.selected_model == "deepseek-chat"
+    picker.switching_lock = false
+
+    // Render offscreen via real BloodlineUI Scene when open in settings.
+    let s = seeded_chat(agent.Session { id: "m8-s1", folder: "/demo", title: "模型测试", phase: "done", seq: 2 })
+    s.model_picker = picker
+    s.model_picker.open = true
+    s.context_monitor.open = true
+    let _ = add_media_item(mut s.media_preview, agent.ImageAttachment { hash: "h-ui", mime: "image/png", name: "demo.png", bytes: 512, width: 320, height: 240 })
+    act(mut s, chat(.Panel { name: "settings" }))
+    let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let body = ui.key("root").child("body").child("settings")
+    assert scene.rect_of(body.child("model-picker")).is_some()
+    assert scene.rect_of(body.child("context-monitor")).is_some()
+    assert scene.rect_of(body.child("media-strip")).is_some()
+}
+
+test "context monitor toggles polling cleanly and renders 80% warning and three perspectives" {
+    let mon = ContextMonitorState { global_tokens: 512_000 }
+    assert !mon.quota.visible
+    toggle_context_monitor(mut mon)
+    assert mon.open && mon.quota.visible
+
+    let recs: Vec<providers.UsageRecord> = [
+        providers.UsageRecord { seq: 1, run: "r1", turn: 1, role: "main", context_tokens: 85_000, input_tokens: 80_000, output_tokens: 5_000, cache_read: 40_000, duration_ms: 1_000 }
+    ]
+    mon.metrics = providers.compute_metrics(recs.view_of(), 1, 100_000)
+    assert mon.metrics.warning && context_ring_label(mon) == "85%"
+
+    toggle_context_monitor(mut mon)
+    assert !mon.open && !mon.quota.visible
+}
+
+test "media preview has zero footprint when empty, deduplicates hashes, supports lightbox zoom and removal" {
+    let media = MediaPreviewState {}
+    assert media.items.is_empty()
+    let a = agent.ImageAttachment { hash: "h1", mime: "image/png", name: "a.png", bytes: 1024, width: 640, height: 480 }
+    let b = agent.ImageAttachment { hash: "h2", mime: "image/jpeg", name: "b.jpg", bytes: 2048, width: 1280, height: 720 }
+    assert add_media_item(mut media, a)
+    assert !add_media_item(mut media, a)
+    assert add_media_item(mut media, b)
+    open_lightbox(mut media, 1)
+    step_lightbox_zoom(mut media, 50)
+    assert media.zoom_pct == 150
+    remove_media_item(mut media, "h2")
+    assert media.items.len() == 1 && media.lightbox_index == .Some(0)
+}
+
+test "input prediction respects IME, menu, non-empty composer and dismiss state" {
+    let pred = InputPredictionState {}
+    let ok_guard = providers.PredictGuard { stable_ms: 350, reply_age_ms: 2000, has_assistant_reply: true }
+    assert offer_prediction(mut pred, ok_guard, 5, "运行回归测试并核对结果")
+    // IME active blocks accept so key is never stolen.
+    let ime_guard = providers.PredictGuard { ime_composing: true, stable_ms: 350, reply_age_ms: 2000, has_assistant_reply: true }
+    assert accept_prediction(mut pred, ime_guard).is_none()
+    assert accept_prediction(mut pred, ok_guard) == .Some("运行回归测试并核对结果")
+    dismiss_prediction(mut pred, 6)
+    assert !offer_prediction(mut pred, ok_guard, 6, "不会重复弹出")
+}

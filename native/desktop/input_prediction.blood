@@ -1,0 +1,34 @@
+namespace desktop
+
+priv struct InputPredictionState {
+    suggestion: str = ""
+    dismissed_seq: u64 = 0
+    accepted_text: str = ""
+    status: str = "idle"
+}
+
+priv fn offer_prediction(mut pred: InputPredictionState, guard: providers.PredictGuard, seq: u64, text: str) -> bool {
+    if pred.dismissed_seq == seq || !providers.can_predict(guard) { return false }
+    let clean = text.trim()
+    if clean.is_empty() { return false }
+    pred.suggestion = clean.clone()
+    pred.status = "ready"
+    true
+}
+
+priv fn accept_prediction(mut pred: InputPredictionState, guard: providers.PredictGuard) -> Option<str> {
+    if pred.suggestion.is_empty() || !guard.composer_empty || guard.ime_composing || guard.menu_open {
+        return .None
+    }
+    let out = pred.suggestion.clone()
+    pred.accepted_text = out.clone()
+    pred.suggestion = ""
+    pred.status = "accepted"
+    .Some(move out)
+}
+
+priv fn dismiss_prediction(mut pred: InputPredictionState, seq: u64) {
+    pred.suggestion = ""
+    pred.dismissed_seq = seq
+    pred.status = "dismissed"
+}

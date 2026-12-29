@@ -280,7 +280,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     if !identifier(req.id) || !identifier(req.session) || req.title.len() > 512 || req.text.len() > 32768 ||
         req.goal.len() > 8192 || req.rounds > 128 || req.budget > 2_000_000 ||
         (req.op != "plan" && (!req.tasks.is_empty() || req.parallel != 0)) ||
-        (!req.model.is_empty() && req.model != agent.MODEL) {
+        (req.op != "set_model" && !req.model.is_empty() && req.model != agent.MODEL) {
         return "invalid"
     }
     if req.op == "create" {
@@ -452,7 +452,33 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         }
         "rename" => {
             if req.title.trim().is_empty() { return "invalid" }
+            if req.expected == "auto" {
+                if s.view.manual_title || (s.view.title != "新会话" && !s.view.title.is_empty()) { return "conflict" }
+            } else {
+                s.view.manual_title = true
+            }
             s.view.title = req.title.clone()
+        }
+        "set_model" => {
+            if req.model.is_empty() || req.model.len() > 128 { return "invalid" }
+            let pos = req.model.find(":") catch { std.NotFound {} => req.model.len() }
+            if pos < req.model.len() {
+                let p = req.model[0..pos]
+                let m = req.model[pos + 1..req.model.len()]
+                if p.is_empty() || m.is_empty() { return "invalid" }
+                s.view.provider = p.clone()
+                s.view.model = m.clone()
+            } else {
+                s.view.model = req.model.clone()
+            }
+            if !req.expected.is_empty() {
+                match req.expected {
+                    "off" | "minimal" | "low" | "medium" | "high" | "max" => s.view.thinking = req.expected.clone()
+                    _ => return "invalid"
+                }
+            }
+            if req.text == "fast:on" { s.view.fast_mode = true }
+            else if req.text == "fast:off" { s.view.fast_mode = false }
         }
         "archive" | "restore" => {
             if busy || s.view.archived == (req.op == "archive") { return "conflict" }

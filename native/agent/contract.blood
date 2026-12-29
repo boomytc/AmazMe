@@ -82,6 +82,10 @@ pub struct Session {
     pub pending: Option<Call> = .None
     pub updated: u64 = 0
     pub model: str = MODEL
+    pub provider: str = "deepseek"
+    pub thinking: str = "off"
+    pub fast_mode: bool = false
+    pub manual_title: bool = false
     pub parent: str = ""
     pub goal: str = ""
     pub input: u64 = 0
@@ -104,6 +108,8 @@ pub struct Session {
 @derive(std.Json, Eq)
 pub struct Reply {
     pub usage: Option<Usage> = .None
+    pub usage_detail: Option<UsageDetail> = .None
+    pub attachments: Vec<ImageAttachment> = []
     pub hits: Vec<Hit> = []
     pub content: str = ""
     pub next: u64 = 0
@@ -145,6 +151,9 @@ pub struct Work {
     pub messages: Vec<Message> = []
     pub call: Option<Call> = .None
     pub model: str = MODEL
+    pub provider: str = "deepseek"
+    pub thinking: str = "off"
+    pub fast_mode: bool = false
     pub goal: str = ""
     pub max_output: u64 = 0
     pub readonly: bool = false

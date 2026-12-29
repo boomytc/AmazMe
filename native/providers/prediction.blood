@@ -1,0 +1,71 @@
+namespace providers
+
+pub const PREDICT_DEBOUNCE_MS: u64 = 320
+pub const PREDICT_MAX_REPLY_AGE_MS: u64 = 600_000
+pub const AUTO_TITLE_WINDOW_MS: u64 = 600_000
+pub const AUTO_TITLE_TIMEOUT_MS: u64 = 60_000
+
+@derive(std.Json, Eq, Copy)
+pub struct PredictGuard {
+    pub is_main_session: bool = true
+    pub composer_empty: bool = true
+    pub ime_composing: bool = false
+    pub menu_open: bool = false
+    pub stable_ms: u64 = 0
+    pub reply_age_ms: u64 = 0
+    pub has_assistant_reply: bool = false
+}
+
+pub fn can_predict(g: PredictGuard) -> bool {
+    g.is_main_session && g.composer_empty && !g.ime_composing && !g.menu_open &&
+        g.has_assistant_reply && g.stable_ms >= PREDICT_DEBOUNCE_MS && g.reply_age_ms <= PREDICT_MAX_REPLY_AGE_MS
+}
+
+/// Extract at most 4 recent user/assistant final plain-text turns for input prediction.
+/// Never includes unsent drafts, tool logs, images, or reasoning blocks.
+pub fn build_prediction_context(messages: [agent.Message]) -> Vec<TurnInput> {
+    let filtered = Vec.new<TurnInput>()
+    for m in messages {
+        if m.role != "user" && m.role != "assistant" { continue }
+        let trimmed = m.text.trim()
+        if trimmed.is_empty() { continue }
+        // Strip reasoning, calls, and images unconditionally.
+        let end = trimmed.floor_char_boundary(std.num.min(trimmed.len(), 2048))
+        filtered.push(TurnInput { role: m.role.clone(), text: trimmed[0..end].clone() })
+    }
+    let start = if filtered.len() > 8 { filtered.len() - 8 } else { 0 }
+    let out = Vec.new<TurnInput>()
+    for i in start..filtered.len() { out.push(filtered[i].clone()) }
+    move out
+}
+
+pub fn build_prediction_request(spec: ModelSpec, messages: [agent.Message], base_url: str = "") -> EncodedRequest {
+    let ctx = build_prediction_context(messages)
+    if ctx.is_empty() { return EncodedRequest { ok: false, error: "empty" } }
+    let clean_spec = spec.clone()
+    clean_spec.supports_vision = false
+    encode_request(RequestOptions {
+        model: move clean_spec
+        system: "Predict one brief, natural next user message in the user's language. Return only the suggestion text without quotes or explanation."
+        messages: move ctx
+        thinking: "off"
+        max_output: 64
+        base_url: base_url.clone()
+    })
+}
+
+/// Auto-title only triggers for the first user message within 10 minutes
+/// and never overwrites a manually renamed session title.
+pub fn can_auto_title(manual_title: bool, current_title: str, first_msg_age_ms: u64) -> bool {
+    !manual_title && current_title.trim().is_empty() && first_msg_age_ms <= AUTO_TITLE_WINDOW_MS
+}
+
+pub fn sanitize_title(raw: str) -> str {
+    let cleaned = raw.trim().replace("\n", " ").replace("\r", " ")
+    let stripped = if cleaned.starts_with("\"") && cleaned.ends_with("\"") && cleaned.len() >= 2 {
+        cleaned[1..cleaned.len() - 1].trim()
+    } else { cleaned }
+    if stripped.is_empty() { return "" }
+    let end = stripped.floor_char_boundary(std.num.min(stripped.len(), 72))
+    stripped[0..end].trim()
+}

@@ -1,0 +1,321 @@
+namespace providers
+
+@derive(std.Json, Eq)
+pub struct ModelSpec {
+    pub id: str = ""
+    pub name: str = ""
+    pub provider: str = "deepseek"
+    pub protocol: str = "deepseek"
+    pub context_window: u64 = 128_000
+    pub max_output: u64 = 8_192
+    pub supports_vision: bool = false
+    pub supports_reasoning: bool = false
+    pub thinking_levels: Vec<str> = ["off"]
+    pub input_price_micros: u64 = 0
+    pub output_price_micros: u64 = 0
+    pub cache_read_micros: u64 = 0
+    pub cache_write_micros: u64 = 0
+    pub fast_eligible: bool = false
+    pub zdr_supported: bool = false
+    pub source_quality: str = "official"
+}
+
+@derive(std.Json, Eq)
+pub struct ModelOverride {
+    pub model_id: str = ""
+    pub context_window: u64 = 0
+    pub max_output: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct ProviderConfig {
+    pub id: str = ""
+    pub name: str = ""
+    pub protocol: str = "openai"
+    pub base_url: str = ""
+    pub account_label: str = ""
+    pub enabled_models: Vec<str> = []
+    pub overrides: Vec<ModelOverride> = []
+    pub zdr_required: bool = false
+    pub fast_mode: bool = false
+    /// Reserved slot for future official OAuth integration (D3).
+    pub oauth_slot: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct ModelPrefs {
+    pub global_default: str = "deepseek:deepseek-flash"
+    pub local_memory: str = ""
+    pub project_defaults: Vec<KeyPair> = []
+    pub favorites: Vec<KeyPair> = []
+    pub thinking_by_model: Vec<KeyPair> = []
+    pub fast_default: bool = false
+    pub prediction_model: str = ""
+    pub title_model: str = ""
+    pub cross_provider_grants: Vec<str> = []
+    pub providers: Vec<ProviderConfig> = []
+}
+
+@derive(std.Json, Eq)
+pub struct KeyPair {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+priv const LEVEL_ORDER: [str; 6] = ["off", "minimal", "low", "medium", "high", "max"]
+
+pub fn level_rank(level: str) -> u64 {
+    match level {
+        "off" => 0
+        "minimal" => 1
+        "low" => 2
+        "medium" => 3
+        "high" => 4
+        "max" => 5
+        _ => 0
+    }
+}
+
+/// Adapt a remembered thinking level to a model's supported levels:
+/// exact match first, otherwise step up to nearest higher level, else nearest lower.
+pub fn adapt_thinking_level(desired: str, supported: [str]) -> str {
+    if supported.len == 0 { return "off" }
+    for s in supported {
+        if s == desired { return s.clone() }
+    }
+    let want = level_rank(desired)
+    let best_up = ""
+    let best_up_rank = 99u64
+    let best_down = ""
+    let best_down_rank = 0u64
+    let has_down = false
+    for s in supported {
+        let r = level_rank(s)
+        if r > want && r < best_up_rank {
+            best_up = s.clone()
+            best_up_rank = r
+        }
+        if r < want && (!has_down || r > best_down_rank) {
+            best_down = s.clone()
+            best_down_rank = r
+            has_down = true
+        }
+    }
+    if !best_up.is_empty() { return best_up }
+    if has_down { return best_down }
+    supported[0].clone()
+}
+
+pub fn validate_override(ov: ModelOverride) -> bool {
+    if ov.model_id.is_empty() || ov.context_window == 0 || ov.max_output == 0 { return false }
+    ov.max_output <= ov.context_window
+}
+
+pub fn apply_override(spec: ModelSpec, overrides: [ModelOverride]) -> ModelSpec {
+    let out = spec.clone()
+    for ov in overrides {
+        if ov.model_id == out.id && validate_override(ov) {
+            out.context_window = ov.context_window
+            out.max_output = ov.max_output
+        }
+    }
+    move out
+}
+
+pub fn lookup_pair(pairs: [KeyPair], key: str) -> Option<str> {
+    for p in pairs {
+        if p.key == key { return .Some(p.value.clone()) }
+    }
+    .None
+}
+
+pub fn set_pair(mut pairs: Vec<KeyPair>, key: str, value: str) {
+    for i in 0..pairs.len() {
+        if pairs[i].key == key {
+            pairs[i].value = value.clone()
+            return
+        }
+    }
+    pairs.push(KeyPair { key: key.clone(), value: value.clone() })
+}
+
+pub fn is_favorite(prefs: ModelPrefs, account_key: str, model_key: str) -> bool {
+    let tag = "$account_key|$model_key"
+    lookup_pair(prefs.favorites.view_of(), tag) is .Some(v) && v == "1"
+}
+
+pub fn toggle_favorite(mut prefs: ModelPrefs, account_key: str, model_key: str) -> bool {
+    let tag = "$account_key|$model_key"
+    let next = !is_favorite(prefs, account_key, model_key)
+    set_pair(mut prefs.favorites, tag, if next { "1" } else { "0" })
+    next
+}
+
+pub fn remember_thinking(mut prefs: ModelPrefs, model_id: str, level: str) {
+    set_pair(mut prefs.thinking_by_model, model_id, level)
+}
+
+pub fn remembered_thinking(prefs: ModelPrefs, model_id: str, supported: [str]) -> str {
+    let desired = lookup_pair(prefs.thinking_by_model.view_of(), model_id) ?? "off"
+    adapt_thinking_level(desired, supported)
+}
+
+/// New session model selection priority:
+/// manual pick > project default > local machine memory > global default.
+pub fn resolve_new_session_model(manual: str, project_dir: str, prefs: ModelPrefs) -> str {
+    if !manual.is_empty() { return manual.clone() }
+    if !project_dir.is_empty() {
+        if lookup_pair(prefs.project_defaults.view_of(), project_dir) is .Some(v) && !v.is_empty() {
+            return v
+        }
+    }
+    if !prefs.local_memory.is_empty() { return prefs.local_memory.clone() }
+    if !prefs.global_default.is_empty() { return prefs.global_default.clone() }
+    "deepseek:deepseek-flash"
+}
+
+pub fn split_model_ref(raw: str) -> (str, str) {
+    let pos = raw.find(":") catch { std.NotFound {} => raw.len() }
+    if pos < raw.len() {
+        return (raw[0..pos].clone(), raw[pos + 1..raw.len()].clone())
+    }
+    ("deepseek", if raw.is_empty() { agent.MODEL } else { raw.clone() })
+}
+
+pub fn cross_provider_allowed(from_provider: str, to_provider: str, grants: [str]) -> bool {
+    if from_provider.is_empty() || from_provider == to_provider { return true }
+    let exact = "$from_provider->$to_provider"
+    let wildcard = "$from_provider->*"
+    for g in grants {
+        if g == exact || g == wildcard || g == "*->*" { return true }
+    }
+    false
+}
+
+pub fn provider_endpoint(protocol: str, base_url: str, model_id: str) -> str {
+    if !base_url.is_empty() {
+        let trimmed = if base_url.ends_with("/") { base_url[0..base_url.len() - 1].clone() } else { base_url.clone() }
+        return match protocol {
+            "openai_responses" => "$trimmed/responses"
+            "anthropic" => "$trimmed/v1/messages"
+            "gemini" => "$trimmed/v1beta/models/$model_id:streamGenerateContent?alt=sse"
+            _ => "$trimmed/chat/completions"
+        }
+    }
+    match protocol {
+        "deepseek" => "https://api.deepseek.com/chat/completions"
+        "openai" => "https://api.openai.com/v1/chat/completions"
+        "openai_responses" => "https://api.openai.com/v1/responses"
+        "anthropic" => "https://api.anthropic.com/v1/messages"
+        "gemini" => "https://generativelanguage.googleapis.com/v1beta/models/$model_id:streamGenerateContent?alt=sse"
+        "local" => "http://127.0.0.1:11434/v1/chat/completions"
+        _ => "https://api.deepseek.com/chat/completions"
+    }
+}
+
+pub fn builtin_catalog() -> Vec<ModelSpec> {
+    [
+        ModelSpec {
+            id: "deepseek-flash", name: "DeepSeek Flash", provider: "deepseek", protocol: "deepseek"
+            context_window: 128_000, max_output: 8_192, supports_vision: false, supports_reasoning: true
+            thinking_levels: ["off", "medium", "high"], input_price_micros: 270, output_price_micros: 1100
+            cache_read_micros: 70, zdr_supported: false
+        }
+        ModelSpec {
+            id: "deepseek-chat", name: "DeepSeek Chat", provider: "deepseek", protocol: "deepseek"
+            context_window: 128_000, max_output: 8_192, supports_vision: false, supports_reasoning: false
+            thinking_levels: ["off"], input_price_micros: 270, output_price_micros: 1100, cache_read_micros: 70
+        }
+        ModelSpec {
+            id: "deepseek-reasoner", name: "DeepSeek Reasoner", provider: "deepseek", protocol: "deepseek"
+            context_window: 128_000, max_output: 65_536, supports_vision: false, supports_reasoning: true
+            thinking_levels: ["medium", "high"], input_price_micros: 550, output_price_micros: 2190, cache_read_micros: 140
+        }
+        ModelSpec {
+            id: "gpt-5", name: "GPT-5", provider: "openai", protocol: "openai_responses"
+            context_window: 400_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
+            thinking_levels: ["minimal", "low", "medium", "high"], input_price_micros: 1250, output_price_micros: 10000
+            cache_read_micros: 125, fast_eligible: true, zdr_supported: true
+        }
+        ModelSpec {
+            id: "gpt-4.1", name: "GPT-4.1", provider: "openai", protocol: "openai_responses"
+            context_window: 1_047_576, max_output: 32_768, supports_vision: true, supports_reasoning: false
+            thinking_levels: ["off"], input_price_micros: 2000, output_price_micros: 8000
+            cache_read_micros: 500, fast_eligible: true, zdr_supported: true
+        }
+        ModelSpec {
+            id: "o4-mini", name: "o4-mini", provider: "openai", protocol: "openai_responses"
+            context_window: 200_000, max_output: 100_000, supports_vision: true, supports_reasoning: true
+            thinking_levels: ["low", "medium", "high"], input_price_micros: 1100, output_price_micros: 4400
+            cache_read_micros: 275, fast_eligible: true, zdr_supported: true
+        }
+        ModelSpec {
+            id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", provider: "anthropic", protocol: "anthropic"
+            context_window: 200_000, max_output: 64_000, supports_vision: true, supports_reasoning: true
+            thinking_levels: ["off", "low", "medium", "high", "max"], input_price_micros: 3000, output_price_micros: 15000
+            cache_read_micros: 300, cache_write_micros: 3750, zdr_supported: true
+        }
+        ModelSpec {
+            id: "claude-opus-4-1", name: "Claude Opus 4.1", provider: "anthropic", protocol: "anthropic"
+            context_window: 200_000, max_output: 32_000, supports_vision: true, supports_reasoning: true
+            thinking_levels: ["off", "low", "medium", "high", "max"], input_price_micros: 15000, output_price_micros: 75000
+            cache_read_micros: 1500, cache_write_micros: 18750, zdr_supported: true
+        }
+        ModelSpec {
+            id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", provider: "gemini", protocol: "gemini"
+            context_window: 1_048_576, max_output: 65_536, supports_vision: true, supports_reasoning: true
+            thinking_levels: ["off", "low", "medium", "high"], input_price_micros: 1250, output_price_micros: 10000
+            cache_read_micros: 312, zdr_supported: true
+        }
+        ModelSpec {
+            id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", provider: "gemini", protocol: "gemini"
+            context_window: 1_048_576, max_output: 65_536, supports_vision: true, supports_reasoning: true
+            thinking_levels: ["off", "low", "medium", "high"], input_price_micros: 150, output_price_micros: 600
+            cache_read_micros: 37, zdr_supported: true
+        }
+        ModelSpec {
+            id: "qwen2.5-coder:32b", name: "Local Qwen2.5 Coder 32B", provider: "local", protocol: "local"
+            context_window: 65_536, max_output: 8_192, supports_vision: false, supports_reasoning: false
+            thinking_levels: ["off"], zdr_supported: true
+        }
+    ]
+}
+
+priv fn ascii_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for b in std.bytes.of_str(s) {
+        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32) } else { out.push_byte(b) }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Filter and rank a model catalog by query (matching id, name, or provider)
+/// while honoring provider enabled_models allowlists and favorites-first sorting.
+pub fn filter_catalog(models: [ModelSpec], query: str, provider_filter: str, prefs: ModelPrefs, account_key: str) -> Vec<ModelSpec> {
+    let needle = ascii_lower(query.trim())
+    let favs = Vec.new<ModelSpec>()
+    let rest = Vec.new<ModelSpec>()
+    for spec in models {
+        if !provider_filter.is_empty() && spec.provider != provider_filter { continue }
+        let enabled = true
+        let effective = spec.clone()
+        for cfg in prefs.providers {
+            if cfg.id == spec.provider {
+                if !cfg.enabled_models.is_empty() && !cfg.enabled_models.contains(spec.id) {
+                    enabled = false
+                }
+                effective = apply_override(effective, cfg.overrides.view_of())
+            }
+        }
+        if !enabled { continue }
+        if !needle.is_empty() {
+            let hay = "${ascii_lower(effective.id)} ${ascii_lower(effective.name)} ${ascii_lower(effective.provider)}"
+            if !hay.contains(needle) { continue }
+        }
+        let mkey = "${effective.provider}:${effective.id}"
+        if is_favorite(prefs, account_key, mkey) { favs.push(move effective) }
+        else { rest.push(move effective) }
+    }
+    for m in rest { favs.push(m.clone()) }
+    move favs
+}

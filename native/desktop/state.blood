@@ -74,6 +74,10 @@ priv struct State {
     children: Vec<u32> = []
     usage: UsagePanel = UsagePanel {}
     setup: KeySetup = KeySetup {}
+    model_picker: ModelPickerState = ModelPickerState {}
+    context_monitor: ContextMonitorState = ContextMonitorState {}
+    media_preview: MediaPreviewState = MediaPreviewState {}
+    input_prediction: InputPredictionState = InputPredictionState {}
     book: Book
     conversation: Conversation = Conversation {}
     navigation: Navigation = Navigation {}

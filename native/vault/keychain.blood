@@ -3,6 +3,7 @@ namespace vault
 // The secret belongs to this product and provider. No user-controlled
 // lookup names, shell, command-line secret or credential in the event log.
 priv const SERVICE: str = "app.amazingboom.amazme.native.deepseek"
+priv const SERVICE_PREFIX: str = "app.amazingboom.amazme.native.provider."
 priv const ACCOUNT: str = "deepseek-flash"
 
 priv fn command() -> std.sys.Command {
@@ -10,6 +11,23 @@ priv fn command() -> std.sys.Command {
     cmd.env = .Some([])
     cmd.timeout_ns = 8_000_000_000
     cmd
+}
+
+pub fn valid_provider(provider: str) -> bool {
+    if provider.is_empty() || provider.len() > 48 { return false }
+    for b in std.bytes.of_str(provider) {
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' { continue }
+        return false
+    }
+    true
+}
+
+priv fn service_for(provider: str) -> str {
+    if provider == "deepseek" { SERVICE } else { "$SERVICE_PREFIX$provider" }
+}
+
+priv fn account_for(provider: str) -> str {
+    if provider == "deepseek" { ACCOUNT } else { "api-key" }
 }
 
 pub fn valid(key: str) -> bool {
@@ -21,9 +39,10 @@ pub fn valid(key: str) -> bool {
     true
 }
 
-pub fn read() -> Option<str> needs { std.sys.Process } {
+pub fn read_provider(provider: str) -> Option<str> needs { std.sys.Process } {
+    if !valid_provider(provider) { return .None }
     let cmd = command()
-    cmd.args = ["find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"]
+    cmd.args = ["find-generic-password", "-s", service_for(provider), "-a", account_for(provider), "-w"]
     let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
     if r.timed_out || !(r.status is .Code { code: 0 }) { return .None }
     let key = r.stdout.trim()
@@ -31,28 +50,49 @@ pub fn read() -> Option<str> needs { std.sys.Process } {
     .Some(key.clone())
 }
 
+pub fn read() -> Option<str> needs { std.sys.Process } {
+    read_provider("deepseek")
+}
+
 // security's interactive mode accepts the command through a private pipe.
 // It may return success when the Keychain operation failed, so read it back.
-pub fn save(key: str) -> bool needs { std.sys.Process } {
-    if !valid(key) { return false }
+pub fn save_provider(provider: str, key: str) -> bool needs { std.sys.Process } {
+    if !valid_provider(provider) || !valid(key) { return false }
+    let svc = service_for(provider)
+    let acct = account_for(provider)
+    let label = if provider == "deepseek" { "AmazMe DeepSeek" } else { "AmazMe $provider" }
     let cmd = command()
     cmd.args = ["-i"]
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return false }
     let buffer = std.bytes.Bytes.new()
     defer std.bytes.Bytes.zeroize(mut buffer)
-    buffer.push_str("add-generic-password -U -s $SERVICE -a $ACCOUNT -l \"AmazMe DeepSeek\" -w \"")
+    buffer.push_str("add-generic-password -U -s $svc -a $acct -l \"$label\" -w \"")
     buffer.push_str(key)
     buffer.push_str("\"\n")
     child.write_all(buffer.view_of()) catch { std.sys.IoError { .. } => { child.abort(); return false } }
     let code = child.close_exit() catch { std.sys.IoError { .. } => return false }
     if !(code is .Code { code: 0 }) { return false }
-    let .Some(saved) = read() else { return false }
+    let .Some(saved) = read_provider(provider) else { return false }
     saved == key
 }
 
-test "the Keychain command channel cannot be extended by the supplied value" {
+pub fn save(key: str) -> bool needs { std.sys.Process } {
+    save_provider("deepseek", key)
+}
+
+pub fn delete_provider(provider: str) -> bool needs { std.sys.Process } {
+    if !valid_provider(provider) { return false }
+    let cmd = command()
+    cmd.args = ["delete-generic-password", "-s", service_for(provider), "-a", account_for(provider)]
+    let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+    !r.timed_out && (r.status is .Code { code: 0 })
+}
+
+test "the Keychain command channel cannot be extended by the supplied value or provider id" {
     assert !valid("")
     assert !valid("value with spaces")
     assert !valid("1234567890\"\nexit")
     assert valid("header_safe-value_1")
+    assert valid_provider("deepseek") && valid_provider("openai") && valid_provider("custom_1")
+    assert !valid_provider("") && !valid_provider("OpenAI") && !valid_provider("a b") && !valid_provider("a;rm")
 }

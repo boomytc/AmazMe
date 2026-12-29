@@ -1,0 +1,168 @@
+namespace providers
+
+test "thinking level adaptation steps up first then down" {
+    assert adapt_thinking_level("medium", ["off", "low", "high"]) == "high"
+    assert adapt_thinking_level("max", ["off", "low", "medium"]) == "medium"
+    assert adapt_thinking_level("low", ["off", "low", "high"]) == "low"
+    assert adapt_thinking_level("high", []) == "off"
+}
+
+test "new session model selection honors exact priority" {
+    let prefs = ModelPrefs {
+        global_default: "deepseek:deepseek-flash"
+        local_memory: "openai:gpt-5"
+        project_defaults: [KeyPair { key: "/proj/a", value: "anthropic:claude-sonnet-4-5" }]
+    }
+    assert resolve_new_session_model("gemini:gemini-2.5-pro", "/proj/a", prefs) == "gemini:gemini-2.5-pro"
+    assert resolve_new_session_model("", "/proj/a", prefs) == "anthropic:claude-sonnet-4-5"
+    assert resolve_new_session_model("", "/proj/other", prefs) == "openai:gpt-5"
+    prefs.local_memory = ""
+    assert resolve_new_session_model("", "/proj/other", prefs) == "deepseek:deepseek-flash"
+}
+
+test "catalog search handles 180+ models, overrides, allowlists and favorites" {
+    let models = builtin_catalog()
+    for i in 0..172 {
+        models.push(ModelSpec {
+            id: "custom-model-$i", name: "Custom Model $i", provider: "custom"
+            protocol: "openai", context_window: 32_000, max_output: 4_096
+        })
+    }
+    assert models.len() >= 180
+    let prefs = ModelPrefs {}
+    assert toggle_favorite(mut prefs, "acct-1", "openai:gpt-5")
+    prefs.providers.push(ProviderConfig {
+        id: "custom", name: "Custom", protocol: "openai"
+        enabled_models: ["custom-model-42", "custom-model-99"]
+        overrides: [
+            ModelOverride { model_id: "custom-model-42", context_window: 256_000, max_output: 16_384 }
+            // Invalid override (max_output > context_window) must be ignored.
+            ModelOverride { model_id: "custom-model-99", context_window: 4_096, max_output: 8_192 }
+        ]
+    })
+    assert !validate_override(ModelOverride { model_id: "x", context_window: 4096, max_output: 8192 })
+    let filtered = filter_catalog(models.view_of(), "custom-model", "custom", prefs, "acct-1")
+    assert filtered.len() == 2
+    assert filtered[0].id == "custom-model-42" && filtered[0].context_window == 256_000 && filtered[0].max_output == 16_384
+    assert filtered[1].id == "custom-model-99" && filtered[1].context_window == 32_000 && filtered[1].max_output == 4_096
+
+    let all = filter_catalog(models.view_of(), "", "", prefs, "acct-1")
+    assert all[0].id == "gpt-5"
+}
+
+test "cross-provider transfer requires explicit authorization" {
+    assert cross_provider_allowed("deepseek", "deepseek", [])
+    assert !cross_provider_allowed("deepseek", "anthropic", [])
+    assert cross_provider_allowed("deepseek", "anthropic", ["deepseek->anthropic"])
+    assert cross_provider_allowed("deepseek", "gemini", ["deepseek->*"])
+}
+
+test "all four native protocols encode requests and enforce ZDR, vision and fast mode" {
+    let img = ImagePart { hash: "abc123", mime: "image/png", base64_data: "iVBORw0KGgo=" }
+    let msg = TurnInput { role: "user", text: "看图分析", images: [img] }
+
+    // DeepSeek rejects vision and ZDR (no silent downgrade).
+    let ds = builtin_catalog()[0]
+    assert !encode_request(RequestOptions { model: ds.clone(), messages: [msg.clone()] }).ok
+    assert !encode_request(RequestOptions { model: ds.clone(), messages: [TurnInput { role: "user", text: "hi" }], zdr_required: true }).ok
+
+    // OpenAI Responses attaches priority tier only when eligible and not already set.
+    let gpt5 = builtin_catalog()[3]
+    let r1 = encode_request(RequestOptions { model: gpt5.clone(), messages: [msg.clone()], thinking: "high", fast_mode: true, zdr_required: true })
+    assert r1.ok && r1.protocol == "openai_responses" && r1.body.contains("\"service_tier\":\"priority\"") && r1.body.contains("\"effort\":\"high\"")
+    assert r1.headers.len() == 1 && r1.headers[0].key == "x-cmd-zdr" && r1.headers[0].value == "1"
+    let r2 = encode_request(RequestOptions { model: gpt5.clone(), messages: [msg.clone()], fast_mode: true, existing_service_tier: "flex" })
+    assert r2.ok && r2.body.contains("\"service_tier\":\"flex\"") && !r2.body.contains("\"priority\"")
+
+    // Anthropic Messages encodes thinking + image source block + version header.
+    let claude = builtin_catalog()[6]
+    let ra = encode_request(RequestOptions { model: claude.clone(), system: "sys", messages: [msg.clone()], thinking: "medium" })
+    assert ra.ok && ra.protocol == "anthropic" && ra.body.contains("\"budget_tokens\":8192") && ra.body.contains("\"media_type\":\"image/png\"")
+
+    // Gemini encodes inlineData and systemInstruction.
+    let gem = builtin_catalog()[8]
+    let rg = encode_request(RequestOptions { model: gem.clone(), system: "sys", messages: [msg] })
+    assert rg.ok && rg.protocol == "gemini" && rg.body.contains("\"inlineData\"") && rg.body.contains("\"systemInstruction\"")
+}
+
+test "multi-protocol SSE decoders extract text, reasoning, tool calls and cache usage" {
+    let openai_sse = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"想一想\",\"content\":\"你好\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":20,\"prompt_cache_hit_tokens\":80}}\n\ndata: [DONE]\n\n"
+    let o = decode_sse("deepseek", openai_sse)
+    assert o.ok && o.text == "你好" && o.reasoning == "想一想" && o.prompt == 100 && o.completion == 20 && o.cache_read == 80
+
+    let resp_sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"快速回答\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":50,\"output_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":30}}}}\n\n"
+    let r = decode_sse("openai_responses", resp_sse)
+    assert r.ok && r.text == "快速回答" && r.prompt == 50 && r.completion == 10 && r.cache_read == 30
+
+    let anth_sse = "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":200,\"cache_read_input_tokens\":150,\"cache_creation_input_tokens\":25}}}\n\ndata: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read\"}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":15}}\n\n"
+    let a = decode_sse("anthropic", anth_sse)
+    assert a.ok && a.finish == "tool_calls" && a.calls.len() == 1 && a.calls[0].name == "read" && a.cache_read == 150 && a.cache_write == 25
+
+    let gem_sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"思考中\",\"thought\":true},{\"text\":\"结论\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":40,\"candidatesTokenCount\":12,\"cachedContentTokenCount\":10}}\n\n"
+    let g = decode_sse("gemini", gem_sse)
+    assert g.ok && g.reasoning == "思考中" && g.text == "结论" && g.prompt == 40 && g.completion == 12 && g.cache_read == 10
+}
+
+test "quota tracker deduplicates in-flight fetches, backs off on 429 and clears on account switch" {
+    let qt = QuotaTracker {}
+    // Hidden panel does zero polling.
+    assert !begin_balance_fetch(mut qt, "deepseek", "acct-a", 1000)
+    qt.visible = true
+    assert begin_balance_fetch(mut qt, "deepseek", "acct-a", 1000)
+    // Concurrent fetch for same provider is deduplicated.
+    assert !begin_balance_fetch(mut qt, "deepseek", "acct-a", 1005)
+    let snap = parse_balance("deepseek", "{\"balance_infos\":[{\"currency\":\"CNY\",\"total_balance\":\"12.345\"}]}", 1100)
+    assert snap.ok && snap.currency == "CNY" && snap.available_micros == 12_345_000
+    finish_balance_fetch(mut qt, "deepseek", 200, snap, 1100)
+    // Cached within refresh_ms.
+    assert !begin_balance_fetch(mut qt, "deepseek", "acct-a", 30_000)
+    // Account switch immediately invalidates cache and fetches.
+    assert begin_balance_fetch(mut qt, "deepseek", "acct-b", 30_001)
+    // 429 triggers exponential backoff while keeping stale snapshot if present.
+    finish_balance_fetch(mut qt, "deepseek", 429, BalanceSnapshot { provider: "deepseek", ok: false, error: "rate_limit" }, 30_100)
+    assert !begin_balance_fetch(mut qt, "deepseek", "acct-b", 50_000)
+    assert begin_balance_fetch(mut qt, "deepseek", "acct-b", 95_000)
+}
+
+test "three-perspective context metrics deduplicate subagents and reset on compaction" {
+    let recs: Vec<UsageRecord> = [
+        UsageRecord { seq: 1, run: "r1", turn: 1, role: "main", context_tokens: 90_000, input_tokens: 80_000, output_tokens: 10_000, cache_read: 40_000, duration_ms: 2_000, cost_micros: 1200 }
+        UsageRecord { seq: 2, run: "r1", turn: 1, role: "subagent", agent_id: "sub-1", input_tokens: 5_000, output_tokens: 1_000, duration_ms: 1_000, cost_micros: 100 }
+        // Duplicate subagent rollup record must be deduplicated.
+        UsageRecord { seq: 2, run: "r1", turn: 1, role: "subagent", agent_id: "sub-1", input_tokens: 5_000, output_tokens: 1_000, duration_ms: 1_000, cost_micros: 100 }
+        // Compaction resets context occupancy.
+        UsageRecord { seq: 3, run: "r2", turn: 1, role: "main", context_tokens: 12_000, input_tokens: 10_000, output_tokens: 2_000, cache_read: 8_000, duration_ms: 1_000, cost_micros: 200, compacted: true }
+    ]
+    let m = compute_metrics(recs.view_of(), 3, 100_000)
+    assert m.context_tokens == 12_000 && !m.warning
+    assert m.turn_input == 10_000 && m.turn_output == 2_000
+    assert m.session_input == 95_000 && m.session_output == 13_000 && m.session_cost_micros == 1500
+    assert m.recent_tps_tenths.len() == 3
+
+    // Verify 80% warning threshold before compaction.
+    let pre = compute_metrics(recs.view_of()[0..1], 1, 100_000)
+    assert pre.warning && pre.fill_bps == 9000
+}
+
+test "input prediction privacy filter strips drafts, tool logs and reasoning, and auto-title honors manual rename" {
+    assert can_predict(PredictGuard { stable_ms: 320, reply_age_ms: 5000, has_assistant_reply: true })
+    assert !can_predict(PredictGuard { ime_composing: true, stable_ms: 500, reply_age_ms: 5000, has_assistant_reply: true })
+    assert !can_predict(PredictGuard { composer_empty: false, stable_ms: 500, reply_age_ms: 5000, has_assistant_reply: true })
+
+    let hist: Vec<agent.Message> = [
+        agent.Message { role: "user", text: "修复构建失败" }
+        agent.Message { role: "tool", text: "SECRET_TOOL_LOG_TOKEN" }
+        agent.Message { role: "assistant", text: "已修复", reasoning: "PRIVATE_REASONING" }
+    ]
+    let req = build_prediction_request(builtin_catalog()[0], hist.view_of())
+    assert req.ok
+    assert !req.body.contains("SECRET_TOOL_LOG_TOKEN")
+    assert !req.body.contains("PRIVATE_REASONING")
+    assert req.body.contains("\"disabled\"")
+
+    assert can_auto_title(false, "", 10_000)
+    assert !can_auto_title(true, "", 10_000)
+    assert !can_auto_title(false, "已有标题", 10_000)
+    assert !can_auto_title(false, "", 700_000)
+    assert sanitize_title("  \"排查 SQLite 锁竞争\"\n ") == "排查 SQLite 锁竞争"
+}

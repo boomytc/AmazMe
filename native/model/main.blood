@@ -23,16 +23,40 @@ priv fn validate_object(doc: std.json.Cursor) fails { std.json.Bad, Failure } {
     }
 }
 
-priv fn validate_body(body: str) fails { std.json.Bad, Failure } {
+priv fn validate_body(body: str, protocol: str = "deepseek") fails { std.json.Bad, Failure } {
     if body.is_empty() || body.len() > MAX_BODY { fail .Input }
     let doc = document(body)?
     validate_object(doc)?
-    if doc.field("model")?.as_str()? != MODEL || !doc.field("stream")?.as_bool()? { fail .Input }
-    let options = doc.field("stream_options")?
-    validate_object(options)?
-    if !options.field("include_usage")?.as_bool()? { fail .Input }
-    let messages = doc.field("messages")?
-    if messages.next_elem()?.is_none() { fail .Input }
+    match protocol {
+        "deepseek" => {
+            if doc.field("model")?.as_str()? != MODEL || !doc.field("stream")?.as_bool()? { fail .Input }
+            let options = doc.field("stream_options")?
+            validate_object(options)?
+            if !options.field("include_usage")?.as_bool()? { fail .Input }
+            let messages = doc.field("messages")?
+            if messages.next_elem()?.is_none() { fail .Input }
+        }
+        "openai" | "local" | "custom" => {
+            if doc.field("model")?.as_str()?.is_empty() || !doc.field("stream")?.as_bool()? { fail .Input }
+            let messages = doc.field("messages")?
+            if messages.next_elem()?.is_none() { fail .Input }
+        }
+        "openai_responses" => {
+            if doc.field("model")?.as_str()?.is_empty() || !doc.field("stream")?.as_bool()? { fail .Input }
+            let input = doc.field("input")?
+            if input.next_elem()?.is_none() { fail .Input }
+        }
+        "anthropic" => {
+            if doc.field("model")?.as_str()?.is_empty() || !doc.field("stream")?.as_bool()? { fail .Input }
+            let messages = doc.field("messages")?
+            if messages.next_elem()?.is_none() { fail .Input }
+        }
+        "gemini" => {
+            let contents = doc.field("contents")?
+            if contents.next_elem()?.is_none() { fail .Input }
+        }
+        _ => fail .Input
+    }
 }
 
 priv fn bearer_token(key: [u8]) -> bool {
@@ -44,23 +68,51 @@ priv fn bearer_token(key: [u8]) -> bool {
     true
 }
 
-priv fn begin(request: [u8]) -> Transfer needs { Transport } fails { std.json.Bad, Failure } {
-    let envelope = document(request)?
-    validate_object(envelope)?
-    let token = envelope.field("key")?.as_str_raw()?
-    if !bearer_token(token) { fail .Input }
-    let body = envelope.field("body")?.as_str()?
-    defer std.text.zeroize(mut body)
-    validate_body(body)?
-    let auth = std.bytes.Bytes.with_capacity(token.len + 32)
-    defer std.bytes.Bytes.zeroize(mut auth)
-    auth.push_str("Authorization: Bearer ")
-    auth.push_bytes(token)
-    auth.push_byte(0)
-    connect(auth.view_of(), body)?
+priv fn allowed_url(url: str) -> bool {
+    if url.is_empty() || url.len() > 512 { return false }
+    for b in std.bytes.of_str(url) {
+        if b <= 32 || b == 127 { return false }
+    }
+    url.starts_with("https://api.deepseek.com/") ||
+        url.starts_with("https://api.openai.com/") ||
+        url.starts_with("https://api.anthropic.com/") ||
+        url.starts_with("https://generativelanguage.googleapis.com/") ||
+        url.starts_with("https://openrouter.ai/") ||
+        url.starts_with("https://api.moonshot.cn/") ||
+        url.starts_with("https://api.minimax.chat/") ||
+        url.starts_with("https://api.commandcode.ai/") ||
+        url.starts_with("https://127.0.0.1:") ||
+        url.starts_with("http://127.0.0.1:")
 }
 
-priv fn start(owner: i32) -> Transfer needs { std.sys.Stdio, std.os.Libc, Transport } fails { Failure } {
+priv fn begin(request: [u8], mut s: Stream) -> Transfer needs { Transport } fails { std.json.Bad, Failure } {
+    let envelope = document(request)?
+    validate_object(envelope)?
+    let protocol = envelope.opt_str("protocol")? ?? "deepseek"
+    let mode = envelope.opt_str("mode")? ?? "stream"
+    let url = envelope.opt_str("url")? ?? ""
+    let zdr = envelope.opt_bool("zdr")? ?? false
+    s.protocol = protocol.clone()
+    s.balance_mode = mode == "balance"
+    let token = envelope.field("key")?.as_str_raw()?
+    if protocol != "local" && !bearer_token(token) { fail .Input }
+    if !url.is_empty() && !allowed_url(url) { fail .Input }
+    let body = if s.balance_mode { "" } else { envelope.field("body")?.as_str()? }
+    defer std.text.zeroize(mut body)
+    if !s.balance_mode { validate_body(body, protocol)? }
+    let auth = std.bytes.Bytes.with_capacity(token.len + 32)
+    defer std.bytes.Bytes.zeroize(mut auth)
+    match protocol {
+        "anthropic" => auth.push_str("x-api-key: ")
+        "gemini" => auth.push_str("x-goog-api-key: ")
+        _ => auth.push_str("Authorization: Bearer ")
+    }
+    auth.push_bytes(token)
+    auth.push_byte(0)
+    connect_with(auth.view_of(), body, protocol, url, s.balance_mode, zdr)?
+}
+
+priv fn start(owner: i32, mut s: Stream) -> Transfer needs { std.sys.Stdio, std.os.Libc, Transport } fails { Failure } {
     let line = std.bytes.Bytes.with_capacity(MAX_INPUT)
     defer std.bytes.Bytes.zeroize(mut line)
     let started = std.perf.now_ns()
@@ -74,13 +126,13 @@ priv fn start(owner: i32) -> Transfer needs { std.sys.Stdio, std.os.Libc, Transp
         let n = std.sys.Stdio.read_in_max(mut line, std.num.min(MAX_INPUT - at, 65536)) catch { _ => fail .Input }
         if n == 0 || std.bytes.find_byte(line.view_of(), at, line.len(), '\n') < line.len() { break }
     }
-    begin(line.view_of()) catch { std.json.Bad { .. } => fail .Input, _ => ? }
+    begin(line.view_of(), mut s) catch { std.json.Bad { .. } => fail .Input, _ => ? }
 }
 
 priv fn pump(mut s: Stream, owner: i32) needs { std.sys.Stdio, std.os.Libc, Transport }
     fails { std.sys.IoError, Failure }
 {
-    let connection = start(owner)?
+    let connection = start(owner, mut s)?
     defer close_transfer(move connection)
     response(connection, mut s, owner)?
 }

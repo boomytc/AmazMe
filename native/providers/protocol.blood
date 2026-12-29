@@ -1,0 +1,537 @@
+namespace providers
+
+@derive(std.Json, Eq)
+pub struct ImagePart {
+    pub hash: str = ""
+    pub mime: str = "image/png"
+    pub base64_data: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct TurnInput {
+    pub role: str = "user"
+    pub text: str = ""
+    pub reasoning: str = ""
+    pub call_id: str = ""
+    pub calls: Vec<agent.Call> = []
+    pub images: Vec<ImagePart> = []
+}
+
+@derive(std.Json, Eq)
+pub struct RequestOptions {
+    pub model: ModelSpec = ModelSpec {}
+    pub system: str = ""
+    pub messages: Vec<TurnInput> = []
+    pub thinking: str = "off"
+    pub fast_mode: bool = false
+    pub existing_service_tier: str = ""
+    pub zdr_required: bool = false
+    pub base_url: str = ""
+    pub max_output: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct EncodedRequest {
+    pub ok: bool = true
+    pub error: str = ""
+    pub protocol: str = ""
+    pub url: str = ""
+    pub headers: Vec<KeyPair> = []
+    pub body: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct DecodedStream {
+    pub ok: bool = true
+    pub error: str = ""
+    pub text: str = ""
+    pub reasoning: str = ""
+    pub finish: str = ""
+    pub calls: Vec<agent.Call> = []
+    pub usage: bool = false
+    pub prompt: u64 = 0
+    pub completion: u64 = 0
+    pub cache_read: u64 = 0
+    pub cache_write: u64 = 0
+}
+
+pub fn encode_request(opts: RequestOptions) -> EncodedRequest {
+    if opts.zdr_required && !opts.model.zdr_supported {
+        return EncodedRequest { ok: false, error: "所选模型不支持零数据留存 (ZDR)，已拒绝静默降级。" }
+    }
+    let has_images = for m in opts.messages {
+        if !m.images.is_empty() { break true }
+    } else { false }
+    if has_images && !opts.model.supports_vision {
+        return EncodedRequest { ok: false, error: "所选模型不支持图片多模态输入。" }
+    }
+    let max_out = if opts.max_output > 0 { std.num.min(opts.max_output, opts.model.max_output) } else { opts.model.max_output }
+    let url = provider_endpoint(opts.model.protocol, opts.base_url, opts.model.id)
+    let headers = Vec.new<KeyPair>()
+    if opts.zdr_required {
+        headers.push(KeyPair { key: "x-cmd-zdr", value: "1" })
+    }
+    match opts.model.protocol {
+        "anthropic" => encode_anthropic(opts, url, move headers, max_out)
+        "gemini" => encode_gemini(opts, url, move headers, max_out)
+        "openai_responses" => encode_openai_responses(opts, url, move headers, max_out)
+        _ => encode_openai_chat(opts, url, move headers, max_out)
+    }
+}
+
+priv fn encode_openai_chat(opts: RequestOptions, url: str, move headers: Vec<KeyPair>, max_out: u64) -> EncodedRequest {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_str("model", opts.model.id)
+    out.field_u64("max_tokens", max_out)
+    out.field_bool("stream", true)
+    out.field_object("stream_options") { mut f => f.field_bool("include_usage", true) }
+    if opts.model.protocol == "deepseek" && opts.model.supports_reasoning {
+        let mode = if opts.thinking == "off" { "disabled" } else { "enabled" }
+        out.field_object("thinking") { mut f => f.field_str("type", mode) }
+    }
+    out.key("messages")
+    out.begin_array()
+    if !opts.system.is_empty() {
+        out.begin_object()
+        out.field_str("role", "system")
+        out.field_str("content", opts.system)
+        out.end_object()
+    }
+    for m in opts.messages {
+        out.begin_object()
+        out.field_str("role", m.role)
+        if m.role == "user" && !m.images.is_empty() {
+            out.key("content")
+            out.begin_array()
+            if !m.text.is_empty() {
+                out.begin_object()
+                out.field_str("type", "text")
+                out.field_str("text", m.text)
+                out.end_object()
+            }
+            for img in m.images {
+                out.begin_object()
+                out.field_str("type", "image_url")
+                out.field_object("image_url") { mut f => f.field_str("url", "data:${img.mime};base64,${img.base64_data}") }
+                out.end_object()
+            }
+            out.end_array()
+        } else {
+            out.field_str("content", m.text)
+        }
+        if m.role == "assistant" && !m.reasoning.is_empty() {
+            out.field_str("reasoning_content", m.reasoning)
+        }
+        if m.role == "tool" && !m.call_id.is_empty() {
+            out.field_str("tool_call_id", m.call_id)
+        }
+        if m.role == "assistant" && !m.calls.is_empty() {
+            out.key("tool_calls")
+            out.begin_array()
+            for c in m.calls {
+                out.begin_object()
+                out.field_str("id", c.id)
+                out.field_str("type", "function")
+                out.field_object("function") { mut f =>
+                    f.field_str("name", c.name)
+                    f.field_str("arguments", c.arguments)
+                }
+                out.end_object()
+            }
+            out.end_array()
+        }
+        out.end_object()
+    }
+    out.end_array()
+    out.end_object()
+    EncodedRequest { ok: true, protocol: opts.model.protocol.clone(), url: url.clone(), headers: move headers, body: std.json.Writer.finish(move out) }
+}
+
+priv fn encode_openai_responses(opts: RequestOptions, url: str, move headers: Vec<KeyPair>, max_out: u64) -> EncodedRequest {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_str("model", opts.model.id)
+    out.field_u64("max_output_tokens", max_out)
+    out.field_bool("stream", true)
+    if !opts.system.is_empty() {
+        out.field_str("instructions", opts.system)
+    }
+    if opts.model.supports_reasoning && opts.thinking != "off" {
+        out.field_object("reasoning") { mut f => f.field_str("effort", opts.thinking) }
+    }
+    // Never overwrite an explicitly provided service_tier.
+    if !opts.existing_service_tier.is_empty() {
+        out.field_str("service_tier", opts.existing_service_tier)
+    } else if opts.fast_mode && opts.model.fast_eligible && opts.model.provider == "openai" {
+        out.field_str("service_tier", "priority")
+    }
+    out.key("input")
+    out.begin_array()
+    for m in opts.messages {
+        out.begin_object()
+        out.field_str("role", m.role)
+        out.key("content")
+        out.begin_array()
+        if !m.text.is_empty() {
+            out.begin_object()
+            out.field_str("type", if m.role == "assistant" { "output_text" } else { "input_text" })
+            out.field_str("text", m.text)
+            out.end_object()
+        }
+        for img in m.images {
+            out.begin_object()
+            out.field_str("type", "input_image")
+            out.field_str("image_url", "data:${img.mime};base64,${img.base64_data}")
+            out.end_object()
+        }
+        out.end_array()
+        out.end_object()
+    }
+    out.end_array()
+    out.end_object()
+    EncodedRequest { ok: true, protocol: "openai_responses", url: url.clone(), headers: move headers, body: std.json.Writer.finish(move out) }
+}
+
+priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPair>, max_out: u64) -> EncodedRequest {
+    headers.push(KeyPair { key: "anthropic-version", value: "2023-06-01" })
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_str("model", opts.model.id)
+    out.field_u64("max_tokens", max_out)
+    out.field_bool("stream", true)
+    if !opts.system.is_empty() {
+        out.field_str("system", opts.system)
+    }
+    if opts.model.supports_reasoning && opts.thinking != "off" {
+        let budget = match opts.thinking {
+            "minimal" | "low" => 2048u64
+            "medium" => 8192u64
+            "high" => 16384u64
+            "max" => 32768u64
+            _ => 4096u64
+        }
+        out.field_object("thinking") { mut f =>
+            f.field_str("type", "enabled")
+            f.field_u64("budget_tokens", budget)
+        }
+    }
+    out.key("messages")
+    out.begin_array()
+    for m in opts.messages {
+        let role = if m.role == "assistant" { "assistant" } else { "user" }
+        out.begin_object()
+        out.field_str("role", role)
+        out.key("content")
+        out.begin_array()
+        if !m.text.is_empty() {
+            out.begin_object()
+            out.field_str("type", "text")
+            out.field_str("text", m.text)
+            out.end_object()
+        }
+        for img in m.images {
+            out.begin_object()
+            out.field_str("type", "image")
+            out.field_object("source") { mut f =>
+                f.field_str("type", "base64")
+                f.field_str("media_type", img.mime)
+                f.field_str("data", img.base64_data)
+            }
+            out.end_object()
+        }
+        out.end_array()
+        out.end_object()
+    }
+    out.end_array()
+    out.end_object()
+    EncodedRequest { ok: true, protocol: "anthropic", url: url.clone(), headers: move headers, body: std.json.Writer.finish(move out) }
+}
+
+priv fn encode_gemini(opts: RequestOptions, url: str, move headers: Vec<KeyPair>, max_out: u64) -> EncodedRequest {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    if !opts.system.is_empty() {
+        out.field_object("systemInstruction") { mut f =>
+            f.key("parts")
+            f.begin_array()
+            f.begin_object()
+            f.field_str("text", opts.system)
+            f.end_object()
+            f.end_array()
+        }
+    }
+    out.field_object("generationConfig") { mut f =>
+        f.field_u64("maxOutputTokens", max_out)
+    }
+    out.key("contents")
+    out.begin_array()
+    for m in opts.messages {
+        let role = if m.role == "assistant" { "model" } else { "user" }
+        out.begin_object()
+        out.field_str("role", role)
+        out.key("parts")
+        out.begin_array()
+        if !m.text.is_empty() {
+            out.begin_object()
+            out.field_str("text", m.text)
+            out.end_object()
+        }
+        for img in m.images {
+            out.begin_object()
+            out.field_object("inlineData") { mut f =>
+                f.field_str("mimeType", img.mime)
+                f.field_str("data", img.base64_data)
+            }
+            out.end_object()
+        }
+        out.end_array()
+        out.end_object()
+    }
+    out.end_array()
+    out.end_object()
+    EncodedRequest { ok: true, protocol: "gemini", url: url.clone(), headers: move headers, body: std.json.Writer.finish(move out) }
+}
+
+priv fn extract_sse_data_events(raw: str) -> Vec<str> fails { std.Malformed } {
+    let events = Vec.new<str>()
+    let buf = std.bytes.Bytes.new()
+    for line in raw.lines() {
+        let clean = if line.ends_with("\r") { line[0..line.len() - 1] } else { line }
+        if clean.is_empty() {
+            if !buf.is_empty() {
+                let text = buf.to_str()?
+                if !text.is_empty() { events.push(move text) }
+                buf.clear()
+            }
+        } else if clean.starts_with("data:") {
+            let start = if clean.len() > 5 && clean.byte(5) == ' ' { 6u64 } else { 5u64 }
+            if !buf.is_empty() { buf.push_byte('\n') }
+            buf.push_str(clean[start..clean.len()])
+        }
+    }
+    if !buf.is_empty() {
+        let text = buf.to_str()?
+        if !text.is_empty() { events.push(move text) }
+    }
+    move events
+}
+
+/// Pure multi-protocol SSE decoder for DeepSeek / OpenAI Chat / OpenAI Responses /
+/// Anthropic Messages / Gemini SSE streams.
+pub fn decode_sse(protocol: str, raw: str) -> DecodedStream {
+    decode_sse_inner(protocol, raw) catch {
+        std.Malformed { .. } | std.json.Bad { .. } => DecodedStream { ok: false, error: "protocol" }
+    }
+}
+
+priv fn decode_sse_inner(protocol: str, raw: str) -> DecodedStream fails { std.Malformed, std.json.Bad } {
+    let events = extract_sse_data_events(raw)?
+    match protocol {
+        "anthropic" => decode_anthropic_events(events.view_of())?
+        "gemini" => decode_gemini_events(events.view_of())?
+        "openai_responses" => decode_responses_events(events.view_of())?
+        _ => decode_openai_events(events.view_of())?
+    }
+}
+
+priv fn decode_openai_events(events: [str]) -> DecodedStream fails { std.json.Bad } {
+    let res = DecodedStream {}
+    let done = for ev in events {
+        if ev == "[DONE]" { break true }
+        let cur = std.json.Cursor.new(ev)
+        if cur.opt_field("error")?.is_some() {
+            return DecodedStream { ok: false, error: "provider" }
+        }
+        if cur.opt_field("usage")? is .Some(u) {
+            if u.opt_u64("prompt_tokens")? is .Some(p) {
+                res.prompt = p
+                res.usage = true
+            }
+            if u.opt_u64("completion_tokens")? is .Some(c) {
+                res.completion = c
+            }
+            if u.opt_u64("prompt_cache_hit_tokens")? is .Some(cr) {
+                res.cache_read = cr
+            } else if u.opt_field("prompt_tokens_details")? is .Some(d) {
+                if d.opt_u64("cached_tokens")? is .Some(cr) { res.cache_read = cr }
+            }
+        }
+        let .Some(choices_v) = cur.opt_field("choices")? else { continue }
+        let choices = choices_v
+        let .Some(choice) = choices.next_elem()? else { continue }
+        if choice.opt_field("delta")? is .Some(delta) {
+            if delta.opt_str("reasoning_content")? is .Some(r) { res.reasoning.push(r) }
+            if delta.opt_str("content")? is .Some(t) { res.text.push(t) }
+            if delta.opt_field("tool_calls")? is .Some(tc) {
+                let parts = tc
+                while parts.next_elem()? is .Some(frag) {
+                    let idx = frag.opt_u64("index")? ?? 0
+                    if res.calls.len() <= idx {
+                        let need = idx + 1 - res.calls.len()
+                        res.calls.reserve(need)
+                        for _ in 0..need { res.calls.push(agent.Call {}) }
+                    }
+                    if frag.opt_str("id")? is .Some(id) && !id.is_empty() { res.calls[idx].id = id.clone() }
+                    if frag.opt_field("function")? is .Some(f) {
+                        if f.opt_str("name")? is .Some(n) { res.calls[idx].name.push(n) }
+                        if f.opt_str("arguments")? is .Some(a) { res.calls[idx].arguments.push(a) }
+                    }
+                }
+            }
+        }
+        if choice.opt_str("finish_reason")? is .Some(fr) && !fr.is_empty() {
+            res.finish = fr.clone()
+        }
+    } else { false }
+    if !done && res.finish.is_empty() { return DecodedStream { ok: false, error: "truncated" } }
+    move res
+}
+
+priv fn decode_responses_events(events: [str]) -> DecodedStream fails { std.json.Bad } {
+    let res = DecodedStream {}
+    for ev in events {
+        if ev == "[DONE]" { break }
+        let cur = std.json.Cursor.new(ev)
+        let kind = cur.opt_str("type")? ?? ""
+        match kind {
+            "response.output_text.delta" => if cur.opt_str("delta")? is .Some(d) { res.text.push(d) }
+            "response.reasoning_summary_text.delta" => if cur.opt_str("delta")? is .Some(d) { res.reasoning.push(d) }
+            "response.function_call_arguments.done" => {
+                let id = cur.opt_str("call_id")? ?? (cur.opt_str("item_id")? ?? "")
+                let name = cur.opt_str("name")? ?? ""
+                let args = cur.opt_str("arguments")? ?? "{}"
+                res.calls.push(agent.Call { id, name, arguments: args })
+            }
+            "response.completed" => {
+                res.finish = if res.calls.is_empty() { "stop" } else { "tool_calls" }
+                if cur.opt_field("response")? is .Some(resp) {
+                    if resp.opt_field("usage")? is .Some(u) {
+                        res.usage = true
+                        res.prompt = u.opt_u64("input_tokens")? ?? 0
+                        res.completion = u.opt_u64("output_tokens")? ?? 0
+                        if u.opt_field("input_tokens_details")? is .Some(d) {
+                            res.cache_read = d.opt_u64("cached_tokens")? ?? 0
+                        }
+                    }
+                }
+            }
+            "response.failed" | "error" => return DecodedStream { ok: false, error: "provider" }
+            _ => {}
+        }
+    }
+    if res.finish.is_empty() { return DecodedStream { ok: false, error: "truncated" } }
+    move res
+}
+
+priv fn decode_anthropic_events(events: [str]) -> DecodedStream fails { std.json.Bad } {
+    let res = DecodedStream {}
+    let active_tool = Option.None<u64>
+    for ev in events {
+        let cur = std.json.Cursor.new(ev)
+        let kind = cur.opt_str("type")? ?? ""
+        match kind {
+            "error" => return DecodedStream { ok: false, error: "provider" }
+            "message_start" => {
+                if cur.opt_field("message")? is .Some(msg) {
+                    if msg.opt_field("usage")? is .Some(u) {
+                        res.usage = true
+                        res.prompt = u.opt_u64("input_tokens")? ?? 0
+                        res.cache_read = u.opt_u64("cache_read_input_tokens")? ?? 0
+                        res.cache_write = u.opt_u64("cache_creation_input_tokens")? ?? 0
+                    }
+                }
+            }
+            "content_block_start" => {
+                if cur.opt_field("content_block")? is .Some(cb) {
+                    if (cb.opt_str("type")? ?? "") == "tool_use" {
+                        let id = cb.opt_str("id")? ?? ""
+                        let name = cb.opt_str("name")? ?? ""
+                        res.calls.push(agent.Call { id, name })
+                        active_tool = .Some(res.calls.len() - 1)
+                    } else { active_tool = .None }
+                }
+            }
+            "content_block_delta" => {
+                if cur.opt_field("delta")? is .Some(d) {
+                    let dtype = d.opt_str("type")? ?? ""
+                    match dtype {
+                        "text_delta" => if d.opt_str("text")? is .Some(t) { res.text.push(t) }
+                        "thinking_delta" => if d.opt_str("thinking")? is .Some(r) { res.reasoning.push(r) }
+                        "input_json_delta" => {
+                            if active_tool is .Some(idx) && d.opt_str("partial_json")? is .Some(j) {
+                                res.calls[idx].arguments.push(j)
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "message_delta" => {
+                if cur.opt_field("delta")? is .Some(d) {
+                    if d.opt_str("stop_reason")? is .Some(sr) {
+                        res.finish = match sr {
+                            "end_turn" => "stop"
+                            "tool_use" => "tool_calls"
+                            "max_tokens" => "length"
+                            _ => sr.clone()
+                        }
+                    }
+                }
+                if cur.opt_field("usage")? is .Some(u) {
+                    res.completion = u.opt_u64("output_tokens")? ?? res.completion
+                }
+            }
+            _ => {}
+        }
+    }
+    if res.finish.is_empty() { return DecodedStream { ok: false, error: "truncated" } }
+    move res
+}
+
+priv fn decode_gemini_events(events: [str]) -> DecodedStream fails { std.json.Bad } {
+    let res = DecodedStream {}
+    for ev in events {
+        let cur = std.json.Cursor.new(ev)
+        if cur.opt_field("error")?.is_some() {
+            return DecodedStream { ok: false, error: "provider" }
+        }
+        if cur.opt_field("usageMetadata")? is .Some(u) {
+            res.usage = true
+            res.prompt = u.opt_u64("promptTokenCount")? ?? res.prompt
+            res.completion = u.opt_u64("candidatesTokenCount")? ?? res.completion
+            res.cache_read = u.opt_u64("cachedContentTokenCount")? ?? res.cache_read
+        }
+        if cur.opt_field("candidates")? is .Some(cands_v) {
+            let cands = cands_v
+            if cands.next_elem()? is .Some(cand) {
+                if cand.opt_field("content")? is .Some(content) {
+                    if content.opt_field("parts")? is .Some(parts) {
+                        let iter = parts
+                        while iter.next_elem()? is .Some(p) {
+                            let thought = p.opt_bool("thought")? ?? false
+                            if p.opt_str("text")? is .Some(t) {
+                                if thought { res.reasoning.push(t) } else { res.text.push(t) }
+                            }
+                            if p.opt_field("functionCall")? is .Some(fc) {
+                                let name = fc.opt_str("name")? ?? ""
+                                let id = "gem-${res.calls.len() + 1}"
+                                res.calls.push(agent.Call { id, name, arguments: "{}" })
+                            }
+                        }
+                    }
+                }
+                if cand.opt_str("finishReason")? is .Some(fr) {
+                    res.finish = match fr {
+                        "STOP" => if res.calls.is_empty() { "stop" } else { "tool_calls" }
+                        "MAX_TOKENS" => "length"
+                        "SAFETY" => "content_filter"
+                        _ => fr.clone()
+                    }
+                }
+            }
+        }
+    }
+    if res.finish.is_empty() { return DecodedStream { ok: false, error: "truncated" } }
+    move res
+}

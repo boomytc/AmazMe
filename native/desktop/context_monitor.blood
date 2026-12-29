@@ -1,0 +1,46 @@
+namespace desktop
+
+priv struct ContextMonitorState {
+    open: bool = false
+    compact_composer: bool = false
+    metrics: providers.ContextMetrics = providers.ContextMetrics {}
+    quota: providers.QuotaTracker = providers.QuotaTracker {}
+    global_tokens: u64 = 0
+}
+
+priv fn toggle_context_monitor(mut mon: ContextMonitorState) {
+    mon.open = !mon.open
+    // Zero polling when closed.
+    mon.quota.visible = mon.open
+}
+
+priv fn context_ring_label(mon: ContextMonitorState) -> str {
+    let pct = mon.metrics.fill_bps / 100
+    "${pct}%"
+}
+
+priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let warn = mon.metrics.warning
+    v.col("context-monitor", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0),
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
+        v.row("ring-bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "ring", context_ring_label(mon), if warn { t.warning } else { t.text }, 13.0, true)
+            line(mut v, "ctx", "上下文 ${mon.metrics.context_tokens} / ${mon.metrics.context_window}", t.muted, 12.0, false)
+            if warn { line(mut v, "warn", "≥80% 建议压缩", t.warning, 12.0, true) }
+        }
+        if mon.open {
+            line(mut v, "turn", "本轮用量  入 ${mon.metrics.turn_input}  出 ${mon.metrics.turn_output}  命中 ${mon.metrics.turn_cache_read}", t.text, 12.0, false)
+            line(mut v, "session", "会话累计  入 ${mon.metrics.session_input}  出 ${mon.metrics.session_output}  缓存 ${mon.metrics.cache_hit_bps / 100}%", t.text, 12.0, false)
+            line(mut v, "global", "全部会话累计  ${mon.global_tokens} tokens", t.muted, 12.0, false)
+            if !mon.metrics.recent_tps_tenths.is_empty() {
+                let last = mon.metrics.recent_tps_tenths[mon.metrics.recent_tps_tenths.len() - 1]
+                line(mut v, "rate", "生成速率  ${last / 10}.${last % 10} tok/s (近 ${mon.metrics.recent_tps_tenths.len()} 次)", t.muted, 12.0, false)
+            }
+            for e in mon.quota.entries {
+                if e.snapshot.ok {
+                    line(mut v, "quota:${e.provider}", "${e.provider} 余额 ${e.snapshot.currency} ${e.snapshot.available_micros / 1_000_000}", t.success, 12.0, false)
+                }
+            }
+        }
+    }
+}

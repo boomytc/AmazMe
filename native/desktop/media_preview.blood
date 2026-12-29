@@ -1,0 +1,66 @@
+namespace desktop
+
+priv struct MediaPreviewState {
+    items: Vec<agent.ImageAttachment> = []
+    lightbox_index: Option<u64> = .None
+    zoom_pct: u64 = 100
+}
+
+priv fn add_media_item(mut media: MediaPreviewState, item: agent.ImageAttachment) -> bool {
+    if item.hash.is_empty() || media.items.len() >= 12 { return false }
+    for existing in media.items {
+        if existing.hash == item.hash { return false }
+    }
+    media.items.push(item.clone())
+    true
+}
+
+priv fn remove_media_item(mut media: MediaPreviewState, hash: str) {
+    let kept = Vec.new<agent.ImageAttachment>()
+    for item in media.items {
+        if item.hash != hash { kept.push(item.clone()) }
+    }
+    media.items = move kept
+    if media.lightbox_index is .Some(idx) && idx >= media.items.len() {
+        media.lightbox_index = if media.items.is_empty() { .None } else { .Some(media.items.len() - 1) }
+    }
+}
+
+priv fn open_lightbox(mut media: MediaPreviewState, index: u64) {
+    if index < media.items.len() {
+        media.lightbox_index = .Some(index)
+        media.zoom_pct = 100
+    }
+}
+
+priv fn step_lightbox_zoom(mut media: MediaPreviewState, delta: i64) {
+    let next = media.zoom_pct.to_i64() + delta
+    let clamped = if next < 50 { 50u64 } else if next > 400 { 400u64 } else { next.to_u64() }
+    media.zoom_pct = clamped
+}
+
+priv fn media_preview_strip(media: MediaPreviewState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    // Zero footprint when there is no attached media.
+    if media.items.is_empty() { return }
+    v.row("media-strip", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
+        for i in 0..media.items.len() {
+            let item = media.items[i]
+            v.row("thumb:${item.hash}", ui.Box {
+                gap: 6.0, pad: ui.Insets.xy(8.0, 4.0)
+                style: v.style(ui.Style { radius: 6.0, bg: .Some(bloodlineui.color(t.panel)) })
+            }) { mut v =>
+                let label = if item.name.is_empty() { "图片 ${i + 1}" } else { item.name.clone() }
+                line(mut v, "name", "$label (${item.width}x${item.height})", t.text, 12.0, false)
+            }
+        }
+    }
+    if media.lightbox_index is .Some(idx) && idx < media.items.len() {
+        let cur = media.items[idx]
+        v.col("media-lightbox", ui.Box {
+            gap: 6.0, pad: ui.Insets.all(12.0)
+            style: v.style(ui.Style { radius: 10.0, bg: .Some(bloodlineui.color(t.page)) })
+        }) { mut v =>
+            line(mut v, "title", "${cur.name} · ${idx + 1}/${media.items.len()} · ${media.zoom_pct}%", t.text, 14.0, true)
+        }
+    }
+}

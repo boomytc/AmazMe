@@ -1,0 +1,163 @@
+namespace agentdb
+
+priv fn upgrade_models(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate(|mut tx: bsqlite.Database| {
+        let _ = tx.exec("""
+            CREATE TABLE IF NOT EXISTS provider_prefs(
+                key TEXT PRIMARY KEY NOT NULL,
+                value TEXT NOT NULL,
+                updated INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS attachments(
+                hash TEXT PRIMARY KEY NOT NULL,
+                sid TEXT NOT NULL REFERENCES sessions(sid),
+                mime TEXT NOT NULL,
+                name TEXT NOT NULL,
+                bytes INTEGER NOT NULL,
+                width INTEGER NOT NULL,
+                height INTEGER NOT NULL,
+                created INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS attachments_session ON attachments(sid,created DESC);
+            CREATE TABLE IF NOT EXISTS usage_ledger(
+                sid TEXT NOT NULL REFERENCES sessions(sid),
+                seq INTEGER NOT NULL,
+                run TEXT NOT NULL,
+                turn INTEGER NOT NULL,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                role TEXT NOT NULL,
+                context_tokens INTEGER NOT NULL,
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                cache_read INTEGER NOT NULL,
+                cache_write INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                cost_micros INTEGER NOT NULL,
+                compacted INTEGER NOT NULL DEFAULT 0,
+                created INTEGER NOT NULL,
+                PRIMARY KEY(sid,seq)
+            );
+            PRAGMA user_version=8;
+            """)?
+    })?
+}
+
+priv fn get_prefs(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let key = if req.text.is_empty() { "model_prefs" } else { req.text.clone() }
+    let rows = db.query_params("SELECT value FROM provider_prefs WHERE key=?", [text(key)])?
+    let content = if rows.is_empty() { "{}" } else { cell(rows, 0, 0)? }
+    agent.Reply { status: "ok", content }
+}
+
+priv fn set_prefs(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if req.text.len() > 262_144 { return refusal("invalid") }
+    let key = if req.expected.is_empty() { "model_prefs" } else { req.expected.clone() }
+    if key.len() > 64 { return refusal("invalid") }
+    let _ = db.exec_params("INSERT OR REPLACE INTO provider_prefs VALUES(?,?,?)",
+        [text(key), text(req.text), num(now)])?
+    agent.Reply { status: "ok", content: req.text.clone() }
+}
+
+priv fn attach_image(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let att = std.json.decode<agent.ImageAttachment>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if att.hash.is_empty() || att.hash.len() > 128 || !att.mime.starts_with("image/") || att.bytes == 0 || att.bytes > 20_971_520 {
+        return refusal("invalid")
+    }
+    let created = if att.created != 0 { att.created } else { now }
+    let _ = db.exec_params("INSERT OR REPLACE INTO attachments VALUES(?,?,?,?,?,?,?,?)",
+        [text(att.hash), text(req.session), text(att.mime), text(att.name),
+         num(att.bytes), num(att.width), num(att.height), num(created)])?
+    agent.Reply { status: "ok", attachments: [att] }
+}
+
+priv fn list_attachments(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let rows = db.query_params(
+        "SELECT hash,mime,name,bytes,width,height,created FROM attachments WHERE sid=? ORDER BY created DESC LIMIT 64",
+        [text(req.session)])?
+    let out = Vec.new<agent.ImageAttachment>()
+    for i in 0..rows.len() {
+        out.push(agent.ImageAttachment {
+            hash: cell(rows, i, 0)?, mime: cell(rows, i, 1)?, name: cell(rows, i, 2)?
+            bytes: integer(rows, i, 3)?, width: integer(rows, i, 4)?, height: integer(rows, i, 5)?
+            created: integer(rows, i, 6)?
+        })
+    }
+    agent.Reply { status: "ok", attachments: move out }
+}
+
+pub fn record_usage_entry(mut store: Store, sid: str, seq: u64, run: str, turn: u64,
+    provider: str, model: str, role: str, context_tokens: u64, input_tokens: u64, output_tokens: u64,
+    cache_read: u64, cache_write: u64, duration_ms: u64, cost_micros: u64, compacted: bool, now: u64)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = store.db.exec_params("INSERT OR REPLACE INTO usage_ledger VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [
+        text(sid), num(seq), text(run), num(turn), text(provider), text(model), text(role),
+        num(context_tokens), num(input_tokens), num(output_tokens), num(cache_read), num(cache_write),
+        num(duration_ms), num(cost_micros), bsqlite.OwnedVal.bool(compacted), num(now)
+    ])?
+}
+
+priv fn usage_detail(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let detail = agent.UsageDetail {}
+    let marks = db.query_params("SELECT seq FROM context_marks WHERE sid=? AND role='user' ORDER BY seq DESC LIMIT 1", [text(req.session)])?
+    let latest_human = if !marks.is_empty() { integer(marks, 0, 0)? } else { 0u64 }
+    let rows = db.query_params("""
+        SELECT seq,role,context_tokens,input_tokens,output_tokens,cache_read,cache_write,duration_ms,cost_micros,compacted
+        FROM usage_ledger WHERE sid=? ORDER BY seq ASC
+        """, [text(req.session)])?
+    let rates = Vec.new<u64>()
+    for i in 0..rows.len() {
+        let seq = integer(rows, i, 0)?
+        let role = cell(rows, i, 1)?
+        let ctx = integer(rows, i, 2)?
+        let inp = integer(rows, i, 3)?
+        let outp = integer(rows, i, 4)?
+        let cr = integer(rows, i, 5)?
+        let cw = integer(rows, i, 6)?
+        let dur = integer(rows, i, 7)?
+        let cost = integer(rows, i, 8)?
+        let comp = integer(rows, i, 9)? != 0
+        detail.session_input += inp
+        detail.session_output += outp
+        detail.session_cache_read += cr
+        detail.session_cache_write += cw
+        detail.session_cost_micros += cost
+        if seq >= latest_human {
+            detail.turn_input += inp
+            detail.turn_output += outp
+            detail.turn_cache_read += cr
+            detail.turn_cache_write += cw
+        }
+        if role == "main" {
+            if comp || ctx > 0 { detail.context_tokens = ctx }
+            else { detail.context_tokens = inp + outp }
+        }
+        if dur > 0 && outp > 0 { rates.push(outp.saturating_mul(10_000) / dur) }
+    }
+    let start = if rates.len() > 7 { rates.len() - 7 } else { 0 }
+    for i in start..rates.len() { detail.recent_tps_tenths.push(rates[i]) }
+    let tot = db.query("SELECT SUM(input_tokens), SUM(output_tokens) FROM usage_ledger")?
+    let ledger_sum = sum_pair(tot)
+    let legacy = db.query("SELECT SUM(input), SUM(output) FROM attempts WHERE kind='model' AND billed=1")?
+    let legacy_sum = sum_pair(legacy)
+    detail.global_tokens = if ledger_sum > legacy_sum { ledger_sum } else { legacy_sum }
+    agent.Reply { status: "ok", usage_detail: .Some(move detail) }
+}
+
+priv fn sum_pair(rows: bsqlite.RowSet) -> u64 {
+    if rows.is_empty() { return 0 }
+    let a = if rows.cell(0, 0) is .Some(v) && v.as_i64() is .Some(n) && n > 0 { n.to_u64() } else { 0u64 }
+    let b = if rows.cell(0, 1) is .Some(v) && v.as_i64() is .Some(n) && n > 0 { n.to_u64() } else { 0u64 }
+    a.saturating_add(b)
+}

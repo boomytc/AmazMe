@@ -25,6 +25,7 @@ priv struct ResultFrame {
     prompt: u64 = 0
     completion: u64 = 0
     cached: u64 = 0
+    cache_write: u64 = 0
 }
 
 @derive(Copy)
@@ -61,7 +62,8 @@ priv fn error_code(failure: Failure, status: u64) -> str {
 priv fn failure_frame(frame: ResultFrame, cause: Failure) -> ResultFrame {
     ResultFrame {
         kind: "error", status: frame.status, code: error_code(cause, frame.status),
-        usage: frame.usage, prompt: frame.prompt, completion: frame.completion, cached: frame.cached
+        usage: frame.usage, prompt: frame.prompt, completion: frame.completion,
+        cached: frame.cached, cache_write: frame.cache_write
     }
 }
 
@@ -72,6 +74,9 @@ priv const MAX_STREAM: u64 = 32 * 1024 * 1024
 priv const MAX_CALLS: u64 = 32
 
 priv struct Stream {
+    protocol: str = "deepseek"
+    balance_mode: bool = false
+    active_tool: Option<u64> = .None
     frame: ResultFrame = ResultFrame {}
     wire_bytes: u64 = 0
     arguments: u64 = 0
@@ -165,9 +170,165 @@ priv fn finish(frame: ResultFrame) fails { Failure } {
     }
 }
 
+priv fn accept_responses(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
+    fails { std.json.Bad, std.sys.IoError, Failure }
+{
+    if std.bytes.cmp(bytes, "[DONE]") is .Equal {
+        finish(s.frame)?
+        s.done = true
+        return
+    }
+    let ev = document(bytes)?
+    let kind = ev.opt_str("type")? ?? ""
+    match kind {
+        "response.output_text.delta" => if ev.opt_str("delta")? is .Some(d) { preview(mut s, d, false)? }
+        "response.reasoning_summary_text.delta" => if ev.opt_str("delta")? is .Some(d) { preview(mut s, d, true)? }
+        "response.function_call_arguments.done" => {
+            if s.frame.calls.len() >= MAX_CALLS { fail .Limit }
+            let id = ev.opt_str("call_id")? ?? (ev.opt_str("item_id")? ?? "")
+            let name = ev.opt_str("name")? ?? ""
+            let args = ev.opt_str("arguments")? ?? "{}"
+            s.frame.calls.push(Call { id: id.clone(), name: name.clone(), arguments: args.clone() })
+        }
+        "response.completed" => {
+            s.frame.finish = if s.frame.calls.is_empty() { "stop" } else { "tool_calls" }
+            if ev.opt_field("response")? is .Some(resp) {
+                if resp.opt_field("usage")? is .Some(u) {
+                    s.frame.usage = true
+                    s.frame.prompt = u.opt_u64("input_tokens")? ?? 0
+                    s.frame.completion = u.opt_u64("output_tokens")? ?? 0
+                    if u.opt_field("input_tokens_details")? is .Some(d) {
+                        s.frame.cached = d.opt_u64("cached_tokens")? ?? 0
+                    }
+                }
+            }
+            finish(s.frame)?
+            s.done = true
+        }
+        "response.failed" | "error" => fail .Provider
+        _ => {}
+    }
+}
+
+priv fn accept_anthropic(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
+    fails { std.json.Bad, std.sys.IoError, Failure }
+{
+    let ev = document(bytes)?
+    let kind = ev.opt_str("type")? ?? ""
+    match kind {
+        "error" => fail .Provider
+        "message_start" => {
+            if ev.opt_field("message")? is .Some(msg) {
+                if msg.opt_field("usage")? is .Some(u) {
+                    s.frame.usage = true
+                    s.frame.prompt = u.opt_u64("input_tokens")? ?? 0
+                    s.frame.cached = u.opt_u64("cache_read_input_tokens")? ?? 0
+                    s.frame.cache_write = u.opt_u64("cache_creation_input_tokens")? ?? 0
+                }
+            }
+        }
+        "content_block_start" => {
+            if ev.opt_field("content_block")? is .Some(cb) {
+                if (cb.opt_str("type")? ?? "") == "tool_use" {
+                    if s.frame.calls.len() >= MAX_CALLS { fail .Limit }
+                    let id = cb.opt_str("id")? ?? ""
+                    let name = cb.opt_str("name")? ?? ""
+                    s.frame.calls.push(Call { id: id.clone(), name: name.clone() })
+                    s.active_tool = .Some(s.frame.calls.len() - 1)
+                } else { s.active_tool = .None }
+            }
+        }
+        "content_block_delta" => {
+            if ev.opt_field("delta")? is .Some(d) {
+                let dtype = d.opt_str("type")? ?? ""
+                match dtype {
+                    "text_delta" => if d.opt_str("text")? is .Some(t) { preview(mut s, t, false)? }
+                    "thinking_delta" => if d.opt_str("thinking")? is .Some(r) { preview(mut s, r, true)? }
+                    "input_json_delta" => {
+                        if s.active_tool is .Some(idx) && d.opt_str("partial_json")? is .Some(j) {
+                            if j.len() > MAX_FIELD - s.arguments { fail .Limit }
+                            s.arguments += j.len()
+                            s.frame.calls[idx].arguments.push(j)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "message_delta" => {
+            if ev.opt_field("delta")? is .Some(d) {
+                if d.opt_str("stop_reason")? is .Some(sr) {
+                    s.frame.finish = match sr {
+                        "end_turn" => "stop"
+                        "tool_use" => "tool_calls"
+                        "max_tokens" => "length"
+                        _ => sr.clone()
+                    }
+                }
+            }
+            if ev.opt_field("usage")? is .Some(u) {
+                s.frame.completion = u.opt_u64("output_tokens")? ?? s.frame.completion
+            }
+        }
+        "message_stop" => {
+            finish(s.frame)?
+            s.done = true
+        }
+        _ => {}
+    }
+}
+
+priv fn accept_gemini(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
+    fails { std.json.Bad, std.sys.IoError, Failure }
+{
+    let ev = document(bytes)?
+    if ev.opt_field("error")?.is_some() { fail .Provider }
+    if ev.opt_field("usageMetadata")? is .Some(u) {
+        s.frame.usage = true
+        s.frame.prompt = u.opt_u64("promptTokenCount")? ?? s.frame.prompt
+        s.frame.completion = u.opt_u64("candidatesTokenCount")? ?? s.frame.completion
+        s.frame.cached = u.opt_u64("cachedContentTokenCount")? ?? s.frame.cached
+    }
+    if ev.opt_field("candidates")? is .Some(cands_v) {
+        let cands = cands_v
+        if cands.next_elem()? is .Some(cand) {
+            if cand.opt_field("content")? is .Some(content) {
+                if content.opt_field("parts")? is .Some(parts_v) {
+                    let parts = parts_v
+                    while parts.next_elem()? is .Some(p) {
+                        let thought = p.opt_bool("thought")? ?? false
+                        if p.opt_str("text")? is .Some(t) { preview(mut s, t, thought)? }
+                        if p.opt_field("functionCall")? is .Some(fc) {
+                            if s.frame.calls.len() >= MAX_CALLS { fail .Limit }
+                            let name = fc.opt_str("name")? ?? ""
+                            s.frame.calls.push(Call { id: "gem-${s.frame.calls.len() + 1}", name: name.clone(), arguments: "{}" })
+                        }
+                    }
+                }
+            }
+            if cand.opt_str("finishReason")? is .Some(fr) {
+                s.frame.finish = match fr {
+                    "STOP" => if s.frame.calls.is_empty() { "stop" } else { "tool_calls" }
+                    "MAX_TOKENS" => "length"
+                    "SAFETY" => "content_filter"
+                    _ => fr.clone()
+                }
+                finish(s.frame)?
+                s.done = true
+            }
+        }
+    }
+}
+
 priv fn accept(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
     fails { std.json.Bad, std.sys.IoError, Failure }
 {
+    match s.protocol {
+        "openai_responses" => { accept_responses(mut s, bytes)?; return }
+        "anthropic" => { accept_anthropic(mut s, bytes)?; return }
+        "gemini" => { accept_gemini(mut s, bytes)?; return }
+        _ => {}
+    }
     if std.bytes.cmp(bytes, "[DONE]") is .Equal {
         finish(s.frame)?
         s.done = true
@@ -216,6 +377,11 @@ priv fn line_end(mut s: Stream) needs { std.sys.Stdio } fails { std.sys.IoError,
 priv fn feed(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError, Failure } {
     if bytes.len > MAX_STREAM - s.wire_bytes { fail .Limit }
     s.wire_bytes += bytes.len
+    if s.balance_mode {
+        if s.data.len() + bytes.len > MAX_FIELD { fail .Limit }
+        s.data.push_bytes(bytes)
+        return
+    }
     for byte in bytes {
         if s.done { return }
         if s.after_cr && byte == '\n' { s.after_cr = false; continue }

@@ -1,0 +1,95 @@
+namespace desktop
+
+priv struct ModelPickerState {
+    open: bool = false
+    query: str = ""
+    provider_filter: str = ""
+    account_key: str = "default"
+    prefs: providers.ModelPrefs = providers.ModelPrefs {}
+    catalog: Vec<providers.ModelSpec> = providers.builtin_catalog()
+    selected_provider: str = "deepseek"
+    selected_model: str = agent.MODEL
+    selected_thinking: str = "off"
+    fast_mode: bool = false
+    zdr_required: bool = false
+    switching_lock: bool = false
+}
+
+priv fn active_model_spec(picker: ModelPickerState) -> providers.ModelSpec {
+    for m in picker.catalog {
+        if m.provider == picker.selected_provider && m.id == picker.selected_model {
+            return m.clone()
+        }
+    }
+    providers.ModelSpec { id: picker.selected_model.clone(), name: picker.selected_model.clone(), provider: picker.selected_provider.clone() }
+}
+
+priv fn pick_model(mut picker: ModelPickerState, provider: str, model_id: str) -> bool {
+    if picker.switching_lock { return false }
+    picker.selected_provider = provider.clone()
+    picker.selected_model = model_id.clone()
+    let spec = active_model_spec(picker)
+    picker.selected_thinking = providers.remembered_thinking(picker.prefs, model_id, spec.thinking_levels.view_of())
+    picker.prefs.local_memory = "$provider:$model_id"
+    if !spec.fast_eligible { picker.fast_mode = false }
+    true
+}
+
+priv fn set_thinking_level(mut picker: ModelPickerState, level: str) {
+    let spec = active_model_spec(picker)
+    let adapted = providers.adapt_thinking_level(level, spec.thinking_levels.view_of())
+    picker.selected_thinking = adapted.clone()
+    providers.remember_thinking(mut picker.prefs, picker.selected_model, adapted)
+}
+
+priv fn filtered_models(picker: ModelPickerState) -> Vec<providers.ModelSpec> {
+    providers.filter_catalog(picker.catalog.view_of(), picker.query, picker.provider_filter, picker.prefs, picker.account_key)
+}
+
+priv fn model_pill_label(picker: ModelPickerState) -> str {
+    let spec = active_model_spec(picker)
+    let fast = if picker.fast_mode && spec.fast_eligible { " · ⚡" } else { "" }
+    let zdr = if picker.zdr_required { " · ZDR" } else { "" }
+    "${spec.name} · ${picker.selected_thinking}$fast$zdr"
+}
+
+priv fn model_picker_view(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.col("model-picker", ui.Box {
+        w: .Fixed(360.0), gap: 8.0, pad: ui.Insets.all(12.0)
+        style: v.style(ui.Style { radius: 10.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            line(mut v, "title", "模型 · 强度", t.text, 14.0, true)
+            let spec = active_model_spec(picker)
+            if spec.fast_eligible {
+                line(mut v, "fast-badge", if picker.fast_mode { "快速模式: 开" } else { "快速模式: 关" }, t.muted, 12.0, false)
+            }
+            if picker.zdr_required {
+                line(mut v, "zdr-badge", "ZDR", t.success, 12.0, true)
+            }
+        }
+        let spec = active_model_spec(picker)
+        v.row("thinking-bar", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            line(mut v, "label", "思考强度", t.muted, 12.0, false)
+            for lvl in spec.thinking_levels {
+                line(mut v, "lvl:$lvl", lvl, if lvl == picker.selected_thinking { t.accent } else { t.muted }, 12.0, lvl == picker.selected_thinking)
+            }
+        }
+        let items = filtered_models(picker)
+        let shown = std.num.min(items.len(), 24)
+        v.col("results", ui.Box { gap: 4.0 }) { mut v =>
+            if shown == 0 {
+                line(mut v, "empty", "无匹配模型", t.muted, 12.0, false)
+            }
+            for i in 0..shown {
+                let m = items[i]
+                let fav = providers.is_favorite(picker.prefs, picker.account_key, "${m.provider}:${m.id}")
+                let mark = if fav { "★ " } else { "" }
+                v.row("item:${m.provider}:${m.id}", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    line(mut v, "name", "$mark${m.name}", t.text, 13.0, m.id == picker.selected_model && m.provider == picker.selected_provider)
+                    line(mut v, "prov", m.provider, t.muted, 11.0, false)
+                }
+            }
+        }
+    }
+}

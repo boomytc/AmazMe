@@ -1,0 +1,161 @@
+namespace providers
+
+@derive(std.Json, Eq)
+pub struct BalanceSnapshot {
+    pub provider: str = ""
+    pub ok: bool = false
+    pub currency: str = "USD"
+    pub available_micros: u64 = 0
+    pub used_micros: u64 = 0
+    pub reset_at: u64 = 0
+    pub fetched_at: u64 = 0
+    pub source_quality: str = "official"
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct BalanceEntry {
+    pub provider: str = ""
+    pub account_hash: str = ""
+    pub snapshot: BalanceSnapshot = BalanceSnapshot {}
+    pub in_flight: bool = false
+    pub failures: u64 = 0
+    pub next_allowed_at: u64 = 0
+}
+
+/// Official read-only balance endpoints only (redirects disabled at transport).
+pub fn balance_endpoint(provider: str) -> Option<str> {
+    match provider {
+        "deepseek" => .Some("https://api.deepseek.com/user/balance")
+        "openrouter" => .Some("https://openrouter.ai/api/v1/credits")
+        "moonshot" => .Some("https://api.moonshot.cn/v1/users/me/balance")
+        "minimax" => .Some("https://api.minimax.chat/v1/user/balance")
+        "commandcode" => .Some("https://api.commandcode.ai/v1/balance")
+        _ => .None
+    }
+}
+
+priv fn parse_decimal_micros(raw: str) -> Option<u64> {
+    let s = raw.trim()
+    if s.is_empty() || s.starts_with("-") { return .None }
+    let dot = s.find(".") catch { std.NotFound {} => s.len() }
+    let whole = std.num.parse_u64(s[0..dot]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+    let frac = 0u64
+    if dot < s.len() {
+        let rest = s[dot + 1..s.len()]
+        let scale = 100_000u64
+        for i in 0..std.num.min(rest.len(), 6) {
+            let b = rest.byte(i)
+            if b < '0' || b > '9' { return .None }
+            frac += (b - '0').to_u64() * scale
+            scale /= 10
+        }
+    }
+    .Some(whole.saturating_mul(1_000_000).saturating_add(frac))
+}
+
+priv fn json_micros(cur: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
+    if cur.opt_str(key)? is .Some(s) { return parse_decimal_micros(s) }
+    if cur.opt_u64(key)? is .Some(n) { return .Some(n.saturating_mul(1_000_000)) }
+    if cur.opt_f64(key)? is .Some(f) && f >= 0.0 { return .Some((f * 1_000_000.0).to_u64()) }
+    .None
+}
+
+priv fn parse_balance_inner(provider: str, body: str, now_ms: u64) -> BalanceSnapshot fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(body)
+    match provider {
+        "deepseek" => {
+            if cur.opt_field("balance_infos")? is .Some(infos_v) {
+                let infos = infos_v
+                if infos.next_elem()? is .Some(first) {
+                    let currency = first.opt_str("currency")? ?? "CNY"
+                    let avail = json_micros(first, "total_balance")? ?? 0
+                    return BalanceSnapshot { provider: "deepseek", ok: true, currency, available_micros: avail, fetched_at: now_ms }
+                }
+            }
+            BalanceSnapshot { provider: "deepseek", ok: false, error: "malformed", fetched_at: now_ms }
+        }
+        "openrouter" => {
+            if cur.opt_field("data")? is .Some(d) {
+                let total = json_micros(d, "total_credits")? ?? 0
+                let used = json_micros(d, "total_usage")? ?? 0
+                return BalanceSnapshot {
+                    provider: "openrouter", ok: true, currency: "USD"
+                    available_micros: total.saturating_sub(used), used_micros: used, fetched_at: now_ms
+                }
+            }
+            BalanceSnapshot { provider: "openrouter", ok: false, error: "malformed", fetched_at: now_ms }
+        }
+        _ => {
+            if json_micros(cur, "available_balance")? is .Some(avail) {
+                let currency = cur.opt_str("currency")? ?? "USD"
+                let used = json_micros(cur, "used_balance")? ?? 0
+                return BalanceSnapshot { provider: provider.clone(), ok: true, currency, available_micros: avail, used_micros: used, fetched_at: now_ms }
+            }
+            BalanceSnapshot { provider: provider.clone(), ok: false, error: "malformed", fetched_at: now_ms }
+        }
+    }
+}
+
+pub fn parse_balance(provider: str, body: str, now_ms: u64) -> BalanceSnapshot {
+    parse_balance_inner(provider, body, now_ms) catch {
+        std.json.Bad { .. } => BalanceSnapshot { provider: provider.clone(), ok: false, error: "malformed", fetched_at: now_ms }
+    }
+}
+
+pub struct QuotaTracker {
+    pub entries: Vec<BalanceEntry> = []
+    pub refresh_ms: u64 = 60_000
+    pub visible: bool = false
+}
+
+/// Returns true if a new network fetch should start (deduplicating concurrent
+/// requests, honoring exponential backoff, and doing zero polling when hidden).
+pub fn begin_balance_fetch(mut tracker: QuotaTracker, provider: str, account_hash: str, now_ms: u64) -> bool {
+    if !tracker.visible || balance_endpoint(provider).is_none() { return false }
+    for i in 0..tracker.entries.len() {
+        if tracker.entries[i].provider == provider {
+            if tracker.entries[i].account_hash != account_hash {
+                tracker.entries[i] = BalanceEntry { provider: provider.clone(), account_hash: account_hash.clone(), in_flight: true }
+                return true
+            }
+            if tracker.entries[i].in_flight { return false }
+            if now_ms < tracker.entries[i].next_allowed_at { return false }
+            if tracker.entries[i].snapshot.ok && now_ms.saturating_sub(tracker.entries[i].snapshot.fetched_at) < tracker.refresh_ms {
+                return false
+            }
+            tracker.entries[i].in_flight = true
+            return true
+        }
+    }
+    tracker.entries.push(BalanceEntry { provider: provider.clone(), account_hash: account_hash.clone(), in_flight: true })
+    true
+}
+
+pub fn finish_balance_fetch(mut tracker: QuotaTracker, provider: str, status: u64, snap: BalanceSnapshot, now_ms: u64) {
+    for i in 0..tracker.entries.len() {
+        if tracker.entries[i].provider != provider { continue }
+        tracker.entries[i].in_flight = false
+        if snap.ok && status == 200 {
+            tracker.entries[i].snapshot = snap.clone()
+            tracker.entries[i].failures = 0
+            tracker.entries[i].next_allowed_at = now_ms + tracker.refresh_ms
+        } else {
+            tracker.entries[i].failures += 1
+            let shift = std.num.min(tracker.entries[i].failures, 6)
+            let base = if status == 429 || status == 403 { 30_000u64 } else { 10_000u64 }
+            let backoff = std.num.min(base * (1u64 << shift), 1_800_000u64)
+            tracker.entries[i].next_allowed_at = now_ms + backoff
+            if !tracker.entries[i].snapshot.ok { tracker.entries[i].snapshot = snap.clone() }
+        }
+        return
+    }
+}
+
+pub fn invalidate_account(mut tracker: QuotaTracker, provider: str) {
+    let kept = Vec.new<BalanceEntry>()
+    for e in tracker.entries {
+        if e.provider != provider { kept.push(e.clone()) }
+    }
+    tracker.entries = move kept
+}

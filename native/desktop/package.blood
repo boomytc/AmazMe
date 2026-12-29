@@ -8,6 +8,7 @@ Package {
         Dep { name: "icons" }
         Dep { name: "boot", caps: [.Env, .Fs, .Net, .Clock, .Random, .Process] }
         Dep { name: "agent" }
+        Dep { name: "providers" }
         Dep { name: "vault", caps: [.Process] }
         Dep { name: "md", source: .Blood }
         Dep { name: "am" }

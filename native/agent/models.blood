@@ -1,0 +1,29 @@
+namespace agent
+
+@derive(std.Json, Eq)
+pub struct ImageAttachment {
+    pub hash: str = ""
+    pub mime: str = "image/png"
+    pub name: str = ""
+    pub bytes: u64 = 0
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub created: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct UsageDetail {
+    pub context_tokens: u64 = 0
+    pub context_window: u64 = 128_000
+    pub turn_input: u64 = 0
+    pub turn_output: u64 = 0
+    pub turn_cache_read: u64 = 0
+    pub turn_cache_write: u64 = 0
+    pub session_input: u64 = 0
+    pub session_output: u64 = 0
+    pub session_cache_read: u64 = 0
+    pub session_cache_write: u64 = 0
+    pub session_cost_micros: u64 = 0
+    pub global_tokens: u64 = 0
+    pub recent_tps_tenths: Vec<u64> = []
+}
