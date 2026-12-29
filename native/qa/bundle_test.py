@@ -14,10 +14,25 @@ from service_test import until, terminate
 
 def check(source, tmp):
     bundle = tmp / "AmazMe.app"
-    shutil.copytree(source, bundle, symlinks=True)
+    if source.suffix == ".zip":
+        subprocess.run(["/usr/bin/shasum", "-a", "256", "-c", source.name + ".sha256"],
+                       cwd=source.parent, check=True)
+        subprocess.run(["/usr/bin/ditto", "-x", "-k", source, tmp], check=True)
+    else:
+        shutil.copytree(source, bundle, symlinks=True)
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", bundle], check=True)
     code = bundle / "Contents" / "MacOS"
     app = code / "AmazMe"
+    expected = {"AmazMe", "console", "ctl", "service", "model", "scan", "executor", "maintenance"}
+    assert {entry.name for entry in code.iterdir()} == expected
+    assert {entry.name for entry in (bundle / "Contents/Resources").iterdir()} == {"LICENSE", "AmazMe.icns"}
+    for program in code.iterdir():
+        assert not program.is_symlink() and os.access(program, os.X_OK)
+        assert subprocess.check_output(["/usr/bin/lipo", "-archs", program], text=True).strip() == "arm64"
+        linked = subprocess.check_output(["/usr/bin/otool", "-L", program], text=True)
+        assert all(row.strip().startswith(("/usr/lib/", "/System/Library/")) for row in linked.splitlines()[1:])
+        assert not any(token in linked for token in ("libnode", "/Electron.framework/", "/WebKit.framework/"))
+    print("ok • verified arm64 app and seven helpers with only system libraries", flush=True)
     helper = tmp / "window"
     subprocess.run(["/usr/bin/swiftc", Path(__file__).with_name("window.swift"), "-o", helper], check=True)
     home = tmp / "private profile"

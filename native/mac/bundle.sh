@@ -34,10 +34,30 @@ for name in ctl console service scan executor model maintenance; do
 done
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict --deep "$app"
+# Archive only the newly signed bundle. A fresh extraction must run from
+# system libraries alone. The development toolchain and profiles stay out.
+archive="AmazMe-macOS-arm64.zip"
+unpacked="$tmp/unpacked"
+mkdir -p "$unpacked"
+/usr/bin/ditto -c -k --sequesterRsrc --keepParent "$app" "$tmp/$archive"
+/usr/bin/ditto -x -k "$tmp/$archive" "$unpacked"
+copy="$unpacked/AmazMe.app"
+codesign --verify --strict --deep "$copy"
+for binary in "$copy/Contents/MacOS/"*; do
+    [[ -x "$binary" && "$(lipo -archs "$binary")" == arm64 ]]
+    cmp "$code/${binary##*/}" "$binary"
+    codesign --verify --strict "$binary"
+    if otool -L "$binary" | tail -n +2 | grep -Ev '^[[:space:]]*/(System/Library/|usr/lib/)'; then
+        echo "Non-system library in ${binary##*/}" >&2
+        exit 1
+    fi
+done
+(cd "$tmp" && /usr/bin/shasum -a 256 "$archive" > "$archive.sha256" && /usr/bin/shasum -a 256 -c "$archive.sha256")
 # The previous verified bundle remains in place until the new one passes.
 if [[ -e "$bin/AmazMe.app" ]]; then mv "$bin/AmazMe.app" "$tmp/previous.app"; fi
 if ! mv "$app" "$bin/AmazMe.app"; then
     if [[ -d "$tmp/previous.app" ]]; then mv "$tmp/previous.app" "$bin/AmazMe.app"; fi
     exit 1
 fi
-printf 'AmazMe · %s/AmazMe.app\n' "$bin"
+mv -f "$tmp/$archive" "$tmp/$archive.sha256" "$bin/"
+printf 'AmazMe · %s/AmazMe.app\nArchive · %s/%s\n' "$bin" "$bin" "$archive"

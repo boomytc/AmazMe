@@ -12,6 +12,8 @@ open native/build/AmazMe.app
 
 首次构建需要 macOS 开发工具、[Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) 以及访问公开依赖的网络。可用 `BLOOD` 指定编译器。锁定的 [BloodlineUI](https://github.com/boomytc/BloodlineUI/tree/a0a0a76957a969b543a4b62d9f5e464d1e0404cd/packages/kit) 直接从公开源获取。有缓存时可用 `./start.sh build --offline`。应用在本地签名，可以独立于源码和编译器运行。
 
+构建同时生成 `native/build/AmazMe-macOS-arm64.zip` 和同名的 `.sha256` 校验文件。压缩包只含应用，解压后可从任意本地目录运行。当前使用本机临时签名，未做 Developer ID 签名和公证。替换运行中的版本前，先处理正在执行的操作，退出工作台并停止对应服务。关窗本身不会停止服务。
+
 `auth` 以隐藏输入读取密钥，写入本机专用钥匙串项目。已配置时可跳过这一步。也可以在桌面“设置”中从剪贴板配置或更换密钥。按“确认保存”时才读取当前剪贴板。保存后请自行清理剪贴板。不要把密钥发到对话中。
 
 编程助手使用 `deepseek-flash`，模型调用按供应商用量计费。任务、工作区指令、选取的历史和工具结果会发送给模型。只选择允许读取的项目。每个文件变更和 Bash 命令均需审批。命令可在项目内改动多个文件，只批准你理解的命令。
@@ -74,6 +76,7 @@ open native/build/AmazMe.app
 ./start.sh test --offline
 ./start.sh test --offline --window
 /usr/bin/python3 -B native/qa/bundle_test.py native/build/AmazMe.app
+/usr/bin/python3 -B native/qa/bundle_test.py native/build/AmazMe-macOS-arm64.zip
 ```
 
 普通测试使用隔离临时目录。前台验收需要 macOS 辅助功能和按键投递权限，需保持窗口在前。选择系统简体拼音可以覆盖候选确认和取消。脚本不会更改输入法。测试驱动使用 Python 与 Swift。
