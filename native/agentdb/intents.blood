@@ -1,0 +1,66 @@
+namespace agentdb
+
+priv fn file_step(s: agentcore.State) -> bool {
+    if (s.next != "prepare" && s.next != "tool") || s.cursor >= s.calls.len() { return false }
+    let c = s.calls[s.cursor]
+    c.name == "write" || c.name == "edit" || (c.name == "undo" && s.undo != 0)
+}
+
+priv fn valid_snapshot(s: agent.Snapshot, tool: str) -> bool {
+    if s.path.is_empty() || s.path.starts_with("/") || s.path.len() > 4096 || s.path.contains("\0") ||
+        s.before.len() > 1_048_576 || s.after.len() > 1_048_576 ||
+        s.before.contains("\0") || s.after.contains("\0") { return false }
+    for part in s.path.split("/") {
+        if part.is_empty() || part == ".." { return false }
+    }
+    if s.previous == "new" { return tool == "write" && s.before.is_empty() }
+    s.before != s.after && digest(s.before) == s.previous
+}
+
+priv fn matches(s: agentcore.State, w: agent.Work, data: agent.Snapshot) -> bool {
+    let c = s.calls[s.cursor]
+    if s.view.readonly || w.call != .Some(c.clone()) || !valid_snapshot(data, c.name) { return false }
+    let path = try { std.json.Cursor.new(c.arguments).field("path")?.as_str()? } catch { std.json.Bad { .. } => return false }
+    if path != data.path { return false }
+    if s.undo == 0 { return w.restore.is_none() }
+    let .Some(target) = w.restore else { return false }
+    target.change == s.undo && target.path == path && target.expected == data.previous &&
+        target.version == digest(data.after) && target.content == data.after
+}
+
+priv fn has_intent(mut db: bsqlite.Database, s: agentcore.State)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let c = s.calls[s.cursor]
+    !db.query_params("""
+        SELECT 1 FROM intents WHERE sid=? AND run=? AND tool=? AND call_id=? AND seal=?
+        """, [text(s.view.id),text(s.view.run),text(c.name),text(c.id),text(c.seal)])?.is_empty()
+}
+
+// Prepared bytes are not changes. A successful publication must match the
+// exact approved snapshot. An empty or ambiguous receipt cannot be promoted.
+priv fn note_file(mut db: bsqlite.Database, s: agentcore.State, w: agent.Work, r: agent.Result, now: u64)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(data) = r.snapshot else { return false }
+    if !matches(s, w, data) { return false }
+    let c = s.calls[s.cursor]
+    if s.next == "prepare" {
+        let _ = db.exec_params("INSERT OR REPLACE INTO intents VALUES(?,?,?,?,?,?)",
+            [text(w.session),text(w.run),text(c.name),text(c.id),text(r.seal),text(std.json.encode(data))])?
+        return true
+    }
+    if r.seal != digest(data.after) || !has_intent(mut db, s)? { return false }
+    let bytes = db.query_params("SELECT body FROM intents WHERE sid=?", [text(w.session)])?
+    if decode<agent.Snapshot>(cell(bytes, 0, 0)?)? != data { return false }
+    let entry = agent.Change {
+        id: w.attempt, session: w.session.clone(), run: w.run.clone(), branch: w.branch.clone()
+        call: c.id.clone(), tool: c.name.clone(), path: data.path.clone(), at: now
+        previous: data.previous.clone(), version: r.seal.clone(), created: data.previous == "new"
+        reverses: s.undo, before_size: data.before.len(), after_size: data.after.len()
+    }
+    let _ = db.exec_params("INSERT INTO changes VALUES(?,?,?,?,?)",
+        [text(w.session),num(w.attempt),text(s.view.root),text(target_id(entry.path)),text(std.json.encode(entry))])?
+    let n = db.exec_params("INSERT INTO snapshots SELECT sid,?,body FROM intents WHERE sid=?",
+        [num(w.attempt),text(w.session)])?
+    if n != 1 { fail .Corrupt }
+    true
+}

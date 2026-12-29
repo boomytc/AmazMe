@@ -1,5 +1,16 @@
 namespace ctl
 
+test "history previews are reads and undo accepts a change reference only" {
+    let rows = parse_agent(["changes", "s", "--offset", "32", "--after", "120"])
+    assert rows is .Some(r) && r.offset == 32 && r.after == 120 && !writes(r.op)
+    assert parse_agent(["preview", "s", "9"]) is .Some(p) && p.change == 9 && !writes(p.op)
+    let cmd = parse_agent(["undo", "s", "9", "--branch", "main", "--id", "u"])
+    assert cmd is .Some(u) && u.change == 9 && u.id == "u" && u.branch == "main" && writes(u.op)
+    assert parse_agent(["undo", "s", "0"]).is_none()
+    assert parse_agent(["undo", "s", "../other"]).is_none()
+    assert parse_agent(["undo", "s", "9", "--seal", "bypass"]).is_none()
+}
+
 test "agent commands preserve explicit targets, ids and budgets" {
     let .Some(create) = parse_agent(["create", "/demo", "--title", "项目", "--session", "s", "--id", "p"]) else {
         assert false

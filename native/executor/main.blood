@@ -11,10 +11,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys
     if args.len() != 2 { return 2 }
     let owner = std.num.parse_u64(args[0]) ?? 0
     if owner <= 1 || owner > 2147483647 { return 2 }
-    let bytes = std.sys.Stdio.read_all_bytes(2_097_152) catch { std.sys.IoError { .. } => return 3 }
+    let bytes = std.sys.Stdio.read_all_bytes(8_388_608) catch { std.sys.IoError { .. } => return 3 }
     let w = std.json.decode_bytes<agent.Work>(bytes.view_of()) catch { std.json.Bad { .. } => return 3 }
     let .Some(call) = w.call else { return 3 }
-    if !w.messages.is_empty() || (w.kind != "tool" && w.kind != "prepare") { return 3 }
+    if !w.messages.is_empty() || (w.kind != "tool" && w.kind != "prepare" && w.kind != "inspect") { return 3 }
+    if w.kind == "inspect" && (!w.readonly || w.restore.is_some() ||
+        call.name == "bash" || call.name == "mcp_list" || call.name == "mcp_call") { return 3 }
     provide { std.os.Libc, Parent, command.Cwd, mcp.Host } {
         if Parent.pid() != owner.to_i32() { return 5 }
         let result = if project.authorize(w.folder, args[1]) != w.root || w.root == "invalid" {

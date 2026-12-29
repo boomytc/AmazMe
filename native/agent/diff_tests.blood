@@ -1,0 +1,24 @@
+namespace agent
+
+test "one hunk preserves context, exact line numbers, UTF-8, final newlines and CRs" {
+    let s = Snapshot { path: "lib/a", previous: "old", before: "x\n一\n三\n", after: "x\n二\n三\n" }
+    let value = diff(s, "newer")
+    assert value.contains("@@ -2,1 +2,1 @@")
+    assert value.contains("  1 │ x\n- 2 │ 一\n+ 2 │ 二\n  3 │ 三\n")
+    let append = diff(Snapshot { before: "aaa\n尾", after: "aaa\n尾\n" }, "v")
+    assert append.contains("- 2 │ 尾\n\\ 文件末尾无换行\n+ 2 │ 尾\n")
+    let remove = diff(Snapshot { before: "a\nb\nc\nd\ne\nf", after: "a\nb\nc\ne\nf" }, "v")
+    assert remove.contains("@@ -4,1 +4,0 @@")
+    assert remove.contains("  2 │ b\n  3 │ c\n- 4 │ d\n  4 │ e\n  5 │ f\n")
+    assert diff(Snapshot { before: "", after: "a\r\n" }, "v").contains("+ 1 │ a\\r")
+    assert diff(Snapshot { previous: "new" }, "v").contains("新建空文件")
+}
+
+test "huge lines and blocks are clearly marked and bounded at both ends" {
+    let before = std.text.repeat("页", 65_536)
+    let after = std.text.repeat("\n", 8192)
+    after.push("end")
+    let display = diff(Snapshot { before, after }, "version")
+    assert display.len() < 100000 && display.contains("本行省略") && display.contains("省略 8108 行")
+    assert display.contains("+ 8193 │ end") && display.ends_with("\\ 文件末尾无换行\n")
+}

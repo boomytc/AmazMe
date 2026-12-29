@@ -33,10 +33,24 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
             continue
         }
         s.view.detail = ""
+        if write && file_step(s) && !has_intent(mut db, s)? {
+            // Already-approved version-1 calls did not record a private
+            // preimage. Their approval must not authorize a new write.
+            agentcore.refresh_preview(mut s)
+        }
         let messages = if s.next == "model" { context(mut db, s.view)? } else { Vec.new<agent.Message>() }
         let before = s.view.seq
         let reserved = s.view.reserved
         let out = Vec.new<agent.Message>()
+        let target = Option.None<agent.Restore>
+        if s.undo != 0 {
+            target = source_for(mut db, s)?
+            if target.is_none() {
+                agentcore.stale_undo(mut s, now, mut out)
+                persist(mut db, before, s, "stale-undo", out)?
+                continue
+            }
+        }
         let claim = agentcore.claim(mut s, move messages, now, mut out)
         persist(mut db, before, s, "claim", out)?
         if claim.is_none() && s.view.readonly {
@@ -46,6 +60,7 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
             rescan = true
         }
         if claim is .Some(w) {
+            w.restore = move target
             let _ = db.exec_params("""
                 INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started)
                 VALUES(?,?,?,?,?,?,?,?,'running',?,?)
@@ -107,8 +122,16 @@ priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u6
     }
     let out = Vec.new<agent.Message>()
     if ongoing {
-        if !agentcore.complete(mut s, w, r, now, mut out) { fail .Corrupt }
-        let phase = if r.failed { "failed" } else { "settled" }
+        let result = r.clone()
+        if !r.failed && file_step(s) && !note_file(mut db, s, w, r, now)? {
+            if agentcore.writing(s) {
+                lost(mut db, mut s, now)?
+                return true
+            }
+            result = agent.Result { failed: true, detail: "预览缺少可信的文件版本，已阻止写入。" }
+        }
+        if !agentcore.complete(mut s, w, result, now, mut out) { fail .Corrupt }
+        let phase = if result.failed { "failed" } else { "settled" }
         let _ = db.exec_params("UPDATE attempts SET phase=?,ended=? WHERE sid=? AND attempt=?",
             [text(phase),num(now),text(w.session),num(w.attempt)])?
     } else {

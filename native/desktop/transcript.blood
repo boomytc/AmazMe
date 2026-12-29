@@ -108,6 +108,7 @@ priv fn receipt(mut feed: Transcript, key: str, label: str, text: str, width: f3
 }
 
 priv fn rebuild_feed(mut s: State, width: f32) {
+    if viewing(s.inspector) && s.inspector.preview.width != width { layout_preview(mut s.inspector.preview, width) }
     let feed = Transcript {}
     let chat = s.conversation
     let available = content_width(width)

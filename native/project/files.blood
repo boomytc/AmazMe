@@ -7,6 +7,7 @@ priv const MAX_TEXT: u64 = 24_576
 priv struct Args {
     path: str = ""
     offset: u64 = 0
+    change: u64 = 0
     limit: u64 = 0
     pattern: str = ""
     content: Option<str> = .None

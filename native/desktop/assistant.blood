@@ -72,6 +72,15 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         v.describe_heading()
         line(mut v, "path", path, t.muted, 13.0, false)
     }
+    if inspecting(s) {
+        bloodlineui.action(mut v, "update-files", "刷新", t, bloodlineui.Action { kind: .Ghost }, browse(.Refresh))
+        let review = s.inspector.prior_panel == "review" && s.conversation.view is .Some(c) && c.pending is .Some(p) && current_review(s, c, p)
+        bloodlineui.action(mut v, "close-files", if review { "返回审批" } else { "返回对话" }, t, bloodlineui.Action {}, browse(.Close))
+        return
+    }
+    if !s.book.folder.is_empty() {
+        bloodlineui.action(mut v, "files", "工作区", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, browse(.Open {}))
+    }
     if s.conversation.view.is_some() {
         bloodlineui.action(mut v, "details", "会话管理", t,
             bloodlineui.Action { kind: .Ghost, selected: s.conversation.panel == "details" }, chat(.Panel { name: "details" }))
@@ -175,6 +184,7 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if inspecting(s) { workspace(s, mut v, t); return }
     if s.conversation.panel == "settings" { settings(s, mut v, t); return }
     if s.conversation.view is .Some(c) {
         if s.conversation.panel == "details" { details(s, mut v, t, c); return }

@@ -1,0 +1,232 @@
+namespace desktop
+
+priv fn can_reference(s: State) -> bool {
+    s.book.intent == "send" && !blocked(s) && s.conversation.view is .Some(c) && !c.readonly && !c.archived
+}
+
+/// All browser rows have a fixed height. Input events supply the actual clip
+/// rectangle, so only the visible slice plus one screen of overscan is built.
+priv fn workspace_room(s: State, height: f32, preview: bool) -> f32 {
+    let gap = if height < 640.0 { 10.0f32 } else { 16.0f32 }
+    let error = if s.connection.is_empty() && s.notice.is_empty() && !s.save_error { 0.0f32 } else { 36.0 + gap }
+    let extra = if preview { 30.0f32 + gap } else if searching(s.inspector.tab) { 34.0f32 + gap } else { 0.0f32 }
+    std.f32.max(60.0, height - TITLE_INSET - HEADER_HEIGHT - 20.0 - 1.0 - 32.0 - 30.0 - 4.0 * gap - error - extra)
+}
+
+priv fn visible_rows(count: u64, scroll: f32, height: f32, window: f32) -> ui.ListAt {
+    let offset = std.f32.min(scroll, std.f32.max(0.0, count.to_f32() * height - window))
+    let first = std.num.min(count.saturating_sub(1), (offset / height).to_u64())
+    let end = std.num.min(count, first + (window / height).to_u64() + 2)
+    ui.ListAt { first, end, anchor: first, top: std.f32.max(-height, first.to_f32() * height - offset), sticky: .None, count }
+}
+
+priv fn scroll_rows(mut v: ui.View<Msg>, scroll: f32, count: u64, height: f32, preview: bool, room: f32) {
+    let end = std.f32.max(0.0, count.to_f32() * height - room)
+    let offset = std.f32.min(scroll, end)
+    v.on_input { move event =>
+        match event.kind {
+            .Wheel { dy, .. } => {
+                let limit = std.f32.max(0.0, count.to_f32() * height - event.rect.h)
+                let next = std.f32.max(0.0, std.f32.min(limit, offset + dy))
+                .Send(browse(.Scroll { offset: next, preview }))
+            }
+            _ => .Pass
+        }
+    }
+    v.key(.PageDown, ui.Mods {}, browse(.Scroll { offset: std.f32.min(end, offset + room - height), preview }))
+    v.key(.PageUp, ui.Mods {}, browse(.Scroll { offset: std.f32.max(0.0, offset - room + height), preview }))
+    v.key(.Home, ui.Mods { cmd: true }, browse(.Scroll { offset: 0.0, preview }))
+    v.key(.End, ui.Mods { cmd: true }, browse(.Scroll { offset: end, preview }))
+}
+
+priv fn inspection_note(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, empty: str) {
+    let loading = s.inspector.pending.is_some()
+    let failure = s.inspector.failure
+    v.col("workspace-note", ui.Box { h: .Fill, gap: 10.0, align: .Center, justify: .Center }) { mut v =>
+        let message = if loading { "正在读取…" } else if !failure.is_empty() { failure.clone() } else { empty.clone() }
+        bloodlineui.text(mut v, "message", message, t, bloodlineui.Text { fill: true, muted: true })
+        v.describe_live_polite()
+        if !loading && !failure.is_empty() {
+            bloodlineui.action(mut v, "retry", "重新加载", t, bloodlineui.Action {}, browse(.Refresh))
+        }
+    }
+}
+
+priv fn mode(mut v: ui.View<Msg>, i: Inspector, t: bloodlineui.Theme, tab: str, label: str) {
+    bloodlineui.action(mut v, tab, label, t, bloodlineui.Action { kind: .Ghost, height: 32.0, selected: i.tab == tab },
+        browse(.Select { tab: tab.clone() }))
+}
+
+priv fn explorer_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let i = s.inspector
+    v.row("file-tabs", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+        mode(mut v, i, t, "list", "目录")
+        mode(mut v, i, t, "find", "文件名")
+        mode(mut v, i, t, "grep", "代码")
+        mode(mut v, i, t, "git_status", "Git 变更")
+        mode(mut v, i, t, "changes", "历史")
+        v.spacer("gutter", .Fill, .Hug)
+        if s.conversation.view is .Some(c) {
+            if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
+                bloodlineui.action(mut v, "pending", if c.phase == "approval" { "待确认" } else { "待核实" }, t,
+                    bloodlineui.Action { height: 30.0 }, inspect_call(c, p))
+            } else if agent.active(c) {
+                bloodlineui.action(mut v, "stop", "停止", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) }, command(c, "stop"))
+            }
+        }
+    }
+}
+
+priv fn query_bar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let i = s.inspector
+    let directory = i.directory != "."
+    if searching(i.tab) {
+        v.row("workspace-search", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let hint = if i.tab == "find" { "输入文件名或 *.blood" } else { "在文件中查找文本" }
+            v.field("query", hint, i.pattern, ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+                browse(.Query { value: move value })
+            }
+            v.on_input { move event =>
+                match event.kind {
+                    .Key { key: .Enter, repeat: false } => .Send(browse(.Submit))
+                    .Focus => .Send(chat(.SearchFocus))
+                    .Blur => .Send(chat(.SearchBlur))
+                    _ => .Pass
+                }
+            }
+            bloodlineui.action(mut v, "submit", "搜索", t, bloodlineui.Action {
+                kind: .Primary, height: 34.0, disabled: i.pattern.is_empty() }, browse(.Submit))
+        }
+    }
+    v.row("location", ui.Box { align: .Center, gap: 6.0, min_h: 30.0 }) { mut v =>
+        if i.tab == "git_status" {
+            line(mut v, "summary", i.summary, t.muted, 13.0, false)
+            bloodlineui.action(mut v, "diff", "全部未暂存差异", t, bloodlineui.Action { height: 30.0 }, browse(.Diff {}))
+        } else {
+            if directory {
+                bloodlineui.action(mut v, "root", "根目录", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Root))
+                bloodlineui.action(mut v, "up", "上一级", t, bloodlineui.Action { height: 30.0 }, browse(.Parent))
+            }
+            let path = if directory { i.directory.clone() } else { project(s.book.folder) }
+            let hint = if i.pending.is_some() { "读取中…" }
+                else if i.tab == "list" && i.summary.is_empty() { "${i.tree.len()} 项" } else { i.summary.clone() }
+            let caption = if hint.is_empty() { path.clone() } else { "$path    ·    $hint" }
+            line(mut v, "scope", caption, t.muted, 13.0, false)
+        }
+    }
+}
+
+priv fn file_icon(mut v: ui.View<Msg>, t: bloodlineui.Theme, folder: bool) {
+    v.canvas_static("type", ui.Size { w: 17.0, h: 16.0 }) { mut g =>
+        let st = ui.canvas.StrokeStyle { width: 1.35, ink: bloodlineui.color(if folder { t.accent } else { t.muted }) }
+        let x = if folder { 1.0f32 } else { 3.0f32 }
+        let r = if folder { 16.0f32 } else { 14.0f32 }
+        let y = if folder { 3.0f32 } else { 1.0f32 }
+        g.line(ui.canvas.Pt.new(x, 14.5), ui.canvas.Pt.new(x, y), st)
+        g.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(7.0, y), st)
+        g.line(ui.canvas.Pt.new(7.0, y), ui.canvas.Pt.new(9.0, y + 2.0), st)
+        g.line(ui.canvas.Pt.new(9.0, y + 2.0), ui.canvas.Pt.new(r, y + 2.0), st)
+        g.line(ui.canvas.Pt.new(r, y + 2.0), ui.canvas.Pt.new(r, 14.5), st)
+        g.line(ui.canvas.Pt.new(x, 14.5), ui.canvas.Pt.new(r, 14.5), st)
+        if !folder {
+            g.line(ui.canvas.Pt.new(6.0, 7.5), ui.canvas.Pt.new(11.0, 7.5), st)
+            g.line(ui.canvas.Pt.new(6.0, 10.0), ui.canvas.Pt.new(11.0, 10.0), st)
+        }
+    }
+    v.decorative()
+}
+
+priv fn git_state(status: str) -> str {
+    if status == "??" { return "未跟踪" }
+    if status == "!!" { return "已忽略" }
+    if status.contains("U") || status == "AA" || status == "DD" { return "冲突" }
+    if status.len() == 2 && status.ends_with(" ") {
+        if status.starts_with("D") { return "暂存删除" }
+        if status.starts_with("A") { return "暂存新增" }
+        return "已暂存"
+    }
+    if status.len() == 2 && !status.starts_with(" ") { return "两处改动" }
+    if status.contains("D") { return "删除" }
+    if status.contains("R") { return "重命名" }
+    if status.contains("A") { return "新增" }
+    if status.contains("M") { return "修改" }
+    status.clone()
+}
+
+priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: TreeEntry, n: u64, height: f32) {
+    let e = node.item
+    let git = s.inspector.tab == "git_status"
+    let dir = e.kind == "dir" || (git && e.path.ends_with("/"))
+    let tree = s.inspector.tab == "list"
+    let inset = if tree { std.f32.min(128.0, node.depth.to_f32() * 18.0) } else { 8.0f32 }
+    let title = if tree { project(e.path) } else if e.line > 0 { "${e.path}:${e.line}" } else { e.path.clone() }
+    let clean = std.text.replace(std.text.replace(title, "\n", "↵"), "\r", "↵")
+    let columns = std.f32.max(10.0, (content_width(v.width()) - inset - (if git { 242.0f32 } else { 152.0f32 })) / 8.0).to_u64()
+    let label = ui.tokens.fit(clean, columns, .Middle)
+    let key = "entry:$n"
+    let changed = git && e.status.len() == 2 && !e.status.ends_with(" ") && e.status != "??"
+    v.row(key, ui.Box { h: .Fixed { pt: height }, align: .Center, gap: 8.0, pad: ui.Insets { left: inset, right: 6.0 } }) { mut v =>
+        if tree {
+            if dir {
+                bloodlineui.action_pair(mut v, "disclose", ["›","⌄"], node.open, t,
+                    bloodlineui.Action { height: 28.0, kind: .Ghost, disabled: s.inspector.pending.is_some() },
+                    browse(.Toggle { path: e.path.clone() }))
+            } else {
+                let space = std.f32.max(bloodlineui.action_width(mut v, "›"), bloodlineui.action_width(mut v, "⌄"))
+                v.spacer("lead", .Fixed { pt: space }, .Hug)
+            }
+        }
+        if git {
+            let status = git_state(e.status)
+            let ink = if e.status.contains("D") { t.danger } else if e.status.contains("A") || e.status == "??" { t.success } else { t.warning }
+            v.text_box("status", status, .Fixed { pt: 60.0 }, .Hug, v.style(ui.Style { font: ui.Font { size_pt: 13.0 }, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
+        }
+        let st = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
+            radius: 6.0, focus_for: v.scope_id().child("open") })
+        v.row("open", ui.Box { h: .Fill, gap: 9.0, align: .Center, style: st }) { mut v =>
+            file_icon(mut v, t, dir)
+            v.col("info", ui.Box { gap: 4.0 }) { mut v =>
+                line(mut v, "path", label, if dir { t.accent } else { t.text }, 14.0, dir)
+                if e.line > 0 { line(mut v, "match", std.text.trim(e.text), t.muted, 13.0, false) }
+            }
+        }
+        let action = if dir { browse(.Directory { path: if e.path.ends_with("/") { e.path[0..e.path.len()-1].clone() } else { e.path.clone() } }) }
+            else if changed { browse(.Diff { path: e.path.clone() }) } else { browse(.Read { path: e.path.clone(), line: e.line }) }
+        v.on_click(move action)
+        v.describe(ui.SELECTABLE, title)
+        if git && changed {
+            bloodlineui.action(mut v, "compare", "差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
+                browse(.Diff { path: e.path.clone() }))
+        }
+        if can_reference(s) {
+            bloodlineui.action(mut v, "insert", "插入", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
+                browse(.Insert { path: e.path.clone(), line: e.line }))
+        }
+    }
+}
+
+priv fn workspace(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let i = s.inspector
+    explorer_header(s, mut v, t)
+    if viewing(i) { source_panel(s, mut v, t); return }
+    if i.tab == "changes" { change_history(s, mut v, t); return }
+    query_bar(s, mut v, t)
+    if i.tree.is_empty() || !i.failure.is_empty() {
+        if !i.raw_status.is_empty() && i.tab == "git_status" && i.failure.is_empty() {
+            v.scroll("status-text", ui.Box { h: .Fill }) { mut v => sample(mut v, "text", i.raw_status, t) }
+            return
+        }
+        let hint = if i.tab == "git_status" { "工作区没有改动。" }
+            else if searching(i.tab) { if i.query.is_empty() { "输入关键词并按回车搜索。" } else { "没有匹配的项目。" } }
+            else { "此目录没有可显示的条目。" }
+        inspection_note(s, mut v, t, hint)
+        return
+    }
+    let height = if i.tab == "grep" { 52.0f32 } else { 36.0f32 }
+    let room = workspace_room(s, v.height(), false)
+    let at = visible_rows(i.tree.len(), i.offset, height, room)
+    v.list("entries", ui.Box { h: .Fill }, at) { mut v =>
+        for n in at.first..at.end { explorer_row(s, mut v, t, i.tree[n], n, height) }
+    }
+    scroll_rows(mut v, i.offset, i.tree.len(), height, false, room)
+}

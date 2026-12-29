@@ -71,6 +71,7 @@ priv fn blocked(s: State) -> bool {
 }
 
 priv fn reset_conversation(mut s: State) {
+    s.inspector = Inspector {}
     s.conversation.view = .None
     s.conversation.messages.clear()
     s.conversation.documents.clear()
@@ -136,7 +137,7 @@ priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
 }
 
 priv fn writable(s: State) -> bool {
-    if !s.book.chat || s.conversation.search_focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
+    if !s.book.chat || inspecting(s) || s.conversation.search_focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
     if s.book.session.is_empty() { return true }
     s.conversation.view is .Some(c) && !c.archived && !c.readonly && !s.conversation.stale && c.id == s.book.session && c.branch == s.book.branch
 }
@@ -310,7 +311,8 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
 }
 
 priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id: str, create_id: str) {
-    let new_session = (req.op == "send" || req.op == "goal") && s.book.session.is_empty()
+    let just_open = req.op == "create"
+    let new_session = (req.op == "send" || req.op == "goal" || just_open) && s.book.session.is_empty()
     if id.is_empty() || (new_session && (session_id.is_empty() || create_id.is_empty())) {
         s.notice = "未能生成请求号，请重试。"
         return
@@ -321,11 +323,11 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
         "goal" => !req.text.is_empty()
         _ => false
     }
-    let key = if owns { draft_key(s.book) } else { "" }
+    let key = if owns || just_open { draft_key(s.book) } else { "" }
     let generation = if owns { s.conversation.submitted_generation } else { s.book.generation }
     if new_session {
         let first_line = std.text.trim(req.text)
-        let title = short(first_line[0..line_end(first_line, 0)].clone(), 120)
+        let title = if just_open { project(s.book.folder) } else { short(first_line[0..line_end(first_line, 0)].clone(), 120) }
         let create = agent.Request { op: "create", session: session_id.clone(), id: create_id.clone(), title: move title,
             model: agent.MODEL, folder: s.book.folder.clone() }
         req.session = session_id.clone()
@@ -333,7 +335,8 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
         reset_conversation(mut s)
         let next_key = draft_key(s.book)
         for d in mut s.book.drafts { if d.key == key { d.key = next_key.clone() } }
-        s.book.outgoing = .Some(Outgoing { request: move create, then_send: .Some(move req),
+        if just_open { s.inspector.tab = req.text.clone() }
+        s.book.outgoing = .Some(Outgoing { request: move create, then_send: if just_open { .None } else { .Some(move req) },
             generation, key: next_key.clone(), previous: key.clone() })
         s.revision += 1
     } else {

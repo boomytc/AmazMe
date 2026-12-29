@@ -21,6 +21,8 @@ open native/build/AmazMe.app
 | 审核修改 | 打开“查看请求”，核对项目、工具、参数与内容，选择“允许一次”或“拒绝” |
 | 持续目标 | 在会话中设定目标再发送任务。助手提交带证据的结论，由独立的只读成员复核 |
 | 分开尝试两个方案 | 从会话创建分支。分支隔离对话历史，同一目录下的实际文件仍由双方共享 |
+| 浏览文件与代码 | 选择“工作区”。⌘P 浏览文件，⌘⇧F 搜索，⌘⇧G 查看 Git 状态和未暂存差异。浏览不会调用模型 |
+| 查看历史与撤销 | 打开“工作区 → 历史”，确认版本和反向差异后申请恢复，批准后执行。撤销恢复记录可重做 |
 | 只在本机核对目录 | `./start.sh dev --check --folder "$PWD"`，列出版本与例外，无模型调用 |
 | 无头运行 | `./start.sh agent help`，详见[命令行与审批](native/ctl/README.md) |
 | 管理后台 | `./start.sh start`、`./start.sh status`、`./start.sh stop` |
@@ -32,6 +34,8 @@ open native/build/AmazMe.app
 - [服务](native/service)独占写连接，通过带本机凭证的 Unix socket 接受命令。两个客户端重提同一条命令可取回首次回执。草稿和未确认的请求号在桌面发出前保存。
 - [助手核心](native/agentcore)和[持久化层](native/agentdb)管理分支、排队、工具、审批、子任务和用量。服务重启会恢复可重试的读取。中断的模型调用需主动重试。无法判断写入结果时，工作区写操作等待人工核实。
 - [模型进程](native/model)使用系统 libcurl 的窄接口，协议、流式文本和工具解析由 Blood 实现。[本地工具](native/project)绑定目录和文件版本。[受限命令](native/command)默认禁止网络，限时限量。审批前的文件预览及命令描述不代表操作成功。
+
+文件历史只记录成功的原生文件工具操作。完整快照保存在私有实例数据库内。新建文件不会被自动删除。命令行程序和外部软件造成的改动不在恢复范围内。
 
 ## 本地扩展
 
@@ -48,7 +52,7 @@ open native/build/AmazMe.app
 
 普通测试使用隔离临时目录。前台验收需要 macOS 辅助功能和按键投递权限，需保持窗口在前。选择系统简体拼音可以覆盖候选确认和取消。脚本不会更改输入法。测试驱动使用 Python 与 Swift。
 
-仅在明确接受真实模型费用时，运行 `/usr/bin/python3 -B native/qa/live_test.py native/build --live`。同样的参数也适用于 `live_goal.py` 和 `live_window.py`。三者分别验证真实读写和恢复、修复并运行测试与独立复核、原生桌面拒绝写入。
+仅在明确接受真实模型费用时，运行 `/usr/bin/python3 -B native/qa/live_test.py native/build --live`。同样的参数也适用于 `live_goal.py`（修复代码、运行测试、独立复核）、`live_history.py`（跨重启撤销和重做）和 `live_window.py`（桌面拒绝写入）。
 
 [架构](docs/blood/architecture.md) · [运行时](docs/blood/runtime.md) · [工作台](docs/blood/workbench.md) · [验收计划](docs/blood/plan.md) · [早期实验](docs/blood/experiments.md)
 

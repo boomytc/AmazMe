@@ -1,0 +1,96 @@
+namespace agent
+
+// A bounded, single contiguous hunk. Preserve both ends of a long change.
+// One pass over bytes locates the unchanged prefix and suffix without
+// allocating one object per line of an untrusted file.
+priv fn count_rows(text: str) -> u64 {
+    let count = 0u64
+    for b in std.bytes.of_str(text) { if b == 10 { count += 1 } }
+    if !text.is_empty() && !text.ends_with("\n") { count += 1 }
+    count
+}
+
+priv fn line_at(text: str, offset: u64) -> u64 {
+    std.text.find_from(text, "\n", offset) ?? text.len()
+}
+
+priv fn excerpt(text: str) -> str {
+    let cut = text.floor_char_boundary(std.num.min(text.len(), 460u64))
+    let escaped = std.json.encode(text[0..cut])
+    let line = escaped[1..escaped.len() - 1]
+    if text.len() == cut { return line.clone() }
+    "$line … [本行省略 ${text.len() - cut} 字节]"
+}
+
+priv fn render_block(mut out: str, mark: str, first: u64, text: str, count: u64) {
+    let start = 0u64
+    let i = 0u64
+    let base = out.len()
+    let tail = std.num.min(count, 5u64)
+    while i < count {
+        if i < count - tail && (i >= 80 || out.len() > base + 17_000) {
+            let skipped = count - tail - i
+            out.push("… [省略 $skipped 行，${first+i}–${first+i+skipped-1}]\n")
+            let n = text.len()
+            if n > 0 && text.ends_with("\n") { n -= 1 }
+            let bytes = std.bytes.of_str(text)
+            let left = tail
+            while n > 0 && left > 0 {
+                n -= 1
+                if bytes[n] == 10 { left -= 1 }
+            }
+            start = if left == 0 { n + 1 } else { 0 }
+            i += skipped
+        }
+        let last = line_at(text, start)
+        out.push("$mark ${first+i} │ ${excerpt(text[start..last])}\n")
+        if last == text.len() { out.push("\\ 文件末尾无换行\n") }
+        start = last + 1
+        i += 1
+    }
+}
+
+pub fn diff(snapshot: Snapshot, version: str) -> str {
+    let Snapshot { path, previous, before, after } = snapshot
+    let old = std.bytes.of_str(before)
+    let fresh = std.bytes.of_str(after)
+    let title = std.json.encode(path)
+    let out = "--- $title  $previous  (${before.len()} 字节)\n+++ $title  $version  (${after.len()} 字节)\n"
+    if before == after {
+        out.push(if previous == "new" { "新建空文件\n" } else { "内容相同\n" })
+        return move out
+    }
+    let top = 0u64
+    let prev = 0u64
+    let first = 0u64
+    let n = 1u64
+    let i = 0u64
+    while i < old.len() && i < fresh.len() && old[i] == fresh[i] {
+        if old[i] == 10 {
+            top = prev
+            prev = first
+            first = i + 1
+            n += 1
+        }
+        i += 1
+    }
+    let a = old.len()
+    let b = fresh.len()
+    while a > first && b > first && old[a-1] == fresh[b-1] { a -= 1; b -= 1 }
+    while a < old.len() && ((a > 0 && old[a-1] != 10) || (b > 0 && fresh[b-1] != 10)) { a += 1; b += 1 }
+    let bottom = b
+    let rows = 0u64
+    while rows < 2 && bottom < fresh.len() {
+        bottom = std.num.min(fresh.len(), line_at(after, bottom) + 1)
+        rows += 1
+    }
+    let old_count = count_rows(before[first..a])
+    let new_count = count_rows(after[first..b])
+    let context = std.num.min(n - 1, 2u64)
+    out.push("@@ -$n,$old_count +$n,$new_count @@  行号 · 控制字符与引号使用 JSON 转义\n")
+    render_block(mut out, " ", n - context, before[top..first], context)
+    render_block(mut out, "-", n, before[first..a], old_count)
+    render_block(mut out, "+", n, after[first..b], new_count)
+    render_block(mut out, " ", n + new_count, after[b..bottom], rows)
+    move out
+}

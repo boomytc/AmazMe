@@ -27,13 +27,14 @@ priv fn decode<T: std.Json>(raw: str) -> T fails { bsqlite.Error } {
 
 priv fn init(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
     let version = integer(db.query("PRAGMA user_version")?, 0, 0)?
-    if version > 1 { fail .Unsupported }
+    if version > 2 { fail .Unsupported }
     let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA fullfsync=ON")?
     if cell(db.query("PRAGMA journal_mode")?, 0, 0)? != "wal" ||
         integer(db.query("PRAGMA synchronous")?, 0, 0)? != 2 ||
         integer(db.query("PRAGMA foreign_keys")?, 0, 0)? != 1 ||
         integer(db.query("PRAGMA fullfsync")?, 0, 0)? != 1 { fail .Unsupported }
-    if version == 1 { return }
+    if version == 2 { return }
+    if version == 1 { upgrade_files(mut db)?; return }
     // Messages are immutable. Forks add only references to the visible prefix.
     // The state document, audit position, command receipt, queue and attempt
     // ledger advance in one transaction, never around an I/O call.
@@ -77,6 +78,7 @@ priv fn init(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Erro
         PRAGMA user_version=1;
         COMMIT;
         """)?
+    upgrade_files(mut db)?
 }
 
 pub fn open(path: str, now: u64 = 0) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
@@ -121,6 +123,9 @@ priv fn persist(mut db: bsqlite.Database, before: u64, state: agentcore.State, k
     }
     let _ = db.exec_params("INSERT INTO events VALUES(?,?,?,?,?,?)",
         [text(v.id),num(v.seq),text(v.run),text(kind),text(v.phase),num(v.updated)])?
+    if v.pending.is_none() && kind != "partial" {
+        let _ = db.exec_params("DELETE FROM intents WHERE sid=?", [text(v.id)])?
+    }
     if v.phase == "queued" {
         let _ = db.exec_params("INSERT OR IGNORE INTO ready VALUES(?)", [text(v.id)])?
     } else {

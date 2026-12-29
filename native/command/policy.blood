@@ -108,7 +108,7 @@ priv fn parse(c: agent.Call) -> Option<Spec> fails { std.json.Bad } {
     .Some(move spec)
 }
 
-priv fn plan(c: agent.Call, spec: Spec, root: str) -> std.sys.Command {
+priv fn plan(c: agent.Call, spec: Spec, root: str, inspect: bool = false) -> std.sys.Command {
     let cmd = std.sys.command("/usr/bin/sandbox-exec")
     cmd.timeout_ns = spec.seconds * 1_000_000_000
     let env: Vec<str> = [
@@ -137,9 +137,11 @@ priv fn plan(c: agent.Call, spec: Spec, root: str) -> std.sys.Command {
             cmd.args.push(s.clone())
         }
         if c.name == "git_status" {
-            for s in ["status", "--porcelain=v1", "--ignore-submodules=all", "--untracked-files=normal", "--"] {
+            for s in ["status", "--porcelain=v1", "--ignore-submodules=all", "--untracked-files=normal"] {
                 cmd.args.push(s.clone())
             }
+            if inspect { cmd.args.push("-z"); cmd.args.push("--no-renames") }
+            cmd.args.push("--")
         } else {
             for s in ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-color", "--"] {
                 cmd.args.push(s.clone())

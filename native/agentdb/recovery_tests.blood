@@ -1,17 +1,45 @@
 namespace agentdb
 
+priv fn fixture_new() -> agent.Snapshot {
+    agent.Snapshot { path: "report.md", previous: "new", after: "saved" }
+}
+
 priv fn prepare_write(mut d: Store, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
     start_session(mut d, id)?
     let _ = send(mut d, id, "r", "write")?
     let w = take(mut d, "model")?
     let _ = complete(mut d, w, tool_request("write", "w1"), 5)?
     let prep = take(mut d, "prepare")?
-    let _ = complete(mut d, prep, agent.Result { seal: "file-version-1", preview: "create report" }, 6)?
+    let r = agent.Result { seal: "file-version-1", preview: "create report", snapshot: .Some(fixture_new()) }
+    let _ = complete(mut d, prep, r, 6)?
 }
 
 priv fn permission(sid: str, op: str) -> agent.Request {
     agent.Request {
         session: sid.clone(), op: op.clone(), id: op.clone(), expected: "r", call: "w1", seal: "file-version-1"
+    }
+}
+
+test "external discovery and invocation both require a single-use approval and survive a lost reply" {
+    provide { std.sys.MemFs } {
+        for op in ["mcp_list", "mcp_call"] {
+            let d = open("/$op.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let _ = send(mut d, "s", "r", "external")?
+            let model = take(mut d, "model")?
+            let _ = complete(mut d, model, tool_request(op, "w1"), 5)?
+            let prep = take(mut d, "prepare")?
+            let _ = complete(mut d, prep, agent.Result { seal: "file-version-1", preview: "server and tool" }, 6)?
+            assert claim(mut d, 7)?.is_none()
+            let approval = permission("s", "approve")
+            let ack = request(mut d, approval, 8)?
+            let tool = take(mut d, "tool")?
+            assert tool.call is .Some(c) && c.name == op && c.seal == approval.seal
+            assert interrupt(mut d, tool, 9)?
+            assert request(mut d, approval, 10)? == ack && claim(mut d, 11)?.is_none()
+            assert show_one(mut d, "s")?.phase == "unknown"
+        }
     }
 }
 

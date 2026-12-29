@@ -9,6 +9,8 @@ priv struct Search {
     found: u64 = 0
     skipped: u64 = 0
     limited: bool = false
+    inspect: bool = false
+    rows: Vec<agent.Inspection> = []
 }
 
 priv fn wildcard(value: [u8], query: [u8]) -> bool {
@@ -56,7 +58,12 @@ priv fn scan_content(dir: std.os.DirFd, name: str, path: str, st: std.sys.Stat, 
     let n = 0u64
     for line in file.content.lines() {
         n += 1
-        if line.contains(s.pattern) { emit(mut s, "$path:$n: ${short(line, 600)}") }
+        if line.contains(s.pattern) {
+            if s.inspect {
+                s.rows.push(agent.Inspection { path: path.clone(), kind: "match", line: n, text: short(line, 600) })
+            }
+            emit(mut s, "$path:$n: ${short(line, 600)}")
+        }
         if s.limited { break }
     }
 }
@@ -67,6 +74,9 @@ priv fn visit(dir: std.os.DirFd, name: str, path: str, depth: u64, mut s: Search
     if st.kind is .Symlink || (!(st.kind is .Dir) && (!(st.kind is .File) || st.nlink != 1)) { s.skipped += 1; return }
     if s.op == "list" || (s.op == "find" && matches(path, name, s.pattern)) {
         let suffix = if st.kind is .Dir { "/" } else { "" }
+        if s.inspect {
+            s.rows.push(agent.Inspection { path: path.clone(), kind: if st.kind is .Dir { "dir" } else { "file" } })
+        }
         emit(mut s, "$path$suffix")
     }
     if s.limited || s.op == "list" { return }
@@ -110,8 +120,13 @@ priv fn search(w: agent.Work, c: agent.Call, args: Args) -> agent.Result needs {
     let path = if args.path.is_empty() { "." } else { args.path.clone() }
     let dir = open_parent(w, path)?
     defer std.os.DirFd.close_quiet(move dir)
-    let s = Search { op: c.name.clone(), pattern: args.pattern.clone() }
+    let s = Search { op: c.name.clone(), pattern: args.pattern.clone(), inspect: w.kind == "inspect" }
     traverse(dir, if path == "." { "" } else { path.clone() }, 0, mut s)?
+    if s.inspect {
+        let note = if s.skipped == 0 { "" } else { "已跳过 ${s.skipped} 项" }
+        let view = agent.Reply { status: "ok", entries: s.rows.clone(), message: move note, more: s.limited }
+        return agent.Result { inspection: .Some(move view) }
+    }
     let body = s.out.to_str() catch { std.Malformed { .. } => fail denied() }
     let notice = if s.limited { " Partial results; narrow your search." } else { "" }
     agent.Result { text: "$body\n${s.found} matches, ${s.skipped} skipped.$notice" }
@@ -119,10 +134,13 @@ priv fn search(w: agent.Work, c: agent.Call, args: Args) -> agent.Result needs {
 
 pub fn invoke(w: agent.Work) -> agent.Result needs { std.os.Libc, std.sys.Random } {
     let .Some(c) = w.call else { return problem("Missing tool call.") }
+    if w.kind == "inspect" && c.name != "list" && c.name != "read" && c.name != "find" && c.name != "grep" {
+        return problem("该工具不属于只读浏览。")
+    }
     let args = std.json.decode<Args>(c.arguments) catch { std.json.Bad { .. } => return problem("Invalid tool arguments.") }
     let result = try {
         match c.name {
-            "read" | "write" | "edit" => file_tool(w, c, args)?
+            "read" | "write" | "edit" | "undo" => file_tool(w, c, args)?
             "list" | "find" | "grep" => search(w, c, args)?
             _ => return problem("Unknown project tool.")
         }

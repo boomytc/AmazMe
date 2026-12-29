@@ -73,7 +73,8 @@ test "approve only the prepared call once and never permit injected approvals" {
         let w = take(mut d, "model")?
         assert complete(mut d, w, tool_request("write", "a"), 5)?
         let prep = take(mut d, "prepare")?
-        assert complete(mut d, prep, agent.Result { seal: "new:abc", preview: "create report.md" }, 6)?
+        let plan = agent.Result { seal: "new:abc", preview: "create report.md", snapshot: .Some(fixture_new()) }
+        assert complete(mut d, prep, plan, 6)?
         assert claim(mut d, 7)?.is_none()
         let pending = show_one(mut d, "s")?
         assert pending.phase == "approval" && pending.pending.is_some()
@@ -86,7 +87,8 @@ test "approve only the prepared call once and never permit injected approvals" {
         assert job.call is .Some(c) && c.seal == "new:abc"
         assert request(mut d, approve, 10)? == ack
         assert claim(mut d, 11)?.is_none()
-        assert complete(mut d, job, agent.Result { text: "saved" }, 12)?
+        let done = agent.Result { text: "saved", seal: digest("saved"), snapshot: .Some(fixture_new()) }
+        assert complete(mut d, job, done, 12)?
         let next = take(mut d, "model")?
         assert next.messages.len() == 3 && next.messages[1].calls.len() == 1
         assert next.messages[2].role == "tool" && next.messages[2].call_id == "a"

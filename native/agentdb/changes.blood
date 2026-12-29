@@ -1,0 +1,106 @@
+namespace agentdb
+
+// All storage is private. Neither snapshot type occurs in agent.Request,
+// agent.Reply, a public message, nor a command receipt. Explicit previews
+// are bounded diffs; ordinary history only queries the metadata table.
+priv fn upgrade_files(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("""
+        BEGIN IMMEDIATE;
+        CREATE TABLE intents(
+            sid TEXT PRIMARY KEY NOT NULL REFERENCES sessions(sid),
+            run TEXT NOT NULL, tool TEXT NOT NULL, call_id TEXT NOT NULL,
+            seal TEXT NOT NULL, body TEXT NOT NULL
+        );
+        CREATE TABLE changes(
+            sid TEXT NOT NULL, attempt INTEGER NOT NULL, resource TEXT NOT NULL,
+            target TEXT NOT NULL, metadata TEXT NOT NULL, PRIMARY KEY(sid,attempt),
+            FOREIGN KEY(sid,attempt) REFERENCES attempts(sid,attempt)
+        );
+        CREATE INDEX target_changes ON changes(resource,target);
+        CREATE TABLE snapshots(
+            sid TEXT NOT NULL, attempt INTEGER NOT NULL, body TEXT NOT NULL,
+            PRIMARY KEY(sid,attempt), FOREIGN KEY(sid,attempt) REFERENCES changes(sid,attempt)
+        );
+        PRAGMA user_version=2;
+        COMMIT;
+        """)?
+}
+
+priv fn digest(value: str) -> str {
+    let sha = std.crypto.Sha256.new()
+    sha.update(value)
+    std.enc.hex_32(sha.finish())
+}
+
+priv fn target_id(path: str) -> str {
+    let result = ""
+    for part in path.split("/") {
+        if part != "." { result.push("/$part") }
+    }
+    digest(std.text.ascii_lower_str(result))
+}
+
+priv fn change_info(mut db: bsqlite.Database, sid: str, id: u64) -> Option<agent.Change>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT metadata FROM changes WHERE sid=? AND attempt=?", [text(sid),num(id)])?
+    if rows.is_empty() { return .None }
+    let c = decode<agent.Change>(cell(rows, 0, 0)?)?
+    if c.session != sid || c.id != id { fail .Corrupt }
+    .Some(move c)
+}
+
+priv fn load_snapshot(mut db: bsqlite.Database, c: agent.Change) -> agent.Snapshot
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT body FROM snapshots WHERE sid=? AND attempt=?", [text(c.session),num(c.id)])?
+    let data = decode<agent.Snapshot>(cell(rows, 0, 0)?)?
+    if data.path != c.path || data.previous != c.previous || data.before.len() != c.before_size ||
+        data.after.len() != c.after_size || !valid_snapshot(data, c.tool) || digest(data.after) != c.version {
+        fail .Corrupt
+    }
+    move data
+}
+
+priv fn latest(mut db: bsqlite.Database, s: agentcore.State, c: agent.Change)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    if c.session != s.view.id || c.branch != s.view.branch || c.created || c.previous == "new" { return false }
+    let row = db.query_params("""
+        SELECT sid,attempt FROM changes WHERE resource=? AND target=? ORDER BY rowid DESC LIMIT 1
+        """, [text(s.view.root),text(target_id(c.path))])?
+    !row.is_empty() && cell(row, 0, 0)? == c.session && integer(row, 0, 1)? == c.id
+}
+
+priv fn source_for(mut db: bsqlite.Database, s: agentcore.State) -> Option<agent.Restore>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(c) = change_info(mut db, s.view.id, s.undo)? else { return .None }
+    if !latest(mut db, s, c)? { return .None }
+    let data = load_snapshot(mut db, c)?
+    .Some(agent.Restore {
+        change: s.undo, path: c.path.clone(), expected: c.version.clone()
+        version: c.previous.clone(), content: data.before.clone()
+    })
+}
+
+priv fn files(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let s = load(mut db, req.session)?
+    if s.view.seq == 0 { return refusal("missing") }
+    let r = agent.Reply { status: "ok", seq: s.view.seq }
+    if req.op == "preview" {
+        let .Some(c) = change_info(mut db, req.session, req.change)? else { return refusal("missing") }
+        r.patch = agent.diff(load_snapshot(mut db, c)?, c.version)
+        r.changes.push(move c)
+        return move r
+    }
+    if req.after > r.seq || (req.offset > 0 && req.after != 0 && req.after != r.seq) {
+        return agent.Reply { status: "conflict", seq: r.seq, message: "历史已更新，请重新读取。" }
+    }
+    if req.after == r.seq && req.offset == 0 { return agent.Reply { status: "unchanged", seq: r.seq } }
+    let rows = db.query_params("""
+        SELECT metadata FROM changes WHERE sid=? ORDER BY attempt DESC LIMIT ? OFFSET ?
+        """, [text(req.session),num(agent.PAGE + 1),num(req.offset)])?
+    r.more = rows.len() > agent.PAGE
+    for i in 0..std.num.min(rows.len(), agent.PAGE) {
+        r.changes.push(decode<agent.Change>(cell(rows, i, 0)?)?)
+    }
+    move r
+}

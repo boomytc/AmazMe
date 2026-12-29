@@ -25,6 +25,7 @@ pub struct State {
     pub owner_run: str = ""
     pub waiting: Vec<Slot> = []
     pub unbilled_children: Vec<str> = []
+    pub undo: u64 = 0
 }
 
 pub fn identifier(id: str) -> bool {
@@ -47,7 +48,8 @@ pub fn access(name: str) -> str {
 }
 
 pub fn writing(s: State) -> bool {
-    s.next == "tool" && s.cursor < s.calls.len() && access(s.calls[s.cursor].name) == "write"
+    s.next == "tool" && s.cursor < s.calls.len() &&
+        (s.undo != 0 || access(s.calls[s.cursor].name) == "write")
 }
 
 pub fn in_flight(s: State) -> bool {
@@ -97,7 +99,7 @@ priv fn end(mut s: State, mut out: Vec<agent.Message>, phase: str, detail: str) 
     if !s.view.preview.is_empty() {
         emit(mut s, mut out, agent.Message { role: "interrupted", text: s.view.preview.clone() })
     }
-    while s.cursor < s.calls.len() {
+    while s.undo == 0 && s.cursor < s.calls.len() {
         report_tool(mut s, mut out, "Tool interrupted or cancelled. No result was confirmed.")
     }
     release_inputs(mut s)
@@ -172,6 +174,7 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
 }
 
 priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
+    s.undo = 0
     s.view.run = req.id.clone()
     s.view.used = 0
     s.view.reserved = 0
@@ -213,7 +216,8 @@ priv fn targets(s: State, req: agent.Request) -> bool {
 
 /// Called after deduplication and branch/parent validation. A rejected
 /// decision is discarded with its private working copy by the caller.
-pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Vec<agent.Message>) -> str {
+pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Vec<agent.Message>,
+    undo: Option<agent.Change> = .None) -> str {
     if !identifier(req.id) || !identifier(req.session) || req.title.len() > 512 || req.text.len() > 32768 ||
         req.goal.len() > 8192 || req.rounds > 128 || req.budget > 2_000_000 ||
         (!req.model.is_empty() && req.model != agent.MODEL) {
@@ -239,7 +243,13 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         return "conflict"
     }
     let busy = agent.active(s.view) || s.view.phase == "unknown"
+    if s.undo != 0 && (req.op == "retry" || req.op == "steer" || req.op == "followup") { return "conflict" }
     match req.op {
+        "undo" => {
+            if busy { return "conflict" }
+            let .Some(source) = undo else { return "conflict" }
+            if !start_undo(mut s, req, source) { return "conflict" }
+        }
         "send" | "retry" | "delegate" => {
             if busy { return "conflict" }
             if req.op == "retry" {
@@ -278,6 +288,8 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             if s.view.phase != "approval" || !targets(s, req) { return "conflict" }
             if req.op == "approve" {
                 queue(mut s, "tool")
+            } else if s.undo != 0 {
+                end(mut s, mut out, "stopped", "已拒绝恢复，文件保持原状。")
             } else {
                 report_tool(mut s, mut out, "User denied this request. ${req.text}")
                 advance(mut s, mut out, false)
@@ -286,13 +298,16 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         "resolve" => {
             if s.view.phase != "unknown" || !targets(s, req) { return "conflict" }
             if req.text.trim().is_empty() { return "invalid" }
-            report_tool(mut s, mut out, "User manually reconciled interrupted operation: ${req.text}")
+            if s.undo == 0 {
+                report_tool(mut s, mut out, "User manually reconciled interrupted operation: ${req.text}")
+            }
             end(mut s, mut out, "stopped", "已记录核查结果，未重试操作。")
         }
         "fork" | "switch" => {
             if busy { return "conflict" }
             if !identifier(req.branch) { return "invalid" }
             s.view.branch = req.branch.clone()
+            s.undo = 0
             s.view.phase = "idle"
             s.view.detail = ""
             s.view.run = ""

@@ -12,12 +12,7 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
     // If an approval sat in a blocked queue, obtain a new preview rather than
     // losing work or spending a stale grant. The executor rechecks every seal.
     if writing(s) && now > s.prepared_at && now - s.prepared_at > 1_800_000 {
-        let index = s.cursor
-        s.calls[index].seal = ""
-        s.calls[index].preview = ""
-        s.view.pending = .None
-        s.next = "prepare"
-        s.view.detail = "审批预览已超过 30 分钟，正在重新检查。"
+        refresh_preview(mut s)
     }
     s.attempt = s.view.seq
     let w = agent.Work {
@@ -57,7 +52,8 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
             return .None
         }
         let c = s.calls[s.cursor]
-        let allowed = match access(c.name) {
+        let scope = if c.name == "undo" && s.undo != 0 { "write" } else { access(c.name) }
+        let allowed = match scope {
             "read" => s.next == "tool"
             "write" => !s.view.readonly && (s.next == "prepare" || (s.next == "tool" && !c.seal.is_empty() &&
                 s.view.pending == .Some(c.clone())))
@@ -161,6 +157,13 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
         s.view.pending = .Some(s.calls[index].clone())
         s.view.phase = "approval"
         s.view.detail = "等待确认操作。"
+    } else if s.undo != 0 {
+        if r.failed || s.next != "tool" {
+            let reason = if r.detail.is_empty() { "恢复未完成，请重新检查文件和审批。" } else { r.detail.clone() }
+            end(mut s, mut out, "failed", reason)
+        } else {
+            end(mut s, mut out, "done", "已撤销变更 ${s.undo}。撤销本次恢复可重新应用。")
+        }
     } else {
         let result = if r.failed {
             let reason = if r.detail.is_empty() { r.text.clone() } else { r.detail.clone() }

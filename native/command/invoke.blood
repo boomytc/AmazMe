@@ -73,7 +73,7 @@ priv fn process_error(e: std.sys.IoError) -> agent.Result {
     error("受限命令未能完成。请核对系统沙盒、工具和工程状态。")
 }
 
-priv fn execute(cmd: std.sys.Command, root: str, owner: i32, shell: bool) -> agent.Result
+priv fn execute(cmd: std.sys.Command, root: str, owner: i32, shell: bool, inspect: str = "") -> agent.Result
     needs { std.sys.Process, std.sys.Clock, Cwd }
 {
     // Stay in the executor's group. The service aborts that group on every
@@ -123,6 +123,17 @@ priv fn execute(cmd: std.sys.Command, root: str, owner: i32, shell: bool) -> age
     }
     let status = std.sys.IoChild.wait(move child) catch { e => return process_error(e) }
     let text = output.to_str() catch { std.Malformed { .. } => return error("命令返回非 UTF-8 数据，请改用文本输出。") }
+    if !inspect.is_empty() && status is .Code(0) {
+        let reply = agent.Reply { status: "ok" }
+        if inspect == "git_status" {
+            for line in text.split("\0") {
+                if line.is_empty() { continue }
+                if line.len() < 4 || !line.is_char_boundary(2) || !line.is_char_boundary(3) { return error("无法解析 Git 状态。") }
+                reply.entries.push(agent.Inspection { kind: "status", status: line[0..2].clone(), path: line[3..line.len()].clone() })
+            }
+        } else { reply.message = text.clone() }
+        return agent.Result { inspection: .Some(move reply) }
+    }
     if text.contains("\0") { return error("命令输出含二进制数据，请改用文本输出。") }
     // Keep the local project path out of ordinary tool responses.
     let result = text.replace(root, ".")
@@ -145,7 +156,7 @@ priv fn checked(w: agent.Work, c: agent.Call, spec: Spec, owner: i32) -> agent.R
         st.mode & 0o444 == 0 || st.mode & 0o111 == 0 || !valid_text(root, false) {
         return error("工程目录身份已改变或不可访问。")
     }
-    let cmd = plan(c, spec, root)
+    let cmd = plan(c, spec, root, w.kind == "inspect")
     if c.name == "bash" {
         let expected = seal(w, c, cmd)
         let preview = "受限 Bash · ${spec.seconds} 秒 · 仅可在选定工程内写入，禁止网络。请只批准可信命令。\n工程 $root\n${spec.script}"
@@ -171,7 +182,7 @@ priv fn checked(w: agent.Work, c: agent.Call, spec: Spec, owner: i32) -> agent.R
     if std.sys.Fs.resolve(".")? != root || w.root != identity(std.sys.Fs.lstat(root)?) {
         return error("工程目录在执行前已被替换。")
     }
-    execute(cmd, root, owner, c.name == "bash")
+    execute(cmd, root, owner, c.name == "bash", if w.kind == "inspect" { c.name.clone() } else { "" })
 }
 
 pub fn invoke(w: agent.Work, owner: i32) -> agent.Result
@@ -182,7 +193,7 @@ pub fn invoke(w: agent.Work, owner: i32) -> agent.Result
         !(std.os.target() is .MacOs) || !w.folder.starts_with("/") || !valid_text(w.folder, false) ||
         w.session.is_empty() || w.run.is_empty() || c.id.is_empty() ||
         (c.name != "bash" && !c.seal.is_empty()) ||
-        (w.kind != "tool" && !(w.kind == "prepare" && c.name == "bash")) ||
+        (w.kind != "tool" && !(w.kind == "prepare" && c.name == "bash") && !(w.kind == "inspect" && c.name != "bash")) ||
         ((w.readonly || w.review) && c.name == "bash") {
         return error("该工作区或调用没有执行此命令的权限。")
     }

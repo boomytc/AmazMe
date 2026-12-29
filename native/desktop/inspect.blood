@@ -1,0 +1,281 @@
+namespace desktop
+
+/// Inspection is read-only, ephemeral and scoped to a session. No path is read
+/// directly by the desktop. The service resolves all paths under its held root.
+@derive(std.Json)
+priv struct SearchArgs {
+    path: str = "."
+    pattern: str = ""
+    offset: u64 = 0
+    limit: u64 = 0
+}
+
+@derive(std.Json)
+priv struct DiffArgs { path: str }
+
+priv struct TreeEntry {
+    item: agent.Inspection
+    depth: u64 = 0
+    open: bool = false
+}
+
+priv struct Inspector {
+    tab: str = "list"
+    directory: str = "."
+    pattern: str = ""
+    query: str = ""
+    tree: Vec<TreeEntry> = []
+    expanded: str = ""
+    summary: str = ""
+    partial: bool = false
+    raw_status: str = ""
+    offset: f32 = 0.0
+    pending: Option<agent.Request> = .None
+    failure: str = ""
+    prior_panel: str = ""
+    history: ChangeHistory = ChangeHistory {}
+    preview: Preview = Preview {}
+}
+
+priv enum Browse {
+    Open { tab: str = "list" }
+    Close, Back, Refresh, Submit, Parent, Root, CopyContents
+    Select { tab: str }
+    Query { value: str }
+    Directory { path: str }, Toggle { path: str }
+    Read { path: str, line: u64 = 0 }
+    Diff { path: str = "" }
+    Scroll { offset: f32, preview: bool }
+    Turn { forward: bool }
+    Highlight { line: u64 }
+    Change { id: u64 }
+    ChangePage { offset: u64 }
+    Undo { session: str, change: u64, version: str }
+    Insert { path: str, line: u64 = 0 }
+}
+
+priv fn browse(move action: Browse) -> Msg { .Browse { action: move action } }
+priv fn inspecting(s: State) -> bool { s.book.chat && s.conversation.panel == "files" }
+priv fn searching(tab: str) -> bool { tab == "find" || tab == "grep" }
+priv fn viewing(i: Inspector) -> bool { !i.preview.op.is_empty() }
+
+priv fn request_inspection(mut s: State, op: str, move body: str) {
+    if s.book.session.is_empty() { return }
+    s.inspector.pending = .Some(agent.Request { op: "inspect", session: s.book.session.clone(), call: op.clone(), text: move body })
+    s.inspector.failure = ""
+    s.revision += 1
+}
+
+priv fn load_listing(mut s: State) {
+    s.inspector.expanded = ""
+    let tab = s.inspector.tab.clone()
+    if tab == "changes" { history_query(mut s, 0); return }
+    if tab == "git_status" { request_inspection(mut s, "git_status", "{}"); return }
+    let args = SearchArgs { path: s.inspector.directory.clone() }
+    if searching(tab) {
+        if s.inspector.query.is_empty() { return }
+        args.pattern = s.inspector.query.clone()
+    }
+    request_inspection(mut s, tab, std.json.encode(args))
+}
+
+priv fn pick_tab(mut s: State, tab: str) {
+    if !(tab == "list" || tab == "find" || tab == "grep" || tab == "git_status" || tab == "changes") { return }
+    s.inspector.preview = Preview {}
+    s.inspector.history = ChangeHistory {}
+    s.inspector.tree.clear()
+    s.inspector.raw_status = ""
+    s.inspector.summary = ""
+    s.inspector.partial = false
+    s.inspector.offset = 0.0
+    s.inspector.tab = tab.clone()
+    s.inspector.pending = .None
+    s.inspector.failure = ""
+    s.inspector.query = ""
+    if !searching(tab) { load_listing(mut s) }
+}
+
+priv fn open_inspector(mut s: State, tab: str) {
+    if !s.book.chat || s.book.folder.is_empty() || composing(s.note) || blocked(s) { return }
+    s.nav = false
+    if s.book.session.is_empty() {
+        s.conversation.plan = .Some(agent.Request { op: "create", text: tab.clone() })
+        return
+    }
+    if !inspecting(s) { s.inspector.prior_panel = s.conversation.panel.clone() }
+    s.conversation.panel = "files"
+    s.conversation.search_focused = false
+    s.focus_on_open = false
+    s.note.focused = false
+    pick_tab(mut s, tab)
+}
+
+priv fn close_inspector(mut s: State) {
+    let review = s.inspector.prior_panel == "review" && s.conversation.view is .Some(c) &&
+        c.pending is .Some(p) && current_review(s, c, p)
+    s.conversation.panel = if review { "review" } else { "" }
+    s.inspector.pending = .None
+    s.focus_on_open = !review
+    s.conversation.search_focused = false
+}
+
+priv fn toggle_folder(mut s: State, path: str) {
+    if s.inspector.tab != "list" || s.inspector.pending.is_some() { return }
+    for n in 0..s.inspector.tree.len() {
+        let node = s.inspector.tree[n]
+        if node.item.path != path || node.item.kind != "dir" { continue }
+        if !node.open {
+            s.inspector.expanded = path.clone()
+            let body = std.json.encode(SearchArgs { path: path.clone() })
+            request_inspection(mut s, "list", move body)
+            return
+        }
+        let depth = node.depth
+        s.inspector.tree[n].open = false
+        let last = n + 1
+        while last < s.inspector.tree.len() && s.inspector.tree[last].depth > depth { last += 1 }
+        let rows = Vec.new<TreeEntry>()
+        for k in 0..s.inspector.tree.len() {
+            if k <= n || k >= last { rows.push(s.inspector.tree[k].clone()) }
+        }
+        s.inspector.tree = move rows
+        return
+    }
+}
+
+priv fn merge_entries(mut i: Inspector, items: [agent.Inspection]) {
+    let rows = Vec.new<TreeEntry>()
+    if i.expanded.is_empty() {
+        for item in items { rows.push(TreeEntry { item: item.clone() }) }
+    } else {
+        for previous in i.tree {
+            if previous.item.path != i.expanded { rows.push(previous.clone()); continue }
+            rows.push(TreeEntry { open: true, ..previous.clone() })
+            for item in items { rows.push(TreeEntry { item: item.clone(), depth: previous.depth + 1 }) }
+        }
+        i.expanded = ""
+    }
+    i.tree = move rows
+}
+
+priv fn visit_directory(mut s: State, path: str) {
+    s.inspector.directory = if path.is_empty() { "." } else { path.clone() }
+    pick_tab(mut s, "list")
+}
+
+priv fn reference(mut s: State, path: str, line: u64) {
+    if path.is_empty() || blocked(s) || composing(s.note) || s.book.intent != "send" { return }
+    if s.conversation.view is .Some(c) && (c.archived || c.readonly) { return }
+    let escaped = if path.contains("\n") || path.contains("\r") || path.contains("\t") { std.json.encode(path) } else { path.clone() }
+    let ref_text = if line == 0 { escaped.clone() } else { "$escaped:$line" }
+    let prefix = if s.note.selected.end() > 0 { " " } else { "" }
+    let value = "$prefix$ref_text "
+    if s.note.doc.len() + value.len() > PROMPT_BYTES { s.inspector.failure = "草稿过长，无法插入路径。"; return }
+    // Inserting a reference must never erase a pre-existing selection.
+    s.note.selected = cursor(s.note.selected.end())
+    add_text(mut s, value)
+    remember(mut s)
+    close_inspector(mut s)
+}
+
+priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
+    if !s.book.chat || (!inspecting(s) && !(action is .Open { .. })) { return }
+    match action {
+        .Open { tab } => open_inspector(mut s, tab)
+        .Select { tab } => pick_tab(mut s, tab)
+        .Close => close_inspector(mut s)
+        .Back => {
+            if viewing(s.inspector) {
+                s.inspector.preview = Preview {}
+                s.inspector.pending = .None
+                s.inspector.failure = ""
+            } else { close_inspector(mut s) }
+        }
+        .Refresh => {
+            s.backoff = 0
+            if viewing(s.inspector) { load_preview(mut s) } else { load_listing(mut s) }
+        }
+        .CopyContents => if s.inspector.pending.is_none() && s.inspector.failure.is_empty() { s.copy = s.inspector.preview.raw.clone() }
+        .Root => visit_directory(mut s, ".")
+        .Parent => {
+            let parent = std.path.parent(s.inspector.directory) ?? "."
+            visit_directory(mut s, parent)
+        }
+        .Directory { path } => visit_directory(mut s, path)
+        .Toggle { path } => toggle_folder(mut s, path)
+        .Read { path, line } => {
+            s.inspector.preview = Preview { op: "read", path: path.clone(), highlight: line, first: std.num.max(1u64, line.saturating_sub(3)) }
+            load_preview(mut s)
+        }
+        .Diff { path } => {
+            s.inspector.preview = Preview { op: "git_diff", path: path.clone() }
+            load_preview(mut s)
+        }
+        .Turn { forward } => turn_preview(mut s, forward)
+        .Highlight { line } => if s.inspector.preview.op == "read" {
+            let selected = s.inspector.preview.highlight
+            s.inspector.preview.highlight = if selected == line { 0 } else { line }
+            for row in mut s.inspector.preview.rows {
+                row.tone = if row.number == s.inspector.preview.highlight { "target" } else { "" }
+            }
+        }
+        .Change { id } => show_patch(mut s, id)
+        .ChangePage { offset } => history_query(mut s, offset)
+        .Undo { session, change, version } => request_restore(mut s, session, change, version)
+        .Insert { path, line } => reference(mut s, path, line)
+        .Query { value } => s.inspector.pattern = value.clone()
+        .Submit => {
+            if !searching(s.inspector.tab) || s.inspector.pattern.is_empty() { return }
+            if s.inspector.pattern.len() > 256 { s.inspector.failure = "关键词上限为 256 字节。"; return }
+            s.inspector.query = s.inspector.pattern.clone()
+            s.inspector.offset = 0.0
+            s.inspector.tree.clear()
+            s.inspector.summary = ""
+            load_listing(mut s)
+        }
+        .Scroll { offset, preview } => {
+            if preview { s.inspector.preview.offset = offset } else { s.inspector.offset = offset }
+        }
+    }
+    if inspecting(s) && searching(s.inspector.tab) && (action is .Open { .. } | .Select { .. }) {
+        cmds.focus(ui.key("root").child("body").child("workspace-search").child("query"))
+    }
+    if !inspecting(s) && s.conversation.panel.is_empty() && s.focus_on_open {
+        cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+    }
+}
+
+priv fn inspected(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply) {
+    if !inspecting(s) || req.session != s.book.session || revision != s.revision ||
+        !(s.inspector.pending is .Some(command) && command == req) { return }
+    s.inspector.pending = .None
+    if req.op == "changes" && reply.status == "conflict" && req.offset > 0 {
+        history_query(mut s, 0)
+        return
+    }
+    if reply.status != "ok" {
+        s.inspector.failure = problem(reply)
+        s.inspector.expanded = ""
+        return
+    }
+    if req.op == "changes" || req.op == "preview" { history_received(mut s, req, move reply); return }
+    if req.call == "read" || req.call == "git_diff" {
+        receive_preview(mut s.inspector.preview, move reply, s.conversation.viewport)
+        return
+    }
+    if s.inspector.expanded.is_empty() { s.inspector.partial = reply.more }
+    else if reply.more { s.inspector.partial = true }
+    let partial = if s.inspector.partial { "  ·  仅部分结果" } else { "" }
+    if req.call == "git_status" {
+        s.inspector.raw_status = move reply.message
+        s.inspector.summary = "${reply.entries.len()} 项变更$partial"
+    } else if req.call == "list" {
+        let hint = if s.inspector.partial { "仅显示部分条目，请按文件名搜索" } else { "" }
+        s.inspector.summary = if reply.message.is_empty() { hint.clone() }
+            else if hint.is_empty() { reply.message.clone() } else { "${reply.message}  ·  $hint" }
+    } else {
+        let extra = if reply.message.is_empty() { "" } else { "  ·  ${reply.message}" }
+        s.inspector.summary = "${reply.entries.len()} 项$partial$extra"
+    }
+    merge_entries(mut s.inspector, reply.entries.view_of())
+}

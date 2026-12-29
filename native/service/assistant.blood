@@ -4,7 +4,7 @@ namespace service
 // gets a process group, a private stdin pipe, and a bounded stdout decoder.
 priv const MAX_STEPS: u64 = 4
 priv const PREVIEW: u64 = 131_072
-priv const LINE: u64 = 8_388_608
+priv const LINE: u64 = 16_777_216
 
 @derive(std.Json)
 priv struct Inference {

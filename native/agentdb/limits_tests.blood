@@ -34,7 +34,7 @@ test "a changed request revokes the old grant, a delayed grant requires a new pr
         let .Some(work) = claim(mut d, 1_900_000)? else { assert false; return }
         assert work.kind == "prepare"
         assert work.call is .Some(c) && c.seal.is_empty()
-        let fresh = agent.Result { seal: "changed", preview: "rechecked" }
+        let fresh = agent.Result { seal: "changed", preview: "rechecked", snapshot: .Some(fixture_new()) }
         assert complete(mut d, work, fresh, 1_900_010)?
         assert request(mut d, old, 1_900_012)? == approved
         assert claim(mut d, 1_900_013)?.is_none()
@@ -90,7 +90,10 @@ test "archive and restore preserve paginated history and never activate a task" 
         let earlier = request(mut d, old, 6)?
         assert !earlier.more && earlier.messages.len() == 4 && earlier.messages[3].text == "answer1"
         let archive = agent.Request { op: "archive", session: "s", id: "a" }
+        assert project(mut d, "s")? is .Some((path, root)) && path == "/demo" && root == "1:123"
+        assert project(mut d, "unknown")?.is_none() && project(mut d, "/tmp")?.is_none()
         assert request(mut d, archive, 7)?.status == "ok"
+        assert project(mut d, "s")?.is_none()
         assert request(mut d, agent.Request { op: "list" }, 8)?.sessions.is_empty()
         assert request(mut d, agent.Request { op: "list", expected: "archived" }, 9)?.sessions.len() == 1
         assert send(mut d, "s", "now", "ignore")?.status == "conflict"

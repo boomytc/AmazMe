@@ -1,5 +1,15 @@
 namespace agentdb
 
+/// An inspector may use only the directory that was bound when the session
+/// was created. The caller still rechecks its identity at the point of use.
+pub fn project(mut store: Store, id: str) -> Option<(str, str)> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !agentcore.identifier(id) { return .None }
+    let s = load(mut store.db, id)?
+    if s.view.seq == 0 || s.view.archived || !s.view.folder.starts_with("/") ||
+        s.view.root.is_empty() || s.view.root == "invalid" { return .None }
+    .Some((s.view.folder.clone(), s.view.root.clone()))
+}
+
 priv fn refusal(status: str) -> agent.Reply {
     let message = match status {
         "missing" => "未找到会话或分支。"
@@ -26,7 +36,18 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     let parent = state.view.branch.clone()
     let live = agentcore.in_flight(state)
     let out = Vec.new<agent.Message>()
-    let decision = agentcore.decide(mut state, req, root, now, mut out)
+    let source = Option.None<agent.Change>
+    if req.op == "undo" {
+        if !req.text.is_empty() || !req.folder.is_empty() || !req.call.is_empty() || !req.seal.is_empty() ||
+            req.change == 0 { return refusal("invalid") }
+        let .Some(c) = change_info(mut db, req.session, req.change)? else { return refusal("missing") }
+        if c.created { return agent.Reply { status: "denied", message: "新建文件将被保留，不能自动删除。" } }
+        if !latest(mut db, state, c)? {
+            return agent.Reply { status: "conflict", message: "只能撤销当前分支中此文件的最后一次更改。" }
+        }
+        source = .Some(move c)
+    }
+    let decision = agentcore.decide(mut state, req, root, now, mut out, source)
     if decision != "ok" { return refusal(decision) }
     if req.op == "switch" && !exists(mut db, req.session, req.branch)? { return refusal("missing") }
     if req.op == "fork" && !fork(mut db, req.session, parent, req.branch, req.at)? { return refusal("conflict") }
@@ -53,12 +74,14 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
 
 pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "")
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
-    if req.at > std.i64.MAX.to_u64() || req.offset > 2_147_483_647 || req.after > std.i64.MAX.to_u64() {
+    if req.at > std.i64.MAX.to_u64() || req.offset > 2_147_483_647 || req.after > std.i64.MAX.to_u64() ||
+        req.change > std.i64.MAX.to_u64() {
         return refusal("invalid")
     }
     if req.op == "list" { return list(mut store.db, req)? }
     if !agentcore.identifier(req.session) { return refusal("invalid") }
     if req.op == "show" { return show(mut store.db, req)? }
+    if req.op == "changes" || req.op == "preview" { return files(mut store.db, req)? }
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
         submit(mut db, req, now, root)?
     })?

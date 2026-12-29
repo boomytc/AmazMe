@@ -1,0 +1,232 @@
+namespace desktop
+
+priv const FILE_BATCH: u64 = 160
+priv const CODE_HEIGHT: f32 = 21.0
+
+priv struct CodeLine {
+    text: str
+    number: u64
+    tone: str
+    continuation: bool
+}
+
+priv struct Preview {
+    op: str = ""
+    path: str = ""
+    first: u64 = 1
+    highlight: u64 = 0
+    history: Vec<u64> = []
+    next: u64 = 0
+    version: str = ""
+    changed: bool = false
+    partial: bool = false
+    raw: str = ""
+    rows: Vec<CodeLine> = []
+    width: f32 = 0.0
+    offset: f32 = 0.0
+}
+
+priv fn load_preview(mut s: State) {
+    let p = s.inspector.preview
+    if p.op == "preview" { let id = s.inspector.history.showing; show_patch(mut s, id); return }
+    let body = if p.op == "read" {
+        std.json.encode(SearchArgs { path: p.path.clone(), offset: p.first, limit: FILE_BATCH })
+    } else if p.path.is_empty() { "{}" } else { std.json.encode(DiffArgs { path: p.path.clone() }) }
+    let op = p.op.clone()
+    request_inspection(mut s, op, move body)
+}
+
+priv fn turn_preview(mut s: State, forward: bool) {
+    if s.inspector.pending.is_some() || s.inspector.preview.op != "read" { return }
+    let first = s.inspector.preview.first
+    if forward {
+        if s.inspector.preview.next <= first { return }
+        s.inspector.preview.history.push(first)
+        s.inspector.preview.first = s.inspector.preview.next
+    } else {
+        if first == 1 { return }
+        if s.inspector.preview.history.is_empty() {
+            s.inspector.preview.first = std.num.max(1u64, first.saturating_sub(FILE_BATCH))
+        } else {
+            let prev = s.inspector.preview.history.pop() catch { std.NotFound {} => return }
+            s.inspector.preview.first = prev
+        }
+    }
+    s.inspector.preview.offset = 0.0
+    s.inspector.preview.highlight = 0
+    load_preview(mut s)
+}
+
+priv fn hunk_start(token: str) -> u64 {
+    if token.len() < 2 { return 0 }
+    let stop = std.bytes.find_byte(std.bytes.of_str(token), 1, token.len(), 44u8)
+    std.num.parse_u64(token[1..stop]) ?? 0
+}
+
+/// Split a unified diff into visual rows without changing the bytes used by Copy.
+/// A removed line uses the old line number. An inserted line uses the new one.
+priv fn layout_preview(mut p: Preview, width: f32) {
+    let cols = std.f32.max(12.0, (content_width(width) - 88.0) / 8.2).to_u64()
+    p.width = width
+    p.rows.clear()
+    let old_line = 0u64
+    let new_line = 0u64
+    let line_number = p.first
+    let in_hunk = false
+    for raw in p.raw.lines() {
+        let tone = ""
+        let number = 0u64
+        if p.op == "preview" {
+            // The service includes exact line numbers and omission markers.
+            // A marked excerpt cannot be renumbered like a full Git hunk.
+            tone = patch_tone(raw)
+        } else if p.op == "read" {
+            number = line_number
+            line_number += 1
+            if p.highlight == number { tone = "target" }
+        } else if raw.starts_with("diff --git ") {
+            tone = "path"
+            in_hunk = false
+        } else if raw.starts_with("@@ ") {
+            tone = "hunk"
+            for token in raw.split(" ") {
+                if token.starts_with("-") { old_line = hunk_start(token) }
+                if token.starts_with("+") { new_line = hunk_start(token); break }
+            }
+            in_hunk = true
+        } else if in_hunk && raw.starts_with("-") {
+            tone = "remove"
+            number = old_line
+            old_line = old_line.saturating_add(1)
+        } else if in_hunk && raw.starts_with("+") {
+            tone = "add"
+            number = new_line
+            new_line = new_line.saturating_add(1)
+        } else if in_hunk && raw.starts_with(" ") {
+            number = new_line
+            old_line = old_line.saturating_add(1)
+            new_line = new_line.saturating_add(1)
+        } else if !in_hunk { tone = "path" }
+        let text = std.text.replace(raw, "\t", "    ")
+        let start = 0u64
+        loop {
+            let split = ui.tokens.wrap_break(text, start, text.len(), cols)
+            let next = if split.next > start && split.next < text.len() { split.next } else { text.len() }
+            p.rows.push(CodeLine { text: text[start..next].clone(), number, tone: tone.clone(), continuation: start != 0 })
+            if next >= text.len() { break }
+            start = next
+        }
+    }
+}
+
+priv fn receive_preview(mut p: Preview, move reply: agent.Reply, width: f32) {
+    p.changed = p.op == "read" && !p.version.is_empty() && p.version != reply.run
+    if p.changed { p.history.clear(); p.highlight = 0 }
+    p.version = move reply.run
+    p.next = if reply.more && reply.seq > p.first { reply.seq } else { 0 }
+    p.partial = reply.more && p.next == 0
+    p.raw = move reply.message
+    p.offset = 0.0
+    layout_preview(mut p, width)
+}
+
+priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: CodeLine, index: u64, select: bool, gutter: bool) {
+    let ink = match row.tone {
+        "add" => t.success
+        "remove" => t.danger
+        "hunk" | "target" => t.accent
+        "path" => t.muted
+        "notice" => t.warning
+        _ => t.text
+    }
+    let background = if row.tone == "target" { t.accent_soft } else if row.tone == "hunk" { t.raised } else { t.page }
+    v.row("line:$index", ui.Box { h: .Fixed { pt: CODE_HEIGHT }, gap: 12.0, pad: ui.Insets.xy(10.0, 0.0),
+        align: .Center, style: v.style(ui.Style { bg: .Some(bloodlineui.color(background)) }) }) { mut v =>
+        let number = if row.continuation || row.number == 0 { "" } else { "${row.number}" }
+        if gutter { bloodlineui.number(mut v, "number", number, 12.0, t.muted, .Fixed { pt: 52.0 }) }
+        v.text_box("source", row.text, .Fill, .Hug, v.style(ui.Style { font: ui.Font { size_pt: 13.0, face: ui.FACE_MONO },
+            color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
+    }
+    if select && row.number > 0 {
+        v.on_click(browse(.Highlight { line: row.number }))
+        v.describe(ui.SELECTABLE | (if row.tone == "target" { ui.SELECTED } else { 0u8 }), "第 ${row.number} 行  ${row.text}")
+    }
+}
+
+priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let p = s.inspector.preview
+    let loading = s.inspector.pending.is_some()
+    let diff = p.op == "git_diff" || p.op == "preview"
+    v.row("file-title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        bloodlineui.action(mut v, "back", "返回列表", t, bloodlineui.Action { height: 30.0 }, browse(.Back))
+        let title = if p.path.is_empty() { "未暂存的变更" } else { p.path.clone() }
+        let columns = std.f32.max(12.0, (content_width(v.width()) - 285.0) / 8.0).to_u64()
+        line(mut v, "label", ui.tokens.fit(title, columns, .Middle), t.text, 14.0, true)
+        if !p.path.is_empty() {
+            v.on_click(Msg.Copy { value: p.path.clone() })
+            v.describe(ui.SELECTABLE, "复制路径  $title")
+        }
+        if !p.path.is_empty() && can_reference(s) && !loading && s.inspector.failure.is_empty() {
+            bloodlineui.action(mut v, "insert", if p.highlight > 0 { "引用行号" } else { "插入路径" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+                browse(.Insert { path: p.path.clone(), line: p.highlight }))
+        }
+        bloodlineui.action(mut v, "copy", if diff { "复制差异" } else { "复制本页" }, t,
+            bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: p.raw.is_empty() || loading || !s.inspector.failure.is_empty() }, browse(.CopyContents))
+    }
+    if loading || !s.inspector.failure.is_empty() || p.rows.is_empty() {
+        let empty = if diff { "此范围没有未暂存的改动。" } else { "没有可显示的内容。" }
+        inspection_note(s, mut v, t, empty)
+    } else {
+        let room = workspace_room(s, v.height(), true)
+        let at = visible_rows(p.rows.len(), p.offset, CODE_HEIGHT, room)
+        v.list("source", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 6.0 }) }, at) { mut v =>
+            for n in at.first..at.end { source_row(mut v, t, p.rows[n], n, !diff, p.op != "preview") }
+        }
+        scroll_rows(mut v, p.offset, p.rows.len(), CODE_HEIGHT, true, room)
+    }
+    if p.op == "preview" { change_buttons(s, mut v, t); return }
+    v.row("file-meta", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        let label = if p.changed { "文件版本已变更，请重新核对。" }
+            else if p.partial { "仅显示部分输出。" }
+            else if diff { "工作区与暂存区对比" }
+            else if p.version.is_empty() { "从第 ${p.first} 行开始" }
+            else { "从第 ${p.first} 行开始   ·   SHA-256  ${short(p.version, 12)}" }
+        line(mut v, "position", label, if p.changed || p.partial { t.warning } else { t.muted }, 13.0, false)
+        if !p.version.is_empty() && !loading && s.inspector.failure.is_empty() {
+            v.on_click(Msg.Copy { value: p.version.clone() })
+            v.describe(ui.SELECTABLE, "复制 SHA-256  ${p.version}")
+        }
+        if diff && !p.path.is_empty() {
+            bloodlineui.action(mut v, "read", "查看文件", t, bloodlineui.Action { height: 30.0 }, browse(.Read { path: p.path.clone() }))
+        } else if !diff {
+            bloodlineui.action(mut v, "prev", "上一页", t, bloodlineui.Action { height: 30.0, disabled: loading || p.first <= 1 },
+                browse(.Turn { forward: false }))
+            bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: loading || p.next <= p.first },
+                browse(.Turn { forward: true }))
+        }
+    }
+}
+
+priv fn patch_tone(line: str) -> str {
+    if line.starts_with("--- ") || line.starts_with("+++ ") { return "path" }
+    if line.starts_with("@@ ") { return "hunk" }
+    if line.starts_with("- ") { return "remove" }
+    if line.starts_with("+ ") { return "add" }
+    if line.starts_with("…") || line.starts_with("\\ ") { return "notice" }
+    ""
+}
+
+/// Format the service's bounded, sealed diff verbatim. The UI never infers
+/// a proposed change from tool arguments or a second read of the local file.
+priv fn authoritative_diff(mut v: ui.View<Msg>, value: str, t: bloodlineui.Theme) {
+    let patch = Preview { op: "preview", raw: value.clone() }
+    layout_preview(mut patch, v.width())
+    v.row("diff-commands", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        line(mut v, "title", "变更预览", t.text, 14.0, true)
+        bloodlineui.action(mut v, "copy", "复制差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
+            Msg.Copy { value: value.clone() })
+    }
+    v.col("diff", ui.Box { style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 6.0 }) }) { mut v =>
+        for index in 0..patch.rows.len() { source_row(mut v, t, patch.rows[index], index, false, false) }
+    }
+}

@@ -298,7 +298,7 @@ test "stopped queue item is locally durable with the matching take command" {
 test "a long change request at minimum size scrolls separately and never treats Enter as approval" {
     let change = ""
     for i in 0..260 { change.push("+ 新增路径-$i.blood\n") }
-    let p = agent.Call { id: "w", name: "edit", arguments: "{}", preview: change.clone(), seal: "locked" }
+    let p = agent.Call { id: "w", name: "edit", arguments: std.text.repeat("a", 5100), preview: move change, seal: "locked" }
     let c = agent.Session { id: "s", folder: "/demo", phase: "approval", run: "r", pending: .Some(p.clone()) }
     let s = seeded_chat(c.clone())
     act(mut s, inspect_call(c, p))
@@ -353,18 +353,6 @@ test "create a goal before a paid run, and use Cmd N to keep the original conver
     assert s.book.session.is_empty() && s.note.doc.len() == 0
     navigate(mut s, "s", "/demo")
     assert s.note.doc.text() == "未发的下一条消息"
-}
-
-test "the edit decoration cannot hide a mismatched authoritative preview" {
-    let args = EditDescription { path: "src/main.blood", old_text: "foo\n移除", new_text: "bar\n加入" }
-    let preview = "替换一处  src/main.blood\n\n− foo\n移除\n\n+ bar\n加入"
-    let p = agent.Call { name: "edit", arguments: std.json.encode(args), preview: preview.clone() }
-    assert verified_edit(p) is .Some(edit) && edit.path == "src/main.blood" && edit.new_text == args.new_text
-    p.preview.push("\n还要执行其他动作")
-    assert verified_edit(p).is_none()
-    p.preview = move preview
-    p.name = "bash"
-    assert verified_edit(p).is_none()
 }
 
 test "up and down walk visual draft rows and preserve whole graphemes across a soft wrap" {

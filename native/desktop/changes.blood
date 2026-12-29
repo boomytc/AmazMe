@@ -1,0 +1,119 @@
+namespace desktop
+
+priv struct ChangeHistory {
+    records: Vec<agent.Change> = []
+    offset: u64 = 0
+    seq: u64 = 0
+    more: bool = false
+    showing: u64 = 0
+    change: Option<agent.Change> = .None
+}
+
+priv fn history_query(mut s: State, offset: u64) {
+    if s.inspector.tab != "changes" { return }
+    let cursor = if offset == 0 { 0u64 } else { s.inspector.history.seq }
+    s.inspector.failure = ""
+    s.inspector.pending = .Some(agent.Request { op: "changes", session: s.book.session.clone(), after: cursor, offset })
+    s.revision += 1
+}
+
+priv fn show_patch(mut s: State, id: u64) {
+    if id == 0 || s.inspector.tab != "changes" { return }
+    for change in s.inspector.history.records {
+        if change.id != id || change.session != s.book.session { continue }
+        s.inspector.preview = Preview { op: "preview", path: change.path.clone() }
+        s.inspector.history.showing = id
+        s.inspector.history.change = .None
+        s.inspector.pending = .Some(agent.Request { op: "preview", session: s.book.session.clone(), change: id })
+        s.inspector.failure = ""
+        s.revision += 1
+        return
+    }
+}
+
+priv fn history_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if req.op == "changes" {
+        s.inspector.history = ChangeHistory { records: move reply.changes, seq: reply.seq, offset: req.offset, more: reply.more }
+        return
+    }
+    if reply.changes.len() != 1 || reply.changes[0].id != req.change || reply.changes[0].session != s.book.session {
+        s.inspector.failure = "变更记录已经更新，请返回历史列表后刷新。"
+        return
+    }
+    s.inspector.history.change = .Some(reply.changes[0].clone())
+    let page = agent.Reply { status: "ok", message: move reply.patch }
+    receive_preview(mut s.inspector.preview, move page, s.conversation.viewport)
+}
+
+/// A restore request only starts a service-side proposal. File identity,
+/// branch ownership and newest applicable version are rechecked by the service.
+priv fn restore_reason(s: State, change: agent.Change) -> str {
+    if !s.online { return "本机服务未连接" }
+    if blocked(s) || s.inspector.pending.is_some() || s.conversation.stale { return "请等待同步完成" }
+    if s.inspector.preview.op != "preview" || s.inspector.preview.raw.is_empty() { return "缺少变更预览" }
+    let .Some(c) = s.conversation.view else { return "会话未就绪" }
+    if c.id != change.session || c.branch != change.branch { return "请先切换到变更所属分支" }
+    if c.archived || c.readonly { return "当前会话只读" }
+    if change.created || change.previous == "new" { return "不会自动删除新建文件" }
+    if agent.active(c) || c.phase == "unknown" { return "请先处理当前任务" }
+    for newer in s.inspector.history.records {
+        if newer.id == change.id { break }
+        if newer.path == change.path { return "此文件有较新的记录" }
+    }
+    ""
+}
+
+priv fn request_restore(mut s: State, session: str, id: u64, version: str) {
+    let .Some(change) = s.inspector.history.change else { return }
+    if change.id != id || change.session != session || change.version != version || s.book.session != session ||
+        !restore_reason(s, change).is_empty() { return }
+    s.conversation.plan = .Some(agent.Request { op: "undo", session: session.clone(), change: id, branch: change.branch.clone() })
+}
+
+priv fn change_buttons(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let .Some(change) = s.inspector.history.change else { return }
+    let reason = restore_reason(s, change)
+    let redo = change.reverses != 0
+    let hint = if !reason.is_empty() { reason.clone() } else { "申请后还需确认逆向差异。" }
+    v.row("restore", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        line(mut v, "scope", hint, t.muted, 13.0, false)
+        bloodlineui.action(mut v, "apply", if redo { "申请重做" } else { "申请撤销" }, t,
+            bloodlineui.Action { disabled: !reason.is_empty(), height: 32.0 },
+            browse(.Undo { session: change.session.clone(), change: change.id, version: change.version.clone() }))
+    }
+}
+
+priv fn change_history(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let history = s.inspector.history
+    if s.inspector.pending.is_some() || !s.inspector.failure.is_empty() || history.records.is_empty() {
+        inspection_note(s, mut v, t, "尚未记录工具对项目文件的变更。")
+        return
+    }
+    v.row("versions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        line(mut v, "scope", "本会话所有分支  ·  工具写入记录", t.muted, 13.0, false)
+        if history.offset > 0 || history.more {
+            bloodlineui.action(mut v, "back", "上一页", t, bloodlineui.Action { height: 30.0, disabled: history.offset == 0 },
+                browse(.ChangePage { offset: history.offset.saturating_sub(agent.PAGE) }))
+            bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: !history.more },
+                browse(.ChangePage { offset: history.offset + agent.PAGE }))
+        }
+    }
+    v.scroll("changes:${history.offset}", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        for change in history.records {
+            let key = "version:${change.id}"
+            let action = if change.created { "新增" } else if change.reverses != 0 { "恢复" } else { "修改" }
+            let st = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
+                radius: 8.0, focus_for: v.scope_id().child(key) })
+            v.row(key, ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(12.0, 8.0), style: st }) { mut v =>
+                bloodlineui.text(mut v, "verb", action, t, bloodlineui.Text { ink: .Some(if change.created { t.success } else { t.accent }), strong: true })
+                v.col("name", ui.Box { gap: 5.0 }) { mut v =>
+                    line(mut v, "path", change.path, t.text, 14.0, true)
+                    line(mut v, "branch", "${change.branch}    ·    #${change.id}    ·    ${short(change.version, 12)}", t.muted, 13.0, false)
+                }
+                bloodlineui.text(mut v, "size", "${size_text(change.before_size)} → ${size_text(change.after_size)}", t, bloodlineui.Text { mono: true, muted: true, size: 13.0 })
+            }
+            v.on_click(browse(.Change { id: change.id }))
+            v.describe(ui.SELECTABLE, "$action  ${change.path}  ${change.branch}")
+        }
+    }
+}

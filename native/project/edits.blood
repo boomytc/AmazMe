@@ -87,12 +87,16 @@ priv fn prepare_or_apply(w: agent.Work, c: agent.Call, args: Args, dir: std.os.D
         mode = file.mode & 0o777
     }
     let content = ""
-    let preview = ""
-    if c.name == "write" {
+    if c.name == "undo" {
+        let .Some(restore) = w.restore else { return problem("没有可核验的历史版本。") }
+        if input.is_none() || restore.change == 0 || args.change != restore.change ||
+            restore.path != args.path || before != restore.expected || digest(restore.content) != restore.version {
+            return problem("文件与记录的版本不同，无法直接恢复。")
+        }
+        content = restore.content.clone()
+    } else if c.name == "write" {
         let .Some(body) = args.content else { return problem("write requires content.") }
         content = body.clone()
-        preview = if input.is_none() { "新建文件  ${args.path}\n\n$body" }
-            else { "替换文件  ${args.path}\n\n原文\n${short(old, 12_288)}\n\n新内容\n$body" }
     } else {
         if input.is_none() { return problem("edit requires an existing file.") }
         let .Some(from) = args.old_text else { return problem("edit requires old_text.") }
@@ -101,13 +105,13 @@ priv fn prepare_or_apply(w: agent.Work, c: agent.Call, args: Args, dir: std.os.D
             return problem("原文不唯一、未找到、内容相同或结果过大。请重新读取文件并提供唯一的原文。")
         }
         content = move value
-        let scope = if args.all { "替换全部匹配" } else { "替换一处" }
-        preview = "$scope  ${args.path}\n\n− $from\n\n+ $to"
     }
     if content.len() > MAX_FILE || content.contains("\0") || (input.is_some() && content == old) {
         return problem("内容不能为二进制、超出 1 MiB 或与原文件相同。")
     }
     let revised = digest(content)
+    let snapshot = agent.Snapshot { path: args.path.clone(), previous: before.clone(), before: old.clone(), after: content.clone() }
+    let preview = agent.diff(snapshot, revised)
     let seal = digest(std.json.encode(Approval {
         session: w.session.clone(), run: w.run.clone(), root: w.root.clone(), parent: identity(stat(dir)?)
         call: c.id.clone(), operation: c.name.clone(), arguments: c.arguments.clone()
@@ -115,13 +119,17 @@ priv fn prepare_or_apply(w: agent.Work, c: agent.Call, args: Args, dir: std.os.D
     }))
     if w.kind == "prepare" {
         if preview.len() > 120_000 { return problem("修改过长，请拆成更小的编辑。") }
-        return agent.Result { seal: move seal, preview: move preview }
+        return agent.Result { seal: move seal, preview: move preview, snapshot: .Some(move snapshot) }
     }
     if w.kind != "tool" || c.seal != seal || c.preview != preview {
         return problem("文件、目录或授权已变化。本次未修改，请重新读取并提交审批。")
     }
     publish(w, parent, dir, name, input, content, mode)?
-    agent.Result { seal: revised.clone(), text: "Saved ${args.path} (${content.len()} bytes). SHA-256 $revised. Previous $before." }
+    // After publication a mismatch is ambiguous. Do not report a failed
+    // proposal as if no bytes were ever written. The journal must reconcile.
+    let confirmed = load(dir, name) catch { std.os.Errno { .. } => return agent.Result {} }
+    if !(confirmed is .Some(on_disk) && on_disk.version == revised) { return agent.Result {} }
+    agent.Result { snapshot: .Some(move snapshot), seal: revised.clone(), text: "Saved ${args.path} (${content.len()} bytes). SHA-256 $revised. Previous $before." }
 }
 
 priv fn file_tool(w: agent.Work, c: agent.Call, args: Args) -> agent.Result
@@ -136,6 +144,7 @@ priv fn file_tool(w: agent.Work, c: agent.Call, args: Args) -> agent.Result
     let input = load(dir, name)?
     if c.name != "read" { return prepare_or_apply(w, c, args, dir, parent, name, input)? }
     let .Some(value) = input else { return problem("File not found: $path") }
+    if w.kind == "inspect" { return page(value, args) }
     let limit = if args.limit == 0 { 240u64 } else { std.num.min(args.limit, 800) }
     let number = 0u64
     let out = std.bytes.Bytes.new()
@@ -151,4 +160,28 @@ priv fn file_tool(w: agent.Work, c: agent.Call, args: Args) -> agent.Result
     }
     let body = out.to_str() catch { std.Malformed { .. } => fail denied() }
     agent.Result { seal: value.version.clone(), text: "$path  sha256:${value.version}  from line $first\n$body" }
+}
+
+priv fn page(file: Snapshot, args: Args) -> agent.Result {
+    let first = std.num.max(1u64, args.offset)
+    let limit = if args.limit == 0 { 160u64 } else { std.num.min(args.limit, 500) }
+    let data = file.content
+    let pos = 0u64
+    let line = 1u64
+    while pos < data.len() && line < first {
+        let end = std.text.find_from(data, "\n", pos) ?? data.len()
+        pos = std.num.min(end + 1, data.len())
+        line += 1
+    }
+    let start = pos
+    while pos < data.len() && line - first < limit {
+        let end = std.text.find_from(data, "\n", pos) ?? data.len()
+        if end - start > 131_072 && pos > start { break }
+        pos = std.num.min(end + 1, data.len())
+        line += 1
+    }
+    let reply = agent.Reply {
+        status: "ok", message: data[start..pos].clone(), run: file.version.clone(), seq: line, more: pos < data.len()
+    }
+    agent.Result { inspection: .Some(move reply) }
 }

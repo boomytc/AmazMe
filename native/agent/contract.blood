@@ -7,6 +7,7 @@ pub const DEFAULT_ROUNDS: u64 = 24
 
 @derive(std.Json, Eq)
 pub struct Request {
+    pub change: u64 = 0
     pub op: str = ""
     pub id: str = ""
     pub session: str = ""
@@ -85,6 +86,9 @@ pub struct Session {
 
 @derive(std.Json, Eq)
 pub struct Reply {
+    pub entries: Vec<Inspection> = []
+    pub changes: Vec<Change> = []
+    pub patch: str = ""
     pub status: str = ""
     pub message: str = ""
     pub seq: u64 = 0
@@ -99,6 +103,7 @@ pub struct Reply {
 
 @derive(std.Json, Eq)
 pub struct Work {
+    pub restore: Option<Restore> = .None
     pub session: str = ""
     pub branch: str = ""
     pub run: str = ""
@@ -117,6 +122,8 @@ pub struct Work {
 
 @derive(std.Json, Eq)
 pub struct Result {
+    pub inspection: Option<Reply> = .None
+    pub snapshot: Option<Snapshot> = .None
     pub text: str = ""
     pub calls: Vec<Call> = []
     pub failed: bool = false
@@ -127,6 +134,15 @@ pub struct Result {
     pub preview: str = ""
     pub reasoning: str = ""
     pub detail: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Inspection {
+    pub path: str = ""
+    pub kind: str = "file"
+    pub line: u64 = 0
+    pub text: str = ""
+    pub status: str = ""
 }
 
 pub fn active(s: Session) -> bool {

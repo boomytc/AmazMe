@@ -74,6 +74,27 @@ amazme_agent restore demo
 
 `show` 返回最近一页，页内从旧到新，`more` 表示还有更早消息。翻页时把已取条数作为 `--offset`，同时传首次取得的 `--after SEQ`，会话变化导致冲突时重取第一页。`list` 也支持 `--offset`。
 
+## 查看和撤销文件改动
+
+```sh
+amazme_agent changes demo
+amazme_agent preview demo CHANGE
+amazme_agent undo demo CHANGE --branch main --id undo1
+amazme_agent watch demo
+```
+
+`changes` 列出本会话各分支已确认的文件改动，每页最多 32 条，按最新在前排列，翻页参数与 `show` 相同。用 `changes[].id` 替换上例的 `CHANGE`。`preview` 展示历史改动的原版与新版，省略的大段内容会明确标出。每次改动的完整文件快照保存在本机实例数据库内，可能包含敏感内容。只有成功的 `write`、`edit` 和 `undo` 会生成记录。Shell 命令、外部程序、启用快照之前的改动都不在此列。
+
+`undo` 只会提出恢复请求。请核对 `watch` 返回的反向预览，确认当前版本、目标和恢复后的版本，再从该回复抄取本次的运行、调用与审批标识。
+
+```sh
+amazme_agent approve demo RUN CALL --seal SEAL --id confirm1
+amazme_agent watch demo
+amazme_agent changes demo
+```
+
+成功后会新增一条 `reverses` 指向原改动的记录，撤销该新记录即可重做。整个恢复过程不调用模型。仅可从当前分支撤销该文件最近一次已确认的更改，且文件必须仍与记录中的新版内容一致。新建文件会保留，不自动删除。审批期间有新改动时请重新查看。若执行中断且结果未知，先按上文的 `resolve` 步骤自行核实。核实不会补造成功记录。
+
 ## 目标与子任务
 
 ```sh

@@ -1,0 +1,264 @@
+namespace desktop
+
+priv fn inspected_reply(mut s: State, move reply: agent.Reply) {
+    let .Some(q) = chat_request(s, 0) else { assert false; return }
+    let rev = s.revision
+    chat_received(mut s, q, rev, move reply, 1)
+}
+
+test "opening the first workspace creates only a local session, preserves draft and never calls the model" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "不要发送" })
+    act(mut s, browse(.Open {}))
+    let .Some(req) = s.conversation.plan.clone() else { assert false; return }
+    s.conversation.plan = .None
+    submit_agent(mut s, move req, "r", "fresh", "create")
+    s.dirty = false
+    let .Some(create) = chat_request(s, 0) else { assert false; return }
+    assert create.op == "create" && create.session == "fresh" && create.text.is_empty()
+    chat_received(mut s, create, 0, agent.Reply { status: "ok" }, 1)
+    assert inspecting(s) && s.book.outgoing.is_none() && s.conversation.plan.is_none()
+    assert s.note.doc.text() == "不要发送" && draft_for(s.book) == s.note.doc.text()
+    let .Some(req2) = chat_request(s, 2) else { assert false; return }
+    assert req2.op == "inspect" && req2.call == "list" && req2.id.is_empty()
+    assert std.json.decode<SearchArgs>(req2.text)?.path == "."
+}
+
+test "mouse expansion and drill-down are distinct, read and insert preserve the unsent selection" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo" })
+    act(mut s, .Typed { value: "原有草稿" })
+    s.note.selected = ui.doc.Selection { anchor: 0, caret: s.note.doc.len() }
+    let scene = ui.Scene.open<Msg>(1024, 824.0, 600.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let body = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("header").child("files"))
+    let items: Vec<agent.Inspection> = [agent.Inspection { path: "代码", kind: "dir" }, agent.Inspection { path: "README.md" }]
+    inspected_reply(mut s, agent.Reply { status: "ok", entries: move items })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let entries = body.child("entries")
+    let folder = entries.child("entry:0")
+    let file = entries.child("entry:1")
+    assert aligned(box(scene, folder.child("open")).x, box(scene, file.child("open")).x)
+    click(mut scene, mut s, folder.child("disclose"))
+    assert s.inspector.expanded == "代码"
+    let nested: Vec<agent.Inspection> = [agent.Inspection { path: "代码/名称:1.blood" }]
+    inspected_reply(mut s, agent.Reply { status: "ok", entries: nested.clone() })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.inspector.tree.len() == 3 && s.inspector.tree[1].depth == 1
+    assert box(scene, file.child("open")).x > box(scene, folder.child("open")).x
+    click(mut scene, mut s, folder.child("disclose"))
+    assert s.inspector.tree.len() == 2
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, folder.child("open"))
+    assert s.inspector.directory == "代码"
+    inspected_reply(mut s, agent.Reply { status: "ok", entries: move nested })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, folder.child("open"))
+    let .Some(read) = chat_request(s, 0) else { assert false; return }
+    assert read.call == "read" && std.json.decode<SearchArgs>(read.text)?.path == "代码/名称:1.blood"
+    inspected_reply(mut s, agent.Reply { status: "ok", message: "let value = 1\n" })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("file-title").child("insert"))
+    assert !inspecting(s) && s.note.doc.text().starts_with("原有草稿") && draft_for(s.book).contains("代码/名称:1.blood")
+    assert s.conversation.plan.is_none()
+}
+
+test "native workspace search and a match jump preserve colons, UTF-8 and the original approval" {
+    let p = agent.Call { id: "id", name: "edit", preview: "修改", seal: "hash" }
+    let c = agent.Session { id: "s", folder: "/demo", pending: .Some(p.clone()), run: "r", phase: "approval" }
+    let s = seeded_chat(c.clone())
+    act(mut s, inspect_call(c, p))
+    let scene = ui.Scene.open<Msg>(1024, 640.0, 550.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let body = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true, shift: true } })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.inspector.tab == "grep"
+    let field = body.child("workspace-search").child("query")
+    click(mut scene, mut s, field)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Commit { text: "导出", composed: true })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter })
+    let .Some(search) = chat_request(s, 0) else { assert false; return }
+    assert search.op == "inspect" && search.call == "grep" && std.json.decode<SearchArgs>(search.text)?.pattern == "导出"
+    let path = "测试:a:23.blood"
+    inspected_reply(mut s, agent.Reply { status: "ok", entries: [agent.Inspection { path: path.clone(), line: 130, kind: "match", text: "fn 导出()" }] })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("entries").child("entry:0").child("open"))
+    let .Some(read) = chat_request(s, 0) else { assert false; return }
+    let args = std.json.decode<SearchArgs>(read.text)?
+    assert read.call == "read" && args.path == path && args.offset == 127
+    inspected_reply(mut s, agent.Reply { status: "ok", message: "a\nb\nc\nfn 导出()\n" })
+    assert s.inspector.preview.rows[3].tone == "target" && s.inspector.preview.rows[3].number == 130
+    act(mut s, browse(.Close))
+    assert s.conversation.panel == "review" && current_review(s, c, p) && s.conversation.plan.is_none()
+}
+
+test "read pages track version and streaming inspection errors never disconnect an active task" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "generating", run: "r" })
+    act(mut s, browse(.Open {}))
+    let .Some(late) = chat_request(s, 0) else { assert false; return }
+    let rev = s.revision
+    act(mut s, browse(.Read { path: "README.md" }))
+    chat_received(mut s, late, rev, agent.Reply { status: "ok", entries: [agent.Inspection { path: "stale" }] }, 1)
+    assert s.inspector.tree.is_empty() && s.inspector.pending.is_some()
+    inspected_reply(mut s, agent.Reply { status: "ok", message: "1\n2\n", run: "before", seq: 3, more: true })
+    act(mut s, browse(.Turn { forward: true }))
+    let .Some(page) = chat_request(s, 0) else { assert false; return }
+    assert std.json.decode<SearchArgs>(page.text)?.offset == 3
+    inspected_reply(mut s, agent.Reply { status: "ok", message: "3\n", run: "after" })
+    assert s.inspector.preview.changed && s.inspector.preview.rows[0].number == 3
+    act(mut s, browse(.Turn { forward: false }))
+    inspected_reply(mut s, agent.Reply { status: "error", message: "文件已被移除" })
+    assert s.online && running(s) && s.backoff == 0 && s.inspector.failure == "文件已被移除"
+}
+
+test "Git paths are passed as data, and hunk coordinates record deleted and inserted lines" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo" })
+    act(mut s, browse(.Open { tab: "git_status" }))
+    let .Some(status) = chat_request(s, 0) else { assert false; return }
+    assert status.call == "git_status" && status.text == "{}"
+    let name = "abc \"名称\".blood"
+    inspected_reply(mut s, agent.Reply { status: "ok", entries: [agent.Inspection { path: name.clone(), status: " M", kind: "status" }] })
+    act(mut s, browse(.Diff { path: name.clone() }))
+    let .Some(diff) = chat_request(s, 0) else { assert false; return }
+    assert diff.call == "git_diff" && std.json.decode<DiffArgs>(diff.text)?.path == name
+    let patch = "diff --git a/file b/file\n@@ -9,2 +13,2 @@\n same\n-old\n+new\n"
+    inspected_reply(mut s, agent.Reply { status: "ok", message: patch.clone() })
+    let p = s.inspector.preview
+    assert p.rows[2].number == 13 && p.rows[3].number == 10 && p.rows[4].number == 14
+    assert p.rows[3].tone == "remove" && p.rows[4].tone == "add"
+    act(mut s, browse(.CopyContents))
+    assert s.copy == patch
+}
+
+test "version history preview never authorizes a write and undo uses the exact selected record" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+    act(mut s, browse(.Open { tab: "changes" }))
+    let .Some(history) = chat_request(s, 0) else { assert false; return }
+    assert history.op == "changes"
+    let m = agent.Change { session: "s", id: 8, branch: "main", path: "x.txt", version: "new-hash", previous: "old-hash" }
+    inspected_reply(mut s, agent.Reply { status: "ok", seq: 12, changes: [m.clone()] })
+    act(mut s, browse(.Change { id: 8 }))
+    let .Some(preview) = chat_request(s, 0) else { assert false; return }
+    assert preview.op == "preview" && preview.change == 8
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [m.clone()], patch: "-a\n+b" })
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    act(mut s, browse(.Undo { session: "s", change: 8, version: "old-hash" }))
+    assert s.conversation.plan.is_none()
+    act(mut s, browse(.Undo { session: "s", change: 8, version: "new-hash" }))
+    assert s.conversation.plan is .Some(q) && q.op == "undo" && q.session == "s" && q.change == 8
+}
+
+test "long previews use a clipped row window with aligned numbers, page keys, and an exact line reference" {
+    let body = ui.key("root").child("body")
+    let list = body.child("source")
+    let source = ""
+    for n in 0..FILE_BATCH { source.push("let row = $n\n") }
+    for width in [600.0f32, 823.0f32, 824.0f32, 1280.0f32] {
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo" })
+        s.conversation.viewport = width
+        act(mut s, .Typed { value: "检查这里" })
+        act(mut s, browse(.Open {}))
+        act(mut s, browse(.Read { path: "src/工作.blood" }))
+        inspected_reply(mut s, agent.Reply { status: "ok", message: source.clone() })
+        let scene = ui.Scene.open<Msg>(1024, width, 560.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let rect = box(scene, list)
+        assert aligned(rect.h, workspace_room(s, 560.0, true)) && aligned(rect.x, body_origin(width))
+        assert scene.rect_of(list.child("line:159")).is_none()
+        let row = list.child("line:0")
+        assert aligned(box(scene, row.child("source")).x, box(scene, list.child("line:3").child("source")).x)
+        scene.input(mut s, .Key { key: .PageDown })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.inspector.preview.offset > 100.0
+        scene.input(mut s, .Wheel { x: rect.x + 80.0, y: rect.y + 20.0, dy: 10000.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let last = list.child("line:159")
+        assert scene.rect_of(row).is_none() && scene.rect_of(last).is_some()
+        click(mut scene, mut s, last)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.inspector.preview.highlight == 160
+        click(mut scene, mut s, body.child("file-title").child("insert"))
+        assert s.note.doc.text() == "检查这里 src/工作.blood:160 "
+        assert !inspecting(s) && s.conversation.plan.is_none()
+    }
+}
+
+test "a reply from the previous workspace cannot replace the new session or process an approval" {
+    let s = seeded_chat(agent.Session { id: "a", folder: "/demo" })
+    act(mut s, browse(.Open {}))
+    let .Some(old) = chat_request(s, 0) else { assert false; return }
+    let rev = s.revision
+    act(mut s, .Visit { session: "b", folder: "/next" })
+    chat_received(mut s, old, rev, agent.Reply { status: "ok", entries: [agent.Inspection { path: "previous" }] }, 1)
+    assert !inspecting(s) && s.inspector.tree.is_empty() && s.book.session == "b"
+    let p = agent.Call { id: "edit", name: "write", seal: "new" }
+    let c = agent.Session { id: "b", folder: "/next", phase: "approval", run: "r", pending: .Some(p.clone()) }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    act(mut s, inspect_call(c, p))
+    act(mut s, browse(.Open {}))
+    let replaced = agent.Session { seq: 5, run: "later", pending: .Some(agent.Call { id: "edit", name: "write", seal: "changed" }), ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move replaced) })
+    act(mut s, browse(.Close))
+    act(mut s, decision(c, p, "approve"))
+    assert s.conversation.panel.is_empty() && s.conversation.plan.is_none()
+}
+
+test "the exact service diff drives both file history and approval, preserving omitted line numbers and copy bytes" {
+    let before = std.text.repeat("删除一行\n", 180)
+    let after = std.text.repeat("新增一行\n", 200)
+    let patch = agent.diff(agent.Snapshot { path: "src/中文.blood", previous: "old", before, after }, "newer")
+    let view = Preview { op: "preview", raw: patch.clone() }
+    layout_preview(mut view, 640.0)
+    assert view.rows[0].tone == "path" && view.rows[1].tone == "path" && view.rows[2].tone == "hunk"
+    assert view.rows[3].tone == "remove"
+    let last = view.rows[view.rows.len() - 1]
+    assert last.tone == "add" && last.text == "+ 200 │ 新增一行" && last.number == 0
+    assert patch.contains("省略")
+    for tool in ["edit", "write", "undo"] {
+        let call = agent.Call { id: "change", name: tool.clone(), seal: "bound", arguments: "{}", preview: patch.clone() }
+        let c = agent.Session { id: "s", folder: "/demo", phase: "approval", run: "r", pending: .Some(call.clone()) }
+        let s = seeded_chat(c.clone())
+        act(mut s, inspect_call(c, call))
+        let scene = ui.Scene.open<Msg>(2048, 640.0, 600.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let preview = ui.key("root").child("body").child("review:change:bound:0")
+        click(mut scene, mut s, preview.child("diff-commands").child("copy"))
+        assert s.copy == patch && s.conversation.plan.is_none()
+    }
+}
+
+test "a file navigation error cannot offer old clipboard content, and creation history is not a delete action" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+    act(mut s, browse(.Open {}))
+    inspected_reply(mut s, agent.Reply { status: "ok", entries: [agent.Inspection { path: "a" }], message: "已跳过 2 项", more: true })
+    assert s.inspector.summary.contains("已跳过 2 项") && s.inspector.summary.contains("部分")
+    act(mut s, browse(.Read { path: "a" }))
+    inspected_reply(mut s, agent.Reply { status: "ok", message: "旧内容\n", run: "v1", seq: 2, more: true })
+    act(mut s, browse(.Turn { forward: true }))
+    inspected_reply(mut s, agent.Reply { status: "error", message: "没有权限" })
+    act(mut s, browse(.CopyContents))
+    assert s.copy.is_empty()
+    act(mut s, browse(.Select { tab: "changes" }))
+    let created = agent.Change { session: "s", branch: "main", id: 2, path: "new.txt", created: true, previous: "new", version: "v2" }
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [created.clone()] })
+    act(mut s, browse(.Change { id: 2 }))
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [move created], patch: "+ new" })
+    act(mut s, browse(.Undo { session: "s", change: 2, version: "v2" }))
+    assert s.conversation.plan.is_none()
+}

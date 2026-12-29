@@ -176,5 +176,34 @@ def main(bindir):
         print("ok • reconnected window matched ctl, stale stop rejected, current worker reaped", flush=True)
 
 
+def workspace(bindir):
+    with Lab(bindir) as lab:
+        def git(*args):
+            subprocess.run(["/usr/bin/git", *args], env=lab.env, cwd=lab.folder,
+                           check=True, capture_output=True)
+
+        git("init", "-q")
+        git("add", "first.txt")
+        git("-c", "user.name=Workbench", "-c", "user.email=test@example.invalid", "commit", "-qm", "example")
+        (lab.folder / "first.txt").write_text("hello-world\n")
+        ui = Workbench(lab)
+        with ui.open("--folder", lab.folder):
+            ui.visible("工作区")
+            ui.act("press", "工作区")
+            ui.visible("Git 变更", "first.txt", "second-中文.bin")
+            ui.evidence("tree")
+            ui.act("press", "Git 变更")
+            ui.visible("全部未暂存差异", "first.txt")
+            ui.act("press", "全部未暂存差异")
+            ui.visible("-alpha", "+hello-world")
+            ui.evidence("diff")
+            ui.act("press", "返回对话")
+            assert not ui.drafts()
+        sessions = lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
+        assert len(sessions) == 1 and sessions[0]["phase"] == "idle" and sessions[0]["turn"] == 0
+        print("ok • native project tree and real Git diff, no model turn")
+
+
 if __name__ == "__main__":
     main(Path(sys.argv[1]))
+    workspace(Path(sys.argv[1]))

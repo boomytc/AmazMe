@@ -73,6 +73,7 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
         if !c.detail.is_empty() { body_text(mut v, "state", c.detail, t) }
         v.row("edit", ui.Box { gap: 8.0 }) { mut v =>
             bloodlineui.action(mut v, "rename", "重命名", t, bloodlineui.Action { disabled }, chat(.Intent { name: "rename" }))
+            bloodlineui.action(mut v, "changes", "变更历史", t, bloodlineui.Action { disabled: blocked(s) }, browse(.Open { tab: "changes" }))
             bloodlineui.action(mut v, "compact", "压缩上下文", t, bloodlineui.Action { disabled }, chat(.Intent { name: "compact" }))
             bloodlineui.action(mut v, "archive", if c.archived { "恢复会话" } else { "归档会话" }, t,
                 bloodlineui.Action { disabled: blocked(s) || agent.active(c) || c.phase == "unknown" || !s.online },
@@ -144,11 +145,13 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
     let unknown = c.phase == "unknown"
     let disabled = !s.online || composing(s.note) || blocked(s)
     panel_title(mut v, t, if unknown { "需要核实执行结果" } else { "核对工具请求" })
-    let pages_total = std.num.max(pages(p.preview), pages(p.arguments))
+    let file = p.name == "edit" || p.name == "write" || p.name == "undo"
+    let pages_total = if file { pages(p.arguments) } else { std.num.max(pages(p.preview), pages(p.arguments)) }
     let index = std.num.min(pages_total - 1, s.conversation.preview_page)
     if pages_total > 1 {
         v.row("preview-pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            line(mut v, "part", "第 ${index + 1} / $pages_total 段", t.muted, 13.0, false)
+            let title = if file { "原始参数" } else { "操作预览" }
+            line(mut v, "part", "$title   第 ${index + 1} / $pages_total 段", t.muted, 13.0, false)
             bloodlineui.action(mut v, "before", "上一段", t, bloodlineui.Action { height: 28.0, disabled: index == 0 },
                 chat(.PreviewPage { index: index.saturating_sub(1) }))
             bloodlineui.action(mut v, "after", "下一段", t, bloodlineui.Action { height: 28.0, disabled: index + 1 >= pages_total },
@@ -160,12 +163,13 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
             "edit" => "修改文件"
             "write" => "写入文件"
             "bash" => "执行 Bash 命令"
+            "undo" => "恢复文件 · 核对本次逆向差异"
             _ => p.name.clone()
         }
         section(mut v, "tool", tool, t)
         body_text(mut v, "folder", c.folder, t)
         if unknown { body_text(mut v, "reason", "本次操作的结果尚未确认。请先核对实际文件，再记录结论。", t) }
-        if verified_edit(p) is .Some(edit) { diff_preview(mut v, edit, t) }
+        if file && !p.preview.is_empty() { authoritative_diff(mut v, p.preview, t) }
         else if !p.preview.is_empty() && index < pages(p.preview) {
             section(mut v, "preview-title", "操作预览", t)
             sample(mut v, "preview", page_text(p.preview, index), t)
@@ -185,37 +189,5 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
             bloodlineui.action(mut v, "approve", "允许一次", t,
                 bloodlineui.Action { disabled: disabled || (p.preview.is_empty() && p.arguments.is_empty()) }, decision(c, p, "approve"))
         }
-    }
-}
-
-@derive(std.Json)
-priv struct EditDescription {
-    path: str
-    old_text: str
-    new_text: str
-    all: bool = false
-}
-
-/// Only decorate a diff when the parsed arguments reproduce the exact preview
-/// authorized by the service. Otherwise display that authoritative text verbatim.
-priv fn verified_edit(p: agent.Call) -> Option<EditDescription> {
-    if p.name != "edit" || pages(p.preview) != 1 || pages(p.arguments) != 1 { return .None }
-    let edit = std.json.decode<EditDescription>(p.arguments) catch { std.json.Bad { .. } => return .None }
-    let scope = if edit.all { "替换全部匹配" } else { "替换一处" }
-    if p.preview != "$scope  ${edit.path}\n\n− ${edit.old_text}\n\n+ ${edit.new_text}" { return .None }
-    .Some(move edit)
-}
-
-priv fn diff_preview(mut v: ui.View<Msg>, edit: EditDescription, t: bloodlineui.Theme) {
-    let scope = if edit.all { "替换全部匹配" } else { "替换一处" }
-    section(mut v, "path", "$scope  ${edit.path}", t)
-    v.col("diff", ui.Box { pad: ui.Insets.all(12.0), gap: 6.0,
-        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 8.0 }) }) { mut v =>
-        bloodlineui.text(mut v, "remove", "−  原文", t, bloodlineui.Text { ink: .Some(t.danger), size: 13.0, strong: true })
-        bloodlineui.text(mut v, "before", edit.old_text, t, bloodlineui.Text { fill: true, mono: true, size: 13.0 })
-        bloodlineui.divider(mut v, "split", t, false)
-        bloodlineui.text(mut v, "add", "+  新内容", t, bloodlineui.Text { ink: .Some(t.success), size: 13.0, strong: true })
-        bloodlineui.text(mut v, "after", if edit.new_text.is_empty() { "（空）" } else { edit.new_text.clone() },
-            t, bloodlineui.Text { fill: true, mono: true, size: 13.0 })
     }
 }

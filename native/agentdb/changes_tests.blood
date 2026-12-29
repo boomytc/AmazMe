@@ -1,0 +1,205 @@
+namespace agentdb
+
+priv fn change_snapshot(before: str, after: str) -> agent.Snapshot {
+    agent.Snapshot { path: "report.md", previous: digest(before), before: before.clone(), after: after.clone() }
+}
+
+priv fn approve_file(mut d: Store, w: agent.Work, data: agent.Snapshot)
+    -> agent.Work needs { std.sys.Fs } fails { bsqlite.Error } {
+    let plan = agent.Result { seal: "reviewed", preview: "review exact bytes", snapshot: .Some(data.clone()) }
+    if !complete(mut d, w, plan, 7)? { fail .Corrupt }
+    let .Some(c) = w.call else { fail .Corrupt }
+    let req = agent.Request {
+        session: w.session.clone(), op: "approve", id: "approval-${w.attempt}"
+        expected: w.run.clone(), call: c.id.clone(), seal: "reviewed"
+    }
+    if request(mut d, req, 8)?.status != "ok" { fail .Corrupt }
+    take(mut d, "tool")?
+}
+
+priv fn publication(data: agent.Snapshot) -> agent.Result {
+    agent.Result { text: "written", snapshot: .Some(data.clone()), seal: digest(data.after) }
+}
+
+priv fn publish_example(mut d: Store, sid: str, data: agent.Snapshot)
+    -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    start_session(mut d, sid)?
+    let _ = send(mut d, sid, "r", "update")?
+    let model = take(mut d, "model")?
+    let _ = complete(mut d, model, tool_request("write", "save"), 4)?
+    let prep = take(mut d, "prepare")?
+    let w = approve_file(mut d, prep, data)?
+    if !complete(mut d, w, publication(data), 10)? { fail .Corrupt }
+    let final = take(mut d, "model")?
+    let _ = complete(mut d, final, answer("updated"), 11)?
+    w.attempt
+}
+
+priv fn undo_command(id: u64) -> agent.Request {
+    agent.Request { session: "s", change: id, op: "undo", id: "undo-$id", branch: "main" }
+}
+
+priv fn changes(mut d: Store) -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    request(mut d, agent.Request { session: "s", op: "changes" }, 20)?
+}
+
+test "an old approved write without a private snapshot must be prepared again after migration" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/previous.db")?
+            defer close(move d)
+            prepare_write(mut d, "s")?
+            assert request(mut d, permission("s", "approve"), 8)?.status == "ok"
+            let _ = d.db.exec("DROP TABLE snapshots; DROP TABLE changes; DROP TABLE intents; PRAGMA user_version=1")?
+        }
+        let d = open("/previous.db")?
+        defer close(move d)
+        let fresh = take(mut d, "prepare")?
+        assert fresh.call is .Some(c) && c.seal.is_empty() && c.preview.is_empty()
+        assert changes(mut d)?.changes.is_empty()
+    }
+}
+
+test "confirmed snapshots are private, undo and redo are new approved changes without model calls" {
+    provide { std.sys.MemFs } {
+        let first = change_snapshot("private old content\n", "private revised content\n")
+        let reverse = change_snapshot(first.after, first.before)
+        let id = 0u64
+        let undo = agent.Work {}
+        let ack = agent.Reply {}
+        {
+            let d = open("/change.db")?
+            defer close(move d)
+            id = publish_example(mut d, "s", first)?
+            let list = changes(mut d)?
+            assert list.changes.len() == 1 && list.changes[0].id == id && list.changes[0].at == 10
+            assert !std.json.encode(list).contains("private") && !list.changes[0].created
+            assert list.changes[0].previous == digest(first.before) && list.changes[0].version == digest(first.after)
+            let preview = request(mut d, agent.Request { session: "s", op: "preview", change: id }, 12)?
+            assert preview.changes == list.changes && preview.patch.contains("- 1 │ private old content")
+            assert preview.patch.contains("+ 1 │ private revised content")
+            assert request(mut d, agent.Request { session: "other", op: "preview", change: id }, 12)?.status == "missing"
+            ack = request(mut d, undo_command(id), 13)?
+            assert ack.status == "ok" && !std.json.encode(ack).contains("private")
+            let prepare = take(mut d, "prepare")?
+            assert prepare.call is .Some(c) && c.name == "undo" && !c.arguments.contains("private")
+            assert prepare.restore is .Some(t) && t.change == id && t.expected == digest(first.after) && t.content == first.before
+            undo = approve_file(mut d, prepare, reverse)?
+            assert undo.restore == prepare.restore && undo.messages.is_empty()
+            assert complete(mut d, undo, publication(reverse), 15)?
+            assert show_one(mut d, "s")?.phase == "done" && claim(mut d, 16)?.is_none()
+        }
+        let d = open("/change.db")?
+        defer close(move d)
+        assert request(mut d, undo_command(id), 17)? == ack
+        assert !complete(mut d, undo, publication(reverse), 17)?
+        let rows = changes(mut d)?
+        assert rows.changes.len() == 2 && rows.changes[0].reverses == id && rows.changes[0].tool == "undo"
+        let replay = undo_command(id)
+        replay.id = "old-again"
+        assert request(mut d, replay, 18)?.status == "conflict"
+        let redo = undo_command(undo.attempt)
+        assert request(mut d, redo, 19)?.status == "ok"
+        let job = take(mut d, "prepare")?
+        let tool = approve_file(mut d, job, first)?
+        assert complete(mut d, tool, publication(first), 22)?
+        assert changes(mut d)?.changes[0].reverses == undo.attempt && claim(mut d, 23)?.is_none()
+        let _ = send(mut d, "s", "next", "continue")?
+        let next = take(mut d, "model")?
+        assert next.restore.is_none() && !std.json.encode(next.messages).contains("private")
+        assert next.messages.len() == 5 && next.messages[4].text == "continue"
+    }
+}
+
+test "creation is retained, a model cannot enter undo or fabricate an accepted snapshot" {
+    provide { std.sys.MemFs } {
+        let d = open("/create.db")?
+        defer close(move d)
+        let id = publish_example(mut d, "s", fixture_new())?
+        assert changes(mut d)?.changes[0].created
+        assert request(mut d, undo_command(id), 10)?.status == "denied"
+        let _ = send(mut d, "s", "another", "describe")?
+        let model = take(mut d, "model")?
+        let forgery = tool_request("undo", "fake")
+        forgery.snapshot = .Some(fixture_new())
+        assert complete(mut d, model, forgery, 12)?
+        let next = take(mut d, "model")?
+        assert next.messages[next.messages.len()-1].text.contains("unavailable")
+        assert changes(mut d)?.changes.len() == 1
+    }
+}
+
+test "an interrupted undo remains unknown, an unconfirmed plan never becomes a change" {
+    provide { std.sys.MemFs } {
+        let initial = change_snapshot("old", "newer")
+        let prior = change_snapshot("newer", "old")
+        let w = agent.Work {}
+        {
+            let d = open("/unknown.db")?
+            defer close(move d)
+            let id = publish_example(mut d, "s", initial)?
+            assert request(mut d, undo_command(id), 12)?.status == "ok"
+            let prepare = take(mut d, "prepare")?
+            w = approve_file(mut d, prepare, prior)?
+            assert changes(mut d)?.changes.len() == 1
+        }
+        let d = open("/unknown.db", 20)?
+        defer close(move d)
+        let state = show_one(mut d, "s")?
+        assert state.phase == "unknown" && claim(mut d, 21)?.is_none()
+        assert !complete(mut d, w, publication(prior), 22)?
+        let .Some(p) = state.pending else { assert false; return }
+        let req = agent.Request {
+            session: "s", id: "confirm", expected: w.run.clone(), op: "resolve", call: p.id.clone(), seal: p.seal.clone()
+            text: "Manually checked: unchanged."
+        }
+        assert request(mut d, req, 24)?.status == "ok"
+        let retry = agent.Request { session: "s", id: "r2", expected: w.run.clone(), op: "retry" }
+        assert request(mut d, retry, 25)?.status == "conflict"
+        assert changes(mut d)?.changes.len() == 1 && claim(mut d, 26)?.is_none()
+    }
+}
+
+test "failed receipt matching quarantines a publication without inventing new history" {
+    provide { std.sys.MemFs } {
+        let d = open("/mismatch.db")?
+        defer close(move d)
+        prepare_write(mut d, "s")?
+        let _ = request(mut d, permission("s", "approve"), 10)?
+        let w = take(mut d, "tool")?
+        let bad = fixture_new()
+        bad.after = "different"
+        assert complete(mut d, w, publication(bad), 11)?
+        assert show_one(mut d, "s")?.phase == "unknown"
+        assert changes(mut d)?.changes.is_empty() && claim(mut d, 12)?.is_none()
+    }
+}
+
+test "another branch or a newer workspace change cannot be overwritten even if contents match" {
+    provide { std.sys.MemFs } {
+        let d = open("/churn.db")?
+        defer close(move d)
+        let data = change_snapshot("A", "B")
+        let id = publish_example(mut d, "s", data)?
+        let fork = agent.Request { op: "fork", session: "s", id: "fork", branch: "other" }
+        let _ = request(mut d, fork, 12)?
+        let wrong = undo_command(id)
+        wrong.branch = "other"
+        assert request(mut d, wrong, 13)?.status == "conflict"
+        let _ = request(mut d, agent.Request { op: "switch", session: "s", branch: "main", id: "back" }, 14)?
+        assert request(mut d, undo_command(id), 15)?.status == "ok"
+        let prep = take(mut d, "prepare")?
+        let pending = agent.Result {
+            seal: "approved", preview: "revert", snapshot: .Some(change_snapshot("B", "A"))
+        }
+        assert complete(mut d, prep, pending, 16)?
+        let _ = publish_example(mut d, "newer", change_snapshot("third", "B"))?
+        let .Some(c) = prep.call else { assert false; return }
+        let approval = agent.Request {
+            session: "s", op: "approve", id: "u", expected: prep.run.clone(), call: c.id.clone(), seal: "approved"
+        }
+        assert request(mut d, approval, 18)?.status == "ok"
+        assert claim(mut d, 19)?.is_none() && show_one(mut d, "s")?.phase == "failed"
+        assert changes(mut d)?.changes.len() == 1
+    }
+}

@@ -1,0 +1,36 @@
+namespace agent
+
+@derive(std.Json, Eq)
+pub struct Change {
+    pub id: u64 = 0
+    pub session: str = ""
+    pub run: str = ""
+    pub branch: str = ""
+    pub call: str = ""
+    pub tool: str = ""
+    pub path: str = ""
+    pub at: u64 = 0
+    pub previous: str = ""
+    pub version: str = ""
+    pub created: bool = false
+    pub reverses: u64 = 0
+    pub before_size: u64 = 0
+    pub after_size: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct Snapshot {
+    pub path: str = ""
+    pub previous: str = ""
+    pub before: str = ""
+    pub after: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Restore {
+    pub change: u64 = 0
+    pub path: str = ""
+    pub expected: str = ""
+    pub version: str = ""
+    pub content: str = ""
+}

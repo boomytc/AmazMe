@@ -287,16 +287,23 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 if s.book.chat { conversation(s, mut v, t) }
                 else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
                 else { welcome(s, mut v, t) }
-                if !s.book.folder.is_empty() { composer(s, mut v, t) }
+                if !s.book.folder.is_empty() && !inspecting(s) { composer(s, mut v, t) }
             }
         }
     }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: 'o' }, cmd, .Pick)
     v.key(.Char { ch: 'n' }, cmd, .New)
-    v.key(.Char { ch: 'r' }, cmd, .Refresh)
+    v.key(.Char { ch: 'r' }, cmd, if inspecting(s) { browse(.Refresh) } else { .Refresh })
     if s.book.chat {
         if can_post(s) { v.key(.Enter, cmd, .Start) }
+        if !s.book.folder.is_empty() {
+            let shifted = ui.Mods { cmd: true, shift: true }
+            v.key(.Char { ch: 'p' }, cmd, browse(.Open { tab: "find" }))
+            v.key(.Char { ch: 'f' }, shifted, browse(.Open { tab: "grep" }))
+            v.key(.Char { ch: 'g' }, shifted, browse(.Open { tab: "git_status" }))
+            if inspecting(s) { v.key(.Escape, ui.Mods {}, browse(.Back)) }
+        }
         v.key(.Char { ch: 'f' }, cmd, chat(.Search))
         v.key(.Char { ch: ',' }, cmd, chat(.Panel { name: "settings" }))
         if s.conversation.view is .Some(c) && agent.active(c) && !composing(s.note) {

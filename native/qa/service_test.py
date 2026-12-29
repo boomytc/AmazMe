@@ -171,7 +171,7 @@ class Lab:
                 "TMPDIR": str(self.root),
                 "LANG": "en_US.UTF-8",
             }
-            for binary in ("service", "ctl", "desktop"):
+            for binary in ("service", "ctl", "desktop", "executor"):
                 if (self.source / binary).is_file():
                     shutil.copy2(self.source / binary, self.bin / binary)
             shutil.copy2(self.source / "scan", self.bin / "scan-real")

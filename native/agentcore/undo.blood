@@ -1,0 +1,46 @@
+namespace agentcore
+
+@derive(std.Json)
+priv struct UndoTarget {
+    path: str
+    change: u64
+}
+
+// The server supplies a committed, immutable change. Only its identifier and
+// path go into the state machine, never the file bytes. "undo" is deliberately
+// absent from access(), so a model tool call can never mint this authority.
+priv fn start_undo(mut s: State, req: agent.Request, source: agent.Change) -> bool {
+    if source.id == 0 || source.id != req.change || source.session != s.view.id || source.created ||
+        source.branch != s.view.branch || source.path.is_empty() || source.previous == "new" { return false }
+    let target = UndoTarget { path: source.path.clone(), change: source.id }
+    s.calls = [agent.Call {
+        id: "undo-${source.id}", name: "undo", arguments: std.json.encode(target)
+    }]
+    s.undo = source.id
+    s.cursor = 0
+    s.view.run = req.id.clone()
+    s.view.turn = 0
+    s.view.rounds = 0
+    s.view.budget = 0
+    s.view.reserved = 0
+    s.view.used = 0
+    s.view.rejections = 0
+    s.view.children.clear()
+    invalidate(mut s)
+    queue(mut s, "prepare")
+    true
+}
+
+pub fn refresh_preview(mut s: State) {
+    let index = s.cursor
+    s.calls[index].seal = ""
+    s.calls[index].preview = ""
+    s.view.pending = .None
+    s.next = "prepare"
+    s.view.detail = "审批预览已过期，正在重新检查。"
+}
+
+pub fn stale_undo(mut s: State, now: u64, mut out: Vec<agent.Message>) {
+    tick(mut s, now)
+    end(mut s, mut out, "failed", "文件已有更新的变更，已取消这次恢复。")
+}
