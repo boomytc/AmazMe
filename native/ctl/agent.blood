@@ -46,7 +46,7 @@ priv const AGENT_HELP: str = """
       ctl agent handoff SID NAME TEXT [--from SOURCE]
       ctl agent switch SID NAME [--from SOURCE]
       ctl agent archive|restore SID
-      ctl agent take SID INDEX TEXT
+      ctl agent take SID INDEX TEXT --branch NAME --draft-version N [--run RUN]
       ctl agent request 'JSON'
     写命令可以加 --id KEY。正文、--reason 或 JSON 参数为 - 时从标准输入读取。
     plan 接受 JSON 数组，或每行一项「编号 | 标题 | 依赖编号（逗号分隔，可留空） | 任务」。
@@ -83,8 +83,12 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
             "--branch" if r.op == "compact" || r.op == "goal" || r.op == "delegate" || r.op == "rename" ||
                 r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "revise" || r.op == "plan" ||
                 r.op == "artifacts" || r.op == "unregister" || r.op == "isolate" || r.op == "integrate" ||
-                r.op == "queue" || r.op == "withdraw" || r.op == "pause" || r.op == "resume" || r.op == "reviews" => r.branch = value.clone()
-            "--run" if r.op == "reviews" || r.op == "queue" => r.expected = value.clone()
+                r.op == "queue" || r.op == "take" || r.op == "withdraw" || r.op == "pause" || r.op == "resume" || r.op == "reviews" => r.branch = value.clone()
+            "--run" if r.op == "reviews" || r.op == "queue" || r.op == "take" => r.expected = value.clone()
+            "--draft-version" if r.op == "take" => {
+                let .Some(n) = natural(value) else { return false }
+                r.seal = "$n"
+            }
             "--change" if r.op == "artifacts" => {
                 let .Some(n) = natural(value) else { return false }
                 if n == 0 || n > std.i64.MAX.to_u64() { return false }
@@ -222,6 +226,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         }
     }
     if !options(mut r, args[n..args.len]) || ((r.op == "revise" || r.op == "withdraw") && r.branch.is_empty()) { return .None }
+    if r.op == "take" && (r.branch.is_empty() || r.seal.is_empty()) { return .None }
     .Some(move r)
 }
 

@@ -112,8 +112,21 @@ test "taking back one input survives reopen and leaves approvals and a running w
         assert request(mut d, item, 22)? == ack && changes(mut d)?.changes.len() == 1 && claim(mut d, 23)?.is_none()
         let list = request(mut d, agent.Request { op: "list" }, 24)?
         assert list.sessions[0].drafts.is_empty() && !std.json.encode(list).contains("稍后处理")
-        let take_back = agent.Request { op: "take", id: "copy", session: "s", at: 0, text: "稍后处理" }
-        assert request(mut d, take_back, 25)?.status == "ok" && show_one(mut d, "s")?.drafts.len() == 1
+        let take_back = agent.take_draft(final, 0, "稍后处理")
+        take_back.id = "copy"
+        let reply = request(mut d, take_back, 25)?
+        assert reply.status == "ok" && show_one(mut d, "s")?.drafts.len() == 1
+        assert request(mut d, take_back, 26)? == reply
+        take_back.id = "older"
+        assert request(mut d, take_back, 27)?.status == "conflict"
+        let remaining = show_one(mut d, "s")?
+        assert remaining.drafts == ["稍后处理"] && remaining.draft_version > final.draft_version
+        take_back.id = "unchecked"
+        take_back.seal = ""
+        assert request(mut d, take_back, 28)?.status == "conflict"
+        let fresh = agent.take_draft(remaining, 0, "稍后处理")
+        fresh.id = "fresh"
+        assert request(mut d, fresh, 29)?.status == "ok" && show_one(mut d, "s")?.drafts.is_empty()
     }
 }
 

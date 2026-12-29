@@ -14,3 +14,12 @@ test "withdraw requires the active branch, run, lane and stable item, never a qu
     assert parse_agent(["withdraw", "s", "r", "steer", "", "--branch", "dev"]).is_none()
     assert parse_agent(["withdraw", "s", "r", "steer", "id", "--branch", "dev", "--run", "next"]).is_none()
 }
+
+test "take compares the displayed draft version, run and source branch" {
+    let r = parse_agent(["take", "s", "0", "相同正文", "--run", "r", "--branch", "dev", "--draft-version", "4"])
+    let view = agent.Session { id: "s", run: "r", branch: "dev", draft_version: 4 }
+    assert r == .Some(agent.take_draft(view, 0, "相同正文"))
+    assert parse_agent(["take", "s", "0", "text", "--branch", "main"]).is_none()
+    assert parse_agent(["take", "s", "0", "text", "--draft-version", "4"]).is_none()
+    assert parse_agent(["take", "s", "0", "text", "--draft-version", "a", "--branch", "main"]).is_none()
+}

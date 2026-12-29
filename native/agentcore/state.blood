@@ -91,8 +91,8 @@ priv fn emit(mut s: State, mut out: Vec<agent.Message>, move item: agent.Message
 }
 
 priv fn release_inputs(mut s: State) {
-    for input in s.steer { s.view.drafts.push(input.clone()) }
-    for input in s.follow { s.view.drafts.push(input.clone()) }
+    for input in s.steer { return_draft(mut s.view, input.clone()) }
+    for input in s.follow { return_draft(mut s.view, input.clone()) }
     s.steer.clear()
     s.follow.clear()
     s.steer_ids.clear()
@@ -459,8 +459,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             s.view.archived = req.op == "archive"
         }
         "take" => {
-            if req.at >= s.view.drafts.len() || s.view.drafts[req.at] != req.text { return "conflict" }
-            let _ = s.view.drafts.remove(req.at) catch { NotFound {} => return "conflict" }
+            if !take_returned(mut s.view, req) { return "conflict" }
         }
         _ => return "invalid"
     }

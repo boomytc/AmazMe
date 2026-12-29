@@ -56,7 +56,7 @@ amazme_agent deny demo RUN CALL --seal SEAL --reason '请只读取项目' --id d
 | 立即提出补充要求，在下一次可用的模型边界送达 | `amazme_agent steer demo RUN '补充要求'` |
 | 当前答复后继续 | `amazme_agent followup demo RUN '后续任务'` |
 | 停止指定运行和未完成的子任务 | `amazme_agent stop demo RUN` |
-| 确认已取回一份退还草稿 | `amazme_agent take demo 0 '草稿原文'` |
+| 确认已取回一份退还草稿 | `amazme_agent take demo 0 '草稿原文' --branch main --run RUN --draft-version N`，使用 `show` 当前的 `view.branch`、`view.run` 和 `view.draft_version`，空运行省略 `--run` |
 | 显式重试已停止、失败、中断或额度受限的运行 | `amazme_agent retry demo RUN --id retry1 --budget 36000` |
 | 已核实不确定的写入或命令 | `amazme_agent resolve demo RUN CALL --seal SEAL --reason '真实核查结论'` |
 

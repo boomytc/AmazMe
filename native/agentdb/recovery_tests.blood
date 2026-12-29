@@ -173,7 +173,11 @@ test "stop returns pending inputs to the original session exactly once" {
         assert request(mut d, stop, 8)? == stopped
         let old = agent.Request { op: "stop", session: "s", id: "late", expected: "r" }
         assert request(mut d, old, 8)?.status == "conflict"
-        let take_back = agent.Request { op: "take", session: "s", id: "draft", at: 0, text: "fix it" }
+        let prior_take = agent.take_draft(v, 0, "fix it")
+        prior_take.id = "prior"
+        assert request(mut d, prior_take, 8)?.status == "conflict"
+        let take_back = agent.take_draft(show_one(mut d, "s")?, 0, "fix it")
+        take_back.id = "draft"
         assert request(mut d, take_back, 8)?.status == "ok"
         assert show_one(mut d, "s")?.drafts == ["check it"]
         assert !complete(mut d, w, answer("old answer"), 9)?

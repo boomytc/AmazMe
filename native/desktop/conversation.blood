@@ -340,6 +340,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Recover { session, index, value } => if writable(s) {
             let .Some(c) = s.conversation.view else { return }
             if c.id != session || index >= c.drafts.len() || c.drafts[index] != value { return }
+            let take = agent.take_draft(c, index, value)
             set_intent(mut s, "send", 0)
             let existing = s.note.doc.to_str()
             let next = if existing.is_empty() { value.clone() } else { "$existing\n$value" }
@@ -350,7 +351,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             add_text(mut s, next)
             remember(mut s)
             // take is durable together with the recovered draft, before delivery.
-            s.conversation.plan = .Some(agent.Request { op: "take", session: session.clone(), at: index, text: value.clone() })
+            s.conversation.plan = .Some(move take)
         }
         .Queue { run, steer } => {
             if !writable(s) || s.book.intent != "send" || std.text.trim(s.note.doc.text()).is_empty() { return }

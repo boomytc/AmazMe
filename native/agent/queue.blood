@@ -2,6 +2,15 @@ namespace agent
 
 pub const QUEUE_LIMIT: u64 = 16
 
+/// Compare against the returned-draft list, independently of streaming session updates.
+/// A list can regain the same text and length after an intervening removal.
+pub fn drafts_version(s: Session) -> str { "${s.draft_version}" }
+
+pub fn take_draft(s: Session, index: u64, text: str) -> Request {
+    Request { op: "take", session: s.id.clone(), branch: s.branch.clone(), expected: s.run.clone(),
+        seal: drafts_version(s), at: index, text: text.clone() }
+}
+
 pub fn can_withdraw(s: Session) -> bool {
     active(s) && !s.archived && !s.readonly && !s.run.is_empty() && s.plan != s.run && s.rounds > 0 &&
         !is_paused(s) && s.pause_id.is_empty() && s.queued > 0 && s.queued <= QUEUE_LIMIT &&

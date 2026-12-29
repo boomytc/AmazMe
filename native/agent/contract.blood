@@ -96,6 +96,7 @@ pub struct Session {
     pub rounds: u64 = 0
     pub queued: u64 = 0
     pub drafts: Vec<str> = []
+    pub draft_version: u64 = 0
 }
 
 @derive(std.Json, Eq)

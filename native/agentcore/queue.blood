@@ -73,7 +73,22 @@ priv fn return_input(mut s: State, req: agent.Request) -> str {
     let text = if req.title == "steer" { pull_input(mut s.steer_ids, mut s.steer, req.call) }
         else { pull_input(mut s.follow_ids, mut s.follow, req.call) }
     let .Some(body) = move text else { return "conflict" }
-    s.view.drafts.push(move body)
+    return_draft(mut s.view, move body)
     s.view.queued -= 1
     "ok"
+}
+
+priv fn return_draft(mut v: agent.Session, move value: str) {
+    v.drafts.push(move value)
+    v.draft_version += 1
+}
+
+priv fn take_returned(mut v: agent.Session, req: agent.Request) -> bool {
+    if v.phase == "unknown" || req.branch != v.branch || req.expected != v.run ||
+        req.seal != agent.drafts_version(v) || req.at >= v.drafts.len() || v.drafts[req.at] != req.text {
+        return false
+    }
+    let _ = v.drafts.remove(req.at) catch { NotFound {} => return false }
+    v.draft_version += 1
+    true
 }
