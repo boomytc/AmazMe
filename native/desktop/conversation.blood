@@ -148,7 +148,7 @@ priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
 }
 
 priv fn writable(s: State) -> bool {
-    if s.conversation.panel == "authors" { return false }
+    if s.conversation.panel == "authors" || in_settings(s) { return false }
     if !s.book.chat || inspecting(s) || showing_trail(s) || showing_graph(s) || s.conversation.search_focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
     if s.book.session.is_empty() { return true }
     s.conversation.view is .Some(c) && !c.archived && !c.readonly && !s.conversation.stale && c.id == s.book.session && c.branch == s.book.branch

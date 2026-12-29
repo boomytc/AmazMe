@@ -36,9 +36,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             line(mut v, "label", "${agent.MODEL}  ·  $state", t.text, 15.0, true)
             bloodlineui.action(mut v, "refresh", "重新检测", t, bloodlineui.Action {}, Msg.Refresh)
         }
-        if !s.conversation.config_text.is_empty() && s.conversation.config_text != agent.MODEL { body_text(mut v, "hint", s.conversation.config_text, t) }
-        body_text(mut v, "auth", "在 AmazMe 项目目录运行以下命令来配置或更换凭据。请勿把密钥粘贴进对话。", t)
-        sample(mut v, "command", "./start.sh auth", t)
+        credentials(s, mut v, t)
         bloodlineui.divider(mut v, "edge", t, false)
         v.row("send-key", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
             line(mut v, "label", "发送快捷键", t.text, bloodlineui.BODY_SIZE, true)

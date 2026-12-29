@@ -140,7 +140,8 @@ priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Res
     }
 }
 
-priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>) -> u8
+priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>,
+    writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<bool>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs } {
     let runner = ui.app.Runner.open<ui.app.Main, Msg>()
     defer runner.close()
@@ -148,6 +149,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
     let previous_cursor = ui.ImeCursor.inactive()
     while runner.next(mut s, shell, draw, update) {
         shown = true
+        key_pump(mut s, mut runner, writes, saved)
         take_actions(mut s, mut runner)
         if runner.window(ui.app.MAIN) is .Some(info) {
             if info.w != s.conversation.viewport { rebuild_feed(mut s, info.w); runner.invalidate_all() }
@@ -173,6 +175,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             }
             runner.invalidate_all()
         }
+        key_recheck(mut s)
         let failed = s.save_error
         save_book(file, mut s)
         if s.save_error != failed { runner.invalidate_all() }
@@ -193,11 +196,19 @@ priv fn live(mut s: State, file: str) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.sys.Net, std.sys.Random, std.sys.Process, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let requests = std.sync.Channel.new<Query>(1)
     let responses = std.sync.Channel.new<Response>(1)
+    let writes = std.sync.Channel.new<KeyWrite>(1)
+    let saved = std.sync.Channel.new<bool>(1)
+    defer writes.release()
+    defer saved.release()
     defer requests.release()
     defer responses.release()
     scope {
         let job = fork { worker(requests, responses) }
-        let result = pump(mut s, file, requests, responses)
+        let keys = fork { key_worker(writes, saved) }
+        let result = pump(mut s, file, requests, responses, writes, saved)
+        writes.close()
+        saved.close()
+        keys.cancel()
         requests.close()
         responses.close()
         job.cancel()

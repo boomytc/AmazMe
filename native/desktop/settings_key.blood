@@ -1,0 +1,114 @@
+namespace desktop
+
+/// The UI retains only a consent state and a one-use ticket. Neither the
+/// desktop's serializable Book nor its event messages have a credential field.
+@derive(Copy)
+priv enum KeyStage { Idle, Confirm, Requested, Saving, Saved, Invalid, Failed }
+
+@derive(Copy)
+priv enum KeyAction { Begin, Cancel { ticket: u64 }, Commit { ticket: u64 } }
+
+@derive(Copy)
+priv struct KeySetup {
+    stage: KeyStage = .Idle
+    ticket: u64 = 0
+    recheck: bool = false
+}
+
+priv fn in_settings(s: State) -> bool { s.book.chat && s.conversation.panel == "settings" }
+
+priv fn reset_consent(mut s: State) {
+    if s.setup.stage is .Confirm | .Requested { s.setup.stage = .Idle }
+}
+
+priv fn enter_settings(mut s: State) {
+    if s.conversation.searching { chat_action(mut s, .SearchDone) }
+    s.conversation.focus_search = false
+    s.conversation.search_focused = false
+    s.focus_on_open = false
+    s.note.focused = false
+    s.note.drag = false
+    if composing(s.note) { s.cancel_ime = true; s.note.marked = "" }
+    s.paste = false
+    s.cut = false
+    s.copy = ""
+}
+
+priv fn settings_gate(mut s: State, msg: Msg) -> bool {
+    if !(msg is .Keychain { .. } | .Tick | .Blur | .Release) { reset_consent(mut s) }
+    if !in_settings(s) { return false }
+    // Ignore editor events which were queued before the composer went away.
+    if msg is .Tick | .Start | .Return { .. } | .Typed { .. } | .Edit { .. } | .Compose { .. } |
+        .Position { .. } | .Focus | .Copy { .. } | .Detach { .. } { return true }
+    if msg is .Chat { cmd: .Search } { s.conversation.panel = "" }
+    false
+}
+
+priv fn key_action(mut s: State, action: KeyAction) {
+    if !in_settings(s) || s.nav { reset_consent(mut s); return }
+    match action {
+        .Begin => if !(s.setup.stage is .Saving | .Requested | .Confirm) {
+            s.setup.ticket += 1
+            s.setup.stage = .Confirm
+        }
+        .Cancel { ticket } => if ticket == s.setup.ticket { reset_consent(mut s) }
+        .Commit { ticket } => if ticket == s.setup.ticket && s.setup.stage is .Confirm {
+            s.setup.stage = .Requested
+        }
+    }
+}
+
+/// Called by the live pump, never by draw or snapshots. Consume permission
+/// before any host call, including if a window or text is unavailable.
+priv fn claim_key_read(mut s: State) -> bool {
+    if !in_settings(s) || s.nav { reset_consent(mut s); return false }
+    if !(s.setup.stage is .Requested) { return false }
+    s.setup.stage = .Failed
+    true
+}
+
+priv fn key_result(mut s: State, success: bool) {
+    if !(s.setup.stage is .Saving) { return }
+    s.setup.stage = if success { .Saved } else { .Failed }
+    if success { s.conversation.configured = true; s.conversation.config_known = true }
+    s.setup.recheck = true
+}
+
+priv fn key_recheck(mut s: State) {
+    if s.setup.recheck && !s.busy {
+        s.setup.recheck = false
+        s.conversation.due_config = 0
+    }
+}
+
+priv fn credentials(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let ticket = s.setup.ticket
+    let confirming = s.setup.stage is .Confirm
+    let saving = s.setup.stage is .Requested | .Saving
+    let copy = match s.setup.stage {
+        .Confirm => "确认时将读取此刻的剪贴板，并替换钥匙串中的原密钥。"
+        .Requested | .Saving => "正在写入 macOS 钥匙串并核对保存结果…"
+        .Saved => "已保存到钥匙串，尚未验证模型连接。请自行清理剪贴板。"
+        .Invalid => "未保存。请仅复制一行有效的 DeepSeek API Key。"
+        .Failed => "无法确认保存结果。请检查钥匙串访问权限后重试。"
+        .Idle => "复制 DeepSeek API Key，确认后存入 macOS 钥匙串。"
+    }
+    let ink = if confirming || s.setup.stage is .Invalid | .Failed { t.warning }
+        else if s.setup.stage is .Saved { t.success } else { t.text }
+    bloodlineui.text(mut v, "key-status", copy, t, bloodlineui.Text { fill: true, ink: .Some(ink) })
+    v.describe_live_polite()
+    v.row("credential", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
+        if confirming {
+            bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action {}, Msg.Keychain { action: .Cancel { ticket } })
+            line(mut v, "hint", "不显示密钥，也不改动剪贴板。", t.muted, bloodlineui.META_SIZE, false)
+            bloodlineui.action(mut v, "confirm", "确认保存", t, bloodlineui.Action { kind: .Primary },
+                Msg.Keychain { action: .Commit { ticket } })
+            v.describe_click_label("读取当前剪贴板，保存并替换 DeepSeek 密钥")
+            v.key(.Escape, ui.Mods {}, Msg.Keychain { action: .Cancel { ticket } })
+        } else {
+            let label = if saving { "正在保存…" } else if s.conversation.configured || s.setup.stage is .Saved { "从剪贴板更换…" } else { "从剪贴板设置…" }
+            bloodlineui.action(mut v, "begin", label, t, bloodlineui.Action { disabled: saving }, Msg.Keychain { action: .Begin })
+            line(mut v, "hint", "只在确认时读取，不会改变剪贴板。", t.muted, bloodlineui.META_SIZE, false)
+        }
+    }
+}

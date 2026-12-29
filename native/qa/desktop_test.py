@@ -357,6 +357,17 @@ def navigation(bindir):
             ui.act("press", "返回对话")
             ui.act("press", "设置")
             ui.visible("发送快捷键")
+            drafts = ui.drafts()
+            begin = until(lambda: next((t for t in ui.labels() if t in
+                          ("从剪贴板设置…", "从剪贴板更换…")), None), "key setup entry")
+            ui.act("press", begin)
+            ui.visible("取消")
+            # Only cancellation is exercised on a live Mac. Saving is tested
+            # with an inert channel, without reading a real pasteboard.
+            assert "发送" not in ui.labels()
+            ui.act("press", "取消")
+            ui.visible(begin)
+            assert ui.drafts() == drafts
             ui.act("press", "⌘ 回车")
             until(lambda: json.loads(ui.book.read_text())["command_enter"], "saved return preference")
         with ui.open():
@@ -366,7 +377,7 @@ def navigation(bindir):
             until(lambda: ui.note() == "普通正文\n", "explicit submit only")
         items = lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
         assert len(items) == 1 and items[0]["turn"] == 0 and items[0]["phase"] == "idle"
-        print("ok • plan draft, pending filter, branch navigation and send preference")
+        print("ok • plan draft, pending filter, branches, key setup cancellation and send preference")
 
 
 def restart(bindir):

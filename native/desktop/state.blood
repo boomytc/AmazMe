@@ -38,6 +38,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    Keychain { action: KeyAction }
     Navigate { item: Destination }
     Detach { key: str, generation: u64 }
     RestartService, ChangeMode, Chat { cmd: ChatCmd }, Browse { action: Browse }
@@ -52,6 +53,7 @@ priv enum Msg {
 }
 
 priv struct State {
+    setup: KeySetup = KeySetup {}
     book: Book
     conversation: Conversation = Conversation {}
     navigation: Navigation = Navigation {}
@@ -327,9 +329,11 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 }
 
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if settings_gate(mut s, msg) { return }
     let rev = s.note.doc.rev()
     let planned = s.conversation.plan.is_some()
     match msg {
+        .Keychain { action } => key_action(mut s, action)
         .Navigate { item } => point_to(mut s, item, mut cmds)
         .Detach { key, generation } => detach(mut s, key, generation)
         .RestartService => if s.offline && !s.restarting && !s.online { s.restart_requested = true }
@@ -337,6 +341,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ChangeMode => if !blocked(s) && !composing(s.note) { change_mode(mut s) }
         .Chat { cmd } => {
             chat_action(mut s, cmd)
+            if cmd is .Panel { name: "settings" } && in_settings(s) { enter_settings(mut s) }
             if cmd is .Intent { name: "handoff", .. } && s.book.intent == "handoff" {
                 s.focus_on_open = false
                 cmds.focus(ui.key("root").child("body").child("handoff").child("destination").child("branch"))
