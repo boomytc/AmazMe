@@ -3,6 +3,8 @@ namespace desktop
 /// Each row has a known height. Scrolling realizes only the visible window,
 /// while copy actions retain the original, unwrapped message or code.
 priv struct Segment {
+    glyph: icons.Symbol = .Code
+    peer: str = ""
     cells: Vec<CellRun> = []
     gutter: f32 = 0.0
     kind: str
@@ -101,13 +103,6 @@ priv fn append_markdown(mut feed: Transcript, doc: Document, width: f32, live: b
     }
 }
 
-priv fn tool_name(items: [agent.Message], id: str) -> str {
-    for item in items {
-        for call in item.calls { if call.id == id { return call.name.clone() } }
-    }
-    "工具"
-}
-
 priv const RESULT_PAGE_BYTES: u64 = 4096
 
 priv fn pages(text: str) -> u64 { std.num.max(1u64, (text.len() + RESULT_PAGE_BYTES - 1) / RESULT_PAGE_BYTES) }
@@ -132,17 +127,6 @@ priv fn copy_tool(mut s: State, key: str) {
     }
 }
 
-priv fn receipt(mut feed: Transcript, key: str, label: str, text: str, width: f32, state: Conversation) {
-    segment(mut feed, Segment { kind: "tool", label: label.clone(), key: key.clone(), height: 34.0 })
-    if state.expanded != key { return }
-    let count = pages(text)
-    let index = std.num.min(state.tool_page, count - 1)
-    segment(mut feed, Segment { kind: "payload", label: "${text.len()} 字节", key: key.clone(), seq: index, pages: count, height: 36.0 })
-    let body = std.text.replace(page_text(text, index), "\t", "    ")
-    plain_rows(mut feed, body, width, "code")
-    gap(mut feed, 6.0)
-}
-
 priv fn rebuild_feed(mut s: State, width: f32) {
     if !s.inspector.resources.selected.is_empty() && s.inspector.resources.width != width {
         format_resource(mut s.inspector.resources, width)
@@ -151,12 +135,12 @@ priv fn rebuild_feed(mut s: State, width: f32) {
     let feed = Transcript {}
     let chat = s.conversation
     let available = content_width(width)
+    let used = Vec.filled(chat.messages.len(), false)
     for i in 0..chat.messages.len() {
+        if used[i] { continue }
         let m = chat.messages[i]
         if m.role == "tool" {
-            let name = tool_name(chat.messages.view_of(), m.call_id)
-            let sample = short(m.text, std.num.min(90u64, line_end(m.text, 0)))
-            receipt(mut feed, "result:${m.seq}", "回执   $name     $sample", m.text, available, chat)
+            standalone_result(mut feed, chat, m, available)
         } else {
             let user = m.role == "user"
             let who = if user { "你" } else if m.role == "assistant" { "AmazMe" } else if m.role == "interrupted" { "未完成的回复" }
@@ -169,7 +153,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
                 gap(mut feed, 8.0)
             }
             for p in m.calls {
-                receipt(mut feed, "call:${m.seq}:${p.id}", "调用   ${p.name}", p.arguments, available, chat)
+                tool_call(mut feed, chat, i, p, available, mut used)
             }
         }
         gap(mut feed, 4.0)
@@ -199,6 +183,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
 priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32) {
     let key = "row:$index"
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
+    if row.kind == "tool" { tool_row(mut v, key, row, t, expanded == row.key, offset); return }
     if !row.cells.is_empty() { render_cells(mut v, key, row, t); return }
     if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t); return }
     if row.kind == "grid-title" || row.kind == "grid-raw" { render_table_bar(mut v, key, row, t); return }
@@ -218,6 +203,7 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
                     Msg.Copy { value: row.raw.clone() })
             }
         } else if row.kind == "payload" {
+            tool_tabs(mut v, t, row)
             line(mut v, "bytes", row.label, t.muted, 13.0, false)
             if row.pages > 1 {
                 icon_button(mut v, "previous", .ChevronLeft, "上一段", t, bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: row.seq == 0 },
@@ -227,19 +213,12 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
                     chat(.ToolPage { key: row.key.clone(), index: row.seq + 1 }))
             }
             icon_button(mut v, "copy", .Copy, "复制全部", t, bloodlineui.Action { kind: .Ghost, height: 28.0 }, chat(.CopyTool { key: row.key.clone() }))
-        } else if row.kind == "tool" {
-            icons.icon(mut v, "toggle", if expanded == row.key { .ChevronDown } else { .ChevronRight }, 15.0, t.muted)
-            line(mut v, "title", row.label, t.muted, 14.0, false)
         } else {
             let ink = if row.kind == "warning" { t.warning } else if row.kind == "quote" { t.muted } else { t.text }
             let font = ui.Font { size_pt: if code { 13.0 } else if row.kind == "heading" { 16.0 } else { 14.0 },
                 face: if code { ui.FACE_MONO } else if row.kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
             v.text_box("text", row.label, .Fill, .Hug, v.style(ui.Style { font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
         }
-    }
-    if row.kind == "tool" {
-        v.on_click(chat(.Expand { id: row.key.clone(), y: offset }))
-        v.describe(if expanded == row.key { ui.EXPANDED } else { 0u8 }, row.label)
     }
 }
 

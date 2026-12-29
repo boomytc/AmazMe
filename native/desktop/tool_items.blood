@@ -1,0 +1,120 @@
+namespace desktop
+
+// A receipt belongs only to the immediately preceding group of calls in
+// this run. A history page can begin or end part way through such a group.
+priv fn paired_result(messages: [agent.Message], i: u64, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for j in i + 1..messages.len() {
+        let receipt = messages[j]
+        if receipt.role != "tool" || receipt.run != messages[i].run { break }
+        if receipt.call_id == id { return .Some(j) }
+    }
+    .None
+}
+
+priv fn tool_field(call: agent.Call, name: str) -> str {
+    if name.is_empty() { return "" }
+    let value = try { std.json.Cursor.new(call.arguments).field(name)?.as_str()? } catch { std.json.Bad { .. } => return "" }
+    visible_name(short(value, 256))
+}
+
+priv fn tool_heading(call: agent.Call) -> (icons.Symbol, str) {
+    let (glyph, verb, field): (icons.Symbol, str, str) = match call.name {
+        "read" => (.FileText, "读取", "path")
+        "list" => (.FolderOpen, "列出目录", "path")
+        "write" => (.File, "写入", "path")
+        "edit" => (.Edit, "编辑", "path")
+        "find" => (.Search, "查找", "pattern")
+        "grep" => (.SearchText, "搜索", "pattern")
+        "git_status" => (.Git, "Git 状态", "")
+        "git_diff" => (.Diff, "Git 差异", "path")
+        "delegate" => (.Team, "子任务", "title")
+        "ask_user" => (.Help, "提问", "")
+        "finish_goal" => (.Target, "目标复核", "")
+        "bash" => (.Terminal, "Bash", "")
+        "mcp_call" => (.Box, "MCP", "name")
+        "mcp_list" => (.List, "MCP 工具", "server")
+        _ => (.Code, visible_name(short(call.name, 80)), "")
+    }
+    let title = tool_field(call, field)
+    (glyph, if title.is_empty() { verb.clone() } else { "$verb    $title" })
+}
+
+priv fn tool_payload(mut feed: Transcript, key: str, peer: str, text: str, width: f32, page: u64) {
+    let count = pages(text)
+    let index = std.num.min(page, count - 1)
+    segment(mut feed, Segment { kind: "payload", label: "${text.len()} 字节", key: key.clone(),
+        peer: peer.clone(), seq: index, pages: count, height: 36.0 })
+    let body = std.text.replace(page_text(text, index), "\t", "    ")
+    plain_rows(mut feed, body, width, "code")
+    gap(mut feed, 6.0)
+}
+
+priv fn tool_call(mut feed: Transcript, state: Conversation, i: u64, call: agent.Call, width: f32, mut used: Vec<bool>) {
+    let key = "call:${state.messages[i].seq}:${call.id}"
+    let result = paired_result(state.messages.view_of(), i, call.id)
+    let peer = ""
+    if result is .Some(j) {
+        used[j] = true
+        peer = "result:${state.messages[j].seq}"
+    }
+    let (glyph, label) = tool_heading(call)
+    segment(mut feed, Segment { kind: "tool", label: move label, glyph, key: key.clone(), peer: peer.clone(), height: 34.0 })
+    if state.expanded != key { return }
+    if result is .Some(j) && state.tool_part == peer {
+        tool_payload(mut feed, peer, key, state.messages[j].text, width, state.tool_page)
+    } else { tool_payload(mut feed, key, peer, call.arguments, width, state.tool_page) }
+}
+
+priv fn standalone_result(mut feed: Transcript, state: Conversation, m: agent.Message, width: f32) {
+    let key = "result:${m.seq}"
+    let label = if m.call_id.is_empty() { "工具回执" } else { "工具回执    ${visible_name(short(m.call_id, 96))}" }
+    segment(mut feed, Segment { kind: "tool", glyph: .FileText, label: move label, key: key.clone(), height: 34.0 })
+    if state.expanded == key { tool_payload(mut feed, key, "", m.text, width, state.tool_page) }
+}
+
+// Select only a part currently offered by the open tool, never an arbitrary
+// message key. Switching tabs always returns to the beginning of that part.
+priv fn choose_tool_page(mut s: State, key: str, index: u64) {
+    if key.is_empty() || s.conversation.expanded.is_empty() { return }
+    for row in s.conversation.feed.rows {
+        if row.kind != "payload" { continue }
+        if !((row.key == key && index < row.pages) || (row.peer == key && index == 0)) { return }
+        s.conversation.tool_part = key.clone()
+        s.conversation.tool_page = index
+        let width = s.conversation.viewport
+        rebuild_feed(mut s, width)
+        return
+    }
+}
+
+// A direct child of a virtual list is an AXRow. The interactive content
+// lives one level inside so it has its own keyboard and AXPress target.
+priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, open: bool, offset: f32) {
+    v.row(key, ui.Box { h: .Fixed { pt: row.height } }) { mut v =>
+        let style = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
+            radius: 6.0, focus_for: v.scope_id().child("toggle") })
+        v.row("toggle", ui.Box { align: .Center, h: .Fill, gap: 6.0, pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style }) { mut v =>
+            icons.icon(mut v, "tool", row.glyph, 17.0, t.muted)
+            let label = nav_label(mut v, row.label, content_width(v.width()) - 2.0 * MESSAGE_INSET - 48.0, ui.Font { size_pt: 14.0 })
+            line(mut v, "title", label, t.muted, 14.0, false)
+            v.decorative()
+            icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, 15.0, t.muted)
+        }
+        let result = if row.peer.is_empty() { row.key.clone() } else { row.peer.clone() }
+        v.on_click(chat(.Expand { id: row.key.clone(), part: move result, y: offset }))
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+        v.describe_label(row.label)
+        let detail = if !row.peer.is_empty() { "查看参数与回执" } else if row.key.starts_with("call:") { "查看参数" } else { "查看回执" }
+        hint_for(mut v, if open { "收起" } else { detail }, t, "toggle")
+    }
+}
+
+priv fn tool_tabs(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment) {
+    if row.peer.is_empty() { return }
+    let args = row.key.starts_with("call:")
+    bloodlineui.action(mut v, "input", "参数", t, bloodlineui.Action { kind: .Ghost, height: 28.0, selected: args },
+        chat(.ToolPage { key: if args { row.key.clone() } else { row.peer.clone() }, index: 0 }))
+    bloodlineui.action(mut v, "result", "回执", t, bloodlineui.Action { kind: .Ghost, height: 28.0, selected: !args },
+        chat(.ToolPage { key: if args { row.peer.clone() } else { row.key.clone() }, index: 0 }))
+}

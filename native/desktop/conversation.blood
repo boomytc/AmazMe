@@ -33,7 +33,7 @@ priv enum ChatCmd {
     Budget { tokens: u64 }
     Rounds { turns: u64 }
     Recover { session: str, index: u64, value: str }
-    Expand { id: str, y: f32 }
+    Expand { id: str, part: str, y: f32 }
     ToolPage { key: str, index: u64 }
     CopyTool { key: str }
     Scroll { y: f32, bottom: bool }
@@ -65,6 +65,7 @@ priv struct Conversation {
     submitted_generation: u64 = 0
     panel: str = ""
     expanded: str = ""
+    tool_part: str = ""
     tool_page: u64 = 0
     reviewing: str = ""
     reviewed_run: str = ""
@@ -293,12 +294,9 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             if s.conversation.panel.is_empty() { s.focus_on_open = true }
         }
         .CopyTool { key } => copy_tool(mut s, key)
-        .ToolPage { key, index } => if s.conversation.expanded == key {
-            s.conversation.tool_page = index
-            let width = s.conversation.viewport
-            rebuild_feed(mut s, width)
-        }
-        .Expand { id, y } => {
+        .ToolPage { key, index } => choose_tool_page(mut s, key, index)
+        .Expand { id, part, y } => {
+            s.conversation.tool_part = part.clone()
             s.conversation.tool_page = 0
             s.conversation.scroll = y
             s.conversation.tail = false

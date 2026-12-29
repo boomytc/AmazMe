@@ -1,0 +1,85 @@
+namespace desktop
+
+priv fn grouped_tools(move calls: Vec<agent.Call>, move replies: Vec<agent.Message>) -> State {
+    let s = chat_demo()
+    s.book.session = "s"
+    let items: Vec<agent.Message> = [agent.Message { seq: 1, role: "assistant", run: "a", calls: move calls }]
+    for item in replies { items.push(item.clone()) }
+    let c = agent.Session { id: "s", folder: "/demo", phase: "done", seq: items.len() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move c), messages: move items })
+    move s
+}
+
+test "one tool row retains both payloads, result first, and never treats a rejection as a successful action" {
+    let args = "{\"path\":\"中文.md\"}"
+    let denial = "Tool refused: no change was made."
+    let s = grouped_tools([agent.Call { id: "foo", name: "edit", arguments: args.clone() }],
+        [agent.Message { seq: 2, role: "tool", run: "a", call_id: "foo", text: denial.clone() }])
+    assert s.conversation.feed.rows.len() == 2
+    let top = s.conversation.feed.rows[0]
+    assert top.label == "编辑    中文.md" && top.glyph == .Edit && top.peer == "result:2"
+    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let list = ui.key("root").child("body").child("dialogue")
+    let row = list.child("row:0")
+    let payload = list.child("row:1")
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    assert scene.a11y.node(row.child("toggle")) is .Some(node) && node.role == .Button
+    click(mut scene, mut s, row)
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    assert !s.conversation.tail && s.conversation.feed.rows[2].label == denial
+    click(mut scene, mut s, payload.child("copy"))
+    assert s.copy == denial
+    click(mut scene, mut s, payload.child("input"))
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    assert s.conversation.feed.rows[2].label == args
+    click(mut scene, mut s, payload.child("copy"))
+    assert s.copy == args
+    click(mut scene, mut s, payload.child("result"))
+    assert s.conversation.feed.rows[2].label == denial
+    click(mut scene, mut s, row)
+    assert s.conversation.expanded.is_empty() && s.conversation.feed.rows.len() == 2
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+}
+
+test "out-of-order results cannot cross run or message boundaries, even with reused call IDs" {
+    let a = agent.Call { name: "read", id: "x", arguments: "{}" }
+    let b = agent.Call { name: "list", id: "y", arguments: "{}" }
+    let r = agent.Message { seq: 2, role: "tool", run: "a", call_id: "y", text: "directory" }
+    let x = agent.Message { seq: 3, role: "tool", run: "a", call_id: "x", text: "one" }
+    let y = agent.Message { seq: 4, role: "assistant", run: "b", calls: [a.clone()] }
+    let z = agent.Message { seq: 5, role: "tool", run: "b", call_id: "x", text: "two" }
+    let s = grouped_tools([a.clone(), b], [r, x.clone(), y, z.clone()])
+    let rows = s.conversation.feed.rows
+    assert rows.len() == 5 && rows[0].peer == "result:3" && rows[1].peer == "result:2"
+    assert rows[3].peer == "result:5" && rows[3].key == "call:4:x"
+    let other = grouped_tools([a.clone()], [z.clone()])
+    assert other.conversation.feed.rows[0].peer.is_empty()
+    assert other.conversation.feed.rows[2].key == "result:5"
+    let stale = grouped_tools([a.clone()], [agent.Message { seq: 2, role: "user", text: "next" }, x])
+    assert stale.conversation.feed.rows[0].peer.is_empty()
+}
+
+test "an arriving receipt preserves the open argument page, with both tabs bounded and copyable" {
+    let args = ""
+    for _ in 0..2050 { args.push("中文") }
+    let call = agent.Call { id: "a", name: "read", arguments: args.clone() }
+    let s = grouped_tools([call], [])
+    let id = "call:1:a"
+    act(mut s, chat(.Expand { id: id.clone(), part: id.clone(), y: 0.0 }))
+    act(mut s, chat(.ToolPage { key: id.clone(), index: 2 }))
+    let result = agent.Message { role: "tool", seq: 2, run: "a", call_id: "a", text: "ok" }
+    s.conversation.messages.push(move result)
+    rebuild_feed(mut s, 600.0)
+    let tab = s.conversation.feed.rows[1]
+    assert tab.key == id && tab.peer == "result:2" && tab.seq == 2 && tab.pages == pages(args)
+    act(mut s, chat(.ToolPage { key: "result:9", index: 0 }))
+    act(mut s, chat(.ToolPage { key: id.clone(), index: 15 }))
+    assert s.conversation.tool_part == id && s.conversation.tool_page == 2
+    act(mut s, chat(.ToolPage { key: "result:2", index: 0 }))
+    assert s.conversation.feed.rows[2].label == "ok"
+    act(mut s, chat(.CopyTool { key: id.clone() }))
+    assert s.copy == args
+}
