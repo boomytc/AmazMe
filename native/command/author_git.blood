@@ -43,8 +43,8 @@ priv fn refused(reason: Block, unknown: bool = false) -> agent.Result {
 
 priv fn git_command(c: agent.Checkout, mode: str, args: [str]) -> std.sys.Command {
     let registered = mode == "populate" || mode == "linked"
-    let repo = physical(c.source)
-    let child = physical(c.folder)
+    let repo = projectfs.physical(c.source)
+    let child = projectfs.physical(c.folder)
     let common = "$repo/.git"
     let meta = "$common/worktrees/${c.author}"
     let workspace = if registered { child.clone() } else { repo.clone() }
@@ -69,7 +69,7 @@ priv fn git_command(c: agent.Checkout, mode: str, args: [str]) -> std.sys.Comman
     let extra = if mode == "populate" { "$LINKED_READ\n$rules" } else { rules.clone() }
     cmd.args = [
         "-D", "ROOT=$root", "-D", "GITBIN=$GIT", "-D", "COMMON=$common", "-D", "BASE=$common/worktrees",
-        "-D", "META=$meta", "-D", "CHILD=$child", "-p", "$COMMON\n$READ\n$extra\n$PRIVATE",
+        "-D", "META=$meta", "-D", "CHILD=$child", "-p", "$COMMON\n$READ\n$extra\n${protected_policy()}",
         GIT, "--no-replace-objects", "--no-pager", "--no-optional-locks",
         "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
         "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null",
@@ -132,17 +132,7 @@ priv fn head(c: agent.Checkout, owner: i32) -> str needs { Cwd, std.sys.Clock, s
 
 priv fn relative(path: str) -> bool {
     if !valid_text(path, false) || path.starts_with("/") || path.contains(":") || path.contains("\\") { return false }
-    for token in path.split("/") {
-        let p = std.text.ascii_lower_str(token)
-        match p {
-            "" | "." | ".." | ".git" | ".ssh" | ".gnupg" | ".aws" | ".amazme" | ".dsh" |
-            ".codex" | ".credentials.yaml" | ".netrc" | ".npmrc" | ".pypirc" | "id_rsa" |
-            "id_ed25519" | "auth.json" | "credentials.json" | ".env" | ".blood" => return false
-            _ => {}
-        }
-        if p.starts_with(".env.") || p.ends_with(".pem") || p.ends_with(".key") || p.ends_with(".p12") ||
-            p.ends_with(".pfx") || p.ends_with(".keychain") || p.ends_with(".keychain-db") { return false }
-    }
+    for token in path.split("/") { if token == "." || token == ".." || token.is_empty() { return false } }
     true
 }
 
@@ -194,6 +184,7 @@ priv fn clean(c: agent.Checkout, owner: i32) -> Vec<Tracked>
     let used = 0u64
     for i in 0..(lines.len()-1) {
         let item = tracked(lines[i], entries[i])?
+        if !agent.project_path(c.source, item.name) || !agent.project_path(c.folder, item.name) { fail .Invalid }
         if !names.insert(std.text.ascii_lower_str(item.name)) { fail .Invalid }
         if item.size > MAX_TREE - bytes { fail .Limit }
         bytes += item.size

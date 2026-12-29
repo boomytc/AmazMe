@@ -75,14 +75,6 @@ priv fn directory_stat(dir: std.os.DirFd) -> std.sys.Stat needs { std.os.Libc } 
     std.sys.stat_meta(dir.borrow().fstat()?)
 }
 
-priv fn physical(path: str) -> str {
-    // Interpret only these two system aliases. Never resolve links in a user-selected path.
-    if std.os.target() is .MacOs && (path == "/tmp" || path.starts_with("/tmp/") || path == "/var" || path.starts_with("/var/")) {
-        return "/private$path"
-    }
-    path.clone()
-}
-
 // Every component is opened relative to a held directory. A path under our data
 // root is forbidden even when it was itself chosen as the starting directory.
 priv fn open_root(path: str, excluded: Option<std.sys.FileId>) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
@@ -90,14 +82,16 @@ priv fn open_root(path: str, excluded: Option<std.sys.FileId>) -> std.os.DirFd n
     let here = std.os.DirFd.open_dir_nofollow("/")?
     errdefer std.os.DirFd.close_quiet(move here)
     if excluded.is_some() && directory_stat(here)?.file_id() == excluded { fail std.os.Errno { code: std.os.EACCES } }
-    for component in physical(path).split("/") {
+    for component in projectfs.physical(path).split("/") {
         if component.is_empty() || component == "." { continue }
         if component == ".." { fail std.os.Errno { code: std.os.EINVAL } }
         let next = here.open_dir_at_nofollow(component)?
         std.os.DirFd.close_quiet(move here)
         here = move next
         let identity = directory_stat(here)?.file_id()
-        if identity.is_none() || identity == excluded { fail std.os.Errno { code: std.os.EACCES } }
+        if identity.is_none() || identity == excluded || (excluded.is_some() && projectfs.instance_dir(here)) {
+            fail std.os.Errno { code: std.os.EACCES }
+        }
     }
     move here
 }
@@ -160,11 +154,12 @@ priv fn list(dir: std.os.DirFd, mut scan: Scan) -> Listing needs { std.os.Libc, 
     move listing
 }
 
-priv fn visit(dir: std.os.DirFd, item: Candidate, path: str, depth: u64, mut scan: Scan)
+priv fn visit(dir: std.os.DirFd, item: Candidate, path: str, depth: u64, mut scan: Scan, scope: agent.Scope)
     needs { std.os.Libc, std.sys.Stdio, Parent } fails { std.os.Errno, std.sys.IoError, Detached }
 {
     attached(scan.owner)?
     let name = item.name
+    let .Some(child) = scope.child(name) else { return emit(issue(path, "excluded", "私有路径"))? }
     let before = match item.observed { .Ok(st) => st, .Err(err) => fail err }
     if before.kind is .Symlink { return emit(issue(path, "link", "不跟随符号链接"))? }
     let .Some(id) = before.file_id() else { return emit(issue(path, "unsupported", "无法确认对象身份"))? }
@@ -179,11 +174,12 @@ priv fn visit(dir: std.os.DirFd, item: Candidate, path: str, depth: u64, mut sca
     let sub = dir.open_dir_at_nofollow(name)?
     defer std.os.DirFd.close_quiet(move sub)
     if directory_stat(sub)? != before { return emit(changed(path))? }
-    walk(sub, path, depth + 1, mut scan)?
+    if projectfs.instance_dir(sub) { return emit(issue(path, "excluded", "私有目录"))? }
+    walk(sub, path, depth + 1, mut scan, child)?
     if metadata(dir, name)? != before { emit(changed(path))? }
 }
 
-priv fn walk(dir: std.os.DirFd, prefix: str, depth: u64, mut scan: Scan)
+priv fn walk(dir: std.os.DirFd, prefix: str, depth: u64, mut scan: Scan, scope: agent.Scope)
     needs { std.os.Libc, std.sys.Stdio, Parent } fails { std.os.Errno, std.sys.IoError, Detached }
 {
     let listing = list(dir, mut scan)?
@@ -194,7 +190,7 @@ priv fn walk(dir: std.os.DirFd, prefix: str, depth: u64, mut scan: Scan)
     }
     for item in listing.entries {
         let path = if prefix.is_empty() { item.name.clone() } else { "$prefix/${item.name}" }
-        visit(dir, item, path, depth, mut scan) catch {
+        visit(dir, item, path, depth, mut scan, scope) catch {
             std.os.Errno { code } => emit(problem(path, std.os.Errno { code }))?,
             _ => ?
         }
@@ -205,6 +201,7 @@ priv fn inspect(folder: str, data: str, owner: i32, expected: Option<std.sys.Fil
     needs { std.os.Libc, std.sys.Stdio, Parent } fails { std.os.Errno, std.sys.IoError, Detached, ReplacedRoot }
 {
     attached(owner)?
+    let .Some(scope) = agent.project_scope(folder) else { fail std.os.Errno { code: std.os.EACCES } }
     let runtime = open_root(data, .None)?
     defer std.os.DirFd.close_quiet(move runtime)
     let .Some(excluded) = directory_stat(runtime)?.file_id() else { fail std.os.Errno { code: std.os.EINVAL } }
@@ -220,7 +217,7 @@ priv fn inspect(folder: str, data: str, owner: i32, expected: Option<std.sys.Fil
     if expected.is_some() && before.file_id() != expected { fail ReplacedRoot {} }
     if before.mode & 0o444 == 0 || before.mode & 0o111 == 0 { fail std.os.Errno { code: std.os.EACCES } }
     let scan = Scan { excluded, owner }
-    walk(dir, "", 0, mut scan)?
+    walk(dir, "", 0, mut scan, scope)?
     // A directory handle can survive a rename. Confirm the original selection still names it.
     let current = open_root(folder, .Some(excluded)) catch { std.os.Errno { .. } => return emit(changed("."))? }
     defer std.os.DirFd.close_quiet(move current)

@@ -31,16 +31,7 @@ priv const SHELL: str = """
     (allow file-map-executable (subpath (param "ROOT")))
     (allow file-write* (subpath (param "ROOT")))
     (deny file-write* (literal (param "ROOT")))
-    (deny file-read* file-write* (regex #"/[.]git(/|$)"))
-    """
-
-priv const PRIVATE: str = """
-    (deny file-link)
-    (deny file-read* file-write*
-        (regex #"/[.](env([.][^/]*)?|ssh|gnupg|aws|amazme|dsh|codex|blood|credentials[.]yaml|netrc|npmrc|pypirc)(/|$)")
-        (regex #"/(id_rsa|id_ed25519|auth[.]json|credentials[.]json)(/|$)")
-        (regex #"[.](pem|key|p12|pfx|keychain|keychain-db)$")
-        (regex #"/Library/Keychains(/|$)"))
+    (deny file-read* file-write* (regex #"/[.][gG][iI][tT](/|$)"))
     """
 
 priv const SHELL_LAUNCH: str = """
@@ -117,7 +108,7 @@ priv fn plan(c: agent.Call, spec: Spec, root: str, inspect: bool = false) -> std
         "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1"
     ]
     let mode = if c.name == "bash" { SHELL } else { READ }
-    cmd.args = ["-D", "ROOT=$root", "-D", "GITBIN=$GIT", "-p", "$COMMON\n$mode\n$PRIVATE"]
+    cmd.args = ["-D", "ROOT=$root", "-D", "GITBIN=$GIT", "-p", "$COMMON\n$mode\n${protected_policy()}"]
     if c.name == "bash" {
         env.push("TMPDIR=.")
         env.push("DEVELOPER_DIR=/Library/Developer/CommandLineTools")
@@ -150,11 +141,7 @@ priv fn plan(c: agent.Call, spec: Spec, root: str, inspect: bool = false) -> std
         }
         // A deleted sensitive file no longer has a path for Seatbelt to deny.
         // Also exclude its stored blob from Git's own history-based output.
-        for pattern in [".env", ".env.*", ".*/**", ".credentials.yaml", ".netrc", ".npmrc", ".pypirc",
-            "id_rsa", "id_ed25519", "auth.json", "credentials.json", "*.pem", "*.key", "*.p12",
-            "*.pfx", "*.keychain", "*.keychain-db", "Library/Keychains/**"] {
-            cmd.args.push(":(top,exclude,glob,icase)**/$pattern")
-        }
+        exclude_private(mut cmd.args, root)
     }
     cmd.env = .Some(move env)
     move cmd

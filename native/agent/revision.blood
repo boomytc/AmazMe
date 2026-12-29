@@ -12,28 +12,16 @@ pub fn revision_text(value: str) -> bool {
     true
 }
 
+// Manual revision labels are shown in the confirmation UI. They must
+// identify a single unambiguous file and cannot use presentation controls.
 priv fn revision_names(path: str) -> bool {
-    let normalized = "/${std.text.ascii_lower_str(path)}/"
-    if normalized.contains("/.config/pi/") || normalized.contains("/library/application support/pi/") ||
-        normalized.contains("/library/caches/pi/") || normalized.contains("/library/logs/pi/") { return false }
     for b in std.bytes.of_str(path) { if b < 32 || b == 127 { return false } }
     for hidden in ["\u{200b}", "\u{202a}", "\u{202b}", "\u{202c}", "\u{202d}", "\u{202e}",
         "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}", "\u{feff}"] {
         if path.contains(hidden) { return false }
     }
-    for part in path.split("/") {
-        let key = std.text.ascii_lower_str(part)
-        match key {
-            "" | "." | ".." | ".pi" | ".git" | ".ssh" | ".gnupg" | ".aws" | ".kube" | ".docker" | ".amazme" | ".codex" |
-            ".dsh" | ".blood" | ".env" | ".credentials.yaml" | ".netrc" | ".npmrc" | ".pypirc" |
-            "auth.json" | "credentials.json" | "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | "keychains" => return false
-            _ => {}
-        }
-        if key.starts_with(".env.") || key.ends_with(".pem") || key.ends_with(".key") ||
-            key.ends_with(".p12") || key.ends_with(".pfx") || key.ends_with(".keychain") ||
-            key.ends_with(".keychain-db") { return false }
-    }
-    true
+    for part in path.split("/") { if part == "." { return false } }
+    classify(Scope {}, path, false).is_some()
 }
 
 pub fn revision_path(path: str) -> bool {
@@ -43,13 +31,13 @@ pub fn revision_path(path: str) -> bool {
 
 // A private directory may itself have been selected as the project root.
 pub fn revision_scope(folder: str) -> bool {
-    if !folder.starts_with("/") || folder.len() <= 1 { return false }
+    if !project_root(folder) { return false }
     let end = if folder.ends_with("/") { folder.len()-1 } else { folder.len() }
     revision_names(folder[1..end])
 }
 
 pub fn revision_file(folder: str, path: str) -> bool {
-    revision_scope(folder) && revision_path(path) && revision_scope(std.path.join(folder, path))
+    revision_scope(folder) && revision_path(path) && project_path(folder, path)
 }
 
 pub fn revision_version(text: str) -> str {

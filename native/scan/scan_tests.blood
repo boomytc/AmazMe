@@ -65,7 +65,8 @@ test "replacement after enumeration is detected before reading the new file" {
             let listing = list(dir, mut scan)?
             std.sys.Fs.rename("$base/work/file", "$base/original")?
             std.sys.write_text("$base/work/file", "after!")?
-            visit(dir, listing.entries[0], "file", 0, mut scan)?
+            let .Some(scope) = agent.project_scope("$base/work") else { assert false; return }
+            visit(dir, listing.entries[0], "file", 0, mut scan, scope)?
             let rows = captured()?
             assert rows.len() == 1 && rows[0].status == "changed" && rows[0].version.is_empty()
             assert scan.remaining == MAX_BYTES
@@ -102,7 +103,8 @@ test "a directory that does not fit the name budget never publishes an arbitrary
             let dir = open_root(base, .None)?
             defer std.os.DirFd.close_quiet(move dir)
             let scan = Scan { names: 1, owner: Parent.pid(), excluded: std.sys.FileId { dev: 0, low: 0 } }
-            walk(dir, "", 0, mut scan)?
+            let .Some(scope) = agent.project_scope(base) else { assert false; return }
+            walk(dir, "", 0, mut scan, scope)?
             let rows = captured()?
             assert rows.len() == 1 && rows[0].path == "." && rows[0].status == "limit"
             assert scan.remaining == MAX_BYTES
@@ -150,6 +152,37 @@ test "renaming the approved directory and substituting another at its path must 
                 _ => ?
             }
             assert rejected && captured()?.is_empty()
+        }?
+    }
+}
+
+test "the inventory reports exclusions without hashing private names or contents of nested instances" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc, std.sys.Stdio.Capture, Parent } {
+        std.test.with_temp_dir("scan-boundary") { base =>
+            let dir = "$base/work"
+            let home = "$base/data"
+            std.sys.Fs.make_dir_all(home)?
+            std.sys.Fs.make_dir_all("$dir/.config/PI")?
+            std.sys.Fs.make_dir_all("$dir/other/sub")?
+            std.sys.write_text("$dir/.config/PI/account", "private-placeholder")?
+            std.sys.write_text("$dir/.envrc", "private-placeholder")?
+            std.sys.write_text("$dir/.hidden", "visible")?
+            std.sys.write_text("$dir/other/${agent.INSTANCE_MARKER}", "")?
+            std.sys.write_text("$dir/other/sub/database", "private-placeholder")?
+            inspect(dir, home, Parent.pid())?
+            let rows = captured()?
+            assert rows.len() == 4
+            assert rows[0].path == ".config/PI" && rows[1].path == ".envrc" && rows[2].path == ".hidden" && rows[3].path == "other"
+            assert rows[2].status == "ok" && !rows[2].version.is_empty()
+            for i in [0u64, 1, 3] { assert rows[i].status == "excluded" && rows[i].version.is_empty() }
+            for root in ["$dir/.config/PI", "$dir/other/sub"] {
+                let rejected = try { inspect(root, home, Parent.pid())?; false } catch {
+                    std.os.Errno { .. } => true
+                    _ => ?
+                }
+                assert rejected
+            }
+            assert captured()?.is_empty()
         }?
     }
 }

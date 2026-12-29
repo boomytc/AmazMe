@@ -71,10 +71,10 @@ priv fn exact_tree(path: str, id: str, items: [Tracked]) needs { std.os.Libc } f
 }
 
 priv fn parent_path(c: agent.Checkout) -> str fails { std.os.Errno } {
-    let parent = std.path.parent(physical(c.source)) catch { std.NotFound {} => fail unsafe_tree() }
+    let parent = std.path.parent(projectfs.physical(c.source)) catch { std.NotFound {} => fail unsafe_tree() }
     if !valid_text(c.source, false) || !valid_text(c.folder, false) || !c.source.starts_with("/") ||
         !c.author.starts_with("am-author-") || c.author.len() != 34 || !std.enc.is_lower_hex(c.author[10..34]) ||
-        parent == "/" || physical(c.folder) != "$parent/${c.author}" { fail unsafe_tree() }
+        parent == "/" || projectfs.physical(c.folder) != "$parent/${c.author}" { fail unsafe_tree() }
     parent.clone()
 }
 
@@ -146,8 +146,8 @@ priv fn locations(c: agent.Checkout, create: bool, inspect: bool) -> agent.Check
     let meta = entries.open_dir_at_nofollow(link.author)?
     defer std.os.DirFd.close_quiet(move meta)
     link.metadata_id = held(meta)?
-    link.pointer_id = pointer(child, ".git", "gitdir: ${physical(link.source)}/.git/worktrees/${link.author}\n")?
-    let _ = pointer(meta, "gitdir", "${physical(link.folder)}/.git\n")?
+    link.pointer_id = pointer(child, ".git", "gitdir: ${projectfs.physical(link.source)}/.git/worktrees/${link.author}\n")?
+    let _ = pointer(meta, "gitdir", "${projectfs.physical(link.folder)}/.git\n")?
     let _ = pointer(meta, "commondir", "../..\n")?
     let _ = pointer(meta, "HEAD", "${link.base}\n")?
     if !settled(meta)? { fail unsafe_tree() }

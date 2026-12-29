@@ -68,31 +68,36 @@ priv fn scan_content(dir: std.os.DirFd, name: str, path: str, st: std.sys.Stat, 
     }
 }
 
-priv fn visit(dir: std.os.DirFd, name: str, path: str, depth: u64, mut s: Search)
-    needs { std.os.Libc } fails { std.os.Errno } {
-    let st = meta(dir, name)?
-    if st.kind is .Symlink || (!(st.kind is .Dir) && (!(st.kind is .File) || st.nlink != 1)) { s.skipped += 1; return }
+priv fn entry(name: str, path: str, folder: bool, mut s: Search) {
     if s.op == "list" || (s.op == "find" && matches(path, name, s.pattern)) {
-        let suffix = if st.kind is .Dir { "/" } else { "" }
+        let suffix = if folder { "/" } else { "" }
         if s.inspect {
-            s.rows.push(agent.Inspection { path: path.clone(), kind: if st.kind is .Dir { "dir" } else { "file" } })
+            s.rows.push(agent.Inspection { path: path.clone(), kind: if folder { "dir" } else { "file" } })
         }
         emit(mut s, "$path$suffix")
     }
-    if s.limited || s.op == "list" { return }
+}
+
+priv fn visit(dir: std.os.DirFd, name: str, path: str, scope: agent.Scope, depth: u64, mut s: Search)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let st = meta(dir, name)?
+    if st.kind is .Symlink || (!(st.kind is .Dir) && (!(st.kind is .File) || st.nlink != 1)) { s.skipped += 1; return }
     if st.kind is .Dir {
-        if name == "node_modules" || name == "target" || name == ".cache" || name == "dist" || name == "build" ||
-            depth >= 32 || st.mode & 0o444 == 0 || st.mode & 0o111 == 0 { s.skipped += 1; return }
         let child = dir.open_dir_at_nofollow(name)?
         defer std.os.DirFd.close_quiet(move child)
-        if stat(child)? != st { fail denied() }
-        traverse(child, path, depth + 1, mut s)?
-    } else if s.op == "grep" {
-        scan_content(dir, name, path, st, mut s)?
+        if stat(child)? != st || projectfs.instance_dir(child) { fail denied() }
+        entry(name, path, true, mut s)
+        if s.limited || s.op == "list" { return }
+        if name == "node_modules" || name == "target" || name == ".cache" || name == "dist" || name == "build" ||
+            depth >= 32 || st.mode & 0o444 == 0 || st.mode & 0o111 == 0 { s.skipped += 1; return }
+        traverse(child, path, scope, depth + 1, mut s)?
+    } else {
+        entry(name, path, false, mut s)
+        if s.op == "grep" { scan_content(dir, name, path, st, mut s)? }
     }
 }
 
-priv fn traverse(dir: std.os.DirFd, prefix: str, depth: u64, mut s: Search)
+priv fn traverse(dir: std.os.DirFd, prefix: str, scope: agent.Scope, depth: u64, mut s: Search)
     needs { std.os.Libc } fails { std.os.Errno } {
     let names = Vec.new<str>()
     let cursor = std.os.DirCursor.new()
@@ -103,14 +108,14 @@ priv fn traverse(dir: std.os.DirFd, prefix: str, depth: u64, mut s: Search)
         let name = std.text.from_utf8_slice(buf.view_range(d.name_off, d.name_off + d.name_len)) catch {
             std.Malformed { .. } => { s.skipped += 1; continue }
         }
-        if private_name(name) { s.skipped += 1; continue }
         names.push(move name)
     }
     names.sort_by { a, b => std.bytes.cmp(a, b) }
     for name in names {
+        let .Some(next) = scope.child(name) else { s.skipped += 1; continue }
         let path = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
         if path.len() > 4096 { s.skipped += 1; continue }
-        visit(dir, name, path, depth, mut s) catch { std.os.Errno { .. } => s.skipped += 1 }
+        visit(dir, name, path, next, depth, mut s) catch { std.os.Errno { .. } => s.skipped += 1 }
         if s.limited { return }
     }
 }
@@ -121,7 +126,8 @@ priv fn search(w: agent.Work, c: agent.Call, args: Args) -> agent.Result needs {
     let dir = open_parent(w, path)?
     defer std.os.DirFd.close_quiet(move dir)
     let s = Search { op: c.name.clone(), pattern: args.pattern.clone(), inspect: w.kind == "inspect" }
-    traverse(dir, if path == "." { "" } else { path.clone() }, 0, mut s)?
+    let .Some(scope) = agent.project_scope(w.folder, path) else { fail denied() }
+    traverse(dir, if path == "." { "" } else { path.clone() }, scope, 0, mut s)?
     if s.inspect {
         let note = if s.skipped == 0 { "" } else { "已跳过 ${s.skipped} 项" }
         let view = agent.Reply { status: "ok", entries: s.rows.clone(), message: move note, more: s.limited }

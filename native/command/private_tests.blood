@@ -1,0 +1,56 @@
+namespace command
+
+test "approved commands and author paths respect private directory names and instance markers" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, Cwd } {
+        std.test.with_temp_dir("scope-shell") { base =>
+            let dir = "$base/project"
+            std.sys.Fs.make_dir_all("$dir/.Kube")?
+            std.sys.Fs.make_dir_all("$dir/Library/Application Support/pi")?
+            std.sys.Fs.make_dir_all("$dir/private/sub")?
+            std.sys.write_text("$dir/readme", "ordinary")?
+            let sample = "private-placeholder"
+            for name in [".Kube/config", "Library/Application Support/pi/db", "id_ecdsa_SK", "a.P8", ".ENV.local"] {
+                let path = "$dir/$name"
+                std.sys.write_text(path, sample)?
+                let got = run_call(approved(dir, "cat '$name'")?)
+                assert got.failed && !got.text.contains(sample) && !got.detail.contains(sample)
+                let attempt = run_call(approved(dir, "printf change > '$name'")?)
+                assert attempt.failed && std.sys.Fs.read_text(path)? == sample
+            }
+            let ok = run_call(approved(dir, "cat readme")?)
+            assert !ok.failed && ok.text == "ordinary"
+            let before = approved(dir, "printf nope > output")?
+            std.sys.write_text("$dir/private/${agent.INSTANCE_MARKER}", "")?
+            assert run_call(before).failed && !std.sys.Fs.exists("$dir/output")?
+            assert run_call(work("$dir/private/sub", "bash", "{\"command\":\"pwd\"}")?).failed
+            assert run_call(work("$dir/.Kube", "bash", "{\"command\":\"pwd\"}")?).failed
+        }?
+    }
+}
+
+test "Git excludes indexed bytes of deleted private names while ordinary changes stay visible" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, Cwd } {
+        std.test.with_temp_dir("scope-diff") { base =>
+            let dir = "$base/.config"
+            std.sys.Fs.make_dir_all("$dir/PI")?
+            std.sys.write_text("$dir/README", "visible\n")?
+            let secret = ["PI/history", "id_ecdsa", "signing.p8", "client.KEY", ".envrc"]
+            for name in secret { std.sys.write_text("$dir/$name", "private-test-record\n")? }
+            let cmd = std.sys.command(GIT)
+            cmd.cwd = dir.clone()
+            cmd.env = .Some(["HOME=/var/empty", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1"])
+            cmd.args = ["init", "-q", "-b", "main"]
+            let _ = std.sys.Process.run(cmd)?
+            cmd.args = ["add", "--", "."]
+            let _ = std.sys.Process.run(cmd)?
+            for name in secret { std.sys.Fs.remove("$dir/$name")? }
+            std.sys.Fs.remove("$dir/README")?
+            let diff = run_call(work(dir, "git_diff", "{}")?)
+            assert !diff.failed && diff.text.contains("-visible") && !diff.text.contains("private-test-record")
+            let status = run_call(work(dir, "git_status", "{}")?)
+            assert !status.failed && status.text.contains("README")
+            for name in secret { assert !status.text.contains(name) }
+            assert run_call(work(dir, "git_diff", "{\"path\":\"PI/history\"}")?).failed
+        }?
+    }
+}

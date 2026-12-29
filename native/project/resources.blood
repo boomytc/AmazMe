@@ -20,7 +20,7 @@ priv fn sources() -> Vec<Source> {
 }
 
 priv fn usable(name: str) -> bool {
-    if name.is_empty() || name.len() > 96 || name.starts_with(".") || private_name(name) { return false }
+    if name.is_empty() || name.len() > 96 || name.starts_with(".") || agent.private_name(name) { return false }
     for b in std.bytes.of_str(name) {
         if b >= 128 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { continue }
         if b != '-' && b != '_' && b != '.' { return false }
@@ -37,6 +37,7 @@ priv fn guide(dir: std.os.DirFd, source: Source, leaf: str) -> Option<Snapshot>
     }
     let folder = dir.open_dir_at_nofollow(leaf)?
     defer std.os.DirFd.close_quiet(move folder)
+    if projectfs.instance_dir(folder) { fail denied() }
     if meta(folder, "SKILL.md")?.len > 32_768 { return .None }
     load(folder, "SKILL.md")?
 }
@@ -183,7 +184,7 @@ priv fn read_catalog(dir: std.os.DirFd, source: Source, mut reply: agent.Reply, 
 
 priv fn source_dir(folder: str, root: str, home: str, source: Source) -> std.os.DirFd
     needs { std.os.Libc } fails { std.os.Errno } {
-    let dir = directory(if source.personal { home.clone() } else { folder.clone() })?
+    let dir = directory(if source.personal { home.clone() } else { folder.clone() }, !source.personal)?
     errdefer std.os.DirFd.close_quiet(move dir)
     if !source.personal && identity(stat(dir)?) != root { fail denied() }
     for part in source.path.split("/") {
@@ -191,12 +192,19 @@ priv fn source_dir(folder: str, root: str, home: str, source: Source) -> std.os.
         std.os.DirFd.close_quiet(move dir)
         dir = move next
         let info = stat(dir)?
-        if info.mode & 0o111 == 0 || info.mode & 0o444 == 0 { fail denied() }
+        if info.mode & 0o111 == 0 || info.mode & 0o444 == 0 || projectfs.instance_dir(dir) { fail denied() }
     }
     move dir
 }
 
 pub fn resources(folder: str, root: str, home: str, req: agent.Request) -> agent.Reply needs { std.os.Libc } {
+    // Check the project even for a personal fallback. A stale binding
+    // must not silently select a different skill with the same name.
+    let w = agent.Work { folder: folder.clone(), root: root.clone() }
+    let bound = open_parent(w, ".") catch {
+        std.os.Errno { .. } => return agent.Reply { status: "invalid", message: "请重新选择有效的项目目录。" }
+    }
+    defer std.os.DirFd.close_quiet(move bound)
     let list = req.op == "resources"
     if (!list && req.op != "expand") || req.text.len() > 32_768 || req.text.contains("\0") {
         return agent.Reply { status: "invalid", message: "无效的技能或模板请求。" }

@@ -4,7 +4,7 @@ priv fn setup(c: agent.Checkout, owner: i32) -> agent.Checkout
     needs { std.os.Libc, std.sys.Clock, std.sys.Process, std.sys.Fs, Cwd } fails { Block }
 {
     let root = std.sys.Fs.resolve(c.source) catch { std.sys.IoError { .. } => fail .Source }
-    if root != physical(c.source) || !c.root.is_empty() || !c.metadata_id.is_empty() ||
+    if root != projectfs.physical(c.source) || !c.root.is_empty() || !c.metadata_id.is_empty() ||
         !c.pointer_id.is_empty() { fail .Source }
     let link = locations(c, true, true) catch { std.os.Errno { .. } => fail .Target }
     supported_config(link, owner)?
@@ -18,7 +18,7 @@ priv fn attach(c: agent.Checkout, items: [Tracked], owner: i32) -> agent.Checkou
 {
     let expected = reserve(c) catch { std.os.Errno { .. } => fail .Target }
     let _ = git(c, owner, ["worktree", "add", "--quiet", "--detach", "--no-checkout", "--",
-        physical(c.folder), c.base.clone()], "create")?
+        projectfs.physical(c.folder), c.base.clone()], "create")?
     let linked = locations(c, false, false) catch { std.os.Errno { .. } => fail .Bound }
     if linked.root != expected || linked.parent_id != c.parent_id || linked.common_id != c.common_id { fail .Bound }
     let _ = git(linked, owner, ["read-tree", "-m", "-u", linked.base.clone()], "populate")?
@@ -37,8 +37,8 @@ priv fn proposal(w: agent.Work, call: agent.Call, c: agent.Checkout, owner: i32)
     exact_tree(link.source, link.source_root, contents.view_of()) catch { std.os.Errno { .. } => fail .Dirty }
     if setup(link, owner)? != link { fail .Version }
     let dir = parent_path(link) catch { std.os.Errno { .. } => fail .Target }
-    let root = physical(link.source)
-    let target = physical(link.folder)
+    let root = projectfs.physical(link.source)
+    let target = projectfs.physical(link.folder)
     let preview = "创建独立作者 ${link.author} · ${contents.len()} 个已跟踪文件\n来源 $root\n基准 ${link.base}\n父目录（已确认可读写） $dir\n新建 $target\n登记 $root/.git/worktrees/${link.author}\n创建可写、分离 HEAD 的工作树和独立会话，共享来源的 Git 对象与配置。不会提交、合并、启动模型或自动清理目录。"
     let registration = git_command(link, "create", ["worktree", "add", "--quiet", "--detach", "--no-checkout", "--",
         target.clone(), link.base.clone()])
@@ -124,7 +124,8 @@ pub fn baseline(w: agent.Work, owner: i32) -> Option<Baseline>
     let .Some(call) = w.call else { return .None }
     if !allowed(w, call, c, "integrate") || !bound(c) { return .None }
     let args = std.json.decode<agent.Integration>(call.arguments) catch { std.json.Bad { .. } => return .None }
-    if args.author != c.author || args.base != c.base || !relative(args.path) { return .None }
+    if args.author != c.author || args.base != c.base || !relative(args.path) ||
+        !agent.project_path(c.source, args.path) || !agent.project_path(c.folder, args.path) { return .None }
     let status = base_version(c, args.path, owner) catch {
         Block.Source | Block.Target | Block.Config | Block.Git | Block.Bound | Block.Dirty | Block.Limit | Block.Invalid |
         Block.Version | Block.Filter | Block.Interrupted | Block.Approval => return .None
@@ -143,11 +144,12 @@ pub fn author_git(w: agent.Work, owner: i32) -> agent.Result
     current(c, owner) catch { reason => return refused(reason) }
     let options = parse(call) catch { std.json.Bad { .. } => .None }
     let .Some(spec) = move options else { return refused(.Invalid) }
+    if !spec.path.is_empty() && !agent.project_path(c.folder, spec.path) { return refused(.Invalid) }
     let inspect = w.kind == "inspect"
-    let normal = plan(call, spec, physical(c.folder), inspect)
+    let normal = plan(call, spec, projectfs.physical(c.folder), inspect)
     let pos = 0u64
     while pos < normal.args.len() && normal.args[pos] != "status" && normal.args[pos] != "diff" { pos += 1 }
     if pos == normal.args.len() { return refused(.Invalid) }
     let cmd = git_command(c, "linked", normal.args.view_of()[pos..normal.args.len()])
-    execute(cmd, physical(c.folder), owner, false, if inspect { call.name.clone() } else { "" })
+    execute(cmd, projectfs.physical(c.folder), owner, false, if inspect { call.name.clone() } else { "" })
 }

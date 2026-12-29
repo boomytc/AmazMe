@@ -64,6 +64,23 @@ def main(bindir):
         with ThreadPoolExecutor(max_workers=6) as workers:
             results = list(workers.map(lambda _: inspect("list", path="程序"), range(12)))
             assert all(r["entries"][0]["path"] == path for r in results)
+        # Ordinary hidden files still participate. A nested custom instance
+        # has no recognizable folder name, only its private marker.
+        protected = (".kube/config", ".Docker/config.json", ".config/PI/preferences",
+                     ".config/gh/hosts.yml", ".git-credentials", "sub/instance/deeper/endpoint.json")
+        for target in protected:
+            shadow = lab.folder / target
+            shadow.parent.mkdir(exist_ok=True, parents=True)
+            shadow.write_text("private-test-value")
+        (lab.folder / "sub/instance/.amazme-native-v1").touch(mode=0o600)
+        (lab.folder / ".ordinary").write_text("public-test-value")
+        for target in protected:
+            denied = inspect("read", path=target)
+            assert denied["status"] == "error" and "private-test-value" not in json.dumps(denied)
+        assert inspect("read", path="./.ordinary")["message"] == "public-test-value"
+        assert not inspect("grep", pattern="private-test-value")["entries"]
+        assert not inspect("find", pattern="endpoint.json")["entries"]
+        assert not inspect("list", path="sub")["entries"]
         assert assistant("show") == before
         print("ok • project tree, search, versioned file pages, Git diff and concurrent inspection")
 

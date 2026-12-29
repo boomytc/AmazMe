@@ -1,0 +1,81 @@
+namespace project
+
+test "project selection, direct tools and recursive search share the same private locations" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc } {
+        std.test.with_temp_dir("privacy") { tmp =>
+            let base = "$tmp/project"
+            let home = "$tmp/state"
+            std.sys.Fs.make_dir_all(home)?
+            std.sys.write_text("$home/${agent.INSTANCE_MARKER}", "")?
+            std.sys.Fs.make_dir_all(base)?
+            let root = authorize(base, home)
+            assert root != "invalid"
+            std.sys.write_text("$base/.hidden", "ordinary content")?
+            for folder in [".ssh", ".kube", ".docker", ".config/Pi", ".config/gh", "Library/Application Support/AmazMe", "Library/Logs/Pi"] {
+                let path = "$base/$folder"
+                std.sys.Fs.make_dir_all("$path/child")?
+                std.sys.write_text("$path/child/example", "synthetic-private")?
+                assert authorize(path, home) == "invalid" && authorize("$path/child", home) == "invalid"
+                let handle = directory(path)?
+                defer std.os.DirFd.close_quiet(move handle)
+                let previous = identity(stat(handle)?)
+                // An old persisted session can still contain this real ID.
+                assert invoke(req(path, previous, "read", Args { path: "child/example" })).failed
+                assert invoke(req(path, previous, "list", Args { path: "." })).failed
+                assert invoke(req(base, root, "read", Args { path: "$folder/child/example" })).failed
+                assert invoke(req(base, root, "write", Args { path: "$folder/other", content: .Some("draft") })).failed
+                assert invoke(req(base, root, "edit", Args {
+                    path: "$folder/child/example", old_text: .Some("synthetic-private"), new_text: .Some("draft")
+                })).failed
+            }
+            let config = "$base/.config"
+            let config_root = authorize(config, home)
+            assert config_root != "invalid"
+            assert invoke(req(config, config_root, "read", Args { path: "./Pi/child/example" })).failed
+            let grep = invoke(req(config, config_root, "grep", Args { path: ".", pattern: "synthetic-private" }))
+            assert !grep.failed && !grep.text.contains("synthetic-private")
+            std.sys.write_text("$base/.git-credentials", "synthetic-private")?
+            let visible = invoke(req(base, root, "list", Args { path: "." }))
+            assert !visible.failed && visible.text.contains(".hidden") && !visible.text.contains(".git-credentials")
+            assert invoke(req(base, root, "read", Args { path: "./.hidden" })).text.contains("ordinary content")
+            for op in ["find", "grep"] {
+                let work = req(base, root, op, Args { path: ".", pattern: if op == "find" { "example" } else { "synthetic-private" } })
+                let model = invoke(work)
+                assert !model.failed && model.text.contains("0 matches")
+                work.kind = "inspect"
+                assert invoke(work).inspection is .Some(list) && list.entries.is_empty()
+            }
+        }?
+    }
+}
+
+test "nested instance markers exclude entire subtrees and invalidate earlier approvals" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc } {
+        std.test.with_temp_dir("nested") { tmp =>
+            let home = "$tmp/home"
+            let base = "$tmp/project"
+            let inner = "$base/shared/other"
+            let nested = "$inner/sub"
+            std.sys.Fs.make_dir_all(home)?
+            std.sys.Fs.make_dir_all(nested)?
+            let root = authorize(base, home)
+            let approved_root = authorize(nested, home)
+            let path = "shared/other/sub/example.txt"
+            std.sys.write_text("$base/$path", "original")?
+            let request = req(base, root, "write", Args { path: path.clone(), content: .Some("replacement") })
+            let approval = invoke(request)
+            assert !approval.failed && !approval.seal.is_empty()
+            std.sys.write_text("$inner/${agent.INSTANCE_MARKER}", "")?
+            assert authorize(inner, home) == "invalid" && authorize(nested, home) == "invalid"
+            assert authorize(base, home) == root
+            assert invoke(confirm(request, approval)).failed
+            assert std.sys.Fs.read_text("$base/$path")? == "original"
+            assert invoke(req(nested, approved_root, "read", Args { path: "example.txt" })).failed
+            assert invoke(req(base, root, "read", Args { path: path.clone() })).failed
+            assert !invoke(req(base, root, "list", Args { path: "shared" })).text.contains("other")
+            assert !invoke(req(base, root, "grep", Args { pattern: "original" })).text.contains("original")
+            let info = agent.Change { session: "s", branch: "main", id: 1, path, version: digest("original") }
+            assert invoke(version_work(base, root, info)).inspection is .Some(v) && v.verification == "denied"
+        }?
+    }
+}

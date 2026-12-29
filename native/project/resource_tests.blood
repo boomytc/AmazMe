@@ -9,6 +9,7 @@ test "explicit skills and templates use the project, reject escapes and never ex
             std.sys.Fs.make_dir_all("$root/.amazme/prompts")?
             std.sys.Fs.make_dir_all("$home/skills/review")?
             std.sys.Fs.make_dir_all("$home/prompts")?
+            std.sys.write_text("$home/${agent.INSTANCE_MARKER}", "")?
             std.sys.write_text("$root/.agents/skills/review/SKILL.md", "---\ndescription: 核对任务\n---\n逐行检查")?
             std.sys.write_text("$home/skills/review/SKILL.md", "本机版本")?
             std.sys.write_text("$home/prompts/personal.md", "问答")?
@@ -18,6 +19,7 @@ test "explicit skills and templates use the project, reject escapes and never ex
             std.os.symlinkat("$home/prompts/personal.md", p, "bad.md")?
             let identity = authorize(root, home)
             assert resources(root, "changed", home, agent.Request { op: "expand", text: "/prompt:show" }).status == "invalid"
+            assert resources(root, "changed", home, agent.Request { op: "expand", text: "/skill:review" }).status == "invalid"
             let items = resources(root, identity, home, agent.Request { op: "resources" })
             assert items.entries.len() == 3
             assert items.entries[2].text == "核对任务"
@@ -27,6 +29,10 @@ test "explicit skills and templates use the project, reject escapes and never ex
             assert value.message == "show 例 子 and 文件. 例 子"
             assert resources(root, identity, home, agent.Request { op: "expand", text: "/prompt:bad" }).status == "invalid"
             assert resources(root, identity, home, agent.Request { op: "expand", text: "/skill:../review" }).status == "invalid"
+            std.sys.Fs.make_dir_all("$root/.agents/skills/other")?
+            std.sys.write_text("$root/.agents/skills/other/${agent.INSTANCE_MARKER}", "")?
+            std.sys.write_text("$root/.agents/skills/other/SKILL.md", "private")?
+            assert resources(root, identity, home, agent.Request { op: "expand", text: "/skill:other" }).status == "invalid"
             assert render("literal $$1 $$2 $${@:2:1} $$@", "$$2 abc") == "literal $$2 abc abc $$2 abc"
         }?
     }

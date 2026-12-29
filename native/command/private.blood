@@ -1,0 +1,59 @@
+namespace command
+
+// Build patterns only from the fixed component catalogue. An arbitrary
+// project name or filename must never be interpolated into a sandbox profile.
+priv fn folded_literal(value: str) -> str {
+    let out = ""
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        let ch = value[i..i+1].clone()
+        if std.text.is_ascii_lower(b) { out.push("[$ch${std.text.ascii_upper_str(ch)}]") }
+        else if b == '.' { out.push("[.]") }
+        else {
+            assert (b >= '0' && b <= '9') || b == '-' || b == '_' || b == ' ' || b == '/'
+            out.push(ch)
+        }
+    }
+    move out
+}
+
+priv fn deny_paths(mut body: str, entries: [str], prefix: str) {
+    for item in entries {
+        let pattern = folded_literal(item)
+        body.push(" (regex #\"${prefix}${pattern}(/|$)\")\n")
+    }
+}
+
+priv fn protected_policy() -> str {
+    let body = "(deny file-link)\n(deny file-read* file-write*\n"
+    deny_paths(mut body, agent.PRIVATE_NAMES, "/")
+    deny_paths(mut body, agent.PRIVATE_SUFFIXES, "")
+    deny_paths(mut body, agent.PRIVATE_TREES, "/")
+    body.push(" (regex #\"/[.][eE][nN][vV][.][^/]*(/|$)\"))")
+    move body
+}
+
+priv fn exclude(mut args: Vec<str>, pattern: str) {
+    args.push(":(top,exclude,glob,icase)**/$pattern")
+    args.push(":(top,exclude,glob,icase)**/$pattern/**")
+}
+
+// Deleted files still have a copy in Git. Cover roots that start halfway
+// through a private location, e.g. a project opened at its .config folder.
+priv fn exclude_private(mut args: Vec<str>, root: str) {
+    args.push(":(top,exclude,glob,icase)**/.*/**")
+    exclude(mut args, ".env.*")
+    for name in agent.PRIVATE_NAMES { exclude(mut args, name) }
+    for suffix in agent.PRIVATE_SUFFIXES { exclude(mut args, "*$suffix") }
+    let parent = std.text.ascii_lower_str(root)
+    for tree in agent.PRIVATE_TREES {
+        exclude(mut args, tree)
+        for i in 1..tree.len() {
+            if tree.byte(i) == '/' && parent.ends_with("/${tree[0..i]}") {
+                let path = tree[i+1..tree.len()].clone()
+                args.push(":(top,exclude,glob,icase)$path")
+                args.push(":(top,exclude,glob,icase)$path/**")
+            }
+        }
+    }
+}

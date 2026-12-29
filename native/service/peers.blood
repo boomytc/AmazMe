@@ -87,6 +87,7 @@ priv fn valid(r: am.Request) -> bool {
 
 priv fn root_id(r: am.Request) -> str needs { std.sys.Fs } {
     if r.op != "create" { return "" }
+    if !agent.project_root(r.folder) { return "invalid" }
     let st = std.sys.Fs.lstat(r.folder) catch { std.sys.IoError { .. } => return "invalid" }
     if !(st.kind is .Dir) || st.file_id().is_none() { return "invalid" }
     "${st.dev}:${st.inode}"

@@ -50,7 +50,9 @@ def check(lab):
     full = ctl("request", json.dumps(read))
     assert full["message"].encode() == old and not full["more"] and full["run"] == digest(old)
     assert submit("branch", branch="stale", code=1)["status"] == "conflict"
-    for bad in ("../outside", ".git/config", ".env.local", "sub/id_rsa", ".ssh/private", "./first.txt"):
+    for bad in ("../outside", ".git/config", ".env.local", "sub/id_rsa", ".ssh/private", "./first.txt",
+                ".git-credentials", ".config/gh/hosts.yml", ".docker/config.json", ".kube/config",
+                "Library/Application Support/AmazMe/store", ".local/state/pi/state"):
         submit("reject", name=bad, code=2)
     for data in (old, b"x" * 16385, b"nul\0byte", b"bad\xff"):
         submit("reject", data=data, code=2)
@@ -63,8 +65,8 @@ def check(lab):
     hidden = lab.root / ".ssh"
     hidden.mkdir(mode=0o700)
     (hidden / "config").write_bytes(old)
-    ctl("create", hidden, "--session", "sensitive")
-    ctl("revise", "sensitive", "config", digest(old), "-", "--branch", "main", body=new, code=1)
+    assert ctl("create", hidden, "--session", "sensitive", code=1)["status"] == "invalid"
+    assert ctl("show", "sensitive", code=1)["status"] == "missing"
     assert (hidden / "config").read_bytes() == old
     hard = lab.folder / "hard"
     os.link(lab.secret, hard)

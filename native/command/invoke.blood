@@ -15,21 +15,18 @@ priv fn error(detail: str, uncertain: bool = false) -> agent.Result {
 
 priv fn identity(st: std.sys.Stat) -> str { "${st.dev}:${st.inode}" }
 
-priv fn physical(path: str) -> str {
-    if path.starts_with("/var/") || path.starts_with("/tmp/") { return "/private$path" }
-    path.clone()
-}
-
 priv fn root_dir(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if !agent.project_root(path) { fail std.os.Errno { code: std.os.EACCES } }
     let dir = std.os.DirFd.open_dir_nofollow("/")?
     errdefer std.os.DirFd.close_quiet(move dir)
     let count = 0u64
-    for part in physical(path).split("/") {
+    for part in projectfs.physical(path).split("/") {
         if part.is_empty() || part == "." { continue }
         if part == ".." { fail std.os.Errno { code: std.os.EACCES } }
         let next = dir.open_dir_at_nofollow(part)?
         std.os.DirFd.close_quiet(move dir)
         dir = move next
+        if projectfs.instance_dir(dir) { fail std.os.Errno { code: std.os.EACCES } }
         count += 1
     }
     if count < 2 { fail std.os.Errno { code: std.os.EACCES } }
@@ -49,7 +46,7 @@ priv struct Inspection {
 priv fn safe_tree(dir: std.os.DirFd, depth: u64, mut scan: Inspection) -> bool
     needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno }
 {
-    if depth > 64 { return false }
+    if depth > 64 || projectfs.instance_dir(dir) { return false }
     let cursor = std.os.DirCursor.new()
     let bytes = std.bytes.Bytes.new()
     while cursor.next(dir, mut bytes, 16384)? is .Some(entry) {
@@ -157,6 +154,9 @@ priv fn checked(w: agent.Work, c: agent.Call, spec: Spec, owner: i32) -> agent.R
     defer std.os.DirFd.close_quiet(move dir)
     let st = std.sys.stat_meta(dir.borrow().fstat()?)
     let root = std.sys.Fs.resolve(w.folder)?
+    if !agent.project_root(root) || (!spec.path.is_empty() && !agent.project_path(root, spec.path)) {
+        return error("不能访问私有路径。")
+    }
     if st.file_id().is_none() || w.root != identity(st) || w.root != identity(std.sys.Fs.lstat(root)?) ||
         st.mode & 0o444 == 0 || st.mode & 0o111 == 0 || !valid_text(root, false) {
         return error("工程目录身份已改变或不可访问。")
@@ -178,7 +178,7 @@ priv fn checked(w: agent.Work, c: agent.Call, spec: Spec, owner: i32) -> agent.R
     }
     let scan = Inspection { start: std.time.Timer.start(), dev: st.dev }
     if !safe_tree(dir, 0, mut scan)? {
-        return error("工程含多重硬链接、特殊文件、跨挂载目录或超出安全检查限额，拒绝执行。")
+        return error("工程含私有实例、硬链接、特殊文件、跨挂载目录或超出检查限额，拒绝执行。")
     }
     let old = std.os.DirFd.open_dir(".")?
     defer std.os.DirFd.close_quiet(move old)

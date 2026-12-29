@@ -51,23 +51,17 @@ priv fn meta(dir: std.os.DirFd, name: str) -> std.sys.Stat needs { std.os.Libc }
 
 priv fn denied() -> std.os.Errno { std.os.Errno { code: std.os.EACCES } }
 
-pub fn physical(path: str) -> str {
-    if std.os.target() is .MacOs && (path == "/tmp" || path == "/var" || path.starts_with("/tmp/") || path.starts_with("/var/")) {
-        return "/private$path"
-    }
-    path.clone()
-}
-
-priv fn directory(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+priv fn directory(path: str, workspace: bool = false) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
     if !path.starts_with("/") || path.len() > 4096 || path.contains("\0") { fail denied() }
     let dir = std.os.DirFd.open_dir_nofollow("/")?
     errdefer std.os.DirFd.close_quiet(move dir)
-    for name in physical(path).split("/") {
+    for name in projectfs.physical(path).split("/") {
         if name.is_empty() || name == "." { continue }
         if name == ".." { fail denied() }
         let next = dir.open_dir_at_nofollow(name)?
         std.os.DirFd.close_quiet(move dir)
         dir = move next
+        if workspace && projectfs.instance_dir(dir) { fail denied() }
     }
     move dir
 }
@@ -81,7 +75,7 @@ priv fn within(path: str, base: str) -> bool {
 priv fn covers(path: str, root: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
     let dir = std.os.DirFd.open_dir_nofollow("/")?
     defer std.os.DirFd.close_quiet(move dir)
-    for name in physical(path).split("/") {
+    for name in projectfs.physical(path).split("/") {
         if name.is_empty() || name == "." { continue }
         if name == ".." { fail denied() }
         let next = dir.open_dir_at_nofollow(name)?
@@ -93,11 +87,12 @@ priv fn covers(path: str, root: str) -> bool needs { std.os.Libc } fails { std.o
 }
 
 pub fn authorize(folder: str, home: str) -> str needs { std.os.Libc } {
-    let path = physical(folder)
-    let state = physical(home)
+    if !agent.project_root(folder) { return "invalid" }
+    let path = projectfs.physical(folder)
+    let state = projectfs.physical(home)
     if path == "/" || state == "/" || within(path, state) || within(state, path) { return "invalid" }
     let id = try {
-        let dir = directory(path)?
+        let dir = directory(path, true)?
         defer std.os.DirFd.close_quiet(move dir)
         let info = stat(dir)?
         let data = directory(state)?
@@ -110,28 +105,9 @@ pub fn authorize(folder: str, home: str) -> str needs { std.os.Libc } {
     match move id { .Ok(v) => move v, .Err(_) => "invalid" }
 }
 
-priv fn private_name(name: str) -> bool {
-    let n = std.text.ascii_lower_str(name)
-    match n {
-        ".git" | ".ssh" | ".gnupg" | ".aws" | ".amazme" | ".dsh" | ".codex" |
-        ".credentials.yaml" | ".netrc" | ".npmrc" | ".pypirc" | "id_rsa" | "id_ed25519" |
-        "auth.json" | "credentials.json" | ".env" | ".blood" => true
-        _ => n.starts_with(".env.") || n.ends_with(".pem") || n.ends_with(".key") ||
-            n.ends_with(".p12") || n.ends_with(".pfx")
-    }
-}
-
-priv fn valid(path: str) -> bool {
-    if path.is_empty() || path.len() > 4096 || path.starts_with("/") || path.contains("\0") { return false }
-    for part in path.split("/") {
-        if part.is_empty() || part == ".." || private_name(part) { return false }
-    }
-    true
-}
-
 priv fn open_parent(w: agent.Work, path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
-    if !valid(path) { fail denied() }
-    let dir = directory(w.folder)?
+    if !agent.project_path(w.folder, path) { fail denied() }
+    let dir = directory(w.folder, true)?
     errdefer std.os.DirFd.close_quiet(move dir)
     if identity(stat(dir)?) != w.root { fail denied() }
     for part in path.split("/") {
@@ -140,7 +116,7 @@ priv fn open_parent(w: agent.Work, path: str) -> std.os.DirFd needs { std.os.Lib
         std.os.DirFd.close_quiet(move dir)
         dir = move next
         let info = stat(dir)?
-        if info.mode & 0o111 == 0 || info.mode & 0o444 == 0 { fail denied() }
+        if info.mode & 0o111 == 0 || info.mode & 0o444 == 0 || projectfs.instance_dir(dir) { fail denied() }
     }
     move dir
 }

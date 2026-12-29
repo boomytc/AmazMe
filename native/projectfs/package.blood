@@ -1,0 +1,7 @@
+Package {
+    name: "projectfs"
+    version: "0.1.0"
+    caps: [.Fs]
+    ffi: Ffi {}
+    deps: [Dep { name: "agent" }]
+}

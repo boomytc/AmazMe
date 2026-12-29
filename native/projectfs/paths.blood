@@ -1,0 +1,19 @@
+namespace projectfs
+
+// Resolve only the system aliases, without following any user path links.
+pub fn physical(path: str) -> str {
+    if std.os.target() is .MacOs && (path == "/tmp" || path == "/var" || path.starts_with("/tmp/") || path.starts_with("/var/")) {
+        return "/private$path"
+    }
+    path.clone()
+}
+
+// A second instance can live anywhere, including a nested folder with an
+// ordinary name. Treat any marker (including a link) as private. Only a
+// confirmed missing entry permits access; never open the marker itself.
+pub fn instance_dir(dir: std.os.DirFd) -> bool needs { std.os.Libc } {
+    let _ = dir.fstatat(agent.INSTANCE_MARKER, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } => return code != std.os.ENOENT
+    }
+    true
+}

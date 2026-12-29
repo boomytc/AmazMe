@@ -1,7 +1,7 @@
 namespace project
 
 priv fn current_digest(w: agent.Work, path: str) -> Option<str> needs { std.os.Libc } fails { std.os.Errno } {
-    if !valid(path) { fail denied() }
+    if !agent.project_path(w.folder, path) { fail denied() }
     let name = std.path.file_name(path) catch { std.NotFound {} => fail denied() }
     let p = std.path.parent(path) ?? "."
     let parent = if p.is_empty() { "." } else { p.clone() }

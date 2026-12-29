@@ -1,0 +1,94 @@
+namespace agent
+
+pub const INSTANCE_MARKER: str = ".amazme-native-v1"
+
+// Carry only the suffix needed to recognize a multi-component private
+// location. The selected root is part of that suffix, not a trust boundary.
+@derive(Copy)
+priv enum Area { Ordinary, Config, Library, Local, Data }
+
+@derive(Copy)
+pub struct Scope {
+    priv area: Area = .Ordinary
+}
+
+// Shared by file tools, local inventory, Git exclusions and shell policy.
+// Git's own metadata has a separate rule because read-only Git needs it.
+pub const PRIVATE_NAMES: [str; 34] = [
+    ".pi", ".ssh", ".gnupg", ".aws", ".kube", ".docker", ".azure", ".amazme", ".codex", ".dsh", ".blood",
+    ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc", ".sentryclirc", ".env", ".envrc",
+    ".credentials.yaml", ".credentials.yml", "auth.json", "credentials.json",
+    "application_default_credentials.json", "id_rsa", "id_ed25519", "id_ed25519_sk", "id_ecdsa",
+    "id_ecdsa_sk", "id_dsa", "keychains", "pi roam.app", "pi roam dev.app", INSTANCE_MARKER
+]
+pub const PRIVATE_SUFFIXES: [str; 11] = [
+    ".pem", ".key", ".p8", ".ppk", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".keychain",
+    ".keychain-db"
+]
+pub const PRIVATE_TREES: [str; 17] = [
+    ".config/pi", ".config/amazme", ".cache/pi", ".cache/amazme", ".local/share/pi", ".local/share/amazme",
+    ".local/state/pi", ".local/state/amazme", "library/application support/pi",
+    "library/application support/amazme", "library/logs/pi", "library/logs/amazme", "library/caches/pi",
+    "library/caches/amazme", ".config/gh", ".config/glab-cli", ".config/gcloud"
+]
+
+priv fn reserved(key: str) -> bool {
+    if key == ".git" || key.starts_with(".env.") { return true }
+    for name in PRIVATE_NAMES { if name == key { return true } }
+    for ext in PRIVATE_SUFFIXES { if key.ends_with(ext) { return true } }
+    false
+}
+
+/// For an unqualified name such as a resource identifier. Filesystem
+/// locations additionally require parent context via Scope.child.
+pub fn private_name(name: str) -> bool { reserved(std.text.ascii_lower_str(name)) }
+
+/// Classify one exact directory entry before inspecting it. Ordinary hidden
+/// names, newlines and non-ASCII bytes do not need escaping for this check.
+pub fn Scope.child(scope: Scope, name: str) -> Option<Scope> {
+    if name.is_empty() || name == ".." || name.contains("/") || name.contains("\0") { return .None }
+    if name == "." { return .Some(scope) }
+    let key = std.text.ascii_lower_str(name)
+    if reserved(key) { return .None }
+    if scope.area is .Config | .Data && (key == "pi" || key == "amazme") { return .None }
+    if scope.area is .Config && (key == "gh" || key == "glab-cli" || key == "gcloud") { return .None }
+    let area: Area = match key {
+        ".config" => .Config
+        "library" => .Library
+        ".local" => .Local
+        ".cache" => .Data
+        "application support" | "logs" | "caches" if scope.area is .Library => .Data
+        "share" | "state" if scope.area is .Local => .Data
+        _ => .Ordinary
+    }
+    .Some(Scope { area })
+}
+
+priv fn classify(start: Scope, path: str, absolute: bool) -> Option<Scope> {
+    let current = start
+    let named = false
+    for name in path.split("/") {
+        if absolute && name.is_empty() { continue }
+        let .Some(next) = current.child(name) else { return .None }
+        current = next
+        if name != "." { named = true }
+    }
+    if absolute && !named { return .None }
+    .Some(current)
+}
+
+/// Pure path policy only. Filesystem users still pin and verify directory
+/// identities, ownership, link counts and versions independently.
+pub fn project_scope(folder: str, relative: str = ".") -> Option<Scope> {
+    if !folder.starts_with("/") || folder.len() > 4096 { return .None }
+    let .Some(root) = classify(Scope {}, folder, true) else { return .None }
+    if relative == "." { return .Some(root) }
+    if relative.is_empty() || relative.len() > 4096 || relative.starts_with("/") { return .None }
+    classify(root, relative, false)
+}
+
+pub fn project_root(folder: str) -> bool { project_scope(folder).is_some() }
+
+pub fn project_path(folder: str, relative: str) -> bool {
+    project_scope(folder, relative).is_some()
+}

@@ -144,7 +144,7 @@ priv fn prepare_or_apply(w: agent.Work, c: agent.Call, args: Args, dir: std.os.D
 priv fn file_tool(w: agent.Work, c: agent.Call, args: Args) -> agent.Result
     needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
     let path = args.path
-    if !valid(path) { return problem("需要项目内的相对路径，不能访问私有文件。") }
+    if !agent.project_path(w.folder, path) { return problem("需要项目内的相对路径，不能访问私有文件。") }
     let name = std.path.file_name(path) catch { std.NotFound {} => return problem("文件名无效。") }
     let p = std.path.parent(path) ?? "."
     let parent = if p.is_empty() { "." } else { p.clone() }

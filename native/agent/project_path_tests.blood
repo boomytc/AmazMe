@@ -1,0 +1,46 @@
+namespace agent
+
+test "private locations survive root selection, case folding and harmless path aliases" {
+    for path in [
+        ".config/Pi", ".pi", "Library/Application Support/Pi", "Library/Logs/Pi", "Library/Caches/Pi",
+        ".local/share/Pi", ".local/state/pi", ".cache/pi", "Pi Roam.app", "Pi Roam Dev.app",
+        ".config/AmazMe", "Library/Application Support/AmazMe", "Library/Caches/AmazMe", "Library/Logs/AmazMe",
+        ".local/share/amazme", ".local/state/AmazMe", ".cache/AmazMe", "Library/Keychains",
+        ".kube", ".Docker", ".aws", ".azure", ".SSH", ".config/gh", ".config/gcloud", ".config/glab-cli"
+    ] {
+        assert !project_root("/demo/$path") && !project_root("/demo/$path/child")
+        assert !project_path("/demo", "$path/file") && !revision_file("/demo", "$path/file")
+    }
+    assert !project_path("/tmp/project/.CONFIG/", "./pi/ordinary.txt")
+    assert !project_path("/var/demo/Library", "Application Support/./AMAZME/index")
+    assert !project_path("/var/demo", "Library/./Application Support/pI/index")
+    assert !project_root("/repo/.local//share/./pi/nested")
+    for file in [
+        "id_RSA", "id_ed25519_sk", "id_ecdsa", "id_ecdsa_sk", "id_dsa", "_netrc", ".envrc", ".git-credentials",
+        ".sentryclirc", ".credentials.yml", "auth.json", "application_default_credentials.json",
+        "account.keychain", "release.p8", "signing.JKS", "client.ppk", "secret.kdbx", "key.keystore"
+    ] {
+        assert private_name(file) && !project_path("/demo", "sub/$file") && !revision_path("sub/$file")
+    }
+}
+
+test "path policy preserves ordinary projects, hidden files, exact names and the dot-root convention" {
+    for root in ["/tmp/AmazMe", "/var/项目/.config/other", "/tmp/Library/Pictures/Pi", "/tmp/example/./src/"] {
+        assert project_root(root) && project_path(root, ".") && project_path(root, "./普通:文件")
+        assert project_path(root, "pi/notes") && project_path(root, "nested/.hidden")
+        assert project_path(root, ".gitignore") && project_path(root, "id_ed25519.pub")
+    }
+    for path in ["", "/outside", "dir/../file", "..", "./../file", "dir//file", "dir/\0x"] {
+        assert !project_path("/demo", path)
+    }
+    for root in ["", "/", "/./", "//", "../relative", "/tmp/../demo"] { assert !project_root(root) }
+    let .Some(scope) = project_scope("/tmp/.config") else { assert false; return }
+    assert scope.child("pi").is_none() && scope.child("piano").is_some()
+    assert scope.child(".hidden").is_some() && scope.child("a\nb").is_some()
+}
+
+test "shell and Git exclusions agree with contextual path classification" {
+    for name in PRIVATE_NAMES { assert !project_path("/example", "sub/$name") }
+    for suffix in PRIVATE_SUFFIXES { assert !project_path("/example", "sub/file$suffix") }
+    for stem in PRIVATE_TREES { assert !project_path("/example", "ordinary/$stem/data") }
+}
