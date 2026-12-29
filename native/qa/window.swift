@@ -1,7 +1,7 @@
 // macOS foreground QA for one launched test binary. No Accessibility prompts,
 // clipboard, input-source switching, System Events or global event posting.
 // swiftc native/qa/window.swift -o "$TMPDIR/window"
-// window PID ABSOLUTE_BINARY activate|wait|number|info|close
+// window PID ABSOLUTE_BINARY activate|wait|number|info|close|latency
 // window PID ABSOLUTE_BINARY cmd-return|cmd-dot|cmd-w|cmd-q|escape|return|shift-return|space
 // window PID ABSOLUTE_BINARY press 'Button title'
 // window PID ABSOLUTE_BINARY type 'Unicode text'  OR  keys 'pinyin'
@@ -126,7 +126,8 @@ private func info() {
     print(String(decoding: data, as: UTF8.self))
 }
 
-private func send(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String = "", interval: TimeInterval = 0.12) {
+@discardableResult
+private func send(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String = "", interval: TimeInterval = 0.12) -> TimeInterval {
     guard CGPreflightPostEventAccess(), let source = CGEventSource(stateID: .privateState),
           let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
           let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false) else {
@@ -139,11 +140,13 @@ private func send(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String = 
         down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
     }
     requireFocus()
+    let posted = ProcessInfo.processInfo.systemUptime
     down.postToPid(pid)
     up.postToPid(pid)
     // PID delivery is asynchronous. Exiting immediately can drop single keys
     // during IME composition. Confirm the actual effect via AX and service state.
-    pause(interval)
+    if interval > 0 { pause(interval) }
+    return posted
 }
 
 switch action {
@@ -195,6 +198,37 @@ case "escape": send(53)
 case "return": send(36)
 case "shift-return": send(36, .maskShift)
 case "space": send(49)
+case "latency":
+    // Compare delivered Unicode input with the app's Accessibility value.
+    // Do not sample unrelated windows, read arbitrary text or send Return.
+    let fixture = ["测", "试", "输", "入"]
+    let clock = ProcessInfo.processInfo
+    var expectedText = ""
+    var samples: [Double] = []
+    for i in 0..<100 {
+        requireFocus()
+        guard let focus = element(ax, kAXFocusedUIElementAttribute),
+              attribute(focus, kAXDescriptionAttribute) as? String == "对话输入",
+              ((attribute(focus, kAXValueAttribute) as? String) ?? "") == expectedText else {
+            stop("run the latency probe with an empty, focused test composer")
+        }
+        let text = fixture[i % fixture.count]
+        expectedText += text
+        let start = send(0, text: text, interval: 0)
+        repeat {
+            if let editor = element(ax, kAXFocusedUIElementAttribute),
+               attribute(editor, kAXValueAttribute) as? String == expectedText { break }
+            guard clock.systemUptime - start < 0.75 else {
+                stop("input \(i + 1) did not reach AX")
+            }
+            pause(0.001)
+        } while true
+        samples.append((clock.systemUptime - start) * 1000)
+    }
+    requireFocus()
+    samples.sort()
+    print(String(format: "100 Unicode inputs, event to AX value (ms), p50 %.2f, p95 %.2f, max %.2f",
+                 samples[49], samples[94], samples[99]))
 case "type", "keys":
     let input = args[4]
     guard !input.isEmpty, input.utf16.count <= 256,

@@ -332,6 +332,26 @@ def attachments(bindir):
         print("ok • originally previewed bytes, persisted excerpt and removal without a model turn")
 
 
+def latency(bindir):
+    with Lab(bindir) as lab:
+        ui = Workbench(lab)
+        with ui.open("--folder", lab.folder):
+            ui.visible("工作区")
+            assert not ui.drafts() and not ui.note()
+            print("ok • " + ui.act("latency"), flush=True)
+            expected = "测试输入" * 25
+            assert ui.note() == expected
+            until(lambda: ui.drafts() == [expected], "all 100 edits saved")
+            # Scroll past the three visible lines. Only a hard line break
+            # should be reflected in the accessible value or saved draft.
+            ui.act("shift-return")
+            ui.act("type", "继续输入" * 15)
+            expected += "\n" + "继续输入" * 15
+            until(lambda: ui.drafts() == [expected], "long draft with one hard break")
+            assert ui.note() == expected
+            assert not lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
+
+
 def navigation(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
@@ -432,6 +452,7 @@ if __name__ == "__main__":
     main(Path(sys.argv[1]))
     workspace(Path(sys.argv[1]))
     navigation(Path(sys.argv[1]))
+    latency(Path(sys.argv[1]))
     attachments(Path(sys.argv[1]))
     authors(Path(sys.argv[1]))
     restart(Path(sys.argv[1]))

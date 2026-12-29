@@ -223,6 +223,9 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
     let selection_at = cursor(visual_caret)
     v.platform_field_with_hint("note", label, hint, field, selection_at, e.doc.rev(), true,
         ui.FieldSpec { h: .Fixed { pt: 64.0 }, style })
+    // A soft wrap or the three-row viewport must never change the text
+    // exposed to assistive technologies. Preserve actual user newlines.
+    if field != presented { v.describe(0, presented) }
     v.on_input { move ev =>
         match ev.kind {
             .Down { button: .Left, .. } if !editing => .Send(.Position { at: note_hit(presented, rows.view_of(), top, ev.x, ev.y), extend: ev.mods.shift })
