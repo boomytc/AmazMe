@@ -40,6 +40,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    PickText { index: u64, action: PickAction }
     Draft { action: DraftAction }
     Connection { action: ConnectionAction }
     Hint { event: HintEvent }
@@ -63,6 +64,7 @@ priv enum Msg {
 }
 
 priv struct State {
+    pick: ReplyPick = ReplyPick {}
     hint: HintState = HintState {}
     buffer: Option<FileBuffer> = .None
     children: Vec<u32> = []
@@ -346,8 +348,10 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 }
 
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.pick.origin != 0 && !(msg is .Tick | .Hint { .. } | .Chat { cmd: .Scroll { .. } } | .PickText { .. }) { s.pick = ReplyPick {} }
     if msg is .Draft { action } { draft_action(mut s, action); return }
     if s.safety.closing && !finishing_input(msg) { return }
+    if msg is .PickText { index, action } { pick_action(mut s, index, action); return }
     if msg is .Connection { action } { connection_action(mut s, action); return }
     if connection_alert(s) && !finishing_input(msg) {
         if msg is .RestartService && s.offline && !s.restarting && !s.retrying && !s.online { s.restart_requested = true }
@@ -369,7 +373,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let edit_at = s.note.selected.start()
     let planned = s.conversation.plan.is_some()
     match msg {
-        .Draft { .. } | .Connection { .. } => {}
+        .Draft { .. } | .Connection { .. } | .PickText { .. } => {}
         .Hint { .. } => {}
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)

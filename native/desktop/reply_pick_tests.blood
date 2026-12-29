@@ -1,0 +1,180 @@
+namespace desktop
+
+priv fn reply_drag(mut scene: ui.Scene<Msg>, mut s: State, a: ui.Rect, x: f32, b: ui.Rect, end: f32) {
+    scene.input(mut s, .Down { x: a.x + x, y: a.y + a.h/2.0 })
+    scene.input(mut s, .Move { x: b.x + end, y: b.y + b.h/2.0 })
+    scene.input(mut s, .Up { x: b.x + end, y: b.y + b.h/2.0 })
+}
+
+priv fn pick_cmd_c(mut scene: ui.Scene<Msg>, mut s: State, win: ui.Window) needs { ui.WindowHost } {
+    scene.input(mut s, .Key { key: .Char { ch: 'c' }, mods: ui.Mods { cmd: true } })
+    let _ = resolve_pick(mut s, scene, win, true)
+}
+
+test "reply selection follows native mixed runs and code across paragraphs in either direction" {
+    provide { ui.WindowHost } {
+        let raw = "更新 **版本** 和 \u{60}abc.toml\u{60}。👩‍💻\n\n\u{60}\u{60}\u{60}text\n\t第一行\n\n第二行\n\u{60}\u{60}\u{60}"
+        let s = reading(raw)
+        rebuild_feed(mut s, 700.0)
+        let win = ui.Window.open(700.0, 620.0, "offline", .Light, .Headless {})
+        defer win.close()
+        assert win.is_open()
+        let scene = ui.Scene.open<Msg>(1024, 700.0, 620.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_host(s, mut win)
+        let row = pick_row_id(1).child("text")
+        let a = box(scene, row.child("run:1"))
+        let chip = box(scene, row.child("run:3").child("code"))
+        let b = box(scene, pick_row_id(6).child("text"))
+        let x = win.measure_text("版", 14.0, ui.FACE_BOLD, "")
+        let end = win.measure_text("第二", 13.0, ui.FACE_MONO, "")
+        reply_drag(mut scene, mut s, a, x, chip, win.measure_text("abc", 13.0, ui.FACE_MONO, ""))
+        assert resolve_pick(mut s, scene, win, true)
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.copy == "本 和 abc"
+        s.copy = ""
+        reply_drag(mut scene, mut s, a, x, b, end)
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.copy == "本 和 abc.toml。👩‍💻\n\n    第一行\n\n第二"
+        s.copy = ""
+        reply_drag(mut scene, mut s, b, end, a, x)
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.copy == "本 和 abc.toml。👩‍💻\n\n    第一行\n\n第二"
+        let _ = scene.step_host(s, mut win)
+        click(mut scene, mut s, pick_row_id(1).child("copy-message"))
+        assert s.copy == raw && s.pick.origin == 0 && s.conversation.plan.is_none()
+    }
+}
+
+test "reply selection respects graphemes, escape, focus, composer and stale views" {
+    provide { ui.WindowHost } {
+        let s = reading("一e\u{301}👩‍💻二")
+        s.note = editor("草稿")
+        rebuild_feed(mut s, 660.0)
+        let win = ui.Window.open(660.0, 550.0, "offline", .Dark, .Headless {})
+        defer win.close()
+        let scene = ui.Scene.open<Msg>(1024, 660.0, 550.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_host(s, mut win)
+        let note = ui.key("root").child("body").child("composer").child("note")
+        scene.input(mut s, .Focus { id: note })
+        assert s.note.focused
+        let a = box(scene, pick_row_id(1).child("text"))
+        let x = win.measure_text("一", 14.0, ui.FACE_REGULAR, "")
+        let end = win.measure_text("一e\u{301}👩‍💻", 14.0, ui.FACE_REGULAR, "")
+        reply_drag(mut scene, mut s, a, x, a, end)
+        assert s.pick.origin != 0 && !s.note.focused
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.copy == "e\u{301}👩‍💻"
+        s.copy = ""
+        scene.input(mut s, .Key { key: .Escape })
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.pick.origin == 0 && s.copy.is_empty()
+        reply_drag(mut scene, mut s, a, x, a, end)
+        let _ = resolve_pick(mut s, scene, win, true)
+        click(mut scene, mut s, note)
+        assert s.pick.origin == 0 && s.note.focused
+        s.note.selected = ui.doc.Selection { anchor: 0, caret: 3 }
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.copy.is_empty() && s.note.clip is .Some(q) && q.action == .Copy && q.left == 0 && q.right == 3
+        s.copy = ""
+        reply_drag(mut scene, mut s, a, x, a, end)
+        assert resolve_pick(mut s, scene, win, false)
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.pick.origin == 0 && s.copy.is_empty()
+        reply_drag(mut scene, mut s, a, x, a, end)
+        s.connection = "离线"
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.pick.origin == 0 && s.copy.is_empty()
+        s.connection = ""
+        reply_drag(mut scene, mut s, a, x, a, end)
+        s.book.session = "other"
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.pick.origin == 0 && s.copy.is_empty() && s.note.doc.text() == "草稿"
+    }
+}
+
+test "visible reply drag preserves soft wraps, hard breaks, controls, Tab and virtual scrolling" {
+    provide { ui.WindowHost } {
+        let paragraph = std.text.repeat("notebook 中文  xyz ", 7)
+        let raw = "$paragraph\ntail\n\n- skip\n\n"
+        raw.push(std.text.repeat("second answer\n", 200))
+        let s = reading(raw)
+        rebuild_feed(mut s, 600.0)
+        s.conversation.tail = false
+        s.conversation.scroll = 0.0
+        let win = ui.Window.open(600.0, 610.0, "offline", .Light, .Headless {})
+        defer win.close()
+        let scene = ui.Scene.open<Msg>(1024, 600.0, 610.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_host(s, mut win)
+        let a = box(scene, pick_row_id(1).child("text"))
+        let end = 0u64
+        let after = 0u64
+        for i in 1..s.conversation.feed.rows.len() {
+            let row = s.conversation.feed.rows[i]
+            if row.label == "tail" { end = i }
+            if row.label == "second answer" { after = i; break }
+        }
+        assert end > 2 && after > end
+        let b = box(scene, pick_row_id(end).child("text"))
+        let c = box(scene, pick_row_id(after).child("text"))
+        reply_drag(mut scene, mut s, a, 0.1, b, b.w)
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.copy == s.conversation.documents[0].parts[0].body
+        let saved = s.copy.clone()
+        assert saved.contains("xyz notebook") && saved.ends_with("\ntail")
+        s.copy = ""
+        reply_drag(mut scene, mut s, a, 0.1, c, c.w)
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.copy == saved
+        s.copy = ""
+        scene.input(mut s, .Key { key: .Tab })
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.pick.origin == 0 && s.copy.is_empty()
+        reply_drag(mut scene, mut s, a, 0.1, b, b.w)
+        let _ = resolve_pick(mut s, scene, win, true)
+        let list = box(scene, ui.key("root").child("body").child("dialogue"))
+        scene.input(mut s, .Down { x: list.x + 1.0, y: list.y + 5.0 })
+        scene.input(mut s, .Up { x: list.x + 1.0, y: list.y + 5.0 })
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.pick.origin == 0 && s.copy.is_empty()
+        reply_drag(mut scene, mut s, a, 0.1, b, b.w)
+        scene.input(mut s, .Wheel { x: a.x + 10.0, y: a.y + 6.0, dy: 960.0 })
+        assert s.conversation.scroll >= 900.0
+        let _ = scene.step_host(s, mut win)
+        assert scene.rect_of(pick_row_id(1)).is_none()
+        pick_cmd_c(mut scene, mut s, win)
+        assert s.pick.origin == 0 && s.copy.is_empty()
+    }
+}
+
+test "reply endpoints cannot attach to a recycled row, unrelated controls or transient runs" {
+    let s = reading("# 标题\n\n> 引用\n\n- 列表\n\n正文")
+    rebuild_feed(mut s, 600.0)
+    let kinds = ""
+    for r in s.conversation.feed.rows {
+        if selectable_text(r) { kinds.push(r.kind) }
+    }
+    assert kinds == "headingquotebody"
+    let feed = Transcript {}
+    append_markdown(mut feed, document("stream"), 600.0, true, true)
+    tool_payload(mut feed, "result:7", "", "payload", 600.0, 0)
+    append_markdown(mut feed, document("|a|b|c|\n|---|---|---|\n|a|b|c|"), 110.0, false, true)
+    for i in 0..feed.rows.len() {
+        feed.rows[i].origin = 5
+        assert !selectable_text(feed.rows[i])
+    }
+    let row = s.conversation.feed.rows[1]
+    let anchor = ReplyStop { row: 1, block: row.block, start: row.source_at, byte: 3 }
+    assert same_stop(s.conversation.feed, row.origin, anchor)
+    assert !same_stop(s.conversation.feed, row.origin + 1, anchor)
+    assert !same_stop(s.conversation.feed, row.origin, ReplyStop { start: 3, ..anchor })
+    assert !same_stop(s.conversation.feed, row.origin, ReplyStop { byte: 2, ..anchor })
+    s.note.marked = "拼"
+    act(mut s, .PickText { index: 1, action: .Press { x: 3.0 } })
+    assert s.pick.origin == 0 && s.note.marked == "拼"
+}

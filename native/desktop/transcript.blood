@@ -7,6 +7,8 @@ priv struct Segment {
     origin: u64 = 0
     block: u64 = 0
     source_at: u64 = 0
+    selectable: bool = false
+    hard_break: bool = false
     message: Option<MessageActions> = .None
     bubble: Option<Bubble> = .None
     glyph: icons.Symbol = .Code
@@ -96,7 +98,8 @@ priv fn prose_columns(text: str, start: u64, room: f32, marks: [InlineSpan], bas
     std.num.max(1u64, if styled { columns } else { std.num.min(plain_limit, columns) })
 }
 
-priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, actions: bool = false, marks: [InlineSpan] = []) {
+priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, actions: bool = false,
+    marks: [InlineSpan] = [], selectable: bool = false) {
     let next_mark = 0u64
     feed.blocks += 1
     if value.is_empty() { return }
@@ -131,7 +134,7 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, acti
             }
             let runs = if styled && tail.len > 0 { line_spans(tail, origin, label) } else { [] }
             segment(mut feed, Segment { block: feed.blocks, source_at: origin, kind: kind.clone(), label: move label, runs: move runs,
-                height: if first { 28.0 } else { height } })
+                selectable, hard_break: at >= text.len() && end < value.len(), height: if first { 28.0 } else { height } })
             first = false
             if at >= text.len() { break }
         }
@@ -139,22 +142,23 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, acti
     }
 }
 
-priv fn code_rows(mut feed: Transcript, text: str, name: str, width: f32) {
+priv fn code_rows(mut feed: Transcript, text: str, name: str, width: f32, selectable: bool) {
     segment(mut feed, Segment { kind: "source", block: feed.blocks + 1, label: if name.is_empty() { "代码" } else { name.clone() }, raw: text.clone(), height: 34.0 })
-    plain_rows(mut feed, std.text.replace(text, "\t", "    "), width, "code")
+    plain_rows(mut feed, std.text.replace(text, "\t", "    "), width, "code", false, [], selectable)
     gap(mut feed, 6.0)
 }
 
 priv fn append_markdown(mut feed: Transcript, doc: Document, width: f32, live: bool = false, actions: bool = false) {
+    let selectable = actions && !live
     for i in 0..doc.parts.len() {
         let part = doc.parts[i]
         if i > 0 { gap(mut feed, if part.list_id != 0 && doc.parts[i-1].list_id != 0 { 3.0 } else { 6.0 }) }
         if part.table is .Some(table) { table_rows(mut feed, part, table, doc, i, width, live) }
         else if part.list_id > 0 { list_rows(mut feed, doc, i, width, actions && i == 0) }
-        else if part.code { code_rows(mut feed, part.body, part.language, width) }
+        else if part.code { code_rows(mut feed, part.body, part.language, width, selectable) }
         else {
             let kind = if part.heading { "heading" } else if part.muted { "quote" } else { "body" }
-            plain_rows(mut feed, part.body, width, kind, actions && i == 0, part.spans.view_of())
+            plain_rows(mut feed, part.body, width, kind, actions && i == 0, part.spans.view_of(), selectable)
         }
     }
 }
@@ -294,7 +298,8 @@ priv fn rebuild_feed(mut s: State, width: f32) {
     restore_mark(mut s.conversation, move mark)
 }
 
-priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32, hint: HintState = HintState {}) {
+priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32,
+    hint: HintState = HintState {}, pick: ReplyPick = ReplyPick {}) {
     let key = "row:$index"
     if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, branchable, offset, hint); return }
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
@@ -303,6 +308,7 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
     if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t, branchable, hint); return }
     if row.kind == "grid-title" || row.kind == "grid-raw" { render_table_bar(mut v, key, row, t, branchable, hint); return }
     let code = row.kind == "code" || row.kind == "source" || row.kind == "payload"
+    let band = pick_band(pick, index, row)
     let background = if code { t.page } else { t.panel }
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 6.0, align: .Center,
         pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style: v.style(ui.Style { bg: .Some(bloodlineui.color(background)) }) }) { mut v =>
@@ -328,13 +334,16 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
             }
             icon_button(mut v, "copy", .Copy, "复制全部", t, bloodlineui.Action { kind: .Ghost, height: 28.0 }, chat(.CopyTool { key: row.key.clone() }))
         } else if !row.runs.is_empty() {
-            inline_line(mut v, row, t)
+            inline_line(mut v, row, t, band)
         } else {
             let ink = if row.kind == "warning" { t.warning } else if row.kind == "quote" { t.muted } else { t.text }
-            let font = ui.Font { size_pt: if code { 13.0 } else if row.kind == "heading" { 16.0 } else { 14.0 },
-                face: if code { ui.FACE_MONO } else if row.kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+            let font = text_face(row)
+            if band.right > band.left {
+                paint_pick(mut v, t, band, row.height, v.measure_text(row.label, font))
+            }
             v.text_box("text", row.label, .Fill, .Hug, v.style(ui.Style { font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
         }
+        if selectable_text(row) { pick_input(mut v, index, pick) }
         message_actions(mut v, row, t, branchable, hint, v.scope_id())
     }
     listen_message(mut v, row)
@@ -373,7 +382,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
         for i in at.first..at.end {
             let row = feed.rows[i]
             if row.kind == "steps" { progress_block(s, mut v, t, row, i) }
-            else { render_row(mut v, t, row, i, state.expanded, fork, offset, s.hint) }
+            else { render_row(mut v, t, row, i, state.expanded, fork, offset, s.hint, s.pick) }
         }
     }
     v.on_input { move ev =>

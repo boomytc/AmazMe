@@ -110,6 +110,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         reap_children(mut s.children)
         file_clipboard(mut s, mut runner)
         key_pump(mut s, mut runner, writes, saved)
+        refresh_pick(mut s, mut runner)
         take_actions(file, mut s, mut runner)
         if runner.window(ui.app.MAIN) is .Some(info) {
             if info.w != s.conversation.viewport { rebuild_feed(mut s, info.w); runner.invalidate_all() }

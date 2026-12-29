@@ -87,11 +87,18 @@ priv fn span_font(ink: InlineInk) -> ui.Font {
         face: if ink.mono { ui.FACE_MONO } else if ink.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR } }
 }
 
+priv fn inline_room(width: f32, row: Segment) -> f32 {
+    content_width(width) - 2.0 * MESSAGE_INSET - 2.0 - (if row.message.is_some() { MESSAGE_ACTIONS } else { 0.0 })
+}
+
+priv fn inline_fit(room: f32, measured: f32) -> f32 {
+    14.0f32 * std.f32.min(1.0, room / std.f32.max(1.0, measured))
+}
+
 // Drawing may get more accurate font metrics than the pure feed builder.
 // Never let a run wrap inside its fixed-height virtual line.
-priv fn inline_line(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme) {
-    let room = content_width(v.width()) - 2.0 * MESSAGE_INSET - 2.0 -
-        (if row.message.is_some() { MESSAGE_ACTIONS } else { 0.0 })
+priv fn inline_line(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme, band: PickBand) {
+    let room = inline_room(v.width(), row)
     let widths = Vec.new<f32>()
     let used = 0.0f32
     for run in row.runs {
@@ -102,11 +109,14 @@ priv fn inline_line(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme) {
     }
     if used > room {
         let measured = v.measure_text(row.label, span_font(InlineInk {})).ceil()
-        let size = 14.0f32 * std.f32.min(1.0, room / std.f32.max(1.0, measured))
+        let size = inline_fit(room, measured)
+        if band.right > band.left { paint_pick(mut v, t, band, row.height, v.measure_text(row.label, ui.Font { size_pt: size })) }
         line(mut v, "text", row.label, t.text, size, false)
         return
     }
+    if band.right > band.left { paint_pick(mut v, t, band, row.height, used) }
     v.row("text", ui.Box { align: .Center, gap: 0.0 }) { mut v =>
+        let start = 0.0f32
         for i in 0..row.runs.len() {
             let run = row.runs[i]
             let ink = run.ink
@@ -117,6 +127,7 @@ priv fn inline_line(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme) {
                 let chip = v.style(ui.Style { radius: 4.0, bg: .Some(bloodlineui.color(t.raised)) })
                 v.row("run:$i", ui.Box { w: .Fixed { pt: widths[i] }, h: .Fixed { pt: 20.0 },
                     pad: ui.Insets.xy(INLINE_PAD, 0.0), align: .Center, style: chip }) { mut v =>
+                    if band.right > band.left { paint_pick(mut v, t, band, 0.0, widths[i], start) }
                     v.text_box("code", text, .Fill, .Hug, style)
                     v.decorative()
                 }
@@ -124,6 +135,7 @@ priv fn inline_line(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme) {
                 v.text_box("run:$i", text, .Fixed { pt: widths[i] }, .Hug, style)
             }
             v.decorative()
+            start += widths[i]
         }
     }
     // Present one coherent line to accessibility, with no link or URL action.

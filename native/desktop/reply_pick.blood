@@ -1,0 +1,285 @@
+namespace desktop
+
+// Transient. A selection belongs to one committed assistant message, never to
+// a draft, generated prefix, list cell, tool receipt or editable text field.
+@derive(Copy)
+priv struct ReplyStop {
+    row: u64 = 0
+    block: u64 = 0
+    start: u64 = 0
+    byte: u64 = 0
+    x: f32 = 0.0
+}
+
+priv struct ReplyPick {
+    origin: u64 = 0
+    session: str = ""
+    branch: str = ""
+    width: f32 = 0.0
+    anchor: ReplyStop = ReplyStop {}
+    tip: ReplyStop = ReplyStop {}
+    drag: bool = false
+    pending: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    copy: bool = false
+}
+
+@derive(Copy)
+priv enum PickAction {
+    Press { x: f32 }
+    Extend { x: f32, y: f32, up: bool }
+    Copy, Clear
+}
+
+priv fn selectable_text(r: Segment) -> bool {
+    r.selectable && r.origin != 0 && r.block != 0
+}
+
+priv fn pick_input(mut v: ui.View<Msg>, index: u64, pick: ReplyPick) {
+    let owner = pick.origin != 0 && pick.anchor.row == index
+    let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel).with(.Blur).with(.Key)
+    v.on_input_masked(mask) { move ev =>
+        match ev.kind {
+            .Down { button: .Left, .. } =>
+                .Send(.PickText { index, action: .Press { x: ev.rect.x + ev.x } })
+            .Move | .Up { button: .Left } if owner && pick.drag =>
+                .Send(.PickText { index, action: .Extend { x: ev.rect.x + ev.x, y: ev.rect.y + ev.y, up: ev.kind is .Up { .. } } })
+            .Key { key, .. } if owner && ui.edit_key(key, ev.mods) is .Copy =>
+                .Send(.PickText { index, action: .Copy })
+            .Key { key: .Escape, .. } | .Cancel | .Blur if owner =>
+                .Send(.PickText { index, action: .Clear })
+            _ => .Pass
+        }
+    }
+}
+
+priv fn pick_available(s: State) -> bool {
+    s.book.chat && !s.book.session.is_empty() && s.buffer.is_none() && !s.safety.closing && !connection_alert(s) &&
+        s.conversation.panel.is_empty() && !s.conversation.search_focused && !composing(s.note) &&
+        s.conversation.view is .Some(c) && c.id == s.book.session && c.branch == s.book.branch
+}
+
+priv fn pick_action(mut s: State, index: u64, action: PickAction) {
+    if !pick_available(s) || index >= s.conversation.feed.rows.len() { s.pick = ReplyPick {}; return }
+    if action is .Press { x } {
+        let r = s.conversation.feed.rows[index]
+        s.pick = ReplyPick {}
+        if !selectable_text(r) { return }
+        s.focus_on_open = false
+        s.pick = ReplyPick { origin: r.origin, session: s.book.session.clone(), branch: s.book.branch.clone(),
+            width: s.conversation.viewport, drag: true, anchor: ReplyStop { row: index, block: r.block, start: r.source_at, x } }
+        return
+    }
+    if s.pick.origin == 0 || s.pick.anchor.row != index { return }
+    if action is .Extend { x, y, up } && s.pick.drag {
+        s.pick.x = x
+        s.pick.y = y
+        s.pick.drag = !up
+        s.pick.pending = true
+    } else if action is .Copy { s.pick.copy = true }
+    else if action is .Clear { s.pick = ReplyPick {} }
+}
+
+priv fn text_face(r: Segment) -> ui.Font {
+    if r.kind == "code" { return ui.Font { size_pt: 13.0, face: ui.FACE_MONO } }
+    if r.kind == "heading" { return ui.Font { size_pt: 16.0, face: ui.FACE_SEMIBOLD } }
+    ui.Font { size_pt: 14.0, face: ui.FACE_REGULAR }
+}
+
+priv fn pick_row_id(i: u64) -> ui.Id { ui.key("root").child("body").child("dialogue").child("row:$i") }
+
+// Only the pointed-to run needs shaping. No average-width guesses and no
+// partial graphemes. A single visual interval cannot represent reordered text.
+priv fn pick_stop(win: ui.Window, scene: ui.Scene<Msg>, row: Segment, index: u64, x: f32, press: bool) -> Option<ReplyStop>
+    needs { ui.WindowHost } {
+    let id = pick_row_id(index).child("text")
+    let .Some(rect) = scene.rect_of(id) else { return .None }
+    let stop = ReplyStop { row: index, block: row.block, start: row.source_at }
+    if row.label.is_empty() { return .Some(stop) }
+    let begin = 0u64
+    let end = row.label.len()
+    let origin = rect.x
+    let font = text_face(row)
+    if !row.runs.is_empty() {
+        // inline_line falls back to a single fitted label under font pressure.
+        if scene.rect_of(id.child("run:0")).is_none() {
+            let w = win.measure_text(row.label, 14.0, ui.FACE_REGULAR, "").ceil()
+            font.size_pt = inline_fit(inline_room(scene.vp().w, row), w)
+        } else {
+            for i in 0..row.runs.len() {
+                let run = row.runs[i]
+                let chip = id.child("run:$i")
+                let .Some(box) = scene.rect_of(chip) else { return .None }
+                if x > box.x + box.w && i+1 < row.runs.len() { continue }
+                origin = box.x + (if run.ink.mono { INLINE_PAD } else { 0.0 })
+                font = span_font(run.ink)
+                begin = run.start
+                end = run.end
+                break
+            }
+        }
+    }
+    let label = row.label[begin..end]
+    let bytes: Vec<u64> = [0]
+    let p = 0u64
+    while p < label.len() {
+        p = label.next_grapheme(p)
+        bytes.push(p)
+    }
+    let xs = Vec.new<f32>()
+    let count = ui.host_field_offsets(win.host_handle(), std.bytes.of_str(label), font.size_pt, font.face.to_u64(), bytes, mut xs)
+    if count != bytes.len() || xs.len() != count || (press && x > origin + xs[count-1] + INLINE_PAD) { return .None }
+    let nearest = 0u64
+    for i in 0..count {
+        if !std.f32.is_finite(xs[i]) || (i > 0 && xs[i] < xs[i-1]) { return .None }
+        if (origin + xs[i] - x).abs() < (origin + xs[nearest] - x).abs() { nearest = i }
+    }
+    stop.byte = begin + bytes[nearest]
+    stop.x = origin + xs[nearest] - rect.x
+    .Some(stop)
+}
+
+// Follow adjacent *realized* rows. Never jump across another message,
+// table, list, or a virtualized boundary, even when the pointer skips frames.
+priv fn pick_tip(win: ui.Window, scene: ui.Scene<Msg>, feed: Transcript, pick: ReplyPick) -> Option<ReplyStop>
+    needs { ui.WindowHost } {
+    let i = pick.anchor.row
+    let target = i
+    let .Some(first) = scene.rect_of(pick_row_id(i)) else { return .None }
+    let .Some(list) = scene.rect_of(ui.key("root").child("body").child("dialogue")) else { return .None }
+    let up = pick.y < first.y
+    let x = pick.x
+    loop {
+        let row = feed.rows[i]
+        if row.origin != pick.origin { break }
+        let .Some(box) = scene.rect_of(pick_row_id(i)) else { break }
+        if box.y + box.h <= list.y || box.y >= list.y + list.h { break }
+        if selectable_text(row) {
+            target = i
+            if pick.y >= box.y && pick.y < box.y + box.h { x = pick.x; break }
+            x = if up { box.x } else { box.x + box.w }
+        } else if row.kind != "gap" && row.kind != "source" { break }
+        if up {
+            if i == 0 || pick.y >= box.y { break }
+            i -= 1
+        } else {
+            if i+1 >= feed.rows.len() || pick.y < box.y + box.h { break }
+            i += 1
+        }
+    }
+    pick_stop(win, scene, feed.rows[target], target, x, false)
+}
+
+priv fn pick_order(p: ReplyPick) -> (ReplyStop, ReplyStop) {
+    if p.tip.row < p.anchor.row || (p.tip.row == p.anchor.row && p.tip.byte < p.anchor.byte) { (p.tip, p.anchor) }
+    else { (p.anchor, p.tip) }
+}
+
+priv fn same_stop(feed: Transcript, origin: u64, stop: ReplyStop) -> bool {
+    if stop.row >= feed.rows.len() { return false }
+    let r = feed.rows[stop.row]
+    selectable_text(r) && r.origin == origin && r.block == stop.block && r.source_at == stop.start &&
+        stop.byte <= r.label.len() && r.label.is_char_boundary(stop.byte)
+}
+
+// Copy only the selected rows. Soft wraps consume zero or more ASCII spaces,
+// hard breaks also consume LF. Block syntax and decorative headers stay out.
+// Code tabs use the same expanded spaces as the visible line.
+priv fn picked_reply(s: State) -> str {
+    let (lo, hi) = pick_order(s.pick)
+    let out = ""
+    let previous = lo.row
+    for i in lo.row..hi.row+1 {
+        let row = s.conversation.feed.rows[i]
+        if row.origin != s.pick.origin { return "" }
+        if row.kind == "gap" || row.kind == "source" { continue }
+        if !selectable_text(row) { return "" }
+        if i != lo.row {
+            let prior = s.conversation.feed.rows[previous]
+            if prior.block != row.block { out.push("\n\n") }
+            else {
+                let end = prior.source_at + prior.label.len() + (if prior.hard_break { 1u64 } else { 0u64 })
+                if row.source_at < end { return "" }
+                if row.source_at > end { out.push(std.text.repeat(" ", row.source_at - end)) }
+                if prior.hard_break { out.push("\n") }
+            }
+        }
+        let start = if i == lo.row { lo.byte } else { 0u64 }
+        let end = if i == hi.row { hi.byte } else { row.label.len() }
+        out.push(row.label[start..end])
+        previous = i
+    }
+    out
+}
+
+// Resolve after events, using exactly the presented window and text geometry.
+// A fast press, drag, release and copy can all arrive before the first pump.
+priv fn resolve_pick(mut s: State, scene: ui.Scene<Msg>, win: ui.Window, focused: bool) -> bool needs { ui.WindowHost } {
+    if s.pick.origin == 0 { return false }
+    let owner = pick_row_id(s.pick.anchor.row).child("text")
+    if !focused || !pick_available(s) || s.note.focused || s.book.session != s.pick.session || s.book.branch != s.pick.branch ||
+        s.conversation.viewport != s.pick.width || scene.focused() != owner || scene.rect_of(owner).is_none() ||
+        !same_stop(s.conversation.feed, s.pick.origin, s.pick.anchor) {
+        s.pick = ReplyPick {}
+        return true
+    }
+    let changed = s.pick.pending
+    if s.pick.tip.block == 0 {
+        let row = s.pick.anchor.row
+        let .Some(a) = pick_stop(win, scene, s.conversation.feed.rows[row], row, s.pick.anchor.x, true) else {
+            s.pick = ReplyPick {}; return true
+        }
+        s.pick.anchor = a
+        s.pick.tip = a
+    }
+    if s.pick.pending {
+        let .Some(b) = pick_tip(win, scene, s.conversation.feed, s.pick) else { s.pick = ReplyPick {}; return true }
+        s.pick.tip = b
+        s.pick.pending = false
+    }
+    if !same_stop(s.conversation.feed, s.pick.origin, s.pick.tip) ||
+        (!s.pick.drag && s.pick.anchor.row == s.pick.tip.row && s.pick.anchor.byte == s.pick.tip.byte) {
+        s.pick = ReplyPick {}
+        return true
+    }
+    if s.pick.copy {
+        s.pick.copy = false
+        if s.note.clip.is_none() && s.copy.is_empty() { s.copy = picked_reply(s) }
+    }
+    changed
+}
+
+priv fn refresh_pick(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    if s.pick.origin == 0 { return }
+    let .Some(ix) = runner.find_slot(ui.app.MAIN) else { s.pick = ReplyPick {}; return }
+    let focused = runner.window(ui.app.MAIN) is .Some(info) && info.focused && info.w == s.pick.width
+    let slot = runner.take_slot(ix)
+    if move slot is .Some(win) {
+        defer runner.restore_slot(ix, move win)
+        if resolve_pick(mut s, win.session.scene, win.sh, focused) { win.session.invalidate() }
+    }
+}
+
+@derive(Copy)
+priv struct PickBand {
+    left: f32 = 0.0
+    right: f32 = 0.0
+}
+
+priv fn pick_band(p: ReplyPick, index: u64, row: Segment) -> PickBand {
+    if p.origin == 0 || p.tip.block == 0 || row.origin != p.origin || !selectable_text(row) { return PickBand {} }
+    let (a, b) = pick_order(p)
+    if index < a.row || index > b.row { return PickBand {} }
+    PickBand { left: if index == a.row { a.x } else { 0.0 }, right: if index == b.row { b.x } else { p.width } }
+}
+
+priv fn paint_pick(mut v: ui.View<Msg>, t: bloodlineui.Theme, band: PickBand, height: f32, width: f32, start: f32 = 0.0) {
+    let x = std.f32.max(start, band.left)
+    let end = std.f32.min(start + width, band.right)
+    if end <= x { return }
+    let pad = if height != 0.0 { MESSAGE_INSET } else { 0.0f32 }
+    let y = if height == 0.0 { 0.0f32 } else { (height - 20.0) / 2.0 }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: x - start + pad, y, w: end - x, h: 20.0 },
+        fill: bloodlineui.color(t.accent).scale_alpha(if t.dark { 0.42 } else { 0.23 }) })
+}
