@@ -1,0 +1,86 @@
+namespace desktop
+
+@derive(Copy)
+priv enum ConnectionAction { Show, Dismiss, Retry }
+
+priv fn connection_alert(s: State) -> bool { !s.connection.is_empty() && !s.quiet_connection }
+
+// The window may already have accepted text before the disconnect arrived.
+// Finish the composition in its existing buffer, but never activate a command.
+priv fn finishing_input(msg: Msg) -> bool {
+    msg is .Typed { .. } | .Compose { .. } | .Blur | .Release | .CancelMark |
+        .FileAction { action: .Type { .. }, .. } | .FileAction { action: .Mark { .. }, .. } |
+        .FileAction { action: .Blur, .. } | .FileAction { action: .Release, .. } | .FileAction { action: .Cancel, .. }
+}
+
+priv fn probe_connection(s: State) -> bool {
+    !s.connection.is_empty() && (s.retrying || s.save_error)
+}
+
+priv fn connection_action(mut s: State, action: ConnectionAction) {
+    if s.connection.is_empty() { return }
+    match action {
+        .Show => s.quiet_connection = false
+        .Dismiss => {
+            s.quiet_connection = true
+            s.focus_on_open = s.note.focused && s.buffer.is_none()
+        }
+        .Retry => {
+            if s.restarting || s.restart_requested { return }
+            s.retrying = true
+            s.backoff = 0
+            s.due_view = 0
+            s.due_list = 0
+            s.conversation.due_config = 0
+        }
+    }
+}
+
+priv fn problem_button(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.connection.is_empty() || !s.quiet_connection { return }
+    icon_button(mut v, "connection", .AlertTriangle, "服务连接异常", bloodlineui.Theme { text: t.warning, ..t },
+        bloodlineui.Action { kind: .Ghost, height: 32.0 }, .Connection { action: .Show })
+}
+
+priv fn connection_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !connection_alert(s) { return }
+    let restart = s.restart_requested || s.restarting
+    let locked = restart || s.retrying
+    let caption = if restart { "正在重启…" } else if s.retrying { "正在连接…" }
+        else if s.offline { "本机服务已断开" } else { "无法连接本机服务" }
+    let host = v.style(ui.Style { overlay: true, transition: .Snap })
+    let panel = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.58 } else { 0.24 })) })
+    let card = v.style(ui.Style { overlay: true, transition: .Snap, radius: 14.0, border_w: 1.0,
+        bg: .Some(bloodlineui.color(t.panel)), border: .Some(bloodlineui.color(t.border)),
+        shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: 0.18 })
+    v.col("fault-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
+        v.col("fault", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: panel }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .Connection { action: .Dismiss })
+            v.col("card", ui.Box { w: .Fixed { pt: 406.0 }, gap: 14.0, pad: ui.Insets.all(20.0), style: card }) { mut v =>
+                v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    icons.icon(mut v, "warning", .AlertTriangle, 21.0, t.warning)
+                    line(mut v, "title", caption, t.text, 17.0, true)
+                    v.describe_live_polite()
+                }
+                if !locked && !s.offline { body_text(mut v, "detail", short(s.connection, 200), t) }
+                else if !locked && s.save_error { body_text(mut v, "draft", "草稿未保存，请先保留当前内容。", t) }
+                else if !locked && (s.book.outgoing.is_some() || s.book.pending.is_some()) {
+                    body_text(mut v, "waiting", "请求尚未确认，恢复连接后会核对原请求。", t)
+                }
+                v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    bloodlineui.action(mut v, "dismiss", "稍后处理", t, bloodlineui.Action { kind: .Ghost },
+                        Msg.Connection { action: .Dismiss })
+                    v.spacer("gap", .Fill, .Hug)
+                    bloodlineui.action(mut v, "retry", "重新连接", t, bloodlineui.Action {
+                        kind: if s.offline { .Secondary } else { .Primary }, disabled: locked
+                    }, Msg.Connection { action: .Retry })
+                    if s.offline {
+                        bloodlineui.action(mut v, "restart", "重启服务", t, bloodlineui.Action { kind: .Primary, disabled: locked },
+                            Msg.RestartService)
+                    }
+                }
+            }
+        }
+    }
+}

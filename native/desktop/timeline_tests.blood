@@ -125,7 +125,7 @@ test "only an explicit offline restart enters the worker, and the original pendi
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let restart = ui.key("root").child("body").child("error").child("restart")
+    let restart = ui.key("root").child("fault-host").child("fault").child("card").child("actions").child("restart")
     click(mut scene, mut s, restart)
     assert request_restart(mut s, queue) && s.restarting && queue.len() == 1
     act(mut s, .RestartService)
@@ -136,4 +136,44 @@ test "only an explicit offline restart enters the worker, and the original pendi
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(restart).is_none() && s.note.doc.text() == "任务"
+}
+
+test "a service interruption is modal once per incident, preserves input and clears after reconnection" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "草" })
+    let probe = agent.Request { op: "config" }
+    chat_received(mut s, probe, 0, agent.Reply { status: "offline" }, 1)
+    assert connection_alert(s)
+    act(mut s, .Typed { value: "稿" })
+    act(mut s, .Start)
+    act(mut s, .Pick)
+    act(mut s, .Navigate { item: .Attention })
+    assert !s.picking && !s.navigation.attention && s.conversation.plan.is_none()
+    assert draft_for(s.book) == "草稿"
+    let scene = ui.Scene.open<Msg>(1536, 824.0, 600.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let card = ui.key("root").child("fault-host").child("fault").child("card")
+    let popup = box(scene, card)
+    assert aligned(popup.x + popup.w/2.0, 412.0) && aligned(popup.y + popup.h/2.0, 300.0)
+    scene.input(mut s, .Key { key: .Escape })
+    assert !connection_alert(s) && s.quiet_connection
+    chat_received(mut s, probe, 0, agent.Reply { status: "offline" }, 2)
+    assert !connection_alert(s)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let warning = ui.key("root").child("body").child("header").child("connection")
+    assert scene.rect_of(card).is_none()
+    click(mut scene, mut s, warning)
+    assert connection_alert(s)
+    act(mut s, .Connection { action: .Retry })
+    assert s.retrying && chat_request(s, 3) == .Some(probe.clone())
+    chat_received(mut s, probe, 0, agent.Reply { status: "ok" }, 4)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !connection_alert(s) && !s.retrying && s.online && scene.rect_of(warning).is_none() && scene.rect_of(card).is_none()
+    chat_received(mut s, probe, 0, agent.Reply { status: "offline" }, 5)
+    assert connection_alert(s) && s.note.doc.text() == "草稿"
 }

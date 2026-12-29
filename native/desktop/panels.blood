@@ -34,6 +34,8 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             let state = if !s.online { "服务未连接" } else if !s.conversation.config_known { "正在查询" }
                 else if s.conversation.configured { "已配置" } else { "尚未配置" }
             line(mut v, "label", "${agent.MODEL}  ·  $state", t.text, 15.0, true)
+            icon_button(mut v, "theme", if s.book.dark { .Sun } else { .Moon }, if s.book.dark { "浅色" } else { "深色" }, t,
+                bloodlineui.Action { kind: .Ghost, height: 30.0 }, Msg.Theme)
             icon_button(mut v, "refresh", .Refresh, "重新检测", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, Msg.Refresh)
         }
         credentials(s, mut v, t)

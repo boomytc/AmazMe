@@ -67,7 +67,8 @@ class Workbench:
                 self.act("activate")
                 until(lambda: json.loads(self.act("info"))["active"], "AmazMe frontmost", 3)
                 compact = "--width" in args and int(args[args.index("--width") + 1]) < 824
-                self.visible("会话" if compact else "本机已连接")
+                self.visible("会话" if compact else "打开项目")
+                assert self.lab.ctl("status")["status"] == "ok"
                 yield
                 until(lambda: self.info()["active"], "active test window", 3)
                 self.act("close")  # Press the red window button via Accessibility.
@@ -374,7 +375,8 @@ def rejected_directive(bindir):
         ui.book.write_text(json.dumps(book))
         with ui.open():
             until(lambda: not json.loads(ui.book.read_text())["outgoing"], "definitive rejection")
-            ui.visible("本机已连接", "项目已被移动或替换。")
+            ui.visible("项目已被移动或替换。")
+            assert lab.ctl("status")["status"] == "ok"
             assert ui.drafts() == [text] and ui.note() == text
             ui.act("press", "新会话")
             until(lambda: json.loads(ui.book.read_text())["session"] == "", "navigation released")
@@ -507,11 +509,20 @@ def restart(bindir):
                 ui.act("cmd-return")
                 until(lambda: session("show")["view"]["branch"] == "next", "branch selected")
                 lab.crash()
-                ui.visible("重启服务")
+                ui.visible("本机服务已断开", "重启服务", "重新连接", "稍后处理")
+                ui.evidence("service-interruption")
+                ui.act("press", "重新连接")
+                ui.visible("本机服务已断开")
+                ui.act("press", "稍后处理")
+                ui.visible("服务连接异常")
+                assert "重启服务" not in ui.labels()
+                ui.act("press", "服务连接异常")
+                ui.visible("重新连接", "重启服务")
                 assert pid() == service
                 ui.act("press", "重启服务")
                 until(lambda: pid() not in (None, service), "new service generation")
-                ui.visible("本机已连接")
+                until(lambda: "重启服务" not in ui.labels(), "connection dialog closed after recovery")
+                assert lab.ctl("status")["status"] == "ok"
                 current = session("show")
                 assert current["view"]["phase"] == "idle" and not current["run"]
                 assert [m["text"] for m in current["messages"]] == ["交接说明"]
@@ -525,7 +536,8 @@ def restart(bindir):
                                                 capture_output=True).stdout.strip(), "service reaped by desktop")
                 ui.visible("重启服务")
                 ui.act("press", "重启服务")
-                ui.visible("本机已连接")
+                until(lambda: "重启服务" not in ui.labels(), "connection dialog closed after recovery")
+                assert lab.ctl("status")["status"] == "ok"
                 assert pid() not in (None, service, started)
                 assert session("show")["view"]["branch"] == "next"
             print("ok • native handoff, desktop reaped restarted service, reconnected to persisted branch")

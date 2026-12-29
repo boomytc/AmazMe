@@ -1,9 +1,6 @@
 namespace desktop
 
 priv fn search_field(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    bloodlineui.action(mut v, "find-text", "查找正文", t, bloodlineui.Action { full: true, height: 30.0,
-        selected: finding_text(s), disabled: blocked(s) }, lookup(.Open))
-    hint_for(mut v, "查找正文  ⌘⌥F", t)
     v.row("search", ui.Box { align: .Center, gap: 2.0 }) { mut v =>
         v.field("query", "会话或目录", s.conversation.query,
             ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
@@ -17,7 +14,10 @@ priv fn search_field(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 _ => .Pass
             }
         }
-        icon_button(mut v, "dismiss", .Close, "结束", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, chat(.SearchDone))
+        icon_button(mut v, "find-text", .SearchText, "查找正文", t,
+            bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: finding_text(s), disabled: blocked(s) },
+            lookup(.Open), "⌘⌥F")
+        icon_button(mut v, "dismiss", .Close, "结束", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, chat(.SearchDone))
     }
 }
 

@@ -170,45 +170,60 @@ priv fn nav_label(mut v: ui.View<Msg>, name: str, room: f32, font: ui.Font) -> s
     }
 }
 
+priv fn nav_space(width: f32) -> f32 {
+    (if width < BREAKPOINT { width } else { SIDEBAR_WIDTH }) - 2.0 * NAV_PAD
+}
+
+priv fn chat_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
+    let title = visible_name(if c.title.trim().is_empty() { project(c.folder) } else { c.title.trim() })
+    let context = chat_phase(c)
+    if !c.branch.is_empty() && c.branch != "main" { context.push("  ·  ${visible_name(c.branch)}") }
+    if filtering(s) { context.push("  ·  ${visible_name(project_title(c.folder, s.conversation.sessions.view_of()))}") }
+    session_row(s, mut v, t, SidebarRow { id: c.id.clone(), folder: c.folder.clone(), title: move title,
+        subtitle: move context, ink: chat_ink(c, t), pending: needs_attention(c), run: c.run.clone(),
+        phase: c.phase.clone(), member: !c.parent.is_empty() })
+}
+
 priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folder: str) {
     let active = folder == s.book.folder
     let expanded = !folded(s, folder)
-    let name = project_title(folder, s.conversation.sessions.view_of())
-    let space = if v.width() < BREAKPOINT { v.width() } else { SIDEBAR_WIDTH }
-    let group = nav_label(mut v, name, space - 118.0, ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_SEMIBOLD })
+    let name = visible_name(project_title(folder, s.conversation.sessions.view_of()))
+    let font = ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_SEMIBOLD }
+    let room = nav_space(v.width()) - NAV_CONTROL - 2.0 * bloodlineui.SPACE_SM - 16.0 - 6.0
+    let group = nav_label(mut v, name, room - 2.0, font)
     let waiting = for c in s.conversation.sessions { if c.folder == folder && needs_attention(c) { break true } } else { false }
     let current = active && !expanded
-    v.col("project:$folder", ui.Box { gap: bloodlineui.SPACE_XS }) { mut v =>
-        v.row("header", ui.Box { align: .Center }) { mut v =>
+    v.col("project:$folder", ui.Box {}) { mut v =>
+        v.row("header", ui.Box { align: .Center, h: .Fixed { pt: 34.0 } }) { mut v =>
             let ink = if current { t.accent } else { t.text }
             let st = v.style(ui.Style { radius: bloodlineui.CONTROL_RADIUS, focus_for: v.scope_id().child("open"),
                 bg: .Some(bloodlineui.color(if current { t.accent_soft } else { t.page })),
                 hover_bg: .Some(bloodlineui.color(t.raised)), pressed_bg: .Some(bloodlineui.color(t.border)) })
-            v.row("open", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM, min_h: bloodlineui.ROW_HEIGHT,
-                pad: ui.Insets.xy(11.0, 4.0), style: st }) { mut v =>
+            v.row("open", ui.Box { align: .Center, gap: 6.0, h: .Fill,
+                pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0), style: st }) { mut v =>
                 icons.icon(mut v, "type", if waiting && !expanded { .Bell } else if expanded { .FolderOpen } else { .Folder },
-                    17.0, if waiting && !expanded { t.warning } else { ink })
-                line(mut v, "title", group, ink, bloodlineui.BODY_SIZE, true)
+                    16.0, if waiting && !expanded { t.warning } else if active { t.accent } else { t.muted })
+                v.text_box("title", group, .Fill, .Fill, v.style(ui.Style {
+                    font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+                }))
+                v.decorative()
             }
             if !blocked(s) { v.on_click(navigation(.Project { folder: folder.clone() })) }
-            v.describe(ui.SELECTABLE | (if current { ui.SELECTED } else { 0u8 }), name)
-            hint_for(mut v, folder, t, "open")
+            v.describe_label(name)
+            v.describe(ui.SELECTABLE | (if current { ui.SELECTED } else { 0u8 }) |
+                (if blocked(s) { ui.DISABLED } else { 0u8 }), visible_name(folder))
+            let hint = if waiting { "待处理  ·  ${visible_name(folder)}" } else { visible_name(folder) }
+            hint_for(mut v, hint, t, "open")
             let toggle = navigation(.Fold { folder: folder.clone() })
             let label = if expanded { "折叠 $name" } else { "展开 $name" }
             icon_button(mut v, "toggle", if expanded { .ChevronDown } else { .ChevronRight }, label, t,
-                bloodlineui.Action { height: 30.0, kind: .Ghost }, toggle.clone())
-            v.describe(if expanded { ui.EXPANDED } else { 0u8 }, label)
+                bloodlineui.Action { height: NAV_CONTROL, kind: .Ghost }, toggle.clone())
+            v.describe(if expanded { ui.EXPANDED } else { 0u8 }, "")
             v.on_key(if expanded { .Left } else { .Right }, ui.Mods {}, move toggle)
         }
         if expanded {
-            v.col("items", ui.Box { pad: ui.Insets { left: bloodlineui.SPACE_XL } }) { mut v =>
-                for c in s.conversation.sessions {
-                    if c.folder != folder { continue }
-                    let subtitle = if c.branch == "main" { chat_phase(c) } else { "${chat_phase(c)}  ·  ${c.branch}" }
-                    session_row(s, mut v, t, SidebarRow { id: c.id.clone(), folder: c.folder.clone(), title: chat_title(c),
-                        subtitle: move subtitle, ink: chat_ink(c, t), pending: needs_attention(c), run: c.run.clone(),
-                        phase: c.phase.clone(), member: !c.parent.is_empty() })
-                }
+            v.col("items", ui.Box { pad: ui.Insets { left: NAV_INDENT } }) { mut v =>
+                for c in s.conversation.sessions { if c.folder == folder { chat_row(s, mut v, t, c) } }
             }
         }
     }
@@ -216,11 +231,7 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
 
 priv fn project_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if filtering(s) {
-        for c in s.conversation.sessions {
-            let location = project_title(c.folder, s.conversation.sessions.view_of())
-            session_row(s, mut v, t, SidebarRow { id: c.id.clone(), folder: c.folder.clone(), title: chat_title(c),
-                subtitle: "${chat_phase(c)}  ·  $location", ink: chat_ink(c, t), pending: needs_attention(c), run: c.run.clone(), phase: c.phase.clone() })
-        }
+        for c in s.conversation.sessions { chat_row(s, mut v, t, c) }
         return
     }
     let seen: Vec<str> = []

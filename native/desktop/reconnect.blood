@@ -3,6 +3,13 @@ namespace desktop
 /// Only a transport-level disconnection exposes Start. Configuration and
 /// protocol errors must not trigger a second local process.
 priv fn reachability(mut s: State, status: str) {
+    let lost = status == "offline" || status == "version" || (!s.book.chat && status == "error")
+    if !lost || s.connection.is_empty() || s.offline != (status == "offline") { s.quiet_connection = false }
+    if lost {
+        s.hint = HintState {}
+        reset_consent(mut s)
+    }
+    s.retrying = false
     s.offline = status == "offline"
     if !s.offline { s.restart_requested = false }
 }
@@ -20,6 +27,8 @@ priv fn service_started(mut s: State, status: str, message: str, now: u64) {
     s.busy = false
     s.restarting = false
     s.restart_requested = false
+    s.quiet_connection = false
+    s.retrying = false
     s.online = status == "ok"
     if !s.online {
         s.connection = if message.is_empty() { "未能启动本地服务。" } else { message.clone() }

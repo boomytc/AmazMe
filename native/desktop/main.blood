@@ -291,7 +291,7 @@ pub fn main() -> u8 {
             let started = boot.start_tracked(mut pid)
             if started.status != "ok" {
                 std.sys.Stdio.eprintln(started.message)
-                if started.status != "offline" { return 2 }
+                if started.status != "offline" && started.status != "version" { return 2 }
             }
         }
         let .Some(root) = client.profile(opts.snap.is_empty()) else {

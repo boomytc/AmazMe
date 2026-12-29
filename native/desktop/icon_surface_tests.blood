@@ -25,7 +25,7 @@ test "workspace glyphs share centers and hits across both themes at and around t
         assert send.x + send.w <= width - body_padding(width) && send.y + send.h < 520.0
         if width >= BREAKPOINT {
             let nav = ui.key("root").child("nav")
-            hover_control(mut scene, mut s, nav.child("pick"))
+            hover_control(mut scene, mut s, nav.child("top").child("pick"))
             let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
             assert hint_present(s.hint, scene) && s.hint.text.contains("⌘O")
             let row = nav.child("manage")

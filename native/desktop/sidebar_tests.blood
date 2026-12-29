@@ -1,0 +1,100 @@
+namespace desktop
+
+priv fn sidebar_example() -> State {
+    let active = agent.Session { id: "work", folder: "/demo/AmazMe", title: "完善项目选择", phase: "generating" }
+    let s = seeded_chat(active.clone())
+    s.conversation.sessions = [active.clone(),
+        agent.Session { id: "pending", folder: active.folder.clone(), title: "修复多个窗口并发访问时发生的界面错位问题",
+            branch: "ui-restore", phase: "approval", run: "job" },
+        agent.Session { id: "child", folder: active.folder.clone(), title: "审阅变更与回归", phase: "done", parent: "work" },
+        agent.Session { id: "other", folder: "/demo/BloodlineUI", title: "子任务状态", phase: "unknown" }]
+    move s
+}
+
+priv fn sidebar_button(scene: ui.Scene<Msg>, id: ui.Id, label: str) -> bool {
+    let .Some(node) = scene.a11y.node(id) else { return false }
+    let first = node.label_at.to_u64()
+    node.role == .Button && scene.a11y.curr.name_bytes()[first..first + node.label_len.to_u64()] == std.bytes.of_str(label)
+}
+
+test "sidebar shares its title band, keeps native window controls clear and needs no connection row" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = sidebar_example()
+        s.nav = width < BREAKPOINT
+        s.conversation.viewport = width
+        s.book.dark = width == 824.0
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let nav = ui.key("root").child("nav")
+        let top = nav.child("top")
+        let header = box(scene, top)
+        let group = nav.child("chats-0-false").child("project:/demo/AmazMe")
+        let band = box(scene, group.child("header"))
+        assert header.h == HEADER_HEIGHT && header.y == TITLE_INSET
+        assert band.y == header.y + header.h + 6.0 && band.h == 34.0
+        assert scene.rect_of(nav.child("device")).is_none() && scene.rect_of(top.child("brand")).is_none()
+        let ax = scene.a11y.curr.name_bytes()
+        assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("本机已连接")) == ax.len()
+        for k in ["pick", "find", "new"] {
+            let button = box(scene, top.child(k))
+            assert button.x >= 92.0 && button.w == NAV_CONTROL && button.h == NAV_CONTROL
+            assert aligned(button.y + button.h/2.0, header.y + header.h/2.0)
+        }
+        if s.nav { assert box(scene, top.child("back")).x >= 92.0 }
+        assert sidebar_button(scene, top.child("pick"), "打开项目")
+        assert sidebar_button(scene, top.child("find"), "搜索")
+        assert sidebar_button(scene, top.child("new"), "新会话")
+        let manage = nav.child("manage")
+        assert sidebar_button(scene, manage.child("pending"), "待处理") && sidebar_button(scene, manage.child("prefs"), "设置")
+        assert box(scene, manage).h == NAV_CONTROL
+        click(mut scene, mut s, top.child("find"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let search = nav.child("search")
+        assert sidebar_button(scene, search.child("find-text"), "查找正文")
+        let field = box(scene, search.child("query"))
+        let body = box(scene, search.child("find-text"))
+        assert body.x >= field.x + field.w && aligned(body.y + body.h/2.0, field.y + field.h/2.0)
+    }
+}
+
+test "sidebar uses single aligned session rows, full labels and independent hover, focus and activation" {
+    let s = sidebar_example()
+    let sh = ui.FakeShell {}
+    let scene = ui.Scene.open<Msg>(2048, 824.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let group = ui.key("root").child("nav").child("chats-0-false").child("project:/demo/AmazMe")
+    let items = group.child("items")
+    let pending = items.child("pending")
+    let title = s.conversation.sessions[1].title.clone()
+    assert sidebar_button(scene, pending, title)
+    let first = box(scene, items.child("work"))
+    for id in ["work", "pending", "child"] {
+        let item = items.child(id)
+        let row = box(scene, item)
+        let name = box(scene, item.child("title"))
+        assert row.h == NAV_CONTROL && name.h == row.h
+        assert name.x == box(scene, items.child("work").child("title")).x
+        assert aligned(name.y + name.h/2.0, row.y + row.h/2.0)
+    }
+    assert box(scene, pending).y == first.y + first.h
+    assert box(scene, pending.child("title")).w < box(scene, items.child("work").child("title")).w
+    let badge = box(scene, pending.child("phase"))
+    assert badge.x + badge.w <= first.x + first.w && badge.h == first.h
+    hover_control(mut scene, mut s, pending)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.hint.text.contains(title) && s.hint.text.contains("等待确认") && s.hint.text.contains("ui-restore")
+    assert s.book.session == "work" && s.navigation.reminder.is_none()
+    scene.input(mut s, .Focus { id: group.child("header").child("open") })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.hint.keyboard && s.hint.text.contains("/demo/AmazMe")
+    scene.input(mut s, .Focus { id: pending })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.hint.keyboard && s.hint.text.contains(title) && s.book.session == "work"
+    scene.input(mut s, .Key { key: .Enter })
+    assert s.book.session == "pending" && s.navigation.reminder.is_some() && s.conversation.plan.is_none()
+}

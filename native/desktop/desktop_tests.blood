@@ -217,9 +217,12 @@ test "offline, incompatible version, and disk failure keep a pending command out
     received(mut s, create, 0, am.Reply { status: "version", message: "重启服务" }, 1)
     assert !s.online && s.book.pending.is_some() && next_request(s, 2).is_none()
     s.save_error = true
-    assert next_request(s, 4_000_000_000).is_none()
+    let probe = am.Request { op: "status" }
+    assert next_request(s, 4_000_000_000) == .Some(probe.clone())
+    received(mut s, probe, 0, am.Reply { status: "ok" }, 4_000_000_001)
+    assert s.online && s.book.pending.is_some() && next_request(s, 4_000_000_002).is_none()
     s.save_error = false
-    assert next_request(s, 4_000_000_000) == .Some(create.clone())
+    assert next_request(s, 4_000_000_003) == .Some(create.clone())
 }
 
 test "clearing preedit, escape and raw space preserve drafted text and restore typing" {

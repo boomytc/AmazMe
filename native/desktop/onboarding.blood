@@ -1,22 +1,8 @@
 namespace desktop
 
 priv fn project_picker(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let busy = blocked(s)
-    let ink = if busy { t.muted } else { t.text }
-    let style = v.style(ui.Style {
-        bg: .Some(bloodlineui.color(t.raised)), radius: bloodlineui.CONTROL_RADIUS,
-        hover_bg: .Some(bloodlineui.color(if busy { t.raised } else { t.accent_soft })),
-        pressed_bg: .Some(bloodlineui.color(if busy { t.raised } else { t.border })),
-        focus_for: if busy { ui.Id.none() } else { v.scope_id().child("pick") }
-    })
-    v.row("pick", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM, h: .Fixed { pt: bloodlineui.CONTROL_HEIGHT },
-        pad: ui.Insets.xy(11.0, 0.0), style }) { mut v =>
-        icons.icon(mut v, "icon", .FolderPlus, 17.0, ink)
-        line(mut v, "name", "打开项目", ink, bloodlineui.BODY_SIZE, true)
-    }
-    if !busy { v.on_click(Msg.Pick) }
-    v.describe(if busy { ui.DISABLED } else { 0u8 }, "打开项目")
-    hint_for(mut v, "打开项目  ⌘O", t, "pick")
+    icon_button(mut v, "pick", .FolderPlus, "打开项目", t,
+        bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) }, Msg.Pick, "⌘O")
 }
 
 priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {

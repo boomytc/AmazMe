@@ -39,6 +39,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    Connection { action: ConnectionAction }
     Hint { event: HintEvent }
     EditFile { target: FileTarget, version: str }
     FileAction { epoch: u64, action: FileAction }
@@ -86,6 +87,8 @@ priv struct State {
     exceptions: bool = false
     online: bool = false
     offline: bool = false
+    quiet_connection: bool = false
+    retrying: bool = false
     restart_requested: bool = false
     restarting: bool = false
     notice: str = ""
@@ -198,6 +201,7 @@ priv fn queue_start(mut s: State, session: str, create: str, check: str) {
 
 priv fn next_request(s: State, now: u64) -> Option<am.Request> {
     if s.busy || now < s.backoff { return .None }
+    if probe_connection(s) { return .Some(am.Request { op: "status" }) }
     if s.book.pending is .Some(pending) {
         if s.dirty || s.save_error { return .None }
         return .Some(pending.command.clone())
@@ -278,6 +282,7 @@ priv fn received(mut s: State, req: am.Request, revision: u64, move reply: am.Re
     s.online = true
     s.connection = ""
     s.backoff = 0
+    if req.op == "status" { return }
     if !req.id.is_empty() { acknowledge(mut s, req, reply); return }
     if req.op == "list" {
         if req.offset != s.session_offset { return }
@@ -342,6 +347,11 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 }
 
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Connection { action } { connection_action(mut s, action); return }
+    if connection_alert(s) && !finishing_input(msg) {
+        if msg is .RestartService && s.offline && !s.restarting && !s.retrying && !s.online { s.restart_requested = true }
+        return
+    }
     if msg is .Hint { event } { update_hint(mut s.hint, event); return }
     // The UI can deliver a delayed field focus immediately after a pointer
     // move. Only the hint owner can dismiss a different control's hover.
@@ -357,6 +367,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let rev = s.note.doc.rev()
     let planned = s.conversation.plan.is_some()
     match msg {
+        .Connection { .. } => {}
         .Hint { .. } => {}
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)

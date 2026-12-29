@@ -57,17 +57,6 @@ priv fn dot(mut v: ui.View<Msg>, ink: u32) {
     icons.icon(mut v, "dot", .FilledDot, 7.0, ink)
 }
 
-priv fn mark(mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    v.row("brand", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(11.0, 2.0) }) { mut v =>
-        v.row("logo", ui.Box { w: .Fixed { pt: 29.0 }, h: .Fixed { pt: 29.0 }, align: .Center, justify: .Center,
-            style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.text)), radius: 8.0 }) }) { mut v =>
-            icons.icon(mut v, "mark", .Mark, 22.0, t.panel)
-        }
-        v.decorative()
-        bloodlineui.heading(mut v, "product", "AmazMe", t, 18.0)
-    }
-}
-
 priv fn pager(mut v: ui.View<Msg>, offset: u64, more: bool, sessions: bool, t: bloodlineui.Theme, page: u64 = am.PAGE) {
     if offset == 0 && !more { return }
     let back = offset.saturating_sub(page)
@@ -97,6 +86,10 @@ priv fn body_origin(width: f32) -> f32 {
 
 priv fn content_width(width: f32) -> f32 { width - body_origin(width) - body_padding(width) }
 
+priv const NAV_CONTROL: f32 = 32.0
+priv const NAV_PAD: f32 = 10.0
+priv const NAV_INDENT: f32 = 18.0
+
 priv struct SidebarRow {
     id: str, folder: str, title: str, subtitle: str, ink: u32
     pending: bool = false, run: str = "", phase: str = "", member: bool = false
@@ -105,95 +98,114 @@ priv struct SidebarRow {
 priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: SidebarRow) {
     let id = row.id
     let active = id == s.book.session
+    let ink = if active { t.accent } else { t.text }
     let st = v.style(ui.Style {
         bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.page }))
         hover_bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.raised }))
-        pressed_bg: .Some(bloodlineui.color(t.border)), radius: 8.0, focus_for: v.scope_id().child(id)
+        pressed_bg: .Some(bloodlineui.color(t.border)), radius: bloodlineui.CONTROL_RADIUS, focus_for: v.scope_id().child(id)
     })
-    v.col(id, ui.Box { style: st, gap: bloodlineui.SPACE_XS, pad: ui.Insets.xy(bloodlineui.CONTROL_INSET, bloodlineui.SPACE_SM) }) { mut v =>
-        let ink = if active { t.accent } else { t.text }
-        if row.member {
-            v.row("member", ui.Box { align: .Center, gap: bloodlineui.SPACE_XS }) { mut v =>
-                icons.icon(mut v, "member-icon", .User, 14.0, ink)
-                line(mut v, "title", row.title, ink, 14.0, true)
-            }
-        } else { line(mut v, "title", row.title, ink, 14.0, true) }
-        v.row("state", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            dot(mut v, row.ink)
-            line(mut v, "phase", row.subtitle, t.muted, 13.0, false)
+    let badge = if row.pending { match row.phase {
+        "question" => "回答"
+        "paused" => "暂停"
+        "unknown" => "核实"
+        _ => "审批"
+    } } else { "" }
+    let gap = 6.0f32
+    let dot_slot = 14.0f32
+    let font = ui.Font { size_pt: 14.0, face: if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR } }
+    let label_font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+    let badge_width = if badge.is_empty() { 0.0f32 } else { v.measure_text(badge, label_font).ceil() + gap }
+    let indent = if s.book.chat && !filtering(s) { NAV_INDENT } else { 0.0f32 }
+    let room = nav_space(v.width()) - indent - 2.0 * bloodlineui.SPACE_SM - dot_slot - gap - badge_width
+    let title = nav_label(mut v, row.title, room - 2.0, font)
+    v.row(id, ui.Box { style: st, gap, h: .Fixed { pt: NAV_CONTROL }, align: .Center,
+        pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0) }) { mut v =>
+        v.row("state", ui.Box { w: .Fixed { pt: dot_slot }, h: .Fill, justify: .Center, align: .Center }) { mut v =>
+            if row.member { icons.icon(mut v, "member-icon", .User, dot_slot, row.ink) }
+            else { dot(mut v, row.ink) }
+        }
+        v.text_box("title", title, .Fill, .Fill, v.style(ui.Style {
+            color: .Some(bloodlineui.color(ink)), font, text_trim: .Cap
+        }))
+        v.decorative()
+        if !badge.is_empty() {
+            v.text_box("phase", badge, .Hug, .Fill, v.style(ui.Style {
+                color: .Some(bloodlineui.color(t.warning)), font: label_font, text_trim: .Cap
+            }))
+            v.decorative()
         }
     }
     if !blocked(s) {
         if row.pending { v.on_click(navigation(.Pending { session: id.clone(), folder: row.folder.clone(), run: row.run.clone(), phase: row.phase.clone() })) }
         else { v.on_click(Msg.Visit { session: id.clone(), folder: row.folder.clone() }) }
     }
-    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "${row.title}，${row.subtitle}")
+    v.describe_label(row.title)
+    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }) | (if blocked(s) { ui.DISABLED } else { 0u8 }), row.subtitle)
+    hint_for(mut v, "${row.subtitle}  ·  ${row.title}", t, id)
 }
 
 priv fn check_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    v.scroll("list-${s.session_offset}", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+    v.scroll("list-${s.session_offset}", ui.Box { h: .Fill }) { mut v =>
         if s.sessions.is_empty() {
-            v.col("empty", ui.Box { pad: ui.Insets.xy(7.0, 3.0) }) { mut v =>
-                bloodlineui.text(mut v, "message", if s.online { "暂无检查记录" } else { "等待连接本地服务" },
-                    t, bloodlineui.Text { size: 13.0, muted: true, fill: true })
+            v.col("empty", ui.Box { pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
+                bloodlineui.text(mut v, "message", "暂无检查记录", t, bloodlineui.Text { size: 13.0, muted: true, fill: true })
             }
         }
         for row in s.sessions {
-            let title = project(row.folder)
-            let caption = if row.note.is_empty() { "${phase(row)}  ·  ${row.valid + row.issues} 项" }
-                else { "${phase(row)}  ·  ${short(row.note, std.num.min(70u64, line_end(row.note, 0)))}" }
-            session_row(s, mut v, t, SidebarRow { id: row.id.clone(), folder: row.folder.clone(), title: move title, subtitle: move caption, ink: status_ink(row, t) })
+            let name = visible_name(project(row.folder))
+            let title = if row.note.trim().is_empty() { name } else { "$name  ·  ${visible_name(row.note.trim())}" }
+            let caption = "${phase(row)}  ·  ${row.valid + row.issues} 项  ·  ${visible_name(row.folder)}"
+            session_row(s, mut v, t, SidebarRow { id: row.id.clone(), folder: row.folder.clone(), title: move title,
+                subtitle: move caption, ink: status_ink(row, t) })
         }
     }
 }
 
 priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
-    v.col("nav", ui.Box { w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: if v.height() < 640.0 { bloodlineui.SPACE_SM } else { bloodlineui.SPACE_MD },
-        pad: ui.Insets { left: 16.0, right: 16.0, top: TITLE_INSET, bottom: 20.0 }, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)) }) }) { mut v =>
-        v.row("top", ui.Box { align: .Center, min_h: HEADER_HEIGHT }) { mut v =>
-            mark(mut v, t)
-            if compact { icon_button(mut v, "back", .Back, if s.book.chat { "返回对话" } else { "返回检查" }, t, bloodlineui.Action { kind: .Ghost }, Msg.Sidebar) }
-        }
-        project_picker(s, mut v, t)
-        v.row("sessions", ui.Box { align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
-            let list_name = if s.book.chat && s.navigation.attention { "待处理" } else if s.book.chat && s.conversation.archive { "归档会话" } else if s.book.chat { "项目" } else { "最近会话" }
-            line(mut v, "title", list_name, t.muted, 13.0, true)
+    v.col("nav", ui.Box { w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: 6.0,
+        pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: TITLE_INSET, bottom: NAV_PAD },
+        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)) }) }) { mut v =>
+        // Keep the native traffic lights clear even in the full-width compact drawer.
+        v.row("top", ui.Box { align: .Center, gap: bloodlineui.SPACE_XS, h: .Fixed { pt: HEADER_HEIGHT },
+            pad: ui.Insets { left: 92.0 - NAV_PAD } }) { mut v =>
+            if compact {
+                icon_button(mut v, "back", .Back, if s.book.chat { "返回对话" } else { "返回检查" }, t,
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Sidebar)
+            }
+            v.spacer("space", .Fill, .Hug)
+            project_picker(s, mut v, t)
             if s.book.chat {
-                icon_button(mut v, "find", .Search, "搜索", t, bloodlineui.Action { kind: .Ghost, height: 30.0,
-                    selected: s.conversation.searching }, chat(.Search), "⌘F")
+                icon_button(mut v, "find", .Search, "搜索", t,
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: s.conversation.searching }, chat(.Search), "⌘F")
+            } else {
+                icon_button(mut v, "theme", if s.book.dark { .Sun } else { .Moon }, if s.book.dark { "浅色" } else { "深色" }, t,
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Theme)
             }
             if !s.book.folder.is_empty() {
-                icon_button(mut v, "new", .NewChat, "新会话", t, bloodlineui.Action { kind: .Ghost, height: 30.0,
-                    disabled: blocked(s) || s.book.session.is_empty() }, Msg.New, "⌘N")
+                icon_button(mut v, "new", .NewChat, "新会话", t,
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) || s.book.session.is_empty() }, Msg.New, "⌘N")
             }
         }
         if s.book.chat {
             if s.conversation.searching { search_field(s, mut v, t) }
             chat_sessions(s, mut v, t)
-        }
-        else { check_sessions(s, mut v, t) }
+        } else { check_sessions(s, mut v, t) }
         if !s.book.chat || !filtering(s) {
             pager(mut v, s.session_offset, s.session_more, true, t, if s.book.chat { agent.PAGE } else { am.PAGE })
         }
         if s.book.chat {
-            v.row("manage", ui.Box { pad: ui.Insets { left: 4.0 }, gap: bloodlineui.SPACE_XS, align: .Center }) { mut v =>
+            v.row("manage", ui.Box { gap: bloodlineui.SPACE_XS, align: .Center }) { mut v =>
                 let waiting = has_pending(s.conversation.sessions.view_of())
                 icon_button(mut v, "pending", .Bell, "待处理", if waiting { bloodlineui.Theme { text: t.warning, ..t } } else { t },
-                    bloodlineui.Action { kind: .Ghost, selected: s.navigation.attention }, navigation(.Attention), "⌘⇧A")
-                icon_button(mut v, "archive", .Archive, "归档", t, bloodlineui.Action { kind: .Ghost, selected: s.conversation.archive }, chat(.Archive))
-                if !s.conversation.searching {
-                    icon_button(mut v, "lookup", .SearchText, "查找正文", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, lookup(.Open), "⌘⌥F")
-                }
-                v.spacer("space", .Fill, .Hug)
-                icon_button(mut v, "prefs", .Settings, "设置", t, bloodlineui.Action { kind: .Ghost }, chat(.Panel { name: "settings" }), "⌘,")
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: s.navigation.attention }, navigation(.Attention), "⌘⇧A")
+                icon_button(mut v, "archive", .Archive, "归档", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL,
+                    selected: s.conversation.archive }, chat(.Archive))
+                if s.navigation.attention || s.conversation.archive {
+                    line(mut v, "filter", if s.navigation.attention { "待处理" } else { "归档会话" }, t.muted, 13.0, false)
+                } else { v.spacer("space", .Fill, .Hug) }
+                icon_button(mut v, "prefs", .Settings, "设置", t,
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, chat(.Panel { name: "settings" }), "⌘,")
             }
-        }
-        bloodlineui.divider(mut v, "edge", t, false)
-        v.row("device", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
-            dot(mut v, if s.online { t.success } else { t.warning })
-            line(mut v, "status", if s.online { "本机已连接" } else if s.connection.is_empty() { "连接中" } else { "已离线" }, t.muted, 13.0, false)
-            icon_button(mut v, "theme", if s.book.dark { .Sun } else { .Moon }, if s.book.dark { "浅色" } else { "深色" }, t,
-                bloodlineui.Action { kind: .Ghost, height: 30.0 }, Msg.Theme)
         }
     }
 }
@@ -201,6 +213,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
 priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
     v.row("header", ui.Box { align: .Center, h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0 }) { mut v =>
         if compact { icon_button(mut v, "nav", .Sidebar, "会话", t, bloodlineui.Action { kind: .Ghost }, Msg.Sidebar) }
+        problem_button(s, mut v, t)
         if s.book.chat { chat_header(s, mut v, t) }
         else {
             v.col("project", ui.Box { gap: 5.0 }) { mut v =>
@@ -215,17 +228,13 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
             icon_button(mut v, "switch", .Chat, "智能对话", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, Msg.ChangeMode)
         }
     }
-    if !s.connection.is_empty() || !s.notice.is_empty() || s.save_error {
+    if !s.notice.is_empty() || s.save_error {
         let message = if s.save_error { "草稿暂未保存，请检查磁盘空间。" }
-            else if !s.connection.is_empty() { s.connection.clone() } else { s.notice.clone() }
+            else { s.notice.clone() }
         v.row("error", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
             line(mut v, "reason", message, t.warning, 14.0, true)
             v.describe_live_polite()
-            if s.offline && !s.online {
-                let pending = s.restart_requested || s.restarting
-                bloodlineui.action(mut v, "restart", if pending { "正在重启" } else { "重启服务" }, t, bloodlineui.Action { disabled: pending }, Msg.RestartService)
-            }
-            icon_button(mut v, "retry", .Retry, if s.online { "重试" } else { "重新连接" }, t, bloodlineui.Action { kind: .Ghost }, Msg.Refresh)
+            icon_button(mut v, "retry", .Retry, "重试", t, bloodlineui.Action { kind: .Ghost }, Msg.Refresh)
         }
     }
     bloodlineui.divider(mut v, "line", t, false)
@@ -288,7 +297,8 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     let compact = v.width() < BREAKPOINT
     let pad = body_padding(v.width())
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
-        hint_overlay(s.hint, mut v, t)
+        if connection_alert(s) { connection_dialog(s, mut v, t) }
+        else { hint_overlay(s.hint, mut v, t) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
         if !compact || s.nav { side(s, mut v, t, compact) }
         if !compact { bloodlineui.divider(mut v, "edge", t, true) }
@@ -308,7 +318,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
-    if s.buffer.is_some() { return }
+    if s.buffer.is_some() || connection_alert(s) { return }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: 'o' }, cmd, .Pick)
     v.key(.Char { ch: 'n' }, cmd, .New)

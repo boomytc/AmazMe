@@ -94,6 +94,7 @@ priv fn file_page(s: State, b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.T
     v.col("file-edit", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { left: PAGE_PAD, right: PAGE_PAD, top: 36.0, bottom: 20.0 },
         style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
         v.row("header", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 38.0 } }) { mut v =>
+            problem_button(s, mut v, t)
             icon_button(mut v, "back", .Back, "返回预览", t, bloodlineui.Action { kind: .Ghost, height: 32.0, disabled: waiting || b.confirm },
                 file_action(epoch, .Close))
             let columns = std.f32.max(16.0, (v.width() - 350.0) / 10.5).to_u64()
