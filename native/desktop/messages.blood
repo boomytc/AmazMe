@@ -4,7 +4,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if s.busy || now < s.backoff { return .None }
     if probe_connection(s) { return .Some(agent.Request { op: "config" }) }
     if s.book.outgoing is .Some(p) {
-        if s.dirty || s.save_error { return .None }
+        if s.dirty || save_failed(s) { return .None }
         return .Some(p.request.clone())
     }
     if finding_text(s) && s.lookup.pending is .Some(query) { return .Some(query.clone()) }

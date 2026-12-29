@@ -85,7 +85,7 @@ priv fn file_page(s: State, b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.T
     let bytes = file_bytes(b)
     let changed = agent.revision_version(bytes) != b.source.expected
     let stale = s.inspector.preview.version != b.source.expected || k.branch != s.book.branch || k.session != s.book.session
-    let warning = if s.save_error { "未能保存本地草稿" } else if !b.warning.is_empty() { b.warning.clone() }
+    let warning = if save_failed(s) { "未能保存本地草稿" } else if !b.warning.is_empty() { b.warning.clone() }
         else if stale { "文件或分支已变化。请复制草稿后重新核对。" }
         else if !s.online { "已离线，草稿在本机" }
         else if changed && !can_send && !waiting && !b.confirm { "当前会话无法提交修改" }

@@ -34,7 +34,7 @@ priv fn bound_inbox(s: State, c: agent.Session) -> bool {
 }
 
 priv fn inbox_enabled(s: State, c: agent.Session) -> bool {
-    bound_inbox(s, c) && s.online && !blocked(s) && !s.save_error && !composing(s.note) &&
+    bound_inbox(s, c) && s.online && !blocked(s) && !save_failed(s) && !composing(s.note) &&
         !s.conversation.search_focused && !c.archived && !c.readonly && c.phase != "unknown" &&
         c.pause_id.is_empty() && !agent.is_paused(c)
 }

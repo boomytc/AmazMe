@@ -14,7 +14,7 @@ priv fn finishing_input(msg: Msg) -> bool {
 }
 
 priv fn probe_connection(s: State) -> bool {
-    !s.connection.is_empty() && (s.retrying || s.save_error)
+    !s.connection.is_empty() && (s.retrying || save_failed(s))
 }
 
 priv fn connection_action(mut s: State, action: ConnectionAction) {
@@ -67,7 +67,7 @@ priv fn connection_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 }
                 if !locked && !s.startup_error.is_empty() { body_text(mut v, "detail", short(s.startup_error, 200), t) }
                 else if !locked && !s.offline { body_text(mut v, "detail", short(s.connection, 200), t) }
-                if !locked && s.save_error { body_text(mut v, "draft", "草稿未保存，请先保留当前内容。", t) }
+                if !locked && save_failed(s) { body_text(mut v, "draft", "草稿未保存，请先保留当前内容。", t) }
                 else if !locked && (s.book.outgoing.is_some() || s.book.pending.is_some()) {
                     body_text(mut v, "waiting", "请求尚未确认，恢复连接后会核对原请求。", t)
                 }

@@ -1,0 +1,124 @@
+namespace desktop
+
+priv const BOOK_LIMIT: u64 = 16_777_216
+
+@derive(Copy, Eq)
+priv enum SaveIssue { Clear, Full, Write, Unconfirmed }
+
+@derive(Copy)
+priv enum DraftAction { Stay, Retry, Export, SkipSettings }
+
+@derive(Copy)
+priv struct DraftSafety {
+    issue: SaveIssue = .Clear
+    due: u64 = 0
+    closing: bool = false
+    retry: bool = false
+    export: bool = false
+    skip_settings: bool = false
+    failed_export: bool = false
+    wait_until: u64 = 0
+}
+
+priv fn save_failed(s: State) -> bool { s.safety.issue != .Clear }
+
+priv fn save_reason(issue: SaveIssue) -> str {
+    match issue {
+        .Clear => ""
+        .Full => "本机草稿总量超过 16 MiB，请精简未发送的草稿。"
+        .Write => "草稿暂未保存，请检查磁盘空间和目录权限。"
+        .Unconfirmed => "草稿已写入，尚未确认磁盘同步。"
+    }
+}
+
+priv fn waiting_for_receipt(b: Book) -> bool { b.pending.is_some() || b.outgoing.is_some() }
+
+// A directory-sync failure happens after publication. Keep that exact
+// ticket and retry durability. Rolling it back could later submit it twice.
+priv fn write_book(path: str, book: Book, limit: u64 = BOOK_LIMIT) -> SaveIssue needs { std.sys.Fs } {
+    let encoded = std.json.encode(book)
+    if encoded.len() > limit { return .Full }
+    let staged = std.sys.AtomicFile.create(path, 0o600) catch { std.sys.IoError { .. } => return .Write }
+    staged.write_all(std.bytes.of_str(encoded)) catch {
+        std.sys.IoError { .. } => { staged.abort(); return .Write }
+    }
+    if waiting_for_receipt(book) {
+        staged.commit_durable_staged(.Ordered) catch {
+            error => return if error.is_published() { .Unconfirmed } else { .Write }
+        }
+    } else {
+        staged.commit() catch { std.sys.IoError { .. } => return .Write }
+    }
+    .Clear
+}
+
+priv fn save_book(file: str, mut s: State, now: u64, force: bool = false) needs { std.sys.Fs } {
+    if !s.dirty || (!force && now < s.safety.due) { return }
+    s.safety.issue = write_book(file, s.book)
+    s.dirty = save_failed(s)
+    s.safety.due = if s.dirty { now + 1_000_000_000 } else { 0 }
+}
+
+// The candidate owns the provisional change of draft key, session, file
+// revision or recovered text. None becomes visible on a pre-publication
+// failure. In particular, an oversized request cannot lock navigation.
+priv fn publish_request(file: str, mut s: State, move next: State, limit: u64 = BOOK_LIMIT)
+    needs { std.sys.Fs } {
+    if !waiting_for_receipt(next.book) { s = move next; return }
+    let result = write_book(file, next.book, limit)
+    if result == .Write || result == .Full {
+        s.notice = if result == .Full { "请求未提交，请精简未发送的草稿。" }
+            else { "请求未提交，请检查磁盘空间和目录权限。" }
+        return
+    }
+    next.safety.issue = result
+    next.dirty = result != .Clear
+    s = move next
+}
+
+priv fn stage_action(file: str, mut s: State) -> bool needs { std.sys.Random, std.sys.Fs } {
+    if s.conversation.plan.is_none() && !s.start && s.stopping.is_empty() { return false }
+    let plan = std.mem.replace(mut s.conversation.plan, .None)
+    let start = s.start
+    s.start = false
+    let stopping = std.mem.take(mut s.stopping)
+    if save_failed(s) || waiting_for_receipt(s.book) { return true }
+    let next = s.clone()
+    if move plan is .Some(request) {
+        submit_agent(mut next, move request, client.new_id(), client.new_id(), client.new_id())
+    } else if start {
+        let id = if s.book.session.is_empty() { client.new_id() } else { s.book.session.clone() }
+        queue_start(mut next, id, client.new_id(), client.new_id())
+    } else {
+        let id = client.new_id()
+        if id.is_empty() { s.notice = "未能生成停止请求号。"; return true }
+        next.book.pending = .Some(Pending { generation: s.book.generation, command: am.Request {
+            op: "stop", session: s.book.session.clone(), expected: move stopping, id: move id
+        } })
+        next.dirty = true
+    }
+    publish_request(file, mut s, move next)
+    true
+}
+
+// Normal red-button, Cmd+W and Cmd+Q exits share the same save barrier.
+// Let a healthy service acknowledge a just-created two-command send. A
+// disconnected client can exit with a durable outbox and resume on reopen.
+priv fn ready_to_close(mut s: State, asked: bool, now: u64) -> bool {
+    if !asked && s.safety.wait_until == 0 { return false }
+    if s.dirty || save_failed(s) {
+        s.safety.closing = true
+        s.safety.wait_until = 0
+        s.hint = HintState {}
+        s.feedback = .None
+        reset_consent(mut s)
+        return false
+    }
+    s.safety.closing = false
+    s.safety.failed_export = false
+    if s.online && waiting_for_receipt(s.book) {
+        if s.safety.wait_until == 0 { s.safety.wait_until = now + 2_000_000_000 }
+        if now < s.safety.wait_until { return false }
+    }
+    true
+}

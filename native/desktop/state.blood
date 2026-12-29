@@ -40,6 +40,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    Draft { action: DraftAction }
     Connection { action: ConnectionAction }
     Hint { event: HintEvent }
     EditFile { target: FileTarget, version: str }
@@ -96,7 +97,7 @@ priv struct State {
     notice: str = ""
     connection: str = ""
     startup_error: str = ""
-    save_error: bool = false
+    safety: DraftSafety = DraftSafety {}
     dirty: bool = false
     picking: bool = false
     focus_on_open: bool = true
@@ -177,7 +178,7 @@ priv fn running(s: State) -> bool {
 
 priv fn can_start(s: State) -> bool {
     !composing(s.note) && !s.book.folder.is_empty() && (s.book.session.is_empty() || s.view.is_some()) &&
-    !s.start && s.book.pending.is_none() && !running(s) && s.online
+    !s.start && s.book.pending.is_none() && !running(s) && s.online && !save_failed(s)
 }
 
 priv fn queue_start(mut s: State, session: str, create: str, check: str) {
@@ -206,7 +207,7 @@ priv fn next_request(s: State, now: u64) -> Option<am.Request> {
     if s.busy || now < s.backoff { return .None }
     if probe_connection(s) { return .Some(am.Request { op: "status" }) }
     if s.book.pending is .Some(pending) {
-        if s.dirty || s.save_error { return .None }
+        if s.dirty || save_failed(s) { return .None }
         return .Some(pending.command.clone())
     }
     if !s.book.session.is_empty() && s.due_view <= now {
@@ -345,6 +346,8 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 }
 
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Draft { action } { draft_action(mut s, action); return }
+    if s.safety.closing && !finishing_input(msg) { return }
     if msg is .Connection { action } { connection_action(mut s, action); return }
     if connection_alert(s) && !finishing_input(msg) {
         if msg is .RestartService && s.offline && !s.restarting && !s.retrying && !s.online { s.restart_requested = true }
@@ -366,7 +369,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let edit_at = s.note.selected.start()
     let planned = s.conversation.plan.is_some()
     match msg {
-        .Connection { .. } => {}
+        .Draft { .. } | .Connection { .. } => {}
         .Hint { .. } => {}
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
@@ -427,6 +430,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Theme => { s.book.dark = !s.book.dark; s.dirty = true }
         .Sidebar => s.nav = !s.nav
         .Refresh => {
+            if save_failed(s) { s.safety.due = 0; return }
             if s.book.chat && reading_history(s) { latest_chat(mut s) }
             if s.book.chat && filtering(s) { restart_search(mut s) }
             s.conversation.due_config = 0; s.due_list = 0; s.due_view = 0; s.backoff = 0; s.notice = ""; s.dirty = true

@@ -107,7 +107,7 @@ priv fn remember_file(mut s: State) {
 }
 
 priv fn file_request(s: State, b: FileBuffer) -> Option<agent.Request> {
-    if !edit_allowed(s) || s.save_error || composing(b.field) || b.confirm ||
+    if !edit_allowed(s) || save_failed(s) || composing(b.field) || b.confirm ||
         s.inspector.preview.version != b.source.expected || current_file(s) != .Some(b.source.target.clone()) { return .None }
     let k = b.source.target
     let r = agent.Request { op: "revise", session: k.session.clone(), branch: k.branch.clone(), title: k.path.clone(),

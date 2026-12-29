@@ -17,7 +17,7 @@ priv fn confirm_action(mut s: State, action: Feedback, now: u64) {
 }
 
 priv fn expire_feedback(mut s: State, now: u64) -> bool {
-    if s.feedback is .Some(item) && (now >= item.until || connection_alert(s) || s.save_error) {
+    if s.feedback is .Some(item) && (now >= item.until || connection_alert(s) || save_failed(s)) {
         s.feedback = .None
         return true
     }

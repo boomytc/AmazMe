@@ -56,7 +56,7 @@ class Workbench:
             subprocess.run(["/usr/sbin/screencapture", "-x", "-o", "-l", str(window), target], check=True)
 
     @contextmanager
-    def open(self, *args, isolated=False):
+    def open(self, *args, isolated=False, close_action=None):
         env = dict(self.lab.env) if isolated else dict(os.environ, AMAZME_NATIVE_HOME=str(self.lab.home))
         with (self.lab.root / "desktop.log").open("ab") as log:
             self.proc = subprocess.Popen([self.exe, *args], cwd=self.lab.root, env=env,
@@ -72,7 +72,10 @@ class Workbench:
                                                          timeout=12))["status"] == "ok"
                 yield
                 until(lambda: self.info()["active"], "active test window", 3)
-                self.act("close")  # Press the red window button via Accessibility.
+                if close_action:
+                    self.act("press", close_action)
+                else:
+                    self.act("close")  # Press the red window button via Accessibility.
                 assert self.proc.wait(timeout=8) == 0
             finally:
                 terminate(self.proc)
@@ -478,6 +481,53 @@ def composer_menu(bindir):
         print("ok • slash menu, Escape, skill click, template Tab and persisted draft without dispatch")
 
 
+def draft_failure(bindir):
+    """Exercise real atomic-write errors in this lab only. No model dispatch."""
+    with Lab(bindir) as lab:
+        ui = Workbench(lab)
+        before = "初始内容"
+        after = "保存失败也要保留这段文字"
+        with ui.open("--folder", str(lab.folder), "--width", "600", "--height", "520",
+                     isolated=True, close_action="重试并关闭"):
+            until(lambda: ui.info().get("focused", {}).get("description") == "对话输入", "composer focused")
+            ui.act("type", before)
+            until(lambda: ui.drafts() == [before], "first draft saved")
+            owner = ui.book.parent
+            assert owner.resolve() == lab.home / "desktop"
+            owner.chmod(0o500)
+            try:
+                # Browsing would create a session. Reject it before mutating
+                # navigation or posting to the service when staging fails.
+                ui.act("press", "工作区")
+                ui.visible("请求未提交，请检查磁盘空间和目录权限。")
+                assert not lab.ask("agent", flow={"op": "list"})["flow"]["sessions"]
+                assert not json.loads(ui.book.read_text()).get("outgoing")
+                ui.act("select-all")
+                ui.act("type", after)
+                ui.visible("草稿暂未保存，请检查磁盘空间和目录权限。")
+                assert ui.note() == after and ui.drafts() == [before]
+                for action in ["close", "cmd-w", "cmd-q"]:
+                    ui.act(action)
+                    ui.visible("尚未保存，已保留窗口", "继续编辑", "另存并关闭…", "重试并关闭")
+                    assert ui.proc.poll() is None and ui.drafts() == [before]
+                    if action == "cmd-q":
+                        ui.act("press", "重试并关闭")
+                        ui.visible("尚未保存，已保留窗口")
+                        continue
+                    if action == "close":
+                        ui.act("escape")
+                    else:
+                        ui.act("press", "继续编辑")
+                    until(lambda: "重试并关闭" not in ui.labels() and ui.note() == after, "editing resumed")
+            finally:
+                owner.chmod(0o700)
+        assert ui.drafts() == [after]
+        with ui.open(isolated=True):
+            until(lambda: ui.note() == after, "restored draft after explicit successful retry")
+        assert not lab.ask("agent", flow={"op": "list"})["flow"]["sessions"]
+        print("ok • failed staging, red button, Cmd+W and Cmd+Q blocked on disk failure, retry and reopen")
+
+
 def restart(bindir):
     with Lab(bindir) as lab:
         (lab.home / ".amazme-native-v1").touch()
@@ -574,3 +624,4 @@ if __name__ == "__main__":
     attachments(Path(sys.argv[1]))
     authors(Path(sys.argv[1]))
     restart(Path(sys.argv[1]))
+    draft_failure(Path(sys.argv[1]))

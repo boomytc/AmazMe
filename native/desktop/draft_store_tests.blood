@@ -1,0 +1,94 @@
+namespace desktop
+
+test "the durable command and the draft switch owners together or not at all" {
+    provide { std.sys.MemFs } {
+        let s = chat_demo()
+        act(mut s, .Typed { value: "先保留，稍后再发送" })
+        let original = std.json.encode(s.book)
+        let limit = original.len()
+        save_book("/drafts.json", mut s, 1)
+        assert !s.dirty && !save_failed(s)
+        let proposal = s.clone()
+        submit_agent(mut proposal, agent.Request { op: "send", text: s.note.doc.to_str() }, "send", "session", "create")
+        assert proposal.book.outgoing.is_some()
+        publish_request("/drafts.json", mut s, proposal.clone(), limit)
+        assert !blocked(s) && s.book.session.is_empty() && std.json.encode(s.book) == original
+        assert s.note.doc.text() == draft_for(s.book) && s.notice.contains("精简")
+        let .Some(unchanged) = load_book("/drafts.json") else { assert false; return }
+        assert std.json.encode(unchanged) == original
+        publish_request("/missing/drafts.json", mut s, proposal.clone())
+        assert !blocked(s) && s.notice.contains("权限") && std.json.encode(s.book) == original
+        publish_request("/drafts.json", mut s, move proposal)
+        let .Some(book) = load_book("/drafts.json") else { assert false; return }
+        assert book.outgoing is .Some(r) && r.request.id == "create" && r.then_send is .Some(post) && post.id == "send"
+        assert !s.dirty && !save_failed(s) && s.book.session == "session"
+        assert chat_request(s, 0) is .Some(q) && q.id == "create"
+    }
+}
+
+test "closing waits only for local receipts while save errors need an explicit retry" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "保留草稿" })
+    s.safety.issue = .Write
+    assert !can_post(s) && !ready_to_close(mut s, true, 0)
+    assert s.safety.closing && !settings_only(s)
+    draft_action(mut s, .SkipSettings)
+    assert !s.safety.skip_settings
+    act(mut s, .Start)
+    assert s.conversation.plan.is_none()
+    let scene = ui.Scene.open<Msg>(1536, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let card = ui.key("root").child("save-host").child("save").child("card")
+    let actions = card.child("actions")
+    let box1 = box(scene, actions.child("stay"))
+    let box2 = box(scene, actions.child("export"))
+    let box3 = box(scene, actions.child("retry"))
+    let panel = box(scene, card)
+    assert aligned(panel.x + panel.w / 2.0, 300.0) && aligned(panel.y + panel.h / 2.0, 260.0)
+    assert box1.x + box1.w <= box2.x && box2.x + box2.w <= box3.x && box3.x + box3.w < panel.x + panel.w
+    scene.input(mut s, .Key { key: .Escape })
+    assert !s.safety.closing && s.note.doc.text() == "保留草稿"
+    s.safety.issue = .Clear
+    s.dirty = false
+    assert !ready_to_close(mut s, false, 3)
+    let req = agent.Request { op: "send", id: "r", session: "s" }
+    s.book.outgoing = .Some(Outgoing { request: move req, generation: 1 })
+    s.safety.issue = .Unconfirmed
+    assert !ready_to_close(mut s, true, 4)
+    draft_action(mut s, .Export)
+    assert !s.safety.export && chat_request(s, 20).is_none()
+    s.safety.issue = .Clear
+    assert !ready_to_close(mut s, true, 100) && !s.safety.closing
+    assert !ready_to_close(mut s, false, 1_000_000_100)
+    assert ready_to_close(mut s, false, 2_000_000_100)
+    s.online = false
+    assert ready_to_close(mut s, true, 2_000_000_101)
+    let empty = chat_demo()
+    empty.safety.issue = .Write
+    assert !ready_to_close(mut empty, true, 1) && settings_only(empty)
+    draft_action(mut empty, .SkipSettings)
+    assert empty.safety.skip_settings
+}
+
+test "a manual rescue copy has text only, creates a new file and never clobbers an old one" {
+    provide { std.sys.MemFs } {
+        let s = read_buffer("original")
+        let _ = begin_edit(mut s)
+        let .Some(b) = s.buffer else { assert false; return }
+        let epoch = b.epoch
+        act(mut s, Msg.FileAction { epoch, action: .Type { text: "草稿正文" } })
+        assert !settings_only(s) && !s.book.edits.is_empty()
+        s.book.edits[0].sent = "private-ticket"
+        s.book.outgoing = .Some(Outgoing { generation: 1, request: agent.Request { op: "approve", seal: "private-seal" } })
+        assert !export_texts(s.book, "output.json") && !export_texts(s.book, "/not-a-backup")
+        assert export_texts(s.book, "/copy.json")
+        let raw = std.sys.Fs.read("/copy.json")?.to_str()?
+        assert !raw.contains("private-ticket") && !raw.contains("private-seal")
+        assert raw.contains("待会发出的消息") && raw.contains("草稿正文")
+        s.book.edits[0].text = "different"
+        assert !export_texts(s.book, "/copy.json") && std.sys.Fs.read("/copy.json")?.to_str()? == raw
+    }
+}

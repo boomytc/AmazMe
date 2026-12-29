@@ -209,8 +209,8 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
             icon_button(mut v, "switch", .Chat, "智能对话", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) }, Msg.ChangeMode)
         }
     }
-    if !s.notice.is_empty() || s.save_error {
-        let message = if s.save_error { "草稿暂未保存，请检查磁盘空间。" }
+    if !s.notice.is_empty() || save_failed(s) {
+        let message = if save_failed(s) { save_reason(s.safety.issue) }
             else { s.notice.clone() }
         v.row("error", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
             line(mut v, "reason", message, t.warning, 14.0, true)
@@ -279,7 +279,8 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     let compact = v.width() < BREAKPOINT
     let pad = body_padding(v.width())
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
-        if connection_alert(s) { connection_dialog(s, mut v, t) }
+        if s.safety.closing { draft_dialog(s, mut v, t) }
+        else if connection_alert(s) { connection_dialog(s, mut v, t) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t) }
         else { hint_overlay(s.hint, mut v, t) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
@@ -301,7 +302,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
-    if s.buffer.is_some() || connection_alert(s) { return }
+    if s.buffer.is_some() || connection_alert(s) || s.safety.closing { return }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: 'o' }, cmd, .Pick)
     v.key(.Char { ch: 'n' }, cmd, .New)

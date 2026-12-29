@@ -29,7 +29,7 @@ priv fn content_width(width: f32) -> f32 { width - body_origin(width) - body_pad
 
 priv fn body_room(s: State, height: f32) -> f32 {
     let gap = body_gap(height)
-    let error = if s.notice.is_empty() && !s.save_error { 0.0f32 } else { bloodlineui.CONTROL_HEIGHT + gap }
+    let error = if s.notice.is_empty() && !save_failed(s) { 0.0f32 } else { bloodlineui.CONTROL_HEIGHT + gap }
     height - TITLE_INSET - HEADER_HEIGHT - BODY_BOTTOM - 1.0 - 2.0 * gap - error
 }
 
