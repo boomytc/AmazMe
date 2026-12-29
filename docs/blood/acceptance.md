@@ -4,23 +4,23 @@
 
 ## 2026 年 12 月 29 日阶段记录（M0–M15 全路线图落地与端到端闭环收口）
 
-在 M7 基线之上连续完成 M8–M15 全部里程碑，并经 `de5558dc`（多协议工具序列化与核心 `service` 运行时闭环）、`e2c5d26e`（网关实时 `watch` 转发与核心远程主体强制隔离）及 `37d4c95f`（桌面端 M8–M14 交互控件、双 Esc 快捷键与异步 `service` RPC 闭环）收口（29 个 Blood 原生包、11 个 arm64 Mach-O 可执行程序、`conversations.sqlite` schema v13、4 个新增核心包 `providers` / `policy` / `runner` / `gateway`）。下列结果来自本机一次性无中断实测复验，计时仅用于回归对比，不代表跨硬件统一承诺。
+在 M7 基线之上连续完成 M8–M15 全部里程碑，经 `de5558dc` / `e2c5d26e` / `37d4c95f` 端到端闭环，再经复核加固提交 `dc288b6c`（真实 Git 工作区回退恢复、Anthropic/Gemini 并行工具结果合并、OpenAI Responses `output_item.added` 关联、独立 Worktree Swarm 调度与 Cron 位掩码加速）、`35c97b2a`（核心 `service` `readonly`/`approve`/`approve_and_send` 权限矩阵与异步指令审计）及 `a5d5374f`（桌面端真实本地 `gateway` 子进程与 `/admin/*` 控制桥、跨会话控件状态隔离、弹窗 Esc 保护与主题工作室实时生效）完成收口（29 个 Blood 原生包、11 个 arm64 Mach-O 可执行程序、`conversations.sqlite` schema v13、4 个新增核心包 `providers` / `policy` / `runner` / `gateway`）。下列结果来自本机一次性无中断实测复验，计时仅用于回归对比，不代表跨硬件统一承诺。
 
 | 检查 | 结果 |
 | --- | --- |
-| 工具链和静态检查 | Blood 0.0.26，27 项锁定依赖离线核验通过，`./start.sh check --offline` 通过，**lint 0 问题**。工作区 **469 项** Blood 测试全部通过（另含 MCP **8 项**独立测试），0 失败、0 跳过 |
-| M8 多协议工具调用与余额回环 TLS | `providers_test.py`、`transport_test.py` 与 `local_model_test.py` 通过：DeepSeek / OpenAI Responses+Fast+ZDR / Anthropic Messages+缓存 / Google Gemini 四协议均在回环 TLS 上完成真实 `service -> model -> tool -> model` 工具调用闭环，只读余额 API（禁重定向/429 退避/禁任意主机/零凭据泄露）及 180+ 模型目录单测通过 |
+| 工具链和静态检查 | Blood 0.0.26，27 项锁定依赖离线核验通过，`./start.sh check --offline` 通过，**lint 0 问题**。工作区 **470 项** Blood 测试全部通过（另含 MCP **8 项**独立测试），0 失败、0 跳过 |
+| M8 多协议工具调用与余额回环 TLS | `providers_test.py`、`transport_test.py` 与 `local_model_test.py` 通过：DeepSeek / OpenAI Responses（含 `output_item.added` 关联）+Fast+ZDR / Anthropic Messages（含连续 `tool_result` 合并与缓存） / Google Gemini（含连续 `functionResponse` 合并）四协议均在回环 TLS 上完成真实 `service -> model -> tool -> model` 工具调用闭环，只读余额 API（禁重定向/429 退避/禁任意主机/零凭据泄露）及 180+ 模型目录单测通过 |
 | M9 权限策略与 Goal 深化 | `policy_goal_test.py`、`local_model_test.py` 与 `policy` 单测通过：4 级权限矩阵、子任务单调收窄拒绝提权、高危命令/越界/符号链接/预算/过期/撤销、持久化审计、SIGKILL 恢复、Goal 证据校验与 3 次打回暂停、快捷答复（保留草稿、审批绝不静默通过）与文件选择互斥 |
-| M10 检查点 Rewind 与会话引用 | `rewind_test.py`、`local_model_test.py` 与 `command` 单测通过：`service` 在可写轮次自动抓取零污染 Git 临时索引检查点（`refs/amazme-rewind/`，兼容不可读文件且保留用户暂存修改）并自动沉淀按轮文件差异，单轮撤销/2 分钟预览/300 文件/外部冲突/硬链接/ACL 校验、跨会话按需检索权限边界、受控临时目录废纸篓指纹校验通过 |
-| M11 受控持久后台终端 | `runner_test.py` 与 `local_model_test.py` 通过：`service` 常驻托管 `runner` 并在 Agent 工具调用闭环中真实执行 `bg_start`/`bg_read`/`bg_write`/`bg_stop`（受 M9 策略与按会话归属约束，停服整组回收零孤儿），另有 220 KiB 输出洪水有界环形缓冲背压、越界/只读策略拒绝与服务重启持久记录 |
-| M12 动态 Swarm 与多文件整合 | `swarm_test.py`、`local_model_test.py` 与 `agentcore` 单测通过：`service` 调度循环自动派发异构 Swarm 成员子会话（受并发/预算/单调收窄约束）并自动触发强制只读 Reviewer 复核与打回返工（3 次上限自动暂停 + 下游失效传播）、20 条游标分页消息板、迟到旧版本拒绝、多文件冲突检测与父取消级联 |
-| M13 调度/编排/MCP/视图/语音/自动化 | `m13_automation_test.py`、`local_model_test.py` 与单测通过：`service` 主循环自动按 UTC 5 字段 Cron 与一次性计划定时唤醒派发（无计划零轮询，错过策略 `skip`/`catch_up_once` 与持久化防重）、无 JS 有界批量工具编排审批暂停恢复、回环 Streamable HTTP/SSE MCP、BloodlineUI 声明式视图与三轴主题工作室、纯 Blood 中文 ITN 护栏、Mac AX 600ms 焦点守卫/截断树拒点/禁图 OCR/一键接管/4 阶段中断归因 |
-| M14 独立 Blood Web 漫游网关 | `gateway_test.py` 通过：编译产物 `gateway` 默认关闭且拒绝非 `127.0.0.1` 绑定、120 秒一次性配对防重放、只读/可审批分级授权、CSRF/Origin（`*.ts.net`）拦阻、非阻塞 `watch` 连接核心 `service`（Mac/CLI 变更实时唤醒空闲 Web SSE 且服务重启后自动重连）、`wire.Envelope` 传播 `web:<device_id>` 主体由核心 `service` 直接拦截只读越权并记录按设备审计、即时吊销断连、停机零监听端口 |
+| M10 检查点 Rewind 与会话引用 | `rewind_test.py`、`local_model_test.py` 与 `command` 单测通过：`service` 在可写轮次自动抓取零污染 Git 临时索引检查点（`refs/amazme-rewind/`，兼容不可读文件且保留用户暂存修改）并自动沉淀按轮文件差异；真实 `op="rewind"` 经临时索引恢复工作区修改/删除新增文件且保持 `.git/index` 零污染并留存备份树，单轮撤销/2 分钟预览/300 文件/外部冲突/硬链接/ACL 校验、跨会话按需检索权限边界、受控临时目录废纸篓指纹校验通过 |
+| M11 受控持久后台终端 | `runner_test.py` 与 `local_model_test.py` 通过：`service` 常驻托管 `runner` 并在 Agent 工具调用闭环中真实执行 `bg_start`/`bg_read`/`bg_write`/`bg_stop`（受 M9 策略、跨会话 `job_id` 防劫持、按会话归属与匹配超时期限约束，停服整组回收零孤儿），另有 220 KiB 输出洪水有界环形缓冲背压、越界/只读策略拒绝与服务重启持久记录 |
+| M12 动态 Swarm 与多文件整合 | `swarm_test.py`、`local_model_test.py` 与 `agentcore` 单测通过：`service` 调度循环自动派发异构 Swarm 成员子会话（绑定真实独立 Git worktree 目录并按 worktree 收窄 `allowed_roots`，受并发/预算/单调收窄约束）并自动触发强制只读 Reviewer 复核与打回返工（3 次上限自动暂停 + 下游失效传播 + 精确子会话归属取消 + 失败态收敛）、20 条游标分页消息板、迟到旧版本拒绝、多文件冲突检测与父取消级联 |
+| M13 调度/编排/MCP/视图/语音/自动化 | `m13_automation_test.py`、`local_model_test.py` 与单测通过：`service` 主循环自动按 UTC 5 字段位掩码 Cron 与一次性计划定时唤醒派发（无计划零轮询，跨会话定时 ID 防劫持，错过策略 `skip`/`catch_up_once` 与持久化防重）、无 JS 有界批量工具编排审批暂停恢复、回环 Streamable HTTP/SSE MCP、BloodlineUI 声明式视图与可实时切换配色的三轴主题工作室、纯 Blood 中文 ITN 护栏、Mac AX 600ms 焦点守卫/截断树拒点/禁图 OCR/一键接管/4 阶段中断归因 |
+| M14 独立 Blood Web 漫游网关 | `gateway_test.py` 与 `desktop_test.py` 通过：编译产物 `gateway` 默认关闭且拒绝非 `127.0.0.1` 绑定、120 秒一次性配对防重放、只读/可审批分级授权、CSRF/Origin（`*.ts.net`）拦阻、非阻塞 `watch` 连接核心 `service`（Mac/CLI 变更实时唤醒空闲 Web SSE 且服务重启后自动重连）、`wire.Envelope` 传播 `web:<device_id>` 与 `readonly`/`approve`/`approve_and_send` 范围由核心 `service` 直接拦截越权与提权（含 `set_policy`/`schedule_save`/`bg_write`）并记录按设备审计、即时吊销断连、停机零监听端口 |
 | M15 三方综合与全生命周期 | `m15_e2e_test.py` 4/4 场景全部通过（Pi 综合、Pi Durable 综合、Pi Roam+插件综合、安装/备份/回退/卸载零触碰用户项目与 Pi） |
-| 桌面交互控件与前台实窗验收 | `./start.sh test --offline --window` 一次性无中断退出码 0 通过（用时 **7 分 52 秒**），覆盖 `controls_m8_m14_tests.blood` 离屏 `ui.Scene` 交互/RPC 单测及 `desktop_test.py` 前台实窗真实点击（底部栏模型·强度弹窗切模型、上下文/余额环、双 Esc 回退时间线与自治策略切换/撤销均驱动真实 `service` RPC），同时保持中文输入法、草稿写盘保护、弹窗层级、关窗续跑、独立终端、暂停强杀跨端恢复、队列撤回、归档引用与备份恢复全绿 |
-| 离屏绘制（v13 工作台） | `render_load.py`（1120 × 760 @1x，1,680 行 + 120 KiB 预览）：中文、英文、停止反馈 P95 分别为 **3.519、3.563、3.241 毫秒**，峰值 146 个节点 |
-| 本地数据库（v13 schema） | `durable_load.py`：最近 32 条消息查询 P95 为 **0.114 毫秒**，停止确认 P95 为 **6.094 毫秒**。八路 120 KiB 预览中断后两次恢复完整，一致性和外键校验通过 |
-| 本机打包、签名与独立解包实测 | `./start.sh build --offline` 产出 11 个 arm64 二进制、`AmazMe.app`（`26.1229.1`）与 `AmazMe-macOS-arm64.zip`。`codesign --verify --strict --deep`、`shasum -a 256 -c` 与 `bundle_test.py` 全部通过（仅依赖系统库，受限 PATH 启动、两次关窗重连服务 PID 不变、离线恢复通过） |
+| 桌面交互控件与前台实窗验收 | `./start.sh test --offline --window` 一次性无中断退出码 0 通过（用时 **7 分 14 秒**），覆盖 `controls_m8_m14_tests.blood` 离屏 `ui.Scene` 交互/RPC/跨会话隔离单测及 `desktop_test.py` 前台实窗真实点击（底部栏模型·强度弹窗切模型、上下文/余额环、双 Esc 回退时间线、自治策略切换/撤销、以及设置页真实启动 `gateway` 子进程 -> 签发配对码 -> HTTP `/api/pair` 换取凭据 -> 刷新设备 -> 即时吊销 401 -> 关闭网关零监听端口），同时保持中文输入法、草稿写盘保护、弹窗层级、关窗续跑、独立终端、暂停强杀跨端恢复、队列撤回、归档引用与备份恢复全绿 |
+| 离屏绘制（v13 工作台） | `render_load.py`（1120 × 760 @1x，1,680 行 + 120 KiB 预览）：中文、英文、停止反馈 P95 分别为 **2.930、2.992、2.792 毫秒**，峰值 146 个节点 |
+| 本地数据库（v13 schema） | `durable_load.py`：最近 32 条消息查询 P95 为 **0.070 毫秒**，停止确认 P95 为 **5.107 毫秒**。八路 120 KiB 预览中断后两次恢复完整，一致性和外键校验通过 |
+| 本机打包、签名与独立解包实测 | `./start.sh build --offline` 产出 11 个 arm64 二进制、`AmazMe.app`（`26.1230.1`）与 `AmazMe-macOS-arm64.zip`。`codesign --verify --strict --deep`、`shasum -a 256 -c` 与 `bundle_test.py` 全部通过（仅依赖系统库，受限 PATH 启动、两次关窗重连服务 PID 不变、离线恢复通过） |
 
 **明确未覆盖的外部环境边界**：
 - 真实付费模型 `deepseek-flash` 及其他厂商云端 API 实调（本轮无费用授权，严格保持零收费外联）。
