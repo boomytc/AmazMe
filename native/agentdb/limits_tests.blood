@@ -29,7 +29,7 @@ test "a changed request revokes the old grant, a delayed grant requires a new pr
         let d = open("/caps.db")?
         defer close(move d)
         prepare_write(mut d, "s")?
-        let old = permission("s", "approve")
+        let old = permission(mut d, "s", "approve")?
         let approved = request(mut d, old, 7)?
         let .Some(work) = claim(mut d, 1_900_000)? else { assert false; return }
         assert work.kind == "prepare"
@@ -41,9 +41,10 @@ test "a changed request revokes the old grant, a delayed grant requires a new pr
         let wrong = old.clone()
         wrong.id = "again"
         assert request(mut d, wrong, 1_900_014)?.status == "conflict"
+        let renewed = permission(mut d, "s", "approve")?
         let correct = agent.Request { op: "steer", expected: "r", id: "edit", session: "s", text: "No writes" }
         assert request(mut d, correct, 1_900_016)?.status == "ok"
-        wrong.seal = "changed"
+        wrong.seal = renewed.seal.clone()
         assert request(mut d, wrong, 1_900_017)?.status == "conflict"
         let next = take(mut d, "model")?
         assert next.messages[2].role == "tool" && next.messages[3].text == "No writes"

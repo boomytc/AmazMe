@@ -11,7 +11,7 @@ priv fn prepared_operation(mut d: Store, sid: str, operation: str)
     let prep = take(mut d, "prepare")?
     let preview = agent.Result { seal: "file-version-1", preview: "review this command" }
     let _ = complete(mut d, prep, preview, 5)?
-    if request(mut d, permission(sid, "approve"), 6)?.status != "ok" { fail .Corrupt }
+    if decide_pending(mut d, sid, "approve", 6)?.status != "ok" { fail .Corrupt }
     take(mut d, "tool")?
 }
 
@@ -38,13 +38,13 @@ test "unknown shell and external outcomes survive restart, keep the approval and
             }
             let d = open(path, 10)?
             defer close(move d)
-            assert request(mut d, permission("s", "approve"), 11)?.status == "ok"
+            assert decide_pending(mut d, "s", "approve", 11)?.status == "ok"
             assert show_one(mut d, "s")?.phase == "unknown" && claim(mut d, 12)?.is_none()
             assert !complete(mut d, work, agent.Result { text: "late success" }, 13)?
             prepare_write(mut d, "other")?
-            let _ = request(mut d, permission("other", "approve"), 14)?
+            let _ = decide_pending(mut d, "other", "approve", 14)?
             assert claim(mut d, 15)?.is_none()
-            let resolve = permission("s", "resolve")
+            let resolve = permission(mut d, "s", "resolve")?
             resolve.text = "checked the result"
             assert request(mut d, resolve, 16)?.status == "ok"
             let history = request(mut d, agent.Request { session: "s", op: "show" }, 17)?

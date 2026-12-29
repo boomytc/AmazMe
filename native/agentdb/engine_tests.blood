@@ -80,11 +80,12 @@ test "approve only the prepared call once and never permit injected approvals" {
         assert pending.phase == "approval" && pending.pending.is_some()
         let approve = agent.Request { op: "approve", session: "s", id: "approve", expected: "r", call: "a", seal: "wrong" }
         assert request(mut d, approve, 8)?.status == "conflict"
-        approve.seal = "new:abc"
+        let .Some(shown) = pending.pending else { assert false; return }
+        approve.seal = shown.seal.clone()
         let ack = request(mut d, approve, 9)?
         assert ack.status == "ok"
         let job = take(mut d, "tool")?
-        assert job.call is .Some(c) && c.seal == "new:abc"
+        assert job.call is .Some(c) && c.seal == approve.seal && agent.worker_seal(job, c.seal) == .Some("new:abc")
         assert request(mut d, approve, 10)? == ack
         assert claim(mut d, 11)?.is_none()
         let done = agent.Result { text: "saved", seal: digest("saved"), snapshot: .Some(fixture_new()) }

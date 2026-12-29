@@ -13,9 +13,8 @@ priv fn prepared_checkout(mut d: Store) -> agent.Checkout needs { std.sys.Fs } f
     bound.common_id = "1:3"
     let ready = agent.Result { checkout: .Some(bound.clone()), preview: "create", seal: "verified" }
     if !complete(mut d, w, ready, 4)? { fail .Corrupt }
-    let approval = agent.Request {
-        session: "main", op: "approve", id: "approve", expected: "isolate-one", call: "isolate", seal: "verified"
-    }
+    let approval = permission(mut d, "main", "approve")?
+    if approval.call != "isolate" || approval.expected != "isolate-one" { fail .Corrupt }
     if request(mut d, approval, 5)?.status != "ok" { fail .Corrupt }
     move bound
 }
@@ -68,9 +67,9 @@ test "only accepted author work carries the bound checkout and source import wai
         assert send(mut d, link.author, "busy", "please read")?.status == "ok"
         let author = take(mut d, "model")?
         assert author.checkout == .Some(link.clone()) && author.isolation.is_empty()
-        let approve = agent.Request {
-            op: "approve", session: v.id.clone(), id: "allow", expected: proposal.id.clone(), call: "integrate", seal: "verified"
-        }
+        let approve = permission(mut d, v.id, "approve")?
+        assert approve.expected == proposal.id && approve.call == "integrate"
+        approve.id = "allow"
         assert request(mut d, approve, 11)?.status == "ok"
         assert claim(mut d, 12)?.is_none()
         assert show_one(mut d, "main")?.phase == "failed"

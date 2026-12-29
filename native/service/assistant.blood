@@ -128,9 +128,9 @@ priv fn prepare(w: agent.Work, home: str, mut packet: std.bytes.Bytes) -> str
     } else {
         let request = w.clone()
         if request.kind == "tool" && request.call is .Some(c) && !c.seal.is_empty() {
-            let at = std.text.find(c.seal, ":") catch { std.NotFound {} => return "审批标识已失效。" }
+            let .Some(raw) = agent.worker_seal(w, c.seal) else { return "审批标识已失效。" }
             let call = c.clone()
-            call.seal = c.seal[at + 1..c.seal.len()].clone()
+            call.seal = move raw
             request.call = .Some(move call)
         }
         packet.push_str(std.json.encode(request))
@@ -190,10 +190,6 @@ priv fn accept_line(mut job: Attempt, bytes: [u8]) -> bool {
     if job.result.is_some() { return false }
     if job.work.kind != "model" {
         let result = std.json.decode_bytes<agent.Result>(bytes) catch { std.json.Bad { .. } => return false }
-        if job.work.kind == "prepare" && !result.failed && !result.seal.is_empty() {
-            // A second preview of identical bytes must still require a fresh approval.
-            result.seal = "${job.work.attempt}:${result.seal}"
-        }
         job.result = .Some(move result)
         return true
     }

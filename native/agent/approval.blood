@@ -1,0 +1,33 @@
+namespace agent
+
+// The executor checks file contents and command arguments. Approving those
+// bytes also requires the exact preview attempt, even after pause or expiry.
+pub fn approval_seal(w: Work, r: Result) -> str {
+    if w.kind != "prepare" || w.attempt == 0 || r.failed || r.seal.is_empty() || r.seal.len() > 512 { return "" }
+    let seal = "${w.attempt}:${r.seal}"
+    if seal.len() > 512 { return "" }
+    move seal
+}
+
+pub fn worker_seal(w: Work, seal: str) -> Option<str> {
+    if w.kind != "tool" || seal.len() > 512 { return .None }
+    let at = std.text.find(seal, ":") catch { std.NotFound {} => return .None }
+    let attempt = std.num.parse_u64(seal[0..at]) ?? 0
+    if attempt == 0 || attempt >= w.attempt || at + 1 >= seal.len() { return .None }
+    .Some(seal[at + 1..seal.len()].clone())
+}
+
+test "approval binds a distinct preview and returns only its exact worker version" {
+    let receipt = Result { seal: "version:content" }
+    let prepare = Work { kind: "prepare", attempt: 4 }
+    let seal = approval_seal(prepare, receipt)
+    prepare.attempt = 5
+    assert !seal.is_empty() && seal != approval_seal(prepare, receipt)
+    let run = Work { kind: "tool", attempt: 6 }
+    assert worker_seal(run, seal) == .Some(receipt.seal.clone())
+    for bad in ["", "0:version", "6:version", "7:version", "5:", "version:content"] {
+        assert worker_seal(run, bad).is_none()
+    }
+    assert worker_seal(prepare, seal).is_none() && approval_seal(run, receipt).is_empty()
+    assert approval_seal(prepare, Result {}) == ""
+}

@@ -14,10 +14,18 @@ priv fn prepare_write(mut d: Store, id: str) needs { std.sys.Fs } fails { bsqlit
     let _ = complete(mut d, prep, r, 6)?
 }
 
-priv fn permission(sid: str, op: str) -> agent.Request {
+priv fn permission(mut d: Store, sid: str, op: str) -> agent.Request needs { std.sys.Fs } fails { bsqlite.Error } {
+    let v = show_one(mut d, sid)?
+    let .Some(p) = v.pending else { fail .Corrupt }
     agent.Request {
-        session: sid.clone(), op: op.clone(), id: op.clone(), expected: "r", call: "w1", seal: "file-version-1"
+        session: sid.clone(), op: op.clone(), id: op.clone(), expected: v.run.clone(), call: p.id.clone(), seal: p.seal.clone()
     }
+}
+
+priv fn decide_pending(mut d: Store, sid: str, op: str, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let command = permission(mut d, sid, op)?
+    request(mut d, command, now)?
 }
 
 test "external discovery and invocation both require a single-use approval and survive a lost reply" {
@@ -32,7 +40,7 @@ test "external discovery and invocation both require a single-use approval and s
             let prep = take(mut d, "prepare")?
             let _ = complete(mut d, prep, agent.Result { seal: "file-version-1", preview: "server and tool" }, 6)?
             assert claim(mut d, 7)?.is_none()
-            let approval = permission("s", "approve")
+            let approval = permission(mut d, "s", "approve")?
             let ack = request(mut d, approval, 8)?
             let tool = take(mut d, "tool")?
             assert tool.call is .Some(c) && c.name == op && c.seal == approval.seal
@@ -49,7 +57,7 @@ test "lost writer quarantines an overlapping workspace until explicit reconcilia
             let d = open("/test.db")?
             defer close(move d)
             prepare_write(mut d, "A")?
-            let _ = request(mut d, permission("A", "approve"), 7)?
+            let _ = decide_pending(mut d, "A", "approve", 7)?
             let _ = take(mut d, "tool")?
         }
         {
@@ -59,7 +67,7 @@ test "lost writer quarantines an overlapping workspace until explicit reconcilia
             assert claim(mut d, 21)?.is_none()
             assert send(mut d, "A", "new", "more")?.status == "conflict"
             prepare_write(mut d, "B")?
-            assert request(mut d, permission("B", "approve"), 22)?.status == "ok"
+            assert decide_pending(mut d, "B", "approve", 22)?.status == "ok"
             assert claim(mut d, 23)?.is_none()
             start_session(mut d, "C")?
             let _ = send(mut d, "C", "q", "ask")?
@@ -70,7 +78,7 @@ test "lost writer quarantines an overlapping workspace until explicit reconcilia
         let d = open("/test.db", 25)?
         defer close(move d)
         assert claim(mut d, 26)?.is_none()
-        let resolve = permission("A", "resolve")
+        let resolve = permission(mut d, "A", "resolve")?
         assert request(mut d, resolve, 27)?.status == "invalid"
         resolve.text = "Verified no process remains; file absent."
         assert request(mut d, resolve, 28)?.status == "ok"

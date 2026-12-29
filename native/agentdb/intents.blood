@@ -44,8 +44,10 @@ priv fn note_file(mut db: bsqlite.Database, s: agentcore.State, w: agent.Work, r
     if !matches(s, w, data) { return false }
     let c = s.calls[s.cursor]
     if s.next == "prepare" {
+        let seal = agent.approval_seal(w, r)
+        if seal.is_empty() { return false }
         let _ = db.exec_params("INSERT OR REPLACE INTO intents VALUES(?,?,?,?,?,?)",
-            [text(w.session),text(w.run),text(c.name),text(c.id),text(r.seal),text(std.json.encode(data))])?
+            [text(w.session),text(w.run),text(c.name),text(c.id),text(seal),text(std.json.encode(data))])?
         return true
     }
     if r.seal != digest(data.after) || !has_intent(mut db, s)? { return false }

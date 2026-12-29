@@ -8,11 +8,8 @@ priv fn approve_file(mut d: Store, w: agent.Work, data: agent.Snapshot)
     -> agent.Work needs { std.sys.Fs } fails { bsqlite.Error } {
     let plan = agent.Result { seal: "reviewed", preview: "review exact bytes", snapshot: .Some(data.clone()) }
     if !complete(mut d, w, plan, 7)? { fail .Corrupt }
-    let .Some(c) = w.call else { fail .Corrupt }
-    let req = agent.Request {
-        session: w.session.clone(), op: "approve", id: "approval-${w.attempt}"
-        expected: w.run.clone(), call: c.id.clone(), seal: "reviewed"
-    }
+    let req = permission(mut d, w.session, "approve")?
+    req.id = "approval-${w.attempt}"
     if request(mut d, req, 8)?.status != "ok" { fail .Corrupt }
     take(mut d, "tool")?
 }
@@ -49,7 +46,7 @@ test "an old approved write without a private snapshot must be prepared again af
             let d = open("/previous.db")?
             defer close(move d)
             prepare_write(mut d, "s")?
-            assert request(mut d, permission("s", "approve"), 8)?.status == "ok"
+            assert decide_pending(mut d, "s", "approve", 8)?.status == "ok"
             let _ = d.db.exec("DROP TABLE reviews; DROP TABLE artifacts; DROP TABLE plans; DROP TABLE context_marks; DROP TABLE activity; DROP TABLE snapshots; DROP TABLE changes; DROP TABLE intents; PRAGMA user_version=1")?
         }
         let d = open("/previous.db")?
@@ -165,7 +162,7 @@ test "failed receipt matching quarantines a publication without inventing new hi
         let d = open("/mismatch.db")?
         defer close(move d)
         prepare_write(mut d, "s")?
-        let _ = request(mut d, permission("s", "approve"), 10)?
+        let _ = decide_pending(mut d, "s", "approve", 10)?
         let w = take(mut d, "tool")?
         let bad = fixture_new()
         bad.after = "different"
@@ -194,10 +191,8 @@ test "another branch or a newer workspace change cannot be overwritten even if c
         }
         assert complete(mut d, prep, pending, 16)?
         let _ = publish_example(mut d, "newer", change_snapshot("third", "B"))?
-        let .Some(c) = prep.call else { assert false; return }
-        let approval = agent.Request {
-            session: "s", op: "approve", id: "u", expected: prep.run.clone(), call: c.id.clone(), seal: "approved"
-        }
+        let approval = permission(mut d, "s", "approve")?
+        approval.id = "u"
         assert request(mut d, approval, 18)?.status == "ok"
         assert claim(mut d, 19)?.is_none() && show_one(mut d, "s")?.phase == "failed"
         assert changes(mut d)?.changes.len() == 1

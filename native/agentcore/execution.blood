@@ -144,6 +144,7 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
     if !owns(s, w) { return false }
     tick(mut s, now)
     s.interruptions = 0
+    let preview_seal = agent.approval_seal(w, r)
     if s.next == "model" {
         model_answer(mut s, r, mut out)
     } else if s.next == "verify" {
@@ -153,11 +154,11 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
             report_tool(mut s, mut out, "Cancelled before execution: the user changed the request.")
         }
         advance(mut s, mut out, false)
-    } else if s.next == "prepare" && !r.failed && !r.seal.is_empty() && r.seal.len() <= 512 &&
+    } else if s.next == "prepare" && !preview_seal.is_empty() &&
         !r.preview.is_empty() && r.preview.len() <= PREVIEW_BYTES {
         if w.isolation == "isolate" && s.transfer.is_some() { s.transfer = r.checkout.clone() }
         let index = s.cursor
-        s.calls[index].seal = r.seal.clone()
+        s.calls[index].seal = move preview_seal
         s.calls[index].preview = r.preview.clone()
         s.prepared_at = now
         s.view.pending = .Some(s.calls[index].clone())

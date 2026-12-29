@@ -50,7 +50,7 @@ test "approval, interruption, child delivery and late billing keep distinct dura
         let first = activity_page(mut d, "s")?
         let queued = first.timeline[first.timeline.len()-1]
         assert queued.phase == "approval" && queued.tool == "write" && queued.work == "prepare"
-        assert request(mut d, permission("s", "approve"), 9)?.status == "ok"
+        assert decide_pending(mut d, "s", "approve", 9)?.status == "ok"
         let w = take(mut d, "tool")?
         assert interrupt(mut d, w, 12)?
         let page = activity_page(mut d, "s", first.seq)?

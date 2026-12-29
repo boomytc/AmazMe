@@ -19,22 +19,24 @@ priv fn take(mut d: agentdb.Store, kind: str) -> agent.Work needs { std.sys.Fs }
 }
 
 // Synthetic durable records only. No worker ever sees this tool call.
-priv fn prepare(mut d: agentdb.Store, sid: str, approve: bool) needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn prepare(mut d: agentdb.Store, sid: str, approve: bool) -> agent.Request needs { std.sys.Fs } fails { bsqlite.Error } {
     input(mut d, sid)?
     let work = take(mut d, "model")?
     let call = agent.Call { id: "tool", name: "bash", arguments: "{\"command\":\"echo test\"}" }
     assert agentdb.complete(mut d, work, agent.Result { calls: [call], usage_known: true }, 4)?
     let req = take(mut d, "prepare")?
     assert agentdb.complete(mut d, req, agent.Result { seal: "proof", preview: "test-only" }, 5)?
-    if approve {
-        let allow = agent.Request {
-            op: "approve", session: sid.clone(), id: "allow", expected: "run", call: "tool", seal: "proof"
-        }
-        assert agentdb.request(mut d, allow, 6)?.status == "ok"
+    let show = agent.Request { op: "show", session: sid.clone() }
+    let .Some(v) = agentdb.request(mut d, show, 5)?.view else { fail .Corrupt }
+    let .Some(p) = v.pending else { fail .Corrupt }
+    let allow = agent.Request {
+        op: "approve", session: sid.clone(), id: "allow", expected: "run", call: "tool", seal: p.seal.clone()
     }
+    if approve { assert agentdb.request(mut d, allow, 6)?.status == "ok" }
+    move allow
 }
 
-priv fn seed(home: str, project: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, bsqlite.Error } {
+priv fn seed(home: str, project: str) -> agent.Request needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, bsqlite.Error } {
     std.sys.Fs.create_dir_mode(home, 0o700)?
     std.sys.write_text("$home/$MARKER", "")?
     std.sys.Fs.create_dir_mode(project, 0o700)?
@@ -54,11 +56,11 @@ priv fn seed(home: str, project: str) needs { std.sys.Fs, std.os.Libc } fails { 
     assert agentdb.complete(mut d, q, agent.Result { calls: [ask], usage_known: true }, 4)?
     let show = agent.Request { op: "show", session: "question" }
     assert agentdb.request(mut d, show, 5)?.view is .Some(view) && view.phase == "question"
-    prepare(mut d, "approval", false)?
-    prepare(mut d, "writer", true)?
+    let _ = prepare(mut d, "approval", false)?
+    let _ = prepare(mut d, "writer", true)?
     let running = take(mut d, "tool")?
     assert running.session == "writer"
-    prepare(mut d, "permitted", true)?
+    let allowed = prepare(mut d, "permitted", true)?
     input(mut d, "queued")?
     let plan = agent.Request {
         op: "plan", session: "graph", id: "plan1", parallel: 1, budget: 40_000, tasks: [
@@ -67,6 +69,7 @@ priv fn seed(home: str, project: str) needs { std.sys.Fs, std.os.Libc } fails { 
         ]
     }
     assert agentdb.request(mut d, plan, 7)?.status == "ok"
+    move allowed
 }
 
 test "restore stops queued models, approved commands, questions, plans and scans, retaining unknown writers" {
@@ -75,7 +78,7 @@ test "restore stops queued models, approved commands, questions, plans and scans
             let home = "$base/source"
             let saved = "$base/archive"
             let dest = "$base/restored"
-            seed(home, "$base/project")?
+            let stale = seed(home, "$base/project")?
             let record = profile("backup", home, saved, 10)?
             assert record.stats.active >= 7 && record.stats.scans == 1
             let verified = archive("verify", saved, "", 11)?
@@ -100,7 +103,7 @@ test "restore stops queued models, approved commands, questions, plans and scans
             }
             let graph = agentdb.request(mut d, agent.Request { op: "graph", session: "graph", expected: "plan1" }, 18)?
             assert graph.graph is .Some(plan) && plan.phase == "stopped"
-            let stale = agent.Request { session: "permitted", id: "new", op: "approve", expected: "run", call: "tool", seal: "proof" }
+            stale.id = "new"
             assert agentdb.request(mut d, stale, 19)?.status == "conflict"
             let j = journal.open("$dest/$EVENT_DB")?
             defer journal.close(move j)

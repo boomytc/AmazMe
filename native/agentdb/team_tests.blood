@@ -100,7 +100,7 @@ test "manual delegation, denial and a failed child all reach the requester witho
         assert parent.session == "manual" && parent.messages[2].text.contains("provider unavailable")
         assert complete(mut d, parent, answer("cannot complete"), 6)?
         prepare_write(mut d, "denied")?
-        assert request(mut d, permission("denied", "deny"), 9)?.status == "ok"
+        assert decide_pending(mut d, "denied", "deny", 9)?.status == "ok"
         let report = take(mut d, "model")?
         assert report.messages[2].role == "tool" && report.messages[2].text.contains("denied")
         assert complete(mut d, report, answer("no write"), 10)?
