@@ -1,0 +1,31 @@
+namespace service
+
+priv fn worker_state(content: str) -> Phase needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let cmd = std.sys.command("/usr/bin/printf")
+    cmd.args = ["%s", content.clone()]
+    let options = std.sys.SpawnOptions.piped()
+    options.own_group = true
+    let child = std.sys.spawn_io(cmd, options)?
+    let now = std.sys.Clock.now()
+    let job = Attempt {
+        child: move child, sending: std.bytes.Bytes.new(), work: agent.Work { kind: "tool" }, time: now, last: now
+    }
+    defer dispose_step(move job)
+    job.child.close_stdin()
+    for _ in 0..2000 {
+        let stage = transfer(mut job)
+        if !(stage is .Wait) { return stage }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    .Wait
+}
+
+test "an executor must exit successfully with exactly one complete final frame" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        assert worker_state("")? is .Lost
+        assert worker_state("{\"text\":\"truncated\"}")? is .Lost
+        assert worker_state("{\"text\":\"first\"}\n{\"text\":\"duplicate\"}\n")? is .Lost
+        assert worker_state("{\"text\":\"ok\"}\n")? is .Finished
+        assert worker_state("{\"failed\":true,\"uncertain\":true}\n")? is .Finished
+    }
+}

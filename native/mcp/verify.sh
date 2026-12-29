@@ -66,6 +66,12 @@ priv fn exchange(legacy: bool) -> u8 needs { std.sys.Stdio } fails { std.json.Ba
                 }
                 "tools/call" => {
                     if !ready || params.field("name")?.as_str()? != "echo" { return 5 }
+                    let value = params.field("arguments")?.field("text")?.as_str()?
+                    if value == "close" { return 0 }
+                    if value == "reject" {
+                        std.sys.Stdio.write_out("{\"jsonrpc\":\"2.0\",\"id\":3,\"error\":{\"code\":-32602,\"message\":\"refused\"}}\n")?
+                        return 0
+                    }
                     let text = std.json.encode(params.field("arguments")?.field("text")?.as_str()?)
                     "{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":$text}]}"
                 }
@@ -107,6 +113,24 @@ test "private stdio transport negotiates two protocols and rejects tampered appr
         let owner = mcp.Host.parent()
         assert mcp.names(home).len() == 2
         for alias in ["modern", "legacy"] {
+            for mode in ["close", "reject"] {
+                let raw = "{\"server\":\"$alias\",\"name\":\"echo\",\"arguments\":{\"text\":\"$mode\"}}"
+                let call = agent.Call { name:"mcp_call", id:"single", arguments:move raw }
+                let w = agent.Work {
+                    session:"test", run:"test", kind:"prepare", call:.Some(call.clone()),
+                    folder:folder.clone(), root:"${st.dev}:${st.inode}"
+                }
+                let prep = mcp.invoke(w, owner, home)
+                assert !prep.failed
+                w.kind = "tool"
+                let unapproved = mcp.invoke(w, owner, home)
+                assert unapproved.failed && !unapproved.uncertain
+                call.seal = prep.seal.clone()
+                call.preview = prep.preview.clone()
+                w.call = .Some(move call)
+                let result = mcp.invoke(w, owner, home)
+                assert result.failed && result.uncertain == (mode == "close")
+            }
             for name in ["mcp_list", "mcp_call"] {
                 let args = if name == "mcp_list" { "{\"server\":\"$alias\"}" }
                     else { "{\"server\":\"$alias\",\"name\":\"echo\",\"arguments\":{\"text\":\"你好\"}}" }

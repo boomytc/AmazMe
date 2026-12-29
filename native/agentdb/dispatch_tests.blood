@@ -1,0 +1,118 @@
+namespace agentdb
+
+priv fn prepared_operation(mut d: Store, sid: str, operation: str)
+    -> agent.Work needs { std.sys.Fs } fails { bsqlite.Error } {
+    start_session(mut d, sid)?
+    let _ = send(mut d, sid, "r", "run this once")?
+    let w = take(mut d, "model")?
+    let r = tool_request(operation, "w1")
+    r.calls.push(agent.Call { name: "list", id: "later", arguments: "{}" })
+    let _ = complete(mut d, w, r, 4)?
+    let prep = take(mut d, "prepare")?
+    let preview = agent.Result { seal: "file-version-1", preview: "review this command" }
+    let _ = complete(mut d, prep, preview, 5)?
+    if request(mut d, permission(sid, "approve"), 6)?.status != "ok" { fail .Corrupt }
+    take(mut d, "tool")?
+}
+
+test "unknown shell and external outcomes survive restart, keep the approval and fence later work" {
+    provide { std.sys.MemFs } {
+        for mode in ["timeout", "no-frame", "empty", "mcp"] {
+            let path = "/$mode.db"
+            let work = agent.Work {}
+            {
+                let d = open(path)?
+                defer close(move d)
+                work = prepared_operation(mut d, "s", if mode == "mcp" { "mcp_call" } else { "bash" })?
+                if mode == "no-frame" {
+                    assert interrupt(mut d, work, 7)?
+                } else {
+                    let r = if mode == "empty" { agent.Result {} }
+                        else { agent.Result { failed: true, uncertain: true, detail: "partial action" } }
+                    assert complete(mut d, work, r, 7)?
+                }
+                let v = show_one(mut d, "s")?
+                assert v.phase == "unknown" && v.pending == work.call && !active(mut d, work)?
+                let history = request(mut d, agent.Request { session: "s", op: "show" }, 8)?
+                assert history.messages.len() == 2 && claim(mut d, 9)?.is_none()
+            }
+            let d = open(path, 10)?
+            defer close(move d)
+            assert request(mut d, permission("s", "approve"), 11)?.status == "ok"
+            assert show_one(mut d, "s")?.phase == "unknown" && claim(mut d, 12)?.is_none()
+            assert !complete(mut d, work, agent.Result { text: "late success" }, 13)?
+            prepare_write(mut d, "other")?
+            let _ = request(mut d, permission("other", "approve"), 14)?
+            assert claim(mut d, 15)?.is_none()
+            let resolve = permission("s", "resolve")
+            resolve.text = "checked the result"
+            assert request(mut d, resolve, 16)?.status == "ok"
+            let history = request(mut d, agent.Request { session: "s", op: "show" }, 17)?
+            assert history.messages.len() == 4 && history.messages[2].call_id == "w1"
+            assert history.messages[2].text.contains("checked the result")
+            assert history.messages[3].call_id == "later" && history.messages[3].text.contains("cancelled")
+            assert take(mut d, "tool")?.session == "other"
+        }
+    }
+}
+
+test "a known nonzero exit reports tool failure and the next declared call still executes" {
+    provide { std.sys.MemFs } {
+        let d = open("/exit.db")?
+        defer close(move d)
+        let w = prepared_operation(mut d, "s", "bash")?
+        let failed = agent.Result { failed: true, detail: "Exit 7" }
+        assert complete(mut d, w, failed, 10)?
+        let next = take(mut d, "tool")?
+        assert next.call is .Some(c) && c.id == "later"
+        assert complete(mut d, next, agent.Result { text: "checked" }, 11)?
+        let model = take(mut d, "model")?
+        assert model.messages[2].call_id == "w1" && model.messages[2].text.contains("Exit 7")
+        assert model.messages[3].call_id == "later"
+    }
+}
+
+test "a correction queued behind tool results preserves the pair and does not consume a follow-up" {
+    provide { std.sys.MemFs } {
+        let d = open("/ordered.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "inspect")?
+        let w = take(mut d, "model")?
+        let _ = complete(mut d, w, tool_request("list", "c"), 4)?
+        let tool = take(mut d, "tool")?
+        let _ = complete(mut d, tool, agent.Result { text: "evidence" }, 5)?
+        let _ = request(mut d, agent.Request { op: "followup", session: "s", id: "f", expected: "r", text: "later" }, 6)?
+        let _ = request(mut d, agent.Request { op: "steer", session: "s", id: "g", expected: "r", text: "now" }, 7)?
+        let revised = take(mut d, "model")?
+        assert revised.messages.len() == 4 && revised.messages[2].call_id == "c" && revised.messages[3].text == "now"
+        assert show_one(mut d, "s")?.queued == 1
+        let _ = complete(mut d, revised, answer("addressed"), 8)?
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 6 && next.messages[5].text == "later"
+    }
+}
+
+test "steering submitted before a queued model request reaches that request, including after restart" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/steer.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let send = agent.Request { op: "send", session: "s", id: "task", rounds: 1, text: "First instruction" }
+            assert request(mut d, send, 2)?.status == "ok"
+            let fix = agent.Request { op: "steer", id: "fix", session: "s", expected: "task", text: "Correction" }
+            let ack = request(mut d, fix, 3)?
+            assert ack.status == "ok" && request(mut d, fix, 4)? == ack
+        }
+        let d = open("/steer.db", 5)?
+        defer close(move d)
+        let w = take(mut d, "model")?
+        assert w.messages.len() == 2 && w.messages[0].text == "First instruction" && w.messages[1].text == "Correction"
+        assert show_one(mut d, "s")?.queued == 0
+        assert complete(mut d, w, answer("corrected"), 6)?
+        let done = show_one(mut d, "s")?
+        assert done.phase == "done" && done.drafts.is_empty() && done.turn == 1 && done.used == 64
+        assert claim(mut d, 7)?.is_none()
+    }
+}

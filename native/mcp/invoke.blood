@@ -79,15 +79,16 @@ priv fn error(code: Failure) -> agent.Result {
         .Disabled => "该 MCP 服务未在当前实例中配置。"
         .Unsafe => "MCP 文件权限、工程目录或已安装程序不符合安全要求。"
         .Approval => "本次 MCP 操作未获批准，或程序、配置、参数已改变。"
-        .Protocol => "MCP 消息无效或服务提前断开，操作结果未知。"
+        .Protocol => "MCP 消息无效或服务提前断开。"
         .Version => "未能协商兼容的 MCP 版本。"
-        .Timeout => "MCP 超时，操作结果未知。"
+        .Timeout => "MCP 连接超时。"
+        .Uncertain => "MCP 请求已发出，未能确认结果。请核查后继续。"
         .Detached => "服务已断开。"
         .Limit => "MCP 消息或结果超过安全限额。"
         .Server => "MCP 服务返回错误。"
         .Unsupported => "MCP 服务请求了不支持的功能或返回了非文本内容。"
     }
-    agent.Result { failed: true, detail: reason.clone() }
+    agent.Result { failed: true, uncertain: code is .Uncertain, detail: reason.clone() }
 }
 
 /// One approval launches one isolated stdio process for one list or call.

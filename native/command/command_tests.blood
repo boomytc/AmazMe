@@ -120,14 +120,18 @@ test "sandbox limits writes to the grant, denies outside reads and filters priva
 test "sandbox time and merged output limits are hard failures" {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, Cwd } {
         std.test.with_temp_dir("command-limits") { dir =>
-            let slow = run_call(approved(dir, "exec /bin/sleep 5", 1)?)
-            assert slow.failed && slow.detail.contains("超时")
-            let noisy = run_call(approved(dir, "exec /usr/bin/yes >&2")?)
-            assert noisy.failed && noisy.detail.contains("64 KiB")
+            let slow = run_call(approved(dir, "printf written > first; exec /bin/sleep 5", 1)?)
+            assert slow.failed && slow.uncertain && slow.detail.contains("超时")
+            assert std.sys.Fs.read_text("$dir/first")? == "written"
+            let noisy = run_call(approved(dir, "printf written > second; exec /usr/bin/yes >&2")?)
+            assert noisy.failed && noisy.uncertain && noisy.detail.contains("64 KiB")
+            assert std.sys.Fs.read_text("$dir/second")? == "written"
+            let known = run_call(approved(dir, "printf message; exit 7")?)
+            assert known.failed && !known.uncertain && known.detail.contains("Exit 7")
             let binary = run_call(approved(dir, "printf '\\000'")?)
             assert binary.failed
             let closed = run_call(approved(dir, "exec >&- 2>&-; exec /bin/sleep 5", 1)?)
-            assert closed.failed && closed.detail.contains("超时")
+            assert closed.failed && closed.uncertain && closed.detail.contains("超时")
         }?
     }
 }

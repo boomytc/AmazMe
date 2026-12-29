@@ -102,6 +102,7 @@ priv fn event_title(item: agent.Activity) -> str {
         "member-usage" => "核算成员用量"
         "usage" => "补记用量"
         "steer" => "补充指令"
+        "steered" => "已将补充指令纳入请求"
         "followup" => "消息排队"
         "take" => "取回消息"
         "rename" => "修改会话名"

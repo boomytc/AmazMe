@@ -38,6 +38,15 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
             // preimage. Their approval must not authorize a new write.
             agentcore.refresh_preview(mut s)
         }
+        if s.next == "model" && !s.steer.is_empty() {
+            // The correction arrived between queueing and dispatch. Commit
+            // it inside the same transaction that consumes this model slot.
+            let watermark = s.view.seq
+            let inputs = Vec.new<agent.Message>()
+            agentcore.flush_steering(mut s, mut inputs)
+            s.view.updated = now
+            persist(mut db, watermark, s, "steered", inputs)?
+        }
         let messages = if s.next == "model" { context(mut db, mut s)? } else { Vec.new<agent.Message>() }
         let before = s.view.seq
         let reserved = s.view.reserved
@@ -123,6 +132,12 @@ priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u6
     }
     let out = Vec.new<agent.Message>()
     if ongoing {
+        if agentcore.writing(s) && (r.uncertain || (!file_step(s) && !r.failed && r.text.is_empty())) {
+            // A valid JSON frame is not sufficient evidence of completion.
+            // Fence the attempt exactly as on a broken pipe or server loss.
+            lost(mut db, mut s, now)?
+            return true
+        }
         let result = r.clone()
         if !r.failed && file_step(s) && !note_file(mut db, s, w, r, now)? {
             if agentcore.writing(s) {

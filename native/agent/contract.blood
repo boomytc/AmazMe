@@ -134,6 +134,9 @@ pub struct Work {
 
 @derive(std.Json, Eq)
 pub struct Result {
+    /// A dispatched side effect has no reliable final outcome. A complete
+    /// worker frame may still carry an incomplete operation.
+    pub uncertain: bool = false
     pub inspection: Option<Reply> = .None
     pub snapshot: Option<Snapshot> = .None
     pub text: str = ""

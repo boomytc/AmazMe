@@ -16,6 +16,7 @@ priv struct Session {
     total: u64 = 0
     frames: u64 = 0
     pending: u64 = 0
+    issued: bool = false
     late_probe: bool = false
     modern: bool = true
 }
@@ -79,6 +80,7 @@ priv fn rpc(mut child: std.sys.IoChild, mut s: Session, method: str, id: u64, re
 {
     let packet = envelope(method, id, s.modern, req)?
     send(mut child, s, packet)?
+    if id == 3 { s.issued = true }
     s.pending = id
     while incoming(mut child, mut s)? is .Some(line) {
         let doc = object(line)?
@@ -155,6 +157,12 @@ priv fn shutdown(move child: std.sys.IoChild, s: Session) needs { std.sys.Proces
     }
 }
 
+// Keep a definite server refusal separate from losing the response after
+// delivery. Negotiation failures happen before any tool request was sent.
+priv fn outcome(issued: bool, reason: Failure) -> Failure {
+    if issued && !(reason is .Server) { .Uncertain } else { reason }
+}
+
 priv fn run(cmd: std.sys.Command, owner: i32, req: Request) -> str
     needs { Host, std.sys.Clock, std.sys.Process } fails { Failure, std.sys.IoError }
 {
@@ -167,7 +175,9 @@ priv fn run(cmd: std.sys.Command, owner: i32, req: Request) -> str
     let child = std.sys.spawn_io(cmd, options)?
     defer shutdown(move child, state)
     exchange(mut child, mut state, req) catch {
-        std.json.Bad { .. } | Failure.Invalid => fail .Protocol
-        _ => ?
+        std.json.Bad { .. } | Failure.Invalid => fail outcome(state.issued, .Protocol)
+        std.sys.IoError { kind: .TimedOut, .. } => fail outcome(state.issued, .Timeout)
+        std.sys.IoError { .. } => fail outcome(state.issued, .Protocol)
+        cause => fail outcome(state.issued, cause)
     }
 }

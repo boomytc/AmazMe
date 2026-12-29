@@ -9,8 +9,8 @@ pub extern service Cwd {
     fn signal(pid: i32, sig: i32) -> i32 = "kill"
 }
 
-priv fn error(detail: str) -> agent.Result {
-    agent.Result { failed: true, detail: detail.clone() }
+priv fn error(detail: str, uncertain: bool = false) -> agent.Result {
+    agent.Result { failed: true, uncertain, detail: detail.clone() }
 }
 
 priv fn identity(st: std.sys.Stat) -> str { "${st.dev}:${st.inode}" }
@@ -68,9 +68,9 @@ priv fn safe_tree(dir: std.os.DirFd, depth: u64, mut scan: Inspection) -> bool
     true
 }
 
-priv fn process_error(e: std.sys.IoError) -> agent.Result {
-    if e.kind is .TimedOut { return error("命令超时，已停止。操作可能已部分生效，请先检查工程。") }
-    error("受限命令未能完成。请核对系统沙盒、工具和工程状态。")
+priv fn process_error(e: std.sys.IoError, dispatched_shell: bool) -> agent.Result {
+    if e.kind is .TimedOut { return error("命令超时，已停止。请先检查工程。", dispatched_shell) }
+    error("受限命令未能完成。请核对系统沙盒、工具和工程状态。", dispatched_shell)
 }
 
 priv fn execute(cmd: std.sys.Command, root: str, owner: i32, shell: bool, inspect: str = "") -> agent.Result
@@ -83,7 +83,7 @@ priv fn execute(cmd: std.sys.Command, root: str, owner: i32, shell: bool, inspec
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Capture, stderr: if shell { .MergeStdout } else { .Null },
         own_group: false, reset_sigpipe: true
-    }) catch { e => return process_error(e) }
+    }) catch { e => return process_error(e, false) }
     let output = std.bytes.Bytes.new()
     let eof = false
     loop {
@@ -92,17 +92,17 @@ priv fn execute(cmd: std.sys.Command, root: str, owner: i32, shell: bool, inspec
             // Only this one-shot executor's own private group may be signalled.
             let me = std.sys.Process.pid().to_i32()
             if me > 1 && Cwd.group() == me { let _ = Cwd.signal(-me, 9) }
-            return error("服务中断，操作结果未知。")
+            return error("服务中断，操作结果未知。", shell)
         }
         if timer.elapsed_ns() >= cmd.timeout_ns {
             std.sys.IoChild.abort(move child)
-            return error("命令超时，已停止。操作可能已部分生效，请先检查工程。")
+            return error("命令超时，已停止。操作可能已部分生效，请先检查工程。", shell)
         }
         if eof {
             let status = child.wait_within(100_000_000) catch {
                 e => {
                     std.sys.IoChild.abort(move child)
-                    return process_error(e)
+                    return process_error(e, shell)
                 }
             }
             if status.is_some() { break }
@@ -112,18 +112,25 @@ priv fn execute(cmd: std.sys.Command, root: str, owner: i32, shell: bool, inspec
             std.sys.IoError { kind: .TimedOut, .. } => continue
             e => {
                 std.sys.IoChild.abort(move child)
-                return process_error(e)
+                return process_error(e, shell)
             }
         }
         if output.len() > OUTPUT_LIMIT {
             std.sys.IoChild.abort(move child)
-            return error("命令输出超过 64 KiB，已停止。请缩小范围并检查是否有部分更改。")
+            return error("命令输出超过 64 KiB，已停止。请缩小范围并检查是否有部分更改。", shell)
         }
         if n == 0 { eof = true }
     }
-    let status = std.sys.IoChild.wait(move child) catch { e => return process_error(e) }
+    let status = std.sys.IoChild.wait(move child) catch { e => return process_error(e, shell) }
+    // Check termination before decoding stdout. Binary output does not
+    // turn an interrupted write into a confirmed exit.
+    let code = match status {
+        .Code(n) => n
+        .Signal(n) => return error("命令收到信号 $n，结果未确认。", shell)
+        .Unknown => return error("无法确认命令退出状态。", shell)
+    }
     let text = output.to_str() catch { std.Malformed { .. } => return error("命令返回非 UTF-8 数据，请改用文本输出。") }
-    if !inspect.is_empty() && status is .Code(0) {
+    if !inspect.is_empty() && code == 0 {
         let reply = agent.Reply { status: "ok" }
         if inspect == "git_status" {
             for line in text.split("\0") {
@@ -137,12 +144,8 @@ priv fn execute(cmd: std.sys.Command, root: str, owner: i32, shell: bool, inspec
     if text.contains("\0") { return error("命令输出含二进制数据，请改用文本输出。") }
     // Keep the local project path out of ordinary tool responses.
     let result = text.replace(root, ".")
-    match status {
-        .Code(0) => agent.Result { text: if result.is_empty() { "Exit 0 (no output)" } else { result.clone() } }
-        .Code(code) => if shell { error("Exit $code\n$result") } else { error("受限 Git 检查失败（退出码 $code），请检查仓库配置与过滤器。") }
-        .Signal(n) => error("命令收到信号 $n，结果未确认。\n$result")
-        .Unknown => error("无法确认命令退出状态。")
-    }
+    if code == 0 { return agent.Result { text: if result.is_empty() { "Exit 0 (no output)" } else { result.clone() } } }
+    if shell { error("Exit $code\n$result") } else { error("受限 Git 检查失败（退出码 $code），请检查仓库配置与过滤器。") }
 }
 
 priv fn checked(w: agent.Work, c: agent.Call, spec: Spec, owner: i32) -> agent.Result

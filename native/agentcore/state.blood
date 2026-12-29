@@ -135,6 +135,19 @@ priv fn remaining(v: agent.Session) -> u64 {
     v.budget - v.used - v.reserved
 }
 
+/// Flush only corrections here. An ordinary follow-up must wait for the
+/// answer that the user chose to follow.
+pub fn flush_steering(mut s: State, mut out: Vec<agent.Message>) {
+    if s.steer.is_empty() { return }
+    invalidate(mut s)
+    let inputs = std.mem.take(mut s.steer)
+    for text in inputs {
+        s.objective.push("\n$text")
+        emit(mut s, mut out, agent.Message { role: "user", text: text.clone() })
+    }
+    s.view.queued = s.follow.len()
+}
+
 // A steering message joins the next model boundary. Follow-ups wait for a
 // final answer. This preserves the contiguous tool_call/tool_result groups.
 priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
@@ -175,13 +188,9 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
         return
     }
     let place_follow = final || !s.view.goal.is_empty()
-    if !s.steer.is_empty() || (place_follow && !s.follow.is_empty()) { invalidate(mut s) }
-    let inputs = std.mem.take(mut s.steer)
-    for text in inputs {
-        s.objective.push("\n$text")
-        emit(mut s, mut out, agent.Message { role: "user", text: text.clone() })
-    }
+    flush_steering(mut s, mut out)
     if place_follow {
+        if !s.follow.is_empty() { invalidate(mut s) }
         let follow = std.mem.take(mut s.follow)
         for text in follow {
             s.objective.push("\n$text")
@@ -230,6 +239,7 @@ priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
 }
 
 priv fn uncertain(mut s: State) {
+    invalidate(mut s)
     s.view.phase = "unknown"
     s.view.detail = "写入或命令中断，结果尚未确认。请检查工作区及残留进程。"
     s.view.pending = .Some(s.calls[s.cursor].clone())

@@ -5,7 +5,7 @@ priv const BINARY_MAX: u64 = 134217728
 
 @derive(Copy)
 priv enum Failure {
-    Invalid, Disabled, Unsafe, Approval, Protocol, Version, Timeout, Detached, Limit, Server, Unsupported
+    Invalid, Disabled, Unsafe, Approval, Protocol, Version, Timeout, Detached, Limit, Server, Unsupported, Uncertain
 }
 
 priv struct Server {
