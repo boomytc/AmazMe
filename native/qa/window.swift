@@ -96,14 +96,20 @@ private let (app, windowID) = waitForWindow()
 private let ax = AXUIElementCreateApplication(pid)
 AXUIElementSetMessagingTimeout(ax, 0.5)
 
-private func active() -> Bool {
-    !app.isTerminated && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid &&
-        app.isActive && (attribute(ax, kAXFrontmostAttribute) as? Bool != false)
+private func focusIssue() -> String? {
+    if app.isTerminated { return "target exited" }
+    if NSWorkspace.shared.frontmostApplication?.processIdentifier != pid { return "target is not frontmost" }
+    if !app.isActive { return "target is inactive" }
+    if attribute(ax, kAXFrontmostAttribute) as? Bool == false { return "target AX focus lost" }
+    return nil
 }
+
+private func active() -> Bool { focusIssue() == nil }
 
 private func requireFocus() {
     verifyIdentity()
-    guard active(), number() == windowID else { stop("lost focus or window changed") }
+    if let reason = focusIssue() { stop("\(action): \(reason)") }
+    guard number() == windowID else { stop("\(action): target window changed") }
 }
 
 private func info() {
