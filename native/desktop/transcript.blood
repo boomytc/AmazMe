@@ -3,6 +3,8 @@ namespace desktop
 /// Each row has a known height. Scrolling realizes only the visible window,
 /// while copy actions retain the original, unwrapped message or code.
 priv struct Segment {
+    message: Option<MessageActions> = .None
+    bubble: Option<Bubble> = .None
     glyph: icons.Symbol = .Code
     peer: str = ""
     cells: Vec<CellRun> = []
@@ -52,12 +54,13 @@ priv fn prose_columns(text: str, start: u64, room: f32) -> u64 {
     std.num.max(1u64, columns)
 }
 
-priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str) {
+priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, actions: bool = false) {
     if value.is_empty() { return }
     let code = kind == "code"
     let title = kind == "heading"
     let height = if code { 20.0f32 } else if title { 28.0f32 } else { 23.0f32 }
     let room = width - 2.0 * MESSAGE_INSET - 2.0
+    let first = actions
     let start = 0u64
     while start < value.len() {
         let end = line_end(value, start)
@@ -73,10 +76,12 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str) {
                 at = if split.next <= at { text.len() } else { split.next }
                 text[from..at].clone()
             } else {
-                let limit = prose_columns(text, at, if title { room / 1.20 } else { room })
+                let available = if first { room - MESSAGE_ACTIONS } else { room }
+                let limit = prose_columns(text, at, if title { available / 1.20 } else { available })
                 reading_line(text, limit, mut at)
             }
-            segment(mut feed, Segment { kind: kind.clone(), label: move label, height })
+            segment(mut feed, Segment { kind: kind.clone(), label: move label, height: if first { 28.0 } else { height } })
+            first = false
             if at >= text.len() { break }
         }
         start = end + 1
@@ -89,16 +94,16 @@ priv fn code_rows(mut feed: Transcript, text: str, name: str, width: f32) {
     gap(mut feed, 6.0)
 }
 
-priv fn append_markdown(mut feed: Transcript, doc: Document, width: f32, live: bool = false) {
+priv fn append_markdown(mut feed: Transcript, doc: Document, width: f32, live: bool = false, actions: bool = false) {
     for i in 0..doc.parts.len() {
         let part = doc.parts[i]
         if i > 0 { gap(mut feed, if part.list_id != 0 && doc.parts[i-1].list_id != 0 { 3.0 } else { 6.0 }) }
         if part.table is .Some(table) { table_rows(mut feed, part, table, doc, i, width, live) }
-        else if part.list_id > 0 { list_rows(mut feed, doc, i, width) }
+        else if part.list_id > 0 { list_rows(mut feed, doc, i, width, actions && i == 0) }
         else if part.code { code_rows(mut feed, part.body, part.language, width) }
         else {
             let kind = if part.heading { "heading" } else if part.muted { "quote" } else { "body" }
-            plain_rows(mut feed, part.body, width, kind)
+            plain_rows(mut feed, part.body, width, kind, actions && i == 0)
         }
     }
 }
@@ -164,14 +169,17 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         if m.role == "tool" {
             standalone_result(mut feed, chat, m, available)
         } else {
-            let user = m.role == "user"
-            let who = if user { "你" } else if m.role == "assistant" { "AmazMe" } else if m.role == "interrupted" { "未完成的回复" }
-                else if m.role == "guidance" { "复核意见" } else { "上下文" }
             if !m.text.is_empty() {
-                segment(mut feed, Segment { kind: if user { "user" } else { "author" }, seq: if m.calls.is_empty() { m.seq } else { 0 },
-                    label: who.clone(), raw: m.text.clone(), height: 34.0 })
-                if m.role == "assistant" && i < chat.documents.len() { append_markdown(mut feed, chat.documents[i], available) }
-                else { plain_rows(mut feed, m.text, available, if user { "request" } else { "body" }) }
+                if m.role == "user" { request_segment(mut feed, m, available, chat.expanded) }
+                else if m.role == "assistant" && i < chat.documents.len() {
+                    assistant_segments(mut feed, chat.documents[i], m, available)
+                } else {
+                    let who = if m.role == "interrupted" { "未完成的回复" }
+                        else if m.role == "guidance" { "复核意见" } else { "上下文" }
+                    segment(mut feed, Segment { kind: "author", seq: if m.calls.is_empty() { m.seq } else { 0 },
+                        label: who, raw: m.text.clone(), height: 30.0 })
+                    plain_rows(mut feed, m.text, available, "body")
+                }
                 gap(mut feed, 8.0)
             }
             let current = !reading_history(s) && !m.run.is_empty() && m.role == "assistant" &&
@@ -205,7 +213,6 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         }
         if !c.context_note.is_empty() { plain_rows(mut feed, c.context_note, available, "warning"); gap(mut feed, 6.0) }
         if !chat.preview.source.is_empty() && agent.active(c) && !agent.is_paused(c) {
-            segment(mut feed, Segment { kind: "author", label: "AmazMe   ·   正在回复", height: 34.0 })
             append_markdown(mut feed, chat.preview, available, true)
         }
         if !c.detail.is_empty() && (c.phase == "failed" || c.phase == "limited" || c.phase == "unknown" || c.phase == "interrupted" || c.phase == "stopped") {
@@ -217,20 +224,20 @@ priv fn rebuild_feed(mut s: State, width: f32) {
     s.conversation.viewport = width
 }
 
-priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32) {
+priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32, hint: HintState = HintState {}) {
     let key = "row:$index"
+    if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, branchable, offset, hint); return }
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
     if row.kind == "tool" { tool_row(mut v, key, row, t, expanded == row.key, offset); return }
     if !row.cells.is_empty() { render_cells(mut v, key, row, t); return }
-    if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t); return }
-    if row.kind == "grid-title" || row.kind == "grid-raw" { render_table_bar(mut v, key, row, t); return }
+    if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t, branchable, hint); return }
+    if row.kind == "grid-title" || row.kind == "grid-raw" { render_table_bar(mut v, key, row, t, branchable, hint); return }
     let code = row.kind == "code" || row.kind == "source" || row.kind == "payload"
-    let user = row.kind == "request" || row.kind == "user"
-    let background = if user { t.accent_soft } else if code { t.page } else { t.panel }
+    let background = if code { t.page } else { t.panel }
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 6.0, align: .Center,
         pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style: v.style(ui.Style { bg: .Some(bloodlineui.color(background)) }) }) { mut v =>
-        if row.kind == "author" || row.kind == "user" || row.kind == "source" {
-            line(mut v, "role", row.label, if user { t.accent } else if code { t.muted } else { t.text }, 14.0, true)
+        if row.kind == "author" || row.kind == "source" {
+            line(mut v, "role", row.label, if code { t.muted } else { t.text }, 14.0, true)
             if branchable && row.seq > 0 {
                 icon_button(mut v, "fork", .Fork, "从这里分支", t, bloodlineui.Action { kind: .Ghost, height: 28.0 },
                     chat(.Intent { name: "fork", at: row.seq }))
@@ -256,7 +263,9 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
                 face: if code { ui.FACE_MONO } else if row.kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
             v.text_box("text", row.label, .Fill, .Hug, v.style(ui.Style { font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
         }
+        message_actions(mut v, row, t, branchable, hint, v.scope_id())
     }
+    listen_message(mut v, row)
 }
 
 /// Reserve only visible controls. The virtual list and actual viewport must agree.
@@ -331,7 +340,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
         for i in at.first..at.end {
             let row = feed.rows[i]
             if row.kind == "steps" { progress_block(s, mut v, t, row, i) }
-            else { render_row(mut v, t, row, i, state.expanded, fork, offset) }
+            else { render_row(mut v, t, row, i, state.expanded, fork, offset, s.hint) }
         }
     }
     v.on_input { move ev =>

@@ -159,7 +159,7 @@ priv fn table_rows(mut feed: Transcript, part: Part, table: MarkdownGrid, doc: D
     }
 }
 
-priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32) {
+priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32, actions: bool = false) {
     let part = doc.parts[i]
     let index = part.list_id - 1
     let group = doc.lists[index]
@@ -172,13 +172,14 @@ priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32) {
     loop {
         let first = at == 0
         let copy = group.ordered && i == group.first && first
-        let available = width - 2.0 * MESSAGE_INSET - gutter - 10.0 - (if copy { 34.0f32 } else { 0.0f32 })
+        let needed = if first && actions { MESSAGE_ACTIONS } else { 0.0f32 }
+        let available = width - needed - 2.0 * MESSAGE_INSET - gutter - 10.0 - (if copy { 34.0f32 } else { 0.0f32 })
         let columns = std.f32.max(2.0, available/unit).to_u64()
         let text = reading_line(value, columns, mut at)
         segment(mut feed, Segment {
             kind: if part.muted { "list-quote" } else { "list" },
             label: move text, raw: if first { part.marker.clone() } else { "" },
-            key: if copy { doc.token.clone() } else { "" }, seq: index, gutter, height: if copy { 28.0 } else { 23.0 }
+            key: if copy { doc.token.clone() } else { "" }, seq: index, gutter, height: if copy || (first && actions) { 28.0 } else { 23.0 }
         })
         if at >= value.len() { break }
     }
@@ -200,7 +201,7 @@ priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui
     }
 }
 
-priv fn render_table_bar(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
+priv fn render_table_bar(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, branchable: bool, hint: HintState) {
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: 4.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
     }) { mut v =>
@@ -214,10 +215,12 @@ priv fn render_table_bar(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodli
         icon_button(mut v, "copy", .Copy, "复制表格", t, action,
             chat(.CopyTool { key: "md:table:${row.seq}:${row.key}" }))
         v.describe_click_label("复制表格 Markdown 原文")
+        message_actions(mut v, row, t, branchable, hint, v.scope_id())
     }
+    listen_message(mut v, row)
 }
 
-priv fn render_marker(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
+priv fn render_marker(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, branchable: bool, hint: HintState) {
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: 6.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
     }) { mut v =>
@@ -230,8 +233,8 @@ priv fn render_marker(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineu
                     bloodlineui.text(mut v, "number", row.raw[0..row.raw.len()-4], t,
                         bloodlineui.Text { size: 14.0, strong: true, ink: .Some(t.accent) })
                 }
-                let icon: icons.Symbol = if !task { .FilledDot } else if tick { .CheckCircle } else { .Square }
-                icons.icon(mut v, "status", icon, if task { 15.0 } else { 5.0 }, if tick { t.success } else { t.accent })
+                let icon: icons.Symbol = if !task { .FilledDot } else if tick { .CheckCircle } else { .Circle }
+                icons.icon(mut v, "status", icon, if task { 17.0 } else { 5.0 }, if task { t.muted } else { t.accent })
             }
             if task { v.describe(0, if tick { "已完成" } else { "未完成" }) } else { v.decorative() }
         } else {
@@ -240,11 +243,13 @@ priv fn render_marker(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineu
                 text_trim: .Cap, color: .Some(bloodlineui.color(t.accent))
             }))
         }
-        line(mut v, "text", row.label, if row.kind == "list-quote" { t.muted } else { t.text }, 14.0, false)
+        line(mut v, "text", row.label, if tick || row.kind == "list-quote" { t.muted } else { t.text }, 14.0, false)
         if !row.key.is_empty() {
             icon_button(mut v, "copy", .Copy, "复制列表", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
                 chat(.CopyTool { key: "md:list:${row.seq}:${row.key}" }))
             v.describe_click_label("复制有序列表 Markdown 原文")
         }
+        message_actions(mut v, row, t, branchable, hint, v.scope_id())
     }
+    listen_message(mut v, row)
 }

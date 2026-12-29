@@ -1,0 +1,88 @@
+namespace desktop
+
+priv fn bubble_chat(width: f32, message: str) -> State {
+    let s = chat_demo()
+    s.book.session = "chat"
+    s.conversation.viewport = width
+    let c = agent.Session { id: "chat", folder: "/demo", title: "检查对话", phase: "done", seq: 12 }
+    install_chat(mut s, agent.Reply { view: .Some(move c), messages: [
+        agent.Message { seq: 11, role: "user", text: message.clone() },
+        agent.Message { seq: 12, role: "assistant", text: "回复正文" }
+    ] })
+    move s
+}
+
+test "messages align with composer insets, actions follow pointer and keyboard without shifting text" {
+    for width in [600.0f32, 824.0f32, 1180.0f32] {
+        let text = "核对修改\n再运行检查"
+        let s = bubble_chat(width, text)
+        let scene = ui.Scene.open<Msg>(1536, width, 600.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let body = ui.key("root").child("body")
+        let list = body.child("dialogue")
+        let input = box(scene, body.child("composer"))
+        let request = list.child("row:0")
+        let bubble = request.child("bubble")
+        let bounds = box(scene, bubble)
+        assert bounds.h == REQUEST_ROW * 2.0 + 2.0 * REQUEST_PAD && bounds.w <= bubble_limit(content_width(width))
+        assert aligned(bounds.x + bounds.w, input.x + input.w - MESSAGE_INSET)
+        let actions = request.child("rail").child("actions")
+        let copy = actions.child("copy-message")
+        let fork = actions.child("fork")
+        assert scene.rect_of(copy.child("glyph")).is_none()
+        assert sidebar_button(scene, copy, "复制消息")
+        hover_control(mut scene, mut s, bubble.child("line:0"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(copy.child("glyph")).is_some() && box(scene, bubble) == bounds
+        click(mut scene, mut s, copy)
+        assert s.copy == text && !s.paste && s.conversation.plan.is_none()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let answer = list.child("row:4")
+        let label = box(scene, answer.child("text"))
+        assert aligned(label.x, input.x + MESSAGE_INSET)
+        hover_control(mut scene, mut s, answer.child("text"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let another = answer.child("copy-message")
+        assert scene.rect_of(copy.child("glyph")).is_none() && scene.rect_of(another.child("glyph")).is_some()
+        assert box(scene, answer.child("text")) == label
+        scene.input(mut s, .Focus { id: fork })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(fork.child("glyph")).is_some() && s.hint.keyboard && s.hint.text == "从这里分支"
+        scene.input(mut s, .Key { key: .Enter })
+        assert s.book.fork_at == 11 && s.book.intent == "fork" && s.conversation.plan.is_none()
+    }
+}
+
+test "large messages unfold without allocating one control per line and copy retains every byte" {
+    let body = std.text.repeat("中文 hello 👨‍👩‍👦\n", 600)
+    let s = bubble_chat(824.0, body)
+    let scene = ui.Scene.open<Msg>(1024, 824.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let list = ui.key("root").child("body").child("dialogue")
+    let item = list.child("row:0")
+    let shown = item.child("bubble")
+    let actions = item.child("rail").child("actions")
+    assert box(scene, shown).h == REQUEST_PREVIEW.to_f32() * REQUEST_ROW + 2.0 * REQUEST_PAD
+    click(mut scene, mut s, actions.child("fold"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.expanded == "request:11" && box(scene, shown).h >= 12000.0
+    assert scene.rect_of(shown.child("line:100")).is_none()
+    let rect = box(scene, list)
+    scene.input(mut s, .Wheel { x: rect.x + 90.0, y: rect.y + 75.0, dy: 4200.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(shown.child("line:0")).is_none() && scene.rect_of(shown.child("line:201")).is_some()
+    let fold = box(scene, actions.child("fold"))
+    assert fold.y >= rect.y && fold.y + fold.h <= rect.y + rect.h
+    click(mut scene, mut s, actions.child("copy-message"))
+    assert s.copy == body
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, actions.child("fold"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.expanded.is_empty() && s.conversation.feed.total < 260.0
+}

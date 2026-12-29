@@ -119,7 +119,7 @@ priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
-    t: bloodlineui.Theme, style: bloodlineui.Action, move action: Msg, hint: str = "") {
+    t: bloodlineui.Theme, style: bloodlineui.Action, move action: Msg, hint: str = "", reveal: bool = true) {
     let owner = v.scope_id().child(key)
     let filled = style.kind == .Primary || style.kind == .Danger
     let quiet = style.kind == .Ghost && !style.selected
@@ -157,7 +157,7 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: 
         .Some(v.open_stack(key, ui.Box { w: button.w, h: button.h }))
     } else { .None }
     v.row(if style.disabled { "disabled" } else { key }, button) { mut v =>
-        icons.icon(mut v, "glyph", symbol, size, ink)
+        if reveal { icons.icon(mut v, "glyph", symbol, size, ink) }
     }
     v.on_click(move action)
     v.describe(flags | (if style.disabled { ui.DISABLED } else { 0u8 }), "")
