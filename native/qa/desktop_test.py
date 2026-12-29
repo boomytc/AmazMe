@@ -68,7 +68,8 @@ class Workbench:
                 until(lambda: json.loads(self.act("info"))["active"], "AmazMe frontmost", 3)
                 compact = "--width" in args and int(args[args.index("--width") + 1]) < 824
                 self.visible("会话" if compact else "打开项目")
-                assert self.lab.ctl("status")["status"] == "ok"
+                assert json.loads(subprocess.check_output([self.lab.bin / "ctl", "status"], env=self.lab.env,
+                                                         timeout=12))["status"] == "ok"
                 yield
                 until(lambda: self.info()["active"], "active test window", 3)
                 self.act("close")  # Press the red window button via Accessibility.
@@ -273,7 +274,7 @@ def authors(bindir):
             until(lambda: get("show", sid)["view"]["authors"] == [actor], "created worktree", 25)
             assert get("show", actor)["view"]["origin"] == sid
             assert (dest / source.name).read_text() == source.read_text()
-            ui.visible("已完成", "会话管理")
+            ui.visible("发送", "会话管理")
             ui.act("press", "会话管理")
             ui.visible("隔离开发")
             ui.act("press", "隔离开发")
@@ -344,7 +345,7 @@ def latency(bindir):
             expected = "测试输入" * 25
             assert ui.note() == expected
             until(lambda: ui.drafts() == [expected], "all 100 edits saved")
-            # Scroll past the three visible lines. Only a hard line break
+            # Scroll past the four visible lines. Only a hard line break
             # should be reflected in the accessible value or saved draft.
             ui.act("shift-return")
             ui.act("type", "继续输入" * 15)

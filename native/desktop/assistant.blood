@@ -62,35 +62,51 @@ priv fn chat_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let narrow = content_width(v.width()) < 700.0
-    v.col("project", ui.Box { gap: bloodlineui.SPACE_XS }) { mut v =>
-        let title = if s.conversation.view is .Some(c) { chat_title(c) }
-            else if s.book.folder.is_empty() { "新对话" } else { project(s.book.folder) }
-        line(mut v, "title", title, t.text, if narrow { bloodlineui.SECTION_SIZE } else { 20.0 }, true)
-        v.describe_heading()
-        if s.conversation.view is .Some(c) && !c.readonly { branch_identity(s, mut v, t, c) }
-        else {
-            let path = if s.conversation.view is .Some(c) && c.readonly {
-                if c.review { "独立复核  ·  只读" } else { "子任务  ·  只读" }
-            } else { s.book.folder.clone() }
-            if !path.is_empty() { line(mut v, "path", path, t.muted, bloodlineui.META_SIZE, false) }
+    v.row("project", ui.Box { h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        if s.conversation.view is .Some(c) && !c.readonly {
+            branch_identity(s, mut v, t, c)
+            if !c.title.is_empty() && c.title != project(c.folder) {
+                bloodlineui.text(mut v, "divider", "/", t, bloodlineui.Text { muted: true, size: 14.0 })
+                v.decorative()
+            }
         }
+        let title = if s.conversation.view is .Some(c) {
+            if !c.readonly && (c.title.is_empty() || c.title == project(c.folder)) { "" } else { visible_name(chat_title(c)) }
+        } else if s.book.folder.is_empty() { "新对话" } else { visible_name(project(s.book.folder)) }
+        if !title.is_empty() {
+            line(mut v, "title", title, t.text, 14.0, true)
+            v.describe_heading()
+            let caption = if s.conversation.view is .Some(c) { "${visible_name(c.title)}  ·  ${chat_phase(c)}" }
+                else { visible_name(s.book.folder) }
+            if !caption.is_empty() { hint_for(mut v, caption, t, "title") }
+        } else { v.spacer("space", .Fill, .Hug) }
     }
+    let icon = bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }
     if inspecting(s) {
-        icon_button(mut v, "update-files", .Refresh, "刷新", t, bloodlineui.Action { kind: .Ghost }, browse(.Refresh))
+        icon_button(mut v, "update-files", .Refresh, "刷新", t, icon, browse(.Refresh))
         let review = s.inspector.prior_panel == "review" && s.conversation.view is .Some(c) && c.pending is .Some(p) && current_review(s, c, p)
-        icon_button(mut v, "close-files", .Back, if review { "返回审批" } else if s.inspector.prior_panel == "timeline" { "返回时间线" } else { "返回对话" }, t, bloodlineui.Action { kind: .Ghost }, browse(.Close))
+        icon_button(mut v, "close-files", .Back, if review { "返回审批" } else if s.inspector.prior_panel == "timeline" { "返回时间线" } else { "返回对话" }, t, icon, browse(.Close))
         return
     }
+    if in_settings(s) {
+        icon_button(mut v, "switch", .FolderCheck, "本地检查", t, bloodlineui.Action { disabled: blocked(s), ..icon }, Msg.ChangeMode)
+        return
+    }
+    if s.conversation.view is .Some(c) && s.conversation.panel.is_empty() {
+        if !c.plan.is_empty() && c.plan == c.run {
+            icon_button(mut v, "graph", .Graph, "任务图", t, icon, chat(.Panel { name: "graph" }))
+        } else if !c.children.is_empty() {
+            icon_button(mut v, "tasks", .Team, "子任务 ${c.children.len()}", t, icon, chat(.Panel { name: "details" }))
+        }
+        let usage = if c.used > 0 { "⌘⇧T  ·  ${c.used} tokens  ·  第 ${c.turn} 轮" } else { "⌘⇧T" }
+        icon_button(mut v, "timeline", .Clock, "时间线", t, icon, chat(.Panel { name: "timeline" }), usage)
+    }
     if !s.book.folder.is_empty() {
-        icon_button(mut v, "files", .FolderCode, "工作区", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, browse(.Open {}))
+        icon_button(mut v, "files", .FolderCode, "工作区", t, bloodlineui.Action { disabled: blocked(s), ..icon }, browse(.Open {}))
     }
     if s.conversation.view.is_some() {
-        icon_button(mut v, "details", .Layers, "会话管理", t, bloodlineui.Action { kind: .Ghost, selected: s.conversation.panel == "details" }, chat(.Panel { name: "details" }))
-    } else if !s.book.folder.is_empty() {
-        icon_button(mut v, "change", .FolderOpen, "更换目录", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, Msg.Pick)
+        icon_button(mut v, "details", .More, "会话管理", t, bloodlineui.Action { selected: s.conversation.panel == "details", ..icon }, chat(.Panel { name: "details" }))
     }
-    icon_button(mut v, "switch", .FolderCheck, "本地检查", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, Msg.ChangeMode)
 }
 
 priv fn prompt_hint(b: Book) -> str {

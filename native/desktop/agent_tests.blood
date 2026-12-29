@@ -139,7 +139,7 @@ test "virtual transcript follows only while at the bottom and returns to live Ma
     let list = body.child("dialogue")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let rect = box(scene, list)
-    assert aligned(rect.h, transcript_height(s, 580.0))
+    assert aligned(rect.h, transcript_height(s, 580.0, s.conversation.viewport))
     assert scene.rect_of(list.child("row:1")).is_none()
     let last = list.child("row:${s.conversation.feed.rows.len() - 1}")
     assert scene.rect_of(last).is_some()

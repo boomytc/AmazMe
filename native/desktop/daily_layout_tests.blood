@@ -88,3 +88,75 @@ test "paging raw file arguments reveals the requested page without repeating the
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(first.child("diff")).is_some() && s.conversation.plan.is_none()
 }
+
+test "the native drag region stays clear and a resting conversation uses no status line" {
+    for width in [600.0f32, 823.0f32, 824.0f32, 1120.0f32] {
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let body = ui.key("root").child("body")
+        let head = body.child("header")
+        let input = body.child("composer")
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo/项目名称", title: "短标题", phase: "done", used: 800 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("status")).is_none()
+        let strip = box(scene, head)
+        let title = box(scene, head.child("project").child("title"))
+        assert title.w > 45.0 && title.y + title.h <= strip.y + strip.h
+        for button in ["timeline", "files", "details"] {
+            let hit = box(scene, head.child(button))
+            assert hit.y >= 32.0 && hit.x + hit.w <= strip.x + strip.w
+            assert aligned(hit.y + hit.h / 2.0, title.y + title.h / 2.0)
+        }
+        let initial = box(scene, input)
+        assert initial.h == 82.0 && initial.y + initial.h == 520.0 - BODY_BOTTOM
+        let field = input.child("note")
+        click(mut scene, mut s, field)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Commit { text: "一\n二\n三" })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert aligned(box(scene, input).h, initial.h + 2.0 * EDITOR_LINE)
+        let marked = std.text.repeat("nihao", 46)
+        scene.input(mut s, .Preedit { text: marked.clone(), cursor_end: marked.len().to_u32() })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert box(scene, input).h == input_height(4) && draft_for(s.book) == "一\n二\n三"
+        scene.input(mut s, .Key { key: .Escape })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert aligned(box(scene, input).h, input_height(3))
+        scene.input(mut s, .Commit { text: "\n四\n五\n六" })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let rect = box(scene, field)
+        assert aligned(rect.h, editor_height(4))
+        assert aligned(rect.y + EDITOR_INSET, box(scene, input).y + editor_y(0))
+        assert aligned(box(scene, input).y + box(scene, input).h, initial.y + initial.h)
+        click(mut scene, mut s, field)
+        assert s.note.selected.caret == "一\n二\n".len()
+        assert s.conversation.plan.is_none()
+    }
+}
+
+test "measured transcript follows draft growth, notices and action-only status changes" {
+    let s = chat_demo()
+    s.book.session = "s"
+    let scene = ui.Scene.open<Msg>(2048, 824.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let i = 0u64
+    for phase in ["idle", "generating", "paused", "done"] {
+        i += 1
+        let c = agent.Session { id: "s", folder: "/demo", phase: phase.clone(), run: "r", seq: i }
+        install_chat(mut s, agent.Reply { status: "ok", view: .Some(move c),
+            messages: [agent.Message { role: "user", text: "检查输入与列表之间的布局" }] })
+        act(mut s, .Typed { value: "\n输入" })
+        if phase == "paused" { s.notice = "需要处理" }
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("status")).is_some() == (phase == "generating" || phase == "paused")
+        let list = box(scene, body.child("dialogue"))
+        assert aligned(list.h, transcript_height(s, 520.0, 824.0))
+        assert aligned(list.y + list.h + body_gap(520.0), box(scene, body.child("composer")).y)
+    }
+}

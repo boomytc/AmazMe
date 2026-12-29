@@ -40,7 +40,7 @@ def exercise(lab):
         final = lab.phase(sid, "done")
         assert final["view"]["usage_known"]
         assert not list(lab.project.iterdir())
-        ui.visible("已完成")
+        ui.visible("时间线", "发送")
         assert ui.drafts() == ["下一条"]
         ui.evidence("denied")
     print("ok • native reconnect, no approval on Return, explicit denial, project unchanged", flush=True)

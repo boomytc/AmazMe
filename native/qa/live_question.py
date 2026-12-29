@@ -48,7 +48,7 @@ def exercise(lab):
         assert [m["role"] for m in final["messages"]] == ["user", "assistant", "tool", "user", "assistant"]
         assert final["view"]["turn"] == 2 and final["view"]["usage_known"]
         assert not any(lab.project.iterdir())
-        ui.visible("已完成")
+        ui.visible("时间线", "发送")
         assert not ui.drafts()
     print("ok • one question, console pause, service restart, surviving desktop draft and targeted answer")
 

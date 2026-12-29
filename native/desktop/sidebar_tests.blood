@@ -40,10 +40,10 @@ test "sidebar shares its title band, keeps native window controls clear and need
         assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("本机已连接")) == ax.len()
         for k in ["pick", "find", "new"] {
             let button = box(scene, top.child(k))
-            assert button.x >= 92.0 && button.w == NAV_CONTROL && button.h == NAV_CONTROL
+            assert button.y >= 32.0 && button.w == NAV_CONTROL && button.h == NAV_CONTROL
             assert aligned(button.y + button.h/2.0, header.y + header.h/2.0)
         }
-        if s.nav { assert box(scene, top.child("back")).x >= 92.0 }
+        if s.nav { assert box(scene, top.child("back")).y >= 32.0 }
         assert sidebar_button(scene, top.child("pick"), "打开项目")
         assert sidebar_button(scene, top.child("find"), "搜索")
         assert sidebar_button(scene, top.child("new"), "新会话")

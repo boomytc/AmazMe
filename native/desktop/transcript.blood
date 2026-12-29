@@ -222,74 +222,65 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
     }
 }
 
-/// The fixed-height bars match the header, separator, state bar and composer.
-/// Constrain the rendered list by its measured slot. Do not scroll the editor.
-priv fn transcript_slot(s: State, height: f32) -> f32 {
-    let gap = if height < 640.0 { 10.0f32 } else { 16.0f32 }
-    let error = if s.notice.is_empty() && !s.save_error { 0.0f32 } else { 36.0 + gap }
-    let composer = if s.conversation.view is .Some(c) && c.readonly { 36.0f32 } else { COMPOSER_HEIGHT }
-    std.f32.max(60.0, height - TITLE_INSET - HEADER_HEIGHT - 20.0 - 1.0 - composer - 30.0 - gap * 4.0 - error)
+/// Reserve only visible controls. The virtual list and actual viewport must agree.
+priv fn transcript_slot(s: State, height: f32, width: f32) -> f32 {
+    let gap = body_gap(height)
+    let bar = if s.conversation.view is .Some(c) && needs_status(s, c) { STATUS_HEIGHT + gap } else { 0.0f32 }
+    std.f32.max(60.0, body_room(s, height) - composer_height(s, width) - gap - bar)
 }
 
-priv fn transcript_height(s: State, height: f32) -> f32 {
-    let available = transcript_slot(s, height)
+priv fn transcript_height(s: State, height: f32, width: f32) -> f32 {
+    let available = transcript_slot(s, height, width)
     if !completing(s) { return available }
-    std.f32.max(60.0, available - menu_size(s, height) - (if height < 640.0 { 10.0f32 } else { 16.0f32 }))
+    std.f32.max(60.0, available - menu_size(s, height, width) - body_gap(height))
 }
 
 priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     let state = s.conversation
     let feed = state.feed
-    let height = transcript_height(s, v.height())
+    let height = transcript_height(s, v.height(), v.width())
     let last = std.f32.max(0.0, feed.total - height)
     let offset = if state.tail { last } else { std.f32.min(state.scroll, last) }
-    v.row("status", ui.Box { h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }) { mut v =>
-        dot(mut v, chat_ink(c, t))
-        let title = if state.stale { "同步中" } else { chat_phase(c) }
-        bloodlineui.text(mut v, "phase", title, t, bloodlineui.Text { ink: .Some(chat_ink(c, t)), strong: true })
-        v.describe_live_polite()
-        let status = if !c.drafts.is_empty() { "${c.drafts.len()} 条待取回" }
-            else if (c.phase == "waiting" || !c.pause_id.is_empty()) && !c.detail.is_empty() { c.detail.clone() }
-            else if c.queued > 0 { "${c.queued} 条排队中" }
-            else if !c.goal.is_empty() { "目标   ${c.goal}" }
-            else if c.used > 0 { "${c.used} tokens  ·  第 ${c.turn} 轮" }
-            else { "" }
-        line(mut v, "status", status, t.muted, 13.0, false)
-        if !c.drafts.is_empty() { hint_for(mut v, "可在会话管理中取回未发送消息", t) }
-        else if c.phase == "idle" && !c.goal.is_empty() { hint_for(mut v, "目标已保存，发送消息后开始执行", t) }
-        if !reading_history(s) && state.tail {
-            icon_button(mut v, "timeline", .Clock, "时间线", t, bloodlineui.Action { height: 30.0, kind: .Ghost }, chat(.Panel { name: "timeline" }), "⌘⇧T")
-        }
-        if !c.plan.is_empty() && c.plan == c.run && !reading_history(s) && state.tail {
-            icon_button(mut v, "graph", .Graph, "任务图", t, bloodlineui.Action { height: 30.0, kind: .Ghost }, chat(.Panel { name: "graph" }))
-        } else if !c.children.is_empty() && !reading_history(s) && state.tail {
-            icon_button(mut v, "tasks", .Team, "子任务 ${c.children.len()}", t, bloodlineui.Action { height: 30.0, kind: .Ghost }, chat(.Panel { name: "details" }))
-        }
-        if !state.tail || reading_history(s) {
-            icon_button(mut v, "latest", .ArrowDown, "回到最新", t, bloodlineui.Action { kind: .Ghost, height: 30.0, selected: state.history.unread }, chat(.Latest),
-                if state.history.unread { "有新消息" } else { "" })
-        }
-        if s.more {
-            icon_button(mut v, "older", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: state.stale || blocked(s) },
-                chat(.History { older: true }))
-        }
-        if s.offset > 0 {
-            icon_button(mut v, "newer", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: state.stale || blocked(s) },
-                chat(.History { older: false }))
-        }
-        if agent.can_pause(c) {
-            icon_button(mut v, "pause", .Pause, "暂停", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !writable(s) }, command(c, "pause"))
-        } else if c.phase == "question" && c.question is .Some(q) {
-            bloodlineui.action(mut v, "reply", "回答问题", t, bloodlineui.Action { kind: .Primary, height: 30.0 },
-                chat(.Intent { name: "answer", at: q.at }))
-        } else if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
-            bloodlineui.action(mut v, "review", if c.phase == "unknown" { "核实结果" } else { "查看请求" }, t,
-                bloodlineui.Action { kind: .Primary, height: 30.0 }, inspect_call(c, p))
-        } else if !c.readonly && c.budget > 0 && (c.plan.is_empty() || c.run != c.plan) &&
-            (c.phase == "failed" || c.phase == "interrupted" || c.phase == "limited" || c.phase == "stopped") {
-            icon_button(mut v, "retry", .Retry, "重新运行", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: blocked(s) || !s.online || !state.configured },
-                chat(.Command { request: agent.Request { op: "retry", session: c.id.clone(), expected: c.run.clone(),
-                    budget: s.book.budget, rounds: s.book.rounds } }))
+    if needs_status(s, c) {
+        v.row("status", ui.Box { h: .Fixed { pt: STATUS_HEIGHT }, gap: 8.0, align: .Center }) { mut v =>
+            dot(mut v, chat_ink(c, t))
+            let title = if state.stale { "同步中" } else { chat_phase(c) }
+            bloodlineui.text(mut v, "phase", title, t, bloodlineui.Text { ink: .Some(chat_ink(c, t)), strong: true })
+            v.describe_live_polite()
+            let status = if !c.drafts.is_empty() { "${c.drafts.len()} 条待取回" }
+                else if (c.phase == "queued" || c.phase == "waiting" || !c.pause_id.is_empty()) && !c.detail.is_empty() { c.detail.clone() }
+                else if c.queued > 0 { "${c.queued} 条排队中" }
+                else if !c.goal.is_empty() { "目标   ${c.goal}" }
+                else { "" }
+            line(mut v, "status", status, t.muted, 13.0, false)
+            if !c.drafts.is_empty() { hint_for(mut v, "可在会话管理中取回未发送消息", t) }
+            else if c.phase == "idle" && !c.goal.is_empty() { hint_for(mut v, "目标已保存，发送消息后开始执行", t) }
+            if !state.tail || reading_history(s) {
+                icon_button(mut v, "latest", .ArrowDown, "回到最新", t, bloodlineui.Action { kind: .Ghost, height: 30.0, selected: state.history.unread }, chat(.Latest),
+                    if state.history.unread { "有新消息" } else { "" })
+            }
+            if s.more {
+                icon_button(mut v, "older", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: state.stale || blocked(s) },
+                    chat(.History { older: true }))
+            }
+            if s.offset > 0 {
+                icon_button(mut v, "newer", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: state.stale || blocked(s) },
+                    chat(.History { older: false }))
+            }
+            if agent.can_pause(c) {
+                icon_button(mut v, "pause", .Pause, "暂停", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !writable(s) }, command(c, "pause"))
+            } else if c.phase == "question" && c.question is .Some(q) {
+                bloodlineui.action(mut v, "reply", "回答问题", t, bloodlineui.Action { kind: .Primary, height: 30.0 },
+                    chat(.Intent { name: "answer", at: q.at }))
+            } else if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
+                bloodlineui.action(mut v, "review", if c.phase == "unknown" { "核实结果" } else { "查看请求" }, t,
+                    bloodlineui.Action { kind: .Primary, height: 30.0 }, inspect_call(c, p))
+            } else if !c.readonly && c.budget > 0 && (c.plan.is_empty() || c.run != c.plan) &&
+                (c.phase == "failed" || c.phase == "interrupted" || c.phase == "limited" || c.phase == "stopped") {
+                icon_button(mut v, "retry", .Retry, "重新运行", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: blocked(s) || !s.online || !state.configured },
+                    chat(.Command { request: agent.Request { op: "retry", session: c.id.clone(), expected: c.run.clone(),
+                        budget: s.book.budget, rounds: s.book.rounds } }))
+            }
         }
     }
     if feed.rows.is_empty() {

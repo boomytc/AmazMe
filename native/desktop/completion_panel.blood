@@ -3,14 +3,14 @@ namespace desktop
 priv const PICK_HEIGHT: f32 = 36.0
 priv const MENU_CHROME: f32 = 40.0
 
-priv fn menu_count(s: State, height: f32) -> u64 {
-    let gap = if height < 640.0 { 10.0f32 } else { 16.0f32 }
-    let room = transcript_slot(s, height) - 60.0 - gap - MENU_CHROME
+priv fn menu_count(s: State, height: f32, width: f32) -> u64 {
+    let gap = body_gap(height)
+    let room = transcript_slot(s, height, width) - 60.0 - gap - MENU_CHROME
     let visible = std.f32.max(1.0, std.f32.min(6.0, room / PICK_HEIGHT)).to_u64()
     std.num.max(1u64, std.num.min(visible, s.slash.rows.len()))
 }
 
-priv fn menu_size(s: State, height: f32) -> f32 { MENU_CHROME + menu_count(s, height).to_f32() * PICK_HEIGHT }
+priv fn menu_size(s: State, height: f32, width: f32) -> f32 { MENU_CHROME + menu_count(s, height, width).to_f32() * PICK_HEIGHT }
 
 priv fn completion_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let tip = if s.slash.start > 0 { "技能会移到开头" } else { "" }
@@ -55,7 +55,7 @@ priv fn completion_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Completio
 priv fn slash_menu(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let menu = s.slash
     let count = menu.rows.len()
-    let limit = menu_count(s, v.height())
+    let limit = menu_count(s, v.height(), v.width())
     let first = std.num.min(menu.index.saturating_sub(limit / 2), count.saturating_sub(limit))
     let current = if count == 0 { "0 项" } else { "${menu.index + 1} / $count" }
     let detail = if menu.loading { "正在读取技能与模板…" } else if menu.failure { "暂时无法读取技能与模板" }
@@ -66,7 +66,7 @@ priv fn slash_menu(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         border_w: 1.0, radius: bloodlineui.SURFACE_RADIUS, clip_children: true
     })
     v.col("slash", ui.Box {
-        h: .Fixed { pt: menu_size(s, v.height()) }, pad: ui.Insets.xy(6.0, 5.0), style
+        h: .Fixed { pt: menu_size(s, v.height(), v.width()) }, pad: ui.Insets.xy(6.0, 5.0), style
     }) { mut v =>
         v.row("heading", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
             line(mut v, "summary", detail, t.muted, bloodlineui.META_SIZE, false)

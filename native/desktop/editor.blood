@@ -61,7 +61,7 @@ priv fn vertical(value: str, at: u64, down: bool, width: f32) -> u64 {
         x += if std.text.str_width(value[i..next]) > 1 { 14.0f32 } else { 8.4f32 }
         i = next
     }
-    let pos = note_hit(value, rows.view_of(), target, x, 5.0)
+    let pos = note_hit(value, rows.view_of(), target, x, EDITOR_INSET)
     if target + 1 < rows.len() && pos == rows[target + 1].start && pos > rows[target].start {
         return step(value, pos, false, .Grapheme)
     }
@@ -119,7 +119,7 @@ priv fn note_input(move event: ui.InputEvent) -> ui.Reply<Msg> {
 }
 
 /// Word wrapping is presentation only. Map pointer hits and highlights back
-/// to the original UTF-8 offsets, including across the visible three lines.
+/// to the original UTF-8 offsets, including across wrapped and scrolled lines.
 @derive(Copy)
 priv struct LineRange { start: u64, end: u64 }
 
@@ -151,7 +151,7 @@ priv fn line_for(rows: [LineRange], caret: u64) -> u64 {
 }
 
 priv fn note_hit(value: str, lines: [LineRange], top: u64, x: f32, y: f32) -> u64 {
-    let row = lines[std.num.min(lines.len() - 1, top + std.f32.max(0.0, (y - 5.0) / 16.0).to_u64())]
+    let row = lines[std.num.min(lines.len() - 1, top + std.f32.max(0.0, (y - EDITOR_INSET) / EDITOR_LINE).to_u64())]
     let wanted = x - bloodlineui.CONTROL_INSET
     let offset = row.start
     let pos = 0.0f32
@@ -168,38 +168,58 @@ priv fn note_hit(value: str, lines: [LineRange], top: u64, x: f32, y: f32) -> u6
 
 priv fn draft_width(width: f32) -> f32 { content_width(width) - 2.0 * MESSAGE_INSET }
 
+priv fn editor_display(e: Editor) -> str {
+    if !composing(e) { return e.doc.to_str() }
+    let text = e.doc.text()
+    let sel = e.selected
+    "${text[0..sel.start()]}${e.marked}${text[sel.end()..text.len()]}"
+}
+
+priv fn editor_selection(e: Editor) -> ui.doc.Selection {
+    if !composing(e) { return e.selected }
+    let start = e.selected.start()
+    ui.doc.Selection { anchor: start, caret: start + e.marked.len() }
+}
+
+priv fn editor_top(current: u64, total: u64) -> u64 {
+    std.num.min(current.saturating_sub(1), total.saturating_sub(EDITOR_ROWS))
+}
+
+priv fn editor_y(relative: u64) -> f32 { COMPOSER_PAD + EDITOR_INSET + relative.to_f32() * EDITOR_LINE }
+
 /// Blood 0.0.26 updates the native IME cursor automatically for single-line
 /// controls only. Place the candidate window at this document's visible caret.
 priv fn input_cursor(s: State, info: ui.WindowInfo, window: ui.Window) -> ui.ImeCursor needs { ui.WindowHost } {
+    if connection_alert(s) { return ui.ImeCursor.inactive() }
     if s.buffer is .Some(b) { return file_cursor(b, info, window) }
     if s.book.chat && s.conversation.view is .Some(c) && c.readonly { return ui.ImeCursor.inactive() }
     if s.book.folder.is_empty() || !s.note.focused || (info.w < BREAKPOINT && s.nav) { return ui.ImeCursor.inactive() }
     let doc = s.note.doc.text()
     let bytes = std.bytes.of_str(doc)
     let selection = s.note.selected
-    let rows = note_lines(doc, draft_width(info.w))
-    let current = line_for(rows.view_of(), selection.caret)
-    let top = std.num.min(current.saturating_sub(1), rows.len().saturating_sub(3))
+    let value = editor_display(s.note)
+    let caret = editor_selection(s.note).caret
+    let rows = note_lines(value, draft_width(info.w))
+    let current = line_for(rows.view_of(), caret)
+    let top = editor_top(current, rows.len())
     let x = body_origin(info.w) + MESSAGE_INSET +
-        window.measure_text(doc[rows[current].start..selection.caret], 14.0, ui.FACE_MONO, "")
-    let y = info.h - COMPOSER_HEIGHT - 3.0 + (current - top).to_f32() * 16.0
-    ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, 16.0),
+        window.measure_text(value[rows[current].start..caret], 14.0, ui.FACE_MONO, "")
+    let y = info.h - BODY_BOTTOM - input_height(rows.len()) + editor_y(current - top)
+    ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, EDITOR_LINE),
         ui.edit_utf16(bytes, 0, doc.len(), selection.start()), ui.edit_utf16(bytes, 0, doc.len(), selection.end()))
 }
 
 priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, label: str, hint: str, menu: bool = false) {
-    let selection = e.selected
-    let text = e.doc.text()
     let editing = composing(e)
-    let presented = if editing { "${text[0..selection.start()]}${e.marked}${text[selection.end()..text.len()]}" } else { e.doc.to_str() }
-    let visible = if editing { ui.doc.Selection { anchor: selection.start(), caret: selection.start() + e.marked.len() } } else { selection }
+    let presented = editor_display(e)
+    let visible = editor_selection(e)
     let rows = note_lines(presented, width)
     let current = line_for(rows.view_of(), visible.caret)
-    let top = std.num.min(current.saturating_sub(1), rows.len().saturating_sub(3))
+    let top = editor_top(current, rows.len())
     let font = ui.Font { size_pt: 14.0, face: ui.FACE_MONO }
     let field = ""
     let visual_caret = 0u64
-    for i in top..std.num.min(top + 3, rows.len()) {
+    for i in top..std.num.min(top + EDITOR_ROWS, rows.len()) {
         let row = rows[i]
         if i != top { field.push("\n") }
         if i == current { visual_caret = field.len() + visible.caret - row.start }
@@ -207,24 +227,24 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
         if !e.focused { continue }
         let low = std.num.max(visible.start(), row.start)
         let high = std.num.min(visible.end(), row.end)
-        let y = 17.0f32 + (i - top).to_f32() * 16.0
+        let y = editor_y(i - top)
         if high > low {
             let x = MESSAGE_INSET + v.measure_text(presented[row.start..low], font)
             let w = v.measure_text(presented[low..high], font)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: 16.0 }, fill: bloodlineui.color(t.accent_soft) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: EDITOR_LINE }, fill: bloodlineui.color(t.accent_soft) })
         }
         if i == current {
             let x = MESSAGE_INSET + v.measure_text(presented[row.start..visible.caret], font)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 1.5, h: 16.0 }, fill: bloodlineui.color(t.accent) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 1.5, h: EDITOR_LINE }, fill: bloodlineui.color(t.accent) })
         }
     }
     let base = bloodlineui.field_style(mut v, t, false)
     let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font, color: .Some(bloodlineui.color(if presented.is_empty() { t.muted } else { t.text })),
-        border_w: 0.0, pad: ui.Insets { left: bloodlineui.CONTROL_INSET, right: 4.0, top: 5.0, bottom: 5.0 }, ..v.lookup_style(base) })
+        border_w: 0.0, pad: ui.Insets { left: bloodlineui.CONTROL_INSET, right: 4.0, top: EDITOR_INSET, bottom: EDITOR_INSET }, ..v.lookup_style(base) })
     let selection_at = cursor(visual_caret)
     v.platform_field_with_hint("note", label, hint, field, selection_at, e.doc.rev(), true,
-        ui.FieldSpec { h: .Fixed { pt: 64.0 }, style })
-    // A soft wrap or the three-row viewport must never change the text
+        ui.FieldSpec { h: .Fixed { pt: editor_height(rows.len()) }, style })
+    // A soft wrap or the bounded viewport must never change the text
     // exposed to assistive technologies. Preserve actual user newlines.
     if field != presented { v.describe(0, presented) }
     v.on_input { move ev =>

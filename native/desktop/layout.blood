@@ -1,0 +1,64 @@
+namespace desktop
+
+// All heights here are in logical points. The same geometry drives the list,
+// editor, native IME candidate rectangle and completion menu.
+// NSWindow tracks title-bar drags in the top 32 points, including transparent pixels.
+priv const TITLE_INSET: f32 = 32.0
+priv const HEADER_HEIGHT: f32 = 32.0
+priv const BODY_BOTTOM: f32 = 12.0
+priv const MESSAGE_INSET: f32 = 16.0
+priv const SIDEBAR_WIDTH: f32 = 238.0
+priv const BREAKPOINT: f32 = 824.0
+priv const NAV_CONTROL: f32 = 32.0
+priv const NAV_PAD: f32 = 10.0
+priv const NAV_INDENT: f32 = 18.0
+priv const STATUS_HEIGHT: f32 = 30.0
+priv const COMPOSER_PAD: f32 = 8.0
+priv const EDITOR_INSET: f32 = 5.0
+priv const EDITOR_LINE: f32 = 16.0
+priv const EDITOR_ROWS: u64 = 4
+
+priv fn body_gap(height: f32) -> f32 { if height < 640.0 { 6.0 } else { 8.0 } }
+priv fn body_padding(width: f32) -> f32 { if width < BREAKPOINT { 14.0 } else { 20.0 } }
+
+priv fn body_origin(width: f32) -> f32 {
+    body_padding(width) + (if width < BREAKPOINT { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 })
+}
+
+priv fn content_width(width: f32) -> f32 { width - body_origin(width) - body_padding(width) }
+
+priv fn body_room(s: State, height: f32) -> f32 {
+    let gap = body_gap(height)
+    let error = if s.notice.is_empty() && !s.save_error { 0.0f32 } else { bloodlineui.CONTROL_HEIGHT + gap }
+    height - TITLE_INSET - HEADER_HEIGHT - BODY_BOTTOM - 1.0 - 2.0 * gap - error
+}
+
+priv fn needs_status(s: State, c: agent.Session) -> bool {
+    !(c.phase == "idle" || c.phase == "done") || c.verified || c.archived || c.queued > 0 ||
+        !c.drafts.is_empty() || (c.phase == "idle" && !c.goal.is_empty()) ||
+        !s.conversation.tail || reading_history(s) || s.more || s.offset != 0 || s.conversation.stale
+}
+
+priv fn editor_height(lines: u64) -> f32 {
+    2.0 * EDITOR_INSET + EDITOR_LINE * std.num.min(EDITOR_ROWS, lines).to_f32()
+}
+
+priv fn input_height(lines: u64) -> f32 {
+    2.0 * COMPOSER_PAD + editor_height(lines) + bloodlineui.SPACE_XS + bloodlineui.CONTROL_HEIGHT
+}
+
+priv fn composer_height(s: State, width: f32) -> f32 {
+    if s.book.chat && s.conversation.view is .Some(c) && c.readonly { return bloodlineui.CONTROL_HEIGHT }
+    let rows = note_lines(editor_display(s.note), draft_width(width))
+    input_height(rows.len())
+}
+
+priv fn palette(dark: bool) -> bloodlineui.Theme {
+    let base = bloodlineui.theme(dark)
+    if !dark {
+        return bloodlineui.Theme { page: 0xf6f6f7, raised: 0xeeeeef, border: 0xe1e1e4,
+            text: 0x242426, muted: 0x68686d, accent_soft: 0xe6e6e9, ..base }
+    }
+    bloodlineui.Theme { page: 0x1b1b1c, panel: 0x111112, raised: 0x252526, border: 0x333335,
+        text: 0xeeeeef, muted: 0xa4a4a8, accent: 0x9bbfec, accent_soft: 0x303033, ..base }
+}

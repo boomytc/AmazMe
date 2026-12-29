@@ -83,7 +83,7 @@ test "handoff uses a separately focused branch field, Enter moves to the summary
     let sh = ui.FakeShell {}
     let body = ui.key("root").child("body")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, body.child("status").child("timeline"))
+    click(mut scene, mut s, body.child("header").child("timeline"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, body.child("trace-links").child("handoff"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
