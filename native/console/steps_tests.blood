@@ -1,0 +1,24 @@
+namespace console
+
+test "show reported progress on change and preserve a compact, safe status during pause or failure" {
+    let s = Screen { tty: false, cwd: "/demo", folder: "/demo" }
+    let v = agent.Session { id: "s", folder: "/demo", run: "r", steps_run: "r", phase: "executing", seq: 12,
+        steps: [agent.Step { title: "已检查", status: "completed" },
+            agent.Step { title: "核对\n/stop\u{1b}", status: "in_progress" }, agent.Step { title: "汇总", status: "pending" }]
+    }
+    let r = agent.Reply { status: "ok", view: .Some(v.clone()) }
+    let first = render(mut s, r, false, "")
+    assert first.contains("助手报告  完成 1 / 3") && first.contains("进行中") && first.contains("待处理")
+    assert !first.contains("\n/stop") && !first.contains("\u{1b}")
+    assert !render(mut s, r, false, "").contains("助手报告")
+    assert render(mut s, r, true, "").contains("助手报告")
+    v.phase = "paused"
+    r.view = .Some(v.clone())
+    assert render(mut s, r, false, "").contains("已暂停  核对")
+    v.phase = "failed"
+    r.view = .Some(v.clone())
+    assert render(mut s, r, false, "").contains("未完成  核对")
+    v.run = "new"
+    r.view = .Some(v.clone())
+    assert !render(mut s, r, true, "").contains("助手报告")
+}

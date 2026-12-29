@@ -1,0 +1,54 @@
+namespace agentcore
+
+test "plans require short unambiguous single-line text and one active task at most" {
+    let title = std.text.repeat("文", 53)
+    title.push("a")
+    let list = agent.StepPlan { steps: [] }
+    for _ in 0..agent.MAX_STEPS { list.steps.push(agent.Step { title: title.clone(), status: "pending" }) }
+    assert parse_steps(std.json.encode(list))? == .Some(list.steps.clone())
+    list.steps.push(agent.Step { title: "extra", status: "completed" })
+    assert parse_steps(std.json.encode(list))?.is_none()
+    for bad in ["", "  ", "${title}a", "x\n", "x\tX", "\u{1b}", "x\u{7f}", "\u{9b}31m", "x\u{202e}", "\u{2067}", "x\u{200b}"] {
+        let invalid = agent.StepPlan { steps: [agent.Step { title: bad.clone(), status: "pending" }] }
+        assert parse_steps(std.json.encode(invalid))?.is_none()
+    }
+    let one = std.json.encode(agent.Step { title: "单步", status: "in_progress" })
+    for raw in [
+        "{}", "[]", "{\"steps\":[]}", "{\"steps\":[{}]}", "{\"steps\":[1]}",
+        "{\"steps\":[$one,$one]}", "{\"steps\":[$one],\"run\":\"other\"}",
+        "{\"steps\":[$one],\"steps\":[$one]}", "{\"steps\":[$one]}{}",
+        "{\"steps\":[{\"title\":\"first\",\"tit\\u006ce\":\"again\",\"status\":\"pending\"}]}",
+        "{\"steps\":[{\"title\":\"bad\",\"status\":\"pending\",\"proof\":\"claim\"}]}",
+        "{\"steps\":[{\"title\":\"bad\",\"status\":\"finished\"}]}"
+    ] {
+        let result = parse_steps(raw) catch { std.json.Bad { .. } => .None }
+        assert result.is_none()
+    }
+}
+
+test "old sessions decode without a plan and reports cannot cross the run boundary" {
+    let v = std.json.decode<agent.Session>("{\"id\":\"old\",\"run\":\"old-run\"}")?
+    assert valid_steps(v) && !agent.has_steps(v)
+    v.steps = [agent.Step { title: "检查", status: "in_progress" }]
+    assert !valid_steps(v)
+    v.steps_run = "other"
+    assert !valid_steps(v) && !agent.has_steps(v)
+    v.steps_run = "old-run"
+    assert valid_steps(v) && agent.has_steps(v)
+    bind_run(mut v, "next")
+    assert v.steps.is_empty() && v.steps_run.is_empty() && valid_steps(v)
+}
+
+test "read-only participants and reviewers reject forged progress calls without worker work" {
+    for review in [false, true] {
+        let s = State { view: agent.Session { id: "s", run: "r", seq: 1, phase: "queued", rounds: 4,
+            budget: 12000, readonly: true, review }, next: "model" }
+        let out = Vec.new<agent.Message>()
+        let .Some(job) = claim(mut s, [agent.Message { role: "user", text: "read" }], 2, mut out) else { assert false; return }
+        let args = agent.StepPlan { steps: [agent.Step { title: "bad", status: "completed" }] }
+        let result = agent.Result { calls: [agent.Call { name: "update_plan", id: "skip", arguments: std.json.encode(args) }] }
+        assert complete(mut s, job, result, 3, mut out)
+        assert !agent.has_steps(s.view) && s.view.evidence.is_empty() && s.receipts.is_empty()
+        assert out.len() == 2 && out[1].call_id == "skip" && out[1].text.contains("Refused")
+    }
+}

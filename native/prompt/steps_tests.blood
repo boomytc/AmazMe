@@ -1,0 +1,43 @@
+namespace prompt
+
+test "only a main assistant receives an explicit bounded progress schema and normal coding guidance" {
+    let w = agent.Work { run: "run", messages: [user("inspect")] }
+    let raw = build(w, "")
+    let body = std.json.Cursor.new(raw)
+    let system = body.field("messages")?.index(0)?.field("content")?.as_str()?
+    assert system.contains("update_plan early") && system.contains("Skip it for simple questions")
+    let fnc = body.field("tools")?.index(11)?.field("function")?
+    assert fnc.field("name")?.as_str()? == "update_plan"
+    let schema = fnc.field("parameters")?
+    assert schema.field("required")?.index(0)?.as_str()? == "steps"
+    let rows = schema.field("properties")?.field("steps")?
+    assert rows.field("type")?.as_str()? == "array" && rows.field("minItems")?.as_u64()? == 1
+    assert rows.field("maxItems")?.as_u64()? == agent.MAX_STEPS
+    let item = rows.field("items")?
+    assert !item.field("additionalProperties")?.as_bool()? && count_items(item.field("required")?)? == 2
+    let fields = item.field("properties")?
+    assert fields.field("title")?.field("maxLength")?.as_u64()? == agent.STEP_BYTES
+    let states = fields.field("status")?.field("enum")?
+    assert states.index(0)?.as_str()? == "pending" && states.index(1)?.as_str()? == "in_progress" &&
+        states.index(2)?.as_str()? == "completed"
+    w.readonly = true
+    assert !build(w, "").contains("update_plan")
+    w.readonly = false
+    w.review = true
+    assert !build(w, "").contains("update_plan")
+}
+
+test "prior plans and unverified status reports never get current proof labels" {
+    let w = agent.Work { run: "now", goal: "verify", messages: [user("start")] }
+    for id in ["old", "now"] {
+        w.messages.push(agent.Message { role: "assistant", run: id.clone(), calls: [
+            agent.Call { name: "update_plan", id: id.clone(), arguments: "{\"steps\":[]}" }
+        ] })
+        w.messages.push(agent.Message { role: "tool", run: id.clone(), call_id: id.clone(), text: "unchanged" })
+    }
+    let body = build(w, "")
+    let messages = std.json.Cursor.new(body).field("messages")?
+    assert messages.index(3)?.field("content")?.as_str()?.contains("previous run")
+    assert messages.index(5)?.field("content")?.as_str()?.contains("not evidence")
+    assert messages.index(5)?.field("tool_call_id")?.as_str()? == "now" && !body.contains("[Current run tool_call_id=")
+}

@@ -54,6 +54,7 @@ pub fn access(name: str) -> str {
         "write" | "edit" | "bash" | "mcp_list" | "mcp_call" => "write"
         "delegate" => "delegate"
         "ask_user" => "question"
+        "update_plan" => "steps"
         "finish_goal" => "review"
         _ => "unsupported"
     }
@@ -182,6 +183,10 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
             "read" => { queue(mut s, "tool"); return }
             "write" => { queue(mut s, "prepare"); return }
             "delegate" | "review" => { queue(mut s, kind); return }
+            "steps" => {
+                let result = update_steps(mut s)
+                report_tool(mut s, mut out, result)
+            }
             "question" => {
                 if ask(mut s) { return }
                 report_tool(mut s, mut out, "Question invalid or superseded. Ask one concise question with up to six distinct choices.")
@@ -223,7 +228,7 @@ priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
     s.transfer = .None
     s.view.context_note = ""
     s.view.context_bytes = 0
-    s.view.run = req.id.clone()
+    bind_run(mut s.view, req.id)
     s.view.used = 0
     s.view.reserved = 0
     s.view.turn = 0
@@ -417,7 +422,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             s.view.context_bytes = 0
             s.view.phase = "idle"
             s.view.detail = ""
-            s.view.run = ""
+            bind_run(mut s.view, "")
             s.view.turn = 0
             s.view.budget = 0
             s.view.rounds = 0

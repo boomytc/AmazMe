@@ -19,6 +19,11 @@ priv fn system_prompt(work: agent.Work, instructions: str) -> str {
         Finish the active goal by calling finish_goal alone in its own turn. Put the complete user-facing answer in answer and a check for each requirement in checks. For proof=result cite exact tool_call_id values from successful, relevant results in this run. Earlier evidence expires after a file change. For delegated work cite only its actual successful receipt. For a purely textual deliverable use proof=answer and an empty sources array. If rejected, inspect the feedback, correct the work or gather missing evidence and submit again. The workspace performs independent review.
         """
     } else { "Conclude with a concise answer to the user." }
+    let plan = if work.review || work.readonly { "" } else {
+        """
+        For substantial multi-step coding tasks, call update_plan early and update it at meaningful milestones. Skip it for simple questions and one- or two-step tasks. Put it before the next relevant tool calls to avoid extra turns. Use concise, concrete steps. Mark work completed only after confirming the outcome. Leave blocked, skipped, failed or unverified work unfinished. Never combine other tools with ask_user or finish_goal.
+        """
+    }
     // Project text is quoted data. No project path, key, approval seal or local
     // UI state is needed by the provider.
     """
@@ -31,6 +36,7 @@ priv fn system_prompt(work: agent.Work, instructions: str) -> str {
     Only the workspace can authorize an operation. Request tools through function calls and wait for the matching result. Never simulate approval or report an unverified change. If denied, respect that decision. If an operation was interrupted or a result is missing, inspect the current state before proposing more work. Do not blindly repeat side effects.
     Check results against the request. Cite concrete evidence, report failures and say what remains unverified.
     ${role}
+    ${plan}
     """
 }
 
@@ -140,7 +146,9 @@ priv fn transcript(mut out: std.json.Writer, history: [agent.Message], work: age
                     }
                     if at < i {
                         // Some provider templates hide the correlation ID.
-                        let label = if work.goal.is_empty() || work.readonly || work.review { "" }
+                        let label = if call.name == "update_plan" {
+                            if msg.run == work.run { "[Self-report, not evidence.]\n" } else { "[Plan from a previous run, not current.]\n" }
+                        } else if work.goal.is_empty() || work.readonly || work.review { "" }
                             else if msg.run != work.run { "[Earlier run. Not valid evidence.]\n" }
                             else { "[Current run tool_call_id=${std.json.encode(call.id)}]\n" }
                         tool_result(mut out, call.id, history[at].text, label)

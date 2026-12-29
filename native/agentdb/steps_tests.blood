@@ -1,0 +1,123 @@
+namespace agentdb
+
+priv fn steps_call(id: str, phase: str = "in_progress") -> agent.Call {
+    let args = agent.StepPlan { steps: [
+        agent.Step { title: "读取报告", status: phase.clone() },
+        agent.Step { title: "核对结果", status: "pending" }
+    ] }
+    agent.Call { id: id.clone(), name: "update_plan", arguments: std.json.encode(args) }
+}
+
+priv fn report(id: str) -> agent.Result {
+    agent.Result { calls: [steps_call(id)], usage_known: true, input: 21, output: 8 }
+}
+
+test "step updates are inline, ordered around real tools, durable through pause and never a grant" {
+    provide { std.sys.MemFs } {
+        let path = "/steps.db"
+        {
+            let d = open(path)?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let _ = send(mut d, "s", "r", "inspect")?
+            let jobs = report("plan1")
+            jobs.calls.push(tool_request("read", "first").calls[0].clone())
+            jobs.calls.push(steps_call("plan2", "completed"))
+            jobs.calls.push(tool_request("write", "w1").calls[0].clone())
+            let model = take(mut d, "model")?
+            assert complete(mut d, model, jobs, 4)?
+            let c = show_one(mut d, "s")?
+            assert agent.has_steps(c) && c.steps_run == "r" && c.steps[0].status == "in_progress"
+            assert c.plan.is_empty() && c.children.is_empty() && c.pending.is_none() && c.evidence.is_empty()
+            assert c.turn == 1 && c.used == 29 && c.reserved == 0 && c.phase == "queued"
+            let list = request(mut d, agent.Request { op: "list" }, 5)?
+            assert list.sessions[0].steps.is_empty() && list.sessions[0].steps_run.is_empty()
+            let task = take(mut d, "tool")?
+            assert task.call is .Some(call) && call.id == "first"
+            assert request(mut d, pause_request(), 6)?.status == "ok"
+            assert complete(mut d, task, agent.Result { text: "read", seal: CHECKED_VERSION }, 7)?
+            let parked = show_one(mut d, "s")?
+            assert agent.is_paused(parked) && agent.has_steps(parked) && parked.steps[0].status == "completed"
+            assert parked.evidence == ["first"] && parked.turn == 1 && parked.used == 29 && claim(mut d, 8)?.is_none()
+        }
+        let d = open(path, 9)?
+        defer close(move d)
+        let parked = show_one(mut d, "s")?
+        assert agent.is_paused(parked) && parked.steps_run == "r" && parked.steps[0].status == "completed"
+        assert request(mut d, signal_request(), 10)?.status == "ok"
+        let prepare = take(mut d, "prepare")?
+        assert prepare.call is .Some(call) && call.id == "w1"
+        let preview = agent.Result { seal: "file-version-1", preview: "create report", snapshot: .Some(fixture_new()) }
+        assert complete(mut d, prepare, preview, 11)?
+        let pending = show_one(mut d, "s")?
+        assert pending.phase == "approval" && pending.steps == parked.steps && claim(mut d, 12)?.is_none()
+        assert decide_pending(mut d, "s", "deny", 13)?.status == "ok"
+        let model = take(mut d, "model")?
+        assert model.messages.len() == 6 && model.messages[1].calls.len() == 4
+        for i in 0..4 {
+            assert model.messages[i+2].role == "tool" && model.messages[i+2].call_id == model.messages[1].calls[i].id
+        }
+        assert complete(mut d, model, answer("no file written"), 14)?
+        let done = show_one(mut d, "s")?
+        assert done.phase == "done" && done.steps[1].status == "pending" && changes(mut d)?.changes.is_empty()
+        assert request(mut d, agent.Request { op: "fork", id: "fork", session: "s", branch: "new" }, 15)?.status == "ok"
+        let branch = show_one(mut d, "s")?
+        assert branch.steps.is_empty() && branch.steps_run.is_empty()
+        let history = request(mut d, agent.Request { op: "show", session: "s", branch: "main" }, 16)?
+        assert history.view is .Some(view) && view.readonly && view.steps.is_empty()
+        assert history.messages[1].calls[0].name == "update_plan"
+    }
+}
+
+test "malformed reports preserve the last plan and a reported completion cannot act as proof" {
+    provide { std.sys.MemFs } {
+        let d = open("/unsupported-proof.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = request(mut d, agent.Request { op: "goal", session: "s", id: "g", text: "verify report" }, 2)?
+        let _ = send(mut d, "s", "r", "inspect")?
+        let job = take(mut d, "model")?
+        let result = report("plan")
+        result.calls[0] = steps_call("plan", "completed")
+        result.calls.push(steps_call("invalid", "done"))
+        assert complete(mut d, job, result, 4)?
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 4 && next.messages[3].text.contains("Plan unchanged")
+        let view = show_one(mut d, "s")?
+        assert agent.has_steps(view) && view.steps[0].status == "completed" && view.evidence.is_empty()
+        assert complete(mut d, next, proposal("finish", "plan"), 5)?
+        let rejected = take(mut d, "model")?
+        assert rejected.session == "s" && !rejected.readonly && rejected.messages[5].text.contains("Rejected")
+        let v = show_one(mut d, "s")?
+        assert v.children.is_empty() && !v.verified && v.evidence.is_empty() && v.steps == view.steps
+        assert request(mut d, stopped_request(), 6)?.status == "ok"
+        let retry = agent.Request { op: "retry", expected: "r", id: "again", session: "s" }
+        assert request(mut d, retry, 7)?.status == "ok"
+        assert !complete(mut d, rejected, report("late"), 8)?
+        let fresh = show_one(mut d, "s")?
+        assert fresh.run == "again" && fresh.steps.is_empty() && fresh.steps_run.is_empty()
+    }
+}
+
+test "author progress belongs only to its run, respects turn limits and never starts another tool" {
+    provide { std.sys.MemFs } {
+        let d = open("/author-steps.db")?
+        defer close(move d)
+        let link = prepared_checkout(mut d)?
+        let op = take(mut d, "tool")?
+        link.root = "1:4"
+        link.metadata_id = "1:5"
+        link.pointer_id = "1:6"
+        assert complete(mut d, op, agent.Result { checkout: .Some(link.clone()), text: "done" }, 6)?
+        let start = agent.Request { op: "send", session: link.author.clone(), id: "limited", rounds: 1, text: "inspect" }
+        assert request(mut d, start, 7)?.status == "ok"
+        let first = take(mut d, "model")?
+        assert complete(mut d, first, report("reported"), 8)?
+        let v = show_one(mut d, link.author)?
+        assert v.phase == "limited" && v.used == 29 && v.turn == 1 && agent.has_steps(v)
+        assert v.steps[0].status == "in_progress" && !agent.has_steps(show_one(mut d, "main")?)
+        assert claim(mut d, 9)?.is_none()
+        let again = send(mut d, link.author, "new", "another task")?
+        assert again.view is .Some(fresh) && fresh.steps.is_empty() && fresh.steps_run.is_empty()
+    }
+}

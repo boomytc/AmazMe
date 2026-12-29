@@ -1,0 +1,27 @@
+namespace console
+
+priv fn reported_step(v: agent.Session) -> str {
+    if !agent.active(v) { return "未完成" }
+    match v.phase {
+        "paused" => "已暂停"
+        "approval" => "待确认"
+        "question" => "待回答"
+        _ => "进行中"
+    }
+}
+
+priv fn step_list(v: agent.Session) -> str {
+    let done = 0u64
+    for step in v.steps { if step.status == "completed" { done += 1 } }
+    let out = "助手报告  完成 $done / ${v.steps.len()}\n"
+    for i in 0..v.steps.len() {
+        let row = v.steps[i]
+        let state = match row.status {
+            "completed" => "已完成"
+            "in_progress" => reported_step(v)
+            _ => "待处理"
+        }
+        out.push("│ ${i+1}  $state  ${safe(row.title)}\n")
+    }
+    move out
+}

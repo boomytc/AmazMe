@@ -1,0 +1,23 @@
+namespace agent
+
+/// A report from the current assistant, never a task graph, grant or receipt.
+@derive(std.Json, Eq)
+pub struct Step {
+    pub title: str
+    pub status: str
+}
+
+@derive(std.Json, Eq)
+pub struct StepPlan {
+    pub steps: Vec<Step>
+}
+
+pub const MAX_STEPS: u64 = 12
+pub const STEP_BYTES: u64 = 160
+
+/// A terminal or paused run keeps its last reported snapshot. Its phase,
+/// not an in_progress label, determines whether work is actually running.
+pub fn has_steps(s: Session) -> bool {
+    !s.steps.is_empty() && !s.run.is_empty() && s.steps_run == s.run &&
+        !s.readonly && !s.review && s.plan != s.run
+}

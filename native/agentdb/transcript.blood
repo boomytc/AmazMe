@@ -47,6 +47,8 @@ priv fn list(mut db: bsqlite.Database, req: agent.Request)
         v.question = .None
         v.preview = ""
         v.drafts.clear()
+        v.steps.clear()
+        v.steps_run = ""
         r.sessions.push(move v)
     }
     move r

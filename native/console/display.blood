@@ -123,7 +123,12 @@ priv fn approval(mut s: Screen, code: str) -> str {
     move text
 }
 
-priv fn message(m: agent.Message) -> str {
+priv fn action_line(c: agent.Call, live: bool) -> str {
+    if live && c.name == "update_plan" { return "" }
+    "→ ${safe(c.name)}  ·  ${safe(c.id)}  ${short(c.arguments, 240)}\n"
+}
+
+priv fn message(m: agent.Message, live: bool = false) -> str {
     let role = match m.role {
         "user" => "你"
         "assistant" => "助手"
@@ -141,9 +146,7 @@ priv fn message(m: agent.Message) -> str {
     } else if !m.text.is_empty() {
         out.push("$role  #${m.seq}\n│ ${safe(m.text, true)}\n")
     }
-    for c in m.calls {
-        out.push("→ ${safe(c.name)}  ·  ${safe(c.id)}  ${short(c.arguments, 240)}\n")
-    }
+    for c in m.calls { out.push(action_line(c, live)) }
     move out
 }
 
@@ -272,12 +275,12 @@ priv fn render(mut s: Screen, reply: agent.Reply, force: bool, code: str) -> str
             out.push("  #${row.seq}\n")
             if row.role == "interrupted" { out.push("答复已中断。\n") }
             if row.role == "proposal" { out.push("答复等待核验。\n") }
-            for c in row.calls { out.push("→ ${safe(c.name)}  ·  ${safe(c.id)}  ${short(c.arguments, 240)}\n") }
+            for c in row.calls { out.push(action_line(c, true)) }
             s.streaming = false
             delta = ""
         } else {
             out.push(break_line(mut s))
-            out.push(message(row))
+            out.push(message(row, true))
         }
     }
     if switched && reply.more { out.push("较早消息  /history ${reply.messages.len()}\n") }
@@ -293,6 +296,10 @@ priv fn render(mut s: Screen, reply: agent.Reply, force: bool, code: str) -> str
         out.push(break_line(mut s))
         if agent.active(v) { out.push("· ${label(v.phase)}  ·  第 ${v.turn} 轮\n") }
         else { out.push(summary(v)) }
+    }
+    if agent.has_steps(v) && (force || !matching || old.steps != v.steps || reported_step(old) != reported_step(v)) {
+        out.push(break_line(mut s))
+        out.push(step_list(v))
     }
     if agent.is_paused(v) {
         s.challenge = ""

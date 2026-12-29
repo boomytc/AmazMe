@@ -1,0 +1,84 @@
+namespace agentcore
+
+// All transitions that replace the visible run go through this boundary.
+// End, pause and resume leave the last real report untouched.
+priv fn bind_run(mut v: agent.Session, run: str) {
+    v.run = run.clone()
+    v.steps.clear()
+    v.steps_run = ""
+}
+
+priv fn step_title(value: str) -> bool {
+    if value.len() > agent.STEP_BYTES || value.trim().is_empty() { return false }
+    for cp in std.text.chars(value) {
+        if cp < 32 || (cp >= 0x7f && cp <= 0x9f) || cp == 0x061c || (cp >= 0x200b && cp <= 0x200f) ||
+            (cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x206f) || cp == 0xfeff { return false }
+    }
+    true
+}
+
+priv fn valid_report(steps: [agent.Step]) -> bool {
+    if steps.len == 0 || steps.len > agent.MAX_STEPS { return false }
+    let active = false
+    for step in steps {
+        if !step_title(step.title) { return false }
+        match step.status {
+            "pending" | "completed" => {}
+            "in_progress" if !active => active = true
+            _ => return false
+        }
+    }
+    true
+}
+
+pub fn valid_steps(v: agent.Session) -> bool {
+    if v.steps.is_empty() { return v.steps_run.is_empty() }
+    agent.has_steps(v) && valid_report(v.steps.view_of())
+}
+
+// Keep invalid, duplicate and unknown fields out of the projection, including
+// duplicate JSON keys written with escapes. The original call remains in history.
+priv fn parse_steps(raw: str) -> Option<Vec<agent.Step>> fails { std.json.Bad } {
+    if raw.len() > 16_384 { return .None }
+    let doc = std.json.Cursor.new(raw)
+    if !(doc.kind()? is .Object) { return .None }
+    let .Some(field) = doc.next_field()? else { return .None }
+    if field.key_str()? != "steps" || doc.next_field()?.is_some() || !doc.at_end() { return .None }
+    let rows = field.value
+    if !(rows.kind()? is .Array) { return .None }
+    let steps = Vec.new<agent.Step>()
+    while rows.next_elem()? is .Some(row) {
+        if steps.len() >= agent.MAX_STEPS || !(row.kind()? is .Object) { return .None }
+        let title = ""
+        let status = ""
+        let fields = row
+        while fields.next_field()? is .Some(item) {
+            let value = item.value.as_str()?
+            if value.is_empty() { return .None }
+            match item.key_str()? {
+                "title" if title.is_empty() => title = move value
+                "status" if status.is_empty() => status = move value
+                _ => return .None
+            }
+        }
+        steps.push(agent.Step { title: move title, status: move status })
+    }
+    if !valid_report(steps.view_of()) { return .None }
+    .Some(move steps)
+}
+
+// This is an inline report, not a job. No new dispatch, approval, receipt
+// for goal verification, or change to the ledger can originate here.
+priv fn update_steps(mut s: State) -> str {
+    if s.view.review || s.view.readonly || manual(s) || s.view.run.is_empty() || s.view.run == s.view.plan {
+        return "Plan updates are unavailable in this session."
+    }
+    if !s.steer.is_empty() { return "Plan unchanged. Read the new instructions before updating progress." }
+    let report = parse_steps(s.calls[s.cursor].arguments) catch { std.json.Bad { .. } => .None }
+    let .Some(steps) = move report else {
+        return "Plan unchanged. Supply 1–12 steps with a short single-line title (up to 160 UTF-8 bytes) and status pending, in_progress or completed. At most one may be in progress."
+    }
+    s.view.steps = move steps
+    s.view.steps_run = s.view.run.clone()
+    "Plan recorded. This report grants no permission and is not evidence of completed work."
+}
