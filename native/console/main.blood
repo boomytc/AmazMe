@@ -17,7 +17,7 @@ priv fn leave(mut s: Screen) -> u8 needs { std.sys.Stdio } fails { std.sys.IoErr
         return 0
     }
     match s.view.phase {
-        "approval" | "unknown" => 4
+        "approval" | "unknown" | "question" => 4
         "failed" | "limited" | "interrupted" => 5
         _ => 0
     }

@@ -59,7 +59,7 @@ class RealSession:
                 known = key
             assert view["model"] == "deepseek-flash"
             assert not any(m["reasoning"] for m in response["messages"])
-            if view["phase"] in {"approval", "failed", "done", "interrupted", "unknown", "stopped", "limited"}:
+            if view["phase"] in {"approval", "question", "failed", "done", "interrupted", "unknown", "stopped", "limited"}:
                 assert view["phase"] == expected, (view["phase"], view["detail"])
                 return response
             time.sleep(0.12)

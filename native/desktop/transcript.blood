@@ -139,6 +139,10 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         gap(mut feed, 4.0)
     }
     if s.offset == 0 && chat.view is .Some(c) {
+        if c.phase == "question" && c.question is .Some(q) {
+            plain_rows(mut feed, q.text, available, "body")
+            gap(mut feed, 8.0)
+        }
         if !c.context_note.is_empty() { plain_rows(mut feed, c.context_note, available, "warning"); gap(mut feed, 6.0) }
         if !chat.preview.source.is_empty() && agent.active(c) {
             segment(mut feed, Segment { kind: "author", label: "AmazMe   ·   正在回复", height: 34.0 })
@@ -241,7 +245,10 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
             bloodlineui.action(mut v, "newer", "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
                 chat(.History { offset: s.offset.saturating_sub(agent.PAGE) }))
         }
-        if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
+        if c.phase == "question" && c.question is .Some(q) {
+            bloodlineui.action(mut v, "reply", "回答问题", t, bloodlineui.Action { kind: .Primary, height: 30.0 },
+                chat(.Intent { name: "answer", at: q.at }))
+        } else if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
             bloodlineui.action(mut v, "review", if c.phase == "unknown" { "核实结果" } else { "查看请求" }, t,
                 bloodlineui.Action { kind: .Primary, height: 30.0 }, inspect_call(c, p))
         } else if !c.readonly && (c.phase == "failed" || c.phase == "interrupted" || c.phase == "limited" || c.phase == "stopped") {

@@ -1,0 +1,10 @@
+namespace agent
+
+/// A request for input has no authorization seal and can never grant a tool.
+@derive(std.Json, Eq)
+pub struct Question {
+    pub at: u64
+    pub call: str
+    pub text: str
+    pub options: Vec<str> = []
+}

@@ -1,0 +1,52 @@
+namespace desktop
+
+priv fn answering(s: State, c: agent.Session) -> bool {
+    s.book.intent == "answer" && c.id == s.book.session && c.phase == "question" &&
+        c.question is .Some(q) && q.at == s.book.fork_at
+}
+
+priv fn use_choice(mut s: State, at: u64, index: u64) {
+    let .Some(c) = s.conversation.view else { return }
+    let .Some(q) = c.question else { return }
+    if !writable(s) || !answering(s, c) || at != q.at || index >= q.options.len() || s.note.doc.len() > 0 { return }
+    add_text(mut s, q.options[index])
+    remember(mut s)
+    s.focus_on_open = true
+}
+
+priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
+    v.scroll("question", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        section(mut v, "title", "回答问题", t)
+        if answering(s, c) && c.question is .Some(q) {
+            body_text(mut v, "text", q.text, t)
+            if !q.options.is_empty() {
+                for index in 0..q.options.len() {
+                    let label = q.options[index]
+                    let name = "choice:$index"
+                    v.row(name, ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0),
+                        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 8.0 }) }) { mut v =>
+                        v.col("option", ui.Box {}) { mut v => body_text(mut v, "label", label, t) }
+                        bloodlineui.action(mut v, "use", "填入", t, bloodlineui.Action {
+                            height: 30.0, disabled: !writable(s) || s.note.doc.len() > 0
+                        }, chat(.ChooseAnswer { at: q.at, index }))
+                    }
+                }
+            }
+            body_text(mut v, "hint", "可以自行填写或修改选项。发送后助手将继续工作。请勿提供密码、密钥等敏感信息。", t)
+        } else {
+            body_text(mut v, "stale", "原问题已关闭，草稿已保留。返回对话查看当前任务。", t)
+        }
+    }
+}
+
+priv fn answer_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
+    let disabled = blocked(s) || composing(s.note)
+    bloodlineui.action(mut v, "cancel-intent", "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled },
+        chat(.Intent { name: "send" }))
+    line(mut v, "help", "⌘ 回车发送", t.muted, 13.0, false)
+    if answering(s, c) {
+        bloodlineui.action(mut v, "stop", "停止", t, bloodlineui.Action { disabled: disabled || !s.online }, command(c, "stop"))
+    }
+    bloodlineui.action(mut v, "start", "发送回答", t,
+        bloodlineui.Action { kind: .Primary, disabled: !can_post(s) }, Msg.Start)
+}

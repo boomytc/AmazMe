@@ -12,7 +12,7 @@ priv struct Screen {
 }
 
 priv fn busy(s: Screen) -> bool {
-    !s.lost && agent.active(s.view) && s.view.phase != "approval"
+    !s.lost && agent.active(s.view) && s.view.phase != "approval" && s.view.phase != "question"
 }
 
 // Only trusted UI lines are flush left. Print embedded control characters as
@@ -47,6 +47,7 @@ priv fn label(phase: str) -> str {
         "executing" => "执行工具"
         "waiting" => "等待子助手或复核"
         "approval" => "等待批准"
+        "question" => "等待回答"
         "unknown" => "结果待核查"
         "done" => "已完成"
         "failed" => "失败"
@@ -247,7 +248,13 @@ priv fn render(mut s: Screen, reply: agent.Reply, force: bool, code: str) -> str
         if agent.active(v) { out.push("· ${label(v.phase)}  ·  第 ${v.turn} 轮\n") }
         else { out.push(summary(v)) }
     }
-    if v.phase == "approval" || v.phase == "unknown" {
+    if v.phase == "question" && v.question is .Some(q) {
+        s.challenge = ""
+        out.push(break_line(mut s))
+        out.push("助手提问\n│ ${safe(q.text, true)}\n")
+        for option in q.options { out.push("  • ${safe(option)}\n") }
+        out.push("用 /answer 加上你的回答继续。请勿发送密码或密钥。\n")
+    } else if v.phase == "approval" || v.phase == "unknown" {
         out.push(break_line(mut s))
         out.push(approval(mut s, code))
     } else { s.challenge = "" }

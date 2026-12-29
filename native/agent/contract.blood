@@ -50,6 +50,7 @@ pub struct Message {
 
 @derive(std.Json, Eq)
 pub struct Session {
+    pub question: Option<Question> = .None
     pub context_note: str = ""
     pub context_bytes: u64 = 0
     pub id: str = ""
@@ -150,7 +151,7 @@ pub struct Inspection {
 
 pub fn active(s: Session) -> bool {
     match s.phase {
-        "queued" | "generating" | "preparing" | "approval" | "executing" | "waiting" => true
+        "queued" | "generating" | "preparing" | "approval" | "executing" | "waiting" | "question" => true
         _ => false
     }
 }

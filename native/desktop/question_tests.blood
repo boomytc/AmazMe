@@ -1,0 +1,38 @@
+namespace desktop
+
+test "choosing an answer only fills its own draft, stale choices never answer a second question" {
+    let q = agent.Question { at: 8, call: "q", text: "格式？", options: ["CSV", "JSON"] }
+    let c = agent.Session { id: "s", run: "r", seq: 8, phase: "question", question: .Some(q.clone()), folder: "/demo" }
+    let s = seeded_chat(c.clone())
+    act(mut s, .Typed { value: "保留原来的话" })
+    assert !can_post(s)
+    let scene = ui.Scene.open<Msg>(2048, 824.0, 600.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("status").child("reply"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert answering(s, c) && s.note.doc.len() == 0
+    click(mut scene, mut s, body.child("question").child("choice:1").child("use"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.plan.is_none() && s.note.doc.text() == "JSON" && can_post(s)
+    act(mut s, chat(.ChooseAnswer { at: 8, index: 0 }))
+    assert s.note.doc.text() == "JSON"
+    act(mut s, .Start)
+    assert s.conversation.plan is .Some(a) && a.op == "answer" && a.call == q.call && a.expected == "r" && a.text == "JSON"
+    s.conversation.plan = .None
+    let next = c.clone()
+    next.seq = 14
+    next.question = .Some(agent.Question { at: 14, call: "other", text: "文件名？" })
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move next) })
+    assert !can_post(s)
+    act(mut s, .Start)
+    assert s.conversation.plan.is_none()
+    act(mut s, chat(.Intent { name: "send" }))
+    assert s.note.doc.text() == "保留原来的话"
+    act(mut s, chat(.Intent { name: "answer", at: 8 }))
+    assert s.book.intent == "send"
+    act(mut s, chat(.Intent { name: "answer", at: 14 }))
+    assert s.note.doc.len() == 0
+}

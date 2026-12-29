@@ -1,5 +1,12 @@
 namespace ctl
 
+test "answers carry a run and a question ID but cannot include approval seals" {
+    let answer = parse_agent(["answer", "s", "r", "q", "挑第二项"])
+    assert answer is .Some(a) && a.op == "answer" && writes(a.op) && a.expected == "r" && a.call == "q" && a.text == "挑第二项"
+    assert parse_agent(["answer", "s", "r", "q"]).is_none()
+    assert parse_agent(["answer", "s", "r", "q", "ok", "--seal", "v1"]).is_none()
+}
+
 test "resources and expansion are explicit reads without a mutation id" {
     assert parse_agent(["resources", "s"]) is .Some(r) && r.session == "s" && !writes(r.op)
     assert parse_agent(["expand", "s", "/prompt:one 值"]) is .Some(e) && e.text == "/prompt:one 值" && !writes(e.op)

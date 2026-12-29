@@ -44,6 +44,7 @@ priv fn list(mut db: bsqlite.Database, req: agent.Request)
         let s = decode<agentcore.State>(cell(rows, i, 0)?)?
         let v = s.view.clone()
         v.pending = .None
+        v.question = .None
         v.preview = ""
         v.drafts.clear()
         r.sessions.push(move v)

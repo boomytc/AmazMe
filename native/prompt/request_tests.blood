@@ -133,13 +133,17 @@ test "tool declarations reflect read-only, review, main and goal permissions" {
     w.goal = ""
     let plain = build(w, "")
     let main = std.json.Cursor.new(plain).field("tools")?
-    assert count_items(main)? == 10
+    assert count_items(main)? == 11
+    let question = main.index(10)?.field("function")?
+    assert question.field("name")?.as_str()? == "ask_user"
+    let options = question.field("parameters")?.field("properties")?.field("options")?
+    assert options.field("items")?.field("type")?.as_str()? == "string"
     let d = main.index(9)?.field("function")?
     assert d.field("name")?.as_str()? == "delegate" && d.field("parameters")?.field("required")?.index(0)?.as_str()? == "task"
     w.goal = "goal"
     let goal = build(w, "")
     let enabled = std.json.Cursor.new(goal).field("tools")?
-    assert count_items(enabled)? == 11
+    assert count_items(enabled)? == 12
     let f = enabled.index(10)?.field("function")?
     assert f.field("name")?.as_str()? == "finish_goal"
     let checks = f.field("parameters")?.field("properties")?.field("checks")?.field("items")?
@@ -168,7 +172,7 @@ test "MCP is absent by default and aliases are visible only to an authorized mai
     assert build(w, "") == build_with_mcp(w, "", [])
     let doc = build_with_mcp(w, "", ["local_docs", "sample"])
     let methods = std.json.Cursor.new(doc).field("tools")?
-    assert count_items(methods)? == 12
+    assert count_items(methods)? == 13
     assert methods.index(10)?.field("function")?.field("name")?.as_str()? == "mcp_list"
     let call = methods.index(11)?.field("function")?
     assert call.field("name")?.as_str()? == "mcp_call"

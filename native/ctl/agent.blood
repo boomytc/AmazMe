@@ -16,6 +16,7 @@ priv const AGENT_HELP: str = """
       ctl agent send SID TEXT [--branch NAME] [--budget TOKENS] [--rounds N]
       ctl agent delegate SID TASK [--title NAME] [--budget TOKENS] [--rounds N]
       ctl agent steer|followup SID RUN TEXT
+      ctl agent answer SID RUN CALL TEXT
       ctl agent stop SID RUN
       ctl agent retry SID RUN [--budget TOKENS] [--rounds N]
       ctl agent approve|deny SID RUN CALL --seal SEAL [--reason TEXT]
@@ -33,7 +34,7 @@ priv const AGENT_HELP: str = """
 
 priv fn writes(op: str) -> bool {
     match op {
-        "create" | "send" | "delegate" | "steer" | "followup" | "stop" | "retry" |
+        "create" | "send" | "delegate" | "steer" | "followup" | "stop" | "retry" | "answer" |
         "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
         "fork" | "switch" | "archive" | "restore" | "take" | "undo" | "handoff" => true
         _ => false
@@ -106,6 +107,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         "preview" | "undo" | "expand" => 3u64
         "send" | "goal" | "compact" | "delegate" | "rename" | "fork" | "switch" | "stop" | "retry" => 3u64
         "steer" | "followup" | "approve" | "deny" | "resolve" | "take" | "handoff" => 4u64
+        "answer" => 5u64
         _ => return .None
     }
     if args.len < n { return .None }
@@ -126,7 +128,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
                 r.change = change
             }
             "rename" => r.title = args[2].clone()
-            "stop" | "retry" | "steer" | "followup" | "approve" | "deny" | "resolve" => r.expected = args[2].clone()
+            "stop" | "retry" | "steer" | "followup" | "approve" | "deny" | "resolve" | "answer" => r.expected = args[2].clone()
             "take" => {
                 let .Some(index) = natural(args[2]) else { return .None }
                 r.at = index
@@ -134,7 +136,11 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
             _ => r.text = args[2].clone()
         }
     }
-    if n == 4 {
+    if n == 5 {
+        if args[3].is_empty() || args[4].trim().is_empty() { return .None }
+        r.call = args[3].clone()
+        r.text = args[4].clone()
+    } else if n == 4 {
         if args[3].is_empty() { return .None }
         match r.op {
             "take" | "steer" | "followup" | "handoff" => r.text = args[3].clone()
@@ -211,7 +217,7 @@ priv fn assistant(args: [str]) -> u8
         if r.status != "unchanged" {
             if r.status != "ok" { return print_agent(r) }
             let .Some(s) = r.view else { return 1 }
-            let stop = !agent.active(s) || s.phase == "approval"
+            let stop = !agent.active(s) || s.phase == "approval" || s.phase == "question"
             if first && cursor > r.seq { return print_agent(agent.Reply { status: "conflict", seq: r.seq }) }
             if !first || r.seq != cursor || stop {
                 let code = print_agent(r)

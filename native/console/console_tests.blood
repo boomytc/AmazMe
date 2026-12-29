@@ -1,5 +1,18 @@
 namespace console
 
+test "the terminal pauses on questions, binds replies to the visible question, and never approves them" {
+    let s = Screen { cwd: "/demo", folder: "/demo", tty: true }
+    let q = agent.Question { at: 5, call: "q", text: "格式？", options: ["JSON", "CSV"] }
+    let v = agent.Session { id: "sid", phase: "question", run: "r", seq: 5, question: .Some(move q) }
+    let text = render(mut s, agent.Reply { status: "ok", view: .Some(move v) }, true, "old")
+    assert !busy(s) && s.challenge.is_empty() && text.contains("格式？") && text.contains("JSON")
+    let .Some(cmd) = parse("/answer CSV") else { assert false; return }
+    assert request(s, cmd) is .Some(r) && r.call == "q" && r.expected == "r" && r.text == "CSV" && r.seal.is_empty()
+    assert request(s, Intent { op: "approve" }).is_none()
+    s.view.phase = "done"
+    assert request(s, cmd).is_none()
+}
+
 priv fn fixture(tty: bool = true) -> Screen {
     Screen {
         tty, cwd: "/sandbox", folder: "/sandbox",

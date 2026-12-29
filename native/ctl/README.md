@@ -147,6 +147,16 @@ amazme_agent expand demo '/prompt:compare "first example" second'
 
 发送时按当时的文件内容展开并记录为用户消息。后续用原始指令和同一请求号重试，只返回首次回执。修改或删除模板不会改变已经提交的消息。
 
+## 回答问题
+
+主助手可用 `ask_user` 单独提问，等待必要的决定。`watch` 会停在 `question`。从 `show` 的 `view.question` 读取问题 `text`、可选建议 `options` 和问题编号 `call`。
+
+```sh
+amazme_agent answer demo RUN CALL '导出为 CSV' --id response1
+```
+
+把 `RUN` 和 `CALL` 换成当前运行和问题编号。回答会作为新的用户消息发给模型。过期问题、空白回答或附加审批凭据都会被拒绝。若无需继续，可用 `stop` 停止当前运行。
+
 ## 程序调用
 
 ```sh

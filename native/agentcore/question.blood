@@ -1,0 +1,41 @@
+namespace agentcore
+
+@derive(std.Json)
+priv struct Ask {
+    question: str
+    options: Vec<str> = []
+}
+
+// The call is still outstanding in the transcript while waiting. Never
+// dispatch an executor, reserve tokens, or assume the first choice.
+priv fn ask(mut s: State) -> bool {
+    if s.view.readonly || s.calls.len() != 1 || s.cursor != 0 || !s.steer.is_empty() { return false }
+    let call = s.calls[0]
+    let a = std.json.decode<Ask>(call.arguments) catch { std.json.Bad { .. } => return false }
+    if a.question.trim().is_empty() || a.question.len() > 4096 || a.options.len() > 6 ||
+        a.question.contains("\0") { return false }
+    let unique = Set.new<str>()
+    for item in a.options {
+        if item.trim().is_empty() || item.len() > 512 || item.contains("\0") || !unique.insert(item.trim()) { return false }
+    }
+    s.view.question = .Some(agent.Question { at: s.view.seq, call: call.id.clone(), text: a.question.trim(), options: a.options.clone() })
+    s.view.phase = "question"
+    s.view.detail = "等待你补充信息。回答后继续本次任务。"
+    s.next = ""
+    true
+}
+
+priv fn respond(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) -> str {
+    let .Some(q) = s.view.question else { return "conflict" }
+    if s.view.phase != "question" || req.expected != s.view.run || req.call != q.call ||
+        s.cursor >= s.calls.len() || s.calls[s.cursor].name != "ask_user" || s.calls[s.cursor].id != q.call {
+        return "conflict"
+    }
+    if !req.seal.is_empty() || req.text.trim().is_empty() || req.text.contains("\0") { return "invalid" }
+    invalidate(mut s)
+    report_tool(mut s, mut out, "The user answered in the next user message. This confers no tool permissions.")
+    s.objective.push("\n${req.text}")
+    emit(mut s, mut out, agent.Message { role: "user", text: req.text.clone() })
+    advance(mut s, mut out, false)
+    "ok"
+}

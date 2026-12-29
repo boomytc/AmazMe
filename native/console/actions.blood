@@ -113,6 +113,13 @@ priv fn request(s: Screen, cmd: Intent) -> Option<agent.Request> {
     if s.lost || v.id.is_empty() { return .None }
     match cmd.op {
         "approve" | "deny" | "resolve" => return decision(s, cmd)
+        "answer" => {
+            let .Some(q) = v.question else { return .None }
+            if v.phase != "question" || v.run.is_empty() || cmd.text.trim().is_empty() { return .None }
+            r.expected = v.run.clone()
+            r.call = q.call.clone()
+            r.text = cmd.text.clone()
+        }
         "stop" | "retry" | "steer" | "followup" => {
             if v.run.is_empty() { return .None }
             r.expected = v.run.clone()
@@ -193,6 +200,7 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
     let .Some(r) = request(s, cmd) else {
         if deciding && !s.tty { put("管道模式禁止批准、拒绝或核查操作。\n")?; return 4 }
         if deciding { put("未执行。请核对当前预览和短码，使用 /status 刷新。\n")? }
+        else if s.view.phase == "question" { put("请用 /answer 加回答继续，或用 /stop 停止。\n")? }
         else if agent.active(s.view) { put("任务正在运行。可用 /steer 纠正、/followup 追加或 /stop 停止。\n")? }
         else { put("当前状态不允许此操作，请用 /status 检查。\n")? }
         return 1

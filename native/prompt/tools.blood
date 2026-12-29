@@ -56,6 +56,7 @@ priv fn tool(mut out: std.json.Writer, name: str, purpose: str, fields: [Param],
         out.begin_object()
         out.field_str("type", field.kind)
         if field.key == "checks" { check_items(mut out) }
+        if field.key == "options" { out.field_object("items") { mut item => item.field_str("type", "string") } }
         if field.key == "server" {
             out.key("enum")
             out.begin_array()
@@ -121,5 +122,8 @@ priv fn tools(mut out: std.json.Writer, work: agent.Work, aliases: [str]) {
             Param { key: "server" }, Param { key: "name" }, Param { key: "arguments", kind: "object" }
         ], aliases)
     }
+    tool(mut out, "ask_user", "Ask a blocking question in the user's language only when a decision cannot be inferred. Call alone, optionally offer 1 to 6 distinct choices. Never ask for secrets or for tool authorization.", [
+        Param { key: "question" }, Param { key: "options", kind: "array", optional: true }
+    ])
     out.end_array()
 }

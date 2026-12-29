@@ -18,6 +18,7 @@ open native/build/AmazMe.app
 | --- | --- |
 | 处理一个项目 | `./start.sh dev --folder "$PWD"`，输入任务后发送。Shift + 回车换行 |
 | 调整进行中的任务 | 在运行中插话或排队。停止针对当前运行，不会取消其他会话 |
+| 回答澄清问题 | “等待回答”时点“回答问题”，选择建议或自行填写，⌘回车发送。草稿会保留，回答不会批准工具操作 |
 | 审核修改 | 打开“查看请求”，核对项目、工具、参数与内容，选择“允许一次”或“拒绝” |
 | 持续目标 | 在会话中设定目标再发送任务。助手提交带证据的结论，由独立的只读成员复核 |
 | 分开尝试两个方案 | 从会话创建分支。分支隔离对话历史，同一目录下的实际文件仍由双方共享 |
@@ -59,7 +60,7 @@ open native/build/AmazMe.app
 
 普通测试使用隔离临时目录。前台验收需要 macOS 辅助功能和按键投递权限，需保持窗口在前。选择系统简体拼音可以覆盖候选确认和取消。脚本不会更改输入法。测试驱动使用 Python 与 Swift。
 
-仅在明确接受真实模型费用时，运行 `/usr/bin/python3 -B native/qa/live_test.py native/build --live`。同样的参数也适用于 `live_goal.py`（修复代码、运行测试、独立复核）、`live_history.py`（跨重启撤销和重做）、`live_team.py`（并发双助手与有序汇总）和 `live_window.py`（桌面拒绝写入）。
+仅在明确接受真实模型费用时，运行 `/usr/bin/python3 -B native/qa/live_test.py native/build --live`。同样的参数也适用于 `live_goal.py`（模板修复代码、运行测试、独立复核）、`live_history.py`（跨重启撤销和重做）、`live_team.py`（并发双助手与有序汇总）、`live_question.py`（跨端回答问题）和 `live_window.py`（桌面拒绝写入）。
 
 [架构](docs/blood/architecture.md) · [运行时](docs/blood/runtime.md) · [工作台](docs/blood/workbench.md) · [验收计划](docs/blood/plan.md) · [早期实验](docs/blood/experiments.md)
 

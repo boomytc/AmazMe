@@ -15,6 +15,7 @@ priv fn chat_phase(c: agent.Session) -> str {
         "generating" => "正在回复"
         "preparing" => "准备工具"
         "approval" => "等待确认"
+        "question" => "等待回答"
         "executing" => "执行工具"
         "waiting" => "等待子任务"
         "done" => if c.verified { "目标已复核" } else { "已完成" }
@@ -29,7 +30,7 @@ priv fn chat_phase(c: agent.Session) -> str {
 
 priv fn chat_ink(c: agent.Session, t: bloodlineui.Theme) -> u32 {
     match c.phase {
-        "approval" | "unknown" | "limited" | "interrupted" => t.warning
+        "approval" | "question" | "unknown" | "limited" | "interrupted" => t.warning
         "failed" => t.danger
         "done" => t.success
         _ => if agent.active(c) { t.accent } else { t.muted }
@@ -92,6 +93,7 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 
 priv fn prompt_hint(b: Book) -> str {
     match b.intent {
+        "answer" => "填写你的回答"
         "handoff" => "填写交接说明，包括已完成的工作、证据和下一步"
         "rename" => "输入新的会话名称"
         "fork" => "新分支名可用英文字母、数字、下划线和短横线"
@@ -117,6 +119,10 @@ priv fn submit_label(intent: str) -> str {
 }
 
 priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.book.intent == "answer" && s.conversation.view is .Some(c) {
+        answer_controls(s, mut v, t, c)
+        return
+    }
     if s.conversation.view is .Some(c) && c.readonly {
         line(mut v, "readonly", if c.review { "独立复核 · 只读" } else { "子任务 · 只读" }, t.muted, 14.0, false)
         if !c.parent.is_empty() {
@@ -199,6 +205,7 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             return
         }
         if s.book.intent == "handoff" { handoff_form(s, mut v, t, c); return }
+        if s.book.intent == "answer" { question_form(s, mut v, t, c); return }
         dialogue(s, mut v, t, c)
     } else { greeting(s, mut v, t) }
 }

@@ -81,6 +81,7 @@ priv fn event_title(item: agent.Activity) -> str {
     let title = match item.kind {
         "create" => "创建会话"
         "send" => "发送消息"
+        "answer" => "回答问题"
         "claim" => "启动${work_name(item)}"
         "completed" => if item.state == "failed" { "${work_name(item)}失败" } else { "${work_name(item)}返回" }
         "retry" => "重新运行"

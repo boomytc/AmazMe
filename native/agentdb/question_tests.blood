@@ -1,0 +1,79 @@
+namespace agentdb
+
+priv fn asking(id: str) -> agent.Result {
+    agent.Result {
+        input: 42, output: 5, usage_known: true,
+        calls: [agent.Call { name: "ask_user", id: id.clone(), arguments: "{\"question\":\"导出格式？\",\"options\":[\"CSV\",\"JSON\"]}" }]
+    }
+}
+
+test "a question waits across restart, consumes only a targeted answer and cannot grant an approval" {
+    provide { std.sys.MemFs } {
+        let cmd = agent.Request { op: "answer", id: "answer", session: "s", expected: "r", call: "q1", text: "JSON" }
+        let at = 0u64
+        {
+            let d = open("/ask.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let _ = send(mut d, "s", "r", "Export")?
+            let w = take(mut d, "model")?
+            assert complete(mut d, w, asking("q1"), 7)?
+            let v = show_one(mut d, "s")?
+            assert agent.active(v) && v.phase == "question" && v.pending.is_none()
+            let .Some(q) = v.question else { assert false; return }
+            assert q.call == cmd.call && q.options == ["CSV", "JSON"] && q.text == "导出格式？"
+            at = q.at
+            assert at > 0 && v.used == 47 && v.reserved == 0 && claim(mut d, 8)?.is_none()
+            assert request(mut d, agent.Request { op: "list" }, 8)?.sessions[0].question.is_none()
+        }
+        let d = open("/ask.db", 15)?
+        defer close(move d)
+        assert claim(mut d, 17)?.is_none()
+        assert show_one(mut d, "s")?.question is .Some(q) && q.at == at
+        let bad = cmd.clone()
+        bad.op = "approve"
+        bad.seal = "untrusted"
+        assert request(mut d, bad, 20)?.status == "conflict"
+        bad.op = "answer"
+        assert request(mut d, bad, 21)?.status == "invalid"
+        bad.seal = ""
+        bad.expected = "other"
+        assert request(mut d, bad, 22)?.status == "conflict"
+        let ack = request(mut d, cmd, 23)?
+        assert ack.status == "ok" && request(mut d, cmd, 24)? == ack
+        assert show_one(mut d, "s")?.question.is_none()
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 4 && next.messages[1].calls[0].id == cmd.call
+        assert next.messages[2].role == "tool" && next.messages[2].call_id == cmd.call
+        assert next.messages[3].role == "user" && next.messages[3].text == "JSON"
+        assert complete(mut d, next, asking("q2"), 25)?
+        bad = cmd.clone()
+        bad.id = "late"
+        assert request(mut d, bad, 26)?.status == "conflict"
+        assert show_one(mut d, "s")?.question is .Some(q2) && q2.at > at
+        let stop = agent.Request { op: "stop", session: "s", id: "stop", expected: "r" }
+        assert request(mut d, stop, 27)?.status == "ok"
+        let done = show_one(mut d, "s")?
+        assert done.phase == "stopped" && done.question.is_none() && claim(mut d, 28)?.is_none()
+    }
+}
+
+test "a mixed question and write cannot start an executor, malformed choices never block" {
+    provide { std.sys.MemFs } {
+        let d = open("/mixed.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "which format?")?
+        let w = take(mut d, "model")?
+        let mixed = tool_request("write", "w1")
+        mixed.calls.push(asking("q1").calls[0].clone())
+        assert complete(mut d, w, mixed, 5)?
+        let next = take(mut d, "model")?
+        assert next.messages[2].call_id == "w1" && next.messages[3].call_id == "q1"
+        let bad = asking("q2")
+        bad.calls[0].arguments = "{\"question\":\"choose\",\"options\":[\"a\",\"a\"]}"
+        assert complete(mut d, next, bad, 6)?
+        let again = take(mut d, "model")?
+        assert again.messages[5].text.contains("invalid")
+    }
+}

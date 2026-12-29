@@ -16,6 +16,7 @@ priv struct Outgoing {
 priv enum ChatCmd {
     Panel { name: str }
     BranchName { value: str }, FocusSummary
+    ChooseAnswer { at: u64, index: u64 }
     Events { step: str }, Detail { seq: u64 }
     Intent { name: str, at: u64 = 0 }
     Queue { run: str, steer: bool }
@@ -148,6 +149,7 @@ priv fn writable(s: State) -> bool {
 
 priv fn can_post(s: State) -> bool {
     if !writable(s) || std.text.trim(s.note.doc.text()).is_empty() { return false }
+    if s.book.intent == "answer" { return s.conversation.view is .Some(c) && answering(s, c) }
     if s.book.intent == "resolve" {
         return s.conversation.view is .Some(c) && c.phase == "unknown" && c.pending is .Some(p) && current_review(s, c, p)
     }
@@ -168,6 +170,12 @@ priv fn start_input(mut s: State) {
     if s.book.intent == "rename" && text.len() > 512 { s.notice = "会话名称最多 512 字节。"; return }
     if s.book.intent == "goal" && text.len() > 8192 { s.notice = "目标最多 8,192 字节。"; return }
     let req = match s.book.intent {
+        "answer" => {
+            let .Some(c) = s.conversation.view else { return }
+            let .Some(q) = c.question else { return }
+            agent.Request { op: "answer", session: session.clone(), expected: c.run.clone(),
+                call: q.call.clone(), branch: c.branch.clone(), text: text.clone() }
+        }
         "handoff" => agent.Request { op: "handoff", session: session.clone(), expected: s.book.branch.clone(), branch: branch_name(s.book), text: text.clone() }
         "rename" => agent.Request { op: "rename", session: session.clone(), title: std.text.trim(text) }
         "fork" => agent.Request { op: "fork", session: session.clone(), branch: std.text.trim(text), at: s.book.fork_at }
@@ -275,7 +283,10 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             s.conversation.stale = true
             clear_page(mut s)
         }
+        .ChooseAnswer { at, index } => use_choice(mut s, at, index)
         .Intent { name, at } => if !blocked(s) && !composing(s.note) {
+            if name == "answer" && !(s.conversation.view is .Some(c) && c.phase == "question" &&
+                c.question is .Some(q) && q.at == at) { return }
             set_intent(mut s, name, at)
         }
         .Review { session, run, call, seal } => {
@@ -330,7 +341,7 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
     }
     req.id = id.clone()
     let owns = match req.op {
-        "send" | "steer" | "followup" | "compact" | "rename" | "fork" | "resolve" | "delegate" | "handoff" => true
+        "send" | "steer" | "followup" | "compact" | "rename" | "fork" | "resolve" | "delegate" | "handoff" | "answer" => true
         "goal" => !req.text.is_empty()
         _ => false
     }

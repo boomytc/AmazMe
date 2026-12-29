@@ -18,6 +18,7 @@ priv const HELP: str = """
     /goal 目标            设置目标，使用 /goal - 清除
     /delegate 任务        交给只读子助手调查
     /steer 说明           在下一轮纠正当前任务
+    /answer 内容          回答当前问题并继续任务
     /followup 任务        追加后续工作
     /stop                 请求停止当前运行
     /retry                手动重试失败或已停止的任务
@@ -113,7 +114,7 @@ priv fn parse(line: str) -> Option<Intent> {
                 cmd.number = n
             }
         }
-        "goal" | "compact" | "delegate" | "resolve" | "steer" | "followup" => {
+        "goal" | "compact" | "delegate" | "resolve" | "steer" | "followup" | "answer" => {
             if arg.is_empty() || (op == "goal" && arg.len() > 8192) { return .None }
         }
         "new" | "approve" | "deny" => {}
