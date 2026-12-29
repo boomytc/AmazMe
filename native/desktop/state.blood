@@ -83,6 +83,10 @@ priv struct State {
     rewind: RewindTimelineState = RewindTimelineState {}
     bg_terminals: BgTerminalPanel = BgTerminalPanel {}
     swarm_panel: SwarmPanelState = SwarmPanelState {}
+    declarative: DeclarativeSpec = DeclarativeSpec {}
+    theme_studio: ThemeStudioState = ThemeStudioState {}
+    ext_manager: ExtensionManagerState = ExtensionManagerState {}
+    voice: VoiceInputState = VoiceInputState {}
     book: Book
     conversation: Conversation = Conversation {}
     navigation: Navigation = Navigation {}

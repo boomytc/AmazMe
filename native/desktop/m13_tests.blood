@@ -1,0 +1,56 @@
+namespace desktop
+
+test "declarative views, orthogonal theme studio, extension manager and offline voice input work cleanly" {
+    let s = seeded_chat(agent.Session { id: "m13-s1", folder: "/demo", title: "M13 测试", phase: "generating", run: "r1", seq: 4 })
+    act(mut s, .Typed { value: "保留草稿内容" })
+
+    // 1. Declarative rich view (acceptance report + graceful fallback)
+    s.declarative = DeclarativeSpec {
+        kind: "acceptance_report", title: "交付验收报告"
+        items: [ViewMetric { label: "离线单测", value: 452, max_value: 452, status: "pass" }]
+        notes: ["零外部脚本依赖"]
+    }
+
+    // 2. Orthogonal 3-axis Theme Studio preserves custom palettes on restore native!
+    s.theme_studio.open = true
+    s.theme_studio.custom_palettes.push(CustomPalette { name: "midnight-gold", accent: 0xffb300 })
+    assert select_theme_axis(mut s.theme_studio, "midnight-gold", "compact", "mono")
+    assert !select_theme_axis(mut s.theme_studio, "unknown-palette", "", "")
+    restore_native_theme(mut s.theme_studio)
+    assert s.theme_studio.palette == "native" && s.theme_studio.shape == "standard" && s.theme_studio.custom_palettes.len() == 1
+
+    // 3. Unified Extension Manager filters and preserves draft + scroll position on round-trip!
+    s.ext_manager.entries = [
+        ExtensionEntry { name: "browser-mcp", source: "mcp", healthy: true, summary: "浏览器自动化" }
+        ExtensionEntry { name: "broken-mcp", source: "mcp", healthy: false, summary: "连接超时" }
+        ExtensionEntry { name: "atomic-commit", source: "skill", healthy: true, summary: "原子提交" }
+    ]
+    let draft_now = "${s.note.doc.text()}"
+    open_extension_manager(mut s.ext_manager, draft_now, 142.5)
+    s.ext_manager.only_errors = true
+    assert filter_extensions(s.ext_manager).len() == 1 && filter_extensions(s.ext_manager)[0].name == "broken-mcp"
+    s.ext_manager.only_errors = false
+
+    // 4. Offline voice input: Escape cancels recording ONLY, 5-min cap & 30s countdown, ITN + conflict recovery!
+    assert toggle_voice_recording(mut s.voice)
+    assert voice_tick(mut s.voice, 280) == "countdown:20"
+    assert cancel_voice_on_escape(mut s.voice) && !s.voice.recording
+    assert toggle_voice_recording(mut s.voice)
+    assert finalize_voice_text(mut s.voice, "完成 百分之二十五 /usr/bin/blood", true) == "conflict_preserved"
+    assert s.voice.manual_edit_conflict && s.voice.pending_candidate == "完成 25% /usr/bin/blood"
+
+    // Render all M13 views offscreen via BloodlineUI Scene!
+    act(mut s, chat(.Panel { name: "settings" }))
+    let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let body = ui.key("root").child("body").child("settings")
+    assert scene.rect_of(body.child("decl-view")).is_some()
+    assert scene.rect_of(body.child("theme-studio")).is_some()
+    assert scene.rect_of(body.child("ext-manager")).is_some()
+
+    let (restored_draft, restored_scroll) = close_extension_manager(mut s.ext_manager)
+    assert restored_draft == "保留草稿内容" && restored_scroll == 142.5
+}

@@ -210,6 +210,23 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
             swarm_cancel(mut db, req, now)?
         })?
     }
+    if req.op == "schedules" { return list_schedules(mut store.db, req)? }
+    if req.op == "automation_get" { return get_automation(mut store.db, req)? }
+    if req.op == "schedule_save" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            save_schedule(mut db, req, now)?
+        })?
+    }
+    if req.op == "schedule_delete" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            delete_schedule(mut db, req)?
+        })?
+    }
+    if req.op == "automation_set" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            set_automation(mut db, req, now)?
+        })?
+    }
     if req.op == "locate" { return locate(mut store.db, req)? }
     if req.op == "show" { return show(mut store.db, req)? }
     if req.op == "queue" {

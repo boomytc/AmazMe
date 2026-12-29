@@ -1,0 +1,77 @@
+namespace agentcore
+
+priv fn parse_cron_field(field: str, min_val: u64, max_val: u64, value: u64) -> Option<bool> {
+    if field == "*" { return .Some(true) }
+    if field.starts_with("*/") {
+        let step = std.num.parse_u64(field[2..field.len()]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+        if step == 0 || step > max_val { return .None }
+        return .Some((value - min_val) % step == 0)
+    }
+    let parts = field.split(",")
+    for p in parts {
+        let dash = p.find("-") catch { std.NotFound {} => p.len() }
+        if dash < p.len() {
+            let lo = std.num.parse_u64(p[0..dash]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+            let hi = std.num.parse_u64(p[dash + 1..p.len()]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+            if lo < min_val || hi > max_val || lo > hi { return .None }
+            if value >= lo && value <= hi { return .Some(true) }
+        } else {
+            let num = std.num.parse_u64(p) catch { std.Malformed { .. } | std.Overflow {} => return .None }
+            if num < min_val || num > max_val { return .None }
+            if value == num { return .Some(true) }
+        }
+    }
+    .Some(false)
+}
+
+/// Validate and match a standard 5-field cron expression (`min hour dom month dow`).
+pub fn cron_matches(expr: str, min: u64, hour: u64, dom: u64, month: u64, dow: u64) -> Option<bool> {
+    let raw = expr.trim().split(" ")
+    let fields = Vec.new<str>()
+    for f in raw {
+        if !f.is_empty() { fields.push(f.clone()) }
+    }
+    if fields.len() != 5 { return .None }
+    let m = parse_cron_field(fields[0], 0, 59, min)?
+    let h = parse_cron_field(fields[1], 0, 23, hour)?
+    let d = parse_cron_field(fields[2], 1, 31, dom)?
+    let mo = parse_cron_field(fields[3], 1, 12, month)?
+    let dw = parse_cron_field(fields[4], 0, 6, dow)?
+    .Some(m && h && d && mo && dw)
+}
+
+/// Decide whether a scheduled job should fire at `now_ms`, honoring:
+/// - `enabled` flag
+/// - `dedup_key` anti-duplicate suppression within the same slot
+/// - `miss_policy` (`skip` skips overdue downtime ticks; `catch_up_once` fires once after outage)
+pub fn schedule_should_fire(job: agent.ScheduleJob, now_ms: u64, interval_ms: u64, fired_dedups: [str]) -> str {
+    if !job.enabled || job.next_at == 0 { return "disabled" }
+    if now_ms < job.next_at { return "wait" }
+    let slot_key = if job.dedup_key.is_empty() { "${job.id}:${job.next_at}" } else { "${job.dedup_key}:${job.next_at}" }
+    for seen in fired_dedups {
+        if seen == slot_key { return "dedup" }
+    }
+    let lag = now_ms - job.next_at
+    if job.kind == "cron" && interval_ms > 0 && lag > interval_ms {
+        if job.miss_policy == "skip" { return "missed_skip" }
+        return "fire_catch_up"
+    }
+    "fire"
+}
+
+test "scheduler parses 5-field cron, applies missed-run policies and deduplicates triggers" {
+    assert cron_matches("*/5 9-17 * * 1-5", 15, 10, 29, 12, 2) == .Some(true)
+    assert cron_matches("*/5 9-17 * * 1-5", 14, 10, 29, 12, 2) == .Some(false)
+    assert cron_matches("0 8 * * *", 0, 8, 1, 1, 0) == .Some(true)
+    assert cron_matches("bad cron", 0, 0, 1, 1, 0).is_none()
+
+    let job = agent.ScheduleJob { id: "j1", kind: "cron", expr: "*/5 * * * *", miss_policy: "skip", dedup_key: "nightly", next_at: 100_000 }
+    assert schedule_should_fire(job, 90_000, 300_000, []) == "wait"
+    assert schedule_should_fire(job, 100_500, 300_000, []) == "fire"
+    assert schedule_should_fire(job, 100_500, 300_000, ["nightly:100000"]) == "dedup"
+    // Downtime lag > interval: skip vs catch_up_once
+    assert schedule_should_fire(job, 900_000, 300_000, []) == "missed_skip"
+    let cu = job.clone()
+    cu.miss_policy = "catch_up_once"
+    assert schedule_should_fire(cu, 900_000, 300_000, []) == "fire_catch_up"
+}

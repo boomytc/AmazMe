@@ -1,0 +1,84 @@
+namespace agentcore
+
+pub const PIPELINE_MAX_STEPS: u64 = 16
+pub const PIPELINE_MAX_LOOPS: u64 = 16
+
+/// Pure Blood declarative bounded DAG/Pipeline batch tool orchestrator (zero JS engine!).
+/// Every step is evaluated by M9 `policy.evaluate(...)`. Supports pausing at the first
+/// step requiring approval and cleanly resuming from `already_done` without re-executing earlier steps.
+pub fn run_pipeline(steps: [agent.PipelineStep], grant: policy.PolicyGrant, already_done: [str],
+    approved_step: str, now_ms: u64) -> agent.PipelineResult
+{
+    if steps.len == 0 || steps.len > PIPELINE_MAX_STEPS {
+        return agent.PipelineResult { status: "invalid", reason: "批量编排步骤数须在 1 至 16 之间。" }
+    }
+    let res = agent.PipelineResult {}
+    let done = Set.new<str>()
+    for d in already_done {
+        let _ = done.insert(d.clone())
+        res.completed.push(d.clone())
+    }
+    for step in steps {
+        if step.id.is_empty() || step.tool.is_empty() || step.max_loops == 0 || step.max_loops > PIPELINE_MAX_LOOPS {
+            return agent.PipelineResult { status: "invalid", reason: "编排步骤参数或循环上限非法。" }
+        }
+        if done.contains(step.id) { continue }
+        for dep in step.depends_on {
+            if !done.contains(dep) {
+                return agent.PipelineResult { status: "invalid", reason: "步骤 ${step.id} 的前置依赖 $dep 尚未完成。" }
+            }
+        }
+        let kind = match step.tool {
+            "read" | "list" | "search" => "read"
+            "write" | "edit" => "write"
+            "command" => "command"
+            _ => "mcp"
+        }
+        let action = policy.Action {
+            kind, resolved_path: step.path.clone(), command: step.command.clone()
+            in_isolated_worktree: grant.isolated_worktree
+        }
+        let verdict = policy.evaluate(grant, action, now_ms)
+        if verdict.decision == "deny" {
+            res.status = "denied"
+            res.paused_step = step.id.clone()
+            res.reason = verdict.reason
+            return move res
+        }
+        if verdict.decision == "require_approval" && step.id != approved_step {
+            res.status = "approval_required"
+            res.paused_step = step.id.clone()
+            res.reason = verdict.reason
+            return move res
+        }
+        let _ = done.insert(step.id.clone())
+        res.completed.push(step.id.clone())
+        res.outputs.push("${step.id}:ok")
+    }
+    move res
+}
+
+test "declarative batch pipeline enforces M9 policy, pauses for approval, resumes cleanly and blocks bounds violations" {
+    let steps: Vec<agent.PipelineStep> = [
+        agent.PipelineStep { id: "s1", tool: "read", path: "/proj/a.blood" }
+        agent.PipelineStep { id: "s2", tool: "edit", path: "/proj/a.blood", depends_on: ["s1"] }
+        agent.PipelineStep { id: "s3", tool: "command", path: "/proj", command: "blood test", depends_on: ["s2"] }
+    ]
+    // Under ask_each, s1 completes automatically and pipeline pauses at s2 for approval!
+    let ask = policy.PolicyGrant { mode: "ask_each", allowed_roots: ["/proj"] }
+    let r1 = run_pipeline(steps.view_of(), ask, [], "", 1000)
+    assert r1.status == "approval_required" && r1.paused_step == "s2" && r1.completed == ["s1"]
+
+    // Resuming with s2 approved completes s2 and pauses at s3 without re-running s1!
+    let r2 = run_pipeline(steps.view_of(), ask, r1.completed.view_of(), "s2", 1010)
+    assert r2.status == "approval_required" && r2.paused_step == "s3" && r2.completed == ["s1", "s2"]
+
+    // Out-of-bounds step is hard-denied even under workspace_auto!
+    let bad: Vec<agent.PipelineStep> = [agent.PipelineStep { id: "x", tool: "edit", path: "/etc/hosts" }]
+    let wa = policy.PolicyGrant { mode: "workspace_auto", allowed_roots: ["/proj"] }
+    assert run_pipeline(bad.view_of(), wa, [], "", 1000).status == "denied"
+
+    // Unbounded loop (>16) rejected!
+    let loop_bad: Vec<agent.PipelineStep> = [agent.PipelineStep { id: "l", tool: "read", path: "/proj/a", max_loops: 99 }]
+    assert run_pipeline(loop_bad.view_of(), wa, [], "", 1000).status == "invalid"
+}

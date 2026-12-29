@@ -1,0 +1,59 @@
+namespace desktop
+
+@derive(std.Json, Eq)
+priv struct ExtensionEntry {
+    name: str = ""
+    source: str = "builtin"
+    healthy: bool = true
+    summary: str = ""
+}
+
+/// Unified Extension / MCP / Skills Manager with round-trip draft & scroll preservation.
+priv struct ExtensionManagerState {
+    open: bool = false
+    source_filter: str = "all"
+    only_errors: bool = false
+    query: str = ""
+    entries: Vec<ExtensionEntry> = []
+    saved_draft: str = ""
+    saved_scroll: f32 = 0.0
+}
+
+priv fn open_extension_manager(mut mgr: ExtensionManagerState, current_draft: str, current_scroll: f32) {
+    mgr.open = true
+    mgr.saved_draft = current_draft.clone()
+    mgr.saved_scroll = current_scroll
+}
+
+priv fn close_extension_manager(mut mgr: ExtensionManagerState) -> (str, f32) {
+    mgr.open = false
+    (mgr.saved_draft.clone(), mgr.saved_scroll)
+}
+
+priv fn filter_extensions(mgr: ExtensionManagerState) -> Vec<ExtensionEntry> {
+    let out = Vec.new<ExtensionEntry>()
+    let q = mgr.query.trim()
+    for e in mgr.entries {
+        if mgr.source_filter != "all" && e.source != mgr.source_filter { continue }
+        if mgr.only_errors && e.healthy { continue }
+        if !q.is_empty() && !e.name.contains(q) && !e.summary.contains(q) { continue }
+        out.push(e.clone())
+    }
+    move out
+}
+
+priv fn extension_manager_view(mgr: ExtensionManagerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !mgr.open { return }
+    let shown = filter_extensions(mgr)
+    v.col("ext-manager", ui.Box {
+        gap: 6.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        line(mut v, "title", "扩展与技能管理 (${shown.len()} / ${mgr.entries.len()})", t.text, 14.0, true)
+        for i in 0..shown.len() {
+            let e = shown[i]
+            let badge = if e.healthy { "正常" } else { "异常" }
+            line(mut v, "ext:$i", "[${e.source}] ${e.name} · $badge", if e.healthy { t.text } else { t.warning }, 12.0, false)
+        }
+    }
+}

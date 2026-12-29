@@ -1,0 +1,107 @@
+namespace agentdb
+
+priv fn upgrade_m13(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate(|mut tx: bsqlite.Database| {
+        let _ = tx.exec("""
+            CREATE TABLE IF NOT EXISTS schedules(
+                id TEXT PRIMARY KEY NOT NULL,
+                sid TEXT NOT NULL REFERENCES sessions(sid),
+                kind TEXT NOT NULL,
+                expr TEXT NOT NULL,
+                miss_policy TEXT NOT NULL,
+                dedup_key TEXT NOT NULL,
+                next_at INTEGER NOT NULL,
+                last_at INTEGER NOT NULL,
+                enabled INTEGER NOT NULL,
+                payload TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS schedules_due ON schedules(enabled,next_at ASC);
+            CREATE TABLE IF NOT EXISTS automation_state(
+                sid TEXT PRIMARY KEY NOT NULL REFERENCES sessions(sid),
+                shield TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                last_action TEXT NOT NULL,
+                updated INTEGER NOT NULL
+            );
+            PRAGMA user_version=13;
+            """)?
+    })?
+}
+
+priv fn save_schedule(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let job = std.json.decode<agent.ScheduleJob>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if job.id.is_empty() || job.id.len() > 64 { return refusal("invalid") }
+    if job.kind != "once" && job.kind != "cron" && job.kind != "event" { return refusal("invalid") }
+    if job.kind == "cron" && agentcore.cron_matches(job.expr, 0, 0, 1, 1, 0).is_none() { return refusal("invalid") }
+    let miss = if job.miss_policy == "catch_up_once" { "catch_up_once" } else { "skip" }
+    let next_at = if job.next_at == 0 { now } else { job.next_at }
+    let _ = db.exec_params("INSERT OR REPLACE INTO schedules VALUES(?,?,?,?,?,?,?,?,?,?)", [
+        text(job.id), text(req.session), text(job.kind), text(job.expr), text(miss),
+        text(job.dedup_key), num(next_at), num(job.last_at), bsqlite.OwnedVal.bool(job.enabled), text(job.payload)
+    ])?
+    agent.Reply { status: "ok", content: job.id }
+}
+
+priv fn delete_schedule(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    if req.call.is_empty() { return refusal("invalid") }
+    let n = db.exec_params("DELETE FROM schedules WHERE sid=? AND id=?", [text(req.session), text(req.call)])?
+    if n == 0 { return refusal("missing") }
+    agent.Reply { status: "ok", content: req.call.clone() }
+}
+
+priv fn list_schedules(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let rows = db.query_params(
+        "SELECT id,kind,expr,miss_policy,dedup_key,next_at,last_at,enabled,payload FROM schedules WHERE sid=? ORDER BY next_at ASC LIMIT 64",
+        [text(req.session)])?
+    let out = Vec.new<agent.ScheduleJob>()
+    for i in 0..rows.len() {
+        out.push(agent.ScheduleJob {
+            id: cell(rows, i, 0)?, sid: req.session.clone(), kind: cell(rows, i, 1)?
+            expr: cell(rows, i, 2)?, miss_policy: cell(rows, i, 3)?, dedup_key: cell(rows, i, 4)?
+            next_at: integer(rows, i, 5)?, last_at: integer(rows, i, 6)?
+            enabled: integer(rows, i, 7)? != 0, payload: cell(rows, i, 8)?
+        })
+    }
+    agent.Reply { status: "ok", content: std.json.encode(out) }
+}
+
+priv fn set_automation(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let rec = std.json.decode<agent.AutomationRecord>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if rec.shield != "confirm_each" && rec.shield != "task_auth" { return refusal("invalid") }
+    if rec.phase != "before_dispatch" && rec.phase != "in_flight" && rec.phase != "acknowledged" && rec.phase != "unconfirmed" {
+        return refusal("invalid")
+    }
+    let _ = db.exec_params("INSERT OR REPLACE INTO automation_state VALUES(?,?,?,?,?)", [
+        text(req.session), text(rec.shield), text(rec.phase), text(rec.last_action), num(now)
+    ])?
+    agent.Reply { status: "ok", content: std.json.encode(rec) }
+}
+
+priv fn get_automation(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let rows = db.query_params("SELECT shield,phase,last_action,updated FROM automation_state WHERE sid=?",
+        [text(req.session)])?
+    let rec = if rows.is_empty() {
+        agent.AutomationRecord { sid: req.session.clone() }
+    } else {
+        agent.AutomationRecord {
+            sid: req.session.clone(), shield: cell(rows, 0, 0)?, phase: cell(rows, 0, 1)?
+            last_action: cell(rows, 0, 2)?, updated: integer(rows, 0, 3)?
+        }
+    }
+    agent.Reply { status: "ok", content: std.json.encode(rec) }
+}

@@ -1,0 +1,44 @@
+namespace agent
+
+@derive(std.Json, Eq)
+pub struct ScheduleJob {
+    pub id: str = ""
+    pub sid: str = ""
+    pub kind: str = "once"
+    pub expr: str = ""
+    pub miss_policy: str = "skip"
+    pub dedup_key: str = ""
+    pub next_at: u64 = 0
+    pub last_at: u64 = 0
+    pub enabled: bool = true
+    pub payload: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct AutomationRecord {
+    pub sid: str = ""
+    pub shield: str = "confirm_each"
+    pub phase: str = "before_dispatch"
+    pub last_action: str = ""
+    pub updated: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct PipelineStep {
+    pub id: str = ""
+    pub tool: str = ""
+    pub path: str = ""
+    pub command: str = ""
+    pub depends_on: Vec<str> = []
+    pub when_non_empty: str = ""
+    pub max_loops: u64 = 1
+}
+
+@derive(std.Json, Eq)
+pub struct PipelineResult {
+    pub status: str = "ok"
+    pub paused_step: str = ""
+    pub reason: str = ""
+    pub completed: Vec<str> = []
+    pub outputs: Vec<str> = []
+}

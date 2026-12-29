@@ -85,6 +85,9 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         rewind_panel_view(s.rewind, mut v, t)
         bg_terminal_view(s.bg_terminals, mut v, t)
         swarm_panel_view(s.swarm_panel, mut v, t)
+        declarative_view(s.declarative, mut v, t)
+        theme_studio_view(s.theme_studio, mut v, t)
+        extension_manager_view(s.ext_manager, mut v, t)
         if s.conversation.view is .Some(c) {
             bloodlineui.divider(mut v, "usage-edge", t, false)
             v.row("session-usage", ui.Box { gap: 8.0, align: .Center }) { mut v =>

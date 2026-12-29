@@ -28,7 +28,8 @@ pub fn mutates(op: str) -> bool {
         "plan" | "cancel_task" | "unregister" | "isolate" | "integrate" | "revise" |
         "set_model" | "set_prefs" | "attach_image" | "set_policy" | "revoke_policy" |
         "save_checkpoint" | "rewind" | "add_session_ref" | "bg_save" | "bg_stop" |
-        "swarm_create" | "swarm_post" | "swarm_review" | "swarm_cancel" => true
+        "swarm_create" | "swarm_post" | "swarm_review" | "swarm_cancel" |
+        "schedule_save" | "schedule_delete" | "automation_set" => true
         _ => false
     }
 }
@@ -38,7 +39,7 @@ test "read queries never wake workers or require a mutation id" {
         "artifacts", "artifact", "inspect", "verify_artifact", "status", "config", "reviews", "review", "verify_review",
         "prefs", "usage_detail", "attachments", "policy", "policy_audit",
         "checkpoints", "session_refs", "session_search", "session_recent", "session_read", "bg_jobs",
-        "swarm_show", "swarm_board"] {
+        "swarm_show", "swarm_board", "schedules", "automation_get"] {
         assert !mutates(name)
     }
     assert mutates("withdraw") && mutates("resume") && mutates("pause") && mutates("integrate") && mutates("send")
@@ -46,4 +47,5 @@ test "read queries never wake workers or require a mutation id" {
     assert mutates("set_policy") && mutates("revoke_policy") && mutates("save_checkpoint") && mutates("rewind") && mutates("add_session_ref")
     assert mutates("bg_save") && mutates("bg_stop")
     assert mutates("swarm_create") && mutates("swarm_post") && mutates("swarm_review") && mutates("swarm_cancel")
+    assert mutates("schedule_save") && mutates("schedule_delete") && mutates("automation_set")
 }

@@ -1,0 +1,127 @@
+namespace agent
+
+priv fn is_latin_or_digit(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+priv fn is_guarded_token(tok: str) -> bool {
+    tok.starts_with("http://") || tok.starts_with("https://") ||
+        tok.starts_with("/") || tok.starts_with("./") || tok.starts_with("~/") ||
+        tok.starts_with("--") || tok.contains("_") || tok.contains("::") || tok.contains("/")
+}
+
+priv fn zh_digit(ch: str) -> Option<u64> {
+    match ch {
+        "零" | "〇" => .Some(0)
+        "一" => .Some(1)
+        "二" | "两" => .Some(2)
+        "三" => .Some(3)
+        "四" => .Some(4)
+        "五" => .Some(5)
+        "六" => .Some(6)
+        "七" => .Some(7)
+        "八" => .Some(8)
+        "九" => .Some(9)
+        _ => .None
+    }
+}
+
+priv fn convert_zh_num(raw: str) -> str {
+    // Convert simple spoken Chinese integers (0..99) and decimals like 三点一四.
+    let dot = raw.find("点") catch { std.NotFound {} => raw.len() }
+    if dot < raw.len() {
+        let left = convert_zh_int(raw[0..dot])
+        let right = convert_zh_digits(raw[dot + "点".len()..raw.len()])
+        if !left.is_empty() && !right.is_empty() { return "$left.$right" }
+        return raw.clone()
+    }
+    let val = convert_zh_int(raw)
+    if val.is_empty() { raw.clone() } else { val }
+}
+
+priv fn convert_zh_digits(raw: str) -> str {
+    let out = ""
+    let pos = 0u64
+    while pos < raw.len() {
+        let dec = std.text.decode_char(raw, pos)
+        let ch = raw[pos..pos + dec.len]
+        let .Some(d) = zh_digit(ch) else { return "" }
+        out.push("$d")
+        pos += dec.len
+    }
+    move out
+}
+
+priv fn convert_zh_int(raw: str) -> str {
+    if raw.is_empty() { return "" }
+    if raw == "十" { return "10" }
+    let ten_pos = raw.find("十") catch { std.NotFound {} => raw.len() }
+    if ten_pos < raw.len() {
+        let tens = if ten_pos == 0 { 1u64 } else {
+            let .Some(d) = zh_digit(raw[0..ten_pos]) else { return "" }
+            d
+        }
+        let after = ten_pos + "十".len()
+        let ones = if after == raw.len() { 0u64 } else {
+            let .Some(d) = zh_digit(raw[after..raw.len()]) else { return "" }
+            d
+        }
+        return "${tens * 10 + ones}"
+    }
+    if zh_digit(raw) is .Some(d) { return "$d" }
+    ""
+}
+
+/// Pure Blood Chinese ITN (Inverse Text Normalization) for offline voice input:
+/// - Converts spoken percentages (`百分之二十五` -> `25%`) and decimals (`三点一四` -> `3.14`)
+/// - Adds clean CJK-Latin spacing while strictly guarding URLs, paths, flags, and code identifiers.
+pub fn normalize_zh_itn(raw: str) -> str {
+    let parts = raw.split(" ")
+    let out = Vec.with_capacity<str>(parts.len())
+    for tok in parts {
+        if tok.is_empty() { continue }
+        if is_guarded_token(tok) {
+            out.push(tok.clone())
+            continue
+        }
+        let work = tok.clone()
+        // Spoken percentage: 百分之<num>
+        let p = work.find("百分之") catch { std.NotFound {} => work.len() }
+        if p < work.len() {
+            let before = work[0..p].clone()
+            let rest = work[p + "百分之".len()..work.len()].clone()
+            let num = convert_zh_num(rest)
+            if num != rest { work = "$before$num%" }
+        } else if work.contains("点") {
+            let converted = convert_zh_num(work)
+            if converted != work { work = converted }
+        }
+        // Insert single space at CJK <-> ASCII alphanumeric boundaries.
+        let spaced = std.bytes.Bytes.with_capacity(work.len() + 8)
+        let prev_cjk = false
+        let prev_latin = false
+        let pos = 0u64
+        while pos < work.len() {
+            let dec = std.text.decode_char(work, pos)
+            let is_cjk = dec.c >= 0x4E00 && dec.c <= 0x9FFF
+            let is_lat = dec.len == 1 && is_latin_or_digit(work.byte(pos))
+            if (prev_cjk && is_lat) || (prev_latin && is_cjk) { spaced.push_byte(' ') }
+            spaced.push_str(work[pos..pos + dec.len])
+            prev_cjk = is_cjk
+            prev_latin = is_lat
+            pos += dec.len
+        }
+        let final_tok = spaced.to_str() catch { std.Malformed { .. } => work.clone() }
+        out.push(move final_tok)
+    }
+    std.text.join(out, " ")
+}
+
+test "Chinese ITN converts percentages, decimals and CJK-Latin spacing while guarding paths, URLs and identifiers" {
+    assert normalize_zh_itn("进度达到 百分之二十五") == "进度达到 25%"
+    assert normalize_zh_itn("圆周率 三点一四") == "圆周率 3.14"
+    assert normalize_zh_itn("打开Blood项目") == "打开 Blood 项目"
+    // Guarded URLs, paths, CLI flags and code identifiers must stay byte-for-byte untouched!
+    assert normalize_zh_itn("检查 https://api.example.com/v1 /usr/local/bin --strict my_var_name") ==
+        "检查 https://api.example.com/v1 /usr/local/bin --strict my_var_name"
+}

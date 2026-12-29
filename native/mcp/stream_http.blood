@@ -1,0 +1,75 @@
+namespace mcp
+
+/// Persistent stdio & Streamable HTTP/SSE MCP session state and JSON-RPC framing.
+@derive(std.Json, Eq)
+pub struct RemoteMcpConfig {
+    pub alias: str = ""
+    pub transport: str = "stdio"
+    pub endpoint: str = ""
+    pub session_id: str = ""
+    pub persistent: bool = true
+}
+
+@derive(std.Json, Eq)
+pub struct HttpMcpFrame {
+    pub ok: bool = true
+    pub id: u64 = 0
+    pub result: str = ""
+    pub error: str = ""
+}
+
+pub fn valid_remote_endpoint(url: str) -> bool {
+    if url.is_empty() || url.len() > 512 { return false }
+    url.starts_with("https://") || url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")
+}
+
+pub fn encode_jsonrpc_call(id: u64, method: str, params_json: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":${std.json.encode(method)},\"params\":$params_json}"
+}
+
+/// Decode either direct JSON-RPC response or Streamable HTTP SSE (`data: {...}`) MCP payload.
+pub fn decode_streamable_response(raw: str) -> HttpMcpFrame {
+    let payload = raw.trim()
+    if payload.starts_with("data:") || payload.contains("\ndata:") {
+        let last = ""
+        for line in payload.lines() {
+            let clean = if line.ends_with("\r") { line[0..line.len() - 1] } else { line }
+            if clean.starts_with("data:") {
+                let start = if clean.len() > 5 && clean.byte(5) == ' ' { 6u64 } else { 5u64 }
+                last = clean[start..clean.len()].trim()
+            }
+        }
+        payload = move last
+    }
+    if payload.is_empty() { return HttpMcpFrame { ok: false, error: "empty" } }
+    parse_rpc_frame(payload) catch { std.json.Bad { .. } => HttpMcpFrame { ok: false, error: "malformed" } }
+}
+
+priv fn parse_rpc_frame(payload: str) -> HttpMcpFrame fails { std.json.Bad } {
+    let cur = std.json.Cursor.new(payload)
+    let id = cur.opt_u64("id")? ?? 0
+    if cur.opt_field("error")? is .Some(err) {
+        let msg = err.opt_str("message")? ?? "rpc_error"
+        return HttpMcpFrame { ok: false, id, error: msg }
+    }
+    if cur.opt_field("result")?.is_some() {
+        return HttpMcpFrame { ok: true, id, result: payload.clone() }
+    }
+    HttpMcpFrame { ok: false, id, error: "missing_result" }
+}
+
+test "streamable HTTP/SSE MCP decodes direct JSON and SSE frames and validates endpoints" {
+    assert valid_remote_endpoint("https://mcp.example.com/sse")
+    assert valid_remote_endpoint("http://127.0.0.1:9222/mcp")
+    assert !valid_remote_endpoint("http://evil.example.com/mcp")
+
+    let req = encode_jsonrpc_call(7, "tools/list", "{}")
+    assert req.contains("\"id\":7") && req.contains("\"tools/list\"")
+
+    let direct = decode_streamable_response("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"tools\":[]}}")
+    assert direct.ok && direct.id == 7
+    let sse = decode_streamable_response("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"content\":\"ok\"}}\n\n")
+    assert sse.ok && sse.id == 8 && sse.result.contains("ok")
+    let err = decode_streamable_response("data: {\"jsonrpc\":\"2.0\",\"id\":9,\"error\":{\"code\":-32601,\"message\":\"not found\"}}\n\n")
+    assert !err.ok && err.error == "not found"
+}

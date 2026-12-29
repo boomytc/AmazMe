@@ -1,0 +1,34 @@
+namespace agentdb
+
+test "v13 schema persists schedules and automation state and migrates cleanly from v12" {
+    provide { std.sys.MemFs } {
+        {
+            let store = open("/m13-sched.db", 1000)?
+            defer close(move store)
+            assert integer(store.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            let _ = request(mut store, agent.Request { op: "create", id: "c1", session: "s1", folder: "/proj/a" }, 1000, "r1")?
+
+            let job = agent.ScheduleJob { id: "cron-1", sid: "s1", kind: "cron", expr: "*/15 * * * *", miss_policy: "catch_up_once", dedup_key: "ci", next_at: 5000, payload: "run tests" }
+            assert request(mut store, agent.Request { op: "schedule_save", id: "ss1", session: "s1", text: std.json.encode(job) }, 1010)?.status == "ok"
+            // Invalid cron rejected!
+            let bad = agent.ScheduleJob { id: "bad-1", sid: "s1", kind: "cron", expr: "not-a-cron" }
+            assert request(mut store, agent.Request { op: "schedule_save", id: "ss2", session: "s1", text: std.json.encode(bad) }, 1015)?.status == "invalid"
+
+            let list = request(mut store, agent.Request { op: "schedules", session: "s1" }, 1020)?
+            assert list.status == "ok" && list.content.contains("cron-1")
+
+            let auto = agent.AutomationRecord { sid: "s1", shield: "task_auth", phase: "in_flight", last_action: "ax_click" }
+            assert request(mut store, agent.Request { op: "automation_set", id: "au1", session: "s1", text: std.json.encode(auto) }, 1030)?.status == "ok"
+            let got = request(mut store, agent.Request { op: "automation_get", session: "s1" }, 1035)?
+            assert got.status == "ok" && got.content.contains("in_flight")
+
+            let _ = store.db.exec("DROP TABLE automation_state; DROP TABLE schedules; PRAGMA user_version=12;")?
+        }
+        {
+            let reopened = open("/m13-sched.db", 2000)?
+            defer close(move reopened)
+            assert integer(reopened.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            assert request(mut reopened, agent.Request { op: "show", session: "s1" }, 2000)?.status == "ok"
+        }
+    }
+}

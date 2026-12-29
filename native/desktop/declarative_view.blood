@@ -1,0 +1,54 @@
+namespace desktop
+
+@derive(std.Json, Eq)
+priv struct ViewMetric {
+    label: str = ""
+    value: u64 = 0
+    max_value: u64 = 100
+    status: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct DeclarativeSpec {
+    kind: str = ""
+    title: str = ""
+    items: Vec<ViewMetric> = []
+    notes: Vec<str> = []
+}
+
+/// Scriptless BloodlineUI declarative view renderer supporting chart, form, kanban,
+/// flow, and acceptance_report — with graceful fallback for unknown view kinds.
+priv fn declarative_view(spec: DeclarativeSpec, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if spec.kind.is_empty() && spec.title.is_empty() { return }
+    v.col("decl-view", ui.Box {
+        gap: 6.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        let heading = if spec.title.is_empty() { "声明式视图 (${spec.kind})" } else { spec.title.clone() }
+        line(mut v, "heading", heading, t.text, 14.0, true)
+        v.describe_heading()
+        match spec.kind {
+            "chart" | "acceptance_report" => {
+                for i in 0..spec.items.len() {
+                    let it = spec.items[i]
+                    let denom = if it.max_value == 0 { 100u64 } else { it.max_value }
+                    let pct = std.num.min(it.value.saturating_mul(100) / denom, 100)
+                    let ink = if it.status == "fail" { t.danger } else if it.status == "pass" { t.success } else { t.accent }
+                    line(mut v, "row:$i", "${it.label}: ${it.value}/${denom} (${pct}%) ${it.status}", ink, 12.0, false)
+                }
+            }
+            "kanban" | "flow" | "form" => {
+                for i in 0..spec.items.len() {
+                    let it = spec.items[i]
+                    line(mut v, "card:$i", "[${it.status}] ${it.label}", t.text, 12.0, false)
+                }
+            }
+            _ => {
+                line(mut v, "fallback", "不支持的视图类型「${spec.kind}」，已安全降级为纯文本摘要。", t.muted, 12.0, false)
+            }
+        }
+        for i in 0..spec.notes.len() {
+            line(mut v, "note:$i", spec.notes[i], t.muted, 11.0, false)
+        }
+    }
+}

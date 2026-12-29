@@ -1,0 +1,56 @@
+namespace desktop
+
+/// Strictly orthogonal 3-axis Theme Studio: Color Palette × Shape × Font.
+/// Restoring native defaults NEVER deletes the user's custom palettes.
+@derive(std.Json, Eq)
+priv struct CustomPalette {
+    name: str = ""
+    accent: u32 = 0x0a84ff
+    dark_page: u32 = 0x161618
+    light_page: u32 = 0xfafafb
+}
+
+priv struct ThemeStudioState {
+    open: bool = false
+    palette: str = "native"
+    shape: str = "standard"
+    font: str = "system"
+    custom_palettes: Vec<CustomPalette> = []
+}
+
+priv const BUILTIN_PALETTES: [str; 6] = ["native", "slate", "forest", "amber", "violet", "ocean"]
+
+priv fn select_theme_axis(mut ts: ThemeStudioState, palette: str, shape: str, font: str) -> bool {
+    if !palette.is_empty() {
+        let ok = for b in BUILTIN_PALETTES { if b == palette { break true } } else { false }
+        let custom_ok = for c in ts.custom_palettes { if c.name == palette { break true } } else { false }
+        if !ok && !custom_ok { return false }
+        ts.palette = palette.clone()
+    }
+    if !shape.is_empty() {
+        if shape != "compact" && shape != "standard" && shape != "relaxed" { return false }
+        ts.shape = shape.clone()
+    }
+    if !font.is_empty() {
+        if font != "system" && font != "mono" && font != "humanist" { return false }
+        ts.font = font.clone()
+    }
+    true
+}
+
+priv fn restore_native_theme(mut ts: ThemeStudioState) {
+    ts.palette = "native"
+    ts.shape = "standard"
+    ts.font = "system"
+}
+
+priv fn theme_studio_view(ts: ThemeStudioState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !ts.open { return }
+    v.col("theme-studio", ui.Box {
+        gap: 6.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        line(mut v, "title", "主题工作室 · 配色:${ts.palette} · 形状:${ts.shape} · 字体:${ts.font}", t.text, 14.0, true)
+        line(mut v, "palettes", "内置 6 套配色 + ${ts.custom_palettes.len()} 套自定义配色", t.muted, 12.0, false)
+    }
+}

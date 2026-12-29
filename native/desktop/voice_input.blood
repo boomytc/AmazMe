@@ -1,0 +1,68 @@
+namespace desktop
+
+pub const VOICE_MAX_SECONDS: u64 = 300
+pub const VOICE_COUNTDOWN_SECONDS: u64 = 30
+
+/// Offline local voice input state (16kHz PCM + controlled external ASR child + pure Blood ITN).
+/// Strictly uses AmazMe-owned config/env, never reads Pi paths.
+/// Pressing Escape cancels ONLY recording and never aborts an active session run.
+priv struct VoiceInputState {
+    recording: bool = false
+    elapsed_s: u64 = 0
+    proofread_enabled: bool = false
+    asr_available: bool = true
+    pending_candidate: str = ""
+    manual_edit_conflict: bool = false
+    status_hint: str = ""
+}
+
+priv fn toggle_voice_recording(mut voice: VoiceInputState) -> bool {
+    if !voice.asr_available {
+        voice.status_hint = "未检测到本机离线语音识别引擎，请按 AmazMe 配置说明安装 Qwen3-ASR。"
+        return false
+    }
+    voice.recording = !voice.recording
+    if voice.recording {
+        voice.elapsed_s = 0
+        voice.status_hint = "正在录音 (16 kHz)…"
+    }
+    voice.recording
+}
+
+/// Returns true if Escape was consumed by voice recording (preventing session abort!).
+priv fn cancel_voice_on_escape(mut voice: VoiceInputState) -> bool {
+    if !voice.recording { return false }
+    voice.recording = false
+    voice.elapsed_s = 0
+    voice.status_hint = "已取消语音录音，运行中任务不受影响。"
+    true
+}
+
+priv fn voice_tick(mut voice: VoiceInputState, secs: u64) -> str {
+    if !voice.recording { return "" }
+    voice.elapsed_s += secs
+    if voice.elapsed_s >= VOICE_MAX_SECONDS {
+        voice.recording = false
+        voice.status_hint = "已达 5 分钟录音上限，自动结束识别。"
+        return "limit_reached"
+    }
+    let rem = VOICE_MAX_SECONDS - voice.elapsed_s
+    if rem <= VOICE_COUNTDOWN_SECONDS { return "countdown:$rem" }
+    "recording"
+}
+
+/// Finalize ASR text through pure Blood ITN; if user typed manually during proofread/disconnect,
+/// keep candidate preserved for explicit Insert / Copy / Discard instead of overwriting draft!
+priv fn finalize_voice_text(mut voice: VoiceInputState, raw_asr: str, user_typed_meantime: bool) -> str {
+    voice.recording = false
+    let normalized = agent.normalize_zh_itn(raw_asr)
+    if user_typed_meantime {
+        voice.pending_candidate = normalized.clone()
+        voice.manual_edit_conflict = true
+        voice.status_hint = "检测到手动输入，已保留识别稿供「插入 / 复制 / 丢弃」。"
+        return "conflict_preserved"
+    }
+    voice.pending_candidate = normalized.clone()
+    voice.manual_edit_conflict = false
+    "ready"
+}

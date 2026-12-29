@@ -1,0 +1,159 @@
+namespace policy
+
+pub const AX_PAGE_SIZE: u64 = 80
+pub const FOCUS_STEADY_MS: u64 = 600
+pub const BROWSER_MAX_TABS: u64 = 12
+
+/// Four-phase interruption attribution for Mac Computer Use & Browser automation.
+/// Never blindly replay `in_flight` or `unconfirmed` actions!
+@derive(std.Json, Eq)
+pub struct InterruptReport {
+    pub phase: str = "before_dispatch"
+    pub safe_to_retry: bool = false
+    pub reason: str = ""
+}
+
+@derive(std.Json, Eq, Copy)
+pub struct DispatchState {
+    pub dispatched: bool = false
+    pub ack_received: bool = false
+    pub side_effect_verified: bool = false
+}
+
+pub fn classify_interruption(st: DispatchState) -> InterruptReport {
+    if !st.dispatched {
+        return InterruptReport { phase: "before_dispatch", safe_to_retry: true, reason: "调用尚未发出，可安全重新规划。" }
+    }
+    if st.ack_received && st.side_effect_verified {
+        return InterruptReport { phase: "acknowledged", safe_to_retry: false, reason: "操作已确认完成，禁止重复回放。" }
+    }
+    if !st.ack_received {
+        return InterruptReport { phase: "in_flight", safe_to_retry: false, reason: "操作在途中断，必须先观测当前画面/状态，禁止盲目重放。" }
+    }
+    InterruptReport { phase: "unconfirmed", safe_to_retry: false, reason: "收到回执但副作用未核实，需人工核查。" }
+}
+
+@derive(std.Json, Eq, Copy)
+pub struct ComputerUseGuard {
+    pub dry_run: bool = false
+    pub guide_only: bool = false
+    pub ocr_text_only: bool = false
+    pub no_images_directive: bool = false
+    pub tree_truncated: bool = false
+    pub total_nodes: u64 = 0
+    pub focus_stable_ms: u64 = 0
+    pub mouse_button_down: bool = false
+    pub background_bind_click: bool = false
+    pub row_owner_verified: bool = true
+}
+
+@derive(std.Json, Eq)
+pub struct AutomationCheck {
+    pub decision: str = "deny"
+    pub pages: u64 = 1
+    pub reason: str = ""
+}
+
+pub fn evaluate_computer_use(shield: AutomationShield, guard: ComputerUseGuard, action: str,
+    current_turn: u64, now_ms: u64) -> AutomationCheck
+{
+    let pages = if guard.total_nodes == 0 { 1u64 } else { (guard.total_nodes + AX_PAGE_SIZE - 1) / AX_PAGE_SIZE }
+    if action == "screenshot" && (guard.no_images_directive || guard.ocr_text_only) {
+        return AutomationCheck { decision: "deny", pages, reason: "当轮开启仅识字或禁图指令，已拦截截图发送。" }
+    }
+    if guard.guide_only && action != "inspect" && action != "guide" {
+        return AutomationCheck { decision: "deny", pages, reason: "只读指引框模式禁止执行写入或点击。" }
+    }
+    if guard.dry_run {
+        return AutomationCheck { decision: "dry_run", pages, reason: "预演模式仅输出计划，不触发真实交互。" }
+    }
+    if guard.tree_truncated && (action == "click" || action == "type" || action == "save_row") {
+        return AutomationCheck { decision: "deny", pages, reason: "AX 节点树已截断，拒绝凭不完整引用执行交互，请先分页获取。" }
+    }
+    if action == "save_row" && !guard.row_owner_verified {
+        return AutomationCheck { decision: "deny", pages, reason: "逐条保存未通过单行归属核验，已拦截。" }
+    }
+    if !guard.background_bind_click && (action == "click" || action == "type") {
+        if guard.mouse_button_down {
+            return AutomationCheck { decision: "defer", pages, reason: "检测到鼠标按键按下，延迟重核避免干扰用户操作。" }
+        }
+        if guard.focus_stable_ms < FOCUS_STEADY_MS {
+            return AutomationCheck { decision: "defer", pages, reason: "窗口焦点未稳态满 600ms，等待焦点守卫确认。" }
+        }
+    }
+    if !automation_auto_allowed(shield, current_turn, now_ms) {
+        return AutomationCheck { decision: "require_approval", pages, reason: "需人工审批或已因人工接管撤销自动权限。" }
+    }
+    AutomationCheck { decision: "allow", pages, reason: "通过焦点守卫与会话盾牌校验。" }
+}
+
+@derive(std.Json, Eq, Copy)
+pub struct BrowserGuard {
+    pub open_tabs: u64 = 1
+    pub frame_age_ms: u64 = 0
+    pub max_frame_age_ms: u64 = 5_000
+    pub sensitive_masked: bool = true
+    pub is_sensitive_field: bool = false
+    pub same_origin: bool = true
+}
+
+pub fn evaluate_browser_action(shield: AutomationShield, bg: BrowserGuard, action: str,
+    current_turn: u64, now_ms: u64) -> Verdict
+{
+    if action == "new_tab" && bg.open_tabs >= BROWSER_MAX_TABS {
+        return Verdict { decision: "deny", reason: "受控浏览器标签数已达 12 个上限。" }
+    }
+    if action == "click" && bg.frame_age_ms > bg.max_frame_age_ms {
+        return Verdict { decision: "deny", reason: "预览画面已过期，拒绝盲点。" }
+    }
+    if bg.is_sensitive_field && !bg.sensitive_masked {
+        return Verdict { decision: "deny", reason: "密码或验证码区域未启用隐私遮罩，已拦截。" }
+    }
+    if !bg.same_origin && action == "submit_form" {
+        return Verdict { decision: "require_approval", reason: "跨源表单提交必须经过人工审批。" }
+    }
+    if !automation_auto_allowed(shield, current_turn, now_ms) {
+        return Verdict { decision: "require_approval", reason: "当前需人工确认或已人工接管。" }
+    }
+    Verdict { decision: "allow", reason: "通过浏览器安全守卫校验。" }
+}
+
+test "computer use and browser guards enforce 600ms focus, mouse-down defer, truncated AX tree, no-image OCR, takeover and 4-phase attribution" {
+    let sh = AutomationShield {}
+    assert set_shield_mode(mut sh, "task_auth", 1000, 60_000)
+
+    let ok = ComputerUseGuard { focus_stable_ms: 650, total_nodes: 165 }
+    let r_ok = evaluate_computer_use(sh, ok, "click", 1, 2000)
+    assert r_ok.decision == "allow" && r_ok.pages == 3
+
+    // Focus competition (< 600ms) and mouse-button-down both defer!
+    assert evaluate_computer_use(sh, ComputerUseGuard { focus_stable_ms: 200 }, "click", 1, 2000).decision == "defer"
+    assert evaluate_computer_use(sh, ComputerUseGuard { focus_stable_ms: 700, mouse_button_down: true }, "click", 1, 2000).decision == "defer"
+    // Background bind click does not disturb foreground mouse!
+    assert evaluate_computer_use(sh, ComputerUseGuard { background_bind_click: true, mouse_button_down: true }, "click", 1, 2000).decision == "allow"
+    // Truncated AX tree refuses interaction; no_images_directive blocks screenshot; dry_run previews only!
+    assert evaluate_computer_use(sh, ComputerUseGuard { tree_truncated: true, focus_stable_ms: 700 }, "click", 1, 2000).decision == "deny"
+    assert evaluate_computer_use(sh, ComputerUseGuard { no_images_directive: true }, "screenshot", 1, 2000).decision == "deny"
+    assert evaluate_computer_use(sh, ComputerUseGuard { dry_run: true }, "click", 1, 2000).decision == "dry_run"
+    assert evaluate_computer_use(sh, ComputerUseGuard { focus_stable_ms: 700, row_owner_verified: false }, "save_row", 1, 2000).decision == "deny"
+
+    // Browser guards: stale frame, 12-tab cap, unmasked password, cross-origin form.
+    assert evaluate_browser_action(sh, BrowserGuard { open_tabs: 12 }, "new_tab", 1, 2000).decision == "deny"
+    assert evaluate_browser_action(sh, BrowserGuard { frame_age_ms: 9000 }, "click", 1, 2000).decision == "deny"
+    assert evaluate_browser_action(sh, BrowserGuard { is_sensitive_field: true, sensitive_masked: false }, "type", 1, 2000).decision == "deny"
+    assert evaluate_browser_action(sh, BrowserGuard { same_origin: false }, "submit_form", 1, 2000).decision == "require_approval"
+
+    // Human takeover revokes automatic calls for the rest of the turn.
+    trigger_human_takeover(mut sh, 1)
+    assert evaluate_computer_use(sh, ok, "click", 1, 2100).decision == "require_approval"
+
+    // 4-phase interruption attribution never blindly replays in_flight or unconfirmed.
+    let p0 = classify_interruption(DispatchState { dispatched: false, ack_received: false, side_effect_verified: false })
+    assert p0.phase == "before_dispatch" && p0.safe_to_retry
+    let p1 = classify_interruption(DispatchState { dispatched: true, ack_received: false, side_effect_verified: false })
+    assert p1.phase == "in_flight" && !p1.safe_to_retry
+    let p2 = classify_interruption(DispatchState { dispatched: true, ack_received: true, side_effect_verified: true })
+    assert p2.phase == "acknowledged" && !p2.safe_to_retry
+    let p3 = classify_interruption(DispatchState { dispatched: true, ack_received: true, side_effect_verified: false })
+    assert p3.phase == "unconfirmed" && !p3.safe_to_retry
+}
