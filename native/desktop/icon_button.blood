@@ -123,25 +123,32 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: 
     let owner = v.scope_id().child(key)
     let filled = style.kind == .Primary || style.kind == .Danger
     let quiet = style.kind == .Ghost && !style.selected
+    let primary = style.kind == .Primary && symbol is .Send | .Play | .Check | .Forward
+    let interrupt = symbol == .Stop && style.kind != .Danger
+    let accent = bloodlineui.color(if primary { t.panel } else { t.text })
     let base = if quiet { ui.Color.clear() }
         else if style.disabled { bloodlineui.color(t.raised) }
         else if style.kind == .Danger { bloodlineui.color(t.danger) }
+        else if primary { bloodlineui.color(t.text) }
         else if filled { bloodlineui.color(t.accent) }
         else if style.selected { bloodlineui.color(t.accent_soft) }
         else { bloodlineui.color(t.raised) }
     let ink = if style.disabled { t.muted }
         else if style.kind == .Danger { if t.dark { t.page } else { 0xffffff } }
+        else if primary { t.panel }
+        else if interrupt { t.danger }
         else if filled { t.on_accent }
         else if style.selected { t.accent }
         else { t.text }
     let edge = if style.selected { bloodlineui.color(if style.disabled { t.muted } else if filled { ink } else { t.accent }) }
         else { ui.Color.clear() }
-    let hover = if filled { base.mix_srgb(bloodlineui.color(t.text), 0.09) }
+    let hover = if filled { base.mix_srgb(accent, 0.09) }
         else if quiet { bloodlineui.color(t.raised) } else { base.mix_srgb(bloodlineui.color(t.accent), 0.06) }
-    let press = if filled { base.mix_srgb(bloodlineui.color(t.text), 0.18) }
+    let press = if filled { base.mix_srgb(accent, 0.18) }
         else if style.selected { bloodlineui.color(t.accent_soft) } else { bloodlineui.color(t.border) }
     let chrome = v.style(ui.Style {
-        bg: .Some(base), radius: bloodlineui.CONTROL_RADIUS, border: .Some(edge), border_w: 1.0,
+        bg: .Some(base), radius: if primary || interrupt { style.height / 2.0 } else { bloodlineui.CONTROL_RADIUS },
+        border: .Some(edge), border_w: 1.0,
         hover_bg: .Some(if style.disabled { base } else { hover }),
         pressed_bg: .Some(if style.disabled { base } else { press }),
         pressed_border: .Some(if style.disabled { edge } else if filled { bloodlineui.color(ink) } else { bloodlineui.color(t.accent) }),
