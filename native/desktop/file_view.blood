@@ -1,0 +1,127 @@
+namespace desktop
+
+priv fn file_edit_button(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let .Some(target) = current_file(s) else { return }
+    let saved = edit_draft(s.book, target)
+    let label = if saved is .Some(d) && d.text != s.inspector.preview.raw { "继续编辑" } else { "编辑文件" }
+    bloodlineui.action(mut v, "edit", label, t, bloodlineui.Action { height: 30.0, disabled: !edit_allowed(s) },
+        .EditFile { target: target.clone(), version: s.inspector.preview.version.clone() })
+}
+
+priv fn buffer_field(b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let sel = b.field.selected
+    let raw = b.field.doc.text()
+    let composing_text = composing(b.field)
+    let text = if composing_text { "${raw[0..sel.start()]}${b.field.marked}${raw[sel.end()..raw.len()]}" } else { b.field.doc.to_str() }
+    let cursor_at = if composing_text { ui.doc.Selection { anchor: sel.start(), caret: sel.start() + b.field.marked.len() } } else { sel }
+    let width = file_width(v.width())
+    let rows = file_rows(text, width)
+    let current = line_for(rows.view_of(), cursor_at.caret)
+    let n = buffer_lines(v.height())
+    let first = buffer_top(b, rows.len(), current, n)
+    let last = std.num.min(first + n, rows.len())
+    let end = rows.len().saturating_sub(n)
+    let font = ui.Font { size_pt: 14.0, face: ui.FACE_MONO }
+    let shown = ""
+    let visual_at = 0u64
+    for i in first..last {
+        let row = rows[i]
+        if i != first { shown.push("\n") }
+        if i == current { visual_at = shown.len() + code_text(text[row.start..cursor_at.caret].clone()).len() }
+        shown.push(code_text(text[row.start..row.end].clone()))
+        if !b.field.focused || b.confirm { continue }
+        let y = BUFFER_INSET + (i - first).to_f32() * BUFFER_LINE
+        let low = std.num.max(row.start, cursor_at.start())
+        let high = std.num.min(row.end, cursor_at.end())
+        if high > low {
+            let x = BUFFER_INSET + v.measure_text(code_text(text[row.start..low].clone()), font)
+            let w = v.measure_text(code_text(text[low..high].clone()), font)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: BUFFER_LINE }, fill: bloodlineui.color(t.accent_soft) })
+        }
+        if i == current {
+            let x = BUFFER_INSET + v.measure_text(code_text(text[row.start..cursor_at.caret].clone()), font)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 1.5, h: BUFFER_LINE }, fill: bloodlineui.color(t.accent) })
+        }
+    }
+    let style = v.style(ui.Style { font, color: .Some(bloodlineui.color(t.text)), pad: ui.Insets.xy(BUFFER_INSET, BUFFER_INSET),
+        border_w: 0.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()) })
+    v.platform_field_with_hint("document", "文件正文", "空文件", shown, cursor(visual_at), b.field.doc.rev(), true,
+        ui.FieldSpec { h: .Fill, style })
+    if shown != text { v.describe(0, text) }
+    let token = b.epoch
+    v.on_input { move event =>
+        let mods = event.mods
+        let stamp = event.time_ns
+        let action: FileAction = match event.kind {
+            .Text { text } => .Type { text: text.clone() }
+            .Composing { text, .. } => .Mark { text: text.clone(), stamp }
+            .Key { key: .Escape, .. } if composing_text => .Cancel
+            .Key { key: .Space, .. } if composing_text => return .Take
+            .Key { key: .Space, .. } if !mods.cmd && !mods.ctrl => .Type { text: " " }
+            .Key { key: .Enter, .. } => .Newline { stamp }
+            .Key { key, .. } if key is .Tab | .Up | .Down || !(ui.edit_key(key, mods) is .Pass) => .Key { key, mods }
+            .Down { button: .Left, .. } if !composing_text => .Point {
+                at: buffer_hit(text, rows.view_of(), first, event.x, event.y), extend: mods.shift
+            }
+            .Move if b.field.drag => .Point { at: buffer_hit(text, rows.view_of(), first, event.x, event.y), extend: true }
+            .Cancel | .Up { .. } if b.field.drag => .Release
+            .Wheel { dy, .. } => {
+                let steps = std.f32.max(1.0, dy.abs() / BUFFER_LINE).to_u64()
+                .Wheel { top: if dy < 0.0 { first.saturating_sub(steps) } else { std.num.min(end, first + steps) } }
+            }
+            .Focus => .Focus
+            .Blur => .Blur
+            _ => return .Pass
+        }
+        .Send(file_action(token, move action))
+    }
+}
+
+priv fn file_page(s: State, b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let k = b.source.target
+    let epoch = b.epoch
+    let waiting = composing(b.field) || blocked(s)
+    let can_send = file_request(s, b).is_some()
+    let bytes = file_bytes(b)
+    let changed = agent.revision_version(bytes) != b.source.expected
+    let stale = s.inspector.preview.version != b.source.expected || k.branch != s.book.branch || k.session != s.book.session
+    let warning = if s.save_error { "未能保存本地草稿" } else if !b.warning.is_empty() { b.warning.clone() }
+        else if stale { "文件或分支已变化。请复制草稿后重新核对。" }
+        else if !s.online { "已离线，草稿在本机" }
+        else if changed && !can_send && !waiting && !b.confirm { "当前会话无法提交修改" }
+        else { "" }
+    let key = ui.Mods { cmd: true }
+    v.col("file-edit", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { left: PAGE_PAD, right: PAGE_PAD, top: 36.0, bottom: 20.0 },
+        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 38.0 } }) { mut v =>
+            bloodlineui.action(mut v, "back", "返回预览", t, bloodlineui.Action { height: 32.0, disabled: waiting || b.confirm },
+                file_action(epoch, .Close))
+            let columns = std.f32.max(16.0, (v.width() - 350.0) / 10.5).to_u64()
+            line(mut v, "path", ui.tokens.fit(k.path, columns, .Middle), t.text, 15.0, true)
+            v.describe_heading()
+            bloodlineui.text(mut v, "status", if changed { "本机草稿" } else { "与原文一致" }, t, bloodlineui.Text { muted: true })
+        }
+        v.col("surface", ui.Box { h: .Fill, style: v.style(ui.Style {
+            bg: .Some(bloodlineui.color(t.page)), radius: bloodlineui.CONTROL_RADIUS, clip_children: true
+        }) }) { mut v => buffer_field(b, mut v, t) }
+        v.row("actions", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 46.0 } }) { mut v =>
+            if b.confirm {
+                line(mut v, "confirm", "放弃此文件的本机草稿？", t.warning, 14.0, true)
+                bloodlineui.action(mut v, "keep", "保留", t, bloodlineui.Action {}, file_action(epoch, .Keep))
+                bloodlineui.action(mut v, "forget", "确认放弃", t, bloodlineui.Action {}, file_action(epoch, .Confirm))
+            } else {
+                let ending = if b.crlf { "CRLF" } else { "LF" }
+                let detail = if warning.is_empty() { "${bytes.len()} 字节  ·  $ending  ·  仅本机" } else { warning.clone() }
+                line(mut v, "info", detail, if warning.is_empty() { t.muted } else { t.warning }, 13.0, false)
+                bloodlineui.action(mut v, "forget", "放弃修改", t, bloodlineui.Action { disabled: waiting || !changed, kind: .Ghost },
+                    file_action(epoch, .Discard))
+                bloodlineui.action(mut v, "preview", "预览修改", t, bloodlineui.Action { kind: .Primary, disabled: !can_send },
+                    file_action(epoch, .Propose))
+            }
+        }
+    }
+    if !waiting {
+        v.key(.Escape, ui.Mods {}, file_action(epoch, if b.confirm { .Keep } else { .Close }))
+        if can_send { v.key(.Char { ch: 's' }, key, file_action(epoch, .Propose)) }
+    }
+}

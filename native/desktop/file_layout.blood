@@ -1,0 +1,103 @@
+namespace desktop
+
+priv const PAGE_PAD: f32 = 24.0
+priv const BUFFER_INSET: f32 = 14.0
+priv const BUFFER_TOP: f32 = 88.0
+priv const BUFFER_LINE: f32 = 16.0
+
+priv fn file_width(width: f32) -> f32 { std.f32.max(40.0, width - 2.0 * (PAGE_PAD + BUFFER_INSET)) }
+priv fn buffer_lines(height: f32) -> u64 { std.f32.max(3.0, (height - BUFFER_TOP - 80.0 - 2.0 * BUFFER_INSET) / BUFFER_LINE).to_u64() }
+priv fn code_text(text: str) -> str { std.text.replace(text, "\t", "    ") }
+
+// Visual offsets always refer to the original document, including literal
+// tabs, composed characters and soft wraps that are absent on disk.
+priv fn buffer_advance(cluster: str) -> f32 {
+    if cluster == "\t" { return 33.72 }
+    if std.text.str_width(cluster) > 1 { 14.0 } else { 8.43 }
+}
+
+priv fn file_rows(text: str, width: f32) -> Vec<LineRange> {
+    let rows: Vec<LineRange> = []
+    let start = 0u64
+    let at = 0u64
+    let x = 0.0f32
+    let bytes = std.bytes.of_str(text)
+    while at < text.len() {
+        if bytes[at] == 10 {
+            rows.push(LineRange { start, end: at })
+            at += 1
+            start = at
+            x = 0.0
+            continue
+        }
+        let next = std.text.next_grapheme_bytes(bytes, at)
+        if next <= at { break }
+        let add = buffer_advance(text[at..next])
+        if x + add > width && at > start {
+            rows.push(LineRange { start, end: at })
+            start = at
+            x = 0.0
+        }
+        x += add
+        at = next
+    }
+    rows.push(LineRange { start, end: text.len() })
+    move rows
+}
+
+priv fn buffer_hit(text: str, rows: [LineRange], top: u64, x: f32, y: f32) -> u64 {
+    let row = rows[std.num.min(rows.len() - 1, top + std.f32.max(0.0, (y - BUFFER_INSET) / BUFFER_LINE).to_u64())]
+    let at = row.start
+    let pos = BUFFER_INSET
+    while at < row.end {
+        let next = std.text.next_grapheme_bytes(std.bytes.of_str(text), at)
+        if next <= at { break }
+        let advance = buffer_advance(text[at..next])
+        if pos + advance * 0.5 >= x { break }
+        pos += advance
+        at = next
+    }
+    at
+}
+
+priv fn buffer_vertical(text: str, caret: u64, down: bool, width: f32) -> u64 {
+    let rows = file_rows(text, width)
+    let row = line_for(rows.view_of(), caret)
+    if row == 0 && !down { return 0 }
+    if down && row + 1 >= rows.len() { return text.len() }
+    let column = if down { row + 1 } else { row - 1 }
+    let src = rows[row]
+    let x = BUFFER_INSET
+    let i = src.start
+    while i < caret {
+        let next = std.text.next_grapheme_bytes(std.bytes.of_str(text), i)
+        if next <= i { break }
+        x += buffer_advance(text[i..next])
+        i = next
+    }
+    let dest = buffer_hit(text, rows.view_of(), column, x, BUFFER_INSET)
+    if column + 1 < rows.len() && dest == rows[column+1].start && dest > rows[column].start {
+        return step(text, dest, false, .Grapheme)
+    }
+    dest
+}
+
+priv fn buffer_top(b: FileBuffer, total: u64, current: u64, capacity: u64) -> u64 {
+    let top = b.first ?? current.saturating_sub(capacity - 2)
+    std.num.min(top, total.saturating_sub(capacity))
+}
+
+priv fn file_cursor(b: FileBuffer, info: ui.WindowInfo, window: ui.Window) -> ui.ImeCursor needs { ui.WindowHost } {
+    if !b.field.focused || b.confirm { return ui.ImeCursor.inactive() }
+    let doc = b.field.doc.to_str()
+    let sel = b.field.selected
+    let rows = file_rows(doc, file_width(info.w))
+    let index = line_for(rows.view_of(), sel.caret)
+    let top = buffer_top(b, rows.len(), index, buffer_lines(info.h))
+    if index < top || index >= top + buffer_lines(info.h) { return ui.ImeCursor.inactive() }
+    let x = PAGE_PAD + BUFFER_INSET + window.measure_text(code_text(doc[rows[index].start..sel.caret].clone()), 14.0, ui.FACE_MONO, "")
+    let y = BUFFER_TOP + BUFFER_INSET + (index - top).to_f32() * BUFFER_LINE
+    let bytes = std.bytes.of_str(doc)
+    ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, BUFFER_LINE),
+        ui.edit_utf16(bytes, 0, doc.len(), sel.start()), ui.edit_utf16(bytes, 0, doc.len(), sel.end()))
+}

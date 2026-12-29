@@ -171,6 +171,7 @@ priv fn draft_width(width: f32) -> f32 { content_width(width) - 2.0 * MESSAGE_IN
 /// Blood 0.0.26 updates the native IME cursor automatically for single-line
 /// controls only. Place the candidate window at this document's visible caret.
 priv fn input_cursor(s: State, info: ui.WindowInfo, window: ui.Window) -> ui.ImeCursor needs { ui.WindowHost } {
+    if s.buffer is .Some(b) { return file_cursor(b, info, window) }
     if s.book.chat && s.conversation.view is .Some(c) && c.readonly { return ui.ImeCursor.inactive() }
     if s.book.folder.is_empty() || !s.note.focused || (info.w < BREAKPOINT && s.nav) { return ui.ImeCursor.inactive() }
     let doc = s.note.doc.text()

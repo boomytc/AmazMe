@@ -1,0 +1,150 @@
+namespace desktop
+
+priv fn read_buffer(text: str) -> State {
+    let c = agent.Session { id: "s", folder: "/demo", root: "1:4", seq: 3 }
+    let s = seeded_chat(c.clone())
+    act(mut s, .Typed { value: "待会发出的消息" })
+    act(mut s, browse(.Open {}))
+    inspected_reply(mut s, agent.Reply { status: "ok" })
+    act(mut s, browse(.Read { path: "example.md" }))
+    inspected_reply(mut s, agent.Reply { status: "ok", run: agent.revision_version(text), message: text.clone() })
+    move s
+}
+
+priv fn begin_edit(mut s: State) -> u64 {
+    let .Some(k) = current_file(s) else { assert false; return 0 }
+    let msg = Msg.EditFile { target: k.clone(), version: s.inspector.preview.version.clone() }
+    act(mut s, msg)
+    let .Some(b) = s.buffer else { assert false; return 0 }
+    b.epoch
+}
+
+test "a manual editor requires a complete version, not a fragment, mixed line endings or stale page" {
+    let s = read_buffer("text")
+    let .Some(k) = current_file(s) else { assert false; return }
+    let version = s.inspector.preview.version.clone()
+    for condition in ["fragment", "next", "changed", "hash", "partial", "missing", "busy", "private"] {
+        let other = read_buffer("text")
+        match condition {
+            "fragment" => other.inspector.preview.first = 2
+            "next" => other.inspector.preview.next = 22
+            "changed" => other.inspector.preview.changed = true
+            "hash" => other.inspector.preview.raw = "unexpected"
+            "partial" => other.inspector.preview.partial = true
+            "missing" => other.online = false
+            "busy" => other.conversation.plan = .Some(agent.Request { op: "stop" })
+            _ => other.inspector.preview.path = ".env"
+        }
+        act(mut other, .EditFile { target: k.clone(), version: version.clone() })
+        assert other.buffer.is_none() && other.book.edits.is_empty()
+    }
+    assert current_file(read_buffer("a\r\nb\n")).is_none()
+    assert current_file(read_buffer("a\rb")).is_none()
+    assert current_file(read_buffer("")).is_some()
+    assert current_file(read_buffer(std.text.repeat("x", agent.REVISION_BYTES+1))).is_none()
+    assert current_file(read_buffer(std.text.repeat("x", agent.REVISION_BYTES))).is_some()
+}
+
+test "local file drafts round trip line endings separately from chat and only a matching success consumes them" {
+    let s = read_buffer("before\r\n")
+    let e = begin_edit(mut s)
+    act(mut s, .New)
+    act(mut s, .Start)
+    act(mut s, .Typed { value: "never a chat" })
+    act(mut s, file_action(e, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }))
+    act(mut s, file_action(e, .Mark { text: "pin", stamp: 10 }))
+    act(mut s, file_action(e, .Propose))
+    act(mut s, file_action(e, .Newline { stamp: 12 }))
+    assert s.book.edits.is_empty() && s.conversation.plan.is_none()
+    act(mut s, file_action(e, .Mark { text: "", stamp: 15 }))
+    act(mut s, file_action(e, .Type { text: "拼" }))
+    act(mut s, file_action(e, .Newline { stamp: 16 }))
+    assert s.book.edits.len() == 1 && s.book.edits[0].text == "拼"
+    act(mut s, file_action(e, .Newline { stamp: 200_000_000 }))
+    act(mut s, file_action(e, .Type { text: "\tsecond" }))
+    let value = "拼\r\n\tsecond"
+    assert s.book.edits[0].text == value
+    assert s.note.doc.text() == "待会发出的消息" && s.conversation.plan.is_none()
+    act(mut s, file_action(e, .Close))
+    let reopened = read_buffer("before\r\n")
+    reopened.book = std.json.decode<Book>(std.json.encode(s.book))?
+    reopened.revision += 8
+    let fresh = begin_edit(mut reopened)
+    act(mut reopened, file_action(e, .Type { text: "late" }))
+    assert reopened.buffer is .Some(b) && file_bytes(b) == value
+    act(mut reopened, file_action(fresh, .Propose))
+    let .Some(r) = reopened.conversation.plan.clone() else { assert false; return }
+    assert r.op == "revise" && r.branch == "main" && r.expected == agent.revision_version("before\r\n")
+    assert r.text == value && r.title == "example.md" && reopened.buffer.is_none()
+    reopened.conversation.plan = .None
+    submit_agent(mut reopened, r.clone(), "file-edit", "", "")
+    let .Some(out) = reopened.book.outgoing else { assert false; return }
+    assert out.key.is_empty() && out.request.text == value && out.request.id == "file-edit"
+    let same = std.json.decode<Book>(std.json.encode(reopened.book))?
+    assert draft_for(same) == "待会发出的消息"
+    assert same.outgoing is .Some(saved) && saved.request == out.request
+    let receipt = out.request.clone()
+    acknowledge_chat(mut reopened, receipt, agent.Reply { status: "ok" })
+    assert reopened.book.edits.len() == 1 && draft_for(reopened.book) == "待会发出的消息"
+    let c = agent.Session { id: "s", folder: "/demo", root: "1:4", phase: "done", seq: 9, run: "other" }
+    install_chat(mut reopened, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    assert reopened.book.edits.len() == 1
+    c.run = "file-edit"
+    c.seq += 1
+    install_chat(mut reopened, agent.Reply { status: "ok", view: .Some(move c) })
+    assert reopened.book.edits.is_empty() && reopened.note.doc.text() == "待会发出的消息"
+}
+
+test "changed disk and cross-client branch switches retain the private draft and cannot overwrite either branch" {
+    let s = read_buffer("A")
+    let e = begin_edit(mut s)
+    act(mut s, file_action(e, .Type { text: "local" }))
+    act(mut s, file_action(e, .Type { text: std.text.repeat("x", agent.REVISION_BYTES) }))
+    assert s.book.edits[0].text == "localA"
+    let other = read_buffer("B")
+    other.book.edits = s.book.edits.clone()
+    let stale = begin_edit(mut other)
+    act(mut other, file_action(stale, .Propose))
+    assert other.buffer.is_some() && other.conversation.plan.is_none()
+    act(mut other, file_action(stale, .Confirm))
+    assert other.book.edits.len() == 1
+    act(mut other, file_action(stale, .Discard))
+    act(mut other, file_action(stale, .Confirm))
+    assert other.buffer.is_none() && other.book.edits.is_empty()
+    let changed = agent.Session { id: "s", folder: "/demo", root: "1:4", seq: 4, branch: "other" }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move changed) })
+    act(mut s, file_action(e, .Propose))
+    assert s.conversation.plan.is_none() && s.book.edits[0].target.branch == "main"
+}
+
+test "editing fills the window at every breakpoint with separate controls and stable UTF-8 hit testing" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = read_buffer("标题\n\t第一行\n第二行")
+        let scene = ui.Scene.open<Msg>(1024, width, 520.0)
+        defer scene.close()
+        let sh = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let button = ui.key("root").child("body").child("file-meta").child("edit")
+        click(mut scene, mut s, button)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let page = ui.key("file-edit")
+        let field = page.child("surface").child("document")
+        let bounds = box(scene, field)
+        assert aligned(bounds.x, PAGE_PAD) && aligned(bounds.y, BUFFER_TOP)
+        assert bounds.h >= 330.0 && aligned(bounds.w, width - 2.0 * PAGE_PAD)
+        let proposal = box(scene, page.child("actions").child("preview"))
+        assert proposal.y >= bounds.y + bounds.h && proposal.y + proposal.h < 520.0
+        assert scene.rect_of(ui.key("root").child("body").child("composer")).is_none()
+        scene.input(mut s, .Focus { id: field })
+        scene.input(mut s, .Commit { text: "项目" })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.book.edits.len() == 1 && s.book.edits[0].text.starts_with("项目标题")
+        assert s.note.doc.text() == "待会发出的消息" && s.conversation.plan.is_none()
+    }
+    let text = "\t第一行👩‍💻\nabc\n"
+    let rows = file_rows(text, 300.0)
+    assert rows.len() == 3 && rows[2].start == text.len()
+    assert buffer_hit(text, rows.view_of(), 0, BUFFER_INSET + 34.0, BUFFER_INSET) == 1
+    assert buffer_vertical(text, 0, true, 300.0) == rows[1].start
+}

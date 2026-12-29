@@ -66,7 +66,8 @@ class Workbench:
                 time.sleep(0.65)  # Wait for the first native focus request.
                 self.act("activate")
                 until(lambda: json.loads(self.act("info"))["active"], "AmazMe frontmost", 3)
-                self.visible("本机已连接")
+                compact = "--width" in args and int(args[args.index("--width") + 1]) < 824
+                self.visible("会话" if compact else "本机已连接")
                 yield
                 until(lambda: self.info()["active"], "active test window", 3)
                 self.act("close")  # Press the red window button via Accessibility.

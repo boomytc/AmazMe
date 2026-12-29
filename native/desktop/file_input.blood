@@ -1,0 +1,117 @@
+namespace desktop
+
+priv fn insert_file(mut b: FileBuffer, value: str) {
+    if value.len() > agent.REVISION_BYTES {
+        b.warning = "已超过 16 KiB，未插入本次内容。"
+        b.field.marked = ""
+        return
+    }
+    let sel = b.field.selected
+    let doc = b.field.doc.text()
+    let flat = std.text.replace(std.text.replace(value, "\r\n", "\n"), "\r", "\n")
+    let next = "${doc[0..sel.start()]}$flat${doc[sel.end()..doc.len()]}"
+    let stored = if b.crlf { std.text.replace(next, "\n", "\r\n") } else { next.clone() }
+    if !agent.revision_text(stored) {
+        b.field.marked = ""
+        b.warning = "含控制字符或超过 16 KiB，未插入本次内容。"
+        return
+    }
+    insert(mut b.field, flat)
+}
+
+priv fn edit_buffer(mut b: FileBuffer, action: FileAction, width: f32) {
+    if action is .Focus { b.field.focused = true; return }
+    if action is .Blur | .Cancel {
+        b.field.marked = ""
+        b.field.drag = false
+        if action is .Blur { b.field.focused = false }
+        return
+    }
+    if b.confirm { return }
+    if action is .Wheel { top } { b.first = .Some(top); return }
+    if action is .Release { b.field.drag = false; return }
+    b.warning = ""
+    if !(action is .Point { .. }) { b.first = .None }
+    match action {
+        .Type { text } => insert_file(mut b, text)
+        .Mark { text, stamp } => {
+            if composing(b.field) && text.is_empty() { b.field.preedit_end = stamp }
+            b.field.marked = text.clone()
+        }
+        .Newline { stamp } => if !composing(b.field) && (b.field.preedit_end == 0 || stamp > b.field.preedit_end + 90_000_000) {
+            insert_file(mut b, "\n")
+        }
+        .Point { at, extend } => if !composing(b.field) {
+            move_to(mut b.field, at, extend)
+            b.field.focused = true
+            b.field.drag = true
+        }
+        .Key { key, mods } => if !composing(b.field) {
+            if key is .Tab && !mods.cmd && !mods.ctrl { insert_file(mut b, "\t"); return }
+            if (key is .Up | .Down) && !mods.cmd {
+                let at = buffer_vertical(b.field.doc.text(), b.field.selected.caret, key is .Down, width)
+                move_to(mut b.field, at, mods.shift)
+                return
+            }
+            match ui.edit_key(key, mods) {
+                .Paste => b.clipboard = "paste"
+                .Cut => b.clipboard = "cut"
+                .Copy => b.clipboard = "copy"
+                _ => edit_key(mut b.field, key, mods, width)
+            }
+        }
+        _ => {}
+    }
+}
+
+priv fn file_command(mut s: State, epoch: u64, action: FileAction, mut cmds: ui.Cmds<Msg>) {
+    if !(s.buffer is .Some(current) && current.epoch == epoch) { return }
+    let .Some(b) = std.mem.replace(mut s.buffer, .None) else { return }
+    let before = b.field.doc.rev()
+    match action {
+        .Close => if !composing(b.field) && !blocked(s) && !b.confirm { return }
+        .Discard => if !composing(b.field) && !blocked(s) { b.confirm = true }
+        .Keep => {
+            b.confirm = false
+            cmds.focus(ui.key("file-edit").child("surface").child("document"))
+        }
+        .Confirm => if b.confirm && !blocked(s) {
+            let target = b.source.target.clone()
+            s.book.edits.retain(|d: LocalEdit| -> bool { d.target != target })
+            s.dirty = true
+            return
+        }
+        .Propose => if file_request(s, b) is .Some(req) {
+            s.conversation.plan = .Some(req.clone())
+            return
+        }
+        _ => edit_buffer(mut b, action, file_width(s.conversation.viewport))
+    }
+    let changed = before != b.field.doc.rev()
+    s.buffer = .Some(move b)
+    if changed { remember_file(mut s) }
+}
+
+priv fn file_clipboard(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    if !(s.buffer is .Some(current) && !current.clipboard.is_empty()) { return }
+    let .Some(b) = std.mem.replace(mut s.buffer, .None) else { return }
+    let op = std.mem.take(mut b.clipboard)
+    if composing(b.field) || b.confirm { s.buffer = .Some(move b); return }
+    let before = b.field.doc.rev()
+    let _ = runner.with_window(ui.app.MAIN) { mut w =>
+        if op == "paste" {
+            if w.clipboard_read() is .Some(value) && !value.is_empty() { insert_file(mut b, value) }
+        } else {
+            let sel = b.field.selected
+            if sel.end() > sel.start() {
+                let text = b.field.doc.text()[sel.start()..sel.end()].clone()
+                if !w.clipboard_write(text) { b.warning = "未能复制所选内容。" }
+                else if op == "cut" { insert_file(mut b, "") }
+            }
+        }
+    }
+    let changed = before != b.field.doc.rev()
+    s.buffer = .Some(move b)
+    if changed { remember_file(mut s) }
+    runner.invalidate_all()
+}

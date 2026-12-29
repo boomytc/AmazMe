@@ -384,6 +384,7 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
         return
     }
     req.id = id.clone()
+    file_sent(mut s.book, req)
     let owns = match req.op {
         "resume" => !req.text.is_empty()
         "integrate" => req.session == s.book.session && s.book.intent == "integrate"

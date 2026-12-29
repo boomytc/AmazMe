@@ -158,7 +158,7 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
     let unknown = c.phase == "unknown"
     let disabled = !s.online || composing(s.note) || blocked(s)
     panel_title(mut v, t, if unknown { "需要核实执行结果" } else { "核对工具请求" })
-    let file = p.name == "edit" || p.name == "write" || p.name == "undo" || p.name == "integrate"
+    let file = p.name == "revise" || p.name == "edit" || p.name == "write" || p.name == "undo" || p.name == "integrate"
     let pages_total = if file { pages(p.arguments) } else { std.num.max(pages(p.preview), pages(p.arguments)) }
     let index = std.num.min(pages_total - 1, s.conversation.preview_page)
     if pages_total > 1 {
@@ -174,6 +174,7 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
     v.scroll("review:${p.id}:${p.seal}:$index", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         let tool = match p.name {
             "edit" => "修改文件"
+            "revise" => "手动编辑文件 · 仅在本机写入"
             "write" => "写入文件"
             "bash" => "执行 Bash 命令"
             "undo" => "恢复文件 · 核对本次逆向差异"

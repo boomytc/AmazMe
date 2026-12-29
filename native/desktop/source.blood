@@ -216,6 +216,7 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             }
             bloodlineui.action(mut v, "read", "查看文件", t, bloodlineui.Action { height: 30.0 }, browse(.Read { path: p.path.clone() }))
         } else if !diff {
+            file_edit_button(s, mut v, t)
             bloodlineui.action(mut v, "prev", "上一页", t, bloodlineui.Action { height: 30.0, disabled: loading || p.first <= 1 },
                 browse(.Turn { forward: false }))
             bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: loading || p.next <= p.first },

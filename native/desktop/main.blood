@@ -154,6 +154,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
     while runner.next(mut s, shell, draw, update) {
         shown = true
         reap_children(mut s.children)
+        file_clipboard(mut s, mut runner)
         key_pump(mut s, mut runner, writes, saved)
         take_actions(mut s, mut runner)
         if runner.window(ui.app.MAIN) is .Some(info) {

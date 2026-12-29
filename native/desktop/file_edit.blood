@@ -1,0 +1,135 @@
+namespace desktop
+
+// A file draft has no route to the conversation composer. It can only be
+// submitted as a local, version-checked revision and needs approval to publish.
+@derive(std.Json, Eq)
+priv struct FileTarget {
+    session: str
+    branch: str
+    root: str
+    path: str
+}
+
+@derive(std.Json)
+priv struct LocalEdit {
+    target: FileTarget
+    expected: str
+    text: str
+    sent: str = ""
+}
+
+priv struct FileBuffer {
+    source: LocalEdit
+    field: Editor
+    epoch: u64
+    crlf: bool
+    warning: str = ""
+    confirm: bool = false
+    clipboard: str = ""
+    first: Option<u64> = .None
+}
+
+priv enum FileAction {
+    Close, Propose, Discard, Confirm, Keep, Release, Focus, Blur, Cancel
+    Wheel { top: u64 }
+    Point { at: u64, extend: bool }
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Type { text: str }
+    Mark { text: str, stamp: u64 }
+    Newline { stamp: u64 }
+}
+
+priv fn file_action(epoch: u64, move action: FileAction) -> Msg { .FileAction { epoch, action: move action } }
+
+priv fn current_file(s: State) -> Option<FileTarget> {
+    let .Some(c) = s.conversation.view else { return .None }
+    let p = s.inspector.preview
+    if !inspecting(s) || c.readonly || c.archived || c.id.is_empty() || c.id != s.book.session || c.branch != s.book.branch ||
+        c.root.is_empty() || c.folder != s.book.folder || s.inspector.pending.is_some() || !s.inspector.failure.is_empty() ||
+        p.op != "read" || p.first != 1 || p.partial || p.next != 0 || p.changed || !agent.revision_file(c.folder, p.path) ||
+        !agent.revision_text(p.raw) || agent.revision_version(p.raw) != p.version { return .None }
+    // Round-trip uniform LF or CRLF. Never normalize a mixed file silently.
+    if p.raw.contains("\r") {
+        let flat = std.text.replace(p.raw, "\r\n", "")
+        if flat.contains("\r") || flat.contains("\n") { return .None }
+    }
+    .Some(FileTarget { session: c.id.clone(), branch: c.branch.clone(), root: c.root.clone(), path: p.path.clone() })
+}
+
+priv fn edit_allowed(s: State) -> bool {
+    !blocked(s) && !composing(s.note) && !s.conversation.stale && s.online &&
+        s.conversation.view is .Some(c) && !agent.active(c) && c.phase != "unknown" && !c.readonly && !c.archived
+}
+
+priv fn edit_draft(book: Book, key: FileTarget) -> Option<LocalEdit> {
+    for e in book.edits { if e.target == key { return .Some(e.clone()) } }
+    .None
+}
+
+priv fn open_buffer(mut s: State, target: FileTarget, version: str, mut cmds: ui.Cmds<Msg>) {
+    if s.buffer.is_some() || !edit_allowed(s) || s.inspector.preview.version != version ||
+        current_file(s) != .Some(target.clone()) { return }
+    let preview = s.inspector.preview
+    let source = LocalEdit { target: target.clone(), expected: version.clone(), text: preview.raw.clone() }
+    if edit_draft(s.book, target) is .Some(saved) {
+        if !agent.revision_text(saved.text) { s.notice = "无法读取此文件的草稿。"; return }
+        if saved.text == preview.raw {
+            s.book.edits.retain(|d: LocalEdit| -> bool { d.target != target })
+            s.dirty = true
+        } else {
+            source.expected = saved.expected.clone()
+            source.text = saved.text.clone()
+        }
+    }
+    let crlf = source.text.contains("\r\n") || (!source.text.contains("\n") && preview.raw.contains("\r\n"))
+    let field = editor(std.text.replace(source.text, "\r\n", "\n"))
+    field.selected = cursor(0)
+    field.focused = true
+    s.revision += 1
+    s.buffer = .Some(FileBuffer { source: move source, field: move field, epoch: s.revision, crlf })
+    s.notice = ""
+    s.focus_on_open = false
+    cmds.focus(ui.key("file-edit").child("surface").child("document"))
+}
+
+priv fn file_bytes(e: FileBuffer) -> str {
+    if e.crlf { std.text.replace(e.field.doc.to_str(), "\n", "\r\n") } else { e.field.doc.to_str() }
+}
+
+priv fn remember_file(mut s: State) {
+    let .Some(b) = s.buffer else { return }
+    let bytes = file_bytes(b)
+    let key = b.source.target.clone()
+    s.book.edits.retain(|d: LocalEdit| -> bool { d.target != key })
+    if agent.revision_version(bytes) != b.source.expected {
+        s.book.edits.push(LocalEdit { target: move key, expected: b.source.expected.clone(), text: move bytes })
+    }
+    s.dirty = true
+}
+
+priv fn file_request(s: State, b: FileBuffer) -> Option<agent.Request> {
+    if !edit_allowed(s) || s.save_error || composing(b.field) || b.confirm ||
+        s.inspector.preview.version != b.source.expected || current_file(s) != .Some(b.source.target.clone()) { return .None }
+    let k = b.source.target
+    let r = agent.Request { op: "revise", session: k.session.clone(), branch: k.branch.clone(), title: k.path.clone(),
+        expected: b.source.expected.clone(), text: file_bytes(b) }
+    if agent.revision_target(r).is_none() { return .None }
+    .Some(move r)
+}
+
+priv fn file_sent(mut book: Book, req: agent.Request) {
+    if req.op != "revise" || req.id.is_empty() { return }
+    for d in mut book.edits {
+        if d.target.session == req.session && d.target.branch == req.branch && d.target.path == req.title &&
+            d.expected == req.expected && d.text == req.text { d.sent = req.id.clone() }
+    }
+}
+
+priv fn file_published(mut s: State, current: agent.Session) {
+    if current.phase != "done" || current.run.is_empty() || s.book.edits.is_empty() { return }
+    let count = s.book.edits.len()
+    s.book.edits.retain(|d: LocalEdit| -> bool {
+        d.sent != current.run || d.target.session != current.id || d.target.root != current.root || d.target.branch != current.branch
+    })
+    if s.book.edits.len() != count { s.dirty = true }
+}

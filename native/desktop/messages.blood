@@ -119,6 +119,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply) {
     let .Some(current) = reply.view else { return }
     if current.id != s.book.session { return }
     if s.conversation.view is .Some(previous) && previous.seq > current.seq { return }
+    file_published(mut s, current)
     if s.conversation.view is .Some(old) && (old.plan != current.plan || old.phase != current.phase) {
         s.conversation.board.due = 0
         if old.plan != current.plan { s.conversation.board.selected = "" }

@@ -18,6 +18,7 @@ priv struct Pending {
 
 @derive(std.Json)
 priv struct Book {
+    edits: Vec<LocalEdit> = []
     session: str = ""
     folder: str = ""
     chat: bool = false
@@ -38,6 +39,8 @@ priv struct Book {
 }
 
 priv enum Msg {
+    EditFile { target: FileTarget, version: str }
+    FileAction { epoch: u64, action: FileAction }
     Complete { name: str, generation: u64 }
     Usage { period: str }
     Lookup { action: LookupAction }
@@ -56,6 +59,7 @@ priv enum Msg {
 }
 
 priv struct State {
+    buffer: Option<FileBuffer> = .None
     children: Vec<u32> = []
     usage: UsagePanel = UsagePanel {}
     setup: KeySetup = KeySetup {}
@@ -336,6 +340,10 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 }
 
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if s.buffer.is_some() {
+        if msg is .FileAction { epoch, action } { file_command(mut s, epoch, action, mut cmds) }
+        return
+    }
     if settings_gate(mut s, msg) { return }
     if finding_text(s) && (msg is .Focus | .Typed { .. } | .Compose { .. } | .Position { .. } | .Edit { .. } | .Return { .. } | .Start) { return }
     let rev = s.note.doc.rev()
@@ -343,6 +351,8 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
+        .EditFile { target, version } => open_buffer(mut s, target, version, mut cmds)
+        .FileAction { .. } => {}
         .Lookup { action } => lookup_action(mut s, action, mut cmds)
         .Keychain { action } => key_action(mut s, action)
         .Navigate { item } => point_to(mut s, item, mut cmds)
