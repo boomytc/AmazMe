@@ -7,6 +7,8 @@ pub const DEFAULT_ROUNDS: u64 = 24
 
 @derive(std.Json, Eq)
 pub struct Request {
+    pub tasks: Vec<Task> = []
+    pub parallel: u64 = 0
     pub change: u64 = 0
     pub op: str = ""
     pub id: str = ""
@@ -51,6 +53,7 @@ pub struct Message {
 @derive(std.Json, Eq)
 pub struct Session {
     pub question: Option<Question> = .None
+    pub plan: str = ""
     pub context_note: str = ""
     pub context_bytes: u64 = 0
     pub id: str = ""
@@ -89,6 +92,7 @@ pub struct Session {
 
 @derive(std.Json, Eq)
 pub struct Reply {
+    pub graph: Option<Graph> = .None
     pub timeline: Vec<Activity> = []
     pub entries: Vec<Inspection> = []
     pub changes: Vec<Change> = []

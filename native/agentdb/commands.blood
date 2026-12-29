@@ -70,6 +70,10 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         effective.text = body.clone()
     }
     let decision = agentcore.decide(mut state, effective, root, now, mut out, source)
+    if decision == "invalid" && req.op == "plan" {
+        let reason = agent.plan_error(req)
+        if !reason.is_empty() { return agent.Reply { status: "invalid", message: reason.clone() } }
+    }
     if decision != "ok" { return refusal(decision) }
     if req.op == "switch" && !exists(mut db, req.session, req.branch)? { return refusal("missing") }
     if req.op == "fork" || req.op == "handoff" {
@@ -80,6 +84,12 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     if req.op == "stop" {
         if live { cancel_attempt(mut db, state)? }
         if !state.waiting.is_empty() { cascade(mut db, mut state, now)? }
+    }
+    if req.op == "cancel_task" {
+        let target = for n in state.graph.nodes {
+            if n.key == req.call { break n.session.clone() }
+        } else { fail .Corrupt }
+        if !target.is_empty() { cascade(mut db, mut state, now, target)? }
     }
     if req.op == "resolve" {
         let n = db.exec_params("""
@@ -92,6 +102,9 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     if req.op == "stop" { deliver(mut db, state, out)? }
     let reply = agent.Reply {
         status: "ok", seq: state.view.seq, run: state.view.run.clone(), view: .Some(state.view.clone())
+    }
+    if req.op == "plan" || req.op == "cancel_task" {
+        reply.graph = read_graph(mut db, req.session, state.view.run)?
     }
     let _ = db.exec_params("INSERT INTO commands VALUES(?,?,?,?)",
         [text(req.session),text(req.id),text(std.json.encode(req)),text(std.json.encode(reply))])?
@@ -107,6 +120,7 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     if req.op == "list" { return list(mut store.db, req)? }
     if !agentcore.identifier(req.session) { return refusal("invalid") }
     if req.op == "show" { return show(mut store.db, req)? }
+    if req.op == "graph" { return graph(mut store.db, req)? }
     if req.op == "timeline" { return timeline(mut store.db, req)? }
     if req.op == "changes" || req.op == "preview" { return files(mut store.db, req)? }
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {

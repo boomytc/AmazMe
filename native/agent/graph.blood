@@ -1,0 +1,40 @@
+namespace agent
+
+/// Only the declaration crosses the command boundary. Session IDs, progress
+/// and outcomes are assigned exclusively by the single writer.
+@derive(std.Json, Eq)
+pub struct Task {
+    pub key: str = ""
+    pub title: str = ""
+    pub task: str = ""
+    pub depends: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct Node {
+    pub key: str = ""
+    pub title: str = ""
+    pub task: str = ""
+    pub depends: Vec<str> = []
+    pub session: str = ""
+    pub phase: str = "pending"
+    pub detail: str = ""
+    pub budget: u64 = 0
+    pub used: u64 = 0
+    pub reserved: u64 = 0
+    pub turn: u64 = 0
+    pub updated: u64 = 0
+    pub usage_known: bool = true
+}
+
+@derive(std.Json, Eq)
+pub struct Graph {
+    pub run: str = ""
+    pub branch: str = ""
+    pub phase: str = ""
+    pub parallel: u64 = 0
+    pub budget: u64 = 0
+    pub used: u64 = 0
+    pub reserved: u64 = 0
+    pub nodes: Vec<Node> = []
+}

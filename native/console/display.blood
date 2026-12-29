@@ -147,6 +147,10 @@ priv fn page(reply: agent.Reply, cmd: Intent) -> str {
     let out = ""
     let next = cmd.number
     match cmd.op {
+        "graph" => {
+            if reply.graph is .Some(g) { return graph_page(g) }
+            return "没有可以查看的计划。\n"
+        }
         "timeline" => {
             for row in reply.timeline {
                 out.push("#${row.seq}  ${safe(row.branch)}  ·  ${safe(row.kind)}")

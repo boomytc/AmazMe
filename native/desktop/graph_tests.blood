@@ -1,0 +1,84 @@
+namespace desktop
+
+test "an empty project starts a plan only after its session creation is acknowledged" {
+    let s = chat_demo()
+    act(mut s, chat(.Intent { name: "plan" }))
+    act(mut s, chat(.FillPlan))
+    act(mut s, chat(.Parallel { n: 1 }))
+    act(mut s, .Start)
+    let .Some(r) = s.conversation.plan.clone() else { assert false; return }
+    s.conversation.plan = .None
+    submit_agent(mut s, move r, "run", "session", "open")
+    assert s.book.intent == "plan" && draft_for(s.book).contains("layout")
+    s.dirty = false
+    let .Some(first) = chat_request(s, 1) else { assert false; return }
+    assert first.op == "create" && first.title == "只读任务计划"
+    chat_received(mut s, first, 1, agent.Reply { status: "ok" }, 2)
+    assert chat_request(s, 3).is_none()
+    s.dirty = false
+    assert chat_request(s, 4) is .Some(plan) && plan.op == "plan" && plan.session == "session" && plan.parallel == 1
+}
+
+test "a plan is a separate draft, validates dependencies and only submits on explicit action" {
+    let c = agent.Session { id: "parent", folder: "/demo", phase: "idle" }
+    let s = seeded_chat(move c)
+    act(mut s, .Typed { value: "未发送的消息" })
+    act(mut s, chat(.Panel { name: "graph" }))
+    assert !can_post(s)
+    let scene = ui.Scene.open<Msg>(2048, 824.0, 600.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("actions").child("plan"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !showing_graph(s) && s.book.intent == "plan" && !can_post(s)
+    click(mut scene, mut s, body.child("plan-check").child("sample"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert can_post(s) && s.conversation.plan.is_none()
+    click(mut scene, mut s, body.child("plan-head").child("limit:3"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("composer").child("commands").child("start"))
+    let .Some(r) = s.conversation.plan else { assert false; return }
+    assert r.op == "plan" && r.parallel == 3 && r.tasks.len() == 3 && r.tasks[2].depends == ["layout", "tests"]
+    assert r.session == "parent" && r.budget == s.book.budget && r.branch == "main"
+    s.conversation.plan = .None
+    act(mut s, chat(.Intent { name: "send" }))
+    assert s.note.doc.text() == "未发送的消息"
+    act(mut s, chat(.Intent { name: "plan" }))
+    act(mut s, .Typed { value: "\nnew|悬空|missing|读取" })
+    assert !can_post(s)
+}
+
+test "graph refresh is independent of the parent watermark, cancellations cannot target the next run" {
+    let c = agent.Session { id: "parent", folder: "/demo", seq: 3, run: "run1", plan: "run1", phase: "waiting" }
+    let s = seeded_chat(c.clone())
+    act(mut s, chat(.Panel { name: "graph" }))
+    let .Some(query) = graph_query(s, 1) else { assert false; return }
+    let node = agent.Node { key: "a", title: "读取", phase: "queued", session: "child", task: "查看说明" }
+    let g = agent.Graph { run: "run1", phase: "waiting", parallel: 2, nodes: [move node] }
+    let r = agent.Reply { status: "ok", graph: .Some(move g) }
+    let rev = s.revision
+    graph_received(mut s, query, rev, r.clone(), 3)
+    assert graph_query(s, 4).is_none() && graph_query(s, 560_000_000).is_some()
+    let scene = ui.Scene.open<Msg>(2048, 824.0, 600.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let node_key = ui.key("root").child("body").child("graph:run1").child("node:a")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, node_key.child("summary").child("details"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, node_key.child("actions").child("cancel"))
+    let .Some(cmd) = s.conversation.plan.clone() else { assert false; return }
+    assert cmd.op == "cancel_task" && cmd.expected == "run1" && cmd.call == "a"
+    s.conversation.plan = .None
+    let next = c.clone()
+    next.plan = "run2"
+    next.run = "run2"
+    next.seq = 9
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move next) })
+    act(mut s, chat(.Command { request: move cmd }))
+    assert s.conversation.plan.is_none()
+    graph_received(mut s, query, rev, move r, 0)
+    assert graph_query(s, 1) is .Some(newer) && newer.expected == "run2"
+}

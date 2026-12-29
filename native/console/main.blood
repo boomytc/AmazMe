@@ -97,7 +97,7 @@ priv fn run(mut s: Screen, session: str) -> u8
         if active && !s.tty && line is .Ready(text) {
             if parse(text) is .Some(input_cmd) {
                 match input_cmd.op {
-                    "stop" | "steer" | "followup" | "approve" | "deny" | "resolve" | "empty" => {}
+                    "stop" | "steer" | "followup" | "approve" | "deny" | "resolve" | "empty" | "cancel-task" => {}
                     _ => { queued = .Some(line.clone()); continue }
                 }
             }

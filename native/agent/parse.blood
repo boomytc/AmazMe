@@ -1,0 +1,89 @@
+namespace agent
+
+pub fn plan_error(req: Request) -> str {
+    let issue = task_error(req.tasks)
+    if !issue.is_empty() { return move issue }
+    if req.parallel > 4 { return "计划并发数最多为 4。" }
+    if req.budget != 0 && req.budget < req.tasks.len() * 1024 { return "每项任务至少需要 1024 预算。" }
+    if !req.text.is_empty() { return "请在各项 task 内提供任务说明。" }
+    ""
+}
+
+priv fn task_key(value: str) -> bool {
+    if value.is_empty() || value.len() > 48 { return false }
+    for c in std.bytes.of_str(value) {
+        if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 { continue }
+        return false
+    }
+    true
+}
+
+/// Validate the entire plan before reserving any budget or admitting a task.
+/// The same check protects typed requests and the desktop/terminal parser.
+pub fn task_error(tasks: Vec<Task>) -> str {
+    if tasks.is_empty() || tasks.len() > 12 { return "计划需要 1 至 12 项任务。" }
+    let keys = Set.new<str>()
+    for t in tasks {
+        if !task_key(t.key) { return "任务编号须为 1 至 48 位英数字、短横线或下划线。" }
+        if !keys.insert(t.key.clone()) { return "计划中有重复的任务编号。" }
+        if t.title.trim().is_empty() || t.title.len() > 256 || t.task.trim().is_empty() || t.task.len() > 4096 {
+            return "请为每项填写标题和任务，分别最多 256 和 4096 字节。"
+        }
+    }
+    for t in tasks {
+        let seen = Set.new<str>()
+        for key in t.depends {
+            if key == t.key || !keys.contains(key) || !seen.insert(key.clone()) {
+                return "任务依赖不能重复、指向自身或引用计划外的任务。"
+            }
+        }
+    }
+    if std.json.encode(tasks).len() > 32768 { return "计划编码后超过 32768 字节，请拆分。" }
+    let sorted = Set.new<str>()
+    while sorted.len() < tasks.len() {
+        let before = sorted.len()
+        for t in tasks {
+            if sorted.contains(t.key) { continue }
+            let ready = for key in t.depends {
+                if !sorted.contains(key) { break false }
+            } else { true }
+            if ready { let _ = sorted.insert(t.key.clone()) }
+        }
+        if sorted.len() == before { return "任务依赖不能构成环。" }
+    }
+    ""
+}
+
+// Split only the three structural separators. The task may contain pipes.
+priv fn parse_line(line: str) -> Option<Task> {
+    let parts = Vec.new<str>()
+    let pos = 0u64
+    for _ in 0..3 {
+        let bar = std.text.find_from(line, "|", pos) catch { std.NotFound {} => return .None }
+        parts.push(line[pos..bar].trim().clone())
+        pos = bar + 1
+    }
+    let t = Task { key: parts[0].clone(), title: parts[1].clone(), task: line[pos..line.len()].trim().clone() }
+    if !parts[2].is_empty() {
+        for key in parts[2].split(",") { t.depends.push(key.trim().clone()) }
+    }
+    .Some(move t)
+}
+
+pub fn parse_tasks(text: str) -> Option<Vec<Task>> {
+    if text.len() > 32768 { return .None }
+    let body = text.trim()
+    let tasks = Vec.new<Task>()
+    if body.starts_with("[") {
+        tasks = std.json.decode<Vec<Task>>(body) catch { std.json.Bad { .. } => return .None }
+    } else {
+        for line in body.lines() {
+            if line.trim().is_empty() { continue }
+            let .Some(t) = parse_line(line) else { return .None }
+            tasks.push(move t)
+            if tasks.len() > 12 { return .None }
+        }
+    }
+    if !task_error(tasks).is_empty() { return .None }
+    .Some(move tasks)
+}

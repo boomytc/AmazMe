@@ -17,6 +17,9 @@ priv const HELP: str = """
     /prompt:名称 [参数]   使用提示模板发送任务
     /goal 目标            设置目标，使用 /goal - 清除
     /delegate 任务        交给只读子助手调查
+    /plan 任务数组        提交有依赖关系的只读计划，按 JSON 数组填写
+    /graph [运行号]       查看最近或指定的任务图
+    /cancel-task 编号     取消当前计划的一项任务
     /steer 说明           在下一轮纠正当前任务
     /answer 内容          回答当前问题并继续任务
     /followup 任务        追加后续工作
@@ -90,6 +93,9 @@ priv fn parse(line: str) -> Option<Intent> {
     let cmd = Intent { op: op.clone(), text: arg.clone() }
     match op {
         "expand" => if !resource(arg) { return .None }
+        "plan" => if agent.parse_tasks(arg).is_none() { return .None }
+        "graph" => if !arg.is_empty() && !identifier(arg) { return .None }
+        "cancel-task" => if !identifier(arg) { return .None }
         "skills" | "help" | "quit" | "status" | "retry" | "stop" => if !arg.is_empty() { return .None }
         "sessions" | "history" | "timeline" | "changes" | "preview" | "undo" => {
             if !arg.is_empty() {

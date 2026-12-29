@@ -15,6 +15,9 @@ priv const AGENT_HELP: str = """
       ctl agent undo SID CHANGE [--branch NAME]
       ctl agent send SID TEXT [--branch NAME] [--budget TOKENS] [--rounds N]
       ctl agent delegate SID TASK [--title NAME] [--budget TOKENS] [--rounds N]
+      ctl agent plan SID TEXT [--parallel N] [--budget TOKENS] [--rounds N] [--branch NAME]
+      ctl agent graph SID [RUN]
+      ctl agent cancel_task SID RUN KEY
       ctl agent steer|followup SID RUN TEXT
       ctl agent answer SID RUN CALL TEXT
       ctl agent stop SID RUN
@@ -29,7 +32,8 @@ priv const AGENT_HELP: str = """
       ctl agent take SID INDEX TEXT
       ctl agent request 'JSON'
     写命令可以加 --id KEY。正文、--reason 或 JSON 参数为 - 时从标准输入读取。
-    watch 输出每次变化的完整 JSON 视图，进入待批准、待核查或终态时返回。
+    plan 接受 JSON 数组，或每行一项「编号 | 标题 | 依赖编号（逗号分隔，可留空） | 任务」。
+    watch 输出每次变化的完整 JSON 视图，进入待批准、待回答、待核查或终态时返回。
     """
 
 priv fn writes(op: str) -> bool {
@@ -37,6 +41,7 @@ priv fn writes(op: str) -> bool {
         "create" | "send" | "delegate" | "steer" | "followup" | "stop" | "retry" | "answer" |
         "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
         "fork" | "switch" | "archive" | "restore" | "take" | "undo" | "handoff" => true
+        "plan" | "cancel_task" => true
         _ => false
     }
 }
@@ -59,13 +64,18 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
         }
         if i == flags.len || flags[i].is_empty() { return false }
         let value = flags[i]
-        let starts = r.op == "send" || r.op == "retry" || r.op == "delegate"
+        let starts = r.op == "send" || r.op == "retry" || r.op == "delegate" || r.op == "plan"
         match key {
             "--session" if r.op == "create" => r.session = value.clone()
             "--id" if writes(r.op) => r.id = value.clone()
             "--title" if r.op == "create" || r.op == "delegate" => r.title = value.clone()
             "--goal" if r.op == "create" => r.goal = value.clone()
-            "--branch" if r.op == "show" || r.op == "send" || r.op == "undo" => r.branch = value.clone()
+            "--branch" if r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "plan" => r.branch = value.clone()
+            "--parallel" if r.op == "plan" => {
+                let .Some(n) = natural(value) else { return false }
+                if n == 0 || n > 4 { return false }
+                r.parallel = n
+            }
             "--seal" if r.op == "approve" || r.op == "deny" || r.op == "resolve" => r.seal = value.clone()
             "--reason" if r.op == "deny" || r.op == "resolve" => r.text = value.clone()
             "--budget" if starts => {
@@ -104,7 +114,9 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
     let n = match r.op {
         "status" | "list" => 1u64
         "create" | "show" | "watch" | "archive" | "restore" | "changes" | "timeline" | "resources" => 2u64
-        "preview" | "undo" | "expand" => 3u64
+        "graph" => if args.len == 2 { 2u64 } else { 3u64 }
+        "preview" | "undo" | "expand" | "plan" => 3u64
+        "cancel_task" => 4u64
         "send" | "goal" | "compact" | "delegate" | "rename" | "fork" | "switch" | "stop" | "retry" => 3u64
         "steer" | "followup" | "approve" | "deny" | "resolve" | "take" | "handoff" => 4u64
         "answer" => 5u64
@@ -129,6 +141,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
             }
             "rename" => r.title = args[2].clone()
             "stop" | "retry" | "steer" | "followup" | "approve" | "deny" | "resolve" | "answer" => r.expected = args[2].clone()
+            "graph" | "cancel_task" => r.expected = args[2].clone()
             "take" => {
                 let .Some(index) = natural(args[2]) else { return .None }
                 r.at = index
@@ -174,6 +187,12 @@ priv fn agent_request(args: [str]) -> Option<agent.Request> needs { std.sys.Stdi
         r.text = move value
     }
     if r.text.len() > 32768 { return .None }
+    if r.op == "plan" {
+        let .Some(tasks) = agent.parse_tasks(r.text) else { return .None }
+        r.tasks = move tasks
+        r.text = ""
+        if !agent.plan_error(r).is_empty() { return .None }
+    }
     .Some(move r)
 }
 

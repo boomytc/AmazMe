@@ -82,6 +82,8 @@ priv fn event_title(item: agent.Activity) -> str {
         "create" => "创建会话"
         "send" => "发送消息"
         "answer" => "回答问题"
+        "plan" => "启动任务图"
+        "cancel_task" => "取消子任务"
         "claim" => "启动${work_name(item)}"
         "completed" => if item.state == "failed" { "${work_name(item)}失败" } else { "${work_name(item)}返回" }
         "retry" => "重新运行"

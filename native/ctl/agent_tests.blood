@@ -7,6 +7,24 @@ test "answers carry a run and a question ID but cannot include approval seals" {
     assert parse_agent(["answer", "s", "r", "q", "ok", "--seal", "v1"]).is_none()
 }
 
+test "plans accept a piped declaration, an explicit run and safe numeric bounds" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("a | 查入口 | | 找入口\nb | 复核 | a | 核查导出\n")
+        let args = ["plan", "s", "-", "--id", "p", "--parallel", "2", "--budget", "16000", "--rounds", "5"]
+        let .Some(r) = agent_request(args[0..args.len]) else { assert false; return }
+        assert writes(r.op) && r.id == "p" && r.parallel == 2 && r.rounds == 5 && r.budget == 16000
+        assert r.tasks.len() == 2 && r.text.is_empty() && r.tasks[1].depends == ["a"]
+        assert agent_request(["plan", "s", "x|Title|x|Self"]).is_none()
+        assert agent_request(["plan", "s", "x|Title||Test", "--budget", "1000"]).is_none()
+    }
+    assert parse_agent(["plan", "s", "-", "--parallel", "5"]).is_none()
+    assert parse_agent(["send", "s", "hello", "--parallel", "2"]).is_none()
+    assert parse_agent(["graph", "s"]) is .Some(g) && g.expected.is_empty() && !writes(g.op)
+    assert parse_agent(["graph", "s", "p"]) is .Some(old) && old.expected == "p"
+    assert parse_agent(["cancel_task", "s", "p", "a"]) is .Some(c) && c.call == "a" && c.expected == "p"
+    assert parse_agent(["cancel_task", "s", "p"]).is_none()
+}
+
 test "resources and expansion are explicit reads without a mutation id" {
     assert parse_agent(["resources", "s"]) is .Some(r) && r.session == "s" && !writes(r.op)
     assert parse_agent(["expand", "s", "/prompt:one 值"]) is .Some(e) && e.text == "/prompt:one 值" && !writes(e.op)

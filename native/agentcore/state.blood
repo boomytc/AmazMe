@@ -27,6 +27,8 @@ pub struct State {
     pub waiting: Vec<Slot> = []
     pub unbilled_children: Vec<str> = []
     pub undo: u64 = 0
+    pub graph: agent.Graph = agent.Graph {}
+    pub reports: Vec<str> = []
 }
 
 pub fn identifier(id: str) -> bool {
@@ -191,6 +193,8 @@ priv fn advance(mut s: State, mut out: Vec<agent.Message>, final: bool) {
 }
 
 priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
+    s.graph = agent.Graph {}
+    s.reports.clear()
     s.undo = 0
     s.view.context_note = ""
     s.view.context_bytes = 0
@@ -204,6 +208,10 @@ priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
     s.view.children.clear()
     s.view.budget = if req.budget == 0 { agent.DEFAULT_BUDGET } else { req.budget }
     s.view.rounds = if req.rounds == 0 { agent.DEFAULT_ROUNDS } else { req.rounds }
+    if req.op == "plan" {
+        start_plan(mut s, req, mut out)
+        return
+    }
     if req.op != "retry" {
         s.objective = req.text.clone()
         emit(mut s, mut out, agent.Message { role: "user", text: req.text.clone() })
@@ -240,6 +248,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     undo: Option<agent.Change> = .None) -> str {
     if !identifier(req.id) || !identifier(req.session) || req.title.len() > 512 || req.text.len() > 32768 ||
         req.goal.len() > 8192 || req.rounds > 128 || req.budget > 2_000_000 ||
+        (req.op != "plan" && (!req.tasks.is_empty() || req.parallel != 0)) ||
         (!req.model.is_empty() && req.model != agent.MODEL) {
         return "invalid"
     }
@@ -264,8 +273,17 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         return "conflict"
     }
     let busy = agent.active(s.view) || s.view.phase == "unknown"
-    if s.undo != 0 && (req.op == "retry" || req.op == "steer" || req.op == "followup") { return "conflict" }
+    if (s.undo != 0 || !s.graph.run.is_empty()) &&
+        (req.op == "retry" || req.op == "steer" || req.op == "followup") { return "conflict" }
     match req.op {
+        "plan" => {
+            if busy { return "conflict" }
+            if !agent.plan_error(req).is_empty() { return "invalid" }
+            begin(mut s, req, mut out)
+        }
+        "cancel_task" => {
+            if !cancel_task(mut s, req, now) { return "conflict" }
+        }
         "undo" => {
             if busy { return "conflict" }
             let .Some(source) = undo else { return "conflict" }
@@ -304,7 +322,9 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         "stop" => {
             if !agent.active(s.view) || req.expected != s.view.run { return "conflict" }
             if s.view.phase == "generating" { s.view.usage_known = false }
-            if s.view.phase == "executing" && writing(s) {
+            if s.next == "plan" {
+                stop_plan(mut s, now, mut out)
+            } else if s.view.phase == "executing" && writing(s) {
                 uncertain(mut s)
             } else {
                 end(mut s, mut out, "stopped", "已停止。")
@@ -337,6 +357,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
                 if !req.expected.is_empty() && req.expected != s.view.branch { return "conflict" }
             }
             s.view.branch = req.branch.clone()
+            s.graph = agent.Graph {}
             s.undo = 0
             s.objective = ""
             s.task_start = 0

@@ -168,3 +168,21 @@ test "handoff preserves its source branch and timeline pages use event cursors" 
     let out = page(reply, Intent { op: "timeline", number: 99 })
     assert out.contains("#102") && out.contains("read") && out.contains("/timeline 104")
 }
+
+test "terminal plan declaration is parsed before submission and cancel is scoped to a plan" {
+    let s = fixture()
+    let .Some(input) = parse("/plan a | 目录 | | 找到入口") else { assert false; return }
+    assert request(s, input).is_none()
+    s.view.phase = "idle"
+    s.view.pending = .None
+    assert request(s, input) is .Some(p) && p.op == "plan" && p.tasks.len() == 1
+    assert parse("/plan a | 自身 | a | 读取").is_none()
+    let .Some(cancel) = parse("/cancel-task a") else { assert false; return }
+    s.view.phase = "waiting"
+    assert request(s, cancel).is_none()
+    s.view.plan = s.view.run.clone()
+    assert request(s, cancel) is .Some(r) && r.op == "cancel_task" && r.call == "a" && r.expected == s.view.run
+    let g = agent.Graph { run: "p", nodes: [agent.Node { key: "b", phase: "blocked", title: "复查", depends: ["a"] }] }
+    let text = graph_page(g)
+    assert text.contains("复查") && text.contains("依赖未通过") && text.contains("← a")
+}

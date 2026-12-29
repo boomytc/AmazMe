@@ -1,0 +1,26 @@
+namespace agent
+
+test "task definitions accept pipes in a task, forward edges, multiline JSON and empty dependencies" {
+    let rows = """
+        finish | 复核 | src,test | Match map | status
+        src | 查源码 | | inspect source
+        test | 查测试 | src | read tests
+        """
+    let .Some(tasks) = parse_tasks(rows) else { assert false; return }
+    assert tasks.len() == 3 && tasks[0].depends == ["src","test"] && tasks[0].task == "Match map | status"
+    assert tasks[1].depends.is_empty() && tasks[2].depends == ["src"]
+    tasks[1].task = "first\nsecond"
+    assert parse_tasks(std.json.encode(tasks)) == .Some(tasks.clone())
+}
+
+test "empty, duplicate, missing, cyclic and unbounded plans fail before admission" {
+    for bad in ["", "[]", "a | title | task", "a|t|x|task", "a|t|a|task", "a|t||task\na|u||two",
+        "a|t|b|task\nb|u|a|two", "a|t|b,b|task\nb|u||two", "☃|t||task", "a|||task", "a|t||"] {
+        assert parse_tasks(bad).is_none()
+    }
+    let t = Task { key: "task", title: "title", task: std.text.repeat("x", 4097) }
+    assert !task_error([t.clone()]).is_empty()
+    let many = Vec.new<Task>()
+    for i in 0..13 { many.push(Task { key: "key$i", title: "title", task: "do" }) }
+    assert !task_error(many).is_empty()
+}

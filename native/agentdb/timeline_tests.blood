@@ -83,7 +83,7 @@ test "v2 claim rows retain authoritative usage and branch ancestry without inven
             let w = take(mut d, "model")?
             let _ = complete(mut d, w, answer("confidential"), 6)?
             let _ = request(mut d, agent.Request { op: "compact", session: "s", id: "c", text: "short" }, 8)?
-            let _ = d.db.exec("DROP TABLE activity; DROP TABLE context_marks; PRAGMA user_version=2")?
+            let _ = d.db.exec("DROP TABLE activity; DROP TABLE plans; DROP TABLE context_marks; PRAGMA user_version=2")?
         }
         let d = open("/legacy.db")?
         defer close(move d)

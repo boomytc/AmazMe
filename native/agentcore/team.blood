@@ -251,6 +251,7 @@ pub fn deliver(mut s: State, member: State, result: str, now: u64, mut out: Vec<
         if s.waiting[i].id == v.id && !s.waiting[i].returned { index = i; break }
     }
     if index == s.waiting.len() { return false }
+    if s.next == "plan" { return plan_result(mut s, v, index, result, now) }
     let slot = s.waiting[index].clone()
     account_child(mut s, slot, v)
     s.waiting[index].returned = true

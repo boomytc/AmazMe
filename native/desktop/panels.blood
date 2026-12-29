@@ -97,6 +97,9 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
                 bloodlineui.Action { disabled }, chat(.Intent { name: "goal" }))
             if !c.goal.is_empty() { bloodlineui.action(mut v, "clear", "清除目标", t, bloodlineui.Action { disabled }, command(c, "goal")) }
             bloodlineui.action(mut v, "child", "新建子任务", t, bloodlineui.Action { disabled }, chat(.Intent { name: "child" }))
+            if !c.readonly {
+                bloodlineui.action(mut v, "graph", "任务图", t, bloodlineui.Action { disabled: blocked(s) }, chat(.Panel { name: "graph" }))
+            }
             if !c.parent.is_empty() {
                 bloodlineui.action(mut v, "parent", "返回父会话", t, bloodlineui.Action { disabled: blocked(s) },
                     Msg.Visit { session: c.parent.clone(), folder: c.folder.clone() })

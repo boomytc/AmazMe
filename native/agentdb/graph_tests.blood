@@ -1,0 +1,148 @@
+namespace agentdb
+
+priv fn task(key: str, deps: Vec<str> = []) -> agent.Task {
+    agent.Task { key: key.clone(), title: "Title $key", task: "Check $key", depends: deps.clone() }
+}
+
+priv fn plan_request() -> agent.Request {
+    agent.Request {
+        session: "p", op: "plan", id: "plan1", parallel: 2, budget: 40000
+        tasks: [task("join", ["left","right"]), task("left", ["seed"]), task("right"), task("seed")]
+    }
+}
+
+priv fn graph_view(mut d: Store, run: str = "") -> agent.Graph needs { std.sys.Fs } fails { bsqlite.Error } {
+    let read = agent.Request { op: "graph", session: "p", expected: run.clone() }
+    let .Some(g) = request(mut d, read, 20)?.graph else { fail .Corrupt }
+    move g
+}
+
+priv fn cancel_key(key: str) -> agent.Request {
+    agent.Request { op: "cancel_task", session: "p", expected: "plan1", call: key.clone(), id: "drop-$key" }
+}
+
+test "dependency joins use only successful direct reports and fill capacity without a batch barrier" {
+    provide { std.sys.MemFs } {
+        let cmd = plan_request()
+        let ack = agent.Reply {}
+        let read = agent.Work {}
+        {
+            let d = open("/tasks.db")?
+            defer close(move d)
+            start_session(mut d, "p")?
+            ack = request(mut d, cmd, 3)?
+            assert ack.status == "ok" && ack.graph is .Some(g) && g.parallel == 2 && g.phase == "waiting"
+            assert request(mut d, cmd, 4)? == ack
+            assert show_one(mut d, "p")?.reserved == 20000
+            let right = take(mut d, "model")?
+            let seed = take(mut d, "model")?
+            assert right.readonly && seed.readonly && !right.review && !seed.review
+            assert right.messages[0].text == "Check right" && seed.messages[0].text == "Check seed"
+            assert claim(mut d, 5)?.is_none()
+            let running_graph = graph_view(mut d)?
+            assert running_graph.nodes[2].phase == "generating" && running_graph.nodes[0].phase == "pending"
+            assert running_graph.nodes[0].session.is_empty() && running_graph.nodes[1].session.is_empty()
+            assert complete(mut d, seed, answer("seed-return"), 6)?
+            assert !complete(mut d, seed, answer("duplicate"), 7)?
+            let left = take(mut d, "model")?
+            assert left.readonly && left.messages[0].text.contains("seed-return")
+            assert running_graph.nodes[2].session == right.session
+            assert claim(mut d, 8)?.is_none()
+            assert complete(mut d, left, tool_request("read", "f"), 9)?
+            read = take(mut d, "tool")?
+            assert read.session == left.session && read.readonly
+            assert complete(mut d, right, answer("right-return"), 10)?
+            assert claim(mut d, 11)?.is_none()
+        }
+        let d = open("/tasks.db", 12)?
+        defer close(move d)
+        let again = take(mut d, "tool")?
+        assert again.session == read.session && again.attempt != read.attempt
+        assert !complete(mut d, read, agent.Result { text: "stale" }, 13)?
+        assert complete(mut d, again, agent.Result { text: "ok", seal: CHECKED_VERSION }, 14)?
+        let left = take(mut d, "model")?
+        assert complete(mut d, left, answer("left-return"), 15)?
+        let join = take(mut d, "model")?
+        let input = join.messages[0].text
+        assert input.contains("right-return") && input.contains("left-return") && !input.contains("seed-return")
+        assert join.readonly && join.session == graph_view(mut d)?.nodes[0].session
+        assert complete(mut d, join, answer("joined"), 16)?
+        assert !complete(mut d, join, answer("duplicate"), 17)? && claim(mut d, 18)?.is_none()
+        let finished = graph_view(mut d)?
+        assert finished.phase == "done" && finished.reserved == 0 && finished.used == 4 * 64 + 33
+        let parent = show_one(mut d, "p")?
+        assert parent.used == finished.used && parent.turn == 0 && parent.plan == "plan1"
+        let messages = request(mut d, agent.Request { op: "show", session: "p" }, 19)?.messages
+        assert messages.len() == 6 && messages[1].calls.len() == 4
+        for i in 0..4 {
+            assert messages[i+2].call_id == "task-${cmd.tasks[i].key}" && messages[i+2].role == "tool"
+        }
+        assert messages[2].text.contains("joined") && messages[5].text.contains("seed-return")
+        assert send(mut d, "p", "ordinary", "what next?")?.status == "ok"
+        let ordinary = take(mut d, "model")?
+        assert !ordinary.readonly && ordinary.messages.len() == 7
+        assert graph_view(mut d)? == finished && show_one(mut d, "p")?.plan == "plan1"
+        assert request(mut d, cmd, 20)? == ack && active(mut d, ordinary)?
+        let _ = complete(mut d, ordinary, answer("continue"), 21)?
+        let next = cmd.clone()
+        next.id = "plan2"
+        assert request(mut d, next, 22)?.status == "ok"
+        assert graph_view(mut d)?.run == "plan2" && graph_view(mut d, "plan1")? == finished
+        assert request(mut d, cancel_key("seed"), 23)?.status == "conflict"
+    }
+}
+
+test "a failed prerequisite fences the whole dependent subtree without cancelling an independent task" {
+    provide { std.sys.MemFs } {
+        let d = open("/plan.db")?
+        defer close(move d)
+        start_session(mut d, "p")?
+        let _ = request(mut d, plan_request(), 2)?
+        let independent = take(mut d, "model")?
+        let failed = take(mut d, "model")?
+        assert complete(mut d, failed, agent.Result { failed: true, detail: "unavailable", usage_known: true }, 4)?
+        let g = graph_view(mut d)?
+        assert g.nodes[3].phase == "failed" && g.nodes[1].phase == "blocked" && g.nodes[0].phase == "blocked"
+        assert g.nodes[0].session.is_empty() && g.nodes[1].session.is_empty()
+        assert active(mut d, independent)? && claim(mut d, 6)?.is_none()
+        assert complete(mut d, independent, answer("kept this result"), 7)?
+        assert graph_view(mut d)?.phase == "failed" && graph_view(mut d)?.nodes[2].phase == "done"
+        let retry = agent.Request { session: "p", op: "retry", id: "again", expected: "plan1" }
+        assert request(mut d, retry, 8)?.status == "conflict" && claim(mut d, 9)?.is_none()
+        let history = request(mut d, agent.Request { session: "p", op: "show" }, 10)?
+        assert history.messages[4].text.contains("kept this result")
+    }
+}
+
+test "reject malformed typed requests atomically and deny nested plans and tools with write authority" {
+    provide { std.sys.MemFs } {
+        let d = open("/validation.db")?
+        defer close(move d)
+        start_session(mut d, "p")?
+        let before = show_one(mut d, "p")?
+        let cmd = plan_request()
+        cmd.tasks[3].depends = ["left"]
+        assert request(mut d, cmd, 2)?.status == "invalid"
+        cmd = plan_request()
+        cmd.parallel = 5
+        assert request(mut d, cmd, 3)?.status == "invalid"
+        cmd.parallel = 1
+        cmd.budget = 1024
+        assert request(mut d, cmd, 4)?.status == "invalid"
+        assert show_one(mut d, "p")? == before && claim(mut d, 5)?.is_none()
+        cmd.budget = 8192
+        assert request(mut d, cmd, 6)?.status == "ok"
+        let w = take(mut d, "model")?
+        assert w.readonly && w.max_output == 2048 && claim(mut d, 7)?.is_none()
+        cmd.session = w.session.clone()
+        assert request(mut d, cmd, 8)?.status == "denied"
+        let forge = agent.Result { usage_known: true, calls: [
+            agent.Call { id: "a", name: "write" }, agent.Call { id: "b", name: "mcp_call" }
+            agent.Call { id: "c", name: "delegate" }, agent.Call { id: "d", name: "plan" }
+        ] }
+        assert complete(mut d, w, forge, 9)?
+        let again = take(mut d, "model")?
+        assert again.session == w.session && again.readonly && again.messages.len() == 6
+        for i in 2..6 { assert again.messages[i].text.contains("Refused") }
+    }
+}

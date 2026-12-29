@@ -291,7 +291,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 if s.book.chat { conversation(s, mut v, t) }
                 else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
                 else { welcome(s, mut v, t) }
-                if !s.book.folder.is_empty() && !inspecting(s) && !showing_trail(s) { composer(s, mut v, t) }
+                if !s.book.folder.is_empty() && !inspecting(s) && !showing_trail(s) && !showing_graph(s) { composer(s, mut v, t) }
             }
         }
     }

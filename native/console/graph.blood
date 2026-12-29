@@ -1,0 +1,18 @@
+namespace console
+
+priv fn graph_page(g: agent.Graph) -> str {
+    let text = "任务图   ${safe(g.run)}  ·  ${safe(g.branch)}  ·  ${label(g.phase)}\n"
+    text.push("并发 ${g.parallel}  ·  已用 ${g.used}  ·  预留 ${g.reserved}  ·  预算 ${g.budget}\n")
+    for n in g.nodes {
+        let state = match n.phase { "pending" => "待调度", "blocked" => "依赖未通过", _ => label(n.phase) }
+        let dependency = if n.depends.is_empty() { "" } else { "   ← ${safe(std.text.join(n.depends, ", "))}" }
+        text.push("${safe(n.key)}   ${safe(n.title)}   $state$dependency\n")
+        text.push("│ ${safe(n.task, true)}\n")
+        if !n.detail.is_empty() { text.push("│ ${safe(n.detail, true)}\n") }
+        if !n.session.is_empty() {
+            let tokens = if n.usage_known { "${n.used} tokens" } else { "用量未确认" }
+            text.push("│ $tokens   ·  /resume ${safe(n.session)}\n")
+        }
+    }
+    move text
+}

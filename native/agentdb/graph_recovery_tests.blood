@@ -1,0 +1,121 @@
+namespace agentdb
+
+test "cancelling a pending node blocks only successors, cancelling a running sibling releases one slot" {
+    provide { std.sys.MemFs } {
+        let d = open("/cancel.db")?
+        defer close(move d)
+        start_session(mut d, "p")?
+        let cmd = plan_request()
+        cmd.tasks.push(task("free"))
+        assert request(mut d, cmd, 2)?.status == "ok"
+        let right = take(mut d, "model")?
+        let seed = take(mut d, "model")?
+        let key = cancel_key("left")
+        let ack = request(mut d, key, 4)?
+        assert ack.status == "ok" && request(mut d, key, 5)? == ack
+        let first = graph_view(mut d)?
+        assert first.nodes[0].phase == "blocked" && first.nodes[1].phase == "stopped"
+        assert first.nodes[1].session.is_empty() && active(mut d, right)? && active(mut d, seed)?
+        assert claim(mut d, 6)?.is_none()
+        let cancel = cancel_key("right")
+        let ok = request(mut d, cancel, 7)?
+        assert ok.status == "ok" && !active(mut d, right)? && active(mut d, seed)?
+        let free = take(mut d, "model")?
+        assert free.messages[0].text == "Check free" && claim(mut d, 8)?.is_none()
+        assert request(mut d, cancel, 9)? == ok
+        assert !complete(mut d, right, answer("late right"), 10)?
+        assert !complete(mut d, right, answer("second bill"), 11)?
+        assert complete(mut d, seed, answer("seed returned"), 12)?
+        assert complete(mut d, free, answer("free returned"), 13)?
+        let final = graph_view(mut d)?
+        assert final.phase == "failed" && final.nodes[2].phase == "stopped" && final.nodes[4].phase == "done"
+        assert final.used == 192 && final.reserved == 0 && show_one(mut d, "p")?.used == 192
+        assert !std.json.encode(request(mut d, agent.Request { session: "p", op: "show" }, 14)?).contains("late right")
+    }
+}
+
+test "stopping a whole graph retains completed reports, revokes all active members and never promotes pending nodes" {
+    provide { std.sys.MemFs } {
+        let old = agent.Work {}
+        let ack = agent.Reply {}
+        let stop = agent.Request { session: "p", op: "stop", id: "halt", expected: "plan1" }
+        {
+            let d = open("/halt.db")?
+            defer close(move d)
+            start_session(mut d, "p")?
+            let _ = request(mut d, plan_request(), 2)?
+            old = take(mut d, "model")?
+            let seed = take(mut d, "model")?
+            let _ = complete(mut d, seed, answer("keep this"), 4)?
+            ack = request(mut d, stop, 5)?
+            assert ack.status == "ok" && !active(mut d, old)? && claim(mut d, 6)?.is_none()
+        }
+        let d = open("/halt.db", 7)?
+        defer close(move d)
+        let g = graph_view(mut d)?
+        assert g.phase == "stopped" && g.nodes[3].phase == "done" && g.nodes[0].session.is_empty()
+        for i in 0..3 { assert g.nodes[i].phase == "stopped" }
+        let history = request(mut d, agent.Request { op: "show", session: "p" }, 8)?
+        assert history.messages.len() == 6 && history.messages[5].text.contains("keep this")
+        assert g.reserved > 0 && !g.nodes[2].usage_known
+        let next = plan_request()
+        next.id = "plan2"
+        assert request(mut d, next, 9)?.status == "ok"
+        let before = graph_view(mut d)?
+        assert request(mut d, stop, 10)? == ack
+        assert !complete(mut d, old, answer("late old result"), 11)?
+        assert graph_view(mut d)? == before
+        let settled = graph_view(mut d, "plan1")?
+        assert settled.phase == "stopped" && settled.used == 128 && settled.reserved == 0
+        let current = take(mut d, "model")?
+        assert current.session != old.session && current.readonly
+    }
+}
+
+test "a paid attempt lost during restart blocks its consumers without abandoning a queued sibling" {
+    provide { std.sys.MemFs } {
+        let lost = agent.Work {}
+        {
+            let d = open("/restart.db")?
+            defer close(move d)
+            start_session(mut d, "p")?
+            let _ = request(mut d, plan_request(), 2)?
+            lost = take(mut d, "model")?
+            let _ = partial(mut d, lost, "incomplete", 4)?
+        }
+        let d = open("/restart.db", 5)?
+        defer close(move d)
+        let g = graph_view(mut d)?
+        assert g.nodes[2].phase == "interrupted" && g.nodes[0].phase == "blocked"
+        assert g.nodes[3].phase == "queued" && g.nodes[1].phase == "pending"
+        let seed = take(mut d, "model")?
+        assert seed.session != lost.session && claim(mut d, 6)?.is_none()
+        assert !complete(mut d, lost, answer("late"), 7)?
+        assert complete(mut d, seed, answer("usable"), 8)?
+        let left = take(mut d, "model")?
+        assert left.messages[0].text.contains("usable")
+        assert complete(mut d, left, answer("ok"), 9)?
+        assert claim(mut d, 10)?.is_none() && graph_view(mut d)?.phase == "failed"
+        assert graph_view(mut d)?.nodes[0].session.is_empty() && show_one(mut d, "p")?.used == 192
+    }
+}
+
+test "unanticipated usage consumes the plan budget before releasing another task" {
+    provide { std.sys.MemFs } {
+        let d = open("/budget.db")?
+        defer close(move d)
+        start_session(mut d, "p")?
+        let cmd = plan_request()
+        cmd.parallel = 1
+        cmd.budget = 4096
+        assert request(mut d, cmd, 2)?.status == "ok"
+        let first = take(mut d, "model")?
+        assert first.max_output == 1024 && show_one(mut d, "p")?.reserved == 1024
+        let expensive = agent.Result { text: "ok", input: 3899, output: 17, usage_known: true }
+        assert complete(mut d, first, expensive, 4)?
+        let g = graph_view(mut d)?
+        assert g.phase == "failed" && g.used == 3916 && g.nodes[3].phase == "limited"
+        assert g.nodes[1].phase == "blocked" && g.nodes[0].phase == "blocked"
+        assert g.nodes[3].session.is_empty() && claim(mut d, 5)?.is_none()
+    }
+}

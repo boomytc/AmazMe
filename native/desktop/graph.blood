@@ -1,0 +1,146 @@
+namespace desktop
+
+priv struct Board {
+    graph: Option<agent.Graph> = .None
+    due: u64 = 0
+    error: str = ""
+    selected: str = ""
+    parallel: u64 = 2
+}
+
+priv fn showing_graph(s: State) -> bool { s.book.chat && s.conversation.panel == "graph" }
+
+priv fn graph_query(s: State, now: u64) -> Option<agent.Request> {
+    if !showing_graph(s) || s.conversation.board.due > now { return .None }
+    let .Some(c) = s.conversation.view else { return .None }
+    if c.id != s.book.session || c.plan.is_empty() || s.conversation.stale { return .None }
+    .Some(agent.Request { op: "graph", session: c.id.clone(), expected: c.plan.clone() })
+}
+
+priv fn graph_received(mut s: State, req: agent.Request, revision: u64, move r: agent.Reply, now: u64) {
+    let .Some(c) = s.conversation.view else { return }
+    if !showing_graph(s) || revision != s.revision || req.session != s.book.session || req.expected != c.plan { return }
+    s.conversation.board.due = now + 2_500_000_000
+    if r.status != "ok" || !(r.graph is .Some(g) && g.run == req.expected) {
+        s.conversation.board.error = problem(r)
+        return
+    }
+    if r.graph is .Some(g) && g.phase == "waiting" { s.conversation.board.due = now + 550_000_000 }
+    s.conversation.board.error = ""
+    s.conversation.board.graph = move r.graph
+    if r.seq > c.seq { s.due_view = 0 }
+}
+
+priv const PLAN_EXAMPLE: str = """
+    layout | 项目结构 | | 阅读目录和说明，列出主要模块及入口。
+    tests | 测试入口 | | 查找项目现有的测试和验证命令，只读分析。
+    report | 验证计划 | layout,tests | 结合两份报告，给出按模块排列的验证清单。
+    """
+
+priv fn plan_request(s: State) -> Option<agent.Request> {
+    let .Some(tasks) = agent.parse_tasks(s.note.doc.text()) else { return .None }
+    let r = agent.Request { op: "plan", session: s.book.session.clone(), branch: s.book.branch.clone(),
+        tasks: tasks.clone(), parallel: s.conversation.board.parallel, budget: s.book.budget, rounds: s.book.rounds }
+    if !agent.plan_error(r).is_empty() { return .None }
+    .Some(move r)
+}
+
+priv fn task_editor(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let locked = blocked(s) || composing(s.note)
+    v.row("plan-head", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 32.0 } }) { mut v =>
+        line(mut v, "title", "只读任务计划", t.text, 16.0, true)
+        bloodlineui.text(mut v, "label", "并发", t, bloodlineui.Text { muted: true })
+        for n in 1..5 {
+            bloodlineui.action(mut v, "limit:$n", "$n", t, bloodlineui.Action {
+                selected: s.conversation.board.parallel == n, height: 30.0, disabled: locked }, chat(.Parallel { n }))
+        }
+    }
+    v.scroll("plan-check", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        body_text(mut v, "hint", "每行填写  编号 | 标题 | 前置编号 | 任务。多项依赖用英文逗号分开，可留空。", t)
+        if s.note.doc.len() == 0 {
+            bloodlineui.action(mut v, "sample", "填入项目分析示例", t,
+                bloodlineui.Action { height: 32.0, disabled: locked }, chat(.FillPlan))
+            body_text(mut v, "teach", "助手在同一项目中只读工作。所有前置任务通过后，后续助手才会收到对应报告。失败的支路会暂停，独立支路可以继续。", t)
+        } else if plan_request(s) is .Some(request) {
+            let count = request.tasks.len()
+            body_text(mut v, "estimate", "$count 项任务   ·   总预算 ${request.budget} tokens   ·   每项最多 ${request.rounds} 轮", t)
+            for item in request.tasks {
+                let links = if item.depends.is_empty() { "可直接开始" } else { "依赖 ${std.text.join(item.depends, "、")}" }
+                line(mut v, "task:${item.key}", "${item.key}   ·   ${item.title}    ←    $links", t.text, 14.0, true)
+            }
+        } else {
+            body_text(mut v, "invalid", "计划尚未就绪。请检查四列格式、预算和依赖，编号不可重复，任务之间不能互相依赖。最多 12 项。", t)
+        }
+        body_text(mut v, "notice", "⌘ 回车开始。每位助手将调用模型并计入总用量。", t)
+    }
+}
+
+priv fn task_state(n: agent.Node) -> str {
+    match n.phase {
+        "pending" => "等待调度"
+        "blocked" => "依赖未通过"
+        _ => chat_phase(agent.Session { phase: n.phase.clone() })
+    }
+}
+
+priv fn task_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session, g: agent.Graph, n: agent.Node) {
+    let open = s.conversation.board.selected == n.key
+    let linked = !n.depends.is_empty()
+    let active = n.phase == "pending" || agent.active(agent.Session { phase: n.phase.clone() })
+    let disabled = !s.online || blocked(s) || s.conversation.stale
+    let ink = if n.phase == "blocked" || n.phase == "failed" { t.danger }
+        else if n.phase == "done" { t.success } else if active { t.accent } else { t.muted }
+    v.col("node:${n.key}", ui.Box { gap: 7.0, pad: ui.Insets.xy(12.0, 10.0),
+        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 9.0 }) }) { mut v =>
+        v.row("summary", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            dot(mut v, ink)
+            line(mut v, "title", "${n.key}   ·   ${n.title}", t.text, 14.0, true)
+            bloodlineui.text(mut v, "phase", task_state(n), t, bloodlineui.Text { ink: .Some(ink), size: 13.0 })
+            bloodlineui.action(mut v, "details", if open { "收起" } else { "详情" }, t,
+                bloodlineui.Action { height: 28.0 }, chat(.TaskInfo { key: n.key.clone() }))
+        }
+        let tokens = if n.usage_known { "已用 ${n.used} / ${n.budget}" } else { "用量未确认" }
+        let dependencies = if linked { "依赖 ${std.text.join(n.depends, "、")}" } else { "独立任务" }
+        line(mut v, "meta", "$dependencies    ·    $tokens", t.muted, 13.0, false)
+        if open {
+            body_text(mut v, "task", n.task, t)
+            if linked { body_text(mut v, "depends", dependencies, t) }
+            if !n.detail.is_empty() { body_text(mut v, "note", n.detail, t) }
+            v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                if !n.session.is_empty() {
+                    bloodlineui.action(mut v, "open", "打开子会话", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) },
+                        Msg.Visit { session: n.session.clone(), folder: c.folder.clone() })
+                }
+                if c.run == g.run && c.phase == "waiting" && active {
+                    bloodlineui.action(mut v, "cancel", "取消此项", t, bloodlineui.Action { height: 30.0, disabled },
+                        chat(.Command { request: agent.Request { op: "cancel_task", session: c.id.clone(), call: n.key.clone(), expected: g.run.clone() } }))
+                }
+            }
+        }
+    }
+}
+
+priv fn graph_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
+    panel_title(mut v, t, "任务图")
+    let disabled = blocked(s) || c.archived || c.readonly || agent.active(c) || c.phase == "unknown"
+    v.row("actions", ui.Box { h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
+        let caption = if c.plan.is_empty() { "尚无计划" } else { "最近计划   ·   ${c.plan}" }
+        line(mut v, "name", caption, t.muted, 13.0, false)
+        if c.run == c.plan && c.phase == "waiting" && !c.plan.is_empty() {
+            bloodlineui.action(mut v, "stop", "停止计划", t, bloodlineui.Action { disabled: !s.online || blocked(s) }, command(c, "stop"))
+        }
+        bloodlineui.action(mut v, "plan", "新建计划", t, bloodlineui.Action { height: 30.0, disabled },
+            chat(.Intent { name: "plan" }))
+    }
+    let board = s.conversation.board
+    v.scroll("graph:${c.plan}", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        if c.plan.is_empty() { body_text(mut v, "help", "把任务拆给多名只读助手。可以并发查找证据，也能让后续成员根据先前的报告进行复核。", t) }
+        else if !board.error.is_empty() { body_text(mut v, "error", board.error, t) }
+        else if board.graph is .Some(g) && g.run == c.plan {
+            let passed = 0u64
+            for n in g.nodes { if n.phase == "done" { passed += 1 } }
+            body_text(mut v, "progress", "通过 $passed / ${g.nodes.len()}    ·    并发 ${g.parallel}    ·    已用 ${g.used}    ·    预留 ${g.reserved}    ·    预算 ${g.budget}", t)
+            for n in g.nodes { task_card(s, mut v, t, c, g, n) }
+        } else { body_text(mut v, "loading", "正在获取计划…", t) }
+    }
+}

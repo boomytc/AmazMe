@@ -1,0 +1,92 @@
+namespace agentdb
+
+priv fn upgrade_graphs(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec("""
+        BEGIN IMMEDIATE;
+        CREATE TABLE plans(
+            sid TEXT NOT NULL REFERENCES sessions(sid), run TEXT NOT NULL,
+            body TEXT NOT NULL, PRIMARY KEY(sid,run)
+        );
+        PRAGMA user_version=4;
+        COMMIT;
+        """)?
+}
+
+// Preserve each plan independently of the next conversation run. Node bodies
+// contain declarations and child IDs, never an approval or a worker payload.
+priv fn store_graph(mut db: bsqlite.Database, s: agentcore.State)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if s.graph.run.is_empty() { return }
+    let g = s.graph.clone()
+    if s.view.readonly || g.run != s.view.run || g.run != s.view.plan || g.branch != s.view.branch { fail .Corrupt }
+    g.phase = s.view.phase.clone()
+    g.used = s.view.used
+    g.reserved = s.view.reserved
+    let _ = db.exec_params("INSERT OR REPLACE INTO plans VALUES(?,?,?)",
+        [text(s.view.id),text(g.run),text(std.json.encode(g))])?
+}
+
+// Resolve the work's current phase and bill from the actual child ledger.
+// Child claims do not advance the parent's cursor. A graph is always a full,
+// bounded read, not a cached view conditional on the parent watermark.
+priv fn read_graph(mut db: bsqlite.Database, sid: str, run: str)
+    -> Option<agent.Graph> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if run.is_empty() { return .None }
+    let row = db.query_params("SELECT body FROM plans WHERE sid=? AND run=?", [text(sid),text(run)])?
+    if row.is_empty() { return .None }
+    let g = decode<agent.Graph>(cell(row, 0, 0)?)?
+    if g.run != run || g.nodes.is_empty() || g.nodes.len() > 12 { fail .Corrupt }
+    g.used = 0
+    g.reserved = 0
+    for i in 0..g.nodes.len() {
+        let id = g.nodes[i].session.clone()
+        if id.is_empty() { continue }
+        let member = load(mut db, id)?
+        let v = member.view
+        if !v.readonly || v.parent != sid || member.owner_run != run || v.run != id { fail .Corrupt }
+        if g.nodes[i].phase == "queued" {
+            if !agent.active(v) { fail .Corrupt }
+            g.nodes[i].phase = v.phase.clone()
+            g.nodes[i].detail = v.detail.clone()
+        } else if agent.active(v) { fail .Corrupt }
+        g.nodes[i].updated = v.updated
+        g.nodes[i].turn = v.turn
+        g.nodes[i].usage_known = v.usage_known
+        g.nodes[i].used = v.used
+        g.nodes[i].reserved = v.reserved
+        g.used += v.used
+        let left = if agent.active(v) && v.budget > v.used { v.budget - v.used } else { 0u64 }
+        g.reserved += std.num.max(left, v.reserved)
+    }
+    .Some(move g)
+}
+
+priv fn graph(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let s = load(mut db, req.session)?
+    if s.view.seq == 0 { return refusal("missing") }
+    let run = if req.expected.is_empty() { s.view.plan.clone() } else { req.expected.clone() }
+    let .Some(value) = read_graph(mut db, req.session, run)? else {
+        return agent.Reply { status: "missing", message: "没有找到该会话的任务计划。" }
+    }
+    agent.Reply { status: "ok", seq: s.view.seq, run, graph: .Some(move value) }
+}
+
+// A missing, foreign or terminal child must not leave an apparently live
+// plan waiting forever. No dispatch can escape before open has checked it.
+priv fn verify_graph(mut db: bsqlite.Database, s: agentcore.State)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if s.next != "plan" { return }
+    if s.view.readonly || s.view.phase != "waiting" || s.view.plan != s.view.run || s.view.run != s.graph.run ||
+        s.waiting.is_empty() || s.waiting.len() > s.graph.parallel || s.graph.parallel > 4 ||
+        s.graph.nodes.len() != s.reports.len() || s.calls.len() != s.graph.nodes.len() { fail .Corrupt }
+    let .Some(g) = read_graph(mut db, s.view.id, s.view.run)? else { fail .Corrupt }
+    let active = Set.new<str>()
+    for node in s.graph.nodes {
+        if node.phase == "queued" && !active.insert(node.session.clone()) { fail .Corrupt }
+    }
+    if g.nodes.len() != s.graph.nodes.len() || active.len() != s.waiting.len() { fail .Corrupt }
+    for slot in s.waiting {
+        if slot.returned || !active.contains(slot.id) { fail .Corrupt }
+    }
+}

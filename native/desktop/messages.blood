@@ -10,6 +10,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         return .Some(agent.Request { op: "timeline", session: s.book.session.clone(), after: s.conversation.trail.after })
     }
     if inspecting(s) && s.inspector.pending is .Some(query) { return .Some(query.clone()) }
+    if graph_query(s, now) is .Some(q) { return .Some(q.clone()) }
     if s.conversation.due_config <= now { return .Some(agent.Request { op: "config" }) }
     if !s.book.session.is_empty() && s.due_view <= now {
         let after = if s.conversation.view is .Some(c) && (!s.conversation.stale || s.offset > 0) { c.seq } else { 0 }
@@ -74,7 +75,8 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     }
     if req.session != s.book.session { return }
     if req.op == "handoff" { set_intent(mut s, "send", 0) }
-    s.conversation.panel = ""
+    s.conversation.panel = if req.op == "plan" || req.op == "cancel_task" { "graph" } else { "" }
+    if showing_graph(s) { s.conversation.board.due = 0 }
     s.conversation.reviewing = ""
     s.conversation.stale = true
     s.conversation.tail = true
@@ -100,6 +102,10 @@ priv fn install_chat(mut s: State, move reply: agent.Reply) {
     let .Some(current) = reply.view else { return }
     if current.id != s.book.session { return }
     if s.conversation.view is .Some(previous) && previous.seq > current.seq { return }
+    if s.conversation.view is .Some(old) && (old.plan != current.plan || old.phase != current.phase) {
+        s.conversation.board.due = 0
+        if old.plan != current.plan { s.conversation.board.selected = "" }
+    }
     if showing_trail(s) && !s.conversation.trail.more && current.seq > s.conversation.trail.cursor &&
         !(s.conversation.view is .Some(old) && old.phase == "generating" && current.phase == "generating") {
         s.conversation.trail.pending = true
@@ -159,6 +165,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     s.connection = ""
     s.backoff = 0
     if req.op == "timeline" { trail_update(mut s, req, revision, move reply); return }
+    if req.op == "graph" { graph_received(mut s, req, revision, move reply, now); return }
     if workspace_request { inspected(mut s, req, revision, move reply); return }
     if !req.id.is_empty() { acknowledge_chat(mut s, req, reply); return }
     if req.op == "config" {

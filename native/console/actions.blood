@@ -113,6 +113,17 @@ priv fn request(s: Screen, cmd: Intent) -> Option<agent.Request> {
     if s.lost || v.id.is_empty() { return .None }
     match cmd.op {
         "approve" | "deny" | "resolve" => return decision(s, cmd)
+        "plan" => {
+            if agent.active(v) || v.readonly || v.archived || v.phase == "unknown" { return .None }
+            let .Some(tasks) = agent.parse_tasks(cmd.text) else { return .None }
+            r.tasks = move tasks
+        }
+        "cancel-task" => {
+            if v.run.is_empty() || v.phase != "waiting" || v.plan != v.run { return .None }
+            r.op = "cancel_task"
+            r.expected = v.run.clone()
+            r.call = cmd.text.clone()
+        }
         "answer" => {
             let .Some(q) = v.question else { return .None }
             if v.phase != "question" || v.run.is_empty() || cmd.text.trim().is_empty() { return .None }
@@ -149,6 +160,7 @@ priv fn query(s: Screen, cmd: Intent) -> u8
     let r = agent.Request { session: s.view.id.clone(), op: cmd.op.clone() }
     match cmd.op {
         "timeline" => r.after = cmd.number
+        "graph" => r.expected = cmd.text.clone()
         "skills" => r.op = "resources"
         "expand" => r.text = cmd.text.clone()
         "sessions" => { r.op = "list"; r.session = ""; r.offset = cmd.number }
@@ -185,15 +197,16 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
     if s.lost { put("会话状态待确认。请先用 /status 或 /resume 会话号 重新连接。\n")?; return 1 }
     if s.view.id.is_empty() {
         let resources = cmd.op == "skills" || cmd.op == "expand"
-        if !resources && cmd.op != "goal" && cmd.op != "send" && cmd.op != "delegate" {
+        if !resources && cmd.op != "goal" && cmd.op != "send" && cmd.op != "delegate" && cmd.op != "plan" {
             put("尚未选择会话。请用 /sessions 查看，或用 /new 创建。\n")?
             return 1
         }
-        let status = create(mut s, "", if resources { "" } else { cmd.text.clone() })?
+        let title = if resources { "" } else if cmd.op == "plan" { "只读任务计划" } else { cmd.text.clone() }
+        let status = create(mut s, "", title)?
         if status != 0 { return status }
     }
     match cmd.op {
-        "changes" | "preview" | "history" | "skills" | "expand" | "timeline" => return query(s, cmd)?
+        "changes" | "preview" | "history" | "skills" | "expand" | "timeline" | "graph" => return query(s, cmd)?
         _ => {}
     }
     let deciding = cmd.op == "approve" || cmd.op == "deny" || cmd.op == "resolve"

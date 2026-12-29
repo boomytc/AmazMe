@@ -4,11 +4,12 @@ namespace agentdb
 // parent's wait slots become visible together; no supervisor has to resubmit.
 priv fn expand(mut db: bsqlite.Database, mut s: agentcore.State, mut out: Vec<agent.Message>)
     needs { std.sys.Fs } fails { bsqlite.Error } {
-    if s.view.phase != "queued" || (s.next != "delegate" && s.next != "review") { return }
-    if s.view.readonly || !s.waiting.is_empty() { fail .Corrupt }
+    let plan = s.next == "plan" && s.view.phase == "waiting"
+    if !plan && (s.view.phase != "queued" || (s.next != "delegate" && s.next != "review")) { return }
+    if s.view.readonly || (!plan && !s.waiting.is_empty()) { fail .Corrupt }
     let row = db.query_params("SELECT rowid FROM sessions WHERE sid=?", [text(s.view.id)])?
     let prefix = "member-${integer(row, 0, 0)?}-${s.view.seq}"
-    let members = agentcore.spawn(mut s, prefix, mut out)
+    let members = if plan { agentcore.schedule(mut s, prefix, mut out) } else { agentcore.spawn(mut s, prefix, mut out) }
     for member in members {
         persist(mut db, 0, member.state, "delegated", member.messages)?
     }
@@ -41,10 +42,15 @@ priv fn cancel_attempt(mut db: bsqlite.Database, s: agentcore.State)
 
 // The parent is already ending. Charge its outstanding allocations but never
 // route cancellation as a new tool result that could wake it.
-priv fn cascade(mut db: bsqlite.Database, mut parent: agentcore.State, now: u64)
+priv fn cascade(mut db: bsqlite.Database, mut parent: agentcore.State, now: u64, only: str = "")
     needs { std.sys.Fs } fails { bsqlite.Error } {
     let slots = std.mem.take(mut parent.waiting)
+    let cancelled = false
     for item in slots {
+        if !only.is_empty() && item.id != only {
+            parent.waiting.push(item.clone())
+            continue
+        }
         if item.returned { continue }
         let s = load(mut db, item.id)?
         if !s.view.readonly || s.view.parent != parent.view.id || s.owner_run != parent.view.run { fail .Corrupt }
@@ -59,7 +65,9 @@ priv fn cascade(mut db: bsqlite.Database, mut parent: agentcore.State, now: u64)
         if live { cancel_attempt(mut db, s)? }
         agentcore.account_child(mut parent, item, s.view)
         persist(mut db, before, s, "parent-stop", out, link)?
+        cancelled = true
     }
+    if !only.is_empty() && !cancelled { fail .Corrupt }
 }
 
 // If the child had already reported an unknown reservation, a later bill can
