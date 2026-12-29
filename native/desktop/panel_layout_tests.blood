@@ -28,7 +28,7 @@ test "compact settings keep both preset rows on the same four columns" {
         click(mut scene, mut s, money.child("limit:30000"))
         click(mut scene, mut s, turns.child("turns:6"))
         assert s.book.budget == 30000 && s.book.rounds == 6
-        assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && !s.paste && !claim_key_read(mut s)
+        assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && s.note.clip.is_none() && !claim_key_read(mut s)
     }
 }
 
@@ -55,6 +55,6 @@ test "session toolbar keeps its actions aligned and preserves unsent drafts" {
         assert last.x + last.w <= width - body_padding(width) + 1.0
         click(mut scene, mut s, row.child("timeline"))
         assert s.conversation.panel == "timeline" && s.note.doc.text() == "保留的草稿"
-        assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && !s.paste
+        assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && s.note.clip.is_none()
     }
 }

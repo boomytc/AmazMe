@@ -75,27 +75,7 @@ priv fn take_actions(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>)
         if paths is .Some(items) && !items.is_empty() { select_folder(mut s, items[0]) }
         runner.invalidate_all()
     }
-    if s.paste || !s.copy.is_empty() {
-        let _ = runner.with_window(ui.app.MAIN) { mut w =>
-            if s.paste {
-                if w.clipboard_read() is .Some(value) && !value.is_empty() {
-                    let edit_at = s.note.selected.start()
-                    let revision = s.note.doc.rev()
-                    add_text(mut s, value)
-                    remember(mut s)
-                    if s.note.doc.rev() != revision && (s.slash.mention || value.contains("@")) {
-                        refresh_slash(mut s, edit_at)
-                    }
-                }
-            } else if w.clipboard_write(s.copy) {
-                if s.cut { insert(mut s.note, ""); remember(mut s) }
-            } else { s.notice = "未能写入剪贴板。" }
-        }
-        s.paste = false
-        s.copy = ""
-        s.cut = false
-        runner.invalidate_all()
-    }
+    compose_clipboard(mut s, mut runner)
     if s.conversation.plan is .Some(request) {
         let command = request.clone()
         s.conversation.plan = .None
@@ -179,6 +159,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
             }
         }
         let now = std.perf.now_ns()
+        if expire_feedback(mut s, now) { runner.invalidate_all() }
         if move responses.try_recv() is .Ok(message) {
             match move message {
                 .Terminal { target, pid } => {

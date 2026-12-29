@@ -237,7 +237,7 @@ test "large returned messages expand by UTF-8 page and a full local draft never 
     assert scene.rect_of(row.child("full:1")).is_some()
     click(mut scene, mut s, row.child("item").child("apply"))
     assert s.conversation.plan.is_none() && s.note.doc.len() == 5000 && s.notice.contains("超过")
-    assert s.book.outgoing.is_none() && !s.paste && s.copy.is_empty()
+    assert s.book.outgoing.is_none() && s.note.clip.is_none() && s.copy.is_empty()
 }
 
 test "a rejected take restores the draft even when the original client used Windows line endings" {

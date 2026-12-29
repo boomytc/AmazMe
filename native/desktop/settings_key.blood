@@ -31,8 +31,8 @@ priv fn enter_settings(mut s: State) {
     s.note.focused = false
     s.note.drag = false
     if composing(s.note) { s.cancel_ime = true; s.note.marked = "" }
-    s.paste = false
-    s.cut = false
+    s.note.clip = .None
+    s.feedback = .None
     s.copy = ""
 }
 

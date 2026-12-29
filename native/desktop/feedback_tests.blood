@@ -1,0 +1,87 @@
+namespace desktop
+
+test "clipboard edits are single-use and cut only their original selection after success" {
+    let e = editor("中文 abc")
+    request_clip(mut e, .Cut)
+    assert take_clip(mut e).is_none()
+    e.selected = ui.doc.Selection { anchor: 6, caret: 0 }
+    request_clip(mut e, .Copy)
+    let .Some(copy) = take_clip(mut e) else { assert false; return }
+    assert take_clip(mut e).is_none() && e.doc.text()[copy.left..copy.right] == "中文"
+    assert copied(mut e, copy, true) == .Some(.Copied) && e.doc.text() == "中文 abc"
+    request_clip(mut e, .Cut)
+    let .Some(failed) = take_clip(mut e) else { assert false; return }
+    assert copied(mut e, failed, false).is_none() && e.doc.text() == "中文 abc"
+    request_clip(mut e, .Cut)
+    e.selected = cursor(0)
+    assert take_clip(mut e).is_none() && copied(mut e, failed, true).is_none()
+    e.selected = ui.doc.Selection { anchor: 0, caret: 6 }
+    request_clip(mut e, .Cut)
+    insert(mut e, "文字")
+    e.selected = ui.doc.Selection { anchor: 0, caret: 6 }
+    assert take_clip(mut e).is_none()
+    request_clip(mut e, .Paste)
+    e.marked = "pin"
+    assert take_clip(mut e).is_none()
+    e.marked = ""
+    request_clip(mut e, .Cut)
+    let .Some(cut) = take_clip(mut e) else { assert false; return }
+    assert copied(mut e, cut, true) == .Some(.Cut)
+    assert e.doc.text() == " abc" && copied(mut e, cut, true).is_none()
+    edit_key(mut e, .Char { ch: 'z' }, ui.Mods { cmd: true }, 500.0)
+    assert e.doc.text() == "文字 abc"
+}
+
+test "positive feedback does not take a content row, move focus or cover a connection alert" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = chat_demo()
+        s.book.dark = width == 824.0
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.open<Msg>(1024, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let root = ui.key("root")
+        let body = root.child("body")
+        let note = body.child("composer").child("note")
+        let id = root.child("feedback").child("band").child("status")
+        click(mut scene, mut s, note)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let field = box(scene, note)
+        let header = box(scene, body.child("header"))
+        assert scene.rect_of(id).is_none() && scene.focused() == note
+        let book = std.json.encode(s.book)
+        confirm_action(mut s, .Copied, 100)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let card = box(scene, id)
+        assert aligned(card.x + card.w / 2.0, width / 2.0)
+        assert card.h == 24.0 && card.y >= 0.0 && card.y + card.h <= TITLE_INSET
+        assert card.w > 58.0 && card.w < 128.0
+        assert scene.a11y.node(id.child("label")).is_some()
+        assert field == box(scene, note) && header == box(scene, body.child("header")) && scene.focused() == note
+        assert scene.rect_of(body.child("error")).is_none()
+        assert !expire_feedback(mut s, 1_200_000_099)
+        confirm_action(mut s, .Cut, 1_200_000_099)
+        assert !expire_feedback(mut s, 1_200_000_100)
+        assert expire_feedback(mut s, 2_400_000_099) && s.feedback.is_none()
+        assert std.json.encode(s.book) == book && !blocked(s)
+        confirm_action(mut s, .Copied, 5_000_000_000)
+        reachability(mut s, "offline")
+        s.connection = "offline"
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.feedback.is_none() && scene.rect_of(id).is_none() && scene.rect_of(root.child("fault-host")).is_some()
+    }
+}
+
+test "unregister acknowledgement is transient and a refusal is still actionable" {
+    for status in ["ok", "conflict"] {
+        let s = sidebar_example()
+        let req = agent.Request { op: "unregister", id: "request", session: s.book.session.clone() }
+        s.book.outgoing = .Some(Outgoing { request: req.clone(), generation: 5 })
+        acknowledge_chat(mut s, req, agent.Reply { status: status.clone() })
+        if status == "ok" { assert s.notice.is_empty() && s.feedback is .Some(r) && r.action == .Unregistered }
+        else { assert !s.notice.is_empty() && s.feedback.is_none() }
+    }
+}

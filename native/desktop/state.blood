@@ -102,9 +102,8 @@ priv struct State {
     cancel_ime: bool = false
     start: bool = false
     stopping: str = ""
-    paste: bool = false
     copy: str = ""
-    cut: bool = false
+    feedback: Option<Flash> = .None
     // Dispatch at most one service call at a time. Never run a socket operation in draw/on.
     busy: bool = false
     due_list: u64 = 0
@@ -154,6 +153,7 @@ priv fn clear_page(mut s: State) {
 
 priv fn navigate(mut s: State, session: str, folder: str) {
     s.nav = false
+    s.feedback = .None
     s.navigation.reminder = .None
     if session == s.book.session && folder == s.book.folder { return }
     s.book.session = session.clone()
@@ -335,15 +335,10 @@ priv fn add_text(mut s: State, value: str) {
 
 priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
     if composing(s.note) { return }
-    let selection = s.note.selected
     match ui.edit_key(key, mods) {
-        .Paste => s.paste = true
-        .Copy | .Cut => {
-            if selection.start() == selection.end() { return }
-            let value = s.note.doc.text()
-            s.copy = value[selection.start()..selection.end()].clone()
-            s.cut = ui.edit_key(key, mods) is .Cut
-        }
+        .Paste => request_clip(mut s.note, .Paste)
+        .Copy => request_clip(mut s.note, .Copy)
+        .Cut => request_clip(mut s.note, .Cut)
         _ => edit_key(mut s.note, key, mods, draft_width(s.conversation.viewport))
     }
 }
@@ -408,7 +403,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if composing(s.note) { s.cancel_ime = true }
             s.note.drag = false
             s.note.marked = ""
-            if msg is .Blur { s.note.focused = false } else { s.focus_on_open = true }
+            if msg is .Blur { s.note.focused = false; s.note.clip = .None } else { s.focus_on_open = true }
         }
         .Pick => if !composing(s.note) && !blocked(s) { s.picking = true }
         .New => if !composing(s.note) && !blocked(s) {

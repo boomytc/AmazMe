@@ -1,0 +1,96 @@
+namespace desktop
+
+// A clipboard edit lives on its own editor. A later keystroke, selection
+// change or window transition must never cut a different range.
+@derive(Copy, Eq)
+priv enum ClipAction { Paste, Copy, Cut }
+
+@derive(Copy)
+priv struct ClipEdit {
+    action: ClipAction
+    rev: u64
+    left: u64
+    right: u64
+}
+
+priv fn request_clip(mut e: Editor, action: ClipAction) {
+    e.clip = .None
+    let left = e.selected.start()
+    let right = e.selected.end()
+    if composing(e) || (left == right && action != .Paste) { return }
+    e.clip = .Some(ClipEdit { action, rev: e.doc.rev(), left, right })
+}
+
+priv fn valid_clip(e: Editor, q: ClipEdit) -> bool {
+    !composing(e) && q.rev == e.doc.rev() && q.left == e.selected.start() &&
+        q.right == e.selected.end() && q.right <= e.doc.len() && (q.action == .Paste || q.left < q.right)
+}
+
+priv fn take_clip(mut e: Editor) -> Option<ClipEdit> {
+    let .Some(q) = std.mem.replace(mut e.clip, .None) else { return .None }
+    if !valid_clip(e, q) { return .None }
+    .Some(q)
+}
+
+// Never change the selection until macOS accepts the write.
+priv fn copied(mut e: Editor, edit: ClipEdit, success: bool) -> Option<Feedback> {
+    if !success || edit.action == .Paste || !valid_clip(e, edit) { return .None }
+    if edit.action == .Cut {
+        insert(mut e, "")
+        return .Some(.Cut)
+    }
+    .Some(.Copied)
+}
+
+priv fn compose_clipboard(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    if s.copy.is_empty() && s.note.clip.is_none() { return }
+    let text = std.mem.take(mut s.copy)
+    let pending = take_clip(mut s.note)
+    if connection_alert(s) || s.buffer.is_some() || in_settings(s) { return }
+    s.feedback = .None
+    let _ = runner.with_window(ui.app.MAIN) { mut w =>
+        if !text.is_empty() {
+            if w.clipboard_write(text) { confirm_action(mut s, .Copied, std.perf.now_ns()) }
+            else { s.notice = "未能写入剪贴板。" }
+        } else if pending is .Some(q) {
+            if q.action == .Paste {
+                if w.clipboard_read() is .Some(value) && !value.is_empty() {
+                    add_text(mut s, value)
+                    if s.note.doc.rev() != q.rev {
+                        remember(mut s)
+                        if s.slash.mention || value.contains("@") { refresh_slash(mut s, q.left) }
+                    }
+                }
+            } else {
+                let success = w.clipboard_write(s.note.doc.text()[q.left..q.right])
+                if copied(mut s.note, q, success) is .Some(done) {
+                    if done == .Cut { remember(mut s); s.slash = Slash {} }
+                    confirm_action(mut s, done, std.perf.now_ns())
+                } else { s.notice = "未能写入剪贴板。" }
+            }
+        }
+    }
+    runner.invalidate_all()
+}
+
+priv fn file_clipboard(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
+    if !(s.buffer is .Some(current) && current.field.clip.is_some()) { return }
+    let .Some(b) = std.mem.replace(mut s.buffer, .None) else { return }
+    let edit = take_clip(mut b.field)
+    let .Some(q) = edit else { s.buffer = .Some(move b); return }
+    if b.confirm || connection_alert(s) { s.buffer = .Some(move b); return }
+    s.feedback = .None
+    let _ = runner.with_window(ui.app.MAIN) { mut w =>
+        if q.action == .Paste {
+            if w.clipboard_read() is .Some(value) && !value.is_empty() { insert_file(mut b, value) }
+        } else {
+            let success = w.clipboard_write(b.field.doc.text()[q.left..q.right])
+            if copied(mut b.field, q, success) is .Some(done) { confirm_action(mut s, done, std.perf.now_ns()) }
+            else { b.warning = "未能复制所选内容。" }
+        }
+    }
+    let changed = q.rev != b.field.doc.rev()
+    s.buffer = .Some(move b)
+    if changed { remember_file(mut s) }
+    runner.invalidate_all()
+}

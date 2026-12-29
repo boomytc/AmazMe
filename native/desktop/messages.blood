@@ -92,7 +92,7 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     if req.session != s.book.session { return }
     if req.op == "unregister" {
         if inspecting(s) && s.inspector.tab == "artifacts" { pick_tab(mut s, "artifacts") }
-        s.notice = "已解除登记，原文件与改动历史都保留。"
+        confirm_action(mut s, .Unregistered, std.perf.now_ns())
         return
     }
     if req.op == "handoff" { set_intent(mut s, "send", 0) }

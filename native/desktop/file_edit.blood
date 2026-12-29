@@ -25,7 +25,6 @@ priv struct FileBuffer {
     crlf: bool
     warning: str = ""
     confirm: bool = false
-    clipboard: str = ""
     first: Option<u64> = .None
 }
 

@@ -38,7 +38,7 @@ test "messages align with composer insets, actions follow pointer and keyboard w
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert scene.rect_of(copy.child("glyph")).is_some() && box(scene, bubble) == bounds
         click(mut scene, mut s, copy)
-        assert s.copy == text && !s.paste && s.conversation.plan.is_none()
+        assert s.copy == text && s.note.clip.is_none() && s.conversation.plan.is_none()
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let answer = list.child("row:4")
         let label = box(scene, answer.child("text"))

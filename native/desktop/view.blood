@@ -280,6 +280,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     let pad = body_padding(v.width())
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
         if connection_alert(s) { connection_dialog(s, mut v, t) }
+        else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t) }
         else { hint_overlay(s.hint, mut v, t) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
         if !compact || s.nav { side(s, mut v, t, compact) }

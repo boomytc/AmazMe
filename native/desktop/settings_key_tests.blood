@@ -13,13 +13,14 @@ test "settings remove the composer and disarm stale text, IME, paste and send ev
     assert can_post(s)
     act(mut s, chat(.Search))
     s.note.focused = true
+    request_clip(mut s.note, .Paste)
+    assert s.note.clip.is_some()
     s.note.marked = "preedit"
-    s.paste = true
     s.copy = "copy"
     let original = std.json.encode(s.book)
     act(mut s, chat(.Panel { name: "settings" }))
     assert in_settings(s) && !can_post(s) && !s.note.focused && !composing(s.note)
-    assert !s.paste && s.copy.is_empty() && !s.conversation.searching
+    assert s.note.clip.is_none() && s.copy.is_empty() && !s.conversation.searching
     let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
@@ -34,7 +35,7 @@ test "settings remove the composer and disarm stale text, IME, paste and send ev
     act(mut s, .Edit { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
     act(mut s, .Start)
     act(mut s, .Tick)
-    assert !s.paste && !s.note.focused && !composing(s.note) && s.conversation.plan.is_none()
+    assert s.note.clip.is_none() && !s.note.focused && !composing(s.note) && s.conversation.plan.is_none()
     assert std.json.encode(s.book) == original && s.note.doc.text() == "保留任务"
     click(mut scene, mut s, body.child("panel-title").child("close"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -74,7 +75,7 @@ test "only the separate confirmation button grants one current clipboard read" {
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         click(mut scene, mut s, row.child("confirm"))
         assert claim_key_read(mut s) && !claim_key_read(mut s)
-        assert s.conversation.plan.is_none() && !s.paste && s.copy.is_empty()
+        assert s.conversation.plan.is_none() && s.note.clip.is_none() && s.copy.is_empty()
     }
 }
 

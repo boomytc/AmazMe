@@ -79,7 +79,7 @@ test "one line has one accessible name and unchanged hover actions which copy th
         assert label == box(scene, text) && chip == box(scene, text.child("run:3"))
         assert scene.rect_of(id.child("copy-message").child("glyph")).is_some()
         click(mut scene, mut s, id.child("copy-message"))
-        assert s.copy == raw && !s.paste && s.conversation.plan.is_none() && s.book.outgoing.is_none()
+        assert s.copy == raw && s.note.clip.is_none() && s.conversation.plan.is_none() && s.book.outgoing.is_none()
     }
 }
 

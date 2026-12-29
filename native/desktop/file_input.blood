@@ -24,7 +24,7 @@ priv fn edit_buffer(mut b: FileBuffer, action: FileAction, width: f32) {
     if action is .Blur | .Cancel {
         b.field.marked = ""
         b.field.drag = false
-        if action is .Blur { b.field.focused = false }
+        if action is .Blur { b.field.focused = false; b.field.clip = .None }
         return
     }
     if b.confirm { return }
@@ -54,9 +54,9 @@ priv fn edit_buffer(mut b: FileBuffer, action: FileAction, width: f32) {
                 return
             }
             match ui.edit_key(key, mods) {
-                .Paste => b.clipboard = "paste"
-                .Cut => b.clipboard = "cut"
-                .Copy => b.clipboard = "copy"
+                .Paste => request_clip(mut b.field, .Paste)
+                .Cut => request_clip(mut b.field, .Cut)
+                .Copy => request_clip(mut b.field, .Copy)
                 _ => edit_key(mut b.field, key, mods, width)
             }
         }
@@ -90,28 +90,4 @@ priv fn file_command(mut s: State, epoch: u64, action: FileAction, mut cmds: ui.
     let changed = before != b.field.doc.rev()
     s.buffer = .Some(move b)
     if changed { remember_file(mut s) }
-}
-
-priv fn file_clipboard(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>) needs { ui.WindowHost } {
-    if !(s.buffer is .Some(current) && !current.clipboard.is_empty()) { return }
-    let .Some(b) = std.mem.replace(mut s.buffer, .None) else { return }
-    let op = std.mem.take(mut b.clipboard)
-    if composing(b.field) || b.confirm { s.buffer = .Some(move b); return }
-    let before = b.field.doc.rev()
-    let _ = runner.with_window(ui.app.MAIN) { mut w =>
-        if op == "paste" {
-            if w.clipboard_read() is .Some(value) && !value.is_empty() { insert_file(mut b, value) }
-        } else {
-            let sel = b.field.selected
-            if sel.end() > sel.start() {
-                let text = b.field.doc.text()[sel.start()..sel.end()].clone()
-                if !w.clipboard_write(text) { b.warning = "未能复制所选内容。" }
-                else if op == "cut" { insert_file(mut b, "") }
-            }
-        }
-    }
-    let changed = before != b.field.doc.rev()
-    s.buffer = .Some(move b)
-    if changed { remember_file(mut s) }
-    runner.invalidate_all()
 }

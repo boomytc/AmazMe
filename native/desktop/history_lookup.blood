@@ -145,7 +145,7 @@ priv fn lookup_action(mut s: State, action: LookupAction, mut cmds: ui.Cmds<Msg>
         s.nav = false
         s.focus_on_open = false
         s.note.focused = false
-        s.paste = false
+        s.note.clip = .None
         s.conversation.focus_search = false
         if !finding_text(s) {
             s.lookup = Lookup { prior: s.conversation.panel.clone(), destination: draft_key(s.book), query: s.conversation.query.clone() }
@@ -197,7 +197,7 @@ priv fn lookup_action(mut s: State, action: LookupAction, mut cmds: ui.Cmds<Msg>
         .Page { page, ticket } => if ticket == s.lookup.ticket && page < pages(s.lookup.original) { s.lookup.page = page }
         .Copy { ticket } => if ticket == s.lookup.ticket && !s.lookup.original.is_empty() {
             s.copy = s.lookup.original.clone()
-            s.cut = false
+            s.note.clip = .None
         }
         .Quote { ticket, page } => {
             if ticket != s.lookup.ticket || page != s.lookup.page || s.lookup.original.is_empty() { return }

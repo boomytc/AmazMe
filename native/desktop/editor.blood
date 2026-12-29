@@ -8,6 +8,7 @@ priv struct Editor {
     preedit_end: u64 = 0
     focused: bool = false
     drag: bool = false
+    clip: Option<ClipEdit> = .None
 }
 
 priv fn cursor(at: u64) -> ui.doc.Selection {
