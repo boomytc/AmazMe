@@ -1,0 +1,37 @@
+namespace desktop
+
+/// Single-instance mutex guard for native macOS NSOpenPanel / NSSavePanel
+/// (via ui.desktop.open_files / ui.desktop.save_file).
+priv struct FilePickerState {
+    in_flight: bool = false
+    mode: str = ""
+    last_paths: Vec<str> = []
+    cancelled: bool = false
+}
+
+priv fn begin_file_pick(mut picker: FilePickerState, mode: str) -> bool {
+    if picker.in_flight { return false }
+    if mode != "single_file" && mode != "multi_file" && mode != "directory" && mode != "save_path" {
+        return false
+    }
+    picker.in_flight = true
+    picker.mode = mode.clone()
+    picker.cancelled = false
+    true
+}
+
+/// Complete a picker session. Cancel (empty selection) preserves the previous value unchanged.
+priv fn finish_file_pick(mut picker: FilePickerState, chosen: Option<Vec<str>>) {
+    picker.in_flight = false
+    if chosen is .Some(paths) && !paths.is_empty() {
+        picker.last_paths = paths.clone()
+        picker.cancelled = false
+    } else {
+        picker.cancelled = true
+    }
+}
+
+priv fn abort_file_pick(mut picker: FilePickerState) {
+    picker.in_flight = false
+    picker.cancelled = true
+}

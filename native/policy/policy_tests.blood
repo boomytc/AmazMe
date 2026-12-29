@@ -1,0 +1,95 @@
+namespace policy
+
+test "four-mode policy matrix enforces roots, symlinks, high-risk commands, network, budgets, expiry and revocation" {
+    let base_read = Action { kind: "read", resolved_path: "/proj/src/a.blood", in_isolated_worktree: false }
+    let base_write = Action { kind: "write", resolved_path: "/proj/src/a.blood", in_isolated_worktree: false }
+    let iso_write = Action { kind: "write", resolved_path: "/proj/src/a.blood", in_isolated_worktree: true }
+    let escape = Action { kind: "read", resolved_path: "/etc/passwd", is_symlink_escape: true }
+    let outside = Action { kind: "write", resolved_path: "/other/file.txt", in_isolated_worktree: true }
+    let safe_cmd = Action { kind: "command", resolved_path: "/proj", command: "blood test", in_isolated_worktree: true }
+    let danger_cmd = Action { kind: "command", resolved_path: "/proj", command: "rm -rf /", in_isolated_worktree: true }
+    let net_act = Action { kind: "network", resolved_path: "/proj", in_isolated_worktree: true }
+    let merge_act = Action { kind: "merge_main", resolved_path: "/proj", in_isolated_worktree: false }
+
+    // 1. readonly
+    let ro = PolicyGrant { mode: "readonly", allowed_roots: ["/proj"] }
+    assert evaluate(ro, base_read, 100).decision == "allow"
+    assert evaluate(ro, base_write, 100).decision == "deny"
+    assert evaluate(ro, safe_cmd, 100).decision == "deny"
+    assert evaluate(ro, merge_act, 100).decision == "deny"
+
+    // 2. ask_each (default)
+    let ask = PolicyGrant { mode: "ask_each", allowed_roots: ["/proj"] }
+    assert evaluate(ask, base_read, 100).decision == "allow"
+    assert evaluate(ask, base_write, 100).decision == "require_approval"
+    assert evaluate(ask, safe_cmd, 100).decision == "require_approval"
+
+    // 3. workspace_auto
+    let wa = PolicyGrant { mode: "workspace_auto", allowed_roots: ["/proj"], max_cost_micros: 1000, expires_at: 500 }
+    assert evaluate(wa, base_write, 100).decision == "allow"
+    assert evaluate(wa, safe_cmd, 100).decision == "allow"
+    assert evaluate(wa, danger_cmd, 100).decision == "require_approval"
+    assert evaluate(wa, escape, 100).decision == "deny"
+    assert evaluate(wa, outside, 100).decision == "deny"
+    assert evaluate(wa, net_act, 100).decision == "deny"
+    assert evaluate(wa, merge_act, 100).decision == "require_approval"
+    // Expired
+    assert evaluate(wa, base_write, 600).decision == "require_approval"
+    // Budget exhausted
+    let spent = wa.clone()
+    spent.used_cost_micros = 1000
+    assert evaluate(spent, base_write, 100).decision == "deny"
+    // Revoked
+    let rev = wa.clone()
+    rev.revoked = true
+    assert evaluate(rev, base_write, 100).decision == "require_approval"
+
+    // 4. isolated_auto: auto inside worktree, approval required for main workspace or merge
+    let iso = PolicyGrant { mode: "isolated_auto", allowed_roots: ["/proj"], isolated_worktree: true }
+    assert evaluate(iso, iso_write, 100).decision == "allow"
+    assert evaluate(iso, base_write, 100).decision == "require_approval"
+    assert evaluate(iso, merge_act, 100).decision == "require_approval"
+    let approved_merge = iso.clone()
+    approved_merge.main_merge_approved = true
+    assert evaluate(approved_merge, merge_act, 100).decision == "allow"
+}
+
+test "monotonic narrowing refuses every form of privilege escalation" {
+    let parent = PolicyGrant {
+        mode: "workspace_auto", allowed_roots: ["/proj"], network_allowed: false
+        max_cost_micros: 5000, max_rounds: 12, expires_at: 9000, main_merge_approved: true
+    }
+    // Valid narrowed child (readonly + subdir + tighter budget)
+    let ok = narrow_grant(parent, PolicyGrant {
+        mode: "readonly", allowed_roots: ["/proj/sub"], max_cost_micros: 1000, max_rounds: 4, expires_at: 5000
+    })
+    assert ok is .Some(child) && child.mode == "readonly" && !child.main_merge_approved && child.max_cost_micros == 1000
+
+    // Mode escalation refused
+    assert narrow_grant(parent, PolicyGrant { mode: "isolated_auto", allowed_roots: ["/proj"] }).is_none()
+    // Network escalation refused
+    assert narrow_grant(parent, PolicyGrant { mode: "workspace_auto", allowed_roots: ["/proj"], network_allowed: true }).is_none()
+    // Root escape refused
+    assert narrow_grant(parent, PolicyGrant { mode: "readonly", allowed_roots: ["/other"] }).is_none()
+    // Budget escalation refused
+    assert narrow_grant(parent, PolicyGrant { mode: "readonly", allowed_roots: ["/proj"], max_cost_micros: 9000 }).is_none()
+}
+
+test "automation shield revokes cleanly without resurrection and enforces human takeover" {
+    let sh = AutomationShield {}
+    assert !automation_auto_allowed(sh, 1, 1000)
+    assert set_shield_mode(mut sh, "task_auth", 1000, 60_000)
+    assert automation_auto_allowed(sh, 1, 2000)
+    // Expired after TTL
+    assert !automation_auto_allowed(sh, 1, 65_000)
+    // Downgrade to confirm_each revokes permanently
+    assert set_shield_mode(mut sh, "task_auth", 70_000, 60_000)
+    let saved_gen = sh.granted_generation
+    assert set_shield_mode(mut sh, "confirm_each", 71_000)
+    assert !automation_auto_allowed(sh, 1, 72_000)
+    assert sh.granted_generation == 0 && sh.generation > saved_gen
+    // Human takeover blocks rest of turn
+    assert set_shield_mode(mut sh, "task_auth", 80_000, 60_000)
+    trigger_human_takeover(mut sh, 3)
+    assert !automation_auto_allowed(sh, 3, 81_000)
+}

@@ -1,0 +1,86 @@
+namespace desktop
+
+@derive(std.Json, Eq)
+priv struct DockItem {
+    id: str = ""
+    session: str = ""
+    kind: str = "question"
+    prompt: str = ""
+    options: Vec<str> = []
+    seal: str = ""
+}
+
+priv struct ReplyDockState {
+    open: bool = false
+    session: str = ""
+    items: Vec<DockItem> = []
+    selected: u64 = 0
+    opened_form_id: str = ""
+    submitted_answer: str = ""
+}
+
+priv fn dock_short_option(item: DockItem) -> bool {
+    if item.kind != "question" || item.options.is_empty() || item.options.len() > 4 { return false }
+    for opt in item.options {
+        if opt.len() > 36 || opt.contains("\n") { return false }
+    }
+    true
+}
+
+/// Bind the dock strictly to the active session. Switching sessions clears stale items.
+priv fn sync_reply_dock(mut dock: ReplyDockState, session: str, items: [DockItem]) {
+    if dock.session != session {
+        dock.session = session.clone()
+        dock.selected = 0
+        dock.opened_form_id = ""
+        dock.open = false
+    }
+    dock.items.clear()
+    for it in items {
+        if it.session == session { dock.items.push(it.clone()) }
+    }
+    if dock.selected >= dock.items.len() { dock.selected = 0 }
+}
+
+/// Clicking an option in the quick reply dock:
+/// - Short question options submit directly without ever mutating the composer draft.
+/// - Long options and ALL authorization items open the native confirmation form (never auto-approve).
+priv fn activate_dock_item(mut dock: ReplyDockState, option_index: u64) -> str {
+    if dock.selected >= dock.items.len() { return "none" }
+    let item = dock.items[dock.selected].clone()
+    if item.kind == "approval" || !dock_short_option(item) {
+        dock.opened_form_id = item.id.clone()
+        return "form"
+    }
+    if option_index >= item.options.len() { return "none" }
+    dock.submitted_answer = item.options[option_index].clone()
+    "answered"
+}
+
+priv fn collapse_reply_dock(mut dock: ReplyDockState) {
+    dock.open = false
+    dock.opened_form_id = ""
+}
+
+priv fn reply_dock_view(dock: ReplyDockState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !dock.open || dock.items.is_empty() { return }
+    let idx = std.num.min(dock.selected, dock.items.len() - 1)
+    let cur = dock.items[idx]
+    v.col("reply-dock", ui.Box {
+        gap: 6.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        let tag = if cur.kind == "approval" { "待审批 (${idx + 1}/${dock.items.len()})" } else { "待答复 (${idx + 1}/${dock.items.len()})" }
+        line(mut v, "tag", tag, t.accent, 12.0, true)
+        line(mut v, "prompt", cur.prompt, t.text, 13.0, false)
+        if dock_short_option(cur) {
+            v.row("quick-options", ui.Box { gap: 6.0 }) { mut v =>
+                for i in 0..cur.options.len() {
+                    line(mut v, "opt:$i", cur.options[i], t.text, 12.0, false)
+                }
+            }
+        } else {
+            line(mut v, "form-hint", if cur.kind == "approval" { "打开原生审批表单确认" } else { "打开完整答复表单" }, t.muted, 12.0, false)
+        }
+    }
+}

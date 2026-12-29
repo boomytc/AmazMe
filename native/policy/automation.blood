@@ -1,0 +1,44 @@
+namespace policy
+
+/// Session-level automation shield & human takeover guard (shared by M9 & M13).
+/// Switching from `task_auth` to `confirm_each` permanently revokes earlier grants
+/// (switching back cannot resurrect revoked grants).
+@derive(std.Json, Eq)
+pub struct AutomationShield {
+    pub mode: str = "confirm_each"
+    pub generation: u64 = 1
+    pub granted_generation: u64 = 0
+    pub granted_expires_at: u64 = 0
+    pub takeover_turn: u64 = 0
+}
+
+pub fn set_shield_mode(mut shield: AutomationShield, mode: str, now_ms: u64, ttl_ms: u64 = 600_000) -> bool {
+    if mode != "task_auth" && mode != "confirm_each" { return false }
+    if mode == "confirm_each" {
+        shield.mode = "confirm_each"
+        // Bump generation and wipe active grant so switching back cannot resurrect it.
+        shield.generation += 1
+        shield.granted_generation = 0
+        shield.granted_expires_at = 0
+        return true
+    }
+    shield.mode = "task_auth"
+    shield.generation += 1
+    shield.granted_generation = shield.generation
+    shield.granted_expires_at = now_ms + ttl_ms
+    true
+}
+
+pub fn trigger_human_takeover(mut shield: AutomationShield, current_turn: u64) {
+    shield.takeover_turn = current_turn
+    shield.generation += 1
+    shield.granted_generation = 0
+    shield.granted_expires_at = 0
+}
+
+pub fn automation_auto_allowed(shield: AutomationShield, current_turn: u64, now_ms: u64) -> bool {
+    if shield.mode != "task_auth" { return false }
+    if shield.takeover_turn == current_turn && current_turn != 0 { return false }
+    if shield.granted_generation == 0 || shield.granted_generation != shield.generation { return false }
+    shield.granted_expires_at > 0 && now_ms <= shield.granted_expires_at
+}

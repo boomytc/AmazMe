@@ -26,7 +26,7 @@ pub fn mutates(op: str) -> bool {
         "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
         "fork" | "switch" | "archive" | "restore" | "pin" | "unpin" | "take" | "undo" | "handoff" => true
         "plan" | "cancel_task" | "unregister" | "isolate" | "integrate" | "revise" |
-        "set_model" | "set_prefs" | "attach_image" => true
+        "set_model" | "set_prefs" | "attach_image" | "set_policy" | "revoke_policy" => true
         _ => false
     }
 }
@@ -34,9 +34,10 @@ pub fn mutates(op: str) -> bool {
 test "read queries never wake workers or require a mutation id" {
     for name in ["show", "list", "queue", "search", "locate", "timeline", "graph", "changes", "preview",
         "artifacts", "artifact", "inspect", "verify_artifact", "status", "config", "reviews", "review", "verify_review",
-        "prefs", "usage_detail", "attachments"] {
+        "prefs", "usage_detail", "attachments", "policy", "policy_audit"] {
         assert !mutates(name)
     }
     assert mutates("withdraw") && mutates("resume") && mutates("pause") && mutates("integrate") && mutates("send")
     assert mutates("pin") && mutates("unpin") && mutates("set_model") && mutates("set_prefs") && mutates("attach_image")
+    assert mutates("set_policy") && mutates("revoke_policy")
 }

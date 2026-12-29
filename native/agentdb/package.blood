@@ -5,6 +5,7 @@ Package {
     test_caps: [.Env, .Random]
     deps: [
         Dep { name: "agent" }
+        Dep { name: "policy" }
         Dep { name: "agentcore" }
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
     ]

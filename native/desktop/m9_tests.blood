@@ -1,0 +1,59 @@
+namespace desktop
+
+test "quick reply dock isolates sessions, never touches composer draft and never auto-approves authorizations" {
+    let s = seeded_chat(agent.Session { id: "s1", folder: "/demo", title: "测试", phase: "question", seq: 2 })
+    act(mut s, .Typed { value: "用户正在输入的草稿" })
+
+    let items: Vec<DockItem> = [
+        DockItem { id: "q1", session: "s1", kind: "question", prompt: "选择测试方式？", options: ["离线", "回环"] }
+        DockItem { id: "a1", session: "s1", kind: "approval", prompt: "允许写入 src/a.blood？", options: ["允许"], seal: "seal-1" }
+        DockItem { id: "other", session: "s2", kind: "question", prompt: "其他会话问题", options: ["是"] }
+    ]
+    sync_reply_dock(mut s.reply_dock, "s1", items.view_of())
+    assert s.reply_dock.items.len() == 2
+    s.reply_dock.open = true
+
+    // Short question option submits directly without touching composer draft.
+    assert activate_dock_item(mut s.reply_dock, 1) == "answered"
+    assert s.reply_dock.submitted_answer == "回环"
+    assert s.note.doc.text() == "用户正在输入的草稿"
+
+    // Authorization item NEVER auto-approves; it always routes to native confirmation form.
+    s.reply_dock.selected = 1
+    assert activate_dock_item(mut s.reply_dock, 0) == "form"
+    assert s.reply_dock.opened_form_id == "a1"
+
+    // Offscreen BloodlineUI render check.
+    act(mut s, chat(.Panel { name: "settings" }))
+    let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(ui.key("root").child("body").child("settings").child("reply-dock")).is_some()
+
+    // Collapse & session switch clear dock safely.
+    collapse_reply_dock(mut s.reply_dock)
+    assert !s.reply_dock.open
+    sync_reply_dock(mut s.reply_dock, "s2", items.view_of())
+    assert s.reply_dock.items.len() == 1 && s.reply_dock.items[0].id == "other"
+}
+
+test "native file picker enforces single-instance mutex and preserves prior selection on cancel" {
+    let fp = FilePickerState {}
+    assert begin_file_pick(mut fp, "directory")
+    // Re-entrant call blocked while active.
+    assert !begin_file_pick(mut fp, "single_file")
+    finish_file_pick(mut fp, .Some(["/work/repo"]))
+    assert !fp.in_flight && !fp.cancelled && fp.last_paths == ["/work/repo"]
+
+    // Cancelling preserves prior value.
+    assert begin_file_pick(mut fp, "save_path")
+    finish_file_pick(mut fp, .None)
+    assert fp.cancelled && fp.last_paths == ["/work/repo"]
+
+    // Abort cleans up active state.
+    assert begin_file_pick(mut fp, "multi_file")
+    abort_file_pick(mut fp)
+    assert !fp.in_flight && fp.cancelled
+}

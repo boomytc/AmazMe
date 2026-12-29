@@ -1,0 +1,243 @@
+namespace policy
+
+/// Four-tier autonomy model (D4):
+/// - readonly (rank 0): inspect only
+/// - ask_each (rank 1, default): read auto, writes/commands/mcp require approval
+/// - workspace_auto (rank 2): auto within workspace root, high-risk/out-of-bounds/merge still guarded
+/// - isolated_auto (rank 3): auto inside isolated worktree + sandbox, main merge always requires approval
+pub fn mode_rank(mode: str) -> Option<u64> {
+    match mode {
+        "readonly" => .Some(0)
+        "ask_each" => .Some(1)
+        "workspace_auto" => .Some(2)
+        "isolated_auto" => .Some(3)
+        _ => .None
+    }
+}
+
+@derive(std.Json, Eq)
+pub struct PolicyGrant {
+    pub mode: str = "ask_each"
+    pub allowed_roots: Vec<str> = []
+    pub command_allow: Vec<str> = []
+    pub command_deny: Vec<str> = []
+    pub network_allowed: bool = false
+    pub max_cost_micros: u64 = 0
+    pub used_cost_micros: u64 = 0
+    pub max_duration_ms: u64 = 0
+    pub elapsed_ms: u64 = 0
+    pub max_rounds: u64 = 0
+    pub used_rounds: u64 = 0
+    pub expires_at: u64 = 0
+    pub revoked: bool = false
+    pub isolated_worktree: bool = false
+    pub main_merge_approved: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Action {
+    pub kind: str = "read"
+    pub path: str = ""
+    pub resolved_path: str = ""
+    pub is_symlink_escape: bool = false
+    pub command: str = ""
+    pub in_isolated_worktree: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Verdict {
+    pub decision: str = "deny"
+    pub reason: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct AuditRecord {
+    pub sid: str = ""
+    pub run: str = ""
+    pub action: str = ""
+    pub decision: str = ""
+    pub reason: str = ""
+    pub at: u64 = 0
+}
+
+priv fn path_within_root(target: str, root: str) -> bool {
+    if target.is_empty() || root.is_empty() { return false }
+    let r = if root.ends_with("/") && root.len() > 1 { root[0..root.len() - 1] } else { root }
+    if target == r { return true }
+    target.starts_with("$r/")
+}
+
+pub fn path_allowed(target: str, roots: [str]) -> bool {
+    if roots.len == 0 { return false }
+    for r in roots {
+        if path_within_root(target, r) { return true }
+    }
+    false
+}
+
+pub fn is_high_risk_command(cmd: str) -> bool {
+    let c = cmd.trim()
+    if c.is_empty() { return false }
+    let patterns = [
+        "rm -rf", "rm -fr", "sudo ", "mkfs", "dd if=", "chmod 777",
+        "git push --force", "git push -f", "git reset --hard", "git clean -fd",
+        "kill -9 -1", "shutdown", "reboot", "| sh", "| bash", "curl ", "wget "
+    ]
+    for p in patterns {
+        if c.contains(p) { return true }
+    }
+    false
+}
+
+priv fn matches_rule(cmd: str, rules: [str]) -> bool {
+    for r in rules {
+        if !r.is_empty() && cmd.contains(r) { return true }
+    }
+    false
+}
+
+/// Evaluate an action against a PolicyGrant at `now_ms`.
+/// Enforces workspace roots, symlink escape guards, high-risk commands,
+/// network boundaries, budgets, expiration, revocation and main-merge approval.
+pub fn evaluate(grant: PolicyGrant, action: Action, now_ms: u64) -> Verdict {
+    let .Some(_) = mode_rank(grant.mode) else {
+        return Verdict { decision: "deny", reason: "未知权限模式" }
+    }
+    if grant.revoked {
+        return if action.kind == "read" && path_allowed(action.resolved_path, grant.allowed_roots.view_of()) && !action.is_symlink_escape {
+            Verdict { decision: "allow", reason: "只读检查允许" }
+        } else {
+            Verdict { decision: "require_approval", reason: "授权已撤销，需重新审批" }
+        }
+    }
+    if grant.expires_at > 0 && now_ms > grant.expires_at && action.kind != "read" {
+        return Verdict { decision: "require_approval", reason: "授权已过期，需重新审批" }
+    }
+    if grant.max_cost_micros > 0 && grant.used_cost_micros >= grant.max_cost_micros && action.kind != "read" {
+        return Verdict { decision: "deny", reason: "费用预算已耗尽" }
+    }
+    if grant.max_duration_ms > 0 && grant.elapsed_ms >= grant.max_duration_ms && action.kind != "read" {
+        return Verdict { decision: "deny", reason: "时间预算已耗尽" }
+    }
+    if grant.max_rounds > 0 && grant.used_rounds >= grant.max_rounds && action.kind != "read" {
+        return Verdict { decision: "deny", reason: "最大轮次预算已耗尽" }
+    }
+    if action.is_symlink_escape {
+        return Verdict { decision: "deny", reason: "禁止通过符号链接越界访问" }
+    }
+    if !action.resolved_path.is_empty() && !path_allowed(action.resolved_path, grant.allowed_roots.view_of()) {
+        return Verdict { decision: "deny", reason: "路径超出授权工作区范围" }
+    }
+    if action.kind == "network" && !grant.network_allowed {
+        return Verdict { decision: "deny", reason: "当前策略禁止网络访问" }
+    }
+    if action.kind == "merge_main" {
+        if grant.mode == "readonly" {
+            return Verdict { decision: "deny", reason: "只读模式禁止合入主工作区" }
+        }
+        return if grant.main_merge_approved {
+            Verdict { decision: "allow", reason: "已获主工作区合入显式审批" }
+        } else {
+            Verdict { decision: "require_approval", reason: "合入主工作区必须经过用户显式审批" }
+        }
+    }
+    if action.kind == "command" {
+        if matches_rule(action.command, grant.command_deny.view_of()) {
+            return Verdict { decision: "deny", reason: "命令命中拒绝规则" }
+        }
+        if is_high_risk_command(action.command) {
+            return if grant.mode == "readonly" {
+                Verdict { decision: "deny", reason: "只读模式禁止执行命令" }
+            } else {
+                Verdict { decision: "require_approval", reason: "高危命令强制人工审批" }
+            }
+        }
+    }
+    match grant.mode {
+        "readonly" => {
+            if action.kind == "read" { Verdict { decision: "allow", reason: "只读模式允许读取" } }
+            else { Verdict { decision: "deny", reason: "只读模式禁止写入、命令或外部操作" } }
+        }
+        "ask_each" => {
+            if action.kind == "read" { Verdict { decision: "allow", reason: "逐次审批模式允许工作区内读取" } }
+            else { Verdict { decision: "require_approval", reason: "逐次审批模式需要用户确认" } }
+        }
+        "workspace_auto" => {
+            match action.kind {
+                "read" | "write" | "edit" => Verdict { decision: "allow", reason: "工作区自治模式允许工作区内读写" }
+                "command" => {
+                    if grant.command_allow.is_empty() || matches_rule(action.command, grant.command_allow.view_of()) {
+                        Verdict { decision: "allow", reason: "工作区自治模式允许常规命令" }
+                    } else {
+                        Verdict { decision: "require_approval", reason: "命令未命中白名单，需人工审批" }
+                    }
+                }
+                _ => Verdict { decision: "require_approval", reason: "外部或高风险操作需要审批" }
+            }
+        }
+        "isolated_auto" => {
+            if action.kind == "read" { return Verdict { decision: "allow", reason: "隔离自治模式允许读取" } }
+            if !action.in_isolated_worktree {
+                return Verdict { decision: "require_approval", reason: "隔离自治模式禁止未经审批修改主工作区" }
+            }
+            match action.kind {
+                "write" | "edit" | "command" => Verdict { decision: "allow", reason: "隔离工作树与沙盒内允许自治执行" }
+                _ => Verdict { decision: "require_approval", reason: "隔离自治外部操作需审批" }
+            }
+        }
+        _ => Verdict { decision: "deny", reason: "未知策略" }
+    }
+}
+
+/// Enforce monotonic privilege narrowing for subagents / child tasks:
+/// `child_grant ⊆ parent_grant`. Returns `.None` if the child attempts to escalate.
+pub fn narrow_grant(parent: PolicyGrant, requested: PolicyGrant) -> Option<PolicyGrant> {
+    let .Some(pr) = mode_rank(parent.mode) else { return .None }
+    let .Some(cr) = mode_rank(requested.mode) else { return .None }
+    if cr > pr { return .None }
+    if parent.revoked && !requested.revoked { return .None }
+    if !parent.network_allowed && requested.network_allowed { return .None }
+    // Every requested root must lie inside at least one parent root.
+    for root in requested.allowed_roots {
+        if !path_allowed(root, parent.allowed_roots.view_of()) { return .None }
+    }
+    let eff_roots = if requested.allowed_roots.is_empty() { parent.allowed_roots.clone() } else { requested.allowed_roots.clone() }
+    let eff_cost = min_cap(parent.max_cost_micros, requested.max_cost_micros)
+    if parent.max_cost_micros > 0 && (requested.max_cost_micros == 0 || requested.max_cost_micros > parent.max_cost_micros) {
+        if requested.max_cost_micros > parent.max_cost_micros { return .None }
+    }
+    let eff_dur = min_cap(parent.max_duration_ms, requested.max_duration_ms)
+    if parent.max_duration_ms > 0 && requested.max_duration_ms > parent.max_duration_ms { return .None }
+    let eff_rounds = min_cap(parent.max_rounds, requested.max_rounds)
+    if parent.max_rounds > 0 && requested.max_rounds > parent.max_rounds { return .None }
+    let eff_exp = min_cap(parent.expires_at, requested.expires_at)
+    if parent.expires_at > 0 && requested.expires_at > parent.expires_at { return .None }
+    let deny = parent.command_deny.clone()
+    for d in requested.command_deny {
+        if !deny.contains(d) { deny.push(d.clone()) }
+    }
+    .Some(PolicyGrant {
+        mode: requested.mode.clone()
+        allowed_roots: move eff_roots
+        command_allow: requested.command_allow.clone()
+        command_deny: move deny
+        network_allowed: parent.network_allowed && requested.network_allowed
+        max_cost_micros: eff_cost
+        used_cost_micros: 0
+        max_duration_ms: eff_dur
+        elapsed_ms: 0
+        max_rounds: eff_rounds
+        used_rounds: 0
+        expires_at: eff_exp
+        revoked: parent.revoked || requested.revoked
+        isolated_worktree: parent.isolated_worktree || requested.isolated_worktree
+        // Subtasks never inherit main-workspace merge approval.
+        main_merge_approved: false
+    })
+}
+
+priv fn min_cap(a: u64, b: u64) -> u64 {
+    if a == 0 { return b }
+    if b == 0 { return a }
+    std.num.min(a, b)
+}

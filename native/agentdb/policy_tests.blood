@@ -1,0 +1,42 @@
+namespace agentdb
+
+test "v9 schema persists policy grants, audit trail, revocation and migrates cleanly from v8" {
+    provide { std.sys.MemFs } {
+        {
+            let store = open("/m9-policy.db", 1000)?
+            defer close(move store)
+            assert integer(store.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            let _ = request(mut store, agent.Request { op: "create", id: "c1", session: "s1", folder: "/proj/demo" }, 1000, "r1")?
+
+            // Default policy is ask_each scoped to session folder.
+            let def_r = request(mut store, agent.Request { op: "policy", session: "s1" }, 1001)?
+            assert def_r.status == "ok" && def_r.content.contains("ask_each")
+
+            // Set isolated_auto policy for autonomous Goal.
+            let iso = policy.PolicyGrant { mode: "isolated_auto", allowed_roots: ["/proj/demo"], isolated_worktree: true, max_rounds: 8 }
+            let set_r = request(mut store, agent.Request { op: "set_policy", id: "p1", session: "s1", text: std.json.encode(iso) }, 1010)?
+            assert set_r.status == "ok" && set_r.content.contains("isolated_auto")
+
+            // Verify isolated_auto allows worktree edit/test but stops at main-workspace merge approval.
+            let loaded = std.json.decode<policy.PolicyGrant>(request(mut store, agent.Request { op: "policy", session: "s1" }, 1020)?.content)?
+            assert policy.evaluate(loaded, policy.Action { kind: "edit", resolved_path: "/proj/demo/src/a.blood", in_isolated_worktree: true }, 1020).decision == "allow"
+            assert policy.evaluate(loaded, policy.Action { kind: "command", resolved_path: "/proj/demo", command: "blood test", in_isolated_worktree: true }, 1020).decision == "allow"
+            assert policy.evaluate(loaded, policy.Action { kind: "merge_main", resolved_path: "/proj/demo", in_isolated_worktree: false }, 1020).decision == "require_approval"
+
+            // Instant revocation persists and records audit entry.
+            let rev_r = request(mut store, agent.Request { op: "revoke_policy", id: "p2", session: "s1" }, 1030)?
+            assert rev_r.status == "ok" && rev_r.content.contains("\"revoked\":true")
+            let audit_r = request(mut store, agent.Request { op: "policy_audit", session: "s1" }, 1040)?
+            assert audit_r.status == "ok" && audit_r.content.contains("revoke_policy")
+
+            // Simulate v8 downgrade and verify clean migration back to v9.
+            let _ = store.db.exec("DROP TABLE policy_audit; DROP TABLE policy_grants; PRAGMA user_version=8;")?
+        }
+        {
+            let reopened = open("/m9-policy.db", 2000)?
+            defer close(move reopened)
+            assert integer(reopened.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            assert request(mut reopened, agent.Request { op: "show", session: "s1" }, 2000)?.status == "ok"
+        }
+    }
+}

@@ -1,0 +1,112 @@
+namespace agent
+
+@derive(std.Json, Eq)
+pub struct GoalOptions {
+    pub review_tier: str = "standard"
+    pub guided: bool = false
+    pub ordered: bool = true
+    pub max_rejections: u64 = 3
+    pub idle_limit_ms: u64 = 300_000
+}
+
+@derive(std.Json, Eq)
+pub struct GoalProof {
+    pub requirement: str = ""
+    pub proof: str = "result"
+    pub sources: Vec<str> = []
+    pub file_path: str = ""
+    pub file_hash: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct ProofVerdict {
+    pub ok: bool = true
+    pub reason: str = ""
+}
+
+pub fn valid_review_tier(tier: str) -> bool {
+    tier == "quick" || tier == "standard" || tier == "strict"
+}
+
+priv fn has_str(items: [str], target: str) -> bool {
+    for x in items { if x == target { return true } }
+    false
+}
+
+/// Verify actual tool side-effect evidence for goal checks (`result` / `file` / `answer`).
+/// Earlier evidence expires whenever files changed after the cited tool call (`stale_ids`).
+pub fn verify_goal_proofs(checks: [GoalProof], valid_call_ids: [str], stale_ids: [str], known_file_hashes: [str]) -> ProofVerdict {
+    if checks.len == 0 { return ProofVerdict { ok: false, reason: "缺少分项验收依据。" } }
+    for item in checks {
+        if item.requirement.trim().is_empty() {
+            return ProofVerdict { ok: false, reason: "验收条目描述不能为空。" }
+        }
+        match item.proof {
+            "result" => {
+                if item.sources.is_empty() {
+                    return ProofVerdict { ok: false, reason: "proof=result 必须引用当前轮实际成功的 tool_call_id。" }
+                }
+                for src in item.sources {
+                    if has_str(stale_ids, src) {
+                        return ProofVerdict { ok: false, reason: "引用证据 $src 已因后续文件修改过期，需重新核验。" }
+                    }
+                    if !has_str(valid_call_ids, src) {
+                        return ProofVerdict { ok: false, reason: "引用证据 $src 未在当前轮实际成功回执中出现。" }
+                    }
+                }
+            }
+            "file" => {
+                if item.file_path.is_empty() || item.file_hash.is_empty() {
+                    return ProofVerdict { ok: false, reason: "proof=file 必须提供文件路径与磁盘内容摘要。" }
+                }
+                let tag = "${item.file_path}=${item.file_hash}"
+                if !has_str(known_file_hashes, tag) {
+                    return ProofVerdict { ok: false, reason: "文件证据 ${item.file_path} 与当前磁盘版本不一致。" }
+                }
+            }
+            "answer" => {
+                if !item.sources.is_empty() {
+                    return ProofVerdict { ok: false, reason: "proof=answer 不应携带伪造工具引用。" }
+                }
+            }
+            _ => return ProofVerdict { ok: false, reason: "未知的证据类型：${item.proof}。" }
+        }
+    }
+    ProofVerdict { ok: true }
+}
+
+pub fn goal_should_auto_pause(rejections: u64, opts: GoalOptions) -> bool {
+    let limit = if opts.max_rejections == 0 { 3 } else { opts.max_rejections }
+    rejections >= limit
+}
+
+test "goal proof verification rejects stale, fabricated and mismatched evidence and auto-pauses at 3 rejections" {
+    let valid_ids: Vec<str> = ["call-1", "call-2"]
+    let stale_ids: Vec<str> = ["call-old"]
+    let hashes: Vec<str> = ["src/a.blood=sha256:aaa"]
+
+    let ok_checks: Vec<GoalProof> = [
+        GoalProof { requirement: "单测通过", proof: "result", sources: ["call-1"] }
+        GoalProof { requirement: "文件已写入", proof: "file", file_path: "src/a.blood", file_hash: "sha256:aaa" }
+        GoalProof { requirement: "书面说明", proof: "answer" }
+    ]
+    assert verify_goal_proofs(ok_checks.view_of(), valid_ids.view_of(), stale_ids.view_of(), hashes.view_of()).ok
+
+    // Stale evidence rejected
+    let stale: Vec<GoalProof> = [GoalProof { requirement: "旧结果", proof: "result", sources: ["call-old"] }]
+    assert !verify_goal_proofs(stale.view_of(), valid_ids.view_of(), stale_ids.view_of(), hashes.view_of()).ok
+
+    // Fabricated call ID rejected
+    let fake: Vec<GoalProof> = [GoalProof { requirement: "伪造", proof: "result", sources: ["call-999"] }]
+    assert !verify_goal_proofs(fake.view_of(), valid_ids.view_of(), stale_ids.view_of(), hashes.view_of()).ok
+
+    // File hash mismatch rejected
+    let bad_file: Vec<GoalProof> = [GoalProof { requirement: "改坏", proof: "file", file_path: "src/a.blood", file_hash: "sha256:bbb" }]
+    assert !verify_goal_proofs(bad_file.view_of(), valid_ids.view_of(), stale_ids.view_of(), hashes.view_of()).ok
+
+    // 3 rejections triggers auto-pause
+    let opts = GoalOptions { review_tier: "strict", guided: true }
+    assert valid_review_tier(opts.review_tier)
+    assert !goal_should_auto_pause(2, opts)
+    assert goal_should_auto_pause(3, opts)
+}
