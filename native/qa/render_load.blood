@@ -1,0 +1,135 @@
+namespace desktop
+
+// Compile only in the private workspace. No runner, persistence or transport.
+priv const WIDTH: u64 = 1120
+priv const HEIGHT: u64 = 760
+priv const READBACK_BYTES: u64 = WIDTH * HEIGHT * 4
+
+priv fn sample_chat(loaded: bool) -> State {
+    let s = new_state(Book { chat: true, session: "chat", folder: "/sample" })
+    s.online = true
+    s.width = WIDTH.to_f32()
+    s.height = HEIGHT.to_f32()
+    s.conversation.viewport = s.width
+    s.conversation.config_known = true
+    s.conversation.configured = true
+    let view = agent.Session {
+        id: "chat", folder: "/sample", title: "示例项目", run: "run", seq: 80,
+        phase: "generating", budget: 120000, turn: 2, rounds: 24
+    }
+    let messages: Vec<agent.Message> = []
+    if loaded {
+        for i in 0..32u64 {
+            let user = i % 2 == 0
+            messages.push(agent.Message { seq: i+1, run: "r$i", role: if user { "user" } else { "assistant" },
+                text: if user { "检查 $i 的处理方式" } else { std.text.repeat("**文件检查** Markdown 和中文排版。\n\n", 20) } })
+        }
+        let line = "${std.text.repeat("检查结果 ok ", 7)}验收 12345678\n"
+        view.preview = std.text.repeat(line, 960)
+    }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move view), messages: move messages })
+    move s
+}
+
+// Compare only the relevant control, after the clock stops. A changing caret,
+// feed or button elsewhere must not qualify an unchanged region as a new frame.
+priv fn changed(a: [u8], b: [u8], box: ui.Rect) -> bool {
+    let x = box.x.to_u64()
+    let y = box.y.to_u64()
+    let width = box.w.to_u64()
+    let height = box.h.to_u64()
+    if x + width > WIDTH || y + height > HEIGHT { return false }
+    for row in y..y+height {
+        let lo = (row * WIDTH + x) * 4
+        let hi = lo + width * 4
+        if !(std.bytes.cmp(a[lo..hi], b[lo..hi]) is .Equal) { return true }
+    }
+    false
+}
+
+priv fn frame(s: State, mut scene: ui.Scene<Msg>, mut w: ui.Window, mut pixels: Vec<u8>) -> bool
+    needs { ui.WindowHost } {
+    let kind = scene.step_host(s, mut w)
+    let _ = w.present_offscreen(mut scene, kind, true)
+    w.read_pixels(mut pixels) == READBACK_BYTES
+}
+
+priv fn measure(loaded: bool) -> u8 needs { ui.WindowHost, std.sys.Stdio } {
+    let start = std.perf.now_ns()
+    let s = sample_chat(loaded)
+    let cost = std.perf.now_ns() - start
+    let rows = s.conversation.feed.rows.len()
+    let bytes = s.conversation.preview.source.len()
+    if loaded && (bytes != 120 * 1024 || rows < 300 || s.conversation.messages.len() != 32) { return 2 }
+    let name = if loaded { "loaded" } else { "short" }
+    let w = ui.Window.open(s.width, s.height, "AmazMe", .Light, .Headless { scale: .Scale1x })
+    if !w.is_open() { return 3 }
+    defer w.close()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    scene.prefer(.Instant)
+    let previous = Vec.filled<u8>(READBACK_BYTES, 0)
+    let next = Vec.filled<u8>(READBACK_BYTES, 0)
+    if !frame(s, mut scene, mut w, mut previous) || w.pixel_size().byte_len() != READBACK_BYTES { return 4 }
+    let body = ui.key("root").child("body")
+    let list = body.child("dialogue")
+    let composer = body.child("composer")
+    let note = composer.child("note")
+    let stop = composer.child("commands").child("start")
+    let .Some(field) = scene.rect_of(note) else { return 5 }
+    let x = field.x + 10.0
+    let y = field.y + 8.0
+    scene.input(mut s, .Move { x, y })
+    scene.input(mut s, .Down { x, y })
+    scene.input(mut s, .Up { x, y })
+    if !frame(s, mut scene, mut w, mut previous) || scene.focused() != note { return 6 }
+    std.sys.Stdio.write_out("setup $name $rows $bytes $cost\n") catch { std.sys.IoError { .. } => return 14 }
+    let text = ""
+    for i in 0..308u64 {
+        let stopping = i >= 208
+        let cjk = i % 2 == 0
+        let letter = if cjk { "中" } else { "a" }
+        let action = if stopping { "stop" } else if cjk { "zh" } else { "en" }
+        let t0 = std.perf.now_ns()
+        if stopping { scene.input(mut s, .Key { key: .Char { ch: '.' }, mods: ui.Mods { cmd: true } }) }
+        else { scene.input(mut s, .Commit { text: letter.clone(), composed: cjk }) }
+        let t1 = std.perf.now_ns()
+        let kind = scene.step_host(s, mut w)
+        let t2 = std.perf.now_ns()
+        let _ = w.present_offscreen(mut scene, kind, true)
+        let t3 = std.perf.now_ns()
+        let got = w.read_pixels(mut next)
+        let t4 = std.perf.now_ns()
+        let nodes = scene.node_count()
+        if got != READBACK_BYTES || nodes > 512 { return 7 }
+        if loaded && (scene.rect_of(list.child("row:0")).is_some() ||
+            scene.rect_of(list.child("row:${rows - 1}")).is_none()) { return 8 }
+        let .Some(rectangle) = scene.rect_of(if stopping { stop } else { note }) else { return 9 }
+        if !changed(previous.view_of(), next.view_of(), rectangle) { return 10 }
+        if stopping {
+            if !(s.conversation.plan is .Some(q) && q.op == "stop" && q.expected == "run" && q.session == "chat") { return 11 }
+            // Reset to the same active run without executing the command.
+            s.conversation.plan = .None
+            scene.invalidate()
+            if !frame(s, mut scene, mut w, mut previous) { return 12 }
+        } else {
+            text.push(letter)
+            if s.note.doc.text() != text || draft_for(s.book) != text { return 13 }
+            let tmp = move previous
+            previous = move next
+            next = move tmp
+        }
+        if i >= 8 {
+            let sample = "$name $action $nodes ${t1-t0} ${t2-t1} ${t3-t2} ${t4-t3}\n"
+            std.sys.Stdio.write_out(sample) catch { std.sys.IoError { .. } => return 14 }
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemStdio } {
+        let result = measure(false)
+        if result != 0 { return result }
+        measure(true)
+    }
+}
