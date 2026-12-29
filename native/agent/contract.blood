@@ -145,6 +145,7 @@ pub struct Work {
     pub branch: str = ""
     pub run: str = ""
     pub attempt: u64 = 0
+    pub turn: u64 = 0
     pub kind: str = ""
     pub folder: str = ""
     pub root: str = ""

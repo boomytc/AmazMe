@@ -56,6 +56,35 @@ priv fn save_checkpoint(mut db: bsqlite.Database, req: agent.Request, now: u64)
     agent.Reply { status: "ok", content: ref_name }
 }
 
+pub fn checkpoint_start_tree(mut store: Store, sid: str, turn: u64) -> Option<str>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if turn == 0 { return .None }
+    let rows = store.db.query_params("SELECT start_tree FROM checkpoints WHERE sid=? AND turn=?",
+        [text(sid), num(turn)])?
+    if rows.is_empty() { return .None }
+    .Some(cell(rows, 0, 0)?)
+}
+
+pub fn record_auto_checkpoint(mut store: Store, cp: agent.Checkpoint, now: u64)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if cp.sid.is_empty() || cp.turn == 0 || cp.start_tree.is_empty() || cp.end_tree.is_empty() { return }
+    let ref_name = if cp.ref_name.is_empty() { "refs/amazme-rewind/${cp.sid}/${cp.turn}" } else { cp.ref_name.clone() }
+    if !valid_rewind_ref_name(ref_name) { return }
+    store.db.transaction_immediate(|mut db: bsqlite.Database| {
+        let state = load(mut db, cp.sid)?
+        if state.view.seq == 0 { return }
+        let item = cp.clone()
+        item.ref_name = ref_name.clone()
+        if item.branch.is_empty() { item.branch = state.view.branch.clone() }
+        if item.created == 0 { item.created = now }
+        item.previewed_at = now
+        let _ = db.exec_params("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?,?,?,?,?,?)", [
+            text(item.sid), num(item.turn), text(item.branch), text(item.start_tree), text(item.end_tree),
+            text(item.ref_name), text(item.backup_tree), text(std.json.encode(item)), num(item.created)
+        ])?
+    })?
+}
+
 priv fn rewind_checkpoint(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?

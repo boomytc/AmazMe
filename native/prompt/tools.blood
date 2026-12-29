@@ -108,7 +108,7 @@ priv fn tool(mut out: std.json.Writer, name: str, purpose: str, fields: [Param],
     out.end_object()
 }
 
-priv fn tools(mut out: std.json.Writer, work: agent.Work, aliases: [str]) {
+priv fn tools(mut out: std.json.Writer, work: agent.Work, aliases: [str], include_runner: bool = false) {
     let path = Param { key: "path" }
     let folder = Param { key: "path", optional: true }
     let pattern = Param { key: "pattern" }
@@ -161,5 +161,21 @@ priv fn tools(mut out: std.json.Writer, work: agent.Work, aliases: [str]) {
     tool(mut out, "update_plan", "Replace the displayed plan for this run. Send all steps, at most one in_progress. Reports progress only, never executes tasks, grants approval or proves completion.", [
         Param { key: "steps", kind: "array" }
     ])
+    if include_runner {
+        tool(mut out, "bg_start", "Start a controlled persistent background terminal job inside the sandboxed workspace. Requires approval or policy grant.", [
+            Param { key: "command" }, Param { key: "job_id", optional: true },
+            Param { key: "expect", optional: true }, Param { key: "timeout_ms", kind: "integer", optional: true }
+        ])
+        tool(mut out, "bg_read", "Read bounded log output from a controlled background terminal job owned by this session.", [
+            Param { key: "job_id" }, Param { key: "cursor", kind: "integer", optional: true },
+            Param { key: "max_bytes", kind: "integer", optional: true }
+        ])
+        tool(mut out, "bg_write", "Send interactive input to a running background terminal job. Requires approval or policy grant.", [
+            Param { key: "job_id" }, Param { key: "input" }
+        ])
+        tool(mut out, "bg_stop", "Stop and reclaim a running background terminal process group. Requires approval or policy grant.", [
+            Param { key: "job_id" }
+        ])
+    }
     out.end_array()
 }

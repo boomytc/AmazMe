@@ -6,8 +6,10 @@ Package {
     ffi: Ffi {}
     deps: [
         Dep { name: "mcp", caps: [.Fs, .Process, .Clock], allow_ffi: true }
+        Dep { name: "command", caps: [.Fs, .Process, .Clock], allow_ffi: true }
         Dep { name: "project", caps: [.Env, .Fs, .Random], allow_ffi: true }
         Dep { name: "agent" }
+        Dep { name: "policy" }
         Dep { name: "providers" }
         Dep { name: "prompt" }
         Dep { name: "agentdb", caps: [.Clock, .Fs, .Stdio] }

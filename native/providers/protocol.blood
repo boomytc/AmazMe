@@ -18,16 +18,173 @@ pub struct TurnInput {
 }
 
 @derive(std.Json, Eq)
+pub struct ToolParam {
+    pub name: str = ""
+    pub kind: str = "string"
+    pub optional: bool = false
+    pub description: str = ""
+    pub enum_values: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ToolSpec {
+    pub name: str = ""
+    pub description: str = ""
+    pub params: Vec<ToolParam> = []
+}
+
+@derive(std.Json, Eq)
 pub struct RequestOptions {
     pub model: ModelSpec = ModelSpec {}
     pub system: str = ""
     pub messages: Vec<TurnInput> = []
+    pub tools: Vec<ToolSpec> = []
     pub thinking: str = "off"
     pub fast_mode: bool = false
     pub existing_service_tier: str = ""
     pub zdr_required: bool = false
     pub base_url: str = ""
     pub max_output: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct ToolCaps {
+    pub readonly: bool = false
+    pub review: bool = false
+    pub has_goal: bool = false
+}
+
+pub fn default_tools(caps: ToolCaps, mcp_aliases: [str] = []) -> Vec<ToolSpec> {
+    let out = Vec.new<ToolSpec>()
+    let path_p = ToolParam { name: "path" }
+    let folder_p = ToolParam { name: "path", optional: true }
+    let pattern_p = ToolParam { name: "pattern" }
+    out.push(ToolSpec { name: "list", description: "List a project directory. Omit path for the root.", params: [folder_p.clone()] })
+    out.push(ToolSpec { name: "read", description: "Read a UTF-8 text file up to 1 MiB. Offset is 1-based; limit defaults to 240 lines, max 800.", params: [
+        path_p.clone(), ToolParam { name: "offset", kind: "integer", optional: true }, ToolParam { name: "limit", kind: "integer", optional: true }
+    ] })
+    out.push(ToolSpec { name: "find", description: "Find paths by substring or wildcard (* and ?) in a directory.", params: [pattern_p.clone(), folder_p.clone()] })
+    out.push(ToolSpec { name: "grep", description: "Search text files under a directory for a literal, case-sensitive substring.", params: [pattern_p.clone(), folder_p.clone()] })
+    out.push(ToolSpec { name: "git_status", description: "Check status at the selected repository root." })
+    out.push(ToolSpec { name: "git_diff", description: "Review unstaged changes at the repository root, optionally for one path.", params: [folder_p.clone()] })
+    out.push(ToolSpec { name: "bg_read", description: "Read bounded log output from a controlled background terminal job owned by this session.", params: [
+        ToolParam { name: "job_id" }, ToolParam { name: "cursor", kind: "integer", optional: true },
+        ToolParam { name: "max_bytes", kind: "integer", optional: true }
+    ] })
+    if caps.readonly || caps.review { return move out }
+    out.push(ToolSpec { name: "write", description: "Propose writing the supplied file content. Requires approval or policy grant.", params: [
+        path_p.clone(), ToolParam { name: "content" }
+    ] })
+    out.push(ToolSpec { name: "edit", description: "Replace exact text after reading the file. Requires approval or policy grant.", params: [
+        path_p.clone(), ToolParam { name: "old_text" }, ToolParam { name: "new_text" },
+        ToolParam { name: "all", kind: "boolean", optional: true }
+    ] })
+    out.push(ToolSpec { name: "bash", description: "Run a sandboxed project command after approval or policy grant.", params: [
+        ToolParam { name: "command" }, ToolParam { name: "timeout", kind: "integer", optional: true }
+    ] })
+    out.push(ToolSpec { name: "bg_start", description: "Start a controlled persistent background terminal job inside the sandboxed workspace.", params: [
+        ToolParam { name: "command" }, ToolParam { name: "job_id", optional: true },
+        ToolParam { name: "expect", optional: true }, ToolParam { name: "timeout_ms", kind: "integer", optional: true }
+    ] })
+    out.push(ToolSpec { name: "bg_write", description: "Send interactive input to a running background terminal job.", params: [
+        ToolParam { name: "job_id" }, ToolParam { name: "input" }
+    ] })
+    out.push(ToolSpec { name: "bg_stop", description: "Stop and reclaim a running background terminal process group.", params: [
+        ToolParam { name: "job_id" }
+    ] })
+    out.push(ToolSpec { name: "delegate", description: "Assign an independent read-only investigation.", params: [
+        ToolParam { name: "task" }, ToolParam { name: "title", optional: true },
+        ToolParam { name: "budget", kind: "integer", optional: true }, ToolParam { name: "rounds", kind: "integer", optional: true }
+    ] })
+    if caps.has_goal {
+        out.push(ToolSpec { name: "finish_goal", description: "Submit alone after verification with answer and checks.", params: [
+            ToolParam { name: "answer" }, ToolParam { name: "checks", kind: "array" }
+        ] })
+    }
+    if !mcp_aliases.is_empty() {
+        let aliases = Vec.with_capacity<str>(mcp_aliases.len)
+        for a in mcp_aliases { aliases.push(a.clone()) }
+        out.push(ToolSpec { name: "mcp_list", description: "List tools on an installed local MCP server.", params: [
+            ToolParam { name: "server", enum_values: aliases.clone() }, ToolParam { name: "cursor", optional: true }
+        ] })
+        out.push(ToolSpec { name: "mcp_call", description: "Invoke a listed local MCP tool.", params: [
+            ToolParam { name: "server", enum_values: move aliases }, ToolParam { name: "name" },
+            ToolParam { name: "arguments", kind: "object" }
+        ] })
+    }
+    out.push(ToolSpec { name: "ask_user", description: "Ask a blocking question when a decision cannot be inferred.", params: [
+        ToolParam { name: "question" }, ToolParam { name: "options", kind: "array", optional: true }
+    ] })
+    out.push(ToolSpec { name: "update_plan", description: "Replace the displayed plan for this run.", params: [
+        ToolParam { name: "steps", kind: "array" }
+    ] })
+    move out
+}
+
+priv fn safe_json_object(raw: str) -> str {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() { return "{}" }
+    let ok = try {
+        let c = std.json.Cursor.new(trimmed)
+        if !(c.kind()? is .Object) { false } else {
+            c.skip_value()?
+            c.at_end()
+        }
+    } catch { std.json.Bad { .. } => false }
+    if ok { trimmed } else { "{}" }
+}
+
+priv fn write_raw_object(mut out: std.json.Writer, key: str, raw: str) {
+    let valid = safe_json_object(raw)
+    let wrote = try { out.field_raw(key, valid)?; true } catch { std.json.Bad { .. } => false }
+    if !wrote {
+        out.key(key)
+        out.begin_object()
+        out.end_object()
+    }
+}
+
+priv fn gemini_type(kind: str) -> str {
+    match kind {
+        "integer" => "INTEGER"
+        "boolean" => "BOOLEAN"
+        "array" => "ARRAY"
+        "object" => "OBJECT"
+        _ => "STRING"
+    }
+}
+
+priv fn write_tool_schema(mut out: std.json.Writer, params: [ToolParam], gemini: bool) {
+    out.begin_object()
+    out.field_str("type", if gemini { "OBJECT" } else { "object" })
+    if !gemini { out.field_bool("additionalProperties", false) }
+    out.key("properties")
+    out.begin_object()
+    for p in params {
+        out.key(p.name)
+        out.begin_object()
+        out.field_str("type", if gemini { gemini_type(p.kind) } else { p.kind.clone() })
+        if !p.description.is_empty() { out.field_str("description", p.description) }
+        if p.kind == "array" {
+            out.field_object("items") { mut item => item.field_str("type", if gemini { "STRING" } else { "string" }) }
+        }
+        if !p.enum_values.is_empty() {
+            out.key("enum")
+            out.begin_array()
+            for v in p.enum_values { out.str(v) }
+            out.end_array()
+        }
+        out.end_object()
+    }
+    out.end_object()
+    let has_req = for p in params { if !p.optional { break true } } else { false }
+    if has_req || !gemini {
+        out.key("required")
+        out.begin_array()
+        for p in params { if !p.optional { out.str(p.name) } }
+        out.end_array()
+    }
+    out.end_object()
 }
 
 @derive(std.Json, Eq)
@@ -144,6 +301,23 @@ priv fn encode_openai_chat(opts: RequestOptions, url: str, move headers: Vec<Key
         out.end_object()
     }
     out.end_array()
+    if !opts.tools.is_empty() {
+        out.key("tools")
+        out.begin_array()
+        for t in opts.tools {
+            out.begin_object()
+            out.field_str("type", "function")
+            out.key("function")
+            out.begin_object()
+            out.field_str("name", t.name)
+            out.field_str("description", t.description)
+            out.key("parameters")
+            write_tool_schema(mut out, t.params.view_of(), false)
+            out.end_object()
+            out.end_object()
+        }
+        out.end_array()
+    }
     out.end_object()
     EncodedRequest { ok: true, protocol: opts.model.protocol.clone(), url: url.clone(), headers: move headers, body: std.json.Writer.finish(move out) }
 }
@@ -169,26 +343,60 @@ priv fn encode_openai_responses(opts: RequestOptions, url: str, move headers: Ve
     out.key("input")
     out.begin_array()
     for m in opts.messages {
-        out.begin_object()
-        out.field_str("role", m.role)
-        out.key("content")
-        out.begin_array()
-        if !m.text.is_empty() {
+        if m.role == "tool" {
             out.begin_object()
-            out.field_str("type", if m.role == "assistant" { "output_text" } else { "input_text" })
-            out.field_str("text", m.text)
+            out.field_str("type", "function_call_output")
+            out.field_str("call_id", m.call_id)
+            out.field_str("output", m.text)
+            out.end_object()
+            continue
+        }
+        if !m.text.is_empty() || !m.images.is_empty() || m.calls.is_empty() {
+            out.begin_object()
+            out.field_str("role", m.role)
+            out.key("content")
+            out.begin_array()
+            if !m.text.is_empty() {
+                out.begin_object()
+                out.field_str("type", if m.role == "assistant" { "output_text" } else { "input_text" })
+                out.field_str("text", m.text)
+                out.end_object()
+            }
+            for img in m.images {
+                out.begin_object()
+                out.field_str("type", "input_image")
+                out.field_str("image_url", "data:${img.mime};base64,${img.base64_data}")
+                out.end_object()
+            }
+            out.end_array()
             out.end_object()
         }
-        for img in m.images {
+        if m.role == "assistant" {
+            for c in m.calls {
+                out.begin_object()
+                out.field_str("type", "function_call")
+                out.field_str("call_id", c.id)
+                out.field_str("name", c.name)
+                out.field_str("arguments", safe_json_object(c.arguments))
+                out.end_object()
+            }
+        }
+    }
+    out.end_array()
+    if !opts.tools.is_empty() {
+        out.key("tools")
+        out.begin_array()
+        for t in opts.tools {
             out.begin_object()
-            out.field_str("type", "input_image")
-            out.field_str("image_url", "data:${img.mime};base64,${img.base64_data}")
+            out.field_str("type", "function")
+            out.field_str("name", t.name)
+            out.field_str("description", t.description)
+            out.key("parameters")
+            write_tool_schema(mut out, t.params.view_of(), false)
             out.end_object()
         }
         out.end_array()
-        out.end_object()
     }
-    out.end_array()
     out.end_object()
     EncodedRequest { ok: true, protocol: "openai_responses", url: url.clone(), headers: move headers, body: std.json.Writer.finish(move out) }
 }
@@ -220,6 +428,19 @@ priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPa
             }
         }
     }
+    if !opts.tools.is_empty() {
+        out.key("tools")
+        out.begin_array()
+        for t in opts.tools {
+            out.begin_object()
+            out.field_str("name", t.name)
+            out.field_str("description", t.description)
+            out.key("input_schema")
+            write_tool_schema(mut out, t.params.view_of(), false)
+            out.end_object()
+        }
+        out.end_array()
+    }
     out.key("messages")
     out.begin_array()
     for m in opts.messages {
@@ -228,21 +449,39 @@ priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPa
         out.field_str("role", role)
         out.key("content")
         out.begin_array()
-        if !m.text.is_empty() {
+        if m.role == "tool" {
             out.begin_object()
-            out.field_str("type", "text")
-            out.field_str("text", m.text)
+            out.field_str("type", "tool_result")
+            out.field_str("tool_use_id", m.call_id)
+            out.field_str("content", m.text)
             out.end_object()
-        }
-        for img in m.images {
-            out.begin_object()
-            out.field_str("type", "image")
-            out.field_object("source") { mut f =>
-                f.field_str("type", "base64")
-                f.field_str("media_type", img.mime)
-                f.field_str("data", img.base64_data)
+        } else {
+            if !m.text.is_empty() {
+                out.begin_object()
+                out.field_str("type", "text")
+                out.field_str("text", m.text)
+                out.end_object()
             }
-            out.end_object()
+            for img in m.images {
+                out.begin_object()
+                out.field_str("type", "image")
+                out.field_object("source") { mut f =>
+                    f.field_str("type", "base64")
+                    f.field_str("media_type", img.mime)
+                    f.field_str("data", img.base64_data)
+                }
+                out.end_object()
+            }
+            if m.role == "assistant" {
+                for c in m.calls {
+                    out.begin_object()
+                    out.field_str("type", "tool_use")
+                    out.field_str("id", c.id)
+                    out.field_str("name", c.name)
+                    write_raw_object(mut out, "input", c.arguments)
+                    out.end_object()
+                }
+            }
         }
         out.end_array()
         out.end_object()
@@ -268,6 +507,25 @@ priv fn encode_gemini(opts: RequestOptions, url: str, move headers: Vec<KeyPair>
     out.field_object("generationConfig") { mut f =>
         f.field_u64("maxOutputTokens", max_out)
     }
+    if !opts.tools.is_empty() {
+        out.key("tools")
+        out.begin_array()
+        out.begin_object()
+        out.key("functionDeclarations")
+        out.begin_array()
+        for t in opts.tools {
+            out.begin_object()
+            out.field_str("name", t.name)
+            out.field_str("description", t.description)
+            out.key("parameters")
+            write_tool_schema(mut out, t.params.view_of(), true)
+            out.end_object()
+        }
+        out.end_array()
+        out.end_object()
+        out.end_array()
+    }
+    let call_names = Map.new<str, str>()
     out.key("contents")
     out.begin_array()
     for m in opts.messages {
@@ -276,18 +534,39 @@ priv fn encode_gemini(opts: RequestOptions, url: str, move headers: Vec<KeyPair>
         out.field_str("role", role)
         out.key("parts")
         out.begin_array()
-        if !m.text.is_empty() {
+        if m.role == "tool" {
+            let fn_name = call_names.lookup(m.call_id) ?? (if m.call_id.is_empty() { "tool" } else { m.call_id.clone() })
             out.begin_object()
-            out.field_str("text", m.text)
-            out.end_object()
-        }
-        for img in m.images {
-            out.begin_object()
-            out.field_object("inlineData") { mut f =>
-                f.field_str("mimeType", img.mime)
-                f.field_str("data", img.base64_data)
+            out.field_object("functionResponse") { mut f =>
+                f.field_str("name", fn_name)
+                f.field_object("response") { mut r => r.field_str("result", m.text) }
             }
             out.end_object()
+        } else {
+            if !m.text.is_empty() {
+                out.begin_object()
+                out.field_str("text", m.text)
+                out.end_object()
+            }
+            for img in m.images {
+                out.begin_object()
+                out.field_object("inlineData") { mut f =>
+                    f.field_str("mimeType", img.mime)
+                    f.field_str("data", img.base64_data)
+                }
+                out.end_object()
+            }
+            if m.role == "assistant" {
+                for c in m.calls {
+                    call_names.insert(c.id.clone(), c.name.clone())
+                    out.begin_object()
+                    out.field_object("functionCall") { mut f =>
+                        f.field_str("name", c.name)
+                        write_raw_object(mut f, "args", c.arguments)
+                    }
+                    out.end_object()
+                }
+            }
         }
         out.end_array()
         out.end_object()

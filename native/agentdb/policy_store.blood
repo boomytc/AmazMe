@@ -48,6 +48,18 @@ priv fn log_policy_audit(mut db: bsqlite.Database, rec: policy.AuditRecord)
         [text(rec.sid), text(rec.run), text(rec.action), text(rec.decision), text(rec.reason), num(rec.at)])?
 }
 
+pub fn session_policy_grant(mut store: Store, sid: str) -> Option<policy.PolicyGrant>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    load_policy_grant(mut store.db, sid)?
+}
+
+pub fn record_policy_audit(mut store: Store, rec: policy.AuditRecord)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    store.db.transaction_immediate(|mut db: bsqlite.Database| {
+        log_policy_audit(mut db, rec)?
+    })?
+}
+
 priv fn set_policy(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?

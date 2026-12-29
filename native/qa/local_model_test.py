@@ -6,13 +6,16 @@ Run with the same BLOOD and cached lockfile dependencies as offline.py.
 """
 from http.server import ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import secrets
 import shutil
 import ssl
+import subprocess
 import tempfile
 import threading
+import time
 from unittest.mock import patch
 
 import offline
@@ -36,13 +39,193 @@ def calls(*items):
     return b"".join(tls.frame({"choices": [{"delta": {"tool_calls": parts}}]}) for parts in (first, rest))
 
 
+def build_multi_worker(base, env, port):
+    """Build a test-only model worker redirecting all provider endpoints to loopback TLS + trusted.crt."""
+    pinned = tls.NATIVE.parent / ".blood/toolchains/0.0.26/blood"
+    compiler = shutil.which(os.environ.get("BLOOD", str(pinned))) or shutil.which("blood")
+    if not compiler:
+        raise SystemExit("Set BLOOD to the Blood 0.0.26 compiler")
+    package = base / "model"
+    package.mkdir()
+    for path in (tls.NATIVE / "model").glob("*.blood"):
+        shutil.copyfile(path, package / path.name)
+    (base / "workspace.blood").write_text('Workspace {\n toolchain: "0.0.26"\n members: ["model"]\n}\n')
+    (base / "package.lock").write_text("Lock { deps: [] }\n")
+    path = package / "transport.blood"
+    data = path.read_text()
+    old_block = (
+        '    if url.is_empty() {\n'
+        '        check_curl(Transport.string(h, CURLOPT_URL, c"https://api.deepseek.com/chat/completions"))?\n'
+        '    } else {\n'
+        '        let u = c_bytes(url)\n'
+        '        check_curl(Transport.body(h, CURLOPT_URL, u.view_of()))?\n'
+        '    }'
+    )
+    assert data.count(old_block) == 1
+    new_block = (
+        '    let mapped = match protocol {\n'
+        f'        "openai_responses" => "https://127.0.0.1:{port}/v1/responses"\n'
+        f'        "anthropic" => "https://127.0.0.1:{port}/v1/messages"\n'
+        f'        "gemini" => "https://127.0.0.1:{port}/v1beta/gemini"\n'
+        f'        _ => "https://127.0.0.1:{port}/chat/completions"\n'
+        '    }\n'
+        '    let u = c_bytes(mapped)\n'
+        '    check_curl(Transport.body(h, CURLOPT_URL, u.view_of()))?\n'
+        '    check_curl(Transport.string(h, 10065, c"trusted.crt"))?'
+    )
+    data = data.replace(old_block, new_block)
+    assert "api.deepseek.com" not in data
+    path.write_text(data)
+    source = package / "main.blood"
+    source.write_text(source.read_text().replace("TOTAL_MS: u64 = 240_000", "TOTAL_MS: u64 = 5000"))
+    for args in (["load", ".", "--frozen"], ["build", "model.main", "--offline", "--frozen", "-o", "worker"]):
+        subprocess.run([compiler, *args], cwd=base, env=env, check=True, timeout=100)
+
+
 class Provider(tls.Handler):
     def do_POST(self):
         self.connection.settimeout(5)
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path == "/v1/responses":
+            if self.headers.get("Authorization") != "Bearer " + tls.TOKEN:
+                self.send_error(403)
+                return
+            self.server.proto_records.setdefault("openai_responses", []).append(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            outputs = [x for x in body.get("input", []) if x.get("type") == "function_call_output"]
+            if not outputs:
+                ev1 = {"type": "response.function_call_arguments.done", "call_id": "oai_r1", "name": "read",
+                       "arguments": json.dumps({"path": "样例.txt"}, ensure_ascii=False)}
+                ev2 = {"type": "response.completed", "response": {"usage": {"input_tokens": 40, "output_tokens": 8}}}
+                self.wfile.write(tls.frame(ev1) + tls.frame(ev2))
+            else:
+                code = re.search(r"sample-[a-f0-9]{12}", outputs[0].get("output", ""))
+                ev1 = {"type": "response.output_text.delta", "delta": "OAI:" + (code.group() if code else "missing")}
+                ev2 = {"type": "response.completed", "response": {"usage": {"input_tokens": 60, "output_tokens": 9}}}
+                self.wfile.write(tls.frame(ev1) + tls.frame(ev2))
+            return
+        if self.path == "/v1/messages":
+            if self.headers.get("x-api-key") != tls.TOKEN or self.headers.get("anthropic-version") != "2023-06-01":
+                self.send_error(403)
+                return
+            self.server.proto_records.setdefault("anthropic", []).append(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            tool_results = [
+                blk for m in body.get("messages", []) for blk in (m.get("content") or [])
+                if isinstance(blk, dict) and blk.get("type") == "tool_result"
+            ]
+            if not tool_results:
+                events = [
+                    {"type": "message_start", "message": {"usage": {"input_tokens": 45, "cache_read_input_tokens": 10}}},
+                    {"type": "content_block_start", "content_block": {"type": "tool_use", "id": "ant_r1", "name": "read"}},
+                    {"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": json.dumps({"path": "样例.txt"}, ensure_ascii=False)}},
+                    {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 7}},
+                    {"type": "message_stop"},
+                ]
+            else:
+                code = re.search(r"sample-[a-f0-9]{12}", tool_results[0].get("content", ""))
+                events = [
+                    {"type": "message_start", "message": {"usage": {"input_tokens": 65, "cache_read_input_tokens": 20}}},
+                    {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "ANT:" + (code.group() if code else "missing")}},
+                    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 9}},
+                    {"type": "message_stop"},
+                ]
+            for ev in events:
+                self.wfile.write(tls.frame(ev))
+            return
+        if self.path == "/v1beta/gemini":
+            if self.headers.get("x-goog-api-key") != tls.TOKEN:
+                self.send_error(403)
+                return
+            self.server.proto_records.setdefault("gemini", []).append(body)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            fn_resps = [
+                p["functionResponse"] for c in body.get("contents", []) for p in (c.get("parts") or [])
+                if isinstance(p, dict) and "functionResponse" in p
+            ]
+            if not fn_resps:
+                ev = {
+                    "candidates": [{"content": {"parts": [{"functionCall": {"name": "read", "args": {"path": "样例.txt"}}}]}, "finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 35, "candidatesTokenCount": 6}
+                }
+            else:
+                code = re.search(r"sample-[a-f0-9]{12}", fn_resps[0].get("response", {}).get("result", ""))
+                ev = {
+                    "candidates": [{"content": {"parts": [{"text": "GEM:" + (code.group() if code else "missing")}]}, "finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 55, "candidatesTokenCount": 8}
+                }
+            self.wfile.write(tls.frame(ev))
+            return
+
         if self.path != "/chat/completions" or self.headers.get("Authorization") != "Bearer " + tls.TOKEN:
             self.send_error(403)
             return
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        mode = getattr(self.server, "scenario_mode", "default")
+        if mode == "bg_runner":
+            tool_msgs = [m for m in body["messages"] if m.get("role") == "tool"]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if len(tool_msgs) == 0:
+                self.wfile.write(calls(("bg1", "bg_start", {
+                    "job_id": "srv-bg1", "command": "echo BG_READY; read line; echo GOT:$line; sleep 5",
+                    "expect": "BG_READY", "timeout_ms": 3000
+                })))
+                finish = "tool_calls"
+            elif len(tool_msgs) == 1:
+                if "Policy denied" in tool_msgs[0].get("content", ""):
+                    self.wfile.write(tls.delta("BG_DENIED"))
+                    finish = "stop"
+                else:
+                    self.wfile.write(calls(("bg2", "bg_write", {"job_id": "srv-bg1", "input": "ping42\n"})))
+                    finish = "tool_calls"
+            elif len(tool_msgs) == 2:
+                self.wfile.write(calls(("bg3", "bg_read", {"job_id": "srv-bg1", "cursor": 0, "max_bytes": 4096})))
+                finish = "tool_calls"
+            elif len(tool_msgs) == 3:
+                self.wfile.write(calls(("bg4", "bg_stop", {"job_id": "srv-bg1"})))
+                finish = "tool_calls"
+            else:
+                self.wfile.write(tls.delta("BG_LOOP_OK:" + tool_msgs[2].get("content", "")[:512]))
+                finish = "stop"
+            self.wfile.write(tls.frame({"choices": [{"delta": {}, "finish_reason": finish}],
+                                        "usage": {"prompt_tokens": 30, "completion_tokens": 5}}))
+            self.wfile.write(b"data: [DONE]\r\n\r\n")
+            return
+        if mode == "swarm":
+            user_txt = next((m.get("content", "") for m in body["messages"] if m.get("role") == "user"), "")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            if "只读复核者" in user_txt:
+                if "v1" in user_txt:
+                    ans = json.dumps({"pass": False, "reason": "v1 缺少边界检查，请返工"})
+                else:
+                    ans = json.dumps({"pass": True, "reason": "v2 已修复并通过"})
+            else:
+                ans = "返工完成 v2" if "v2" in user_txt else "初版提交 v1"
+            self.wfile.write(tls.delta(ans))
+            self.wfile.write(tls.frame({"choices": [{"delta": {}, "finish_reason": "stop"}],
+                                        "usage": {"prompt_tokens": 25, "completion_tokens": 6}}))
+            self.wfile.write(b"data: [DONE]\r\n\r\n")
+            return
+        if mode == "cron":
+            user_txt = next((m.get("content", "") for m in body["messages"] if m.get("role") == "user"), "")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(tls.delta("CRON_RAN:" + user_txt))
+            self.wfile.write(tls.frame({"choices": [{"delta": {}, "finish_reason": "stop"}],
+                                        "usage": {"prompt_tokens": 20, "completion_tokens": 4}}))
+            self.wfile.write(b"data: [DONE]\r\n\r\n")
+            return
+
         self.server.records.append(body)
         if getattr(self.server, "policy_file", None):
             target = self.server.policy_file
@@ -109,7 +292,7 @@ def scenario(lab, server):
     assert len(server.records) == 3
     for request in server.records:
         assert request["model"] == "deepseek-flash" and request["stream"] and request["stream_options"]["include_usage"]
-        assert {"read", "update_plan"} <= {tool["function"]["name"] for tool in request["tools"]}
+        assert {"read", "update_plan", "bg_start", "bg_read", "bg_write", "bg_stop"} <= {tool["function"]["name"] for tool in request["tools"]}
         assert tls.TOKEN not in json.dumps(request)
     first, second, third = [request["messages"] for request in server.records]
     system = first[0]["content"]
@@ -145,8 +328,47 @@ def scenario(lab, server):
     assert lab.agent(*cmd) == ack
     assert lab.agent("show", "s") == final and len(server.records) == 3
 
-    # Runtime M9 policy enforcement inside live service loop:
-    # 1. workspace_auto auto-approves in-workspace write without manual approve RPC!
+    # Multi-protocol tool-calling loops over real loopback TLS (OpenAI Responses, Anthropic Messages, Google Gemini)!
+    for sid, prov, model_id, proto_key, expected_prefix in [
+        ("s-oai", "openai", "gpt-5", "openai_responses", "OAI:"),
+        ("s-ant", "anthropic", "claude-sonnet-4-5", "anthropic", "ANT:"),
+        ("s-gem", "gemini", "gemini-2.5-pro", "gemini", "GEM:"),
+    ]:
+        lab.agent("create", str(lab.folder), "--session", sid, "--id", "open-" + sid)
+        assert lab.ask("agent", flow=dict(
+            op="set_model", id="sm-" + sid, session=sid, model=f"{prov}:{model_id}", text="off"
+        ))["flow"]["status"] == "ok"
+        lab.agent("send", sid, "用工具读取样例.txt并报告标记", "--id", "run-" + sid, "--rounds", "3")
+        done = lab.agent("watch", sid)
+        assert done["view"]["phase"] == "done", (sid, done)
+        assert done["messages"][-1]["text"] == expected_prefix + marker, (sid, done["messages"][-1])
+        recs = server.proto_records.get(proto_key, [])
+        assert len(recs) == 2, (proto_key, len(recs))
+        if proto_key == "openai_responses":
+            assert any(t["name"] == "read" for t in recs[0]["tools"]), recs[0]["tools"]
+            assert any(item.get("type") == "function_call_output" for item in recs[1]["input"]), recs[1]["input"]
+        elif proto_key == "anthropic":
+            assert any(t["name"] == "read" and "input_schema" in t for t in recs[0]["tools"]), recs[0]["tools"]
+            assert any(b.get("type") == "tool_result" for m in recs[1]["messages"] for b in m["content"]), recs[1]["messages"]
+        elif proto_key == "gemini":
+            decls = recs[0]["tools"][0]["functionDeclarations"]
+            assert any(d["name"] == "read" for d in decls), decls
+            assert any("functionResponse" in p for c in recs[1]["contents"] for p in c["parts"]), recs[1]["contents"]
+
+    # Runtime M9 policy + M10 automatic zero-pollution Git Rewind Checkpoint capture:
+    git_env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    subprocess.run(["/usr/bin/git", "init", "-q"], cwd=lab.folder, env=git_env, check=True)
+    subprocess.run(["/usr/bin/git", "config", "user.email", "qa@amazme.local"], cwd=lab.folder, env=git_env, check=True)
+    subprocess.run(["/usr/bin/git", "config", "user.name", "QA"], cwd=lab.folder, env=git_env, check=True)
+    (lab.folder / "staged_keep.txt").write_text("user-staged-v1\n")
+    subprocess.run(["/usr/bin/git", "add", "staged_keep.txt"], cwd=lab.folder, env=git_env, check=True)
+    subprocess.run(["/usr/bin/git", "commit", "-q", "-m", "init"], cwd=lab.folder, env=git_env, check=True)
+    # Stage a user edit in .git/index to verify zero pollution after writable turn checkpoint!
+    (lab.folder / "staged_keep.txt").write_text("user-staged-v2\n")
+    subprocess.run(["/usr/bin/git", "add", "staged_keep.txt"], cwd=lab.folder, env=git_env, check=True)
+    index_before = subprocess.check_output(["/usr/bin/git", "diff", "--cached"], cwd=lab.folder, env=git_env, text=True)
+
+    # 1. workspace_auto auto-approves in-workspace write AND captures zero-pollution Git rewind checkpoint!
     server.policy_file = "auto.txt"
     lab.agent("create", str(lab.folder), "--session", "s-auto", "--id", "open-auto")
     assert lab.ask("agent", flow=dict(op="set_policy", id="p-auto", session="s-auto", text=json.dumps({
@@ -157,6 +379,12 @@ def scenario(lab, server):
     assert auto_done["view"]["phase"] == "done" and (lab.folder / "auto.txt").read_text() == "auto-written\n", auto_done
     audit_auto = json.loads(lab.ask("agent", flow=dict(op="policy_audit", session="s-auto"))["flow"]["content"])
     assert any(a["action"] == "tool:write" and a["decision"] == "allow" for a in audit_auto), audit_auto
+    cps = json.loads(lab.ask("agent", flow=dict(op="checkpoints", session="s-auto"))["flow"]["content"])
+    assert len(cps) == 1 and cps[0]["start_tree"] != cps[0]["end_tree"], cps
+    assert any(f["path"] == "auto.txt" for f in cps[0]["files"]), cps[0]
+    assert "auto-written" in cps[0]["diff_preview"], cps[0]
+    index_after = subprocess.check_output(["/usr/bin/git", "diff", "--cached"], cwd=lab.folder, env=git_env, text=True)
+    assert index_after == index_before, "Git rewind checkpoint polluted user .git/index!"
 
     # 2. readonly policy denies write at runtime and never creates file!
     server.policy_file = "ro-blocked.txt"
@@ -171,6 +399,73 @@ def scenario(lab, server):
     audit_ro = json.loads(lab.ask("agent", flow=dict(op="policy_audit", session="s-ro"))["flow"]["content"])
     assert any(a["action"] == "tool:write" and a["decision"] == "deny" for a in audit_ro), audit_ro
     server.policy_file = None
+
+    # 3. M11 Agent tool execution of runner persistent background terminals under M9 policy!
+    server.scenario_mode = "bg_runner"
+    lab.agent("create", str(lab.folder), "--session", "s-bg", "--id", "open-bg")
+    assert lab.ask("agent", flow=dict(op="set_policy", id="p-bg", session="s-bg", text=json.dumps({
+        "mode": "workspace_auto", "allowed_roots": [str(lab.folder)]
+    })))["flow"]["status"] == "ok"
+    lab.agent("send", "s-bg", "启动并交互测试后台终端", "--id", "run-bg", "--rounds", "6")
+    bg_done = lab.agent("watch", "s-bg")
+    assert bg_done["view"]["phase"] == "done", bg_done
+    assert "BG_LOOP_OK:" in bg_done["messages"][-1]["text"] and "GOT:ping42" in bg_done["messages"][-1]["text"], bg_done["messages"][-1]
+    bg_jobs = json.loads(lab.ask("agent", flow=dict(op="bg_jobs", session="s-bg"))["flow"]["content"])
+    assert len(bg_jobs) == 1 and bg_jobs[0]["job_id"] == "srv-bg1" and bg_jobs[0]["status"] == "stopped", bg_jobs
+    # Readonly session denies bg_start!
+    lab.agent("create", str(lab.folder), "--session", "s-bg-ro", "--id", "open-bg-ro")
+    assert lab.ask("agent", flow=dict(op="set_policy", id="p-bg-ro", session="s-bg-ro", text=json.dumps({
+        "mode": "readonly", "allowed_roots": [str(lab.folder)]
+    })))["flow"]["status"] == "ok"
+    lab.agent("send", "s-bg-ro", "尝试启动后台终端", "--id", "run-bg-ro", "--rounds", "3")
+    bg_ro_done = lab.agent("watch", "s-bg-ro")
+    assert bg_ro_done["view"]["phase"] == "done" and bg_ro_done["messages"][-1]["text"] == "BG_DENIED", bg_ro_done
+
+    # 4. M12 Swarm member dispatch + readonly reviewer rejection -> auto rework -> approval!
+    server.scenario_mode = "swarm"
+    lab.agent("create", str(lab.folder), "--session", "s-swarm", "--id", "open-swarm")
+    assert lab.ask("agent", flow=dict(op="set_policy", id="p-sw", session="s-swarm", text=json.dumps({
+        "mode": "isolated_auto", "allowed_roots": [str(lab.folder)], "isolated_worktree": True
+    })))["flow"]["status"] == "ok"
+    swarm_def = {
+        "swarm_id": "sw-auto-1", "goal_id": "实现边界校验", "status": "running",
+        "members": [
+            {"name": "alice", "role": "writer", "writes": True, "worktree": str(lab.folder), "reviewer": "bob"},
+            {"name": "bob", "role": "reviewer", "writes": False}
+        ]
+    }
+    assert lab.ask("agent", flow=dict(op="swarm_create", id="swc-1", session="s-swarm", text=json.dumps(swarm_def)))["flow"]["status"] == "ok"
+    def swarm_done():
+        raw = lab.ask("agent", flow=dict(op="swarm_show", session="s-swarm", call="sw-auto-1"))["flow"]["content"]
+        obj = json.loads(raw)
+        return obj if obj["status"] == "completed" else None
+    sw_final = until(swarm_done, "swarm auto-dispatch, rework and completion")
+    alice = next(m for m in sw_final["members"] if m["name"] == "alice")
+    assert alice["status"] == "approved" and alice["repairs"] == 1 and alice["task_version"] == 2, sw_final
+
+    # 5. M13 Scheduled job automatic wakeup on service main loop (fire due once + skip overdue cron)!
+    server.scenario_mode = "cron"
+    lab.agent("create", str(lab.folder), "--session", "s-cron", "--id", "open-cron")
+    now_ms = int(time.time() * 1000)
+    # Overdue cron with miss_policy=skip (10 minutes ago on */1 * * * *) -> must skip without firing!
+    skip_job = {"id": "j-skip", "kind": "cron", "expr": "*/1 * * * *", "miss_policy": "skip",
+                "dedup_key": "k-skip", "next_at": now_ms - 600_000, "enabled": True, "payload": "SHOULD_SKIP"}
+    assert lab.ask("agent", flow=dict(op="schedule_save", id="ss-skip", session="s-cron", text=json.dumps(skip_job)))["flow"]["status"] == "ok"
+    # Once job due in 250ms -> must wake automatically without any client call and run model turn!
+    once_job = {"id": "j-once", "kind": "once", "expr": "", "miss_policy": "catch_up_once",
+                "dedup_key": "k-once", "next_at": now_ms + 250, "enabled": True, "payload": "AUTO_SCHEDULED_TASK"}
+    assert lab.ask("agent", flow=dict(op="schedule_save", id="ss-once", session="s-cron", text=json.dumps(once_job)))["flow"]["status"] == "ok"
+    def cron_done():
+        st = lab.agent("show", "s-cron")
+        msgs = [m["text"] for m in st["messages"] if m["role"] == "assistant"]
+        return st if any("CRON_RAN:AUTO_SCHEDULED_TASK" in t for t in msgs) else None
+    cron_st = until(cron_done, "service main loop auto-dispatched due schedule")
+    assert all("SHOULD_SKIP" not in m["text"] for m in cron_st["messages"]), cron_st["messages"]
+    scheds = json.loads(lab.ask("agent", flow=dict(op="schedules", session="s-cron"))["flow"]["content"])
+    j_once_after = next(j for j in scheds if j["id"] == "j-once")
+    j_skip_after = next(j for j in scheds if j["id"] == "j-skip")
+    assert not j_once_after["enabled"] and j_skip_after["next_at"] > now_ms, scheds
+    server.scenario_mode = "default"
 
 
 def check():
@@ -194,7 +489,9 @@ def check():
         ctx.load_cert_chain(cert, key)
         with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
             server.socket = ctx.wrap_socket(server.socket, server_side=True)
-            tls.build(base, env, server.server_port)
+            server.proto_records = {}
+            server.scenario_mode = "default"
+            build_multi_worker(base, env, server.server_port)
             server.release = threading.Event()
             thread = tls.serve(server)
             try:
@@ -207,7 +504,7 @@ def check():
                 server.shutdown()
                 thread.join(3)
                 assert not thread.is_alive()
-    print("ok • loopback TLS, streamed plan and read, tool context, preview, usage and durable replay")
+    print("ok • loopback TLS multi-protocol tools (DeepSeek/OpenAI/Anthropic/Gemini), auto git rewind, live runner, swarm dispatch/rework & cron auto-wake")
 
 
 if __name__ == "__main__":

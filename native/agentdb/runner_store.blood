@@ -70,3 +70,38 @@ priv fn list_bg_jobs(mut db: bsqlite.Database, req: agent.Request)
     }
     agent.Reply { status: "ok", content: std.json.encode(out) }
 }
+
+pub fn bg_job_owner(mut store: Store, job_id: str) -> Option<str>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if job_id.is_empty() { return .None }
+    let rows = store.db.query_params("SELECT sid FROM bg_jobs WHERE job_id=?", [text(job_id)])?
+    if rows.is_empty() { return .None }
+    .Some(cell(rows, 0, 0)?)
+}
+
+pub fn upsert_bg_job(mut store: Store, job: agent.BgJob, now: u64)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if job.job_id.is_empty() || job.sid.is_empty() || job.cmd.is_empty() { return }
+    let tail = if job.log_tail.len() > 32_768 {
+        let cut = job.log_tail.floor_char_boundary(job.log_tail.len() - 32_768)
+        job.log_tail[cut..job.log_tail.len()].clone()
+    } else { job.log_tail.clone() }
+    store.db.transaction_immediate(|mut db: bsqlite.Database| {
+        let state = load(mut db, job.sid)?
+        if state.view.seq == 0 { return }
+        let _ = db.exec_params("INSERT OR REPLACE INTO bg_jobs VALUES(?,?,?,?,?,?,?,?,?,?,?)", [
+            text(job.job_id), text(job.sid), text(job.run), text(job.cmd), text(job.cwd),
+            num(job.pid), num(job.start_ns), text(job.status), bsqlite.OwnedVal.Int(job.exit_code),
+            text(tail), num(now)
+        ])?
+    })?
+}
+
+pub fn mark_bg_job_stopped(mut store: Store, sid: str, job_id: str, exit_code: i64, now: u64)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    store.db.transaction_immediate(|mut db: bsqlite.Database| {
+        let _ = db.exec_params("UPDATE bg_jobs SET status='stopped',exit_code=?,updated=? WHERE sid=? AND job_id=?", [
+            bsqlite.OwnedVal.Int(exit_code), num(now), text(sid), text(job_id)
+        ])?
+    })?
+}

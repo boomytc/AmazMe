@@ -102,7 +102,7 @@ def build(dest, kinds=("pause",)):
         blood("load", ".", "--frozen")
         out = stage / "bin"
         out.mkdir(mode=0o700)
-        for name in targets + ["ctl", "service", "executor", "scan"] + (["maintenance"] if "review" in kinds else []):
+        for name in targets + ["ctl", "service", "executor", "runner", "scan"] + (["maintenance"] if "review" in kinds else []):
             blood("build", name + ".main", "--offline", "--frozen", "-o", out / name)
         for kind in kinds:
             (out / (".offline-" + kind)).touch()

@@ -44,16 +44,66 @@ priv struct Attempt {
     last: u64
     result: Option<agent.Result> = .None
     eof: bool = false
+    before_tree: str = ""
+}
+
+@derive(std.Json)
+priv struct RunnerCmd {
+    op: str = ""
+    job_id: str = ""
+    program: str = ""
+    args: Vec<str> = []
+    cwd: str = ""
+    allowed_root: str = ""
+    policy_mode: str = "workspace_auto"
+    network_allowed: bool = false
+    in_isolated_worktree: bool = false
+    cursor: u64 = 0
+    max_bytes: u64 = 16_384
+    input: str = ""
+    expect: str = ""
+    timeout_ms: u64 = 3000
+}
+
+@derive(std.Json)
+priv struct RunnerResp {
+    ok: bool = false
+    status: str = ""
+    error: str = ""
+    job_id: str = ""
+    pid: u64 = 0
+    start_ns: u64 = 0
+    running: bool = false
+    exit_code: i64 = -1
+    text: str = ""
+    next_cursor: u64 = 0
+    dropped: u64 = 0
+    matched: bool = false
 }
 
 priv struct Assistant {
     db: agentdb.Store
     steps: Vec<Attempt>
+    runner: Vec<std.sys.IoChild> = Vec.new<std.sys.IoChild>()
+    runner_rx: std.bytes.Bytes = std.bytes.Bytes.new()
     notices: Vec<wire.Notice> = Vec.new<wire.Notice>()
     home: str
     bin: str
     wake: bool = true
     check: bool = false
+}
+
+priv fn dispose_runner(move runners: Vec<std.sys.IoChild>) needs { std.sys.Process } {
+    while !runners.is_empty() {
+        let child = runners.pop() catch { std.NotFound {} => continue }
+        let _ = child.write_some(std.bytes.of_str("{\"op\":\"quit\"}\n")) catch { std.sys.IoError { .. } => 0u64 }
+        child.close_stdin()
+        child.abort()
+    }
+    match runners.into_empty() {
+        .Ok(_) => ()
+        .Err(rest) => dispose_runner(move rest)
+    }
 }
 
 priv fn dispose_step(move step: Attempt) needs { std.sys.Process } {
@@ -74,9 +124,221 @@ priv fn dispose_steps(move steps: Vec<Attempt>) needs { std.sys.Process } {
 }
 
 priv fn close_assistant(move a: Assistant) needs { std.sys.Fs, std.sys.Process } {
-    let Assistant { db, steps, .. } = move a
+    let Assistant { db, steps, runner, .. } = move a
     dispose_steps(move steps)
+    dispose_runner(move runner)
     agentdb.close(move db)
+}
+
+priv fn runner_call(mut a: Assistant, cmd: RunnerCmd) -> Option<RunnerResp>
+    needs { std.sys.Process, std.sys.Clock }
+{
+    if a.runner.is_empty() {
+        let spec = std.sys.command("${a.bin}/runner")
+        spec.cwd = a.home.clone()
+        spec.env = .Some([])
+        let opts = std.sys.SpawnOptions.piped()
+        opts.stderr = .Null
+        opts.own_group = true
+        let child = std.sys.spawn_io(spec, opts) catch { std.sys.IoError { .. } => return .None }
+        a.runner.push(move child)
+        a.runner_rx.clear()
+    }
+    let line = std.bytes.Bytes.new()
+    line.push_str(std.json.encode(cmd))
+    line.push_byte(10)
+    let sent = 0u64
+    let deadline = std.sys.Clock.now() + 8_000_000_000
+    while sent < line.len() {
+        if std.sys.Clock.now() > deadline {
+            let dead = std.mem.take(mut a.runner)
+            dispose_runner(move dead)
+            return .None
+        }
+        let n = a.runner[0].write_some(line.view_range(sent, line.len())) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(2)); continue }
+            std.sys.IoError { .. } => {
+                let dead = std.mem.take(mut a.runner)
+                dispose_runner(move dead)
+                return .None
+            }
+        }
+        if n == 0 {
+            let dead = std.mem.take(mut a.runner)
+            dispose_runner(move dead)
+            return .None
+        }
+        sent += n
+    }
+    loop {
+        if std.bytes.find_byte_opt(a.runner_rx.view_of(), 10) is .Some(end) {
+            let raw = a.runner_rx.to_str_range(0, end) catch {
+                std.Malformed { .. } => {
+                    let dead = std.mem.take(mut a.runner)
+                    dispose_runner(move dead)
+                    return .None
+                }
+            }
+            a.runner_rx.consume(end + 1)
+            let parsed = std.json.decode<RunnerResp>(raw) catch { std.json.Bad { .. } => return .None }
+            return .Some(move parsed)
+        }
+        if std.sys.Clock.now() > deadline || a.runner_rx.len() > 2_097_152 {
+            let dead = std.mem.take(mut a.runner)
+            dispose_runner(move dead)
+            return .None
+        }
+        let n = a.runner[0].read_stdout_within(mut a.runner_rx, 25) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => {
+                let dead = std.mem.take(mut a.runner)
+                dispose_runner(move dead)
+                return .None
+            }
+        }
+        if n == 0 {
+            let dead = std.mem.take(mut a.runner)
+            dispose_runner(move dead)
+            return .None
+        }
+    }
+}
+
+priv fn arg_str(raw: str, key: str) -> str {
+    let opt = try { std.json.Cursor.new(raw).opt_str(key)? } catch { std.json.Bad { .. } => .None }
+    opt ?? ""
+}
+
+priv fn arg_u64(raw: str, key: str, fallback: u64) -> u64 {
+    try { std.json.Cursor.new(raw).opt_u64(key)? ?? fallback } catch { std.json.Bad { .. } => fallback }
+}
+
+priv fn is_bg_tool(w: agent.Work) -> bool {
+    if w.kind != "prepare" && w.kind != "tool" { return false }
+    let .Some(c) = w.call else { return false }
+    c.name == "bg_start" || c.name == "bg_read" || c.name == "bg_write" || c.name == "bg_stop"
+}
+
+priv fn is_writable_tool(w: agent.Work) -> bool {
+    if w.kind != "tool" || w.readonly { return false }
+    let .Some(c) = w.call else { return false }
+    c.name == "write" || c.name == "edit" || c.name == "bash" || c.name == "undo" || c.name == "revise" || c.name == "integrate"
+}
+
+priv fn bg_seal(folder: str, name: str, args: str) -> str {
+    let raw = "$folder\0$name\0$args"
+    std.enc.hex_32(std.crypto.sha256(raw))
+}
+
+priv fn run_bg_tool(mut a: Assistant, w: agent.Work) -> agent.Result
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let .Some(c) = w.call else { return local_failure("缺少后台终端调用参数。") }
+    let now = wall()
+    let expected_seal = bg_seal(w.folder, c.name, c.arguments)
+    if w.kind == "prepare" {
+        if w.readonly { return local_failure("只读会话不允许控制后台终端。") }
+        let preview = match c.name {
+            "bg_start" => {
+                let cmd_s = arg_str(c.arguments, "command")
+                if cmd_s.trim().is_empty() { return local_failure("bg_start 缺少 command 参数。") }
+                "启动受控后台终端：$cmd_s"
+            }
+            "bg_write" => {
+                let jid = arg_str(c.arguments, "job_id")
+                let inp = arg_str(c.arguments, "input")
+                if jid.is_empty() { return local_failure("bg_write 缺少 job_id 参数。") }
+                "向后台终端 $jid 写入输入：$inp"
+            }
+            "bg_stop" => {
+                let jid = arg_str(c.arguments, "job_id")
+                if jid.is_empty() { return local_failure("bg_stop 缺少 job_id 参数。") }
+                "停止并回收后台终端进程组：$jid"
+            }
+            _ => return local_failure("不支持的后台终端预处理操作。")
+        }
+        return agent.Result { preview, seal: expected_seal }
+    }
+    if c.name == "bg_read" {
+        let jid = arg_str(c.arguments, "job_id")
+        if jid.is_empty() { return local_failure("bg_read 缺少 job_id 参数。") }
+        if agentdb.bg_job_owner(mut a.db, jid)? != .Some(w.session.clone()) {
+            return local_failure("无权读取其他会话的后台终端日志。")
+        }
+        let cursor = arg_u64(c.arguments, "cursor", 0)
+        let max_b = std.num.min(arg_u64(c.arguments, "max_bytes", 16_384), 65_536)
+        let .Some(resp) = runner_call(mut a, RunnerCmd { op: "read", job_id: jid.clone(), cursor, max_bytes: max_b }) else {
+            return local_failure("后台终端运行器未响应。")
+        }
+        if !resp.ok { return local_failure(if resp.error.is_empty() { "读取后台日志失败。" } else { resp.error }) }
+        return agent.Result { text: std.json.encode(resp) }
+    }
+    if w.readonly { return local_failure("只读会话不允许控制后台终端。") }
+    if agent.worker_seal(w, c.seal) != .Some(expected_seal) {
+        return local_failure("后台终端审批标识无效或已过期。")
+    }
+    let grant = agentdb.session_policy_grant(mut a.db, w.session)? ?? policy.PolicyGrant {
+        mode: "ask_each", allowed_roots: [w.folder.clone()]
+    }
+    if grant.revoked || grant.mode == "readonly" {
+        return local_failure("当前会话权限策略已撤销或为只读，拒绝后台终端操作。")
+    }
+    match c.name {
+        "bg_start" => {
+            let cmd_s = arg_str(c.arguments, "command")
+            if cmd_s.trim().is_empty() { return local_failure("bg_start 缺少 command 参数。") }
+            let jid = arg_str(c.arguments, "job_id")
+            if jid.is_empty() { jid = "bg-${w.session}-${w.attempt}" }
+            let expect = arg_str(c.arguments, "expect")
+            let timeout_ms = std.num.min(arg_u64(c.arguments, "timeout_ms", 3000), 15_000)
+            let .Some(resp) = runner_call(mut a, RunnerCmd {
+                op: "start", job_id: jid.clone(), program: "/bin/sh", args: ["-c", cmd_s.clone()]
+                cwd: w.folder.clone(), allowed_root: w.folder.clone()
+                policy_mode: "workspace_auto", network_allowed: grant.network_allowed
+                in_isolated_worktree: w.checkout.is_some()
+            }) else {
+                return local_failure("无法启动受控后台终端运行器。")
+            }
+            if !resp.ok { return local_failure(if resp.error.is_empty() { "启动后台终端失败。" } else { resp.error }) }
+            let tail = ""
+            if !expect.is_empty() {
+                if runner_call(mut a, RunnerCmd { op: "wait", job_id: jid.clone(), expect, timeout_ms }) is .Some(wr) {
+                    tail = wr.text.clone()
+                }
+            }
+            agentdb.upsert_bg_job(mut a.db, agent.BgJob {
+                job_id: jid.clone(), sid: w.session.clone(), run: w.run.clone(), cmd: cmd_s
+                cwd: w.folder.clone(), pid: resp.pid, start_ns: resp.start_ns
+                status: if resp.running { "running" } else { "exited" }, exit_code: resp.exit_code
+                log_tail: tail.clone(), updated: now
+            }, now)?
+            agent.Result { text: std.json.encode(resp) }
+        }
+        "bg_write" => {
+            let jid = arg_str(c.arguments, "job_id")
+            let inp = arg_str(c.arguments, "input")
+            if agentdb.bg_job_owner(mut a.db, jid)? != .Some(w.session.clone()) {
+                return local_failure("无权向其他会话的后台终端写入输入。")
+            }
+            let .Some(resp) = runner_call(mut a, RunnerCmd { op: "write", job_id: jid, input: inp }) else {
+                return local_failure("后台终端运行器未响应。")
+            }
+            if !resp.ok { return local_failure(if resp.error.is_empty() { "写入后台终端失败。" } else { resp.error }) }
+            agent.Result { text: std.json.encode(resp) }
+        }
+        "bg_stop" => {
+            let jid = arg_str(c.arguments, "job_id")
+            if agentdb.bg_job_owner(mut a.db, jid)? != .Some(w.session.clone()) {
+                return local_failure("无权停止其他会话的后台终端。")
+            }
+            let .Some(resp) = runner_call(mut a, RunnerCmd { op: "stop", job_id: jid.clone() }) else {
+                return local_failure("后台终端运行器未响应。")
+            }
+            agentdb.mark_bg_job_stopped(mut a.db, w.session, jid, resp.exit_code, now)?
+            agent.Result { text: std.json.encode(resp) }
+        }
+        _ => local_failure("未知后台终端工具。")
+    }
 }
 
 priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None) -> agent.Reply
@@ -88,6 +350,34 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
             status: "ok", configured: ready
             message: if ready { if prov == "deepseek" { agent.MODEL } else { prov } } else { "请先运行 ./start.sh auth 配置 DeepSeek。" }
         }
+    }
+    if req.op == "bg_read" {
+        if req.call.is_empty() || agentdb.bg_job_owner(mut a.db, req.call)? != .Some(req.session.clone()) {
+            return agent.Reply { status: "missing", message: "未找到当前会话的后台终端作业。" }
+        }
+        if !a.runner.is_empty() {
+            if runner_call(mut a, RunnerCmd { op: "read", job_id: req.call.clone(), cursor: req.after, max_bytes: 16_384 }) is .Some(resp) && resp.ok {
+                return agent.Reply { status: "ok", content: std.json.encode(resp), next: resp.next_cursor }
+            }
+        }
+        return agentdb.request(mut a.db, agent.Request { op: "bg_jobs", session: req.session.clone() }, wall())?
+    }
+    if req.op == "bg_write" {
+        if req.call.is_empty() || agentdb.bg_job_owner(mut a.db, req.call)? != .Some(req.session.clone()) {
+            return agent.Reply { status: "missing", message: "未找到当前会话的后台终端作业。" }
+        }
+        if a.runner.is_empty() {
+            return agent.Reply { status: "conflict", message: "后台终端进程已退出。" }
+        }
+        let .Some(resp) = runner_call(mut a, RunnerCmd { op: "write", job_id: req.call.clone(), input: req.text.clone() }) else {
+            return agent.Reply { status: "failed", message: "写入后台终端失败。" }
+        }
+        if !resp.ok { return agent.Reply { status: "conflict", message: resp.error } }
+        return agent.Reply { status: "ok", content: std.json.encode(resp) }
+    }
+    if req.op == "bg_stop" && !a.runner.is_empty() && !req.call.is_empty() &&
+        agentdb.bg_job_owner(mut a.db, req.call)? == .Some(req.session.clone()) {
+        let _ = runner_call(mut a, RunnerCmd { op: "stop", job_id: req.call.clone() })
     }
     let root = if req.op == "create" { project.authorize(req.folder, a.home) } else { "" }
     let reply = agentdb.request(mut a.db, req, wall(), root, expansion)?
@@ -158,11 +448,12 @@ priv fn prepare(w: agent.Work, home: str, mut packet: std.bytes.Bytes) -> str
         }
         if prov == "deepseek" && (w.model.is_empty() || w.model == agent.MODEL) {
             let names = mcp.names(home)
-            let body = prompt.build_with_mcp(w, project.instructions(w), names.view_of())
+            let body = prompt.build_with_runner(w, project.instructions(w), names.view_of())
             if body.is_empty() || body.len() > 4_194_304 { return "当前对话无法构成有效请求，请压缩后重试。" }
             packet.push_str(std.json.encode(Inference { key: key.clone(), body: move body }))
         } else {
             let spec = model_spec_for(prov, w.model)
+            let names = mcp.names(home)
             let turns = Vec.with_capacity<providers.TurnInput>(w.messages.len())
             for m in w.messages {
                 if m.role != "user" && m.role != "assistant" && m.role != "tool" { continue }
@@ -173,6 +464,7 @@ priv fn prepare(w: agent.Work, home: str, mut packet: std.bytes.Bytes) -> str
             }
             let encoded = providers.encode_request(providers.RequestOptions {
                 model: spec, system: project.instructions(w), messages: move turns
+                tools: providers.default_tools(providers.ToolCaps { readonly: w.readonly, review: w.review, has_goal: !w.goal.is_empty() }, names.view_of())
                 thinking: w.thinking.clone(), fast_mode: w.fast_mode, max_output: w.max_output
             })
             if !encoded.ok || encoded.body.is_empty() || encoded.body.len() > 4_194_304 {
@@ -209,17 +501,42 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
         }
         a.check = false
     }
+    let swarm_woken = agentdb.schedule_swarms(mut a.db, wall())?
+    if !swarm_woken.is_empty() {
+        for sid in swarm_woken {
+            a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: sid.clone() })
+        }
+    }
     a.wake = false
     if a.steps.len() >= MAX_STEPS { return }
     let .Some(w) = agentdb.claim(mut a.db, wall())? else { return }
     a.wake = true
     a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
+    if project.authorize(w.folder, a.home) != w.root {
+        let _ = agentdb.complete(mut a.db, w, local_failure("项目目录已更换或无法访问，请重新选择项目。"), wall())?
+        return
+    }
+    if is_bg_tool(w) {
+        let res = run_bg_tool(mut a, w)?
+        let _ = agentdb.complete(mut a.db, w, res, wall())?
+        let sid = if w.readonly { "" } else { w.session.clone() }
+        a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: move sid })
+        a.wake = true
+        a.check = true
+        return
+    }
     let input = std.bytes.Bytes.new()
-    let error = if project.authorize(w.folder, a.home) != w.root { "项目目录已更换或无法访问，请重新选择项目。" }
-        else { prepare(w, a.home, mut input) }
+    let error = prepare(w, a.home, mut input)
     if !error.is_empty() {
         let _ = agentdb.complete(mut a.db, w, local_failure(error), wall())?
         return
+    }
+    let before_tree = ""
+    if is_writable_tool(w) {
+        let turn_n = if w.turn == 0 { 1u64 } else { w.turn }
+        let idx_path = "${a.home}/rewind-pre-${w.session}-${w.attempt}"
+        let ref_pre = "refs/amazme-rewind/${w.session}/${turn_n}-pre"
+        before_tree = command.capture_rewind_tree(w.folder, idx_path, ref_pre) ?? ""
     }
     let step = spawn_step(a.bin, a.home, w, move input) catch {
         std.sys.IoError { .. } => {
@@ -227,6 +544,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
             return
         }
     }
+    step.before_tree = move before_tree
     a.steps.push(move step)
 }
 
@@ -323,10 +641,30 @@ priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.
         let job = a.steps.swap_remove(i) catch { std.NotFound {} => fail .Usage }
         let w = job.work.clone()
         let result = job.result.clone()
+        let before_tree = job.before_tree.clone()
         // Reap the group before releasing a cross-session write barrier.
         dispose_step(move job)
         if phase is .Finished && result is .Some(r) {
-            let _ = agentdb.complete(mut a.db, w, r, wall())?
+            let now_ms = wall()
+            let _ = agentdb.complete(mut a.db, w, r, now_ms)?
+            if !before_tree.is_empty() && !r.failed {
+                let turn_n = if w.turn == 0 { 1u64 } else { w.turn }
+                let idx_post = "${a.home}/rewind-post-${w.session}-${w.attempt}"
+                let ref_post = "refs/amazme-rewind/${w.session}/${turn_n}"
+                if command.capture_rewind_tree(w.folder, idx_post, ref_post) is .Some(end_tree) {
+                    let start_tree = agentdb.checkpoint_start_tree(mut a.db, w.session, turn_n)? ?? before_tree
+                    if end_tree != start_tree {
+                        let diff_raw = command.rewind_tree_diff(w.folder, start_tree, end_tree) ?? ""
+                        let files = command.parse_diff_files(diff_raw)
+                        let diff_preview = agent.clamp_diff_preview(diff_raw)
+                        agentdb.record_auto_checkpoint(mut a.db, agent.Checkpoint {
+                            sid: w.session.clone(), turn: turn_n, branch: w.branch.clone()
+                            start_tree, end_tree, ref_name: ref_post, files, diff_preview
+                            created: now_ms, previewed_at: now_ms
+                        }, now_ms)?
+                    }
+                }
+            }
         } else {
             let _ = agentdb.interrupt(mut a.db, w, wall())?
         }

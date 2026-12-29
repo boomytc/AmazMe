@@ -190,11 +190,17 @@ priv fn apply_runtime_policy(mut db: bsqlite.Database, mut s: agentcore.State, w
     let .Some(call) = s.view.pending.clone() else { return }
     let kind = match call.name {
         "integrate" => "merge_main"
-        "bash" => "command"
+        "bash" | "bg_start" | "bg_write" | "bg_stop" => "command"
         "write" | "edit" | "undo" | "revise" => "write"
         _ => "mcp"
     }
-    let cmd_str = if kind == "command" { json_str_field(call.arguments, "command") ?? "" } else { "" }
+    let cmd_str = if call.name == "bash" || call.name == "bg_start" {
+        json_str_field(call.arguments, "command") ?? (json_str_field(call.arguments, "program") ?? "")
+    } else if call.name == "bg_write" {
+        json_str_field(call.arguments, "input") ?? ""
+    } else if call.name == "bg_stop" {
+        "bg_stop"
+    } else { "" }
     let rel_path = json_str_field(call.arguments, "path") ?? ""
     let resolved = if rel_path.is_empty() { w.folder.clone() }
         else if rel_path.starts_with("/") { rel_path.clone() }

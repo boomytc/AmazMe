@@ -127,6 +127,23 @@ priv fn swarm_cancel(mut db: bsqlite.Database, req: agent.Request, now: u64)
     if run.sid != req.session { return refusal("denied") }
     agentcore.cancel_swarm(mut run, now)
     save_swarm_row(mut db, run)?
+    // Cascade-stop every active child session dispatched for this swarm.
+    let prefix = "swarm-${run.swarm_id}-%"
+    let rows = db.query_params("SELECT sid FROM sessions WHERE sid LIKE ?", [text(prefix)])?
+    for i in 0..rows.len() {
+        let csid = cell(rows, i, 0)?
+        let cs = load(mut db, csid)?
+        if cs.view.seq == 0 || !agent.active(cs.view) { continue }
+        let before = cs.view.seq
+        let live = agentcore.in_flight(cs)
+        let link = if live { event_link(cs) } else { EventLink {} }
+        let out = Vec.new<agent.Message>()
+        let stop_req = agent.Request { op: "stop", id: "swarm-cancel-$now", session: csid.clone(), expected: cs.view.run.clone() }
+        if agentcore.decide(mut cs, stop_req, "", now, mut out) == "ok" {
+            if live { cancel_attempt(mut db, cs)? }
+            persist(mut db, before, cs, "swarm-cancel", out, link)?
+        }
+    }
     agent.Reply { status: "ok", content: std.json.encode(run) }
 }
 
@@ -137,6 +154,277 @@ priv fn swarm_show(mut db: bsqlite.Database, req: agent.Request)
     let .Some(run) = load_swarm(mut db, req.call)? else { return refusal("missing") }
     if run.sid != req.session { return refusal("denied") }
     agent.Reply { status: "ok", content: std.json.encode(run) }
+}
+
+priv fn swarm_list(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let rows = db.query_params(
+        "SELECT swarm_id,goal_id,status,members,updated FROM swarm_runs WHERE sid=? ORDER BY updated DESC LIMIT 16",
+        [text(req.session)])?
+    let out = Vec.new<agent.SwarmRun>()
+    for i in 0..rows.len() {
+        let raw = cell(rows, i, 3)?
+        let members = std.json.decode<Vec<agent.SwarmMember>>(raw) catch { std.json.Bad { .. } => fail .Corrupt }
+        out.push(agent.SwarmRun {
+            swarm_id: cell(rows, i, 0)?, sid: req.session.clone(), goal_id: cell(rows, i, 1)?
+            status: cell(rows, i, 2)?, members: move members, updated: integer(rows, i, 4)?
+        })
+    }
+    agent.Reply { status: "ok", content: std.json.encode(out) }
+}
+
+priv fn sanitize_swarm_id(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(std.num.min(raw.len(), 96))
+    for b in std.bytes.of_str(raw) {
+        if out.len() >= 96 { break }
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(45)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "swarm-child" }
+}
+
+priv fn parse_model_ref(mref: str) -> (str, str) {
+    let colon = mref.find(":") catch { std.NotFound {} => return ("deepseek", agent.MODEL) }
+    let p = mref[0..colon].trim()
+    let m = mref[colon + 1..mref.len()].trim()
+    if p.is_empty() || m.is_empty() { return ("deepseek", agent.MODEL) }
+    (p, m)
+}
+
+priv fn last_assistant_text(mut db: bsqlite.Database, sid: str) -> str
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT body FROM messages WHERE sid=? ORDER BY seq DESC LIMIT 16", [text(sid)])?
+    for i in 0..rows.len() {
+        let raw_m = cell(rows, i, 0)?
+        let m = std.json.decode<agent.Message>(raw_m) catch { std.json.Bad { .. } => continue }
+        if m.role == "assistant" && !m.text.trim().is_empty() { return m.text.clone() }
+    }
+    ""
+}
+
+priv fn parse_reviewer_verdict(text: str) -> str {
+    let trimmed = text.trim()
+    let cur_pass = try { std.json.Cursor.new(trimmed).opt_bool("pass")? } catch { std.json.Bad { .. } => .None }
+    if cur_pass is .Some(ok) { return if ok { "approved" } else { "changes" } }
+    let cur_v = try { std.json.Cursor.new(trimmed).opt_str("verdict")? } catch { std.json.Bad { .. } => .None }
+    if cur_v is .Some(v) {
+        if v == "approved" || v == "pass" { return "approved" }
+        if v == "changes" || v == "reject" { return "changes" }
+    }
+    let low = std.text.lower(trimmed)
+    if low.contains("changes") || low.contains("reject") || low.contains("打回") || low.contains("返工") {
+        return "changes"
+    }
+    "approved"
+}
+
+priv fn latest_review_note(mut db: bsqlite.Database, swarm_id: str, member_name: str) -> str
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params(
+        "SELECT body FROM swarm_board WHERE swarm_id=? AND channel=? AND kind='changes' ORDER BY id DESC LIMIT 1",
+        [text(swarm_id), text("@$member_name")])?
+    if rows.is_empty() { return "" }
+    cell(rows, 0, 0)?
+}
+
+priv fn spawn_swarm_child(mut db: bsqlite.Database, parent: agentcore.State, child_sid: str, title: str,
+    prompt_text: str, readonly: bool, review: bool, provider: str, model: str, grant: policy.PolicyGrant,
+    budget: u64, rounds: u64, now: u64) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let existing = load(mut db, child_sid)?
+    if existing.view.seq != 0 { return false }
+    let msg = agent.Message { seq: 2, role: "user", text: prompt_text.clone(), run: child_sid.clone() }
+    let cs = agentcore.State {
+        view: agent.Session {
+            id: child_sid.clone(), folder: parent.view.folder.clone(), root: parent.view.root.clone()
+            ancestors: parent.view.ancestors.clone(), title: title.clone(), branch: "main", seq: 2
+            phase: "queued", run: child_sid.clone(), budget, rounds, updated: now
+            model: model.clone(), provider: provider.clone(), parent: parent.view.id.clone()
+            readonly, review
+        }
+        next: "model"
+    }
+    persist(mut db, 0, cs, "swarm-dispatch", [move msg])?
+    let _ = db.exec_params("INSERT OR REPLACE INTO policy_grants VALUES(?,?,?)",
+        [text(child_sid), text(std.json.encode(grant)), num(now)])?
+    log_policy_audit(mut db, policy.AuditRecord {
+        sid: child_sid.clone(), run: parent.view.run.clone(), action: "swarm_policy:${grant.mode}"
+        decision: "allow", reason: "Swarm 成员单调收窄授权", at: now
+    })?
+    true
+}
+
+priv fn deps_ready(members: [agent.SwarmMember], deps: [str]) -> bool {
+    for d in deps {
+        let ok = for m in members {
+            if m.name == d {
+                break (m.status == "approved" || (!m.writes && m.status == "done"))
+            }
+        } else { false }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Advance running M12 Swarms through core `service` scheduling:
+/// - Dispatches ready members as real child sessions with monotonically narrowed policies & budgets
+/// - Triggers readonly reviewer child sessions when writable members finish
+/// - Applies reviewer verdicts (`approved` / `changes`) to drive automatic rework or 3-repair pause
+pub fn schedule_swarms(mut store: Store, now: u64) -> Vec<str>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> Vec<str> {
+        let woken = Vec.new<str>()
+        let rows = db.query("SELECT swarm_id FROM swarm_runs WHERE status='running' ORDER BY updated ASC LIMIT 8")?
+        for r_idx in 0..rows.len() {
+            let swarm_id = cell(rows, r_idx, 0)?
+            let .Some(run) = load_swarm(mut db, swarm_id)? else { continue }
+            let parent = load(mut db, run.sid)?
+            if parent.view.seq == 0 || parent.view.archived { continue }
+            let parent_grant = load_policy_grant(mut db, run.sid)? ?? policy.PolicyGrant {
+                mode: if parent.view.readonly { "readonly" } else { "ask_each" }
+                allowed_roots: [parent.view.folder.clone()]
+            }
+            let active_children = 0u64
+            let prefix = "swarm-${run.swarm_id}-%"
+            let c_rows = db.query_params("SELECT sid FROM sessions WHERE sid LIKE ?", [text(prefix)])?
+            for ci in 0..c_rows.len() {
+                let cs = load(mut db, cell(c_rows, ci, 0)?)?
+                if cs.view.seq != 0 && agent.active(cs.view) { active_children += 1 }
+            }
+            let changed = false
+            let per_budget = if parent.view.budget > 0 { std.num.min(parent.view.budget / 2, 40_000) } else { 40_000u64 }
+            let member_budget = if per_budget < 4096 { 4096u64 } else { per_budget }
+
+            for _pass in 0..4 {
+                let pass_changed = false
+                for mi in 0..run.members.len() {
+                    let m = run.members[mi].clone()
+                    let m_sid = sanitize_swarm_id("swarm-${run.swarm_id}-${m.name}-v${m.task_version}")
+                    let rev_sid = sanitize_swarm_id("swarm-${run.swarm_id}-rev-${m.name}-v${m.task_version}")
+
+                    if m.status == "idle" || m.status == "changes_requested" || m.status == "stale" {
+                        // Pure reviewers wait until a writer enters awaiting_review unless explicitly independent.
+                        if !m.writes && m.role == "reviewer" { continue }
+                        if !deps_ready(run.members.view_of(), m.depends_on.view_of()) { continue }
+                        if active_children >= 4 { continue }
+                        let .Some(narrowed) = agentcore.member_policy(parent_grant, m) else {
+                            run.members[mi].status = "denied"
+                            run.updated = now
+                            changed = true
+                            pass_changed = true
+                            log_policy_audit(mut db, policy.AuditRecord {
+                                sid: run.sid.clone(), run: run.swarm_id.clone(), action: "swarm_dispatch:${m.name}"
+                                decision: "deny", reason: "Swarm 成员策略收窄拒绝", at: now
+                            })?
+                            continue
+                        }
+                        let (prov, mod_id) = parse_model_ref(m.model_ref)
+                        let note = if m.status == "changes_requested" { latest_review_note(mut db, run.swarm_id, m.name)? } else { "" }
+                        let prompt_text = if note.is_empty() {
+                            "Swarm(${run.swarm_id}) 目标: ${run.goal_id}。角色: ${m.role} (${m.name})，版本 v${m.task_version}。请完成本分工任务。"
+                        } else {
+                            "Swarm(${run.swarm_id}) 返工任务 v${m.task_version} (${m.name})。目标: ${run.goal_id}。复核打回意见: $note。请根据意见修复并提交。"
+                        }
+                        if spawn_swarm_child(mut db, parent, m_sid, "Swarm ${m.name} v${m.task_version}",
+                            prompt_text, !m.writes, false, prov, mod_id, narrowed, member_budget, 6, now)? {
+                            run.members[mi].status = "running"
+                            run.members[mi].last_active_ms = now
+                            run.updated = now
+                            active_children += 1
+                            changed = true
+                            pass_changed = true
+                            woken.push(m_sid)
+                            let cnt = integer(db.query_params("SELECT COUNT(*) FROM swarm_board WHERE swarm_id=?", [text(run.swarm_id)])?, 0, 0)?
+                            if cnt < agent.SWARM_BOARD_MAX {
+                                let _ = db.exec_params("INSERT INTO swarm_board(swarm_id,sender,channel,kind,task_version,body,created) VALUES(?,?,?,?,?,?,?)", [
+                                    text(run.swarm_id), text("coordinator"), text("@${m.name}"), text("dispatch"),
+                                    num(m.task_version), text("已调度 ${m.name} v${m.task_version}"), num(now)
+                                ])?
+                            }
+                        }
+                    } else if m.status == "running" {
+                        let cs = load(mut db, m_sid)?
+                        if cs.view.seq != 0 && !agent.active(cs.view) {
+                            if cs.view.phase == "done" {
+                                run.members[mi].status = if m.writes { "awaiting_review" } else { "done" }
+                            } else {
+                                run.members[mi].status = cs.view.phase.clone()
+                            }
+                            run.members[mi].last_active_ms = now
+                            run.updated = now
+                            changed = true
+                            pass_changed = true
+                            woken.push(run.sid.clone())
+                        }
+                    } else if m.status == "awaiting_review" && m.writes && !m.reviewer.is_empty() {
+                        let rs = load(mut db, rev_sid)?
+                        if rs.view.seq == 0 {
+                            if active_children >= 4 { continue }
+                            let rev_m_opt = for cand in run.members {
+                                if cand.name == m.reviewer && !cand.writes { break Option.Some(cand.clone()) }
+                            } else { Option.None<agent.SwarmMember> }
+                            let .Some(rev_m) = rev_m_opt else { continue }
+                            let .Some(rev_grant) = agentcore.member_policy(parent_grant, rev_m) else { continue }
+                            let (rprov, rmod) = parse_model_ref(rev_m.model_ref)
+                            let writer_ans = last_assistant_text(mut db, m_sid)?
+                            let rev_prompt = "请作为只读复核者 (${rev_m.name}) 独立核查成员 ${m.name} v${m.task_version} 的产出。目标: ${run.goal_id}。产出摘要: $writer_ans。请仅输出 JSON {\"pass\": true|false, \"reason\": \"...\"}。"
+                            if spawn_swarm_child(mut db, parent, rev_sid, "Review ${m.name} v${m.task_version}",
+                                rev_prompt, true, true, rprov, rmod, rev_grant, 20_000, 4, now)? {
+                                active_children += 1
+                                woken.push(rev_sid)
+                                changed = true
+                                pass_changed = true
+                            }
+                        } else if !agent.active(rs.view) {
+                            let rev_text = last_assistant_text(mut db, rev_sid)?
+                            let verdict = if rs.view.phase == "done" { parse_reviewer_verdict(rev_text) } else { "changes" }
+                            let outcome = agentcore.apply_swarm_review(mut run, m.reviewer, m.name, m.task_version, verdict, now)
+                            if outcome == "ok" || outcome == "paused_repair_cap" {
+                                changed = true
+                                pass_changed = true
+                                woken.push(run.sid.clone())
+                                let cnt = integer(db.query_params("SELECT COUNT(*) FROM swarm_board WHERE swarm_id=?", [text(run.swarm_id)])?, 0, 0)?
+                                if cnt < agent.SWARM_BOARD_MAX {
+                                    let body = if rev_text.is_empty() { "自动复核结论: $verdict" } else { rev_text }
+                                    let _ = db.exec_params("INSERT INTO swarm_board(swarm_id,sender,channel,kind,task_version,body,created) VALUES(?,?,?,?,?,?,?)", [
+                                        text(run.swarm_id), text(m.reviewer), text("@${m.name}"), text(verdict),
+                                        num(m.task_version), text(body), num(now)
+                                    ])?
+                                }
+                            }
+                        }
+                    }
+                }
+                if !pass_changed { break }
+            }
+
+            // Check completion across all non-reviewer / writer members.
+            if run.status == "running" {
+                let all_done = for m in run.members {
+                    if m.writes {
+                        if m.status != "approved" { break false }
+                    } else if m.role != "reviewer" {
+                        if m.status != "done" { break false }
+                    }
+                } else { true }
+                if all_done {
+                    run.status = "completed"
+                    run.updated = now
+                    changed = true
+                    woken.push(run.sid.clone())
+                }
+            }
+            if changed { save_swarm_row(mut db, run)? }
+        }
+        move woken
+    })?
 }
 
 priv fn swarm_board(mut db: bsqlite.Database, req: agent.Request)

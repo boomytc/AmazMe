@@ -166,3 +166,32 @@ test "input prediction privacy filter strips drafts, tool logs and reasoning, an
     assert !can_auto_title(false, "", 700_000)
     assert sanitize_title("  \"排查 SQLite 锁竞争\"\n ") == "排查 SQLite 锁竞争"
 }
+
+test "all four protocols serialize tools arrays and tool call/result history accurately" {
+    let tools = default_tools(ToolCaps {}, [])
+    let history: Vec<TurnInput> = [
+        TurnInput { role: "user", text: "读取样例文件" }
+        TurnInput { role: "assistant", calls: [agent.Call { id: "c1", name: "read", arguments: "{\"path\":\"a.txt\"}" }] }
+        TurnInput { role: "tool", call_id: "c1", text: "hello world" }
+    ]
+
+    let cat = builtin_catalog()
+    // OpenAI Chat / DeepSeek
+    let ds = encode_request(RequestOptions { model: cat[0].clone(), messages: history.clone(), tools: tools.clone() })
+    assert ds.ok && ds.body.contains("\"tools\":[") && ds.body.contains("\"type\":\"function\"") && ds.body.contains("\"name\":\"bg_start\"")
+
+    // OpenAI Responses
+    let oai = encode_request(RequestOptions { model: cat[3].clone(), messages: history.clone(), tools: tools.clone() })
+    assert oai.ok && oai.body.contains("\"tools\":[") && oai.body.contains("\"type\":\"function_call\"") && oai.body.contains("\"type\":\"function_call_output\"")
+    assert oai.body.contains("\"call_id\":\"c1\"") && oai.body.contains("\"output\":\"hello world\"")
+
+    // Anthropic Messages
+    let ant = encode_request(RequestOptions { model: cat[6].clone(), messages: history.clone(), tools: tools.clone() })
+    assert ant.ok && ant.body.contains("\"input_schema\"") && ant.body.contains("\"type\":\"tool_use\"")
+    assert ant.body.contains("\"type\":\"tool_result\"") && ant.body.contains("\"tool_use_id\":\"c1\"")
+
+    // Google Gemini
+    let gem = encode_request(RequestOptions { model: cat[8].clone(), messages: history, tools })
+    assert gem.ok && gem.body.contains("\"functionDeclarations\"") && gem.body.contains("\"functionCall\"")
+    assert gem.body.contains("\"functionResponse\"") && gem.body.contains("\"name\":\"read\"")
+}

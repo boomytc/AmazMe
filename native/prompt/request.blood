@@ -177,10 +177,15 @@ pub fn build_thinking(work: agent.Work, instructions: str) -> str {
 /// Only aliases supplied by the private profile are eligible. No server is
 /// launched to build a request, and no local path or startup argument is sent.
 pub fn build_with_mcp(work: agent.Work, instructions: str, aliases: [str]) -> str {
-    request(work, instructions, "disabled", aliases)
+    request(work, instructions, "disabled", aliases, false)
 }
 
-priv fn request(work: agent.Work, instructions: str, mode: str, aliases: [str]) -> str {
+pub fn build_with_runner(work: agent.Work, instructions: str, aliases: [str]) -> str {
+    let mode = if work.thinking == "off" || work.thinking.is_empty() { "disabled" } else { "enabled" }
+    request(work, instructions, mode, aliases, true)
+}
+
+priv fn request(work: agent.Work, instructions: str, mode: str, aliases: [str], include_runner: bool = false) -> str {
     let start = first_user(work.messages.view_of())
     if work.model != agent.MODEL || start == work.messages.len() || work.goal.len() > RULES_BYTES { return "" }
     let out = std.json.Writer.new()
@@ -195,7 +200,7 @@ priv fn request(work: agent.Work, instructions: str, mode: str, aliases: [str]) 
     text_message(mut out, "system", system_prompt(work, instructions))
     transcript(mut out, work.messages.view_of()[start..work.messages.len()], work)
     out.end_array()
-    tools(mut out, work, aliases)
+    tools(mut out, work, aliases, include_runner)
     out.end_object()
     std.json.Writer.finish(move out)
 }

@@ -37,12 +37,100 @@ priv fn save_schedule(mut db: bsqlite.Database, req: agent.Request, now: u64)
     if job.kind != "once" && job.kind != "cron" && job.kind != "event" { return refusal("invalid") }
     if job.kind == "cron" && agentcore.cron_matches(job.expr, 0, 0, 1, 1, 0).is_none() { return refusal("invalid") }
     let miss = if job.miss_policy == "catch_up_once" { "catch_up_once" } else { "skip" }
-    let next_at = if job.next_at == 0 { now } else { job.next_at }
+    let next_at = if job.next_at != 0 {
+        job.next_at
+    } else if job.kind == "cron" {
+        agentcore.next_cron_time_ms(job.expr, now) ?? (now + 60_000)
+    } else {
+        now
+    }
     let _ = db.exec_params("INSERT OR REPLACE INTO schedules VALUES(?,?,?,?,?,?,?,?,?,?)", [
         text(job.id), text(req.session), text(job.kind), text(job.expr), text(miss),
         text(job.dedup_key), num(next_at), num(job.last_at), bsqlite.OwnedVal.bool(job.enabled), text(job.payload)
     ])?
     agent.Reply { status: "ok", content: job.id }
+}
+
+pub fn next_schedule_due(mut store: Store) -> Option<u64>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = store.db.query("SELECT next_at FROM schedules WHERE enabled=1 AND next_at>0 ORDER BY next_at ASC LIMIT 1")?
+    if rows.is_empty() { return .None }
+    .Some(integer(rows, 0, 0)?)
+}
+
+@derive(std.Json)
+priv struct SchedulePayload {
+    text: str = ""
+    budget: u64 = 0
+    rounds: u64 = 0
+}
+
+priv fn parse_schedule_payload(raw: str) -> (str, u64, u64) {
+    let parsed = std.json.decode<SchedulePayload>(raw) catch {
+        std.json.Bad { .. } => return (raw.trim(), 0u64, 0u64)
+    }
+    let txt = if parsed.text.trim().is_empty() { raw.trim() } else { parsed.text.trim() }
+    (txt, std.num.min(parsed.budget, agent.DEFAULT_BUDGET), std.num.min(parsed.rounds, agent.DEFAULT_ROUNDS))
+}
+
+priv fn schedule_cmd_id(job: agent.ScheduleJob) -> str {
+    let base = if job.dedup_key.is_empty() { "sched-${job.id}-${job.next_at}" } else { "sched-${job.dedup_key}-${job.next_at}" }
+    sanitize_swarm_id(base)
+}
+
+/// Automatically wake and dispatch due persisted M13 schedules on the service main loop.
+/// Enforces `miss_policy` (`skip` vs `catch_up_once`), persisted `dedup_key` anti-duplication,
+/// and per-run budget/round caps.
+pub fn tick_schedules(mut store: Store, now: u64) -> Vec<str>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> Vec<str> {
+        let woken = Vec.new<str>()
+        let rows = db.query_params(
+            "SELECT id,sid,kind,expr,miss_policy,dedup_key,next_at,last_at,enabled,payload FROM schedules WHERE enabled=1 AND next_at>0 AND next_at<=? ORDER BY next_at ASC LIMIT 16",
+            [num(now)])?
+        for i in 0..rows.len() {
+            let job = agent.ScheduleJob {
+                id: cell(rows, i, 0)?, sid: cell(rows, i, 1)?, kind: cell(rows, i, 2)?
+                expr: cell(rows, i, 3)?, miss_policy: cell(rows, i, 4)?, dedup_key: cell(rows, i, 5)?
+                next_at: integer(rows, i, 6)?, last_at: integer(rows, i, 7)?
+                enabled: integer(rows, i, 8)? != 0, payload: cell(rows, i, 9)?
+            }
+            let interval_ms = if job.kind == "cron" { agentcore.cron_interval_ms(job.expr, job.next_at) } else { 0u64 }
+            let slot_key = if job.dedup_key.is_empty() { "${job.id}:${job.next_at}" } else { "${job.dedup_key}:${job.next_at}" }
+            let cmd_id = schedule_cmd_id(job)
+            let dedups = Vec.new<str>()
+            if job.last_at >= job.next_at { dedups.push(slot_key.clone()) }
+            else {
+                let prior = db.query_params("SELECT 1 FROM commands WHERE sid=? AND id=?", [text(job.sid), text(cmd_id)])?
+                if !prior.is_empty() { dedups.push(slot_key.clone()) }
+            }
+            let decision = agentcore.schedule_should_fire(job, now, interval_ms, dedups.view_of())
+            let next_after = if job.kind == "cron" { agentcore.next_cron_time_ms(job.expr, now) ?? 0u64 } else { 0u64 }
+            let keep_enabled = job.kind == "cron" && next_after != 0
+            if decision == "fire" || decision == "fire_catch_up" {
+                let state = load(mut db, job.sid)?
+                let (prompt_text, budget, rounds) = parse_schedule_payload(job.payload)
+                if state.view.seq != 0 && !state.view.archived && !state.view.readonly && !prompt_text.is_empty() {
+                    let op = if agent.active(state.view) { "followup" } else { "send" }
+                    let req = agent.Request {
+                        op, id: cmd_id, session: job.sid.clone(), text: prompt_text
+                        budget, rounds
+                    }
+                    let reply = submit(mut db, req, now, "", .None)?
+                    if reply.status == "ok" { woken.push(job.sid.clone()) }
+                }
+                let _ = db.exec_params("UPDATE schedules SET last_at=?,next_at=?,enabled=? WHERE id=?", [
+                    num(job.next_at), num(next_after), bsqlite.OwnedVal.bool(keep_enabled), text(job.id)
+                ])?
+            } else if decision == "missed_skip" || decision == "dedup" {
+                let _ = db.exec_params("UPDATE schedules SET next_at=?,enabled=? WHERE id=?", [
+                    num(next_after), bsqlite.OwnedVal.bool(keep_enabled), text(job.id)
+                ])?
+            }
+        }
+        move woken
+    })?
 }
 
 priv fn delete_schedule(mut db: bsqlite.Database, req: agent.Request)

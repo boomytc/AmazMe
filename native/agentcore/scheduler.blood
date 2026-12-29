@@ -43,6 +43,48 @@ pub fn cron_matches(expr: str, min: u64, hour: u64, dom: u64, month: u64, dow: u
     .Some(m && h && d && mo && dw)
 }
 
+/// Convert Unix epoch milliseconds to UTC `(min, hour, dom, month, dow)` using
+/// Howard Hinnant's civil-from-days integer algorithm.
+pub fn utc_parts(epoch_ms: u64) -> (u64, u64, u64, u64, u64) {
+    let sec = epoch_ms / 1000
+    let days = (sec / 86_400).to_i64()
+    let rem = sec % 86_400
+    let hour = rem / 3600
+    let min = (rem % 3600) / 60
+    let dow = ((days + 4) % 7).to_u64()
+    let z = days + 719_468
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097
+    let doe = (z - era * 146_097).to_u64()
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let dom = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    (min, hour, dom, month, dow)
+}
+
+/// Find the next UTC minute strictly after `after_ms` that matches a 5-field cron expression.
+/// Searches up to 366 days (527,040 minutes) to remain bounded and fast.
+pub fn next_cron_time_ms(expr: str, after_ms: u64) -> Option<u64> {
+    if cron_matches(expr, 0, 0, 1, 1, 0).is_none() { return .None }
+    let base_min = (after_ms / 60_000) + 1
+    let max_scan = 527_040u64
+    for step in 0..max_scan {
+        let candidate_ms = (base_min + step) * 60_000
+        let (min, hour, dom, month, dow) = utc_parts(candidate_ms)
+        if cron_matches(expr, min, hour, dom, month, dow) == .Some(true) {
+            return .Some(candidate_ms)
+        }
+    }
+    .None
+}
+
+/// Estimate the spacing between consecutive matches of `expr` starting from `slot_ms`.
+pub fn cron_interval_ms(expr: str, slot_ms: u64) -> u64 {
+    let .Some(next) = next_cron_time_ms(expr, slot_ms) else { return 60_000 }
+    if next > slot_ms { next - slot_ms } else { 60_000 }
+}
+
 /// Decide whether a scheduled job should fire at `now_ms`, honoring:
 /// - `enabled` flag
 /// - `dedup_key` anti-duplicate suppression within the same slot
@@ -70,6 +112,15 @@ test "scheduler parses 5-field cron, applies missed-run policies and deduplicate
     // Out-of-range calendar inputs (e.g. dom=0 or month=0) return .None instead of underflowing!
     assert cron_matches("*/5 * */2 * *", 0, 0, 0, 0, 0).is_none()
     assert cron_matches("0 0 1 1 *", 60, 0, 1, 1, 0).is_none()
+
+    // UTC calendar math verification: 1970-01-01 00:00 UTC is Thursday (dow=4)
+    let p0 = utc_parts(0)
+    assert p0.0 == 0 && p0.1 == 0 && p0.2 == 1 && p0.3 == 1 && p0.4 == 4
+    // 2024-02-29 12:30 UTC (leap day, Thursday=4): 1709209800 seconds
+    let p1 = utc_parts(1_709_209_800_000)
+    assert p1.0 == 30 && p1.1 == 12 && p1.2 == 29 && p1.3 == 2 && p1.4 == 4
+    assert next_cron_time_ms("*/5 * * * *", 0) == .Some(300_000)
+    assert cron_interval_ms("*/5 * * * *", 300_000) == 300_000
 
     let job = agent.ScheduleJob { id: "j1", kind: "cron", expr: "*/5 * * * *", miss_policy: "skip", dedup_key: "nightly", next_at: 100_000 }
     assert schedule_should_fire(job, 90_000, 300_000, []) == "wait"

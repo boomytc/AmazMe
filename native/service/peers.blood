@@ -189,7 +189,7 @@ priv fn deliver_notices(mut control: Control, mut peers: Vec<Peer>, mut notices:
     notices.clear()
 }
 
-priv fn wait_idle(listener: std.os.Fd, peers: [Peer]) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn wait_idle(listener: std.os.Fd, peers: [Peer], timeout_ms: i32 = -1i32) needs { std.os.Libc } fails { std.os.Errno } {
     let batch = std.os.poll_batch(listener.borrow().raw_fd(), std.os.POLLIN)
     let count = 1u64
     for p in peers {
@@ -197,7 +197,7 @@ priv fn wait_idle(listener: std.os.Fd, peers: [Peer]) needs { std.os.Libc } fail
         batch.items[count] = std.os.PollFd.new(p.fd.borrow(), std.os.POLLIN)
         count += 1
     }
-    let _ = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(count), -1i32) catch {
+    let _ = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(count), timeout_ms) catch {
         std.os.Errno { code } => {
             if code == std.os.EINTR { return }
             fail std.os.Errno { code }
