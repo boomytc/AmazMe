@@ -167,9 +167,18 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Intent { name: "send" }))
     } else {
-        bloodlineui.action(mut v, "model", agent.MODEL, t,
-            bloodlineui.Action { kind: .Ghost, selected: s.conversation.panel == "settings" }, chat(.Panel { name: "settings" }))
-        hint_for(mut v, "模型设置与用量", t)
+        bloodlineui.action(mut v, "model", model_pill_label(s.model_picker), t,
+            bloodlineui.Action { kind: .Ghost, selected: s.model_picker.open }, control(.ToggleModelPicker))
+        hint_for(mut v, "模型 · 思考强度选择器", t)
+        if !composing(s.note) {
+            bloodlineui.action(mut v, "ctx-ring", context_ring_label(s.context_monitor), t,
+                bloodlineui.Action { kind: .Ghost, selected: s.context_monitor.open }, control(.ToggleContextMonitor))
+            hint_for(mut v, "上下文占用与余额监测", t)
+            if !s.reply_dock.items.is_empty() {
+                bloodlineui.action(mut v, "reply-dock-btn", "快捷答复 (${s.reply_dock.items.len()})", t,
+                    bloodlineui.Action { kind: .Ghost, selected: s.reply_dock.open }, control(.ToggleReplyDock))
+            }
+        }
     }
     let in_ime = composing(s.note)
     if ordinary && !active && !in_ime && s.note.doc.len() == 0 {

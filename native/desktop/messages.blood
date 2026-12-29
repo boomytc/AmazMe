@@ -11,6 +11,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         if s.dirty || save_failed(s) { return .None }
         return .Some(p.request.clone())
     }
+    if next_control_rpc(s) is .Some(ctrl) { return .Some(ctrl) }
     if finding_text(s) && s.lookup.pending is .Some(query) { return .Some(query.clone()) }
     if showing_trail(s) && s.conversation.trail.pending {
         return .Some(agent.Request { op: "timeline", session: s.book.session.clone(), after: s.conversation.trail.after })
@@ -234,6 +235,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
         s.dirty = true
     }
     if current.folder != s.book.folder { s.book.folder = current.folder.clone(); s.dirty = true }
+    sync_controls_with_session(mut s, current)
     remember_folder(mut s, current.folder, current.root)
     if !(current.pending is .Some(call) && current_review(s, current, call)) {
         s.conversation.reviewing = ""
@@ -306,6 +308,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if finding { lookup_received(mut s, req, move reply); return }
     if req.op == "timeline" { trail_update(mut s, req, revision, move reply); return }
     if req.op == "graph" { graph_received(mut s, req, revision, move reply, now); return }
+    if is_control_rpc_op(req.op) { control_rpc_received(mut s, req, move reply); return }
     if workspace_request { inspected(mut s, req, revision, move reply); return }
     if !req.id.is_empty() { acknowledge_chat(mut s, req, reply); return }
     if req.op == "config" {

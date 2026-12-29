@@ -614,6 +614,55 @@ def restart(bindir):
                 until(lambda: pid() is None, "restarted service stopped")
 
 
+def interactive_controls(bindir):
+    """Real foreground macOS window clicks & double-Esc driving live async service RPCs (M8–M14)."""
+    with Lab(bindir) as lab:
+        assert lab.ask("agent", flow=dict(op="create", id="c-ctl", session="m8m14", folder=str(lab.folder), title="原生控件联调"))["flow"]["status"] == "ok"
+        cp = {
+            "sid": "m8m14", "turn": 1, "branch": "main",
+            "start_tree": "1" * 40, "end_tree": "2" * 40,
+            "ref_name": "refs/amazme-rewind/m8m14/1",
+            "files": [{"path": "first.txt", "status": "M", "added": 2, "removed": 1}],
+            "diff_preview": "--- a/first.txt\n+++ b/first.txt\n+updated"
+        }
+        assert lab.ask("agent", flow=dict(op="save_checkpoint", id="cp-ctl", session="m8m14", text=json.dumps(cp)))["flow"]["status"] == "ok"
+
+        ui = Workbench(lab)
+        with ui.open("--session", "m8m14"):
+            # 1. Click bottom-bar Model·Thinking selector pill -> pick GPT-5 -> verify real service set_model RPC!
+            ui.visible("DeepSeek Flash · off")
+            ui.act("press", "DeepSeek Flash · off")
+            ui.visible("模型 · 强度", "GPT-5")
+            ui.act("press", "GPT-5")
+            until(lambda: lab.ask("agent", flow=dict(op="show", session="m8m14"))["flow"]["view"]["model"] == "gpt-5",
+                  "service persisted selected model via desktop click")
+
+            # 2. Click bottom-bar Context/Quota ring -> opens breakdown panel & fetches usage_detail!
+            ui.visible("0%")
+            ui.act("press", "0%")
+            until(lambda: any("全部会话累计" in t for t in ui.labels()), "context breakdown panel opened")
+            ui.act("press", "关闭")
+
+            # 3. Double-Esc opens Rewind Timeline & loads real checkpoint from service!
+            ui.act("escape")
+            ui.act("escape")
+            until(lambda: any("回退时间线" in t for t in ui.labels()) and any("第 1 轮改动" in t for t in ui.labels()),
+                  "double-Esc opened rewind timeline with live checkpoint")
+            ui.act("escape")
+            until(lambda: all("回退时间线" not in t for t in ui.labels()), "Esc closed rewind timeline")
+
+            # 4. Open Session Details -> click Policy workspace_auto & Revoke -> verify real service policy + audit!
+            ui.act("press", "会话管理")
+            ui.visible("workspace_auto", "即时撤销")
+            ui.act("press", "workspace_auto")
+            until(lambda: json.loads(lab.ask("agent", flow=dict(op="policy", session="m8m14"))["flow"]["content"])["mode"] == "workspace_auto",
+                  "service persisted workspace_auto policy via desktop click")
+            ui.act("press", "即时撤销")
+            until(lambda: json.loads(lab.ask("agent", flow=dict(op="policy", session="m8m14"))["flow"]["content"])["revoked"] is True,
+                  "service persisted policy revocation via desktop click")
+    print("ok • foreground macOS window clicks & double-Esc drove real service RPCs (model/context/rewind/policy)")
+
+
 if __name__ == "__main__":
     main(Path(sys.argv[1]))
     workspace(Path(sys.argv[1]))
@@ -625,3 +674,4 @@ if __name__ == "__main__":
     authors(Path(sys.argv[1]))
     restart(Path(sys.argv[1]))
     draft_failure(Path(sys.argv[1]))
+    interactive_controls(Path(sys.argv[1]))

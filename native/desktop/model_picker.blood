@@ -55,28 +55,37 @@ priv fn model_pill_label(picker: ModelPickerState) -> str {
 
 priv fn model_picker_view(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.col("model-picker", ui.Box {
-        w: .Fixed(360.0), gap: 8.0, pad: ui.Insets.all(12.0)
-        style: v.style(ui.Style { radius: 10.0, bg: .Some(bloodlineui.color(t.panel)) })
+        w: .Fixed(380.0), gap: 8.0, pad: ui.Insets.all(12.0)
+        style: v.style(ui.Style { radius: 10.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
     }) { mut v =>
-        v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        let spec = active_model_spec(picker)
+        v.row("header", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             line(mut v, "title", "模型 · 强度", t.text, 14.0, true)
-            let spec = active_model_spec(picker)
             if spec.fast_eligible {
-                line(mut v, "fast-badge", if picker.fast_mode { "快速模式: 开" } else { "快速模式: 关" }, t.muted, 12.0, false)
+                bloodlineui.action(mut v, "fast-badge", if picker.fast_mode { "快速: 开" } else { "快速: 关" }, t,
+                    bloodlineui.Action { height: 26.0, selected: picker.fast_mode }, control(.ToggleFastMode))
             }
-            if picker.zdr_required {
-                line(mut v, "zdr-badge", "ZDR", t.success, 12.0, true)
+            bloodlineui.action(mut v, "zdr-badge", if picker.zdr_required { "ZDR: 开" } else { "ZDR" }, t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, selected: picker.zdr_required }, control(.ToggleZdr))
+            bloodlineui.action(mut v, "close", "关闭", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleModelPicker))
+        }
+        v.row("providers", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            for p in ["deepseek", "openai", "anthropic", "gemini", "local"] {
+                bloodlineui.action(mut v, "pf:$p", p, t,
+                    bloodlineui.Action { kind: .Ghost, height: 24.0, selected: picker.provider_filter == p },
+                    control(.FilterProvider { provider: p.clone() }))
             }
         }
-        let spec = active_model_spec(picker)
         v.row("thinking-bar", ui.Box { gap: 4.0, align: .Center }) { mut v =>
             line(mut v, "label", "思考强度", t.muted, 12.0, false)
             for lvl in spec.thinking_levels {
-                line(mut v, "lvl:$lvl", lvl, if lvl == picker.selected_thinking { t.accent } else { t.muted }, 12.0, lvl == picker.selected_thinking)
+                bloodlineui.action(mut v, "lvl:$lvl", lvl, t,
+                    bloodlineui.Action { kind: .Ghost, height: 24.0, selected: lvl == picker.selected_thinking },
+                    control(.SelectThinking { level: lvl.clone() }))
             }
         }
         let items = filtered_models(picker)
-        let shown = std.num.min(items.len(), 24)
+        let shown = std.num.min(items.len(), 12)
         v.col("results", ui.Box { gap: 4.0 }) { mut v =>
             if shown == 0 {
                 line(mut v, "empty", "无匹配模型", t.muted, 12.0, false)
@@ -84,9 +93,14 @@ priv fn model_picker_view(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloo
             for i in 0..shown {
                 let m = items[i]
                 let fav = providers.is_favorite(picker.prefs, picker.account_key, "${m.provider}:${m.id}")
-                let mark = if fav { "★ " } else { "" }
+                let active = m.id == picker.selected_model && m.provider == picker.selected_provider
                 v.row("item:${m.provider}:${m.id}", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    line(mut v, "name", "$mark${m.name}", t.text, 13.0, m.id == picker.selected_model && m.provider == picker.selected_provider)
+                    bloodlineui.action(mut v, "fav", if fav { "★" } else { "☆" }, t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, selected: fav },
+                        control(.ToggleFavorite { provider: m.provider.clone(), model_id: m.id.clone() }))
+                    bloodlineui.action(mut v, "name", m.name, t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, selected: active },
+                        control(.SelectModel { provider: m.provider.clone(), model_id: m.id.clone() }))
                     line(mut v, "prov", m.provider, t.muted, 11.0, false)
                 }
             }

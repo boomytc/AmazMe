@@ -21,13 +21,27 @@ priv fn bg_terminal_view(panel: BgTerminalPanel, mut v: ui.View<Msg>, t: bloodli
     if !panel.open && panel.jobs.is_empty() { return }
     v.col("bg-terminals", ui.Box {
         gap: 8.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
     }) { mut v =>
-        line(mut v, "title", "助手后台终端 (${panel.jobs.len()}，与手动终端隔离)", t.text, 14.0, true)
+        v.row("bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "title", "助手后台终端 (${panel.jobs.len()}，与手动终端隔离)", t.text, 14.0, true)
+            bloodlineui.action(mut v, "refresh", "刷新", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshBgJobs))
+            bloodlineui.action(mut v, "close", "关闭", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleBgPanel))
+        }
         for job in panel.jobs {
             v.col("job:${job.job_id}", ui.Box { gap: 4.0 }) { mut v =>
                 let st = if job.status == "running" { "运行中 PID ${job.pid}" } else { "已停止 (${job.exit_code})" }
                 line(mut v, "head", "${job.cmd}  ·  $st", if job.status == "running" { t.accent } else { t.muted }, 13.0, true)
+                v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    bloodlineui.action(mut v, "read", "读取日志", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                        control(.ReadBgLog { job_id: job.job_id.clone() }))
+                    if job.status == "running" {
+                        bloodlineui.action(mut v, "takeover", "接管", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                            control(.TakeoverBgJob { job_id: job.job_id.clone() }))
+                        bloodlineui.action(mut v, "stop", "停止回收", t, bloodlineui.Action { height: 26.0 },
+                            control(.StopBgJob { job_id: job.job_id.clone() }))
+                    }
+                }
                 if !job.log_tail.is_empty() {
                     line(mut v, "tail", short(job.log_tail, 160), t.muted, 11.0, false)
                 }

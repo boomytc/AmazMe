@@ -306,6 +306,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                 if s.book.chat {
                     if completing(s) && s.conversation.view.is_none() { v.spacer("above-slash", .Fill, .Fill) }
                     else { conversation(s, mut v, t) }
+                    if !in_settings(s) && !inspecting(s) && !completing(s) { workbench_popovers(s, mut v, t) }
                     if completing(s) { slash_menu(s, mut v, t) }
                 }
                 else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
@@ -334,6 +335,9 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 'g' }, shifted, browse(.Open { tab: "git_status" }))
             v.key(.Char { ch: 'k' }, shifted, browse(.Open { tab: "resources" }))
             if inspecting(s) { v.key(.Escape, ui.Mods {}, browse(.Back)) }
+            else if !completing(s) && !composing(s.note) && !finding_text(s) {
+                v.key(.Escape, ui.Mods {}, control(.RewindEscape))
+            }
         }
         v.key(.Char { ch: 'a' }, ui.Mods { cmd: true, shift: true }, navigation(.QuickReview))
         v.key(.Char { ch: 'f' }, cmd, chat(.Search))

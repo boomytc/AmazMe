@@ -44,10 +44,20 @@ priv fn gateway_panel_view(gw: GatewayPanelState, mut v: ui.View<Msg>, t: bloodl
     if !gw.open { return }
     v.col("gateway-panel", ui.Box {
         gap: 6.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
     }) { mut v =>
         let state_lbl = if gw.enabled { "已开启 (仅监听 127.0.0.1:${gw.port})" } else { "默认关闭 · 零监听端口" }
         line(mut v, "title", "轻量 Web 漫游网关 · $state_lbl", t.text, 14.0, true)
+        v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            bloodlineui.action(mut v, "toggle", if gw.enabled { "关闭网关" } else { "开启本地网关 (127.0.0.1)" }, t,
+                bloodlineui.Action { height: 26.0, selected: gw.enabled }, control(.ToggleGatewayEnabled))
+            if gw.enabled {
+                bloodlineui.action(mut v, "pair-ro", "签发只读配对码", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                    control(.IssueGatewayPairCode { scope: "readonly" }))
+                bloodlineui.action(mut v, "pair-rw", "签发可审批配对码", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                    control(.IssueGatewayPairCode { scope: "approve_and_send" }))
+            }
+        }
         if !gw.tailscale_cmd.is_empty() {
             line(mut v, "ts-guide", "Tailscale Serve 推荐命令：${gw.tailscale_cmd}", t.muted, 12.0, false)
         }
@@ -56,7 +66,13 @@ priv fn gateway_panel_view(gw: GatewayPanelState, mut v: ui.View<Msg>, t: bloodl
         }
         for d in gw.devices {
             let st = if d.revoked { "已吊销" } else { d.scope.clone() }
-            line(mut v, "dev:${d.device_id}", "${d.name} (${d.device_id}) · $st", if d.revoked { t.muted } else { t.text }, 12.0, false)
+            v.row("dev:${d.device_id}", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                line(mut v, "info", "${d.name} (${d.device_id}) · $st", if d.revoked { t.muted } else { t.text }, 12.0, false)
+                if !d.revoked {
+                    bloodlineui.action(mut v, "revoke", "即时吊销", t, bloodlineui.Action { kind: .Ghost, height: 24.0 },
+                        control(.RevokeGatewayDevice { device_id: d.device_id.clone() }))
+                }
+            }
         }
     }
 }

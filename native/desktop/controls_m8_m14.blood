@@ -1,0 +1,704 @@
+namespace desktop
+
+priv enum ControlAction {
+    // M8 Model · Thinking Popover & Context/Quota Monitor
+    ToggleModelPicker
+    SelectModel { provider: str, model_id: str }
+    SelectThinking { level: str }
+    ToggleFastMode
+    ToggleZdr
+    ToggleFavorite { provider: str, model_id: str }
+    FilterProvider { provider: str }
+    ToggleContextMonitor
+    RefreshContext
+    CompactContext
+    // M9 Quick Reply Dock & Policy / Autonomy Switcher
+    ToggleReplyDock
+    DockSelectOption { index: u64 }
+    DockOpenForm
+    DockClose
+    SetPolicyMode { mode: str }
+    RevokePolicy
+    RefreshPolicy
+    // M10 Double-Esc Rewind Timeline & Per-Turn Undo Cards
+    RewindEscape
+    ToggleRewindPanel
+    SetRewindMode { mode: str }
+    ToggleRewindDiff { turn: u64 }
+    ExecuteRewind { turn: u64 }
+    // M11 Runner Background Terminal Observer / Stop Panel
+    ToggleBgPanel
+    RefreshBgJobs
+    ReadBgLog { job_id: str }
+    TakeoverBgJob { job_id: str }
+    StopBgJob { job_id: str }
+    // M12 Swarm Board & Multi-File Integration Controls
+    ToggleSwarmPanel
+    RefreshSwarm
+    CancelSwarm { swarm_id: str }
+    OpenSwarmIntegrate
+    // M13 Automation / Scheduler / Theme Studio / Declarative View / Extensions
+    RefreshSchedules
+    AddDefaultSchedule
+    DeleteSchedule { id: str }
+    SetAutomationShield { shield: str }
+    ToggleThemeStudio
+    SelectThemeAxis { palette: str, shape: str, font: str }
+    RestoreNativeTheme
+    SelectDeclarativeKind { kind: str }
+    ToggleExtManager
+    FilterExtSource { source: str }
+    ToggleExtErrors
+    // M14 Gateway Pairing / Device Management Controls
+    ToggleGatewayPanel
+    ToggleGatewayEnabled
+    IssueGatewayPairCode { scope: str }
+    RevokeGatewayDevice { device_id: str }
+}
+
+priv struct ControlState {
+    policy_grant: policy.PolicyGrant = policy.PolicyGrant { mode: "ask_each" }
+    policy_audits: Vec<policy.AuditRecord> = []
+    schedules: Vec<agent.ScheduleJob> = []
+    automation: agent.AutomationRecord = agent.AutomationRecord {}
+    swarms: Vec<agent.SwarmRun> = []
+    pending_rpc: Vec<agent.Request> = []
+    rpc_seq: u64 = 0
+    status_line: str = ""
+}
+
+priv fn control(move action: ControlAction) -> Msg {
+    .Control { action: move action }
+}
+
+priv fn next_control_id(mut s: State, tag: str) -> str {
+    s.controls.rpc_seq += 1
+    "ctl-$tag-${s.controls.rpc_seq}"
+}
+
+priv fn enqueue_control_rpc(mut s: State, move req: agent.Request) {
+    if s.controls.pending_rpc.len() >= 16 { return }
+    if !agent.mutates(req.op) {
+        for existing in s.controls.pending_rpc {
+            if existing.op == req.op && existing.session == req.session && existing.call == req.call {
+                return
+            }
+        }
+    }
+    s.controls.pending_rpc.push(move req)
+}
+
+priv fn next_control_rpc(s: State) -> Option<agent.Request> {
+    if s.controls.pending_rpc.is_empty() { return .None }
+    .Some(s.controls.pending_rpc[0].clone())
+}
+
+priv fn is_control_rpc_op(op: str) -> bool {
+    match op {
+        "set_model" | "set_prefs" | "prefs" | "usage_detail" |
+        "policy" | "policy_audit" | "set_policy" | "revoke_policy" |
+        "checkpoints" | "rewind" | "session_refs" |
+        "bg_jobs" | "bg_read" | "bg_write" | "bg_stop" |
+        "swarm_list" | "swarm_show" | "swarm_board" | "swarm_cancel" |
+        "schedules" | "schedule_save" | "schedule_delete" |
+        "automation_get" | "automation_set" => true
+        _ => false
+    }
+}
+
+priv fn decode_opt<T: std.Json>(raw: str) -> Option<T> {
+    try { .Some(std.json.decode<T>(raw)?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn pop_matching_rpc(mut s: State, req: agent.Request) {
+    if !s.controls.pending_rpc.is_empty() && s.controls.pending_rpc[0] == req {
+        let _ = s.controls.pending_rpc.remove(0) ?? agent.Request {}
+        return
+    }
+    for i in 0..s.controls.pending_rpc.len() {
+        if s.controls.pending_rpc[i] == req {
+            let _ = s.controls.pending_rpc.remove(i) ?? agent.Request {}
+            return
+        }
+    }
+}
+
+@derive(std.Json)
+priv struct BgReadPayload {
+    ok: bool = false
+    job_id: str = ""
+    text: str = ""
+    running: bool = false
+    exit_code: i64 = -1
+}
+
+priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    pop_matching_rpc(mut s, req)
+    if reply.status != "ok" {
+        s.model_picker.switching_lock = false
+        if !reply.message.is_empty() { s.controls.status_line = reply.message.clone() }
+        return
+    }
+    match req.op {
+        "prefs" => {
+            if decode_opt<providers.ModelPrefs>(reply.content) is .Some(p) {
+                s.model_picker.prefs = move p
+            }
+        }
+        "set_model" => {
+            s.model_picker.switching_lock = false
+            s.controls.status_line = "已切换至 ${model_pill_label(s.model_picker)}"
+            s.due_view = 0
+        }
+        "set_prefs" => {
+            s.controls.status_line = "模型偏好已同步"
+        }
+        "usage_detail" => {
+            if reply.usage_detail is .Some(ud) {
+                let win = active_model_spec(s.model_picker).context_window
+                let ctx_win = if ud.context_window > 0 { ud.context_window } else if win > 0 { win } else { 128_000u64 }
+                let fill = if ctx_win > 0 { std.num.min(ud.context_tokens.saturating_mul(10_000) / ctx_win, 10_000) } else { 0 }
+                let hit_bps = if ud.session_input > 0 { std.num.min(ud.session_cache_read.saturating_mul(10_000) / ud.session_input, 10_000) } else { 0 }
+                s.context_monitor.metrics.context_tokens = ud.context_tokens
+                s.context_monitor.metrics.context_window = ctx_win
+                s.context_monitor.metrics.fill_bps = fill
+                s.context_monitor.metrics.warning = fill >= 8000
+                s.context_monitor.metrics.turn_input = ud.turn_input
+                s.context_monitor.metrics.turn_output = ud.turn_output
+                s.context_monitor.metrics.turn_cache_read = ud.turn_cache_read
+                s.context_monitor.metrics.session_input = ud.session_input
+                s.context_monitor.metrics.session_output = ud.session_output
+                s.context_monitor.metrics.session_cost_micros = ud.session_cost_micros
+                s.context_monitor.metrics.cache_hit_bps = hit_bps
+                s.context_monitor.metrics.recent_tps_tenths = ud.recent_tps_tenths.clone()
+                s.context_monitor.global_tokens = ud.global_tokens
+            }
+        }
+        "policy" | "set_policy" | "revoke_policy" => {
+            if decode_opt<policy.PolicyGrant>(reply.content) is .Some(g) {
+                s.controls.policy_grant = move g
+                if req.op == "set_policy" {
+                    s.controls.status_line = "权限模式已切换为 ${s.controls.policy_grant.mode}"
+                    if !s.book.session.is_empty() {
+                        enqueue_control_rpc(mut s, agent.Request { op: "policy_audit", session: s.book.session.clone() })
+                    }
+                } else if req.op == "revoke_policy" {
+                    s.controls.status_line = "已即时撤销当前会话授权"
+                    if !s.book.session.is_empty() {
+                        enqueue_control_rpc(mut s, agent.Request { op: "policy_audit", session: s.book.session.clone() })
+                    }
+                }
+            }
+        }
+        "policy_audit" => {
+            if decode_opt<Vec<policy.AuditRecord>>(reply.content) is .Some(items) {
+                s.controls.policy_audits = move items
+            }
+        }
+        "checkpoints" => {
+            if decode_opt<Vec<agent.Checkpoint>>(reply.content) is .Some(cps) {
+                s.rewind.checkpoints = move cps
+            }
+        }
+        "rewind" => {
+            s.controls.status_line = "已完成第 ${req.at} 轮检查点核验与备份"
+            if !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
+            }
+        }
+        "session_refs" => {
+            if decode_opt<Vec<agent.SessionRef>>(reply.content) is .Some(refs) {
+                s.rewind.session_refs = move refs
+            }
+        }
+        "bg_jobs" => {
+            if decode_opt<Vec<agent.BgJob>>(reply.content) is .Some(jobs) {
+                s.bg_terminals.jobs = move jobs
+            }
+        }
+        "bg_read" => {
+            if decode_opt<BgReadPayload>(reply.content) is .Some(p) && p.ok {
+                for j in mut s.bg_terminals.jobs {
+                    if j.job_id == p.job_id {
+                        if !p.text.is_empty() { j.log_tail = p.text.clone() }
+                        j.status = if p.running { "running" } else { "stopped" }
+                        j.exit_code = p.exit_code
+                        break
+                    }
+                }
+            }
+        }
+        "bg_stop" => {
+            s.controls.status_line = "已停止后台终端 ${req.call}"
+            if !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
+            }
+        }
+        "swarm_list" => {
+            if decode_opt<Vec<agent.SwarmRun>>(reply.content) is .Some(runs) {
+                s.controls.swarms = runs.clone()
+                if !runs.is_empty() {
+                    let top = runs[0].clone()
+                    let sw_id = top.swarm_id.clone()
+                    s.swarm_panel.run = .Some(move top)
+                    if !s.book.session.is_empty() {
+                        enqueue_control_rpc(mut s, agent.Request { op: "swarm_board", session: s.book.session.clone(), call: move sw_id })
+                    }
+                }
+            }
+        }
+        "swarm_show" | "swarm_cancel" => {
+            if decode_opt<agent.SwarmRun>(reply.content) is .Some(run) {
+                s.swarm_panel.run = .Some(move run)
+                if req.op == "swarm_cancel" { s.controls.status_line = "已级联取消协作组 ${req.call}" }
+            }
+        }
+        "swarm_board" => {
+            if decode_opt<Vec<agent.SwarmPost>>(reply.content) is .Some(posts) {
+                s.swarm_panel.posts = move posts
+            }
+        }
+        "schedules" => {
+            if decode_opt<Vec<agent.ScheduleJob>>(reply.content) is .Some(jobs) {
+                s.controls.schedules = move jobs
+            }
+        }
+        "schedule_save" | "schedule_delete" => {
+            s.controls.status_line = if req.op == "schedule_save" { "已保存定时调度任务" } else { "已删除定时任务 ${req.call}" }
+            if !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "schedules", session: s.book.session.clone() })
+            }
+        }
+        "automation_get" | "automation_set" => {
+            if decode_opt<agent.AutomationRecord>(reply.content) is .Some(rec) {
+                s.controls.automation = move rec
+                if req.op == "automation_set" {
+                    s.controls.status_line = "自动化护盾已切换为 ${s.controls.automation.shield}"
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Synchronize M8–M14 interactive control state from the latest active session snapshot.
+priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
+    if !s.model_picker.open && !s.model_picker.switching_lock {
+        if !c.provider.is_empty() { s.model_picker.selected_provider = c.provider.clone() }
+        if !c.model.is_empty() { s.model_picker.selected_model = c.model.clone() }
+        if !c.thinking.is_empty() { s.model_picker.selected_thinking = c.thinking.clone() }
+        s.model_picker.fast_mode = c.fast_mode
+    }
+    let items = Vec.new<DockItem>()
+    if c.phase == "question" && c.question is .Some(q) {
+        items.push(DockItem {
+            id: q.call.clone(), session: c.id.clone(), kind: "question"
+            prompt: q.text.clone(), options: q.options.clone()
+        })
+    }
+    if c.phase == "approval" && c.pending is .Some(p) {
+        items.push(DockItem {
+            id: p.id.clone(), session: c.id.clone(), kind: "approval"
+            prompt: "待审批操作：${p.name}", options: ["打开审批表单"], seal: p.seal.clone()
+        })
+    }
+    sync_reply_dock(mut s.reply_dock, c.id, items.view_of())
+    s.context_monitor.metrics.session_input = c.input
+    s.context_monitor.metrics.session_output = c.output
+}
+
+priv fn queue_set_model_rpc(mut s: State) {
+    let prov = s.model_picker.selected_provider.clone()
+    let model_id = s.model_picker.selected_model.clone()
+    let think = s.model_picker.selected_thinking.clone()
+    let text_arg = if s.model_picker.fast_mode { "$think|fast" } else { think }
+    if !s.book.session.is_empty() {
+        let id = next_control_id(mut s, "model")
+        s.model_picker.switching_lock = true
+        enqueue_control_rpc(mut s, agent.Request {
+            op: "set_model", id, session: s.book.session.clone()
+            model: "$prov:$model_id", text: text_arg
+        })
+    }
+    let pref_id = next_control_id(mut s, "prefs")
+    enqueue_control_rpc(mut s, agent.Request {
+        op: "set_prefs", id: pref_id, text: std.json.encode(s.model_picker.prefs)
+    })
+}
+
+priv fn control_action(mut s: State, action: ControlAction) {
+    match action {
+        .ToggleModelPicker => {
+            s.model_picker.open = !s.model_picker.open
+            if s.model_picker.open {
+                s.context_monitor.open = false
+                s.context_monitor.quota.visible = false
+                s.rewind.open = false
+                enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
+            }
+        }
+        .SelectModel { provider, model_id } => {
+            if pick_model(mut s.model_picker, provider, model_id) {
+                queue_set_model_rpc(mut s)
+            }
+        }
+        .SelectThinking { level } => {
+            set_thinking_level(mut s.model_picker, level)
+            queue_set_model_rpc(mut s)
+        }
+        .ToggleFastMode => {
+            let spec = active_model_spec(s.model_picker)
+            if spec.fast_eligible {
+                s.model_picker.fast_mode = !s.model_picker.fast_mode
+                queue_set_model_rpc(mut s)
+            }
+        }
+        .ToggleZdr => {
+            s.model_picker.zdr_required = !s.model_picker.zdr_required
+            let pref_id = next_control_id(mut s, "zdr")
+            enqueue_control_rpc(mut s, agent.Request {
+                op: "set_prefs", id: pref_id, text: std.json.encode(s.model_picker.prefs)
+            })
+        }
+        .ToggleFavorite { provider, model_id } => {
+            let _ = providers.toggle_favorite(mut s.model_picker.prefs, s.model_picker.account_key, "$provider:$model_id")
+            let pref_id = next_control_id(mut s, "fav")
+            enqueue_control_rpc(mut s, agent.Request {
+                op: "set_prefs", id: pref_id, text: std.json.encode(s.model_picker.prefs)
+            })
+        }
+        .FilterProvider { provider } => {
+            s.model_picker.provider_filter = if s.model_picker.provider_filter == provider { "" } else { provider.clone() }
+        }
+        .ToggleContextMonitor => {
+            toggle_context_monitor(mut s.context_monitor)
+            if s.context_monitor.open {
+                s.model_picker.open = false
+                if !s.book.session.is_empty() {
+                    enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
+                }
+            }
+        }
+        .RefreshContext => {
+            if !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
+            }
+        }
+        .CompactContext => {
+            s.context_monitor.open = false
+            s.context_monitor.quota.visible = false
+            set_intent(mut s, "compact", 0)
+        }
+        .ToggleReplyDock => {
+            s.reply_dock.open = !s.reply_dock.open
+        }
+        .DockSelectOption { index } => {
+            let outcome = activate_dock_item(mut s.reply_dock, index)
+            if outcome == "answered" {
+                if s.conversation.view is .Some(c) && c.question is .Some(q) && !s.reply_dock.submitted_answer.is_empty() {
+                    let ans = s.reply_dock.submitted_answer.clone()
+                    let req = agent.Request {
+                        op: "answer", id: next_control_id(mut s, "ans"), session: c.id.clone()
+                        branch: c.branch.clone(), expected: c.run.clone(), at: q.at, text: move ans
+                    }
+                    // Submit directly via conversation.plan/outgoing without mutating composer draft!
+                    s.conversation.plan = .Some(move req)
+                    collapse_reply_dock(mut s.reply_dock)
+                }
+            } else if outcome == "form" {
+                if s.conversation.view is .Some(c) {
+                    if c.phase == "approval" && c.pending is .Some(p) {
+                        s.conversation.reviewed_run = c.run.clone()
+                        s.conversation.reviewed_call = p.id.clone()
+                        s.conversation.reviewing = p.seal.clone()
+                        s.conversation.panel = "review"
+                    } else if c.phase == "question" && c.question is .Some(q) {
+                        set_intent(mut s, "answer", q.at)
+                    }
+                }
+                collapse_reply_dock(mut s.reply_dock)
+            }
+        }
+        .DockOpenForm => {
+            if s.conversation.view is .Some(c) {
+                if c.phase == "approval" && c.pending is .Some(p) {
+                    s.conversation.reviewed_run = c.run.clone()
+                    s.conversation.reviewed_call = p.id.clone()
+                    s.conversation.reviewing = p.seal.clone()
+                    s.conversation.panel = "review"
+                } else if c.phase == "question" && c.question is .Some(q) {
+                    set_intent(mut s, "answer", q.at)
+                }
+            }
+            collapse_reply_dock(mut s.reply_dock)
+        }
+        .DockClose => collapse_reply_dock(mut s.reply_dock)
+        .SetPolicyMode { mode } => {
+            if policy.mode_rank(mode).is_none() { return }
+            let roots = Vec.new<str>()
+            if !s.book.folder.is_empty() { roots.push(s.book.folder.clone()) }
+            let grant = policy.PolicyGrant {
+                mode: mode.clone(), allowed_roots: move roots
+                isolated_worktree: mode == "isolated_auto"
+                network_allowed: s.controls.policy_grant.network_allowed
+            }
+            s.controls.policy_grant = grant.clone()
+            if !s.book.session.is_empty() {
+                let id = next_control_id(mut s, "pol")
+                enqueue_control_rpc(mut s, agent.Request {
+                    op: "set_policy", id, session: s.book.session.clone(), text: std.json.encode(grant)
+                })
+            }
+        }
+        .RevokePolicy => {
+            s.controls.policy_grant.revoked = true
+            s.controls.policy_grant.main_merge_approved = false
+            if !s.book.session.is_empty() {
+                let id = next_control_id(mut s, "rev")
+                enqueue_control_rpc(mut s, agent.Request {
+                    op: "revoke_policy", id, session: s.book.session.clone()
+                })
+            }
+        }
+        .RefreshPolicy => {
+            if !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "policy", session: s.book.session.clone() })
+                enqueue_control_rpc(mut s, agent.Request { op: "policy_audit", session: s.book.session.clone() })
+            }
+        }
+        .RewindEscape => {
+            if composing(s.note) { return }
+            if cancel_voice_on_escape(mut s.voice) { return }
+            if s.model_picker.open { s.model_picker.open = false; return }
+            if s.context_monitor.open { toggle_context_monitor(mut s.context_monitor); return }
+            let now_ms = std.perf.now_ns() / 1_000_000
+            if tap_rewind_escape(mut s.rewind, now_ms) && !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
+                enqueue_control_rpc(mut s, agent.Request { op: "session_refs", session: s.book.session.clone() })
+            }
+        }
+        .ToggleRewindPanel => {
+            s.rewind.open = !s.rewind.open
+            if s.rewind.open && !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
+                enqueue_control_rpc(mut s, agent.Request { op: "session_refs", session: s.book.session.clone() })
+            }
+        }
+        .SetRewindMode { mode } => { let _ = select_rewind_mode(mut s.rewind, mode) }
+        .ToggleRewindDiff { turn } => {
+            if s.rewind.selected_turn == turn { s.rewind.expanded_diff = !s.rewind.expanded_diff }
+            else { s.rewind.selected_turn = turn; s.rewind.expanded_diff = true }
+        }
+        .ExecuteRewind { turn } => {
+            if !s.book.session.is_empty() && turn > 0 {
+                let id = next_control_id(mut s, "rw")
+                enqueue_control_rpc(mut s, agent.Request {
+                    op: "rewind", id, session: s.book.session.clone(), at: turn
+                })
+            }
+        }
+        .ToggleBgPanel => {
+            s.bg_terminals.open = !s.bg_terminals.open
+            if s.bg_terminals.open && !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
+            }
+        }
+        .RefreshBgJobs => {
+            if !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
+            }
+        }
+        .ReadBgLog { job_id } => {
+            if !s.book.session.is_empty() && !job_id.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "bg_read", session: s.book.session.clone(), call: job_id.clone() })
+            }
+        }
+        .TakeoverBgJob { job_id } => { let _ = takeover_bg_job(mut s.bg_terminals, job_id) }
+        .StopBgJob { job_id } => {
+            if !s.book.session.is_empty() && !job_id.is_empty() {
+                let id = next_control_id(mut s, "bgstop")
+                enqueue_control_rpc(mut s, agent.Request {
+                    op: "bg_stop", id, session: s.book.session.clone(), call: job_id.clone()
+                })
+            }
+        }
+        .ToggleSwarmPanel => {
+            s.swarm_panel.expanded = !s.swarm_panel.expanded
+            if s.swarm_panel.expanded && !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "swarm_list", session: s.book.session.clone() })
+            }
+        }
+        .RefreshSwarm => {
+            if !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "swarm_list", session: s.book.session.clone() })
+            }
+        }
+        .CancelSwarm { swarm_id } => {
+            if !s.book.session.is_empty() && !swarm_id.is_empty() {
+                let id = next_control_id(mut s, "swcancel")
+                enqueue_control_rpc(mut s, agent.Request {
+                    op: "swarm_cancel", id, session: s.book.session.clone(), call: swarm_id.clone()
+                })
+            }
+        }
+        .OpenSwarmIntegrate => {
+            if !s.book.session.is_empty() { s.conversation.panel = "authors" }
+        }
+        .RefreshSchedules => {
+            if !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "schedules", session: s.book.session.clone() })
+                enqueue_control_rpc(mut s, agent.Request { op: "automation_get", session: s.book.session.clone() })
+            }
+        }
+        .AddDefaultSchedule => {
+            if !s.book.session.is_empty() {
+                let jid = next_control_id(mut s, "cron")
+                let job = agent.ScheduleJob {
+                    id: jid.clone(), sid: s.book.session.clone(), kind: "cron", expr: "0 * * * *"
+                    miss_policy: "skip", dedup_key: jid.clone(), enabled: true, payload: "定期核查当前工作区状态"
+                }
+                enqueue_control_rpc(mut s, agent.Request {
+                    op: "schedule_save", id: next_control_id(mut s, "ss"), session: s.book.session.clone()
+                    text: std.json.encode(job)
+                })
+            }
+        }
+        .DeleteSchedule { id } => {
+            if !s.book.session.is_empty() && !id.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request {
+                    op: "schedule_delete", id: next_control_id(mut s, "sd"), session: s.book.session.clone(), call: id.clone()
+                })
+            }
+        }
+        .SetAutomationShield { shield } => {
+            let rec = agent.AutomationRecord {
+                sid: s.book.session.clone(), shield: shield.clone()
+                phase: if s.controls.automation.phase.is_empty() { "before_dispatch" } else { s.controls.automation.phase.clone() }
+                last_action: "shield:$shield"
+            }
+            s.controls.automation = rec.clone()
+            if !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request {
+                    op: "automation_set", id: next_control_id(mut s, "auto"), session: s.book.session.clone()
+                    text: std.json.encode(rec)
+                })
+            }
+        }
+        .ToggleThemeStudio => s.theme_studio.open = !s.theme_studio.open
+        .SelectThemeAxis { palette, shape, font } => {
+            let _ = select_theme_axis(mut s.theme_studio, palette, shape, font)
+        }
+        .RestoreNativeTheme => restore_native_theme(mut s.theme_studio)
+        .SelectDeclarativeKind { kind } => {
+            if kind.is_empty() {
+                s.declarative = DeclarativeSpec {}
+            } else {
+                s.declarative = DeclarativeSpec {
+                    kind: kind.clone(), title: "声明式工作台视图 ($kind)"
+                    items: [
+                        ViewMetric { label: "权限审计", value: s.controls.policy_audits.len(), max_value: 64, status: "pass" }
+                        ViewMetric { label: "检查点", value: s.rewind.checkpoints.len(), max_value: 32, status: "pass" }
+                        ViewMetric { label: "定时任务", value: s.controls.schedules.len(), max_value: 16, status: "pass" }
+                    ]
+                    notes: ["纯 BloodlineUI 原生渲染，零外部脚本"]
+                }
+            }
+        }
+        .ToggleExtManager => {
+            if s.ext_manager.open {
+                let (saved_draft, saved_scroll) = close_extension_manager(mut s.ext_manager)
+                if s.note.doc.len() == 0 && !saved_draft.is_empty() { s.note = editor(saved_draft) }
+                s.conversation.scroll = saved_scroll
+            } else {
+                open_extension_manager(mut s.ext_manager, s.note.doc.to_str(), s.conversation.scroll)
+            }
+        }
+        .FilterExtSource { source } => s.ext_manager.source_filter = source.clone()
+        .ToggleExtErrors => s.ext_manager.only_errors = !s.ext_manager.only_errors
+        .ToggleGatewayPanel => s.gateway.open = !s.gateway.open
+        .ToggleGatewayEnabled => {
+            if s.gateway.enabled { toggle_gateway(mut s.gateway, 0) }
+            else { toggle_gateway(mut s.gateway, 18443) }
+        }
+        .IssueGatewayPairCode { scope } => {
+            if s.gateway.enabled {
+                let seq = s.controls.rpc_seq + 1
+                s.controls.rpc_seq = seq
+                let tag = if scope == "approve_and_send" { "RW" } else { "RO" }
+                s.gateway.active_code = "AM-$tag-${1000 + seq}"
+                s.controls.status_line = "已签发 120 秒一次性配对码 ($scope)"
+            }
+        }
+        .RevokeGatewayDevice { device_id } => {
+            if revoke_paired_device(mut s.gateway, device_id) {
+                s.controls.status_line = "已即时吊销设备 $device_id"
+            }
+        }
+    }
+}
+
+priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let g = s.controls.policy_grant
+    v.col("policy-panel", ui.Box {
+        gap: 6.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        let rev = if g.revoked { " · 已撤销" } else { "" }
+        line(mut v, "title", "自治权限策略 · 当前: ${g.mode}$rev", t.text, 14.0, true)
+        v.row("modes", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            for m in ["readonly", "ask_each", "workspace_auto", "isolated_auto"] {
+                bloodlineui.action(mut v, "mode:$m", m, t,
+                    bloodlineui.Action { height: 28.0, selected: g.mode == m && !g.revoked },
+                    control(.SetPolicyMode { mode: m.clone() }))
+            }
+            bloodlineui.action(mut v, "revoke", "即时撤销", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.RevokePolicy))
+            bloodlineui.action(mut v, "refresh", "刷新审计", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.RefreshPolicy))
+        }
+        let shown = std.num.min(s.controls.policy_audits.len(), 5)
+        for i in 0..shown {
+            let a = s.controls.policy_audits[i]
+            line(mut v, "audit:$i", "[${a.decision}] ${a.action} · ${a.reason}",
+                if a.decision == "deny" { t.warning } else { t.muted }, 11.0, false)
+        }
+    }
+}
+
+priv fn scheduler_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.col("scheduler-panel", ui.Box {
+        gap: 6.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        line(mut v, "title", "定时调度与自动化护盾 (${s.controls.schedules.len()} 项任务)", t.text, 14.0, true)
+        v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            bloodlineui.action(mut v, "add", "新增整点巡检", t, bloodlineui.Action { height: 28.0 }, control(.AddDefaultSchedule))
+            bloodlineui.action(mut v, "refresh", "刷新调度", t, bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.RefreshSchedules))
+            bloodlineui.action(mut v, "shield-each", "逐步确认", t,
+                bloodlineui.Action { height: 28.0, selected: s.controls.automation.shield != "task_auth" },
+                control(.SetAutomationShield { shield: "confirm_each" }))
+            bloodlineui.action(mut v, "shield-task", "任务级授权", t,
+                bloodlineui.Action { height: 28.0, selected: s.controls.automation.shield == "task_auth" },
+                control(.SetAutomationShield { shield: "task_auth" }))
+        }
+        for job in s.controls.schedules {
+            v.row("sched:${job.id}", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                line(mut v, "info", "[${job.kind}] ${job.expr} · ${short(job.payload, 40)}", t.text, 12.0, false)
+                bloodlineui.action(mut v, "del", "删除", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                    control(.DeleteSchedule { id: job.id.clone() }))
+            }
+        }
+    }
+}
+
+priv fn workbench_popovers(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !s.controls.status_line.is_empty() {
+        line(mut v, "control-status", s.controls.status_line, t.accent, 12.0, false)
+    }
+    if s.model_picker.open { model_picker_view(s.model_picker, mut v, t) }
+    if s.context_monitor.open { context_monitor_view(s.context_monitor, mut v, t) }
+    if s.reply_dock.open && !s.reply_dock.items.is_empty() { reply_dock_view(s.reply_dock, mut v, t) }
+    if s.rewind.open { rewind_panel_view(s.rewind, mut v, t) }
+    if s.bg_terminals.open { bg_terminal_view(s.bg_terminals, mut v, t) }
+    if s.swarm_panel.expanded && s.swarm_panel.run.is_some() { swarm_panel_view(s.swarm_panel, mut v, t) }
+}

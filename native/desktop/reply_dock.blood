@@ -68,19 +68,24 @@ priv fn reply_dock_view(dock: ReplyDockState, mut v: ui.View<Msg>, t: bloodlineu
     let cur = dock.items[idx]
     v.col("reply-dock", ui.Box {
         gap: 6.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
     }) { mut v =>
-        let tag = if cur.kind == "approval" { "待审批 (${idx + 1}/${dock.items.len()})" } else { "待答复 (${idx + 1}/${dock.items.len()})" }
-        line(mut v, "tag", tag, t.accent, 12.0, true)
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            let tag = if cur.kind == "approval" { "待审批 (${idx + 1}/${dock.items.len()})" } else { "待答复 (${idx + 1}/${dock.items.len()})" }
+            line(mut v, "tag", tag, t.accent, 12.0, true)
+            bloodlineui.action(mut v, "close", "收起", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.DockClose))
+        }
         line(mut v, "prompt", cur.prompt, t.text, 13.0, false)
         if dock_short_option(cur) {
             v.row("quick-options", ui.Box { gap: 6.0 }) { mut v =>
                 for i in 0..cur.options.len() {
-                    line(mut v, "opt:$i", cur.options[i], t.text, 12.0, false)
+                    bloodlineui.action(mut v, "opt:$i", cur.options[i], t,
+                        bloodlineui.Action { height: 28.0 }, control(.DockSelectOption { index: i }))
                 }
             }
         } else {
-            line(mut v, "form-hint", if cur.kind == "approval" { "打开原生审批表单确认" } else { "打开完整答复表单" }, t.muted, 12.0, false)
+            bloodlineui.action(mut v, "form-hint", if cur.kind == "approval" { "打开原生审批表单确认" } else { "打开完整答复表单" }, t,
+                bloodlineui.Action { kind: .Primary, height: 28.0 }, control(.DockOpenForm))
         }
     }
 }

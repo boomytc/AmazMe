@@ -47,9 +47,19 @@ priv fn extension_manager_view(mgr: ExtensionManagerState, mut v: ui.View<Msg>, 
     let shown = filter_extensions(mgr)
     v.col("ext-manager", ui.Box {
         gap: 6.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
     }) { mut v =>
         line(mut v, "title", "扩展与技能管理 (${shown.len()} / ${mgr.entries.len()})", t.text, 14.0, true)
+        v.row("filters", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+            for src in ["all", "builtin", "mcp", "skill"] {
+                bloodlineui.action(mut v, "src:$src", src, t,
+                    bloodlineui.Action { kind: .Ghost, height: 24.0, selected: mgr.source_filter == src },
+                    control(.FilterExtSource { source: src.clone() }))
+            }
+            bloodlineui.action(mut v, "only-errors", "仅看异常", t,
+                bloodlineui.Action { kind: .Ghost, height: 24.0, selected: mgr.only_errors }, control(.ToggleExtErrors))
+            bloodlineui.action(mut v, "close", "关闭", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.ToggleExtManager))
+        }
         for i in 0..shown.len() {
             let e = shown[i]
             let badge = if e.healthy { "正常" } else { "异常" }

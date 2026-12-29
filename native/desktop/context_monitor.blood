@@ -22,11 +22,14 @@ priv fn context_ring_label(mon: ContextMonitorState) -> str {
 priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let warn = mon.metrics.warning
     v.col("context-monitor", ui.Box { gap: 8.0, pad: ui.Insets.all(10.0),
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) }) }) { mut v =>
         v.row("ring-bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             line(mut v, "ring", context_ring_label(mon), if warn { t.warning } else { t.text }, 13.0, true)
             line(mut v, "ctx", "上下文 ${mon.metrics.context_tokens} / ${mon.metrics.context_window}", t.muted, 12.0, false)
             if warn { line(mut v, "warn", "≥80% 建议压缩", t.warning, 12.0, true) }
+            bloodlineui.action(mut v, "refresh", "刷新", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshContext))
+            bloodlineui.action(mut v, "compact", "压缩上下文", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.CompactContext))
+            bloodlineui.action(mut v, "close", "关闭", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleContextMonitor))
         }
         if mon.open {
             line(mut v, "turn", "本轮用量  入 ${mon.metrics.turn_input}  出 ${mon.metrics.turn_output}  命中 ${mon.metrics.turn_cache_read}", t.text, 12.0, false)

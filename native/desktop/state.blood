@@ -43,6 +43,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    Control { action: ControlAction }
     PickText { index: u64, action: PickAction }
     Draft { action: DraftAction }
     Confirm { action: ConfirmAction }
@@ -88,6 +89,7 @@ priv struct State {
     ext_manager: ExtensionManagerState = ExtensionManagerState {}
     voice: VoiceInputState = VoiceInputState {}
     gateway: GatewayPanelState = GatewayPanelState {}
+    controls: ControlState = ControlState {}
     book: Book
     conversation: Conversation = Conversation {}
     navigation: Navigation = Navigation {}
@@ -399,6 +401,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Draft { .. } | .Confirm { .. } | .Connection { .. } | .PickText { .. } => {}
         .Hint { .. } => {}
+        .Control { action } => control_action(mut s, action)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
         .EditFile { target, version } => open_buffer(mut s, target, version, mut cmds)
@@ -492,6 +495,10 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Edit { key, mods } => {
             if slash_key(mut s, key, mods, mut cmds) { return }
+            if key is .Escape && !composing(s.note) && s.book.chat && !inspecting(s) && !finding_text(s) {
+                control_action(mut s, .RewindEscape)
+                return
+            }
             if recall_prompt_key(mut s, key, mods) { return }
             s.conversation.prompt_cursor = .None
             editing(mut s, key, mods)
