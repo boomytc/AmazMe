@@ -251,11 +251,10 @@ priv fn snapshot(mut s: State, file: str) -> u8
     if w.screenshot(file) { 0 } else { 4 }
 }
 
-priv fn launch(opts: Options, file: str, pid: u32) -> u8
+priv fn launch(opts: Options, file: str) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
     let s = new_state(move book)
-    if pid != 0 { s.children.push(pid) }
     s.width = opts.width.to_f32()
     s.conversation.viewport = s.width
     s.height = opts.height.to_f32()
@@ -266,6 +265,12 @@ priv fn launch(opts: Options, file: str, pid: u32) -> u8
         if !opts.folder.is_empty() { select_folder(mut s, opts.folder) }
     }
     if !opts.snap.is_empty() { return snapshot(mut s, opts.snap) }
+    // Service startup can release an existing window's unacknowledged
+    // requests. It belongs only to the window holding a readable draft book.
+    let pid = 0u32
+    let started = boot.start_tracked(mut pid)
+    if pid != 0 { s.children.push(pid) }
+    if started.status != "ok" { service_started(mut s, started.status, started.message, std.perf.now_ns()) }
     live(mut s, file)
 }
 
@@ -276,26 +281,18 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("用法：desktop [--check] [--folder 目录绝对路径 | --session 会话号] [--snap 文件] [--dark] [--width 宽] [--height 高]")
             return 2
         }
-        let pid = 0u32
-        if opts.snap.is_empty() {
-            let started = boot.start_tracked(mut pid)
-            if started.status != "ok" {
-                std.sys.Stdio.eprintln(started.message)
-                if started.status != "offline" && started.status != "version" { return 2 }
-            }
-        }
         let .Some(root) = client.profile(opts.snap.is_empty()) else {
             std.sys.Stdio.eprintln("无法打开受保护的实例或草稿目录。")
             return 2
         }
         let dir = std.path.join(root, "desktop")
         let file = std.path.join(dir, "drafts.json")
-        if !opts.snap.is_empty() { return launch(opts, file, pid) }
+        if !opts.snap.is_empty() { return launch(opts, file) }
         let lock = std.sys.Fs.try_lock_path(std.path.join(dir, "drafts.lock")) catch { _ => {
             std.sys.Stdio.eprintln("无法取得草稿写入锁。"); return 2
         } }
         let .Some(handle) = move lock else { std.sys.Stdio.eprintln("此实例的工作台已打开。"); return 2 }
         defer handle.release()
-        launch(opts, file, pid)
+        launch(opts, file)
     }
 }

@@ -28,6 +28,7 @@ priv fn connection_action(mut s: State, action: ConnectionAction) {
         .Retry => {
             if s.restarting || s.restart_requested { return }
             s.retrying = true
+            s.startup_error = ""
             s.backoff = 0
             s.due_view = 0
             s.due_list = 0
@@ -47,6 +48,7 @@ priv fn connection_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let restart = s.restart_requested || s.restarting
     let locked = restart || s.retrying
     let caption = if restart { "正在重启…" } else if s.retrying { "正在连接…" }
+        else if !s.startup_error.is_empty() { "本机服务启动失败" }
         else if s.offline { "本机服务已断开" } else { "无法连接本机服务" }
     let host = v.style(ui.Style { overlay: true, transition: .Snap })
     let panel = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
@@ -63,8 +65,9 @@ priv fn connection_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     line(mut v, "title", caption, t.text, 17.0, true)
                     v.describe_live_polite()
                 }
-                if !locked && !s.offline { body_text(mut v, "detail", short(s.connection, 200), t) }
-                else if !locked && s.save_error { body_text(mut v, "draft", "草稿未保存，请先保留当前内容。", t) }
+                if !locked && !s.startup_error.is_empty() { body_text(mut v, "detail", short(s.startup_error, 200), t) }
+                else if !locked && !s.offline { body_text(mut v, "detail", short(s.connection, 200), t) }
+                if !locked && s.save_error { body_text(mut v, "draft", "草稿未保存，请先保留当前内容。", t) }
                 else if !locked && (s.book.outgoing.is_some() || s.book.pending.is_some()) {
                     body_text(mut v, "waiting", "请求尚未确认，恢复连接后会核对原请求。", t)
                 }

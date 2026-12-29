@@ -95,6 +95,7 @@ priv struct State {
     restarting: bool = false
     notice: str = ""
     connection: str = ""
+    startup_error: str = ""
     save_error: bool = false
     dirty: bool = false
     picking: bool = false

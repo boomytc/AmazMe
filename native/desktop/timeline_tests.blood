@@ -177,3 +177,27 @@ test "a service interruption is modal once per incident, preserves input and cle
     chat_received(mut s, probe, 0, agent.Reply { status: "offline" }, 5)
     assert connection_alert(s) && s.note.doc.text() == "草稿"
 }
+
+test "launch failures remain actionable while the disconnected service is polled" {
+    for status in ["offline", "error"] {
+        let s = chat_demo()
+        let reason = "服务启动失败，检查权限。"
+        service_started(mut s, status, reason, 1)
+        assert !s.online && s.offline && connection_alert(s)
+        chat_received(mut s, agent.Request { op: "config" }, 0, agent.Reply { status: "offline" }, 4_000_000_001)
+        let scene = ui.Scene.open<Msg>(1536, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let card = ui.key("root").child("fault-host").child("fault").child("card")
+        assert scene.rect_of(card.child("detail")).is_some()
+        let ax = scene.a11y.curr.name_bytes()
+        assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str(reason)) < ax.len()
+        assert s.startup_error == reason
+        click(mut scene, mut s, card.child("actions").child("retry"))
+        assert s.startup_error.is_empty() && s.retrying
+        service_started(mut s, "ok", "", 7_000_000_000)
+        assert s.online && !connection_alert(s) && s.startup_error.is_empty()
+    }
+}

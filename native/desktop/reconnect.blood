@@ -5,6 +5,7 @@ namespace desktop
 priv fn reachability(mut s: State, status: str) {
     let lost = status == "offline" || status == "version" || (!s.book.chat && status == "error")
     if !lost || s.connection.is_empty() || s.offline != (status == "offline") { s.quiet_connection = false }
+    if !lost || status == "version" { s.startup_error = "" }
     if lost {
         s.hint = HintState {}
         s.feedback = .None
@@ -20,6 +21,7 @@ priv fn request_restart(mut s: State, queries: std.sync.Channel<Query>) -> bool 
     if queries.try_send(.Restart) is .Err(_) { return false }
     s.restart_requested = false
     s.restarting = true
+    s.startup_error = ""
     s.busy = true
     true
 }
@@ -30,10 +32,12 @@ priv fn service_started(mut s: State, status: str, message: str, now: u64) {
     s.restart_requested = false
     s.quiet_connection = false
     s.retrying = false
+    s.startup_error = ""
     s.online = status == "ok"
     if !s.online {
         s.connection = if message.is_empty() { "未能启动本地服务。" } else { message.clone() }
         s.offline = status == "offline" || status == "error"
+        if s.offline { s.startup_error = s.connection.clone() }
         s.backoff = now + 2_500_000_000
         return
     }

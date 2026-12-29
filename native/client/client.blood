@@ -106,7 +106,7 @@ pub fn startup_target() -> Option<(str, str)> needs { std.sys.Env, std.sys.Fs, s
 /// Finder and terminal launches share the same protected profile. A
 /// snapshot may inspect existing drafts but must never create a directory.
 pub fn profile(create_desktop: bool = false) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
-    let .Some(root) = wire.instance() else { return .None }
+    let .Some(root) = wire.instance(create_desktop) else { return .None }
     if !wire.desktop(root, create_desktop) { return .None }
     .Some(root.home.clone())
 }

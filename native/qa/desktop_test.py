@@ -537,6 +537,21 @@ def restart(bindir):
                 until(lambda: not subprocess.run(["/bin/ps", "-p", str(started), "-o", "pid="],
                                                 capture_output=True).stdout.strip(), "service reaped by desktop")
                 ui.visible("重启服务")
+                duplicate = subprocess.run([ui.exe], cwd=lab.root, env=lab.env, stdin=subprocess.DEVNULL,
+                                           capture_output=True, timeout=15, text=True)
+                assert duplicate.returncode == 2 and "工作台已打开" in duplicate.stderr
+                assert pid() is None, "a rejected second window must not restart an intentionally stopped service"
+                # Simulate a failed launch using only the disposable binary.
+                program = lab.bin / "service"
+                parked = lab.bin / "service-unavailable"
+                program.rename(parked)
+                try:
+                    ui.act("press", "重启服务")
+                    until(lambda: "本机服务启动失败" in ui.labels(), "failed launch shown", seconds=18)
+                    assert any(t.startswith(("无法启动本地服务", "本地服务尚未就绪")) for t in ui.labels())
+                    assert pid() is None
+                finally:
+                    parked.rename(program)
                 ui.act("press", "重启服务")
                 until(lambda: "重启服务" not in ui.labels(), "connection dialog closed after recovery")
                 assert lab.ctl("status")["status"] == "ok"

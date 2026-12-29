@@ -66,6 +66,22 @@ def exercise(bind, root):
     assert not absent.exists() and not (root / "unexpected.png").exists()
     print("profile: reserved names, traversal and read-only lookup refused before directory creation", flush=True)
 
+    damaged = marked("bad-draft")
+    desktop = damaged / "desktop"
+    desktop.mkdir(mode=0o700)
+    book = desktop / "drafts.json"
+    book.write_bytes(b'{"drafts":[')
+    book.chmod(0o600)
+    try:
+        call(custom(damaged), "desktop", code=2)
+        assert not (damaged / "endpoint.json").exists()
+        assert not (damaged / "events.sqlite").exists() and not (damaged / "conversations.sqlite").exists()
+        assert book.read_bytes() == b'{"drafts":['
+    finally:
+        if (damaged / "endpoint.json").is_file():
+            call(custom(damaged), "ctl", "shutdown")
+    print("profile: damaged draft rejected before any startup or database creation", flush=True)
+
     unknown = directory("occupied")
     (unknown / "keep").write_text("unrelated")
     reject(unknown)
