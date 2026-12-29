@@ -1,6 +1,6 @@
 # AmazMe 阶段交接
 
-更新于 2026 年 12 月 29 日。**M7 已完成离线实现与验收，准备进入 M8。** 当前产品可以在 Apple Silicon Mac 上使用。继续时先读本页，再按任务查看[演进蓝图](blueprint.md)、[验收与边界](acceptance.md)、[工作台](workbench.md)、[运行时](runtime.md)、[架构](architecture.md)和[路线图](plan.md)。[早期实验](experiments.md)里的旧版本仅供追溯。
+更新于 2026 年 12 月 29 日。**M7 已完成全部离线、前台实窗（`--window`）及压缩包解包（`bundle_test.py`）验收，准备进入 M8。** 当前产品可以在 Apple Silicon Mac 上使用。继续时先读本页，再按任务查看[演进蓝图](blueprint.md)、[验收与边界](acceptance.md)、[工作台](workbench.md)、[运行时](runtime.md)、[架构](architecture.md)和[路线图](plan.md)。[早期实验](experiments.md)里的旧版本仅供追溯。
 
 **产品方向**　AmazMe 是全栈 Blood 探索项目。以 Pi、Pi Durable 和 Pi Roam 为能力参照，优先让真实编程任务从发起一直走到可核实的交付。当前用原生实现独立演进，旧插件和协议不作为兼容目标。
 
@@ -33,17 +33,17 @@
 | --- | --- | --- |
 | Pi | 在一个新的真实工程查错，引用文件、使用技能、修改代码、运行测试、复核差异、撤销与恢复 | 更多工程类型和长任务的成功率、成本及失败分布。单一供应商无法证明不同模型之间行为一致 |
 | Pi Durable | 插话、撤回、审批、暂停、关窗、重启与中断后重新接手同一任务 | 更长时间的并发压力，以及断电、磁盘故障、异常写入和迟到回执的组合恢复 |
-| Pi Roam | 同时管理多个项目和会话，跨端定位待处理工作，分支、交接、协作、查看证据和交付 | 跨页提醒、固定会话、长时协作与全新机器部署。当前跨端指同一台 Mac 上的桌面、终端和命令行 |
+| Pi Roam | 同时管理多个项目和会话，跨端定位待处理工作，分支、交接、协作、查看证据和交付 | 跨设备轻量 Web 漫游（M14）、动态 Swarm 长时协作（M12）与全新机器部署（M15）。当前跨端指同一台 Mac 上的桌面、终端和命令行 |
 
 ## 下一轮先处理什么
 
-M7 核心能力（跨页待处理提醒、按需固定会话、轻量变更通知信号、工作台导航增强及复杂目录与组合故障加固）已完成离线验证并落库。前台独占窗口验收（`./start.sh test --offline --window`）与打包解包复测（`bundle_test.py`）因后台无独占前台桌面环境尚未在本轮执行，恢复可用前台后须补跑一次。后续按[演进蓝图](blueprint.md)推进：
+M7 全部目标（跨页待处理提醒、按需固定会话、轻量变更通知信号、工作台导航增强及复杂目录与组合故障加固）已完成离线、`--window` 一次性无中断实窗及 `bundle_test.py` 验收并落库。后续按[演进蓝图](blueprint.md)直接进入 M8：
 
 | 优先级 | 当前缺口与入口 | 完成条件 |
 | --- | --- | --- |
-| 1　M7 前台与解包补测 | [桌面测试](../../native/qa/desktop_test.py)、[跨端测试](../../native/qa/offline.py)与[压缩包测试](../../native/qa/bundle_test.py) | 在独占前台窗口环境下跑通 `./start.sh test --offline --window` 与 `/usr/bin/python3 -B native/qa/bundle_test.py native/build/AmazMe-macOS-arm64.zip`，核实真实窗口焦点、中文输入法、宽窗问答索引交互与归档停靠区 |
-| 2　M8 统一多模型层与模型管理 | 新增 `native/providers/`，演进 `vault`、`model`、`agentdb`（v8）与底栏「模型·强度」弹层 | 落地 OpenAI/Anthropic/Gemini/DeepSeek/兼容/本地协议、多模态图片预览、上下文与余额监测、自动会话命名及空框输入预测，并通过本机回环 TLS 模拟测试 |
-| 3　发布前的真实模型复验 | `deepseek-flash` 真实调用路径 | 有当次费用授权后，在隔离样例上重新跑官方 `deepseek-flash` 的读取、拒绝、批准、工具回传、关窗恢复和用量核对。不要把开发项目发给模型做验收 |
+| 1　M8 统一多模型层与模型管理 | 新增 `native/providers/`，演进 `vault`、`model`、`agentdb`（v8）与底栏「模型·强度」弹层 | 落地 OpenAI/Anthropic/Gemini/DeepSeek/兼容/本地协议、多模态图片预览、上下文与余额监测、自动会话命名及空框输入预测，并通过本机回环 TLS 模拟测试 |
+| 2　发布前的真实模型复验 | `deepseek-flash` 真实调用路径 | 有当次费用授权后，在隔离样例上重新跑官方 `deepseek-flash` 的读取、拒绝、批准、工具回传、关窗恢复和用量核对。不要把开发项目发给模型做验收 |
+| 3　M9 四级权限与沙盒自治 | 新增 `native/policy/`，演进 `agentdb`（v9）、Goal 三档复核、快捷答复与原生文件选择器 | 落地只读/逐次审批/工作区自治/隔离自治与子任务权限单调收窄 |
 
 ### 再往后
 
@@ -96,4 +96,4 @@ M7 核心能力（跨页待处理提醒、按需固定会话、轻量变更通�
 
 ## 可以直接用于下一轮的任务
 
-> 阅读 `docs/blood/handoff.md` 与 `docs/blood/blueprint.md`，核对本地 main 和测试基线，如具备独占前台窗口环境先补跑 M7 的 `--window` 与 `bundle_test.py` 复验；随后按蓝图启动 M8（Blood 原生统一多模型层、模型管理、上下文与额度监测、图片预览与输入预测）。保持全栈 Blood、BloodlineUI、自绘 SVG、草稿和审批保护，不修改 Pi，不调用收费模型，不推送远端。
+> 阅读 `docs/blood/handoff.md` 与 `docs/blood/blueprint.md`，核对本地 main 和测试基线，按蓝图启动 M8（Blood 原生统一多模型层、模型管理、上下文与额度监测、图片预览与输入预测）。保持全栈 Blood、BloodlineUI、自绘 SVG、草稿和审批保护，不修改 Pi，不调用收费模型，不推送远端。
