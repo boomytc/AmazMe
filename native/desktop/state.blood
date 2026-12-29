@@ -82,6 +82,7 @@ priv struct State {
     file_picker: FilePickerState = FilePickerState {}
     rewind: RewindTimelineState = RewindTimelineState {}
     bg_terminals: BgTerminalPanel = BgTerminalPanel {}
+    swarm_panel: SwarmPanelState = SwarmPanelState {}
     book: Book
     conversation: Conversation = Conversation {}
     navigation: Navigation = Navigation {}

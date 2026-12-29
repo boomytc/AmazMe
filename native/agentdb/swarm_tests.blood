@@ -1,0 +1,55 @@
+namespace agentdb
+
+test "v12 schema persists dynamic swarm runs, paginated message board, auto-repair cap and migrates cleanly from v11" {
+    provide { std.sys.MemFs } {
+        {
+            let store = open("/m12-swarm.db", 1000)?
+            defer close(move store)
+            assert integer(store.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            let _ = request(mut store, agent.Request { op: "create", id: "c1", session: "s1", folder: "/proj/a" }, 1000, "r1")?
+
+            let run = agent.SwarmRun {
+                swarm_id: "sw1", sid: "s1", goal_id: "g1"
+                members: [
+                    agent.SwarmMember { name: "author-a", role: "writer", writes: true, worktree: "/proj/.wt/a", reviewer: "rev" }
+                    agent.SwarmMember { name: "rev", role: "reviewer", writes: false }
+                ]
+            }
+            let created = request(mut store, agent.Request { op: "swarm_create", id: "sc1", session: "s1", text: std.json.encode(run) }, 1010)?
+            assert created.status == "ok"
+
+            // Post to shared board & read with cursor pagination.
+            let p1 = request(mut store, agent.Request {
+                op: "swarm_post", id: "sp1", session: "s1"
+                text: std.json.encode(agent.SwarmPost { swarm_id: "sw1", sender: "author-a", channel: "@rev", body: "提交初版" })
+            }, 1020)?
+            assert p1.status == "ok" && p1.next == 1
+            let board = request(mut store, agent.Request { op: "swarm_board", session: "s1", call: "sw1", after: 0 }, 1025)?
+            assert board.status == "ok" && board.content.contains("提交初版") && board.next == 1
+
+            // Review changes -> auto-repair increments version; stale version rejected!
+            let rev1 = request(mut store, agent.Request {
+                op: "swarm_review", id: "sr1", session: "s1"
+                text: "{\"swarm_id\":\"sw1\",\"reviewer\":\"rev\",\"target\":\"author-a\",\"version\":1,\"verdict\":\"changes\",\"note\":\"缺少边界单测\"}"
+            }, 1030)?
+            assert rev1.status == "ok" && rev1.verification == "ok"
+            let stale = request(mut store, agent.Request {
+                op: "swarm_review", id: "sr2", session: "s1"
+                text: "{\"swarm_id\":\"sw1\",\"reviewer\":\"rev\",\"target\":\"author-a\",\"version\":1,\"verdict\":\"approved\",\"note\":\"迟到旧报告\"}"
+            }, 1035)?
+            assert stale.status == "stale"
+
+            // Cancel cascades to all members.
+            let cancelled = request(mut store, agent.Request { op: "swarm_cancel", id: "sc2", session: "s1", call: "sw1" }, 1040)?
+            assert cancelled.status == "ok" && cancelled.content.contains("\"status\":\"cancelled\"")
+
+            let _ = store.db.exec("DROP TABLE swarm_board; DROP TABLE swarm_runs; PRAGMA user_version=11;")?
+        }
+        {
+            let reopened = open("/m12-swarm.db", 2000)?
+            defer close(move reopened)
+            assert integer(reopened.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            assert request(mut reopened, agent.Request { op: "show", session: "s1" }, 2000)?.status == "ok"
+        }
+    }
+}

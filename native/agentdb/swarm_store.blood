@@ -1,0 +1,156 @@
+namespace agentdb
+
+priv fn upgrade_swarm(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate(|mut tx: bsqlite.Database| {
+        let _ = tx.exec("""
+            CREATE TABLE IF NOT EXISTS swarm_runs(
+                swarm_id TEXT PRIMARY KEY NOT NULL,
+                sid TEXT NOT NULL REFERENCES sessions(sid),
+                goal_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                members TEXT NOT NULL,
+                updated INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS swarm_runs_session ON swarm_runs(sid,updated DESC);
+            CREATE TABLE IF NOT EXISTS swarm_board(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                swarm_id TEXT NOT NULL REFERENCES swarm_runs(swarm_id),
+                sender TEXT NOT NULL,
+                channel TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                task_version INTEGER NOT NULL,
+                body TEXT NOT NULL,
+                created INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS swarm_board_cursor ON swarm_board(swarm_id,id ASC);
+            PRAGMA user_version=12;
+            """)?
+    })?
+}
+
+priv fn load_swarm(mut db: bsqlite.Database, swarm_id: str) -> Option<agent.SwarmRun>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT sid,goal_id,status,members,updated FROM swarm_runs WHERE swarm_id=?",
+        [text(swarm_id)])?
+    if rows.is_empty() { return .None }
+    let raw = cell(rows, 0, 3)?
+    let members = std.json.decode<Vec<agent.SwarmMember>>(raw) catch { std.json.Bad { .. } => fail .Corrupt }
+    .Some(agent.SwarmRun {
+        swarm_id: swarm_id.clone(), sid: cell(rows, 0, 0)?, goal_id: cell(rows, 0, 1)?
+        status: cell(rows, 0, 2)?, members: move members, updated: integer(rows, 0, 4)?
+    })
+}
+
+priv fn save_swarm_row(mut db: bsqlite.Database, run: agent.SwarmRun)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT OR REPLACE INTO swarm_runs VALUES(?,?,?,?,?,?)", [
+        text(run.swarm_id), text(run.sid), text(run.goal_id), text(run.status),
+        text(std.json.encode(run.members)), num(run.updated)
+    ])?
+}
+
+priv fn swarm_create(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let run = std.json.decode<agent.SwarmRun>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    run.sid = req.session.clone()
+    run.updated = now
+    let err = agentcore.validate_swarm(run)
+    if !err.is_empty() { return agent.Reply { status: "invalid", message: err } }
+    save_swarm_row(mut db, run)?
+    agent.Reply { status: "ok", content: std.json.encode(run) }
+}
+
+priv fn swarm_post(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let post = std.json.decode<agent.SwarmPost>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if post.swarm_id.is_empty() || post.sender.is_empty() || post.body.trim().is_empty() { return refusal("invalid") }
+    let .Some(run) = load_swarm(mut db, post.swarm_id)? else { return refusal("missing") }
+    if run.sid != req.session || run.status == "cancelled" { return refusal("conflict") }
+    let cnt = integer(db.query_params("SELECT COUNT(*) FROM swarm_board WHERE swarm_id=?", [text(post.swarm_id)])?, 0, 0)?
+    if cnt >= agent.SWARM_BOARD_MAX { return agent.Reply { status: "limit", message: "共享消息板已达 120 条上限。" } }
+    let chan = if post.channel.is_empty() { "@all" } else { post.channel.clone() }
+    let kind = if post.kind.is_empty() { "note" } else { post.kind.clone() }
+    let _ = db.exec_params("INSERT INTO swarm_board(swarm_id,sender,channel,kind,task_version,body,created) VALUES(?,?,?,?,?,?,?)", [
+        text(post.swarm_id), text(post.sender), text(chan), text(kind), num(post.task_version), text(post.body), num(now)
+    ])?
+    let latest = integer(db.query_params("SELECT MAX(id) FROM swarm_board WHERE swarm_id=?", [text(post.swarm_id)])?, 0, 0)?
+    agent.Reply { status: "ok", next: latest, content: post.swarm_id }
+}
+
+@derive(std.Json)
+priv struct SwarmReviewInput {
+    swarm_id: str = ""
+    reviewer: str = ""
+    target: str = ""
+    version: u64 = 1
+    verdict: str = ""
+    note: str = ""
+}
+
+priv fn swarm_review(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let rev = std.json.decode<SwarmReviewInput>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    let .Some(run) = load_swarm(mut db, rev.swarm_id)? else { return refusal("missing") }
+    if run.sid != req.session { return refusal("denied") }
+    let outcome = agentcore.apply_swarm_review(mut run, rev.reviewer, rev.target, rev.version, rev.verdict, now)
+    if outcome != "ok" && outcome != "paused_repair_cap" {
+        return agent.Reply { status: outcome, message: "复核回执被拒绝（状态或版本不匹配）。" }
+    }
+    save_swarm_row(mut db, run)?
+    let _ = db.exec_params("INSERT INTO swarm_board(swarm_id,sender,channel,kind,task_version,body,created) VALUES(?,?,?,?,?,?,?)", [
+        text(rev.swarm_id), text(rev.reviewer), text("@${rev.target}"), text(rev.verdict), num(rev.version), text(rev.note), num(now)
+    ])?
+    agent.Reply { status: "ok", verification: outcome, content: std.json.encode(run) }
+}
+
+priv fn swarm_cancel(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let .Some(run) = load_swarm(mut db, req.call)? else { return refusal("missing") }
+    if run.sid != req.session { return refusal("denied") }
+    agentcore.cancel_swarm(mut run, now)
+    save_swarm_row(mut db, run)?
+    agent.Reply { status: "ok", content: std.json.encode(run) }
+}
+
+priv fn swarm_show(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let .Some(run) = load_swarm(mut db, req.call)? else { return refusal("missing") }
+    if run.sid != req.session { return refusal("denied") }
+    agent.Reply { status: "ok", content: std.json.encode(run) }
+}
+
+priv fn swarm_board(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let .Some(run) = load_swarm(mut db, req.call)? else { return refusal("missing") }
+    if run.sid != req.session { return refusal("denied") }
+    let rows = db.query_params("""
+        SELECT id,sender,channel,kind,task_version,body,created FROM swarm_board
+        WHERE swarm_id=? AND id>? ORDER BY id ASC LIMIT ?
+        """, [text(req.call), num(req.after), num(agent.SWARM_BOARD_PAGE + 1)])?
+    let more = rows.len() > agent.SWARM_BOARD_PAGE
+    let count = std.num.min(rows.len(), agent.SWARM_BOARD_PAGE)
+    let out = Vec.new<agent.SwarmPost>()
+    let next_cursor = req.after
+    for i in 0..count {
+        let id = integer(rows, i, 0)?
+        next_cursor = id
+        out.push(agent.SwarmPost {
+            id, swarm_id: req.call.clone(), sender: cell(rows, i, 1)?, channel: cell(rows, i, 2)?
+            kind: cell(rows, i, 3)?, task_version: integer(rows, i, 4)?, body: cell(rows, i, 5)?
+            created: integer(rows, i, 6)?
+        })
+    }
+    agent.Reply { status: "ok", content: std.json.encode(out), more, next: next_cursor }
+}

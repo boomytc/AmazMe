@@ -1,0 +1,25 @@
+namespace desktop
+
+test "swarm panel renders collapsible card, heterogeneous members, repair counts and board replay" {
+    let s = seeded_chat(agent.Session { id: "sw-s1", folder: "/demo", title: "多智能体协作", phase: "done", seq: 2 })
+    s.swarm_panel.expanded = true
+    s.swarm_panel.run = .Some(agent.SwarmRun {
+        swarm_id: "sw1", sid: "sw-s1", status: "running"
+        members: [
+            agent.SwarmMember { name: "author-1", writes: true, model_ref: "anthropic:claude-sonnet-4-5", worktree: "/demo/.wt/1", reviewer: "rev-1", status: "changes_requested", repairs: 2 }
+            agent.SwarmMember { name: "rev-1", writes: false, model_ref: "deepseek:deepseek-flash", status: "running" }
+        ]
+    })
+    s.swarm_panel.posts.push(agent.SwarmPost { id: 1, swarm_id: "sw1", sender: "rev-1", channel: "@author-1", kind: "changes", body: "请补充边界测试" })
+
+    act(mut s, chat(.Panel { name: "settings" }))
+    let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let p = ui.key("root").child("body").child("settings").child("swarm-panel")
+    assert scene.rect_of(p.child("header")).is_some()
+    assert scene.rect_of(p.child("member:author-1")).is_some()
+    assert scene.rect_of(p.child("post:1")).is_some()
+}

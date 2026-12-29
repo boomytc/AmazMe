@@ -1,0 +1,162 @@
+namespace agentcore
+
+/// Derive the runtime-enforced PolicyGrant for a Swarm member.
+/// Unlike verbal role conventions, `writes: false` is enforced as `readonly`,
+/// and `writes: true` is narrowed to `isolated_auto` inside its dedicated worktree.
+pub fn member_policy(parent: policy.PolicyGrant, member: agent.SwarmMember) -> Option<policy.PolicyGrant> {
+    if !member.writes {
+        return policy.narrow_grant(parent, policy.PolicyGrant {
+            mode: "readonly", allowed_roots: parent.allowed_roots.clone(), network_allowed: false
+        })
+    }
+    if member.worktree.is_empty() { return .None }
+    let req_mode = if parent.mode == "readonly" || parent.mode == "ask_each" { parent.mode.clone() } else { "isolated_auto" }
+    policy.narrow_grant(parent, policy.PolicyGrant {
+        mode: req_mode, allowed_roots: parent.allowed_roots.clone()
+        network_allowed: false, isolated_worktree: true
+    })
+}
+
+pub fn validate_swarm(run: agent.SwarmRun) -> str {
+    if run.swarm_id.is_empty() || !identifier(run.swarm_id) { return "无效的协作标识。" }
+    if run.members.len() < agent.SWARM_MIN_MEMBERS || run.members.len() > agent.SWARM_MAX_MEMBERS {
+        return "动态 Swarm 仅支持 2 至 8 名成员。"
+    }
+    let names = Set.new<str>()
+    for m in run.members {
+        if m.name.is_empty() || !names.insert(m.name.clone()) { return "成员名称缺失或重复。" }
+        if m.writes && m.worktree.is_empty() { return "可写成员 ${m.name} 必须绑定独立 Git worktree。" }
+        if m.writes && m.reviewer.is_empty() { return "可写成员 ${m.name} 必须绑定独立只读复核者。" }
+    }
+    // Verify each writer's reviewer exists and is readonly (writes == false).
+    for m in run.members {
+        if !m.writes { continue }
+        let ok_rev = for r in run.members {
+            if r.name == m.reviewer && !r.writes { break true }
+        } else { false }
+        if !ok_rev { return "成员 ${m.name} 的复核者 ${m.reviewer} 必须为只读成员。" }
+    }
+    ""
+}
+
+priv fn find_member(members: [agent.SwarmMember], name: str) -> Option<u64> {
+    for i in 0..members.len {
+        if members[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Propagate downstream invalidation when an upstream member's output changes.
+/// Downstream reruns bump `task_version` WITHOUT incrementing `repairs`.
+priv fn invalidate_downstream(mut run: agent.SwarmRun, source_name: str) {
+    let queue: Vec<str> = [source_name.clone()]
+    let visited = Set.new<str>()
+    let _ = visited.insert(source_name.clone())
+    while !queue.is_empty() {
+        let cur = queue.pop() catch { std.NotFound {} => break }
+        for i in 0..run.members.len() {
+            if run.members[i].depends_on.contains(cur) && visited.insert(run.members[i].name.clone()) {
+                run.members[i].status = "stale"
+                run.members[i].task_version += 1
+                queue.push(run.members[i].name.clone())
+            }
+        }
+    }
+}
+
+/// Apply a Reviewer verdict (`approved` | `changes`) for `target_member` at `reported_version`.
+/// - Rejects late/stale reports whose `reported_version != member.task_version`.
+/// - On `changes`: increments `repairs` and `task_version`, propagates downstream invalidation,
+///   and pauses the swarm when `repairs > 3` (`SWARM_MAX_REPAIRS`).
+pub fn apply_swarm_review(mut run: agent.SwarmRun, reviewer: str, target_member: str,
+    reported_version: u64, verdict: str, now_ms: u64) -> str
+{
+    if run.status == "cancelled" { return "conflict" }
+    let .Some(t_idx) = find_member(run.members.view_of(), target_member) else { return "missing" }
+    let .Some(r_idx) = find_member(run.members.view_of(), reviewer) else { return "missing" }
+    if run.members[r_idx].writes || run.members[t_idx].reviewer != reviewer { return "denied" }
+    // Reject late stale reports from superseded versions!
+    if reported_version != run.members[t_idx].task_version { return "stale" }
+    run.updated = now_ms
+    run.members[r_idx].last_active_ms = now_ms
+    if verdict == "approved" {
+        run.members[t_idx].status = "approved"
+        return "ok"
+    }
+    if verdict == "changes" {
+        run.members[t_idx].repairs += 1
+        run.members[t_idx].task_version += 1
+        invalidate_downstream(mut run, target_member)
+        if run.members[t_idx].repairs > agent.SWARM_MAX_REPAIRS {
+            run.members[t_idx].status = "paused_repair_cap"
+            run.status = "paused"
+            return "paused_repair_cap"
+        }
+        run.members[t_idx].status = "changes_requested"
+        return "ok"
+    }
+    "invalid"
+}
+
+/// Cascade parent cancellation to every active swarm member immediately.
+pub fn cancel_swarm(mut run: agent.SwarmRun, now_ms: u64) {
+    run.status = "cancelled"
+    run.updated = now_ms
+    for i in 0..run.members.len() {
+        run.members[i].status = "cancelled"
+    }
+}
+
+/// Model-free 2-minute patrol identifying idle/stalled members without spending model tokens.
+pub fn patrol_swarm(run: agent.SwarmRun, now_ms: u64) -> Vec<str> {
+    let alerts = Vec.new<str>()
+    if run.status != "running" { return move alerts }
+    for m in run.members {
+        if (m.status == "running" || m.status == "changes_requested") &&
+            m.last_active_ms > 0 && now_ms.saturating_sub(m.last_active_ms) >= agent.SWARM_PATROL_IDLE_MS {
+            alerts.push("成员 ${m.name} 已超过 2 分钟无进展，疑似失联或超时。")
+        }
+    }
+    move alerts
+}
+
+priv fn slice_has(items: [str], target: str) -> bool {
+    for x in items { if x == target { return true } }
+    false
+}
+
+/// Multi-file worktree integration planner: detects cross-author same-file conflicts
+/// and dirty main-workspace collisions before touching main workspace.
+pub fn plan_worktree_merge(run: agent.SwarmRun, dirty_main_files: [str]) -> agent.MergePlan {
+    let plan = agent.MergePlan {}
+    let owners = Map.new<str, str>()
+    for m in run.members {
+        if !m.writes { continue }
+        if m.status != "approved" {
+            return agent.MergePlan { ok: false, reason: "成员 ${m.name} 尚未通过只读复核，拒绝整合。" }
+        }
+        for f in m.modified_files {
+            if slice_has(dirty_main_files, f) {
+                plan.conflicts.push("$f (与主工作区未提交修改冲突)")
+                continue
+            }
+            if owners.lookup(f) is .Some(prev) {
+                plan.conflicts.push("$f ($prev 与 ${m.name} 同时修改)")
+            } else {
+                owners.insert(f.clone(), m.name.clone())
+                plan.files.push(f.clone())
+            }
+        }
+    }
+    if !plan.conflicts.is_empty() {
+        plan.ok = false
+        plan.reason = "检测到多文件整合冲突，已保留现场未覆盖。"
+    }
+    move plan
+}
+
+/// Refuse to clean up an unmerged dirty worktree!
+pub fn can_cleanup_worktree(member: agent.SwarmMember) -> bool {
+    if !member.writes { return true }
+    member.modified_files.is_empty() || member.merged
+}

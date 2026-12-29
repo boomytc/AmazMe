@@ -1,0 +1,28 @@
+namespace desktop
+
+priv struct SwarmPanelState {
+    expanded: bool = false
+    run: Option<agent.SwarmRun> = .None
+    posts: Vec<agent.SwarmPost> = []
+}
+
+priv fn swarm_panel_view(panel: SwarmPanelState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let .Some(run) = panel.run else { return }
+    let header = if run.status == "running" { "协作中 (${run.members.len()} 名成员)" } else { "协作记录 · ${run.status}" }
+    v.col("swarm-panel", ui.Box {
+        gap: 6.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        line(mut v, "header", header, t.text, 14.0, true)
+        if panel.expanded {
+            for m in run.members {
+                let perm = if m.writes { "独立 worktree" } else { "强制只读" }
+                let rep = if m.repairs > 0 { " · 返工 ${m.repairs}/${agent.SWARM_MAX_REPAIRS}" } else { "" }
+                line(mut v, "member:${m.name}", "${m.name} (${m.model_ref}) · $perm · ${m.status}$rep", t.text, 12.0, false)
+            }
+            for post in panel.posts {
+                line(mut v, "post:${post.id}", "[${post.channel}] ${post.sender}: ${post.body}", t.muted, 11.0, false)
+            }
+        }
+    }
+}

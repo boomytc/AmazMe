@@ -1,0 +1,59 @@
+namespace agentcore
+
+test "swarm enforces runtime readonly policy, auto-repair 3-cap, downstream invalidation, stale rejection, cancel cascade and multi-file merge conflicts" {
+    let parent_grant = policy.PolicyGrant { mode: "isolated_auto", allowed_roots: ["/repo"], isolated_worktree: true }
+    let writer_a = agent.SwarmMember {
+        name: "author-a", role: "writer", writes: true, model_ref: "anthropic:claude-sonnet-4-5"
+        worktree: "/repo/.worktrees/a", reviewer: "rev-1", status: "running", last_active_ms: 1000
+        modified_files: ["src/a.blood", "src/shared.blood"]
+    }
+    let writer_b = agent.SwarmMember {
+        name: "author-b", role: "writer", writes: true, model_ref: "openai:gpt-5"
+        worktree: "/repo/.worktrees/b", reviewer: "rev-1", depends_on: ["author-a"], status: "running", last_active_ms: 1000
+        modified_files: ["src/b.blood"]
+    }
+    let reviewer = agent.SwarmMember {
+        name: "rev-1", role: "reviewer", writes: false, model_ref: "deepseek:deepseek-flash", status: "running", last_active_ms: 1000
+    }
+
+    // Runtime-enforced readonly policy rejects write attempts by reviewer!
+    let .Some(rev_pol) = member_policy(parent_grant, reviewer) else { assert false; return }
+    assert rev_pol.mode == "readonly"
+    assert policy.evaluate(rev_pol, policy.Action { kind: "write", resolved_path: "/repo/src/a.blood", in_isolated_worktree: true }, 2000).decision == "deny"
+
+    let run = agent.SwarmRun { swarm_id: "sw1", sid: "s1", goal_id: "g1", members: [writer_a, writer_b, reviewer] }
+    assert validate_swarm(run).is_empty()
+
+    // Late stale report (wrong task_version) is rejected.
+    assert apply_swarm_review(mut run, "rev-1", "author-a", 99, "approved", 2000) == "stale"
+
+    // Repair 1, 2, 3 succeed and propagate downstream invalidation WITHOUT incrementing author-b's repairs.
+    assert apply_swarm_review(mut run, "rev-1", "author-a", 1, "changes", 2000) == "ok"
+    assert run.members[0].repairs == 1 && run.members[0].task_version == 2 && run.members[0].status == "changes_requested"
+    assert run.members[1].status == "stale" && run.members[1].task_version == 2 && run.members[1].repairs == 0
+
+    assert apply_swarm_review(mut run, "rev-1", "author-a", 2, "changes", 3000) == "ok"
+    assert apply_swarm_review(mut run, "rev-1", "author-a", 3, "changes", 4000) == "ok"
+    // 4th changes verdict exceeds 3-repair cap and pauses swarm!
+    assert apply_swarm_review(mut run, "rev-1", "author-a", 4, "changes", 5000) == "paused_repair_cap"
+    assert run.status == "paused" && run.members[0].status == "paused_repair_cap"
+
+    // 2-minute model-free patrol flags idle members.
+    run.status = "running"
+    run.members[0].status = "running"
+    assert patrol_swarm(run, 200_000).len() >= 1
+
+    // Multi-file merge conflict detection & unmerged dirty worktree cleanup guard.
+    run.members[0].status = "approved"
+    run.members[1].status = "approved"
+    assert !can_cleanup_worktree(run.members[0])
+    let clean_merge = plan_worktree_merge(run, [])
+    assert clean_merge.ok && clean_merge.files.len() == 3
+    run.members[1].modified_files.push("src/shared.blood")
+    let conflict_merge = plan_worktree_merge(run, [])
+    assert !conflict_merge.ok && conflict_merge.conflicts.len() == 1
+
+    // Parent cancel cascades to all members.
+    cancel_swarm(mut run, 300_000)
+    assert run.status == "cancelled" && run.members[0].status == "cancelled" && run.members[1].status == "cancelled" && run.members[2].status == "cancelled"
+}

@@ -1,0 +1,55 @@
+namespace agent
+
+pub const SWARM_MIN_MEMBERS: u64 = 2
+pub const SWARM_MAX_MEMBERS: u64 = 8
+pub const SWARM_MAX_REPAIRS: u64 = 3
+pub const SWARM_BOARD_MAX: u64 = 120
+pub const SWARM_BOARD_PAGE: u64 = 20
+pub const SWARM_PATROL_IDLE_MS: u64 = 120_000
+
+@derive(std.Json, Eq)
+pub struct SwarmMember {
+    pub name: str = ""
+    pub role: str = "writer"
+    pub writes: bool = false
+    pub model_ref: str = "deepseek:deepseek-flash"
+    pub worktree: str = ""
+    pub depends_on: Vec<str> = []
+    pub reviewer: str = ""
+    pub status: str = "idle"
+    pub task_version: u64 = 1
+    pub repairs: u64 = 0
+    pub last_active_ms: u64 = 0
+    pub modified_files: Vec<str> = []
+    pub merged: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct SwarmRun {
+    pub swarm_id: str = ""
+    pub sid: str = ""
+    pub goal_id: str = ""
+    pub status: str = "running"
+    pub members: Vec<SwarmMember> = []
+    pub updated: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct SwarmPost {
+    pub id: u64 = 0
+    pub swarm_id: str = ""
+    pub sender: str = ""
+    pub channel: str = "@all"
+    pub kind: str = "note"
+    pub task_version: u64 = 1
+    pub body: str = ""
+    pub created: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct MergePlan {
+    pub ok: bool = true
+    pub files: Vec<str> = []
+    pub conflicts: Vec<str> = []
+    pub reason: str = ""
+}

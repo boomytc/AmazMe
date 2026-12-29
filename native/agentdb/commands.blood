@@ -188,6 +188,28 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
             stop_bg_job(mut db, req, now)?
         })?
     }
+    if req.op == "swarm_show" { return swarm_show(mut store.db, req)? }
+    if req.op == "swarm_board" { return swarm_board(mut store.db, req)? }
+    if req.op == "swarm_create" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            swarm_create(mut db, req, now)?
+        })?
+    }
+    if req.op == "swarm_post" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            swarm_post(mut db, req, now)?
+        })?
+    }
+    if req.op == "swarm_review" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            swarm_review(mut db, req, now)?
+        })?
+    }
+    if req.op == "swarm_cancel" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            swarm_cancel(mut db, req, now)?
+        })?
+    }
     if req.op == "locate" { return locate(mut store.db, req)? }
     if req.op == "show" { return show(mut store.db, req)? }
     if req.op == "queue" {
