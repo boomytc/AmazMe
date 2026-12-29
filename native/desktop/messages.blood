@@ -128,12 +128,13 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false)
     let .Some(current) = reply.view else { return }
     if current.id != s.book.session { return }
     if s.conversation.view is .Some(previous) && previous.seq > current.seq { return }
+    let held = !watch && hold_if_evicted(mut s, reply)
     if reading_history(s) {
         if current.branch != s.book.branch || (!watch && reply.messages.is_empty()) {
             history_conflict(mut s)
             return
         }
-        s.conversation.history.unread = reply.next > s.conversation.history.at
+        s.conversation.history.unread = held || reply.next > s.conversation.history.at
         if !watch && s.offset == 0 && !s.conversation.history.unread {
             s.conversation.history = HistoryPages {}
             s.conversation.tail = true
@@ -175,9 +176,13 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false)
         s.conversation.reviewing = ""
         if s.conversation.panel == "review" { s.conversation.panel = "" }
     }
-    if watch {
+    if watch || held {
         s.conversation.branches = move reply.branches
         s.conversation.view = move reply.view
+        if held {
+            let width = s.conversation.viewport
+            rebuild_feed(mut s, width)
+        }
         sync_conversation_row(mut s)
         return
     }

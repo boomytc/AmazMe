@@ -74,6 +74,7 @@ priv struct Conversation {
     reviewed_run: str = ""
     reviewed_call: str = ""
     plan: Option<agent.Request> = .None
+    mark: Option<ReadingMark> = .None
     scroll: f32 = 0.0
     tail: bool = true
     stale: bool = false
@@ -100,6 +101,7 @@ priv fn reset_conversation(mut s: State) {
     s.conversation.preview = Document {}
     s.conversation.feed = Transcript {}
     s.conversation.tail = true
+    s.conversation.mark = .None
     s.conversation.scroll = 0.0
     s.conversation.stale = false
     s.conversation.panel = ""
@@ -307,13 +309,19 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Expand { id, part, y } => {
             s.conversation.tool_part = part.clone()
             s.conversation.tool_page = 0
+            s.conversation.mark = .None
             s.conversation.scroll = y
             s.conversation.tail = false
             s.conversation.expanded = if s.conversation.expanded == id { "" } else { id.clone() }
             let width = s.conversation.viewport
             rebuild_feed(mut s, width)
         }
-        .Scroll { y, bottom } => { s.conversation.scroll = y; s.conversation.tail = bottom }
+        .Scroll { y, bottom } => {
+            if bottom && s.conversation.history.held { latest_chat(mut s); return }
+            s.conversation.mark = .None
+            s.conversation.scroll = y
+            s.conversation.tail = bottom
+        }
         .Latest => latest_chat(mut s)
         .Budget { tokens } => { s.book.budget = tokens; s.dirty = true }
         .Rounds { turns } => { s.book.rounds = turns; s.dirty = true }

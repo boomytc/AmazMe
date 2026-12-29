@@ -75,7 +75,7 @@ priv fn cell_alignment(align: md.Align) -> ui.TextAlign {
 
 // Wrap a single logical record into independently virtualized lines. All
 // cells stay on the same baseline, even when a neighboring cell has wrapped.
-priv fn table_lines(mut feed: Transcript, fields: [CellRun], header: bool, odd: bool, mut budget: u64) -> bool {
+priv fn table_lines(mut feed: Transcript, fields: [CellRun], header: bool, odd: bool, record: u64, mut budget: u64) -> bool {
     let offsets = Vec.filled(fields.len, 0u64)
     let columns = Vec.new<u64>()
     for field in fields {
@@ -96,7 +96,7 @@ priv fn table_lines(mut feed: Transcript, fields: [CellRun], header: bool, odd: 
         }
         let kind = if header { "grid-head" } else if odd { "grid-odd" } else { "grid-even" }
         let height = if start && !more { 30.0f32 } else { 23.0f32 }
-        segment(mut feed, Segment { kind, cells: move cells, height })
+        segment(mut feed, Segment { kind, cells: move cells, height, block: feed.blocks, source_at: record })
         start = false
         if !more { return true }
     }
@@ -122,7 +122,7 @@ priv fn table_body(mut feed: Transcript, table: MarkdownGrid, width: f32) -> boo
                     CellRun { width: left, label: move tag, strong: true }
                     CellRun { width: right, label: move data, align: cell_alignment(table.align[c]) }
                 ]
-                if !table_lines(mut feed, pair.view_of(), false, r%2 == 1, mut budget) { return false }
+                if !table_lines(mut feed, pair.view_of(), false, r%2 == 1, r, mut budget) { return false }
             }
             if r+1 < rows { gap(mut feed, 4.0) }
         }
@@ -136,7 +136,7 @@ priv fn table_body(mut feed: Transcript, table: MarkdownGrid, width: f32) -> boo
                 width: widths[c], strong: r == 0
             })
         }
-        if !table_lines(mut feed, fields.view_of(), r == 0, r%2 == 0, mut budget) { return false }
+        if !table_lines(mut feed, fields.view_of(), r == 0, r%2 == 0, r, mut budget) { return false }
     }
     true
 }
@@ -148,13 +148,15 @@ priv fn table_rows(mut feed: Transcript, part: Part, table: MarkdownGrid, doc: D
         let count = table.align.len()
         "${table.values.len()/count - 1} 行 · $count 列"
     }
-    segment(mut feed, Segment { kind: "grid-title", key: doc.token.clone(), seq: i, label: move label, height: 34.0 })
+    feed.blocks += 1
+    segment(mut feed, Segment { block: feed.blocks, kind: "grid-title", key: doc.token.clone(), seq: i, label: move label, height: 34.0 })
     if (live && table.overflow) || !table_body(mut feed, table, width) {
         feed.rows.truncate(before)
         feed.heights.truncate(before)
         feed.total = y
+        feed.blocks -= 1
         let title = if live { "表格原文" } else { "表格 · 原文显示" }
-        segment(mut feed, Segment { kind: "grid-raw", key: doc.token.clone(), seq: i, label: title.clone(), height: 34.0 })
+        segment(mut feed, Segment { block: feed.blocks + 1, kind: "grid-raw", key: doc.token.clone(), seq: i, label: title.clone(), height: 34.0 })
         plain_rows(mut feed, part.body.replace("\t", "    "), width, "code")
     }
 }
@@ -168,6 +170,7 @@ priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32, actio
     let start = if part.marker.is_empty() { 0u64 } else { part.marker.len()+2 }
     let value = part.body[start..part.body.len()]
     let unit = reading_unit(value)
+    feed.blocks += 1
     let at = 0u64
     loop {
         let first = at == 0
@@ -175,8 +178,9 @@ priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32, actio
         let needed = if first && actions { MESSAGE_ACTIONS } else { 0.0f32 }
         let available = width - needed - 2.0 * MESSAGE_INSET - gutter - 10.0 - (if copy { 34.0f32 } else { 0.0f32 })
         let columns = std.f32.max(2.0, available/unit).to_u64()
+        let source_at = at
         let text = reading_line(value, columns, mut at)
-        segment(mut feed, Segment {
+        segment(mut feed, Segment { block: feed.blocks, source_at,
             kind: if part.muted { "list-quote" } else { "list" },
             label: move text, raw: if first { part.marker.clone() } else { "" },
             key: if copy { doc.token.clone() } else { "" }, seq: index, gutter, height: if copy || (first && actions) { 28.0 } else { 23.0 }

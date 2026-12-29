@@ -14,6 +14,7 @@ priv struct MessageActions {
 // height, while only the visible lines have text nodes, even when unfolded.
 priv struct Bubble {
     lines: Vec<str> = []
+    starts: Vec<u64> = []
     y: f32
     count: u64
 }
@@ -29,7 +30,10 @@ priv fn request_segment(mut feed: Transcript, m: agent.Message, width: f32, expa
     let key = "request:${m.seq}"
     let shown = if expanded == key { count } else { std.num.min(count, REQUEST_PREVIEW) }
     let bubble = Bubble { count, y: feed.total }
-    for i in 0..shown { bubble.lines.push(text.rows[i].label.clone()) }
+    for i in 0..shown {
+        bubble.lines.push(text.rows[i].label.clone())
+        bubble.starts.push(text.rows[i].source_at)
+    }
     let height = 2.0 * REQUEST_PAD + REQUEST_ROW * shown.to_f32()
     segment(mut feed, Segment { kind: "request", height, key, bubble: .Some(move bubble),
         message: .Some(MessageActions { text: m.text.clone(), seq: m.seq }) })

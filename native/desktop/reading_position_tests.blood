@@ -1,0 +1,161 @@
+namespace desktop
+
+priv fn top_of(f: Transcript, index: u64) -> f32 {
+    let y = 0.0f32
+    for i in 0..index { y += f.rows[i].height }
+    y
+}
+
+priv fn probe_reflow(mut s: State, kind: str) {
+    let index = for i in 0..s.conversation.feed.rows.len() {
+        let row = s.conversation.feed.rows[i]
+        if row.kind == kind && row.block > 1 && row.source_at >= 650 { break i }
+    } else { assert false; return }
+    let old = top_of(s.conversation.feed, index) + 5.0
+    let at = s.conversation.feed.rows[index].source_at
+    let block = s.conversation.feed.rows[index].block
+    assert block > 0
+    act(mut s, chat(.Scroll { y: old, bottom: false }))
+    for width in [600.0f32, 824.0f32, 823.0f32, 1210.0f32, 826.0f32, 1120.0f32] {
+        rebuild_feed(mut s, width)
+        let f = s.conversation.feed
+        let .Some(anchor) = s.conversation.mark else { assert false; return }
+        assert anchor.at == at && anchor.origin == 5 && anchor.block == block
+        let pick = 0u64
+        for j in 0..f.rows.len() {
+            let line = f.rows[j]
+            if line.origin == 5 && line.block == block && line.kind == kind && line.source_at <= at { pick = j }
+        }
+        assert pick > 0 && aligned(top_of(f, pick) + 5.0, s.conversation.scroll)
+        let scene = ui.Scene.open<Msg>(1536, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let list = ui.key("root").child("body").child("dialogue")
+        assert aligned(box(scene, list.child("row:$pick")).y + 5.0, box(scene, list).y)
+    }
+    assert aligned(old, s.conversation.scroll)
+    act(mut s, chat(.Latest))
+    rebuild_feed(mut s, 600.0)
+    assert s.conversation.mark.is_none() && s.conversation.tail
+}
+
+test "source coordinates survive repeated width changes including both sides of the sidebar breakpoint" {
+    let text = std.text.repeat("逐句阅读，**核对结果** 再处理 😊abcdef。", 250)
+    let prefix = std.text.repeat("说明文字。", 160)
+    let body = reading("$prefix\n\n$text")
+    probe_reflow(mut body, "body")
+    let list = reading("$prefix\n\n- $text")
+    probe_reflow(mut list, "list")
+    let code = reading("$prefix\n\n~~~text\n$text\n~~~")
+    probe_reflow(mut code, "code")
+}
+
+test "expanded requests preserve their source line and a manual scroll replaces the old mark" {
+    let s = bubble_chat(1120.0, std.text.repeat("检查路径和参数，保留这份记录。 ", 500))
+    act(mut s, chat(.Expand { id: "request:11", part: "", y: 0.0 }))
+    let old = REQUEST_PAD + 38.0 * REQUEST_ROW + 2.0
+    act(mut s, chat(.Scroll { y: old, bottom: false }))
+    let .Some(b) = s.conversation.feed.rows[0].bubble else { assert false; return }
+    let start = b.starts[38]
+    rebuild_feed(mut s, 824.0)
+    assert s.conversation.scroll > old && s.conversation.mark is .Some(m) && m.at == start
+    rebuild_feed(mut s, 1120.0)
+    assert aligned(s.conversation.scroll, old)
+    act(mut s, chat(.Scroll { y: old + REQUEST_ROW, bottom: false }))
+    rebuild_feed(mut s, 610.0)
+    assert s.conversation.mark is .Some(next) && next.at > start
+}
+
+test "preview acquires a message identity as the original run commits" {
+    let s = chat_demo()
+    s.book.session = "s"
+    let text = std.text.repeat("流式回复 内容核对 abc", 450)
+    let c = agent.Session { id: "s", folder: "/demo", phase: "generating", run: "job", seq: 10, preview: text.clone() }
+    install_chat(mut s, agent.Reply { view: .Some(c.clone()), messages: [agent.Message { seq: 7, role: "user", text: "检查" }] })
+    let f = s.conversation.feed
+    let y = top_of(f, f.first_live + 20)
+    let source = f.rows[f.first_live+20].source_at
+    act(mut s, chat(.Scroll { y, bottom: false }))
+    c.seq = 11
+    c.phase = "done"
+    c.preview = ""
+    install_chat(mut s, agent.Reply { view: .Some(move c), messages: [
+        agent.Message { seq: 7, role: "user", text: "检查" },
+        agent.Message { seq: 11, role: "assistant", run: "job", text: text.clone() }
+    ] })
+    assert s.conversation.mark is .Some(a) && a.origin == 11 && a.stream.is_empty() && a.at == source
+    rebuild_feed(mut s, 824.0)
+    assert s.conversation.scroll > y
+}
+
+test "messages that scroll out of the service page stay visible while approvals remain current" {
+    let s = reading_demo()
+    act(mut s, chat(.Scroll { y: 7.0, bottom: false }))
+    let c = agent.Session { id: "s", folder: "/demo", phase: "generating", seq: 112, run: "run" }
+    receive_page(mut s, message_page(c, 95, 16, 0))
+    assert s.conversation.messages[0].seq == 85 && s.conversation.view is .Some(v) && v.seq == 112
+    assert s.conversation.history.held && s.conversation.history.unread && s.conversation.history.at == 100
+    assert !needs_status(s, c) && s.conversation.scroll == 7.0 && chat_page_request(s).expected == "watch"
+    c.phase = "approval"
+    c.pending = .Some(agent.Call { id: "proposed", name: "write", arguments: "{}" })
+    c.seq = 113
+    receive_page(mut s, agent.Reply { status: "ok", view: .Some(c.clone()), next: 111 })
+    assert needs_status(s, c) && s.conversation.view is .Some(now) && now.pending == c.pending
+    assert s.conversation.messages[0].seq == 85 && s.conversation.scroll == 7.0
+    act(mut s, chat(.Scroll { y: 400.0, bottom: true }))
+    assert s.conversation.tail && s.conversation.stale && !reading_history(s)
+    let latest = chat_page_request(s)
+    assert latest.at == 0 && latest.after == 0 && latest.offset == 0
+    receive_page(mut s, message_page(c, 95, 16, 0))
+    assert !s.conversation.stale && s.conversation.messages[0].seq == 95
+}
+
+test "a growing checklist and a rolling history page leave a visible reply at the same height" {
+    let c = agent.Session { id: "s", folder: "/demo", seq: 9, run: "r", phase: "executing", steps_run: "r",
+        steps: [agent.Step { title: "核对", status: "in_progress" }] }
+    let s = seeded_chat(c.clone())
+    let msgs = step_history()
+    msgs.push(agent.Message { role: "assistant", run: "r", seq: 8, text: std.text.repeat("核对结果。", 600) })
+    install_chat(mut s, agent.Reply { view: .Some(c.clone()), messages: msgs.clone() })
+    let index = for j in 0..s.conversation.feed.rows.len() {
+        if s.conversation.feed.rows[j].origin == 8 && s.conversation.feed.rows[j].kind == "body" { break j }
+    } else { assert false; return }
+    let y = top_of(s.conversation.feed, index)+3.0
+    act(mut s, chat(.Scroll { y, bottom: false }))
+    c.steps.push(agent.Step { title: "检查输出", status: "pending" })
+    c.seq += 1
+    install_chat(mut s, agent.Reply { view: .Some(c.clone()), messages: msgs.clone() })
+    assert s.conversation.scroll == y + STEP_HEIGHT
+    let recent = agent.Reply { view: .Some(c.clone()), more: true, messages: [
+        msgs[3].clone(), agent.Message { seq: 10, role: "user", text: "继续" }
+    ] }
+    install_chat(mut s, move recent)
+    assert !reading_history(s) && s.conversation.mark is .Some(mark) && mark.origin == 8
+    let next = for j in 0..s.conversation.feed.rows.len() {
+        if s.conversation.feed.rows[j].origin == 8 && s.conversation.feed.rows[j].kind == "body" { break j }
+    } else { assert false; return }
+    assert s.conversation.scroll == top_of(s.conversation.feed, next) + 3.0
+}
+
+test "the same table record stays in view after columns turn into field pairs" {
+    let md = "|一|二|三|四|五|六|七|八|九|十|\n|-|-|-|-|-|-|-|-|-|-|\n"
+    for n in 1..49u64 { md.push("|$n|a|b|c|d|e|f|g|h|i|\n") }
+    let s = reading(md)
+    rebuild_feed(mut s, 1480.0)
+    let i = for j in 0..s.conversation.feed.rows.len() {
+        let row = s.conversation.feed.rows[j]
+        if row.cells.len() == 10 && row.source_at == 20 { break j }
+    } else { assert false; return }
+    let y = top_of(s.conversation.feed, i) + 2.0
+    act(mut s, chat(.Scroll { y, bottom: false }))
+    rebuild_feed(mut s, 600.0)
+    let j = for k in 0..s.conversation.feed.rows.len() {
+        let row = s.conversation.feed.rows[k]
+        if row.cells.len() == 2 && row.source_at == 20 { break k }
+    } else { assert false; return }
+    assert s.conversation.scroll == top_of(s.conversation.feed, j) + 2.0
+    rebuild_feed(mut s, 1480.0)
+    assert s.conversation.scroll == y
+}

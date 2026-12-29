@@ -6,6 +6,7 @@ priv struct HistoryPages {
     at: u64 = 0
     newer: Vec<u64> = []
     unread: bool = false
+    held: bool = false
 }
 
 priv fn reading_history(s: State) -> bool { s.conversation.history.at != 0 }
@@ -19,6 +20,7 @@ priv fn chat_page_request(s: State) -> agent.Request {
 }
 
 priv fn latest_chat(mut s: State) {
+    s.conversation.mark = .None
     s.conversation.tail = true
     if !reading_history(s) && s.offset == 0 { return }
     s.conversation.history = HistoryPages {}
@@ -52,8 +54,26 @@ priv fn turn_history(mut s: State, older: bool) {
         let page = s.conversation.history.newer.pop() catch { std.NotFound {} => return }
         s.offset = page
     }
+    s.conversation.history.held = false
+    s.conversation.mark = .None
     s.conversation.tail = false
     s.conversation.scroll = 0.0
     s.conversation.stale = true
     clear_page(mut s)
+}
+
+// If a new page would evict what the reader is looking at, keep the current
+// messages under a watch cursor. Status and approvals still come from the head.
+priv fn hold_if_evicted(mut s: State, reply: agent.Reply) -> bool {
+    if s.conversation.tail || s.conversation.stale || reading_history(s) || s.offset != 0 ||
+        !reply.more || reply.messages.is_empty() || s.conversation.messages.is_empty() { return false }
+    let .Some(current) = reply.view else { return false }
+    if current.branch != s.book.branch { return false }
+    let .Some(mark) = reading_mark(s.conversation) else { return false }
+    if mark.origin == 0 || mark.origin >= reply.messages[0].seq { return false }
+    let last = s.conversation.messages[s.conversation.messages.len()-1].seq
+    if last == 0 || last >= reply.messages[reply.messages.len()-1].seq { return false }
+    s.conversation.history = HistoryPages { at: last, unread: true, held: true }
+    s.conversation.mark = .Some(move mark)
+    true
 }

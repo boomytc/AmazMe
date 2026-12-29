@@ -3,6 +3,10 @@ namespace desktop
 /// Each row has a known height. Scrolling realizes only the visible window,
 /// while copy actions retain the original, unwrapped message or code.
 priv struct Segment {
+    // Message identity and source coordinates survive soft wrapping.
+    origin: u64 = 0
+    block: u64 = 0
+    source_at: u64 = 0
     message: Option<MessageActions> = .None
     bubble: Option<Bubble> = .None
     glyph: icons.Symbol = .Code
@@ -20,6 +24,11 @@ priv struct Segment {
 }
 
 priv struct Transcript {
+    blocks: u64 = 0
+    stream: str = ""
+    stream_after: u64 = 0
+    first_live: u64 = 0
+    after_live: u64 = 0
     rows: Vec<Segment> = []
     heights: Vec<i64> = []
     total: f32 = 0.0
@@ -89,6 +98,7 @@ priv fn prose_columns(text: str, start: u64, room: f32, marks: [InlineSpan], bas
 
 priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, actions: bool = false, marks: [InlineSpan] = []) {
     let next_mark = 0u64
+    feed.blocks += 1
     if value.is_empty() { return }
     let code = kind == "code"
     let title = kind == "heading"
@@ -120,7 +130,7 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, acti
                 else { reading_line(text, limit, mut at) }
             }
             let runs = if styled && tail.len > 0 { line_spans(tail, origin, label) } else { [] }
-            segment(mut feed, Segment { kind: kind.clone(), label: move label, runs: move runs,
+            segment(mut feed, Segment { block: feed.blocks, source_at: origin, kind: kind.clone(), label: move label, runs: move runs,
                 height: if first { 28.0 } else { height } })
             first = false
             if at >= text.len() { break }
@@ -130,7 +140,7 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, acti
 }
 
 priv fn code_rows(mut feed: Transcript, text: str, name: str, width: f32) {
-    segment(mut feed, Segment { kind: "source", label: if name.is_empty() { "代码" } else { name.clone() }, raw: text.clone(), height: 34.0 })
+    segment(mut feed, Segment { kind: "source", block: feed.blocks + 1, label: if name.is_empty() { "代码" } else { name.clone() }, raw: text.clone(), height: 34.0 })
     plain_rows(mut feed, std.text.replace(text, "\t", "    "), width, "code")
     gap(mut feed, 6.0)
 }
@@ -178,6 +188,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         format_resource(mut s.inspector.resources, width)
     }
     if viewing(s.inspector) && s.inspector.preview.width != width { layout_preview(mut s.inspector.preview, width) }
+    let mark = reading_mark(s.conversation)
     let reports = task_outputs(mut s)
     let feed = Transcript {}
     let chat = s.conversation
@@ -208,6 +219,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         if tasks && m.run == run && ((m.role == "user" && m.text.starts_with("只读任务计划\n[")) ||
             m.role == "dispatch" || (m.role == "tool" && m.call_id.starts_with("task-"))) { continue }
         let prior = feed.rows.len()
+        feed.blocks = 0
         if m.role == "tool" {
             standalone_result(mut feed, chat, m, available)
         } else {
@@ -242,7 +254,10 @@ priv fn rebuild_feed(mut s: State, width: f32) {
                 tool_call(mut feed, chat, i, p, available, mut used)
             }
         }
-        if feed.rows.len() > prior { gap(mut feed, 4.0) }
+        if feed.rows.len() > prior {
+            for j in prior..feed.rows.len() { feed.rows[j].origin = m.seq }
+            gap(mut feed, 4.0)
+        }
     }
     if rows > 0 && insert_at == chat.messages.len() { progress_segment(mut feed, rows, run) }
     if !reading_history(s) && chat.view is .Some(c) {
@@ -262,7 +277,12 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         }
         if !c.context_note.is_empty() { plain_rows(mut feed, c.context_note, available, "warning"); gap(mut feed, 6.0) }
         if !chat.preview.source.is_empty() && agent.active(c) && !agent.is_paused(c) {
+            feed.blocks = 0
+            feed.stream = c.run.clone()
+            if !chat.messages.is_empty() { feed.stream_after = chat.messages[chat.messages.len()-1].seq }
+            feed.first_live = feed.rows.len()
             append_markdown(mut feed, chat.preview, available, true)
+            feed.after_live = feed.rows.len()
         }
         if !c.detail.is_empty() && (c.phase == "failed" || c.phase == "limited" || c.phase == "unknown" || c.phase == "interrupted" || c.phase == "stopped") {
             gap(mut feed, 8.0)
@@ -271,6 +291,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
     }
     s.conversation.feed = move feed
     s.conversation.viewport = width
+    restore_mark(mut s.conversation, move mark)
 }
 
 priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32, hint: HintState = HintState {}) {
