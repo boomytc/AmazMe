@@ -1,5 +1,28 @@
 namespace desktop
 
+test "a failed directive is acknowledged without losing its draft or blocking navigation" {
+    let s = seeded_chat(agent.Session { id: "a", folder: "/demo", phase: "done" })
+    act(mut s, .Typed { value: "/skill:review 检查报告" })
+    act(mut s, .Start)
+    let .Some(q) = s.conversation.plan.clone() else { assert false; return }
+    s.conversation.plan = .None
+    submit_agent(mut s, move q, "send1", "", "")
+    let .Some(sent) = s.book.outgoing.clone() else { assert false; return }
+    let waiting = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    chat_received(mut waiting, sent.request, 0, agent.Reply { status: "offline" }, 1)
+    assert !waiting.online && blocked(waiting) && waiting.book.outgoing is .Some(p) && p.request == sent.request
+    let .Some(retry) = chat_request(waiting, 3_000_000_000) else { assert false; return }
+    assert retry == sent.request
+    chat_received(mut waiting, retry, 0, agent.Reply { status: "error", message: "项目已被移动或替换。" }, 4_000_000_000)
+    assert waiting.online && waiting.book.outgoing.is_none() && !blocked(waiting)
+    assert waiting.notice == "项目已被移动或替换。" && waiting.note.doc.text() == "/skill:review 检查报告"
+    assert !(chat_request(waiting, 9_000_000_000) is .Some(next) && next.op == "send")
+    act(mut waiting, .Visit { session: "b", folder: "/other" })
+    assert waiting.book.session == "b"
+    act(mut waiting, .Visit { session: "a", folder: "/demo" })
+    assert waiting.note.doc.text() == "/skill:review 检查报告"
+}
+
 priv fn catalog_items() -> agent.Reply {
     agent.Reply { status: "ok", entries: [
         agent.Inspection { path: "/skill:review", kind: "skill", text: "独立复核代码变更", status: "项目" },

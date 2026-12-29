@@ -62,6 +62,9 @@ def check(bindir):
         lab.folder.mkdir()
         assert ask("resources", sid, success=False)["status"] != "ok"
         assert ask("expand", sid, "/prompt:解释", success=False)["status"] != "ok"
+        refused = ask("send", sid, "/skill:review 文件", "--id", "stale", success=False)
+        assert refused["status"] == "error" and "移动" in refused["message"]
+        assert lab.ask("status")["status"] == "ok"
         assert ask("show", sid) == before
         print("ok • service, console and ctl resolve one project catalog without dispatching model work")
 

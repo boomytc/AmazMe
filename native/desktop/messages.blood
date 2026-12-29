@@ -176,8 +176,9 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     reachability(mut s, reply.status)
     let workspace_request = req.op == "inspect" || req.op == "changes" || req.op == "preview" ||
         req.op == "resources" || req.op == "expand" || delivery_op(req.op)
-    if reply.status == "offline" || reply.status == "version" ||
-        (reply.status == "error" && !finding && !workspace_request && req.op != "timeline" && req.op != "usage") {
+    // A worker refusal (including failed skill expansion) is a reply.
+    // Only transport or protocol loss leaves delivery unconfirmed.
+    if reply.status == "offline" || reply.status == "version" {
         s.online = false
         s.connection = problem(reply)
         s.backoff = now + 2_500_000_000

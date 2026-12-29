@@ -352,6 +352,36 @@ def latency(bindir):
             assert not lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
 
 
+def rejected_directive(bindir):
+    with Lab(bindir) as lab:
+        first = "stale-project"
+        lab.agent("create", str(lab.folder), "--session", first)
+        before = lab.agent("show", first)
+        ui = Workbench(lab)
+        text = "/skill:review 检查内容"
+        with ui.open("--session", first):
+            ui.act("type", text)
+            until(lambda: ui.drafts() == [text], "draft before directory move")
+        # A saved outbox entry is delivered on reopen, even if the old
+        # directory has meanwhile been replaced by an unrelated directory.
+        lab.folder.rename(lab.root / "moved")
+        lab.folder.mkdir()
+        book = json.loads(ui.book.read_text())
+        draft = next(d for d in book["drafts"] if d["note"] == text)
+        request = dict(op="send", session=first, text=text, branch="main", id="unconfirmed")
+        book["outgoing"] = dict(generation=draft["generation"], key=draft["key"], request=request)
+        ui.book.write_text(json.dumps(book))
+        with ui.open():
+            until(lambda: not json.loads(ui.book.read_text())["outgoing"], "definitive rejection")
+            ui.visible("本机已连接", "项目已被移动或替换。")
+            assert ui.drafts() == [text] and ui.note() == text
+            ui.act("press", "新会话")
+            until(lambda: json.loads(ui.book.read_text())["session"] == "", "navigation released")
+            assert ui.drafts() == [text]
+        assert lab.agent("show", first) == before and not list(lab.folder.iterdir())
+        print("ok • moved project rejected skill, released outbox and preserved unsent draft")
+
+
 def navigation(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
@@ -458,6 +488,7 @@ if __name__ == "__main__":
     main(Path(sys.argv[1]))
     workspace(Path(sys.argv[1]))
     navigation(Path(sys.argv[1]))
+    rejected_directive(Path(sys.argv[1]))
     latency(Path(sys.argv[1]))
     attachments(Path(sys.argv[1]))
     authors(Path(sys.argv[1]))
