@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 
-from offline import DISABLED, NATIVE
+from offline import DISABLED, NATIVE, build_env
 
 
 def build(temp):
@@ -42,20 +42,7 @@ def build(temp):
     main.write_text(prefix)
     shutil.copyfile(Path(__file__).with_suffix(".blood"), src / "desktop/render_load.blood")
 
-    default = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / "Library/Caches"))
-    pkgs = Path(os.environ.get("BLOOD_CACHE_DIR", default / f"AmazMe/native/blood-{version}/deps")) / "v1/pkgs"
-    local = temp / "cache/v1/pkgs"
-    local.mkdir(parents=True)
-    for digest in re.findall(r'hash: "blake3:([a-f0-9]{64})"', (src / "package.lock").read_text()):
-        shutil.copytree(pkgs / digest, local / digest, symlinks=True)
-    for f in pkgs.iterdir():
-        if re.fullmatch(r"\.(git|tag|ws)-[a-f0-9]{64}", f.name):
-            shutil.copyfile(f, local / f.name)
-    if (pkgs / "ffi-symbols").exists():
-        shutil.copytree(pkgs / "ffi-symbols", local / "ffi-symbols")
-    env = dict(PATH="/usr/bin:/bin:/Library/Developer/CommandLineTools/usr/bin", HOME=str(temp), TMPDIR=str(temp),
-               BLOOD_DB=str(temp / "db"), BLOOD_CACHE_DIR=str(temp / "cache"), BLOOD_THREADS="3", BLOOD_JOBS="3",
-               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0")
+    env = build_env(temp, version, (src / "package.lock").read_text())
     for args in (["pkg", "fetch", "--offline", "--frozen"], ["load", ".", "--frozen"],
                  ["build", "desktop.main", "--offline", "--frozen", "-o", temp / "probe"]):
         subprocess.run([blood, *args], cwd=src, env=env, stdout=sys.stderr, timeout=300, check=True)

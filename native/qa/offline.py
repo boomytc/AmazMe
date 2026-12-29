@@ -28,6 +28,28 @@ pub fn valid(_key: str) -> bool { false }
 """
 
 
+def build_env(stage, version, lock):
+    """Give private builds only the locked dependency contents, with no network fallback."""
+    default = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / "Library/Caches"))
+    packages = Path(os.environ.get("BLOOD_CACHE_DIR", default / f"AmazMe/native/blood-{version}/deps")) / "v1/pkgs"
+    cache = stage / "cache/v1/pkgs"
+    cache.mkdir(parents=True)
+    digests = set(re.findall(r'hash: "blake3:([0-9a-f]{64})"', lock))
+    if not digests or any(not (packages / digest).is_dir() for digest in digests):
+        raise RuntimeError("Locked packages not available. Run ./start.sh check to populate the cache.")
+    for digest in digests:
+        shutil.copytree(packages / digest, cache / digest, symlinks=True)
+    for f in packages.iterdir():
+        if re.fullmatch(r"\.(git|tag|ws)-[a-f0-9]{64}", f.name):
+            shutil.copyfile(f, cache / f.name)
+    if (packages / "ffi-symbols").exists():
+        shutil.copytree(packages / "ffi-symbols", cache / "ffi-symbols")
+    return dict(PATH="/usr/bin:/bin:/Library/Developer/CommandLineTools/usr/bin", HOME=str(stage),
+                TMPDIR=str(stage), BLOOD_DB=str(stage / "db"), BLOOD_CACHE_DIR=str(stage / "cache"),
+                BLOOD_JOBS="3", BLOOD_THREADS="3", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+                GIT_TERMINAL_PROMPT="0")
+
+
 def build(dest, kinds=("pause",)):
     """Compile only a private fixture. No repository or normal build output writes."""
     if not kinds or not set(kinds).issubset({"pause", "review", "plan"}):
@@ -38,8 +60,6 @@ def build(dest, kinds=("pause",)):
     source = (NATIVE / "workspace.blood").read_text()
     version = re.search(r'toolchain:\s*"([^"]+)"', source)[1]
     compiler = Path(os.environ.get("BLOOD", NATIVE.parent / ".blood/toolchains" / version / "blood")).resolve(strict=True)
-    default = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / "Library/Caches"))
-    packages = Path(os.environ.get("BLOOD_CACHE_DIR", default / f"AmazMe/native/blood-{version}/deps")) / "v1/pkgs"
     with tempfile.TemporaryDirectory(prefix="offline-build-", dir=dest.parent) as stage:
         stage = Path(stage)
         work = stage / "src"
@@ -69,19 +89,7 @@ def build(dest, kinds=("pause",)):
         (work / "workspace.blood").write_text(source)
         lock = (NATIVE / "package.lock").read_text()
         (work / "package.lock").write_text(lock)
-        cache = stage / "cache/v1/pkgs"
-        cache.mkdir(parents=True)
-        for digest in re.findall(r'hash: "blake3:([0-9a-f]{64})"', lock):
-            shutil.copytree(packages / digest, cache / digest, symlinks=True)
-        for f in packages.iterdir():
-            if re.fullmatch(r"\.(git|tag|ws)-[a-f0-9]{64}", f.name):
-                shutil.copyfile(f, cache / f.name)
-        if (packages / "ffi-symbols").exists():
-            shutil.copytree(packages / "ffi-symbols", cache / "ffi-symbols")
-        env = dict(PATH="/usr/bin:/bin:/Library/Developer/CommandLineTools/usr/bin", HOME=str(stage),
-                   TMPDIR=str(stage), BLOOD_DB=str(stage / "db"), BLOOD_CACHE_DIR=str(stage / "cache"),
-                   BLOOD_JOBS="3", BLOOD_THREADS="3", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
-                   GIT_TERMINAL_PROMPT="0")
+        env = build_env(stage, version, lock)
 
         def blood(*args):
             subprocess.run([compiler, *args], cwd=work, env=env, check=True)

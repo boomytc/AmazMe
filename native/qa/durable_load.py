@@ -1,6 +1,6 @@
 """Run synthetic agentdb work in a disposable workspace. No UI, model or service.
 
-From the checkout: python3 native/qa/durable_load.py
+Run python3 -B native/qa/durable_load.py after ./start.sh check has cached the dependencies.
 Use BLOOD to select the repository's pinned compiler. This optional benchmark
 does not set pass/fail limits on hardware-dependent latency.
 """
@@ -18,7 +18,8 @@ import sys
 import tempfile
 import threading
 
-NATIVE = Path(__file__).resolve().parents[1]
+from offline import NATIVE, build_env
+
 MIB = 1024 ** 2
 
 
@@ -28,15 +29,10 @@ def build(temp):
     blood = shutil.which(os.environ.get("BLOOD", str(pinned))) or shutil.which("blood")
     if not blood:
         raise SystemExit(f"Set BLOOD to the Blood {version} compiler")
-    for name in ("home", "tmp", "cache", "source", "data"):
+    for name in ("source", "data"):
         (temp / name).mkdir()
     source = temp / "source"
     (source / "workload").mkdir()
-    env = {
-        "HOME": str(temp / "home"), "TMPDIR": str(temp / "tmp"), "PATH": os.environ["PATH"],
-        "BLOOD_DB": str(temp / "db"), "XDG_CACHE_HOME": str(temp / "cache"),
-        "BLOOD_THREADS": "3", "BLOOD_JOBS": "3", "GIT_TERMINAL_PROMPT": "0",
-    }
     for name in ("agent", "agentcore", "agentdb"):
         shutil.copytree(NATIVE / name, source / name)
     (source / "workspace.blood").write_text(
@@ -59,7 +55,9 @@ def build(temp):
 }
 ''')
     shutil.copyfile(Path(__file__).with_suffix(".blood"), source / "workload/main.blood")
-    for args in (["pkg", "fetch"], ["load", "."], ["build", "workload.main", "--frozen", "-o", temp / "probe"]):
+    env = build_env(temp, version, (source / "package.lock").read_text())
+    for args in (["pkg", "fetch", "--offline", "--frozen"], ["load", ".", "--frozen"],
+                 ["build", "workload.main", "--offline", "--frozen", "-o", temp / "probe"]):
         subprocess.run([blood, *args], cwd=source, env=env, check=True, stdout=sys.stderr, timeout=300)
     return dict(env, AMAZME_LOAD="synthetic")
 
