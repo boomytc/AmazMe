@@ -1,7 +1,26 @@
 namespace agentdb
 
+// Comparison only. Match the directory walk's ignored components without
+// resolving ".." or changing the path kept in work, approvals and receipts.
+priv fn write_scope(folder: str) -> str {
+    let key = ""
+    for part in folder.split("/") {
+        if !part.is_empty() && part != "." { key.push("/$part") }
+    }
+    if key.is_empty() { "/" } else { agent.system_path(key) }
+}
+
 priv fn overlaps(a: str, b: str) -> bool {
-    a == b || a == "/" || b == "/" || a.starts_with("$b/") || b.starts_with("$a/")
+    let x = write_scope(a)
+    let y = write_scope(b)
+    if x == y || x == "/" || y == "/" { return true }
+    // The caller also checks directory identities. Fold ASCII only for
+    // ancestry on macOS, so distinct case-sensitive peers remain independent.
+    if std.os.target() is .MacOs {
+        x = std.text.ascii_lower_str(x)
+        y = std.text.ascii_lower_str(y)
+    }
+    x.starts_with("$y/") || y.starts_with("$x/")
 }
 
 // Serialize mutations across aliases and overlapping workspaces. A recovered

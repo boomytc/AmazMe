@@ -2,6 +2,15 @@ namespace agent
 
 pub const INSTANCE_MARKER: str = ".amazme-native-v1"
 
+/// Expand only the built-in macOS aliases. This does not validate a path,
+/// follow user links, normalize components or change their case.
+pub fn system_path(path: str) -> str {
+    if std.os.target() is .MacOs && (path == "/tmp" || path == "/var" || path.starts_with("/tmp/") || path.starts_with("/var/")) {
+        return "/private$path"
+    }
+    path.clone()
+}
+
 // Carry only the suffix needed to recognize a multi-component private
 // location. The selected root is part of that suffix, not a trust boundary.
 @derive(Copy)

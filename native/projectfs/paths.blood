@@ -1,12 +1,6 @@
 namespace projectfs
 
-// Resolve only the system aliases, without following any user path links.
-pub fn physical(path: str) -> str {
-    if std.os.target() is .MacOs && (path == "/tmp" || path == "/var" || path.starts_with("/tmp/") || path.starts_with("/var/")) {
-        return "/private$path"
-    }
-    path.clone()
-}
+pub fn physical(path: str) -> str { agent.system_path(path) }
 
 // A second instance can live anywhere, including a nested folder with an
 // ordinary name. Treat any marker (including a link) as private. Only a

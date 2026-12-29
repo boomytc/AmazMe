@@ -1,8 +1,9 @@
 namespace agentdb
 
-priv fn start_session(mut d: Store, sid: str) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let setup = agent.Request { op: "create", session: sid.clone(), id: "open", folder: "/demo", title: "项目" }
-    if request(mut d, setup, 1, "1:123")?.status != "ok" { fail .Corrupt }
+priv fn start_session(mut d: Store, sid: str, folder: str = "/demo", root: str = "1:123")
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let setup = agent.Request { op: "create", session: sid.clone(), id: "open", folder: folder.clone(), title: "项目" }
+    if request(mut d, setup, 1, root)?.status != "ok" { fail .Corrupt }
 }
 
 priv fn send(mut d: Store, sid: str, id: str, prompt: str) -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {

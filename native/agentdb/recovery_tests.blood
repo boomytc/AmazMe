@@ -4,8 +4,9 @@ priv fn fixture_new() -> agent.Snapshot {
     agent.Snapshot { path: "report.md", previous: "new", after: "saved" }
 }
 
-priv fn prepare_write(mut d: Store, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
-    start_session(mut d, id)?
+priv fn prepare_write(mut d: Store, id: str, folder: str = "/demo", root: str = "1:123")
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    start_session(mut d, id, folder, root)?
     let _ = send(mut d, id, "r", "write")?
     let w = take(mut d, "model")?
     let _ = complete(mut d, w, tool_request("write", "w1"), 5)?
@@ -90,6 +91,66 @@ test "lost writer quarantines an overlapping workspace until explicit reconcilia
         assert !complete(mut d, tool, agent.Result { text: "late result" }, 30)?
         assert show_one(mut d, "B")?.phase == "unknown"
         assert claim(mut d, 31)?.is_none()
+    }
+}
+
+test "a lost writer fences nested roots across spelling changes without blocking siblings" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/roots.db")?
+            defer close(move d)
+            prepare_write(mut d, "outer", "/tmp/demo/", "1:10")?
+            assert decide_pending(mut d, "outer", "approve", 7)?.status == "ok"
+            let active = take(mut d, "tool")?
+            assert active.folder == "/tmp/demo/"
+        }
+        let d = open("/roots.db", 8)?
+        defer close(move d)
+        assert show_one(mut d, "outer")?.phase == "unknown"
+        prepare_write(mut d, "inner", "/tmp/demo/sub", "1:11")?
+        assert decide_pending(mut d, "inner", "approve", 10)?.status == "ok"
+        assert claim(mut d, 11)?.is_none()
+        prepare_write(mut d, "sibling", "/tmp/demo2", "1:12")?
+        assert decide_pending(mut d, "sibling", "approve", 12)?.status == "ok"
+        assert take(mut d, "tool")?.session == "sibling"
+        let resolve = permission(mut d, "outer", "resolve")?
+        resolve.text = "Checked original transaction."
+        assert request(mut d, resolve, 13)?.status == "ok"
+        assert take(mut d, "tool")?.session == "inner"
+    }
+}
+
+test "a writing child also fences an aliased ancestor and the same root after rename" {
+    provide { std.sys.MemFs } {
+        let d = open("/nested.db")?
+        defer close(move d)
+        prepare_write(mut d, "sub", "/tmp/demo/sub", "1:11")?
+        assert decide_pending(mut d, "sub", "approve", 7)?.status == "ok"
+        let operation = take(mut d, "tool")?
+        let parent = if std.os.target() is .MacOs { "/private/tmp/demo" } else { "/tmp/./demo/" }
+        prepare_write(mut d, "outer", parent, "1:10")?
+        assert decide_pending(mut d, "outer", "approve", 9)?.status == "ok"
+        assert claim(mut d, 10)?.is_none()
+        prepare_write(mut d, "renamed", "/elsewhere/renamed", "1:11")?
+        assert decide_pending(mut d, "renamed", "approve", 11)?.status == "ok"
+        assert claim(mut d, 12)?.is_none()
+        assert interrupt(mut d, operation, 13)?
+        assert show_one(mut d, "sub")?.phase == "unknown" && claim(mut d, 14)?.is_none()
+    }
+}
+
+test "write scopes compare full components and macOS system aliases" {
+    assert overlaps("/work/./项目//src/", "/work/项目")
+    assert overlaps("/work/demo", "/work/demo//.")
+    assert !overlaps("/work/demo/", "/work/demo2/sub")
+    assert !overlaps("/work/demo", "/work/Demo")
+    assert write_scope("/work/../demo") == "/work/../demo"
+    if std.os.target() is .MacOs {
+        assert overlaps("/tmp/demo", "/private/tmp/demo/sub")
+        assert overlaps("/private/var/demo/sub", "/var/demo")
+        assert overlaps("/private/tmp/DEMO/Sub", "/tmp/demo/")
+        assert !overlaps("/var/demo", "/private/var/demo2/sub")
+        assert !overlaps("/tmp2/demo", "/private/tmp2/demo/sub")
     }
 }
 
