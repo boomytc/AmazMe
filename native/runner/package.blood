@@ -1,0 +1,12 @@
+Package {
+    name: "runner"
+    version: "0.1.0"
+    entry: "runner.main"
+    ffi: Ffi {}
+    caps: [.Env, .Fs, .Clock, .Stdio, .Process]
+    deps: [
+        Dep { name: "agent", caps: [] }
+        Dep { name: "policy", caps: [] }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+    ]
+}

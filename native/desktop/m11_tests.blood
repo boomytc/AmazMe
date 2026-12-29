@@ -1,0 +1,21 @@
+namespace desktop
+
+test "assistant background terminal panel renders isolated jobs and supports takeover" {
+    let s = seeded_chat(agent.Session { id: "bg-s1", folder: "/demo", title: "后台服务", phase: "done", seq: 2 })
+    s.bg_terminals.open = true
+    s.bg_terminals.jobs.push(agent.BgJob {
+        job_id: "srv-1", sid: "bg-s1", cmd: "python3 -m http.server 8000", pid: 4321
+        status: "running", log_tail: "Serving HTTP on 127.0.0.1 port 8000"
+    })
+    assert takeover_bg_job(mut s.bg_terminals, "srv-1") && s.bg_terminals.taken_over_job == "srv-1"
+    assert !takeover_bg_job(mut s.bg_terminals, "missing")
+
+    act(mut s, chat(.Panel { name: "settings" }))
+    let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let panel = ui.key("root").child("body").child("settings").child("bg-terminals")
+    assert scene.rect_of(panel.child("job:srv-1").child("head")).is_some()
+}

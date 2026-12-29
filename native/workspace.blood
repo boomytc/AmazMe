@@ -1,6 +1,6 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["mcp", "command", "executor", "projectfs", "project", "agent", "providers", "policy", "agentcore", "agentdb", "vault", "prompt", "model", "am", "amcore", "journal", "wire", "client", "boot", "console", "ctl", "service", "scan", "maintenance", "desktop", "terminal", "icons"]
+    members: ["mcp", "command", "executor", "runner", "projectfs", "project", "agent", "providers", "policy", "agentcore", "agentdb", "vault", "prompt", "model", "am", "amcore", "journal", "wire", "client", "boot", "console", "ctl", "service", "scan", "maintenance", "desktop", "terminal", "icons"]
     grants: [
         Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }

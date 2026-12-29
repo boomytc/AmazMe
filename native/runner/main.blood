@@ -1,0 +1,264 @@
+namespace runner
+
+@derive(std.Json)
+priv struct Command {
+    op: str = ""
+    job_id: str = ""
+    program: str = ""
+    args: Vec<str> = []
+    cwd: str = ""
+    allowed_root: str = ""
+    policy_mode: str = "workspace_auto"
+    network_allowed: bool = false
+    in_isolated_worktree: bool = false
+    cursor: u64 = 0
+    max_bytes: u64 = 16_384
+    input: str = ""
+    expect: str = ""
+    timeout_ms: u64 = 3000
+    pid: u64 = 0
+    start_ns: u64 = 0
+    cmd_tag: str = ""
+}
+
+@derive(std.Json)
+priv struct Response {
+    ok: bool = true
+    status: str = "ok"
+    error: str = ""
+    job_id: str = ""
+    pid: u64 = 0
+    start_ns: u64 = 0
+    running: bool = false
+    exit_code: i64 = -1
+    text: str = ""
+    next_cursor: u64 = 0
+    dropped: u64 = 0
+    matched: bool = false
+}
+
+priv struct ManagedJob {
+    id: str
+    cmd_tag: str
+    pty: pty.Pty
+    pid: u64
+    start_ns: u64
+    log: RingLog = RingLog {}
+    exited: bool = false
+    exit_code: i64 = -1
+}
+
+priv fn drain(mut job: ManagedJob, wait_ms: u64 = 10) needs { pty.PtySys, std.os.Libc } {
+    if job.exited { return }
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let timeout = std.time.millis(wait_ms.to_i64())
+    loop {
+        buf.clear()
+        let n = job.pty.read_within(mut buf, timeout) catch {
+            std.sys.IoError { .. } => 0u64
+        }
+        if n > 0 {
+            ring_append(mut job.log, buf.view_of()[0..n])
+            // After first chunk, switch to non-blocking drain.
+            if wait_ms > 0 { break }
+            continue
+        }
+        break
+    }
+    if job.pty.try_wait() is .Some(st) {
+        job.exited = true
+        job.exit_code = if st.code() is .Some(c) { c.to_i64() } else { -1 }
+    }
+}
+
+priv fn stop_job(move job: ManagedJob) -> i64 needs { pty.PtySys, std.os.Libc } {
+    let ManagedJob { pty: p, exited, exit_code, .. } = move job
+    if !exited {
+        let terminated = try { p.signal(.Terminate)?; true } catch { std.sys.IoError { .. } => false }
+        let st = p.kill_and_close()
+        return if st.code() is .Some(c) { c.to_i64() } else if terminated { -15 } else { -9 }
+    }
+    let _ = p.close()
+    exit_code
+}
+
+priv fn stop_all(move jobs: Vec<ManagedJob>) needs { pty.PtySys, std.os.Libc } {
+    while !jobs.is_empty() {
+        let j = jobs.pop() catch { std.NotFound {} => continue }
+        let _ = stop_job(move j)
+    }
+    match jobs.into_empty() {
+        .Ok(_) => ()
+        .Err(rest) => stop_all(move rest)
+    }
+}
+
+priv fn find_job(jobs: [ManagedJob], id: str) -> Option<u64> {
+    for i in 0..jobs.len {
+        if jobs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn handle(cmd: Command, mut jobs: Vec<ManagedJob>) -> Response
+    needs { pty.PtySys, std.os.Libc, std.sys.Clock }
+{
+    match cmd.op {
+        "start" => {
+            if cmd.job_id.is_empty() || cmd.program.is_empty() || cmd.cwd.is_empty() {
+                return Response { ok: false, status: "invalid", error: "缺少必要参数" }
+            }
+            if jobs.len() >= MAX_CONCURRENT_JOBS {
+                return Response { ok: false, status: "limit", error: "后台终端并发已达上限 (4)" }
+            }
+            if find_job(jobs.view_of(), cmd.job_id).is_some() {
+                return Response { ok: false, status: "conflict", error: "作业编号已存在" }
+            }
+            // Enforce M9 policy before spawning any managed background PTY.
+            let roots: Vec<str> = if cmd.allowed_root.is_empty() { [cmd.cwd.clone()] } else { [cmd.allowed_root.clone()] }
+            let grant = policy.PolicyGrant {
+                mode: cmd.policy_mode.clone(), allowed_roots: move roots
+                network_allowed: cmd.network_allowed, isolated_worktree: cmd.in_isolated_worktree
+            }
+            let full_cmd = "${cmd.program} ${std.text.join(cmd.args, " ")}"
+            let verdict = policy.evaluate(grant, policy.Action {
+                kind: "command", resolved_path: cmd.cwd.clone(), command: full_cmd.clone()
+                in_isolated_worktree: cmd.in_isolated_worktree
+            }, std.sys.Clock.now() / 1_000_000)
+            if verdict.decision != "allow" {
+                return Response { ok: false, status: "denied", error: verdict.reason }
+            }
+            let opts = pty.SpawnOptions {
+                cwd: cmd.cwd.clone()
+                env: .Clear([
+                    ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                    ("TERM", "xterm-256color")
+                    ("LANG", "en_US.UTF-8")
+                ])
+                size: pty.WinSize.new(24, 100)
+            }
+            let child = pty.Pty.spawn(cmd.program, cmd.args.view_of(), opts) catch {
+                std.sys.IoError { .. } => return Response { ok: false, status: "failed", error: "启动受控后台终端失败" }
+            }
+            let pid = child.process_id().raw().to_u64()
+            let start_ns = std.sys.Clock.now()
+            jobs.push(ManagedJob { id: cmd.job_id.clone(), cmd_tag: move full_cmd, pty: move child, pid, start_ns })
+            Response { ok: true, status: "ok", job_id: cmd.job_id.clone(), pid, start_ns, running: true }
+        }
+        "read" => {
+            let .Some(idx) = find_job(jobs.view_of(), cmd.job_id) else {
+                return Response { ok: false, status: "missing", error: "未找到后台作业" }
+            }
+            drain(mut jobs[idx], 20)
+            let slice = ring_read(jobs[idx].log, cmd.cursor, cmd.max_bytes)
+            Response {
+                ok: true, status: "ok", job_id: cmd.job_id.clone(), pid: jobs[idx].pid, start_ns: jobs[idx].start_ns
+                running: !jobs[idx].exited, exit_code: jobs[idx].exit_code
+                text: slice.text, next_cursor: slice.next_cursor, dropped: slice.dropped
+            }
+        }
+        "write" => {
+            let .Some(idx) = find_job(jobs.view_of(), cmd.job_id) else {
+                return Response { ok: false, status: "missing", error: "未找到后台作业" }
+            }
+            if jobs[idx].exited {
+                return Response { ok: false, status: "exited", error: "后台作业已结束" }
+            }
+            jobs[idx].pty.write_all(std.bytes.of_str(cmd.input)) catch {
+                std.sys.IoError { .. } => return Response { ok: false, status: "failed", error: "写入终端输入失败" }
+            }
+            drain(mut jobs[idx], 20)
+            Response { ok: true, status: "ok", job_id: cmd.job_id.clone(), running: !jobs[idx].exited }
+        }
+        "wait" => {
+            let .Some(idx) = find_job(jobs.view_of(), cmd.job_id) else {
+                return Response { ok: false, status: "missing", error: "未找到后台作业" }
+            }
+            let deadline = std.sys.Clock.now() + cmd.timeout_ms.saturating_mul(1_000_000)
+            let matched = false
+            loop {
+                drain(mut jobs[idx], 25)
+                let slice = ring_read(jobs[idx].log, cmd.cursor, 131_072)
+                if !cmd.expect.is_empty() && slice.text.contains(cmd.expect) {
+                    matched = true
+                    break
+                }
+                if jobs[idx].exited || std.sys.Clock.now() >= deadline { break }
+            }
+            let final_slice = ring_read(jobs[idx].log, cmd.cursor, cmd.max_bytes)
+            Response {
+                ok: true, status: "ok", job_id: cmd.job_id.clone(), pid: jobs[idx].pid, start_ns: jobs[idx].start_ns
+                running: !jobs[idx].exited, exit_code: jobs[idx].exit_code, matched
+                text: final_slice.text, next_cursor: final_slice.next_cursor, dropped: final_slice.dropped
+            }
+        }
+        "stop" => {
+            let .Some(idx) = find_job(jobs.view_of(), cmd.job_id) else {
+                return Response { ok: false, status: "missing", error: "未找到后台作业" }
+            }
+            let j = jobs.swap_remove(idx) catch { std.NotFound {} => return Response { ok: false, status: "missing" } }
+            let pid = j.pid
+            let code = stop_job(move j)
+            Response { ok: true, status: "ok", job_id: cmd.job_id.clone(), pid, running: false, exit_code: code }
+        }
+        "status" => {
+            let .Some(idx) = find_job(jobs.view_of(), cmd.job_id) else {
+                return Response { ok: false, status: "missing", error: "未找到后台作业" }
+            }
+            drain(mut jobs[idx], 5)
+            Response {
+                ok: true, status: "ok", job_id: cmd.job_id.clone(), pid: jobs[idx].pid, start_ns: jobs[idx].start_ns
+                running: !jobs[idx].exited, exit_code: jobs[idx].exit_code, next_cursor: jobs[idx].log.total_written
+            }
+        }
+        "verify_identity" => {
+            let .Some(idx) = find_job(jobs.view_of(), cmd.job_id) else {
+                return Response { ok: false, status: "missing", error: "未找到后台作业" }
+            }
+            let rec = ProcessIdentity { pid: cmd.pid, start_ns: cmd.start_ns, cmd_tag: cmd.cmd_tag.clone() }
+            let obs = ProcessIdentity { pid: jobs[idx].pid, start_ns: jobs[idx].start_ns, cmd_tag: jobs[idx].cmd_tag.clone() }
+            Response { ok: true, status: "ok", job_id: cmd.job_id.clone(), matched: identity_matches(rec, obs) }
+        }
+        _ => Response { ok: false, status: "invalid", error: "未知后台终端操作" }
+    }
+}
+
+priv fn serve() needs { std.sys.Stdio, std.os.Libc, pty.PtySys, std.sys.Clock } fails { std.sys.IoError } {
+    let jobs = Vec.new<ManagedJob>()
+    defer stop_all(move jobs)
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut buf)?
+        if n == 0 { break }
+        while std.bytes.find_byte_opt(buf.view_of(), '\n') is .Some(end) {
+            let parsed = buf.to_str_range(0, end) catch {
+                std.Malformed { .. } => {
+                    buf.consume(end + 1)
+                    std.sys.Stdio.write_out("${std.json.encode(Response { ok: false, status: "invalid", error: "非 UTF-8 命令" })}\n")?
+                    continue
+                }
+            }
+            buf.consume(end + 1)
+            if parsed.trim().is_empty() { continue }
+            let cmd = std.json.decode<Command>(parsed) catch {
+                std.json.Bad { .. } => {
+                    std.sys.Stdio.write_out("${std.json.encode(Response { ok: false, status: "invalid", error: "命令格式错误" })}\n")?
+                    continue
+                }
+            }
+            if cmd.op == "quit" {
+                std.sys.Stdio.write_out("${std.json.encode(Response { ok: true, status: "bye" })}\n")?
+                return
+            }
+            let reply = handle(cmd, mut jobs)
+            std.sys.Stdio.write_out("${std.json.encode(reply)}\n")?
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    provide { std.os.Libc, pty.PtySys } {
+        serve() catch { std.sys.IoError { .. } => return 4 }
+        0
+    }
+}

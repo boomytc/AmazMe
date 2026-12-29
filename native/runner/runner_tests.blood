@@ -1,0 +1,22 @@
+namespace runner
+
+test "bounded ring log handles output floods with monotonic cursor and dropped byte accounting" {
+    let log = RingLog { cap: 16 }
+    ring_append(mut log, std.bytes.of_str("0123456789"))
+    let r1 = ring_read(log, 0, 100)
+    assert r1.text == "0123456789" && r1.next_cursor == 10 && r1.dropped == 0
+
+    // Flood beyond 16-byte ring capacity.
+    ring_append(mut log, std.bytes.of_str("ABCDEFGHIJKLMNOPQRST"))
+    assert log.data.len() == 16 && log.total_written == 30 && log.base_offset == 14
+    let r2 = ring_read(log, r1.next_cursor, 100)
+    assert r2.dropped == 4 && r2.text == "EFGHIJKLMNOPQRST" && r2.next_cursor == 30
+}
+
+test "process identity fingerprint prevents killing recycled unrelated PIDs after crash" {
+    let rec = ProcessIdentity { pid: 12345, start_ns: 999_000, cmd_tag: "python3 -m http.server" }
+    assert identity_matches(rec, ProcessIdentity { pid: 12345, start_ns: 999_000, cmd_tag: "python3 -m http.server" })
+    // Same PID recycled with different start timestamp or command must NOT match!
+    assert !identity_matches(rec, ProcessIdentity { pid: 12345, start_ns: 1_234_000, cmd_tag: "python3 -m http.server" })
+    assert !identity_matches(rec, ProcessIdentity { pid: 12345, start_ns: 999_000, cmd_tag: "vim notes.md" })
+}

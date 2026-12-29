@@ -1,0 +1,90 @@
+namespace runner
+
+pub const DEFAULT_RING_BYTES: u64 = 131_072
+pub const MAX_CONCURRENT_JOBS: u64 = 4
+
+@derive(std.Json, Eq)
+pub struct ProcessIdentity {
+    pub pid: u64 = 0
+    pub start_ns: u64 = 0
+    pub cmd_tag: str = ""
+}
+
+/// Only treat a process as an orphan from an earlier run when PID, start timestamp
+/// and command fingerprint all match — never risk killing an unrelated recycled PID.
+pub fn identity_matches(recorded: ProcessIdentity, observed: ProcessIdentity) -> bool {
+    recorded.pid != 0 &&
+        recorded.pid == observed.pid &&
+        recorded.start_ns != 0 &&
+        recorded.start_ns == observed.start_ns &&
+        !recorded.cmd_tag.is_empty() &&
+        recorded.cmd_tag == observed.cmd_tag
+}
+
+/// Bounded ring-buffer log with monotonic byte cursor for backpressure-safe
+/// incremental reads against output floods.
+pub struct RingLog {
+    pub cap: u64 = DEFAULT_RING_BYTES
+    pub data: Vec<u8> = []
+    pub base_offset: u64 = 0
+    pub total_written: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct ReadSlice {
+    pub text: str = ""
+    pub next_cursor: u64 = 0
+    pub dropped: u64 = 0
+}
+
+pub fn ring_append(mut log: RingLog, chunk: [u8]) {
+    if chunk.len == 0 { return }
+    let cap = if log.cap == 0 { DEFAULT_RING_BYTES } else { log.cap }
+    log.total_written += chunk.len
+    if chunk.len >= cap {
+        let start = chunk.len - cap
+        log.data.clear()
+        log.data.reserve(cap)
+        for i in start..chunk.len { log.data.push(chunk[i]) }
+        log.base_offset = log.total_written - cap
+        return
+    }
+    let combined = log.data.len() + chunk.len
+    if combined > cap {
+        let drop = combined - cap
+        let kept = Vec.with_capacity<u8>(cap)
+        for i in drop..log.data.len() { kept.push(log.data[i]) }
+        log.data = move kept
+        log.base_offset += drop
+    }
+    log.data.reserve(chunk.len)
+    for b in chunk { log.data.push(b) }
+}
+
+pub fn ring_read(log: RingLog, cursor: u64, max_bytes: u64 = 16_384) -> ReadSlice {
+    let dropped = if cursor < log.base_offset { log.base_offset - cursor } else { 0u64 }
+    let effective = if cursor < log.base_offset { log.base_offset } else { cursor }
+    if effective >= log.total_written {
+        return ReadSlice { text: "", next_cursor: log.total_written, dropped }
+    }
+    let rel = effective - log.base_offset
+    let avail = log.data.len().saturating_sub(rel)
+    let take = std.num.min(avail, if max_bytes == 0 { 16_384 } else { max_bytes })
+    let raw = std.bytes.Bytes.with_capacity(take)
+    for i in rel..rel + take {
+        let b = log.data[i]
+        // Keep printable ASCII, whitespace and valid UTF-8 bytes; replace NUL safely.
+        raw.push_byte(if b == 0 { ' ' } else { b })
+    }
+    let text = raw.to_str() catch { std.Malformed { .. } => safe_ascii(raw.view_of()) }
+    ReadSlice { text, next_cursor: effective + take, dropped }
+}
+
+priv fn safe_ascii(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(bytes.len)
+    for b in bytes {
+        if b >= 32 && b < 127 || b == '\n' || b == '\r' || b == '\t' { out.push_byte(b) }
+        else { out.push_byte('?') }
+    }
+    out.to_str() catch { std.Malformed { .. } => "[binary output]" }
+}

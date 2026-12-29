@@ -177,6 +177,17 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     if req.op == "session_search" || req.op == "session_recent" || req.op == "session_read" {
         return query_referenced_session(mut store.db, req)?
     }
+    if req.op == "bg_jobs" { return list_bg_jobs(mut store.db, req)? }
+    if req.op == "bg_save" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            save_bg_job(mut db, req, now)?
+        })?
+    }
+    if req.op == "bg_stop" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            stop_bg_job(mut db, req, now)?
+        })?
+    }
     if req.op == "locate" { return locate(mut store.db, req)? }
     if req.op == "show" { return show(mut store.db, req)? }
     if req.op == "queue" {

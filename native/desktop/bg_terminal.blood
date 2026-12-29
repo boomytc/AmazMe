@@ -1,0 +1,37 @@
+namespace desktop
+
+/// Assistant background terminal observation panel (physically isolated from user manual PTY).
+priv struct BgTerminalPanel {
+    open: bool = false
+    jobs: Vec<agent.BgJob> = []
+    taken_over_job: str = ""
+}
+
+priv fn takeover_bg_job(mut panel: BgTerminalPanel, job_id: str) -> bool {
+    for i in 0..panel.jobs.len() {
+        if panel.jobs[i].job_id == job_id && panel.jobs[i].status == "running" {
+            panel.taken_over_job = job_id.clone()
+            return true
+        }
+    }
+    false
+}
+
+priv fn bg_terminal_view(panel: BgTerminalPanel, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !panel.open && panel.jobs.is_empty() { return }
+    v.col("bg-terminals", ui.Box {
+        gap: 8.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        line(mut v, "title", "助手后台终端 (${panel.jobs.len()}，与手动终端隔离)", t.text, 14.0, true)
+        for job in panel.jobs {
+            v.col("job:${job.job_id}", ui.Box { gap: 4.0 }) { mut v =>
+                let st = if job.status == "running" { "运行中 PID ${job.pid}" } else { "已停止 (${job.exit_code})" }
+                line(mut v, "head", "${job.cmd}  ·  $st", if job.status == "running" { t.accent } else { t.muted }, 13.0, true)
+                if !job.log_tail.is_empty() {
+                    line(mut v, "tail", short(job.log_tail, 160), t.muted, 11.0, false)
+                }
+            }
+        }
+    }
+}

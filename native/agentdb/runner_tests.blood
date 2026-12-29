@@ -1,0 +1,35 @@
+namespace agentdb
+
+test "v11 schema persists managed background terminal jobs and migrates cleanly from v10" {
+    provide { std.sys.MemFs } {
+        {
+            let store = open("/m11-runner.db", 1000)?
+            defer close(move store)
+            assert integer(store.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            let _ = request(mut store, agent.Request { op: "create", id: "c1", session: "s1", folder: "/proj/a" }, 1000, "r1")?
+
+            let job = agent.BgJob {
+                job_id: "bg-1", sid: "s1", run: "r1", cmd: "python3 -m http.server 8000"
+                cwd: "/proj/a", pid: 4444, start_ns: 777777, status: "running", log_tail: "Serving HTTP..."
+            }
+            let saved = request(mut store, agent.Request { op: "bg_save", id: "b1", session: "s1", text: std.json.encode(job) }, 1010)?
+            assert saved.status == "ok" && saved.content == "bg-1"
+
+            let listed = request(mut store, agent.Request { op: "bg_jobs", session: "s1" }, 1020)?
+            assert listed.status == "ok" && listed.content.contains("Serving HTTP...")
+
+            let stopped = request(mut store, agent.Request { op: "bg_stop", id: "b2", session: "s1", call: "bg-1" }, 1030)?
+            assert stopped.status == "ok"
+            let listed2 = request(mut store, agent.Request { op: "bg_jobs", session: "s1" }, 1040)?
+            assert listed2.content.contains("\"status\":\"stopped\"")
+
+            let _ = store.db.exec("DROP TABLE bg_jobs; PRAGMA user_version=10;")?
+        }
+        {
+            let reopened = open("/m11-runner.db", 2000)?
+            defer close(move reopened)
+            assert integer(reopened.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            assert request(mut reopened, agent.Request { op: "show", session: "s1" }, 2000)?.status == "ok"
+        }
+    }
+}

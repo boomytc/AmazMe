@@ -1,0 +1,120 @@
+#!/usr/bin/python3
+"""End-to-end M11 test for the compiled Blood `runner` binary:
+- Managed background PTY start, readiness wait, incremental cursor read
+- Interactive stdin/stdout communication
+- Output flood backpressure (bounded ring buffer + dropped accounting)
+- Process-group graceful stop with ZERO orphan processes
+- Out-of-bounds cwd & high-risk command policy refusal
+- Durable job tracking across service SIGKILL & restart
+"""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from service_test import Lab
+
+
+def rpc(proc, payload):
+    proc.stdin.write(json.dumps(payload) + "\n")
+    proc.stdin.flush()
+    line = proc.stdout.readline()
+    assert line, "runner exited unexpectedly"
+    return json.loads(line)
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+def check(bindir):
+    runner = bindir / "runner"
+    assert runner.is_file(), f"missing runner binary at {runner}"
+    with Lab(bindir) as lab:
+        work = lab.root / "bg-work"
+        work.mkdir()
+
+        with subprocess.Popen(
+            [str(runner)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, cwd=work, env={"PATH": "/usr/bin:/bin", "HOME": str(work), "TMPDIR": str(work)}
+        ) as proc:
+            try:
+                # 1. Policy enforcement: out-of-bounds cwd rejected before spawning!
+                denied = rpc(proc, {
+                    "op": "start", "job_id": "bad-cwd", "program": "/bin/echo", "args": ["hi"],
+                    "cwd": "/tmp", "allowed_root": str(work), "policy_mode": "workspace_auto"
+                })
+                assert not denied["ok"] and denied["status"] == "denied", denied
+
+                # 2. Policy enforcement: readonly mode blocks spawning!
+                ro = rpc(proc, {
+                    "op": "start", "job_id": "bad-ro", "program": "/bin/echo", "args": ["hi"],
+                    "cwd": str(work), "allowed_root": str(work), "policy_mode": "readonly"
+                })
+                assert not ro["ok"] and ro["status"] == "denied", ro
+
+                # 3. Interactive PTY process: read readiness, write stdin, read incremental cursor, stop cleanly!
+                st = rpc(proc, {
+                    "op": "start", "job_id": "interactive",
+                    "program": "/usr/bin/python3",
+                    "args": ["-u", "-c", "import sys; print('READY_TOKEN', flush=True); line=sys.stdin.readline().strip(); print('ECHO:' + line, flush=True); sys.stdin.readline()"],
+                    "cwd": str(work), "allowed_root": str(work), "policy_mode": "workspace_auto"
+                })
+                assert st["ok"] and st["running"] and st["pid"] > 0, st
+                child_pid = st["pid"]
+
+                w = rpc(proc, {"op": "wait", "job_id": "interactive", "cursor": 0, "expect": "READY_TOKEN", "timeout_ms": 4000})
+                assert w["ok"] and w["matched"] and "READY_TOKEN" in w["text"], w
+                cur = w["next_cursor"]
+
+                wr = rpc(proc, {"op": "write", "job_id": "interactive", "input": "hello-m11\n"})
+                assert wr["ok"], wr
+
+                w2 = rpc(proc, {"op": "wait", "job_id": "interactive", "cursor": cur, "expect": "ECHO:hello-m11", "timeout_ms": 4000})
+                assert w2["ok"] and w2["matched"] and "ECHO:hello-m11" in w2["text"], w2
+
+                # Stop and verify ZERO orphan processes!
+                sp = rpc(proc, {"op": "stop", "job_id": "interactive"})
+                assert sp["ok"] and not sp["running"], sp
+                time.sleep(0.15)
+                assert not pid_alive(child_pid), f"orphan child pid {child_pid} still alive!"
+
+                # 4. Output flood backpressure test (>200 KiB output into 128 KiB ring buffer)
+                fl = rpc(proc, {
+                    "op": "start", "job_id": "flood",
+                    "program": "/usr/bin/python3",
+                    "args": ["-u", "-c", "print('X' * 220000 + 'TAIL_END', flush=True)"],
+                    "cwd": str(work), "allowed_root": str(work), "policy_mode": "workspace_auto"
+                })
+                assert fl["ok"], fl
+                wf = rpc(proc, {"op": "wait", "job_id": "flood", "cursor": 0, "expect": "TAIL_END", "timeout_ms": 5000})
+                assert wf["ok"] and wf["matched"] and wf["dropped"] > 0, wf
+                rpc(proc, {"op": "stop", "job_id": "flood"})
+
+                bye = rpc(proc, {"op": "quit"})
+                assert bye["status"] == "bye", bye
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+
+        # 5. Durable background job tracking across real service SIGKILL & restart.
+        assert lab.ask("agent", flow=dict(op="create", id="c1", session="bg1", folder=str(work), title="持久终端"))["flow"]["status"] == "ok"
+        rec = {"job_id": "srv1", "sid": "bg1", "run": "r1", "cmd": "dev server", "cwd": str(work),
+               "pid": 99999, "start_ns": 123456, "status": "running", "log_tail": "listening :3000"}
+        assert lab.ask("agent", flow=dict(op="bg_save", id="b1", session="bg1", text=json.dumps(rec)))["flow"]["status"] == "ok"
+        lab.crash()
+        lab.start()
+        jobs = lab.ask("agent", flow=dict(op="bg_jobs", session="bg1"))["flow"]
+        assert jobs["status"] == "ok" and "listening :3000" in jobs["content"], jobs
+    print("ok • M11 managed background PTY, interactive I/O, flood backpressure, zero orphans, policy guard and durable restart")
+
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]).resolve())

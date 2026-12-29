@@ -1,0 +1,16 @@
+namespace agent
+
+@derive(std.Json, Eq)
+pub struct BgJob {
+    pub job_id: str = ""
+    pub sid: str = ""
+    pub run: str = ""
+    pub cmd: str = ""
+    pub cwd: str = ""
+    pub pid: u64 = 0
+    pub start_ns: u64 = 0
+    pub status: str = "running"
+    pub exit_code: i64 = -1
+    pub log_tail: str = ""
+    pub updated: u64 = 0
+}

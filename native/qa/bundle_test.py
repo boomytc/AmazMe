@@ -23,7 +23,7 @@ def check(source, tmp):
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", bundle], check=True)
     code = bundle / "Contents" / "MacOS"
     app = code / "AmazMe"
-    expected = {"AmazMe", "console", "ctl", "service", "model", "scan", "executor", "maintenance", "terminal"}
+    expected = {"AmazMe", "console", "ctl", "service", "model", "scan", "executor", "runner", "maintenance", "terminal"}
     assert {entry.name for entry in code.iterdir()} == expected
     assert {entry.name for entry in (bundle / "Contents/Resources").iterdir()} == {"LICENSE", "AmazMe.icns"}
     for program in code.iterdir():

@@ -81,6 +81,7 @@ priv struct State {
     reply_dock: ReplyDockState = ReplyDockState {}
     file_picker: FilePickerState = FilePickerState {}
     rewind: RewindTimelineState = RewindTimelineState {}
+    bg_terminals: BgTerminalPanel = BgTerminalPanel {}
     book: Book
     conversation: Conversation = Conversation {}
     navigation: Navigation = Navigation {}
