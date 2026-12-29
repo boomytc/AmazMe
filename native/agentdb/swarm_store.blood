@@ -127,13 +127,14 @@ priv fn swarm_cancel(mut db: bsqlite.Database, req: agent.Request, now: u64)
     if run.sid != req.session { return refusal("denied") }
     agentcore.cancel_swarm(mut run, now)
     save_swarm_row(mut db, run)?
-    // Cascade-stop every active child session dispatched for this swarm.
-    let prefix = "swarm-${run.swarm_id}-%"
+    // Cascade-stop every active child session dispatched for this swarm (exact membership check).
+    let prefix = "swarm-${sanitize_swarm_id(run.swarm_id)}-%"
     let rows = db.query_params("SELECT sid FROM sessions WHERE sid LIKE ?", [text(prefix)])?
     for i in 0..rows.len() {
         let csid = cell(rows, i, 0)?
+        if !swarm_child_matches(run, csid) { continue }
         let cs = load(mut db, csid)?
-        if cs.view.seq == 0 || !agent.active(cs.view) { continue }
+        if cs.view.seq == 0 || cs.view.parent != run.sid || !agent.active(cs.view) { continue }
         let before = cs.view.seq
         let live = agentcore.in_flight(cs)
         let link = if live { event_link(cs) } else { EventLink {} }
@@ -207,8 +208,35 @@ priv fn last_assistant_text(mut db: bsqlite.Database, sid: str) -> str
     ""
 }
 
+priv fn is_ascii_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for b in std.bytes.of_str(s) {
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+priv fn swarm_child_matches(run: agent.SwarmRun, csid: str) -> bool {
+    for m in run.members {
+        let mp = sanitize_swarm_id("swarm-${run.swarm_id}-${m.name}-v")
+        if csid.starts_with(mp) && is_ascii_digits(csid[mp.len()..csid.len()]) { return true }
+        let rp = sanitize_swarm_id("swarm-${run.swarm_id}-rev-${m.name}-v")
+        if csid.starts_with(rp) && is_ascii_digits(csid[rp.len()..csid.len()]) { return true }
+    }
+    false
+}
+
+priv fn strip_json_fence(raw: str) -> str {
+    let s = raw.trim()
+    if !s.starts_with("```") { return s }
+    let nl = s.find("\n") catch { std.NotFound {} => return s }
+    let body = s[nl + 1..s.len()]
+    let end = body.find("```") catch { std.NotFound {} => body.len() }
+    body[0..end].trim()
+}
+
 priv fn parse_reviewer_verdict(text: str) -> str {
-    let trimmed = text.trim()
+    let trimmed = strip_json_fence(text)
     let cur_pass = try { std.json.Cursor.new(trimmed).opt_bool("pass")? } catch { std.json.Bad { .. } => .None }
     if cur_pass is .Some(ok) { return if ok { "approved" } else { "changes" } }
     let cur_v = try { std.json.Cursor.new(trimmed).opt_str("verdict")? } catch { std.json.Bad { .. } => .None }
@@ -217,7 +245,14 @@ priv fn parse_reviewer_verdict(text: str) -> str {
         if v == "changes" || v == "reject" { return "changes" }
     }
     let low = std.text.lower(trimmed)
-    if low.contains("changes") || low.contains("reject") || low.contains("打回") || low.contains("返工") {
+    if low.contains("no changes") || low.contains("without changes") || low.contains("lgtm") ||
+        low.contains("approved") || low.contains("通过") {
+        if !low.contains("not approved") && !low.contains("未通过") && !low.contains("changes_requested") {
+            return "approved"
+        }
+    }
+    if low.contains("changes_requested") || low.contains("request changes") || low.contains("needs changes") ||
+        low.contains("reject") || low.contains("打回") || low.contains("返工") {
         return "changes"
     }
     "approved"
@@ -232,32 +267,65 @@ priv fn latest_review_note(mut db: bsqlite.Database, swarm_id: str, member_name:
     cell(rows, 0, 0)?
 }
 
-priv fn spawn_swarm_child(mut db: bsqlite.Database, parent: agentcore.State, child_sid: str, title: str,
-    prompt_text: str, readonly: bool, review: bool, provider: str, model: str, grant: policy.PolicyGrant,
-    budget: u64, rounds: u64, now: u64) -> bool
+priv struct SwarmChildSpec {
+    child_sid: str
+    title: str
+    folder: str
+    root: str
+    prompt_text: str
+    readonly: bool
+    review: bool
+    provider: str
+    model: str
+    grant: policy.PolicyGrant
+    budget: u64
+    rounds: u64
+}
+
+priv fn spawn_swarm_child(mut db: bsqlite.Database, parent: agentcore.State, spec: SwarmChildSpec, now: u64) -> bool
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
-    let existing = load(mut db, child_sid)?
+    let existing = load(mut db, spec.child_sid)?
     if existing.view.seq != 0 { return false }
-    let msg = agent.Message { seq: 2, role: "user", text: prompt_text.clone(), run: child_sid.clone() }
+    let msg = agent.Message { seq: 2, role: "user", text: spec.prompt_text.clone(), run: spec.child_sid.clone() }
     let cs = agentcore.State {
         view: agent.Session {
-            id: child_sid.clone(), folder: parent.view.folder.clone(), root: parent.view.root.clone()
-            ancestors: parent.view.ancestors.clone(), title: title.clone(), branch: "main", seq: 2
-            phase: "queued", run: child_sid.clone(), budget, rounds, updated: now
-            model: model.clone(), provider: provider.clone(), parent: parent.view.id.clone()
-            readonly, review
+            id: spec.child_sid.clone(), folder: spec.folder.clone(), root: spec.root.clone()
+            ancestors: parent.view.ancestors.clone(), title: spec.title.clone(), branch: "main", seq: 2
+            phase: "queued", run: spec.child_sid.clone(), budget: spec.budget, rounds: spec.rounds, updated: now
+            model: spec.model.clone(), provider: spec.provider.clone(), parent: parent.view.id.clone()
+            readonly: spec.readonly, review: spec.review
         }
         next: "model"
     }
     persist(mut db, 0, cs, "swarm-dispatch", [move msg])?
     let _ = db.exec_params("INSERT OR REPLACE INTO policy_grants VALUES(?,?,?)",
-        [text(child_sid), text(std.json.encode(grant)), num(now)])?
+        [text(spec.child_sid), text(std.json.encode(spec.grant)), num(now)])?
     log_policy_audit(mut db, policy.AuditRecord {
-        sid: child_sid.clone(), run: parent.view.run.clone(), action: "swarm_policy:${grant.mode}"
+        sid: spec.child_sid.clone(), run: parent.view.run.clone(), action: "swarm_policy:${spec.grant.mode}"
         decision: "allow", reason: "Swarm 成员单调收窄授权", at: now
     })?
     true
+}
+
+/// Collect distinct member worktree paths for running Swarms so `service` can
+/// authorize each worktree's real filesystem root identity before scheduling.
+pub fn running_swarm_worktrees(mut store: Store) -> Vec<str>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let out = Vec.new<str>()
+    let seen = Set.new<str>()
+    let rows = store.db.query("SELECT members FROM swarm_runs WHERE status='running' ORDER BY updated ASC LIMIT 8")?
+    for i in 0..rows.len() {
+        let raw = cell(rows, i, 0)?
+        let members = std.json.decode<Vec<agent.SwarmMember>>(raw) catch { std.json.Bad { .. } => continue }
+        for m in members {
+            if m.writes && !m.worktree.is_empty() && seen.insert(m.worktree.clone()) {
+                out.push(m.worktree.clone())
+            }
+        }
+    }
+    move out
 }
 
 priv fn deps_ready(members: [agent.SwarmMember], deps: [str]) -> bool {
@@ -274,9 +342,10 @@ priv fn deps_ready(members: [agent.SwarmMember], deps: [str]) -> bool {
 
 /// Advance running M12 Swarms through core `service` scheduling:
 /// - Dispatches ready members as real child sessions with monotonically narrowed policies & budgets
+/// - Binds distinct writable member worktrees using authorized root identities
 /// - Triggers readonly reviewer child sessions when writable members finish
 /// - Applies reviewer verdicts (`approved` / `changes`) to drive automatic rework or 3-repair pause
-pub fn schedule_swarms(mut store: Store, now: u64) -> Vec<str>
+pub fn schedule_swarms(mut store: Store, now: u64, worktree_roots: Map<str, str> = Map.new<str, str>()) -> Vec<str>
     needs { std.sys.Fs } fails { bsqlite.Error }
 {
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> Vec<str> {
@@ -292,11 +361,13 @@ pub fn schedule_swarms(mut store: Store, now: u64) -> Vec<str>
                 allowed_roots: [parent.view.folder.clone()]
             }
             let active_children = 0u64
-            let prefix = "swarm-${run.swarm_id}-%"
+            let prefix = "swarm-${sanitize_swarm_id(run.swarm_id)}-%"
             let c_rows = db.query_params("SELECT sid FROM sessions WHERE sid LIKE ?", [text(prefix)])?
             for ci in 0..c_rows.len() {
-                let cs = load(mut db, cell(c_rows, ci, 0)?)?
-                if cs.view.seq != 0 && agent.active(cs.view) { active_children += 1 }
+                let csid = cell(c_rows, ci, 0)?
+                if !swarm_child_matches(run, csid) { continue }
+                let cs = load(mut db, csid)?
+                if cs.view.seq != 0 && cs.view.parent == run.sid && agent.active(cs.view) { active_children += 1 }
             }
             let changed = false
             let per_budget = if parent.view.budget > 0 { std.num.min(parent.view.budget / 2, 40_000) } else { 40_000u64 }
@@ -325,6 +396,20 @@ pub fn schedule_swarms(mut store: Store, now: u64) -> Vec<str>
                             })?
                             continue
                         }
+                        // Bind distinct writable worktree directory with authorized root identity!
+                        let use_m_wt = m.writes && !m.worktree.is_empty() && m.worktree != parent.view.folder
+                        let m_wt_root = if use_m_wt { worktree_roots.lookup(m.worktree) ?? "invalid" } else { "" }
+                        if use_m_wt && (m_wt_root.is_empty() || m_wt_root == "invalid") {
+                            run.members[mi].status = "denied"
+                            run.updated = now
+                            changed = true
+                            pass_changed = true
+                            log_policy_audit(mut db, policy.AuditRecord {
+                                sid: run.sid.clone(), run: run.swarm_id.clone(), action: "swarm_worktree:${m.name}"
+                                decision: "deny", reason: "Swarm 成员独立工作树未获授权或无效", at: now
+                            })?
+                            continue
+                        }
                         let (prov, mod_id) = parse_model_ref(m.model_ref)
                         let note = if m.status == "changes_requested" { latest_review_note(mut db, run.swarm_id, m.name)? } else { "" }
                         let prompt_text = if note.is_empty() {
@@ -332,8 +417,14 @@ pub fn schedule_swarms(mut store: Store, now: u64) -> Vec<str>
                         } else {
                             "Swarm(${run.swarm_id}) 返工任务 v${m.task_version} (${m.name})。目标: ${run.goal_id}。复核打回意见: $note。请根据意见修复并提交。"
                         }
-                        if spawn_swarm_child(mut db, parent, m_sid, "Swarm ${m.name} v${m.task_version}",
-                            prompt_text, !m.writes, false, prov, mod_id, narrowed, member_budget, 6, now)? {
+                        let child_spec = SwarmChildSpec {
+                            child_sid: m_sid.clone(), title: "Swarm ${m.name} v${m.task_version}"
+                            folder: if use_m_wt { m.worktree.clone() } else { parent.view.folder.clone() }
+                            root: if use_m_wt { m_wt_root } else { parent.view.root.clone() }
+                            prompt_text, readonly: !m.writes, review: false, provider: prov, model: mod_id
+                            grant: narrowed, budget: member_budget, rounds: 6
+                        }
+                        if spawn_swarm_child(mut db, parent, child_spec, now)? {
                             run.members[mi].status = "running"
                             run.members[mi].last_active_ms = now
                             run.updated = now
@@ -374,9 +465,18 @@ pub fn schedule_swarms(mut store: Store, now: u64) -> Vec<str>
                             let .Some(rev_grant) = agentcore.member_policy(parent_grant, rev_m) else { continue }
                             let (rprov, rmod) = parse_model_ref(rev_m.model_ref)
                             let writer_ans = last_assistant_text(mut db, m_sid)?
+                            let use_wt = !m.worktree.is_empty() && m.worktree != parent.view.folder
+                            let wt_r = if use_wt { worktree_roots.lookup(m.worktree) ?? "" } else { "" }
+                            let valid_wt = use_wt && !wt_r.is_empty() && wt_r != "invalid"
                             let rev_prompt = "请作为只读复核者 (${rev_m.name}) 独立核查成员 ${m.name} v${m.task_version} 的产出。目标: ${run.goal_id}。产出摘要: $writer_ans。请仅输出 JSON {\"pass\": true|false, \"reason\": \"...\"}。"
-                            if spawn_swarm_child(mut db, parent, rev_sid, "Review ${m.name} v${m.task_version}",
-                                rev_prompt, true, true, rprov, rmod, rev_grant, 20_000, 4, now)? {
+                            let rev_spec = SwarmChildSpec {
+                                child_sid: rev_sid.clone(), title: "Review ${m.name} v${m.task_version}"
+                                folder: if valid_wt { m.worktree.clone() } else { parent.view.folder.clone() }
+                                root: if valid_wt { wt_r } else { parent.view.root.clone() }
+                                prompt_text: rev_prompt, readonly: true, review: true
+                                provider: rprov, model: rmod, grant: rev_grant, budget: 20_000, rounds: 4
+                            }
+                            if spawn_swarm_child(mut db, parent, rev_spec, now)? {
                                 active_children += 1
                                 woken.push(rev_sid)
                                 changed = true
@@ -405,17 +505,32 @@ pub fn schedule_swarms(mut store: Store, now: u64) -> Vec<str>
                 if !pass_changed { break }
             }
 
-            // Check completion across all non-reviewer / writer members.
+            // Check completion or stalled failure across all non-reviewer / writer members.
             if run.status == "running" {
-                let all_done = for m in run.members {
-                    if m.writes {
-                        if m.status != "approved" { break false }
-                    } else if m.role != "reviewer" {
-                        if m.status != "done" { break false }
+                let all_done = true
+                let any_in_progress = false
+                let any_failed = false
+                for m in run.members {
+                    if !m.writes && m.role == "reviewer" { continue }
+                    let finished = if m.writes { m.status == "approved" } else { m.status == "done" }
+                    if !finished { all_done = false }
+                    if m.status == "running" || m.status == "awaiting_review" ||
+                        m.status == "changes_requested" || m.status == "stale" {
+                        any_in_progress = true
+                    } else if m.status == "idle" && deps_ready(run.members.view_of(), m.depends_on.view_of()) {
+                        any_in_progress = true
+                    } else if m.status == "denied" || m.status == "failed" || m.status == "stopped" ||
+                        m.status == "interrupted" || m.status == "limited" {
+                        any_failed = true
                     }
-                } else { true }
+                }
                 if all_done {
                     run.status = "completed"
+                    run.updated = now
+                    changed = true
+                    woken.push(run.sid.clone())
+                } else if !any_in_progress && any_failed {
+                    run.status = "paused"
                     run.updated = now
                     changed = true
                     woken.push(run.sid.clone())

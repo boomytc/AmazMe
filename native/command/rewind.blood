@@ -87,6 +87,61 @@ pub fn rewind_tree_diff(repo: str, from_tree: str, to_tree: str) -> Option<str>
     .Some(r.stdout.clone())
 }
 
+priv fn safe_rel_path(path: str) -> bool {
+    if path.is_empty() || path.starts_with("/") || path.contains("\0") || path.contains("\\") {
+        return false
+    }
+    if path == ".git" || path.starts_with(".git/") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part == ".git" { return false }
+    }
+    true
+}
+
+/// Restore only the files modified in a turn from `start_tree` using a private
+/// temporary `GIT_INDEX_FILE`, leaving `.git/index`, user commits, and unrelated
+/// working-tree/staged changes completely untouched.
+pub fn restore_rewind_files(repo: str, tmp_index: str, start_tree: str, files: [agent.TurnFileChange]) -> bool
+    needs { std.sys.Process, std.sys.Fs }
+{
+    if repo.is_empty() || tmp_index.is_empty() || !valid_sha1_hex(start_tree) { return false }
+    let restore_paths = Vec.new<str>()
+    let remove_paths = Vec.new<str>()
+    for f in files {
+        if !safe_rel_path(f.path) { return false }
+        if f.status == "A" { remove_paths.push(f.path.clone()) }
+        else { restore_paths.push(f.path.clone()) }
+    }
+    if !restore_paths.is_empty() {
+        let _ = try { std.sys.Fs.remove(tmp_index)?; true } catch { std.sys.IoError { .. } => false }
+        defer { let _ = try { std.sys.Fs.remove(tmp_index)?; true } catch { std.sys.IoError { .. } => false } }
+        let args: Vec<str> = ["checkout", start_tree.clone(), "--"]
+        for p in restore_paths { args.push(p.clone()) }
+        let cmd = std.sys.command("/usr/bin/git")
+        cmd.cwd = repo.clone()
+        cmd.env = .Some([
+            "GIT_INDEX_FILE=$tmp_index"
+            "GIT_TERMINAL_PROMPT=0"
+            "GIT_CONFIG_NOSYSTEM=1"
+            "GIT_CONFIG_GLOBAL=/dev/null"
+        ])
+        cmd.args = move args
+        let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return false }
+        if r.timed_out || !(r.status is .Code { code: 0 }) { return false }
+    }
+    for p in remove_paths {
+        let full = "$repo/$p"
+        let exists = std.sys.Fs.exists(full) catch { std.sys.IoError { .. } => false }
+        if exists {
+            let st = std.sys.Fs.lstat(full) catch { std.sys.IoError { .. } => return false }
+            if st.kind is .Dir { return false }
+            let ok = try { std.sys.Fs.remove(full)?; true } catch { std.sys.IoError { .. } => false }
+            if !ok { return false }
+        }
+    }
+    true
+}
+
 /// Extract per-file change summaries from unified `git diff-tree -p --no-renames` output.
 pub fn parse_diff_files(diff_text: str) -> Vec<agent.TurnFileChange> {
     let out = Vec.new<agent.TurnFileChange>()
@@ -157,6 +212,17 @@ test "capture_rewind_tree captures and diffs trees without polluting .git/index"
             assert s1 != s2
             let diff = rewind_tree_diff(base, s1, s2)
             assert diff is .Some(d) && d.contains("+two")
+            // Add a brand-new file and restore both modified and added files cleanly
+            std.sys.write_text("$base/added.txt", "temp\n")?
+            let files: Vec<agent.TurnFileChange> = [
+                agent.TurnFileChange { path: "f.txt", status: "M" }
+                agent.TurnFileChange { path: "added.txt", status: "A" }
+            ]
+            assert restore_rewind_files(base, "$base/.tmp-idx-3", s1, files.view_of())
+            assert std.sys.Fs.read_text("$base/f.txt")? == "one\n"
+            assert !std.sys.Fs.exists("$base/added.txt")?
+            // Path traversal rejected
+            assert !restore_rewind_files(base, "$base/.tmp-idx-4", s1, [agent.TurnFileChange { path: "../escape", status: "M" }])
         }?
     }
 }

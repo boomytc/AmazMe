@@ -130,7 +130,7 @@ priv fn close_assistant(move a: Assistant) needs { std.sys.Fs, std.sys.Process }
     agentdb.close(move db)
 }
 
-priv fn runner_call(mut a: Assistant, cmd: RunnerCmd) -> Option<RunnerResp>
+priv fn runner_call(mut a: Assistant, cmd: RunnerCmd, timeout_ms: u64 = 8000) -> Option<RunnerResp>
     needs { std.sys.Process, std.sys.Clock }
 {
     if a.runner.is_empty() {
@@ -148,7 +148,8 @@ priv fn runner_call(mut a: Assistant, cmd: RunnerCmd) -> Option<RunnerResp>
     line.push_str(std.json.encode(cmd))
     line.push_byte(10)
     let sent = 0u64
-    let deadline = std.sys.Clock.now() + 8_000_000_000
+    let wait_ns = std.num.max(timeout_ms, 8000).saturating_mul(1_000_000)
+    let deadline = std.sys.Clock.now() + wait_ns
     while sent < line.len() {
         if std.sys.Clock.now() > deadline {
             let dead = std.mem.take(mut a.runner)
@@ -188,7 +189,7 @@ priv fn runner_call(mut a: Assistant, cmd: RunnerCmd) -> Option<RunnerResp>
             dispose_runner(move dead)
             return .None
         }
-        let n = a.runner[0].read_stdout_within(mut a.runner_rx, 25) catch {
+        let n = a.runner[0].read_stdout_within(mut a.runner_rx, 25_000_000) catch {
             std.sys.IoError { kind: .TimedOut, .. } => continue
             std.sys.IoError { .. } => {
                 let dead = std.mem.take(mut a.runner)
@@ -289,8 +290,12 @@ priv fn run_bg_tool(mut a: Assistant, w: agent.Work) -> agent.Result
             if cmd_s.trim().is_empty() { return local_failure("bg_start 缺少 command 参数。") }
             let jid = arg_str(c.arguments, "job_id")
             if jid.is_empty() { jid = "bg-${w.session}-${w.attempt}" }
+            // Prevent hijacking or overwriting a background job owned by another session!
+            if agentdb.bg_job_owner(mut a.db, jid)? is .Some(owner) && owner != w.session {
+                return local_failure("后台终端作业编号已归属其他会话，拒绝覆盖。")
+            }
             let expect = arg_str(c.arguments, "expect")
-            let timeout_ms = std.num.min(arg_u64(c.arguments, "timeout_ms", 3000), 15_000)
+            let timeout_ms = std.num.min(arg_u64(c.arguments, "timeout_ms", 3000), 5_000)
             let .Some(resp) = runner_call(mut a, RunnerCmd {
                 op: "start", job_id: jid.clone(), program: "/bin/sh", args: ["-c", cmd_s.clone()]
                 cwd: w.folder.clone(), allowed_root: w.folder.clone()
@@ -302,7 +307,7 @@ priv fn run_bg_tool(mut a: Assistant, w: agent.Work) -> agent.Result
             if !resp.ok { return local_failure(if resp.error.is_empty() { "启动后台终端失败。" } else { resp.error }) }
             let tail = ""
             if !expect.is_empty() {
-                if runner_call(mut a, RunnerCmd { op: "wait", job_id: jid.clone(), expect, timeout_ms }) is .Some(wr) {
+                if runner_call(mut a, RunnerCmd { op: "wait", job_id: jid.clone(), expect, timeout_ms }, timeout_ms + 5000) is .Some(wr) {
                     tail = wr.text.clone()
                 }
             }
@@ -379,8 +384,29 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         agentdb.bg_job_owner(mut a.db, req.call)? == .Some(req.session.clone()) {
         let _ = runner_call(mut a, RunnerCmd { op: "stop", job_id: req.call.clone() })
     }
-    let root = if req.op == "create" { project.authorize(req.folder, a.home) } else { "" }
-    let reply = agentdb.request(mut a.db, req, wall(), root, expansion)?
+    let effective = req.clone()
+    if effective.op == "rewind" && effective.text != "conversation_only" && effective.at > 0 {
+        if agentdb.checkpoint_for_rewind(mut a.db, effective.session, effective.at)? is .Some((folder, root_id, cp)) {
+            if project.authorize(folder, a.home) == root_id && root_id != "invalid" &&
+                command.rewind_tree_diff(folder, cp.start_tree, cp.end_tree).is_some() {
+                let b_idx = "${a.home}/rewind-bak-${effective.session}-${effective.at}"
+                let b_ref = "refs/amazme-rewind/${effective.session}/${effective.at}-backup"
+                if effective.expected.is_empty() {
+                    if command.capture_rewind_tree(folder, b_idx, b_ref) is .Some(bak) {
+                        effective.expected = bak
+                    }
+                }
+                if !cp.files.is_empty() {
+                    let r_idx = "${a.home}/rewind-restore-${effective.session}-${effective.at}"
+                    if !command.restore_rewind_files(folder, r_idx, cp.start_tree, cp.files.view_of()) {
+                        return agent.Reply { status: "failed", message: "工作区文件回退失败，已保留原状与备份。" }
+                    }
+                }
+            }
+        }
+    }
+    let root = if effective.op == "create" { project.authorize(effective.folder, a.home) } else { "" }
+    let reply = agentdb.request(mut a.db, effective, wall(), root, expansion)?
     // Only a committed command can have created or invalidated runnable
     // work. Pausing or taking back a queued input leaves any in-flight
     // attempt, pending approval and scheduling decision intact.
@@ -455,15 +481,23 @@ priv fn prepare(w: agent.Work, home: str, mut packet: std.bytes.Bytes) -> str
             let spec = model_spec_for(prov, w.model)
             let names = mcp.names(home)
             let turns = Vec.with_capacity<providers.TurnInput>(w.messages.len())
+            let summary_text = ""
             for m in w.messages {
+                if m.role == "summary" && !m.text.trim().is_empty() {
+                    summary_text = m.text.clone()
+                    continue
+                }
                 if m.role != "user" && m.role != "assistant" && m.role != "tool" { continue }
                 turns.push(providers.TurnInput {
                     role: m.role.clone(), text: m.text.clone(), reasoning: m.reasoning.clone()
                     call_id: m.call_id.clone(), calls: m.calls.clone()
                 })
             }
+            let sys = project.instructions(w)
+            if !summary_text.is_empty() { sys = "$sys\n\n[已压缩上下文摘要]\n$summary_text" }
+            if !w.goal.is_empty() { sys = "$sys\n\n[当前目标]\n${w.goal}" }
             let encoded = providers.encode_request(providers.RequestOptions {
-                model: spec, system: project.instructions(w), messages: move turns
+                model: spec, system: move sys, messages: move turns
                 tools: providers.default_tools(providers.ToolCaps { readonly: w.readonly, review: w.review, has_goal: !w.goal.is_empty() }, names.view_of())
                 thinking: w.thinking.clone(), fast_mode: w.fast_mode, max_output: w.max_output
             })
@@ -501,7 +535,11 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
         }
         a.check = false
     }
-    let swarm_woken = agentdb.schedule_swarms(mut a.db, wall())?
+    let wt_roots = Map.new<str, str>()
+    for wt in agentdb.running_swarm_worktrees(mut a.db)? {
+        wt_roots.insert(wt.clone(), project.authorize(wt, a.home))
+    }
+    let swarm_woken = agentdb.schedule_swarms(mut a.db, wall(), wt_roots)?
     if !swarm_woken.is_empty() {
         for sid in swarm_woken {
             a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: sid.clone() })
@@ -550,15 +588,15 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
 
 priv fn describe(code: str, status: u64) -> str {
     match code {
-        "auth" => "DeepSeek 拒绝了凭据，请重新运行 ./start.sh auth。"
-        "payment" => "DeepSeek 余额不足，请核对账户额度。"
-        "rate_limit" => "DeepSeek 请求过于频繁，请稍后重试。"
+        "auth" => "模型服务拒绝了凭据，请重新配置密钥后重试。"
+        "payment" => "模型服务余额不足，请核对账户额度。"
+        "rate_limit" => "模型请求过于频繁，请稍后重试。"
         "timeout" => "模型响应超时。"
-        "tls" => "无法验证 DeepSeek 连接。"
-        "transport" => "无法连接 DeepSeek。"
+        "tls" => "无法验证模型服务连接。"
+        "transport" => "无法连接模型服务。"
         "length" => "生成达到长度上限，请缩小任务后重试。"
         "truncated" => "模型响应在完成前中断，已保留部分结果。"
-        _ => "DeepSeek 请求未完成 ($code, HTTP $status)。"
+        _ => "模型请求未完成 ($code, HTTP $status)。"
     }
 }
 

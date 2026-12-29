@@ -385,6 +385,13 @@ def scenario(lab, server):
     assert "auto-written" in cps[0]["diff_preview"], cps[0]
     index_after = subprocess.check_output(["/usr/bin/git", "diff", "--cached"], cwd=lab.folder, env=git_env, text=True)
     assert index_after == index_before, "Git rewind checkpoint polluted user .git/index!"
+    # Real op=rewind actually restores workspace files from start_tree (removes newly added auto.txt)
+    # while leaving user's staged staged_keep.txt in .git/index 100% untouched!
+    rw_live = lab.ask("agent", flow=dict(op="rewind", id="rw-live-1", session="s-auto", at=cps[0]["turn"], text="code_only"))["flow"]
+    assert rw_live["status"] == "ok", rw_live
+    assert not (lab.folder / "auto.txt").exists(), "op=rewind failed to restore workspace files!"
+    assert (lab.folder / "staged_keep.txt").read_text() == "user-staged-v2\n"
+    assert subprocess.check_output(["/usr/bin/git", "diff", "--cached"], cwd=lab.folder, env=git_env, text=True) == index_before
 
     # 2. readonly policy denies write at runtime and never creates file!
     server.policy_file = "ro-blocked.txt"
@@ -421,7 +428,11 @@ def scenario(lab, server):
     bg_ro_done = lab.agent("watch", "s-bg-ro")
     assert bg_ro_done["view"]["phase"] == "done" and bg_ro_done["messages"][-1]["text"] == "BG_DENIED", bg_ro_done
 
-    # 4. M12 Swarm member dispatch + readonly reviewer rejection -> auto rework -> approval!
+    # 4. M12 Swarm member dispatch in a DISTINCT real Git worktree + readonly reviewer rejection -> auto rework -> approval!
+    wt_alice = lab.folder / ".worktrees" / "alice"
+    wt_alice.parent.mkdir(exist_ok=True)
+    subprocess.run(["/usr/bin/git", "worktree", "add", "-q", "-b", "sw-alice", str(wt_alice)],
+                   cwd=lab.folder, env=git_env, check=True)
     server.scenario_mode = "swarm"
     lab.agent("create", str(lab.folder), "--session", "s-swarm", "--id", "open-swarm")
     assert lab.ask("agent", flow=dict(op="set_policy", id="p-sw", session="s-swarm", text=json.dumps({
@@ -430,7 +441,7 @@ def scenario(lab, server):
     swarm_def = {
         "swarm_id": "sw-auto-1", "goal_id": "实现边界校验", "status": "running",
         "members": [
-            {"name": "alice", "role": "writer", "writes": True, "worktree": str(lab.folder), "reviewer": "bob"},
+            {"name": "alice", "role": "writer", "writes": True, "worktree": str(wt_alice), "reviewer": "bob"},
             {"name": "bob", "role": "reviewer", "writes": False}
         ]
     }
@@ -442,6 +453,9 @@ def scenario(lab, server):
     sw_final = until(swarm_done, "swarm auto-dispatch, rework and completion")
     alice = next(m for m in sw_final["members"] if m["name"] == "alice")
     assert alice["status"] == "approved" and alice["repairs"] == 1 and alice["task_version"] == 2, sw_final
+    # Confirm alice's child session actually bound the distinct Git worktree folder!
+    alice_v2 = lab.ask("agent", flow=dict(op="show", session="swarm-sw-auto-1-alice-v2"))["flow"]["view"]
+    assert alice_v2["folder"] == str(wt_alice), alice_v2
 
     # 5. M13 Scheduled job automatic wakeup on service main loop (fire due once + skip overdue cron)!
     server.scenario_mode = "cron"
@@ -465,6 +479,9 @@ def scenario(lab, server):
     j_once_after = next(j for j in scheds if j["id"] == "j-once")
     j_skip_after = next(j for j in scheds if j["id"] == "j-skip")
     assert not j_once_after["enabled"] and j_skip_after["next_at"] > now_ms, scheds
+    # Cross-session schedule ID hijack must be rejected!
+    hijack = lab.ask("agent", flow=dict(op="schedule_save", id="ss-hijack", session="s-auto", text=json.dumps(skip_job)))["flow"]
+    assert hijack["status"] == "denied", hijack
     server.scenario_mode = "default"
 
 

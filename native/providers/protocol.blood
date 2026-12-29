@@ -443,48 +443,72 @@ priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPa
     }
     out.key("messages")
     out.begin_array()
-    for m in opts.messages {
+    let idx = 0u64
+    while idx < opts.messages.len() {
+        let m = opts.messages[idx]
+        if m.role == "tool" {
+            // Merge consecutive tool_result items into a single user message so roles strictly alternate.
+            out.begin_object()
+            out.field_str("role", "user")
+            out.key("content")
+            out.begin_array()
+            while idx < opts.messages.len() && opts.messages[idx].role == "tool" {
+                let tm = opts.messages[idx]
+                out.begin_object()
+                out.field_str("type", "tool_result")
+                out.field_str("tool_use_id", tm.call_id)
+                out.field_str("content", tm.text)
+                out.end_object()
+                idx += 1
+            }
+            out.end_array()
+            out.end_object()
+            continue
+        }
         let role = if m.role == "assistant" { "assistant" } else { "user" }
         out.begin_object()
         out.field_str("role", role)
         out.key("content")
         out.begin_array()
-        if m.role == "tool" {
+        let wrote_block = false
+        if !m.text.is_empty() {
             out.begin_object()
-            out.field_str("type", "tool_result")
-            out.field_str("tool_use_id", m.call_id)
-            out.field_str("content", m.text)
+            out.field_str("type", "text")
+            out.field_str("text", m.text)
             out.end_object()
-        } else {
-            if !m.text.is_empty() {
+            wrote_block = true
+        }
+        for img in m.images {
+            out.begin_object()
+            out.field_str("type", "image")
+            out.field_object("source") { mut f =>
+                f.field_str("type", "base64")
+                f.field_str("media_type", img.mime)
+                f.field_str("data", img.base64_data)
+            }
+            out.end_object()
+            wrote_block = true
+        }
+        if m.role == "assistant" {
+            for c in m.calls {
                 out.begin_object()
-                out.field_str("type", "text")
-                out.field_str("text", m.text)
+                out.field_str("type", "tool_use")
+                out.field_str("id", c.id)
+                out.field_str("name", c.name)
+                write_raw_object(mut out, "input", c.arguments)
                 out.end_object()
+                wrote_block = true
             }
-            for img in m.images {
-                out.begin_object()
-                out.field_str("type", "image")
-                out.field_object("source") { mut f =>
-                    f.field_str("type", "base64")
-                    f.field_str("media_type", img.mime)
-                    f.field_str("data", img.base64_data)
-                }
-                out.end_object()
-            }
-            if m.role == "assistant" {
-                for c in m.calls {
-                    out.begin_object()
-                    out.field_str("type", "tool_use")
-                    out.field_str("id", c.id)
-                    out.field_str("name", c.name)
-                    write_raw_object(mut out, "input", c.arguments)
-                    out.end_object()
-                }
-            }
+        }
+        if !wrote_block {
+            out.begin_object()
+            out.field_str("type", "text")
+            out.field_str("text", " ")
+            out.end_object()
         }
         out.end_array()
         out.end_object()
+        idx += 1
     }
     out.end_array()
     out.end_object()
@@ -528,48 +552,62 @@ priv fn encode_gemini(opts: RequestOptions, url: str, move headers: Vec<KeyPair>
     let call_names = Map.new<str, str>()
     out.key("contents")
     out.begin_array()
-    for m in opts.messages {
+    let idx = 0u64
+    while idx < opts.messages.len() {
+        let m = opts.messages[idx]
+        if m.role == "tool" {
+            // Group consecutive functionResponse parts into one user turn so roles alternate cleanly.
+            out.begin_object()
+            out.field_str("role", "user")
+            out.key("parts")
+            out.begin_array()
+            while idx < opts.messages.len() && opts.messages[idx].role == "tool" {
+                let tm = opts.messages[idx]
+                let fn_name = call_names.lookup(tm.call_id) ?? (if tm.call_id.is_empty() { "tool" } else { tm.call_id.clone() })
+                out.begin_object()
+                out.field_object("functionResponse") { mut f =>
+                    f.field_str("name", fn_name)
+                    f.field_object("response") { mut r => r.field_str("result", tm.text) }
+                }
+                out.end_object()
+                idx += 1
+            }
+            out.end_array()
+            out.end_object()
+            continue
+        }
         let role = if m.role == "assistant" { "model" } else { "user" }
         out.begin_object()
         out.field_str("role", role)
         out.key("parts")
         out.begin_array()
-        if m.role == "tool" {
-            let fn_name = call_names.lookup(m.call_id) ?? (if m.call_id.is_empty() { "tool" } else { m.call_id.clone() })
+        if !m.text.is_empty() {
             out.begin_object()
-            out.field_object("functionResponse") { mut f =>
-                f.field_str("name", fn_name)
-                f.field_object("response") { mut r => r.field_str("result", m.text) }
+            out.field_str("text", m.text)
+            out.end_object()
+        }
+        for img in m.images {
+            out.begin_object()
+            out.field_object("inlineData") { mut f =>
+                f.field_str("mimeType", img.mime)
+                f.field_str("data", img.base64_data)
             }
             out.end_object()
-        } else {
-            if !m.text.is_empty() {
+        }
+        if m.role == "assistant" {
+            for c in m.calls {
+                call_names.insert(c.id.clone(), c.name.clone())
                 out.begin_object()
-                out.field_str("text", m.text)
-                out.end_object()
-            }
-            for img in m.images {
-                out.begin_object()
-                out.field_object("inlineData") { mut f =>
-                    f.field_str("mimeType", img.mime)
-                    f.field_str("data", img.base64_data)
+                out.field_object("functionCall") { mut f =>
+                    f.field_str("name", c.name)
+                    write_raw_object(mut f, "args", c.arguments)
                 }
                 out.end_object()
-            }
-            if m.role == "assistant" {
-                for c in m.calls {
-                    call_names.insert(c.id.clone(), c.name.clone())
-                    out.begin_object()
-                    out.field_object("functionCall") { mut f =>
-                        f.field_str("name", c.name)
-                        write_raw_object(mut f, "args", c.arguments)
-                    }
-                    out.end_object()
-                }
             }
         }
         out.end_array()
         out.end_object()
+        idx += 1
     }
     out.end_array()
     out.end_object()
@@ -673,6 +711,7 @@ priv fn decode_openai_events(events: [str]) -> DecodedStream fails { std.json.Ba
 
 priv fn decode_responses_events(events: [str]) -> DecodedStream fails { std.json.Bad } {
     let res = DecodedStream {}
+    let item_calls = Map.new<str, (str, str)>()
     for ev in events {
         if ev == "[DONE]" { break }
         let cur = std.json.Cursor.new(ev)
@@ -680,9 +719,19 @@ priv fn decode_responses_events(events: [str]) -> DecodedStream fails { std.json
         match kind {
             "response.output_text.delta" => if cur.opt_str("delta")? is .Some(d) { res.text.push(d) }
             "response.reasoning_summary_text.delta" => if cur.opt_str("delta")? is .Some(d) { res.reasoning.push(d) }
+            "response.output_item.added" => {
+                if cur.opt_field("item")? is .Some(item) && (item.opt_str("type")? ?? "") == "function_call" {
+                    let item_id = item.opt_str("id")? ?? ""
+                    let call_id = item.opt_str("call_id")? ?? item_id.clone()
+                    let name = item.opt_str("name")? ?? ""
+                    if !item_id.is_empty() { item_calls.insert(item_id, (call_id, name)) }
+                }
+            }
             "response.function_call_arguments.done" => {
-                let id = cur.opt_str("call_id")? ?? (cur.opt_str("item_id")? ?? "")
-                let name = cur.opt_str("name")? ?? ""
+                let item_id = cur.opt_str("item_id")? ?? ""
+                let tracked = item_calls.lookup(item_id)
+                let id = cur.opt_str("call_id")? ?? (if tracked is .Some(t) && !t.0.is_empty() { t.0.clone() } else { item_id.clone() })
+                let name = cur.opt_str("name")? ?? (if tracked is .Some(t) { t.1.clone() } else { "" })
                 let args = cur.opt_str("arguments")? ?? "{}"
                 res.calls.push(agent.Call { id, name, arguments: args })
             }

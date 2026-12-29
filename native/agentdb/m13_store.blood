@@ -36,6 +36,11 @@ priv fn save_schedule(mut db: bsqlite.Database, req: agent.Request, now: u64)
     if job.id.is_empty() || job.id.len() > 64 { return refusal("invalid") }
     if job.kind != "once" && job.kind != "cron" && job.kind != "event" { return refusal("invalid") }
     if job.kind == "cron" && agentcore.cron_matches(job.expr, 0, 0, 1, 1, 0).is_none() { return refusal("invalid") }
+    // Prevent overwriting a schedule owned by a different session.
+    let existing = db.query_params("SELECT sid FROM schedules WHERE id=?", [text(job.id)])?
+    if !existing.is_empty() && cell(existing, 0, 0)? != req.session {
+        return agent.Reply { status: "denied", message: "无权修改其他会话的定时任务。" }
+    }
     let miss = if job.miss_policy == "catch_up_once" { "catch_up_once" } else { "skip" }
     let next_at = if job.next_at != 0 {
         job.next_at

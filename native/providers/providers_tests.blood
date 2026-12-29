@@ -195,3 +195,51 @@ test "all four protocols serialize tools arrays and tool call/result history acc
     assert gem.ok && gem.body.contains("\"functionDeclarations\"") && gem.body.contains("\"functionCall\"")
     assert gem.body.contains("\"functionResponse\"") && gem.body.contains("\"name\":\"read\"")
 }
+
+test "anthropic and gemini merge consecutive tool results and responses correlates output_item.added" {
+    let multi: Vec<TurnInput> = [
+        TurnInput { role: "user", text: "读取两个文件" }
+        TurnInput { role: "assistant", calls: [
+            agent.Call { id: "c1", name: "read", arguments: "{\"path\":\"a.txt\"}" }
+            agent.Call { id: "c2", name: "read", arguments: "{\"path\":\"b.txt\"}" }
+        ] }
+        TurnInput { role: "tool", call_id: "c1", text: "AAA" }
+        TurnInput { role: "tool", call_id: "c2", text: "BBB" }
+    ]
+    let cat = builtin_catalog()
+    let ant = encode_request(RequestOptions { model: cat[6].clone(), messages: multi.clone() })
+    assert ant.ok
+    // Must be exactly 3 messages (user, assistant, user with 2 tool_result blocks), never two consecutive user messages!
+    let ac = std.json.Cursor.new(ant.body)
+    let amsgs = ac.field("messages")?
+    let acount = 0u64
+    let last_role = ""
+    while amsgs.next_elem()? is .Some(m) {
+        let r = m.field("role")?.as_str()?
+        assert r != last_role
+        last_role = r.clone()
+        acount += 1
+    }
+    assert acount == 3 && ant.body.contains("\"tool_use_id\":\"c1\"") && ant.body.contains("\"tool_use_id\":\"c2\"")
+
+    let gem = encode_request(RequestOptions { model: cat[8].clone(), messages: multi })
+    assert gem.ok
+    let gc = std.json.Cursor.new(gem.body)
+    let gmsgs = gc.field("contents")?
+    let gcount = 0u64
+    while gmsgs.next_elem()? is .Some(_) { gcount += 1 }
+    assert gcount == 3
+
+    // Official OpenAI Responses SSE omits call_id/name on function_call_arguments.done
+    let sse = """
+data: {"type":"response.output_item.added","item":{"id":"fc_9","type":"function_call","call_id":"call_9","name":"read"}}
+
+data: {"type":"response.function_call_arguments.done","item_id":"fc_9","arguments":"{\\"path\\":\\"x.txt\\"}"}
+
+data: {"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":5}}}
+
+"""
+    let dec = decode_sse("openai_responses", sse)
+    assert dec.ok && dec.finish == "tool_calls" && dec.calls.len() == 1
+    assert dec.calls[0].id == "call_9" && dec.calls[0].name == "read"
+}

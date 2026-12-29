@@ -12,7 +12,7 @@ pub fn member_policy(parent: policy.PolicyGrant, member: agent.SwarmMember) -> O
     if member.worktree.is_empty() { return .None }
     let req_mode = if parent.mode == "readonly" || parent.mode == "ask_each" { parent.mode.clone() } else { "isolated_auto" }
     policy.narrow_grant(parent, policy.PolicyGrant {
-        mode: req_mode, allowed_roots: parent.allowed_roots.clone()
+        mode: req_mode, allowed_roots: [member.worktree.clone()]
         network_allowed: false, isolated_worktree: true
     })
 }

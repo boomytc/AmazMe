@@ -65,6 +65,19 @@ pub fn checkpoint_start_tree(mut store: Store, sid: str, turn: u64) -> Option<st
     .Some(cell(rows, 0, 0)?)
 }
 
+pub fn checkpoint_for_rewind(mut store: Store, sid: str, turn: u64) -> Option<(str, str, agent.Checkpoint)>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if sid.is_empty() || turn == 0 { return .None }
+    let state = load(mut store.db, sid)?
+    if state.view.seq == 0 || state.view.readonly { return .None }
+    let rows = store.db.query_params("SELECT summary FROM checkpoints WHERE sid=? AND turn=?",
+        [text(sid), num(turn)])?
+    if rows.is_empty() { return .None }
+    let raw = cell(rows, 0, 0)?
+    let cp = std.json.decode<agent.Checkpoint>(raw) catch { std.json.Bad { .. } => fail .Corrupt }
+    .Some((state.view.folder.clone(), state.view.root.clone(), move cp))
+}
+
 pub fn record_auto_checkpoint(mut store: Store, cp: agent.Checkpoint, now: u64)
     needs { std.sys.Fs } fails { bsqlite.Error } {
     if cp.sid.is_empty() || cp.turn == 0 || cp.start_tree.is_empty() || cp.end_tree.is_empty() { return }

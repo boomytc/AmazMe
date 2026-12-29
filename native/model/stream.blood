@@ -77,6 +77,7 @@ priv struct Stream {
     protocol: str = "deepseek"
     balance_mode: bool = false
     active_tool: Option<u64> = .None
+    item_calls: Map<str, (str, str)> = Map.new<str, (str, str)>()
     frame: ResultFrame = ResultFrame {}
     wire_bytes: u64 = 0
     arguments: u64 = 0
@@ -183,10 +184,23 @@ priv fn accept_responses(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
     match kind {
         "response.output_text.delta" => if ev.opt_str("delta")? is .Some(d) { preview(mut s, d, false)? }
         "response.reasoning_summary_text.delta" => if ev.opt_str("delta")? is .Some(d) { preview(mut s, d, true)? }
+        "response.output_item.added" => {
+            if ev.opt_field("item")? is .Some(item) && (item.opt_str("type")? ?? "") == "function_call" {
+                let item_id = item.opt_str("id")? ?? ""
+                let call_id = item.opt_str("call_id")? ?? item_id.clone()
+                let name = item.opt_str("name")? ?? ""
+                if item_id.len() > 256 || call_id.len() > 256 || name.len() > 128 { fail .Limit }
+                if !item_id.is_empty() && s.item_calls.len() < MAX_CALLS {
+                    s.item_calls.insert(item_id, (call_id, name))
+                }
+            }
+        }
         "response.function_call_arguments.done" => {
             if s.frame.calls.len() >= MAX_CALLS { fail .Limit }
-            let id = ev.opt_str("call_id")? ?? (ev.opt_str("item_id")? ?? "")
-            let name = ev.opt_str("name")? ?? ""
+            let item_id = ev.opt_str("item_id")? ?? ""
+            let tracked = s.item_calls.lookup(item_id)
+            let id = ev.opt_str("call_id")? ?? (if tracked is .Some(t) && !t.0.is_empty() { t.0.clone() } else { item_id.clone() })
+            let name = ev.opt_str("name")? ?? (if tracked is .Some(t) { t.1.clone() } else { "" })
             let args = ev.opt_str("arguments")? ?? "{}"
             if id.len() > 256 || name.len() > 128 || args.len() > MAX_FIELD - s.arguments { fail .Limit }
             s.arguments += args.len()

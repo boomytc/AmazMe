@@ -1,27 +1,63 @@
 namespace agentcore
 
-priv fn parse_cron_field(field: str, min_val: u64, max_val: u64, value: u64) -> Option<bool> {
-    if field == "*" { return .Some(true) }
+@derive(Copy)
+priv struct CronSpec {
+    min_mask: u64
+    hour_mask: u64
+    dom_mask: u64
+    month_mask: u64
+    dow_mask: u64
+}
+
+priv fn parse_cron_mask(field: str, min_val: u64, max_val: u64) -> Option<u64> {
+    if field.is_empty() { return .None }
+    let mask = 0u64
+    if field == "*" {
+        for v in min_val..=max_val { mask = mask | (1u64 << v) }
+        return .Some(mask)
+    }
     if field.starts_with("*/") {
         let step = std.num.parse_u64(field[2..field.len()]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
         if step == 0 || step > max_val { return .None }
-        return .Some((value - min_val) % step == 0)
+        let v = min_val
+        while v <= max_val {
+            mask = mask | (1u64 << v)
+            v += step
+        }
+        return .Some(mask)
     }
     let parts = field.split(",")
     for p in parts {
+        if p.is_empty() { return .None }
         let dash = p.find("-") catch { std.NotFound {} => p.len() }
         if dash < p.len() {
             let lo = std.num.parse_u64(p[0..dash]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
             let hi = std.num.parse_u64(p[dash + 1..p.len()]) catch { std.Malformed { .. } | std.Overflow {} => return .None }
             if lo < min_val || hi > max_val || lo > hi { return .None }
-            if value >= lo && value <= hi { return .Some(true) }
+            for v in lo..=hi { mask = mask | (1u64 << v) }
         } else {
             let num = std.num.parse_u64(p) catch { std.Malformed { .. } | std.Overflow {} => return .None }
             if num < min_val || num > max_val { return .None }
-            if value == num { return .Some(true) }
+            mask = mask | (1u64 << num)
         }
     }
-    .Some(false)
+    if mask == 0 { .None } else { .Some(mask) }
+}
+
+priv fn parse_cron_spec(expr: str) -> Option<CronSpec> {
+    let raw = expr.trim().split(" ")
+    let fields = Vec.new<str>()
+    for f in raw {
+        if !f.is_empty() { fields.push(f.clone()) }
+    }
+    if fields.len() != 5 { return .None }
+    .Some(CronSpec {
+        min_mask: parse_cron_mask(fields[0], 0, 59)?
+        hour_mask: parse_cron_mask(fields[1], 0, 23)?
+        dom_mask: parse_cron_mask(fields[2], 1, 31)?
+        month_mask: parse_cron_mask(fields[3], 1, 12)?
+        dow_mask: parse_cron_mask(fields[4], 0, 6)?
+    })
 }
 
 /// Validate and match a standard 5-field cron expression (`min hour dom month dow`).
@@ -29,18 +65,13 @@ pub fn cron_matches(expr: str, min: u64, hour: u64, dom: u64, month: u64, dow: u
     if min > 59 || hour > 23 || dom < 1 || dom > 31 || month < 1 || month > 12 || dow > 6 {
         return .None
     }
-    let raw = expr.trim().split(" ")
-    let fields = Vec.new<str>()
-    for f in raw {
-        if !f.is_empty() { fields.push(f.clone()) }
-    }
-    if fields.len() != 5 { return .None }
-    let m = parse_cron_field(fields[0], 0, 59, min)?
-    let h = parse_cron_field(fields[1], 0, 23, hour)?
-    let d = parse_cron_field(fields[2], 1, 31, dom)?
-    let mo = parse_cron_field(fields[3], 1, 12, month)?
-    let dw = parse_cron_field(fields[4], 0, 6, dow)?
-    .Some(m && h && d && mo && dw)
+    let spec = parse_cron_spec(expr)?
+    let ok = ((spec.min_mask >> min) & 1) != 0 &&
+        ((spec.hour_mask >> hour) & 1) != 0 &&
+        ((spec.dom_mask >> dom) & 1) != 0 &&
+        ((spec.month_mask >> month) & 1) != 0 &&
+        ((spec.dow_mask >> dow) & 1) != 0
+    .Some(ok)
 }
 
 /// Convert Unix epoch milliseconds to UTC `(min, hour, dom, month, dow)` using
@@ -64,17 +95,27 @@ pub fn utc_parts(epoch_ms: u64) -> (u64, u64, u64, u64, u64) {
 }
 
 /// Find the next UTC minute strictly after `after_ms` that matches a 5-field cron expression.
-/// Searches up to 366 days (527,040 minutes) to remain bounded and fast.
+/// Parses once into bitmasks and jumps across non-matching days/hours so even leap-day
+/// crons resolve in microseconds without stalling the service loop.
 pub fn next_cron_time_ms(expr: str, after_ms: u64) -> Option<u64> {
-    if cron_matches(expr, 0, 0, 1, 1, 0).is_none() { return .None }
-    let base_min = (after_ms / 60_000) + 1
-    let max_scan = 527_040u64
-    for step in 0..max_scan {
-        let candidate_ms = (base_min + step) * 60_000
+    let spec = parse_cron_spec(expr)?
+    let cur_min = (after_ms / 60_000) + 1
+    let limit_min = cur_min + 2_103_840u64 // 4 years + 1 day (covers Feb 29)
+    while cur_min < limit_min {
+        let candidate_ms = cur_min * 60_000
         let (min, hour, dom, month, dow) = utc_parts(candidate_ms)
-        if cron_matches(expr, min, hour, dom, month, dow) == .Some(true) {
+        if ((spec.month_mask >> month) & 1) == 0 || ((spec.dom_mask >> dom) & 1) == 0 || ((spec.dow_mask >> dow) & 1) == 0 {
+            cur_min += (24 - hour) * 60 - min
+            continue
+        }
+        if ((spec.hour_mask >> hour) & 1) == 0 {
+            cur_min += 60 - min
+            continue
+        }
+        if ((spec.min_mask >> min) & 1) != 0 {
             return .Some(candidate_ms)
         }
+        cur_min += 1
     }
     .None
 }
@@ -121,6 +162,13 @@ test "scheduler parses 5-field cron, applies missed-run policies and deduplicate
     assert p1.0 == 30 && p1.1 == 12 && p1.2 == 29 && p1.3 == 2 && p1.4 == 4
     assert next_cron_time_ms("*/5 * * * *", 0) == .Some(300_000)
     assert cron_interval_ms("*/5 * * * *", 300_000) == 300_000
+    // Leap-day cron across 3+ years resolves rapidly via day-skipping bitmasks!
+    let feb29 = next_cron_time_ms("0 0 29 2 *", 1_735_689_600_000)
+    assert feb29.is_some()
+    if feb29 is .Some(t_leap) {
+        let (lm, lh, ld, lmo, ldw) = utc_parts(t_leap)
+        assert lm == 0 && lh == 0 && ld == 29 && lmo == 2 && ldw == 2
+    }
 
     let job = agent.ScheduleJob { id: "j1", kind: "cron", expr: "*/5 * * * *", miss_policy: "skip", dedup_key: "nightly", next_at: 100_000 }
     assert schedule_should_fire(job, 90_000, 300_000, []) == "wait"
