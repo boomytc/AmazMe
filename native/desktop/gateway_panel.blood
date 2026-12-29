@@ -8,14 +8,26 @@ priv struct PairedDeviceView {
     revoked: bool = false
 }
 
+priv enum GatewayOp {
+    Start
+    Stop { port: u16, token: str }
+    Pair { port: u16, token: str, scope: str }
+    Devices { port: u16, token: str }
+    Revoke { port: u16, token: str, device_id: str }
+}
+
 /// Web Roam Gateway settings panel (default OFF, strictly 127.0.0.1 + Tailscale Serve guide).
 priv struct GatewayPanelState {
     open: bool = false
     enabled: bool = false
+    busy: bool = false
+    pid: u32 = 0
     port: u16 = 0
+    admin_token: str = ""
     active_code: str = ""
     devices: Vec<PairedDeviceView> = []
     tailscale_cmd: str = ""
+    pending_ops: Vec<GatewayOp> = []
 }
 
 priv fn toggle_gateway(mut gw: GatewayPanelState, port: u16) {
@@ -24,9 +36,12 @@ priv fn toggle_gateway(mut gw: GatewayPanelState, port: u16) {
         gw.port = port
         gw.tailscale_cmd = "tailscale serve --bg http://127.0.0.1:$port"
     } else {
+        gw.pid = 0
         gw.port = 0
+        gw.admin_token = ""
         gw.active_code = ""
         gw.tailscale_cmd = ""
+        gw.devices.clear()
     }
 }
 
@@ -43,19 +58,24 @@ priv fn revoke_paired_device(mut gw: GatewayPanelState, device_id: str) -> bool 
 priv fn gateway_panel_view(gw: GatewayPanelState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if !gw.open { return }
     v.col("gateway-panel", ui.Box {
-        gap: 6.0, pad: ui.Insets.all(10.0)
+        gap: 4.0, pad: ui.Insets.all(8.0)
         style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
     }) { mut v =>
         let state_lbl = if gw.enabled { "已开启 (仅监听 127.0.0.1:${gw.port})" } else { "默认关闭 · 零监听端口" }
         line(mut v, "title", "轻量 Web 漫游网关 · $state_lbl", t.text, 14.0, true)
         v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             bloodlineui.action(mut v, "toggle", if gw.enabled { "关闭网关" } else { "开启本地网关 (127.0.0.1)" }, t,
-                bloodlineui.Action { height: 26.0, selected: gw.enabled }, control(.ToggleGatewayEnabled))
+                bloodlineui.Action { height: 26.0, selected: gw.enabled, disabled: gw.busy }, control(.ToggleGatewayEnabled))
             if gw.enabled {
-                bloodlineui.action(mut v, "pair-ro", "签发只读配对码", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                bloodlineui.action(mut v, "pair-ro", "签发只读配对码", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: gw.busy },
                     control(.IssueGatewayPairCode { scope: "readonly" }))
-                bloodlineui.action(mut v, "pair-rw", "签发可审批配对码", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                bloodlineui.action(mut v, "pair-rw", "签发可审批配对码", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: gw.busy },
                     control(.IssueGatewayPairCode { scope: "approve_and_send" }))
+                bloodlineui.action(mut v, "refresh-devs", "刷新设备", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: gw.busy },
+                    control(.RefreshGatewayDevices))
             }
         }
         if !gw.tailscale_cmd.is_empty() {
@@ -69,7 +89,8 @@ priv fn gateway_panel_view(gw: GatewayPanelState, mut v: ui.View<Msg>, t: bloodl
             v.row("dev:${d.device_id}", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 line(mut v, "info", "${d.name} (${d.device_id}) · $st", if d.revoked { t.muted } else { t.text }, 12.0, false)
                 if !d.revoked {
-                    bloodlineui.action(mut v, "revoke", "即时吊销", t, bloodlineui.Action { kind: .Ghost, height: 24.0 },
+                    bloodlineui.action(mut v, "revoke", "即时吊销", t,
+                        bloodlineui.Action { kind: .Ghost, height: 24.0, disabled: gw.busy },
                         control(.RevokeGatewayDevice { device_id: d.device_id.clone() }))
                 }
             }

@@ -286,7 +286,7 @@ priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn workbench(s: State, mut v: ui.View<Msg>) {
-    let t = palette(s.book.dark)
+    let t = theme_for(s)
     let compact = v.width() < BREAKPOINT
     let pad = body_padding(v.width())
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>

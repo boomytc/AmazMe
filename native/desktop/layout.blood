@@ -65,3 +65,27 @@ priv fn palette(dark: bool) -> bloodlineui.Theme {
     bloodlineui.Theme { page: 0x1b1b1c, panel: 0x111112, raised: 0x252526, border: 0x333335,
         text: 0xeeeeef, muted: 0xa4a4a8, accent: 0x9bbfec, accent_soft: 0x303033, ..base }
 }
+
+priv fn theme_for(s: State) -> bloodlineui.Theme {
+    let base = palette(s.book.dark)
+    let p = s.theme_studio.palette
+    if p == "native" || p.is_empty() { return base }
+    let dark = s.book.dark
+    match p {
+        "slate" => bloodlineui.Theme { accent: if dark { 0x94a3b8 } else { 0x475569 }, ..base }
+        "forest" => bloodlineui.Theme { accent: if dark { 0x4ade80 } else { 0x15803d }, ..base }
+        "amber" => bloodlineui.Theme { accent: if dark { 0xfbbf24 } else { 0xb45309 }, ..base }
+        "violet" => bloodlineui.Theme { accent: if dark { 0xa78bfa } else { 0x6d28d9 }, ..base }
+        "ocean" => bloodlineui.Theme { accent: if dark { 0x38bdf8 } else { 0x0369a1 }, ..base }
+        _ => {
+            for cp in s.theme_studio.custom_palettes {
+                if cp.name == p {
+                    return bloodlineui.Theme {
+                        accent: cp.accent, page: if dark { cp.dark_page } else { cp.light_page }, ..base
+                    }
+                }
+            }
+            base
+        }
+    }
+}

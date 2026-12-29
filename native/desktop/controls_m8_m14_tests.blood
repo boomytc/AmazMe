@@ -279,18 +279,56 @@ test "policy, runner bg terminals, swarm, scheduler, theme studio, declarative v
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, settings_key.child("theme-studio").child("palette-row").child("pal:ocean"))
-    assert s.theme_studio.palette == "ocean"
+    assert s.theme_studio.palette == "ocean" && theme_for(s).accent != palette(s.book.dark).accent
     click(mut scene, mut s, settings_key.child("theme-studio").child("shape-font-row").child("restore"))
-    assert s.theme_studio.palette == "native"
+    assert s.theme_studio.palette == "native" && theme_for(s).accent == palette(s.book.dark).accent
+
+    // Real async GatewayOp lifecycle (Start -> Pair -> Devices -> Revoke -> Stop)
     click(mut scene, mut s, settings_key.child("gateway-panel").child("ops").child("toggle"))
-    assert s.gateway.enabled && s.gateway.port == 18443
+    assert s.gateway.pending_ops.len() == 1 && s.gateway.pending_ops[0] is .Start
+    let op_start = s.gateway.pending_ops.remove(0) ?? GatewayOp.Start
+    gateway_op_received(mut s, op_start, true, 9001, 18443, "adm-tok", "", "tailscale serve --bg http://127.0.0.1:18443", [], "")
+    assert s.gateway.enabled && s.gateway.port == 18443 && s.gateway.admin_token == "adm-tok"
+
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, settings_key.child("gateway-panel").child("ops").child("pair-rw"))
-    assert s.gateway.active_code.starts_with("AM-RW-")
-    s.gateway.devices.push(PairedDeviceView { device_id: "phone-9", name: "iPhone", scope: "approve_and_send" })
+    assert s.gateway.pending_ops.len() == 1 && s.gateway.pending_ops[0] is .Pair { scope: "approve_and_send", .. }
+    let op_pair = s.gateway.pending_ops.remove(0) ?? GatewayOp.Start
+    gateway_op_received(mut s, op_pair, true, 0, 18443, "", "deadbeef1234", "", [], "")
+    assert s.gateway.active_code == "deadbeef1234"
+
+    let devs: Vec<PairedDeviceView> = [PairedDeviceView { device_id: "phone-9", name: "iPhone", scope: "approve_and_send" }]
+    gateway_op_received(mut s, .Devices { port: 18443, token: "adm-tok" }, true, 0, 18443, "", "", "", move devs, "")
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, settings_key.child("gateway-panel").child("dev:phone-9").child("revoke"))
+    assert s.gateway.pending_ops.len() == 1 && s.gateway.pending_ops[0] is .Revoke { device_id: "phone-9", .. }
+    let op_rev = s.gateway.pending_ops.remove(0) ?? GatewayOp.Start
+    gateway_op_received(mut s, op_rev, true, 0, 18443, "", "", "", [], "")
     assert s.gateway.devices[0].revoked
+
+    // Session switch clears stale controls and discards late replies from previous session!
+    s.controls.schedules.push(agent.ScheduleJob { id: "old-sched", sid: "all-1" })
+    navigate(mut s, "all-2", "/demo")
+    assert s.controls.schedules.is_empty() && s.controls.policy_audits.is_empty() && s.bg_terminals.jobs.is_empty()
+    let stale_sched = agent.Request { op: "schedules", session: "all-1" }
+    control_rpc_received(mut s, stale_sched, agent.Reply {
+        status: "ok", content: "[{\"id\":\"leaked\",\"sid\":\"all-1\"}]"
+    })
+    assert s.controls.schedules.is_empty()
+
+    // Rejected set_policy re-fetches authoritative policy instead of staying stuck on optimistic mode!
+    let fail_pol = agent.Request { op: "set_policy", id: "fp1", session: "all-2" }
+    enqueue_control_rpc(mut s, fail_pol.clone())
+    control_rpc_received(mut s, fail_pol, agent.Reply { status: "denied", message: "拒绝提权" })
+    assert next_control_rpc(s) is .Some(re) && re.op == "policy" && re.session == "all-2"
+
+    // Focused editor Escape while confirm modal is open must NEVER open Rewind Timeline!
+    s.conversation.panel = ""
+    s.rewind.open = false
+    s.confirm = .Some(ConfirmTarget { kind: "archive", name: "x", confirm_label: "归档" })
+    act(mut s, .Edit { key: .Escape, mods: ui.Mods {} })
+    act(mut s, .Edit { key: .Escape, mods: ui.Mods {} })
+    assert !s.rewind.open
 }

@@ -1,0 +1,167 @@
+namespace boot
+
+@derive(std.Json, Eq)
+pub struct GatewayReady {
+    pub status: str = ""
+    pub host: str = ""
+    pub port: u16 = 0
+    pub admin_token: str = ""
+    pub tailscale_guide: str = ""
+}
+
+@derive(Eq)
+pub struct GatewayStart {
+    pub ok: bool = false
+    pub pid: u32 = 0
+    pub port: u16 = 0
+    pub admin_token: str = ""
+    pub tailscale_guide: str = ""
+    pub error: str = ""
+}
+
+@derive(Eq)
+pub struct AdminReq {
+    pub port: u16
+    pub admin_token: str
+    pub method: str
+    pub path: str
+    pub body: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct GatewayDevice {
+    pub device_id: str = ""
+    pub device_name: str = ""
+    pub scope: str = "readonly"
+    pub revoked: bool = false
+    pub expires_at: u64 = 0
+}
+
+priv fn launch_gateway() -> GatewayStart
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+    fails { std.sys.IoError, std.NotFound }
+{
+    let bin = std.path.parent(std.sys.Process.self_path()?)?
+    let env_vars = Vec.new<str>()
+    let cwd = "/"
+    if std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME") is .Some(home) {
+        cwd = home.clone()
+        env_vars.push("AMAZME_NATIVE_HOME=$home")
+        if std.sys.Env.var_non_empty("AMAZME_NATIVE_BINDING") is .Some(binding) {
+            env_vars.push("AMAZME_NATIVE_BINDING=$binding")
+        }
+    } else if client.startup_target() is .Some((home, id)) {
+        cwd = home.clone()
+        env_vars.push("AMAZME_NATIVE_HOME=$home")
+        if !id.is_empty() { env_vars.push("AMAZME_NATIVE_BINDING=$id") }
+    } else if std.sys.Env.var_non_empty("HOME") is .Some(uh) {
+        cwd = uh.clone()
+        env_vars.push("HOME=$uh")
+    }
+    let cmd = std.sys.command("$bin/gateway")
+    cmd.cwd = move cwd
+    cmd.args = ["--enable", "--port", "0"]
+    cmd.env = .Some(move env_vars)
+    let opts = std.sys.SpawnOptions.piped()
+    opts.stdin = .Null
+    opts.stderr = .Null
+    opts.detached = true
+    let child = std.sys.spawn_io(cmd, opts)?
+    let buf = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    let line: Option<str> = .None
+    while std.sys.Clock.now() < deadline && buf.len() < 8192 {
+        if std.bytes.find_byte_opt(buf.view_of(), 10) is .Some(end) {
+            line = try { .Some(buf.to_str_range(0, end)?) } catch { std.Malformed { .. } => .None }
+            break
+        }
+        let n = child.read_stdout_within(mut buf, 50_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => break
+        }
+        if n == 0 { break }
+    }
+    let .Some(ready_line) = line else {
+        child.abort()
+        return GatewayStart { ok: false, error: "本地 Web 漫游网关未能就绪。" }
+    }
+    let parsed = std.json.decode<GatewayReady>(ready_line) catch {
+        std.json.Bad { .. } => {
+            child.abort()
+            return GatewayStart { ok: false, error: "网关启动握手格式无效。" }
+        }
+    }
+    if parsed.status != "listening" || parsed.host != "127.0.0.1" || parsed.port == 0 || parsed.admin_token.is_empty() {
+        child.abort()
+        return GatewayStart { ok: false, error: "网关绑定回环地址校验失败。" }
+    }
+    match child.detach() {
+        .Ok(pid) => GatewayStart {
+            ok: true, pid, port: parsed.port, admin_token: parsed.admin_token
+            tailscale_guide: parsed.tailscale_guide
+        }
+        .Err(problem) => {
+            let std.sys.IoDetachError { child: running, .. } = move problem
+            running.abort()
+            GatewayStart { ok: false, error: "网关进程分离失败。" }
+        }
+    }
+}
+
+pub fn start_gateway() -> GatewayStart
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc }
+{
+    launch_gateway() catch {
+        std.sys.IoError { .. } | std.NotFound {} => GatewayStart { ok: false, error: "无法启动本地网关二进制，请检查原生产物。" }
+    }
+}
+
+priv fn http_admin_inner(r: AdminReq) -> (u16, str)
+    needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError }
+{
+    if r.port == 0 || r.admin_token.is_empty() || !r.path.starts_with("/admin/") { return (0, "") }
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port: r.port }
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 2, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let req = "${r.method} ${r.path} HTTP/1.1\r\nHost: 127.0.0.1:${r.port}\r\nAuthorization: Bearer ${r.admin_token}\r\nContent-Type: application/json\r\nContent-Length: ${r.body.len()}\r\nConnection: close\r\n\r\n${r.body}"
+    let tx = std.bytes.Bytes.new()
+    tx.push_str(req)
+    let sent = 0u64
+    let deadline = std.sys.Clock.now() + 3_000_000_000
+    while sent < tx.len() {
+        if std.sys.Clock.now() > deadline { return (0, "") }
+        let n = std.sys.Net.send_from(fd, tx, sent) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(2)); continue }
+            e => fail e
+        }
+        if n == 0 { return (0, "") }
+        sent += n
+    }
+    let rx = std.bytes.Bytes.new()
+    while std.sys.Clock.now() <= deadline && rx.len() < 131_072 {
+        let n = std.sys.Net.recv_upto(fd, mut rx, 8192) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(2)); continue }
+            e => fail e
+        }
+        if n == 0 { break }
+    }
+    let raw = rx.to_str() catch { std.Malformed { .. } => return (0, "") }
+    let sep = raw.find("\r\n\r\n") catch { std.NotFound {} => return (0, "") }
+    let head = raw[0..sep]
+    let resp_body = raw[sep + 4..raw.len()].clone()
+    let line_end = head.find("\r\n") catch { std.NotFound {} => head.len() }
+    let first_line = head[0..line_end].clone()
+    let parts = first_line.split(" ")
+    if parts.len() < 2 { return (0, "") }
+    let code = std.num.parse_u64(parts[1]) catch { std.Malformed { .. } | std.Overflow {} => return (0, "") }
+    (code.to_u16(), move resp_body)
+}
+
+pub fn gateway_admin(req: AdminReq) -> (u16, str)
+    needs { std.sys.Net, std.sys.Clock }
+{
+    http_admin_inner(req) catch {
+        std.sys.IoError { .. } => (0u16, "")
+    }
+}

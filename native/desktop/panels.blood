@@ -99,17 +99,17 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
         if s.model_picker.open { model_picker_view(s.model_picker, mut v, t) }
         if s.context_monitor.open { context_monitor_view(s.context_monitor, mut v, t) }
+        gateway_panel_view(s.gateway, mut v, t)
+        theme_studio_view(s.theme_studio, mut v, t)
+        declarative_view(s.declarative, mut v, t)
+        extension_manager_view(s.ext_manager, mut v, t)
+        bg_terminal_view(s.bg_terminals, mut v, t)
+        swarm_panel_view(s.swarm_panel, mut v, t)
+        rewind_panel_view(s.rewind, mut v, t)
         media_preview_strip(s.media_preview, mut v, t)
         reply_dock_view(s.reply_dock, mut v, t)
         policy_panel_view(s, mut v, t)
-        rewind_panel_view(s.rewind, mut v, t)
-        bg_terminal_view(s.bg_terminals, mut v, t)
-        swarm_panel_view(s.swarm_panel, mut v, t)
         scheduler_panel_view(s, mut v, t)
-        declarative_view(s.declarative, mut v, t)
-        theme_studio_view(s.theme_studio, mut v, t)
-        extension_manager_view(s.ext_manager, mut v, t)
-        gateway_panel_view(s.gateway, mut v, t)
         if s.conversation.view is .Some(c) {
             bloodlineui.divider(mut v, "usage-edge", t, false)
             v.row("session-usage", ui.Box { gap: 8.0, align: .Center }) { mut v =>

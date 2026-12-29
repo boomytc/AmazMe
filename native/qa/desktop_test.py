@@ -9,9 +9,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 
 from service_test import Lab, files, terminate, until, verify_report
 from resources_test import setup as prepare_catalog
@@ -628,7 +632,7 @@ def interactive_controls(bindir):
         assert lab.ask("agent", flow=dict(op="save_checkpoint", id="cp-ctl", session="m8m14", text=json.dumps(cp)))["flow"]["status"] == "ok"
 
         ui = Workbench(lab)
-        with ui.open("--session", "m8m14"):
+        with ui.open("--session", "m8m14", "--height", "900"):
             # 1. Click bottom-bar Model·Thinking selector pill -> pick GPT-5 -> verify real service set_model RPC!
             ui.visible("DeepSeek Flash · off")
             ui.act("press", "DeepSeek Flash · off")
@@ -660,7 +664,59 @@ def interactive_controls(bindir):
             ui.act("press", "即时撤销")
             until(lambda: json.loads(lab.ask("agent", flow=dict(op="policy", session="m8m14"))["flow"]["content"])["revoked"] is True,
                   "service persisted policy revocation via desktop click")
-    print("ok • foreground macOS window clicks & double-Esc drove real service RPCs (model/context/rewind/policy)")
+
+            # 5. Open Settings -> Web 漫游网关 -> launch REAL gateway child process, issue real pairing code,
+            # redeem via HTTP /api/pair, refresh paired devices, revoke via UI click, and verify shutdown!
+            ui.act("press", "设置")
+            ui.visible("Web 漫游网关")
+            ui.act("press", "Web 漫游网关")
+            ui.visible("开启本地网关 (127.0.0.1)")
+            ui.act("press", "开启本地网关 (127.0.0.1)")
+            def gw_port():
+                for lbl in ui.labels():
+                    m = re.search(r"127\.0\.0\.1:(\d+)", lbl)
+                    if m:
+                        return int(m.group(1))
+                return None
+            port = until(gw_port, "desktop spawned real loopback gateway process")
+            ui.act("press", "签发只读配对码")
+            def gw_code():
+                for lbl in ui.labels():
+                    m = re.search(r"配对码：([0-9a-f]{8,})", lbl)
+                    if m:
+                        return m.group(1)
+                return None
+            code = until(gw_code, "desktop issued real gateway pairing code")
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/pair",
+                data=json.dumps({"code": code}).encode(),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                assert resp.status == 200
+                paired = json.loads(resp.read().decode())
+            ui.act("press", "刷新设备")
+            until(lambda: any(paired["device_id"] in t for t in ui.labels()), "paired device listed in desktop")
+            ui.act("press", "即时吊销")
+            def revoked_401():
+                r = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/sessions",
+                    headers={"Authorization": f"Bearer {paired['token']}"},
+                )
+                try:
+                    urllib.request.urlopen(r, timeout=3).read()
+                    return False
+                except urllib.error.HTTPError as e:
+                    return e.code == 401
+            until(revoked_401, "desktop UI revoke immediately invalidated gateway bearer token")
+            ui.act("press", "关闭网关")
+            until(lambda: any("零监听端口" in t for t in ui.labels()), "desktop closed gateway cleanly")
+            def port_closed():
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                    return s.connect_ex(("127.0.0.1", port)) != 0
+            until(port_closed, "gateway stopped listening on loopback port")
+    print("ok • foreground macOS window clicks & double-Esc drove real service RPCs and live gateway lifecycle")
 
 
 if __name__ == "__main__":

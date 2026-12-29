@@ -72,15 +72,108 @@ priv fn take_actions(file: str, mut s: State, mut runner: ui.app.Runner<ui.app.M
 
 priv enum Query {
     Terminal { target: ManualTerminal, dark: bool }
+    Gateway { op: GatewayOp }
     Restart
     Check { request: am.Request, revision: u64 }
     Dialog { request: agent.Request, revision: u64 }
 }
 priv enum Response {
     Terminal { target: ManualTerminal, pid: u32 }
+    Gateway { op: GatewayOp, ok: bool, pid: u32, port: u16, token: str, code: str, guide: str, devices: Vec<PairedDeviceView>, error: str }
     Restart { status: str, message: str, pid: u32 }
     Check { request: am.Request, revision: u64, reply: am.Reply }
     Dialog { request: agent.Request, revision: u64, reply: agent.Reply }
+}
+
+priv fn parse_gateway_devices(raw: str) -> Vec<PairedDeviceView> {
+    let items = decode_opt<Vec<boot.GatewayDevice>>(raw) ?? Vec.new<boot.GatewayDevice>()
+    let out = Vec.with_capacity<PairedDeviceView>(items.len())
+    for d in items {
+        out.push(PairedDeviceView {
+            device_id: d.device_id.clone()
+            name: if d.device_name.is_empty() { d.device_id.clone() } else { d.device_name.clone() }
+            scope: d.scope.clone(), revoked: d.revoked
+        })
+    }
+    move out
+}
+
+@derive(std.Json)
+priv struct PairCodeResp {
+    code: str = ""
+}
+
+priv fn run_gateway_op(move op: GatewayOp) -> Response
+    needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Process }
+{
+    match op.clone() {
+        .Start => {
+            let res = boot.start_gateway()
+            Response.Gateway {
+                op, ok: res.ok, pid: res.pid, port: res.port, token: res.admin_token
+                code: "", guide: res.tailscale_guide, devices: [], error: res.error
+            }
+        }
+        .Stop { port, token } => {
+            let (st, _) = boot.gateway_admin(boot.AdminReq {
+                port, admin_token: token, method: "POST", path: "/admin/shutdown", body: "{}"
+            })
+            Response.Gateway {
+                op, ok: st == 200 || st == 0, pid: 0, port: 0, token: "", code: "", guide: "", devices: [], error: ""
+            }
+        }
+        .Pair { port, token, scope } => {
+            let body = "{\"scope\":${std.json.encode(scope)},\"device_name\":\"Mobile\"}"
+            let (st, raw) = boot.gateway_admin(boot.AdminReq {
+                port, admin_token: token, method: "POST", path: "/admin/pair", body
+            })
+            let code = if st == 200 {
+                if decode_opt<PairCodeResp>(raw) is .Some(p) { p.code } else { "" }
+            } else { "" }
+            Response.Gateway {
+                op, ok: st == 200 && !code.is_empty(), pid: 0, port, token: "", code, guide: "", devices: []
+                error: if st == 200 { "" } else { "签发配对码失败 (HTTP $st)。" }
+            }
+        }
+        .Devices { port, token } => {
+            let (st, raw) = boot.gateway_admin(boot.AdminReq {
+                port, admin_token: token, method: "GET", path: "/admin/devices"
+            })
+            Response.Gateway {
+                op, ok: st == 200, pid: 0, port, token: "", code: "", guide: ""
+                devices: if st == 200 { parse_gateway_devices(raw) } else { [] }
+                error: if st == 200 { "" } else { "同步已配对设备列表失败。" }
+            }
+        }
+        .Revoke { port, token, device_id } => {
+            let body = "{\"device_id\":${std.json.encode(device_id)}}"
+            let (st, _) = boot.gateway_admin(boot.AdminReq {
+                port, admin_token: token.clone(), method: "POST", path: "/admin/revoke", body
+            })
+            let devs = if st == 200 {
+                let (dst, raw) = boot.gateway_admin(boot.AdminReq {
+                    port, admin_token: token, method: "GET", path: "/admin/devices"
+                })
+                if dst == 200 { parse_gateway_devices(raw) } else { [] }
+            } else { [] }
+            Response.Gateway {
+                op, ok: st == 200, pid: 0, port, token: "", code: "", guide: "", devices: move devs
+                error: if st == 200 { "" } else { "吊销设备失败 (HTTP $st)。" }
+            }
+        }
+    }
+}
+
+priv fn request_gateway(mut s: State, queries: std.sync.Channel<Query>) -> bool {
+    if s.busy || s.gateway.busy || s.gateway.pending_ops.is_empty() { return false }
+    let op = s.gateway.pending_ops[0].clone()
+    if queries.try_send(.Gateway { op }) is .Ok(_) {
+        let _ = s.gateway.pending_ops.remove(0) ?? GatewayOp.Start
+        s.busy = true
+        s.gateway.busy = true
+        return true
+    }
+    false
 }
 
 priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>)
@@ -89,6 +182,7 @@ priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Res
         let q = queries.recv() catch { std.sync.ChannelClosed {} => return }
         let result = match q {
             .Terminal { target, dark } => Response.Terminal { target: target.clone(), pid: boot.terminal(target.folder, target.root, dark) }
+            .Gateway { op } => run_gateway_op(move op)
             .Restart => {
                 let pid = 0u32
                 let reply = boot.start_tracked(mut pid)
@@ -189,6 +283,11 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                     if pid != 0 { s.children.push(pid) }
                     terminal_result(mut s, target, pid != 0)
                 }
+                .Gateway { op, ok, pid, port, token, code, guide, devices, error } => {
+                    s.busy = false
+                    if pid != 0 { s.children.push(pid) }
+                    gateway_op_received(mut s, op, ok, pid, port, token, code, guide, move devices, error)
+                }
                 .Restart { status, message, pid } => {
                     if pid != 0 { s.children.push(pid) }
                     service_started(mut s, status, message, now)
@@ -216,7 +315,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         if ready_to_close(mut s, asked, now) { runner.request_quit(); continue }
         if asked || before != s.safety.issue { runner.invalidate_all() }
         if s.safety.closing { continue }
-        if request_restart(mut s, queries) || request_terminal(mut s, queries) { runner.invalidate_all() }
+        if request_restart(mut s, queries) || request_terminal(mut s, queries) || request_gateway(mut s, queries) { runner.invalidate_all() }
         else if s.book.chat {
             if chat_request(s, now) is .Some(req) {
                 s.busy = queries.try_send(.Dialog { request: req.clone(), revision: s.revision }) is .Ok(_)
@@ -248,6 +347,14 @@ priv fn live(mut s: State, file: str) -> u8
         let watcher = fork { watch_worker(stop_watch, signals) }
         let keys = fork { key_worker(writes, saved) }
         let result = pump(mut s, file, requests, responses, signals, writes, saved)
+        if s.gateway.enabled && s.gateway.port != 0 && !s.gateway.admin_token.is_empty() {
+            let _ = boot.gateway_admin(boot.AdminReq {
+                port: s.gateway.port, admin_token: s.gateway.admin_token.clone()
+                method: "POST", path: "/admin/shutdown", body: "{}"
+            })
+            s.gateway.enabled = false
+        }
+        reap_children(mut s.children)
         stop_watch.close()
         signals.close()
         watcher.cancel()

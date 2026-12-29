@@ -53,6 +53,7 @@ priv enum ControlAction {
     ToggleGatewayPanel
     ToggleGatewayEnabled
     IssueGatewayPairCode { scope: str }
+    RefreshGatewayDevices
     RevokeGatewayDevice { device_id: str }
 }
 
@@ -132,11 +133,39 @@ priv struct BgReadPayload {
     exit_code: i64 = -1
 }
 
+priv fn reset_controls_for_session(mut s: State) {
+    s.controls.policy_grant = policy.PolicyGrant { mode: "ask_each" }
+    s.controls.policy_audits.clear()
+    s.controls.schedules.clear()
+    s.controls.automation = agent.AutomationRecord {}
+    s.controls.swarms.clear()
+    s.controls.pending_rpc.clear()
+    s.controls.status_line = ""
+    s.model_picker.switching_lock = false
+    s.rewind.checkpoints.clear()
+    s.rewind.session_refs.clear()
+    s.rewind.selected_turn = 0
+    s.rewind.expanded_diff = false
+    s.bg_terminals.jobs.clear()
+    s.bg_terminals.taken_over_job = ""
+    s.swarm_panel.run = .None
+    s.swarm_panel.posts.clear()
+    s.reply_dock = ReplyDockState {}
+}
+
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
     pop_matching_rpc(mut s, req)
+    if !req.session.is_empty() && req.session != s.book.session { return }
     if reply.status != "ok" {
         s.model_picker.switching_lock = false
         if !reply.message.is_empty() { s.controls.status_line = reply.message.clone() }
+        if !s.book.session.is_empty() {
+            if req.op == "set_policy" || req.op == "revoke_policy" {
+                enqueue_control_rpc(mut s, agent.Request { op: "policy", session: s.book.session.clone() })
+            } else if req.op == "automation_set" {
+                enqueue_control_rpc(mut s, agent.Request { op: "automation_get", session: s.book.session.clone() })
+            }
+        }
         return
     }
     match req.op {
@@ -493,7 +522,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if !s.book.session.is_empty() && turn > 0 {
                 let id = next_control_id(mut s, "rw")
                 enqueue_control_rpc(mut s, agent.Request {
-                    op: "rewind", id, session: s.book.session.clone(), at: turn
+                    op: "rewind", id, session: s.book.session.clone(), at: turn, text: s.rewind.mode.clone()
                 })
             }
         }
@@ -615,24 +644,85 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .FilterExtSource { source } => s.ext_manager.source_filter = source.clone()
         .ToggleExtErrors => s.ext_manager.only_errors = !s.ext_manager.only_errors
-        .ToggleGatewayPanel => s.gateway.open = !s.gateway.open
+        .ToggleGatewayPanel => {
+            s.gateway.open = !s.gateway.open
+            if s.gateway.open && s.gateway.enabled && !s.gateway.admin_token.is_empty() && !s.gateway.busy {
+                s.gateway.pending_ops.push(.Devices { port: s.gateway.port, token: s.gateway.admin_token.clone() })
+            }
+        }
         .ToggleGatewayEnabled => {
-            if s.gateway.enabled { toggle_gateway(mut s.gateway, 0) }
-            else { toggle_gateway(mut s.gateway, 18443) }
+            if s.gateway.busy { return }
+            if s.gateway.enabled {
+                s.gateway.pending_ops.push(.Stop { port: s.gateway.port, token: s.gateway.admin_token.clone() })
+                s.controls.status_line = "正在关闭本地 Web 漫游网关…"
+            } else {
+                s.gateway.pending_ops.push(.Start)
+                s.controls.status_line = "正在启动本地 Web 漫游网关 (127.0.0.1)…"
+            }
         }
         .IssueGatewayPairCode { scope } => {
-            if s.gateway.enabled {
-                let seq = s.controls.rpc_seq + 1
-                s.controls.rpc_seq = seq
-                let tag = if scope == "approve_and_send" { "RW" } else { "RO" }
-                s.gateway.active_code = "AM-$tag-${1000 + seq}"
-                s.controls.status_line = "已签发 120 秒一次性配对码 ($scope)"
+            if s.gateway.enabled && !s.gateway.admin_token.is_empty() && !s.gateway.busy {
+                s.gateway.pending_ops.push(.Pair {
+                    port: s.gateway.port, token: s.gateway.admin_token.clone(), scope: scope.clone()
+                })
+            }
+        }
+        .RefreshGatewayDevices => {
+            if s.gateway.enabled && !s.gateway.admin_token.is_empty() && !s.gateway.busy {
+                s.gateway.pending_ops.push(.Devices { port: s.gateway.port, token: s.gateway.admin_token.clone() })
             }
         }
         .RevokeGatewayDevice { device_id } => {
-            if revoke_paired_device(mut s.gateway, device_id) {
-                s.controls.status_line = "已即时吊销设备 $device_id"
+            if s.gateway.enabled && !s.gateway.admin_token.is_empty() && !device_id.is_empty() && !s.gateway.busy {
+                s.gateway.pending_ops.push(.Revoke {
+                    port: s.gateway.port, token: s.gateway.admin_token.clone(), device_id: device_id.clone()
+                })
             }
+        }
+    }
+}
+
+priv fn gateway_op_received(mut s: State, op: GatewayOp, ok: bool, pid: u32, port: u16, token: str,
+    code: str, guide: str, move devices: Vec<PairedDeviceView>, error: str)
+{
+    s.gateway.busy = false
+    if !ok {
+        s.controls.status_line = if error.is_empty() { "本地网关操作失败。" } else { error.clone() }
+        return
+    }
+    match op {
+        .Start => {
+            s.gateway.enabled = true
+            s.gateway.pid = pid
+            s.gateway.port = port
+            s.gateway.admin_token = token.clone()
+            s.gateway.tailscale_cmd = if guide.is_empty() { "tailscale serve --bg http://127.0.0.1:$port" } else { guide.clone() }
+            s.gateway.active_code = ""
+            s.gateway.devices.clear()
+            s.controls.status_line = "本地网关已启动 (127.0.0.1:$port)"
+        }
+        .Stop { .. } => {
+            s.gateway.enabled = false
+            s.gateway.pid = 0
+            s.gateway.port = 0
+            s.gateway.admin_token = ""
+            s.gateway.active_code = ""
+            s.gateway.tailscale_cmd = ""
+            s.gateway.devices.clear()
+            s.controls.status_line = "本地 Web 漫游网关已关闭，零监听端口"
+        }
+        .Pair { scope, .. } => {
+            s.gateway.active_code = code.clone()
+            s.controls.status_line = "已签发 120 秒一次性配对码 ($scope)"
+        }
+        .Devices { .. } => {
+            s.gateway.devices = move devices
+            s.controls.status_line = "已同步 ${s.gateway.devices.len()} 台已配对设备"
+        }
+        .Revoke { device_id, .. } => {
+            if !devices.is_empty() { s.gateway.devices = move devices }
+            else { let _ = revoke_paired_device(mut s.gateway, device_id) }
+            s.controls.status_line = "已即时吊销设备 $device_id"
         }
     }
 }
