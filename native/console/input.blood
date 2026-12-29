@@ -13,6 +13,7 @@ priv const HELP: str = """
     /history [偏移]       查看最近消息或翻页
     /timeline [游标]      查看按时间顺序排列的会话活动
     /status               会话、分支、目标、用量和待处理操作
+    /usage [时段]         查看本机用量，支持 24h、7d、30d、all
     /attach 文件 [起始行]  预览并附给下一条普通消息，项目相对路径有空格时用双引号
     /attachments          查看暂存的快照，每段最多 40 行、8192 字节正文
     /detach               撤回所有暂存快照，切换会话或分支时自动清除
@@ -107,6 +108,10 @@ priv fn parse(line: str) -> Option<Intent> {
     let arg = if pieces.len() == 2 { pieces[1].trim() } else { "" }
     let cmd = Intent { op: op.clone(), text: arg.clone() }
     match op {
+        "usage" => {
+            if arg.is_empty() { cmd.text = "24h" }
+            if agent.period_hours(cmd.text).is_none() { return .None }
+        }
         "search" => {
             if arg.starts_with("--after ") {
                 let parts = arg.splitn(" ", 3)

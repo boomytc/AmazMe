@@ -1,0 +1,69 @@
+namespace agentdb
+
+priv fn totals(mut d: Store, period: str = "all", at: u64 = 3000)
+    -> agent.Usage needs { std.sys.Fs } fails { bsqlite.Error } {
+    let reply = request(mut d, agent.Request { op: "usage", text: period.clone() }, at)?
+    let .Some(u) = reply.usage else { fail .Corrupt }
+    if reply.status != "ok" || u.as_of != at || u.period != period { fail .Corrupt }
+    move u
+}
+
+test "usage reads model attempts once across members, parent totals, retries, archives and reopen" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/usage.db")?
+            defer close(move d)
+            assert totals(mut d)?.settled == 0
+            parallel(mut d)?
+            let a = take(mut d, "model")?
+            let b = take(mut d, "model")?
+            let u = totals(mut d)?
+            assert u.settled == 1 && u.pending == 2 && u.input == 10 && u.output == 20 && u.unconfirmed == 0
+            assert complete(mut d, b, answer("second"), 9)?
+            assert !complete(mut d, b, answer("duplicate"), 10)?
+            assert complete(mut d, a, answer("first"), 11)?
+            assert totals(mut d)?.input == 120 && totals(mut d)?.output == 38
+            let parent = take(mut d, "model")?
+            assert complete(mut d, parent, answer("done"), 12)?
+            let s = show_one(mut d, "team")?
+            assert s.input == 175 && s.output == 47
+            let archive = agent.Request { op: "archive", session: "team", id: "archive" }
+            assert request(mut d, archive, 13)?.status == "ok"
+        }
+        let d = open("/usage.db", 20)?
+        defer close(move d)
+        let all = totals(mut d)?
+        assert all.settled == 4 && all.input == 175 && all.output == 47 && all.unconfirmed == 0 && all.pending == 0
+        assert totals(mut d, "24h", 86_400_003)?.settled == 4
+        assert totals(mut d, "24h", 86_400_004)?.settled == 0
+        assert totals(mut d, "7d", 86_400_004)?.settled == 4
+        assert request(mut d, agent.Request { op: "usage", text: "other" }, 2)?.status == "invalid"
+        assert request(mut d, agent.Request { op: "usage", session: "team" }, 2)?.status == "invalid"
+    }
+}
+
+test "usage separates unfinished calls, uncertain costs and late accounting from tool attempts" {
+    provide { std.sys.MemFs } {
+        let d = open("/late.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "one")?
+        let m = take(mut d, "model")?
+        assert totals(mut d)?.pending == 1
+        assert interrupt(mut d, m, 9)?
+        let missing = totals(mut d)?
+        assert missing.unconfirmed == 1 && missing.pending == 0 && missing.input == 0
+        let _ = complete(mut d, m, answer("late"), 11)?
+        let _ = complete(mut d, m, answer("duplicate"), 12)?
+        let t = totals(mut d)?
+        assert t.input == 55 && t.output == 9 && t.settled == 1 && t.unconfirmed == 0
+        let _ = send(mut d, "s", "r2", "two")?
+        let next = take(mut d, "model")?
+        assert complete(mut d, next, tool_request("read", "read"), 21)?
+        let file = take(mut d, "tool")?
+        assert totals(mut d)?.pending == 0 && totals(mut d)?.settled == 2
+        assert complete(mut d, file, agent.Result { text: "file result" }, 22)?
+        let end = totals(mut d)?
+        assert end.settled == 2 && end.input == 77 && end.output == 20
+    }
+}

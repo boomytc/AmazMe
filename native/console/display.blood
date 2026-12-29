@@ -153,6 +153,13 @@ priv fn page(reply: agent.Reply, cmd: Intent) -> str {
     let out = ""
     let next = cmd.number
     match cmd.op {
+        "usage" => {
+            let .Some(u) = reply.usage else { return "无法读取用量。\n" }
+            if u.period != cmd.text { return "统计时段已变化，请重试。\n" }
+            let period = if u.period == "all" { "全部" } else { safe(u.period) }
+            out.push("本机实例  ·  $period  ·  已核算 ${u.settled} 次，合计 ${u.input + u.output} tokens\n")
+            out.push("输入 ${u.input}  输出 ${u.output}  运行中 ${u.pending}  用量未确认 ${u.unconfirmed}\n")
+        }
         "search" => {
             for h in reply.hits {
                 if !identifier(h.session) || !identifier(h.branch) || h.seq == 0 { continue }

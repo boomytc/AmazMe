@@ -126,6 +126,7 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
         req.change > std.i64.MAX.to_u64() {
         return refusal("invalid")
     }
+    if req.op == "usage" { return usage(mut store.db, req, now)? }
     if req.op == "list" { return list(mut store.db, req)? }
     if req.op == "search" { return search(mut store.db, req)? }
     if !agentcore.identifier(req.session) { return refusal("invalid") }

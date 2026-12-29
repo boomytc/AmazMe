@@ -1,0 +1,31 @@
+namespace agentdb
+
+// Parent sessions also receive their members' usage. Sum the model ledger
+// exactly once, including archived runs, never those session projections.
+priv fn usage(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !req.session.is_empty() || !req.id.is_empty() || !req.branch.is_empty() { return refusal("invalid") }
+    let period = if req.text.is_empty() { "24h" } else { req.text.clone() }
+    let .Some(hours) = agent.period_hours(period) else { return refusal("invalid") }
+    let lower = if hours == 0 { 0u64 } else { now.saturating_sub(hours * 3_600_000) }
+    let upper = if hours == 0 { std.i64.MAX.to_u64() } else { now }
+    let result = agent.Usage { period, since: lower, as_of: now }
+    let rows = db.query_params("""
+        SELECT billed, phase, COUNT(*), SUM(input), SUM(output)
+        FROM attempts WHERE kind='model' AND started>=? AND started<=?
+        GROUP BY billed, phase
+        """, [num(lower), num(upper)])?
+    for i in 0..rows.len() {
+        let count = integer(rows, i, 2)?
+        if integer(rows, i, 0)? == 1 {
+            result.settled += count
+            result.input += integer(rows, i, 3)?
+            result.output += integer(rows, i, 4)?
+        } else if cell(rows, i, 1)? == "running" {
+            result.pending += count
+        } else {
+            result.unconfirmed += count
+        }
+    }
+    agent.Reply { status: "ok", usage: .Some(move result) }
+}

@@ -59,6 +59,7 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 bloodlineui.action(mut v, "turns:$turns", "$turns", t, bloodlineui.Action { selected: s.book.rounds == turns }, chat(.Rounds { turns }))
             }
         }
+        usage_panel(s, mut v, t)
         if s.conversation.view is .Some(c) {
             bloodlineui.divider(mut v, "usage-edge", t, false)
             section(mut v, "used", "当前会话", t)

@@ -388,6 +388,12 @@ def navigation(bindir):
             ui.act("press", "取消")
             ui.visible(begin)
             assert ui.drafts() == drafts
+            ui.visible("本机实例用量", "0 tokens", "30 天", "刷新用量")
+            ui.act("press", "30 天")
+            ui.visible("0 tokens")
+            ui.act("press", "刷新用量")
+            ui.visible("0 tokens")
+            assert ui.drafts() == drafts
             ui.act("press", "⌘ 回车")
             until(lambda: json.loads(ui.book.read_text())["command_enter"], "saved return preference")
         with ui.open():

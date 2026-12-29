@@ -1,0 +1,31 @@
+namespace desktop
+
+test "settings show only the last requested usage period, with an explicit refresh and no outgoing command" {
+    let s = chat_demo()
+    act(mut s, chat(.Panel { name: "settings" }))
+    let .Some(config) = chat_request(s, 0) else { assert false; return }
+    assert config.op == "config"
+    chat_received(mut s, config, s.revision, agent.Reply { status: "ok", configured: true }, 0)
+    let .Some(first) = chat_request(s, 0) else { assert false; return }
+    assert first.op == "usage" && first.text == "24h" && first.session.is_empty() && first.id.is_empty()
+    let old = s.revision
+    act(mut s, .Usage { period: "7d" })
+    let .Some(next) = chat_request(s, 0) else { assert false; return }
+    assert next.text == "7d" && next.op == "usage"
+    chat_received(mut s, first, old, agent.Reply { status: "ok", usage: .Some(agent.Usage { input: 3 }) }, 0)
+    assert s.usage.pending && s.usage.data.is_none()
+    let value = agent.Usage { period: "7d", input: 987654, output: 52, settled: 5, unconfirmed: 2 }
+    chat_received(mut s, next, s.revision, agent.Reply { status: "ok", usage: .Some(move value) }, 0)
+    assert !s.usage.pending && s.usage.data is .Some(u) && u.input == 987654
+    assert s.book.outgoing.is_none() && token_number(12345678) == "12,345,678" && token_number(0) == "0"
+    let scene = ui.Scene.open<Msg>(2048, 640.0, 850.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let group = ui.key("root").child("body").child("settings")
+    assert scene.rect_of(group.child("total")).is_some() && scene.rect_of(group.child("unconfirmed")).is_some()
+    act(mut s, .Usage { period: "7d" })
+    assert s.usage.pending && s.usage.data.is_none()
+    act(mut s, chat(.Panel { name: "" }))
+    assert !(chat_request(s, 0) is .Some(r) && r.op == "usage")
+}

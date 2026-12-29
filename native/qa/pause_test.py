@@ -151,11 +151,15 @@ def check(dest):
     with PauseLab(dest) as lab:
         lab.wait("first")
         assert lab.view()["phase"] == "executing"
+        assert "active=1 checks=0 workers=1" in lab.ask("status")["message"]
+        ledger = lab.agent("usage", "all")["usage"]
+        assert ledger["settled"] == 1 and ledger["unconfirmed"] == 0 and ledger["pending"] == 0
         holding = lab.agent("pause", "s", "r", "--id", "p1")["view"]
         assert holding["phase"] == "executing" and holding["pause_id"] == "p1"
         lab.release("first")
         parked = lab.agent("watch", "s")["view"]
         assert parked["phase"] == "paused" and parked["pause_id"] == "p1"
+        assert "active=0 checks=0 workers=0" in lab.ask("status")["message"]
         lab.crash()
         lab.start()
         assert lab.view() == parked
@@ -173,6 +177,7 @@ def check(dest):
         approval = lab.agent("watch", "s")
         assert approval["view"]["phase"] == "approval" and not approval["view"]["pause_id"]
         assert [m["call_id"] for m in approval["messages"] if m["role"] == "tool"] == ["first", "second"]
+        assert lab.agent("usage", "all")["usage"]["settled"] == 1
         lab.agent("stop", "s", "r")
         assert lab.view()["phase"] == "stopped" and not (lab.folder / "proposal.txt").exists()
         print("ok: two reads, two pauses, process death/reopen, stale signal, preserved approval and stop")

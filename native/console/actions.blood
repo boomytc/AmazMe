@@ -185,6 +185,7 @@ priv fn query(s: Screen, cmd: Intent) -> u8
 {
     let r = agent.Request { session: s.view.id.clone(), op: cmd.op.clone() }
     match cmd.op {
+        "usage" => { r.session = ""; r.text = cmd.text.clone() }
         "search" => { r.session = ""; r.text = cmd.text.clone(); r.after = cmd.number }
         "locate" => { r.session = cmd.text.clone(); r.branch = cmd.branch.clone(); r.at = cmd.number }
         "timeline" => r.after = cmd.number
@@ -224,7 +225,7 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
     if cmd.op == "attachments" { put(staged_preview(s.attached))?; return 0 }
     if cmd.op == "detach" { s.attached = Attachments {}; put("已撤回全部文件快照。\n")?; return 0 }
     if cmd.op == "help" { put("$HELP\n")?; return 0 }
-    if cmd.op == "sessions" || cmd.op == "search" || cmd.op == "locate" { return query(s, cmd)? }
+    if cmd.op == "sessions" || cmd.op == "search" || cmd.op == "locate" || cmd.op == "usage" { return query(s, cmd)? }
     if cmd.op == "new" { return create(mut s, cmd.text, "")? }
     if cmd.op == "resume" { return show(mut s, cmd.text, true)? }
     if cmd.op == "status" || cmd.op == "authors" {

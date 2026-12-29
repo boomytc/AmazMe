@@ -38,6 +38,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    Usage { period: str }
     Lookup { action: LookupAction }
     Keychain { action: KeyAction }
     Navigate { item: Destination }
@@ -54,6 +55,7 @@ priv enum Msg {
 }
 
 priv struct State {
+    usage: UsagePanel = UsagePanel {}
     setup: KeySetup = KeySetup {}
     book: Book
     conversation: Conversation = Conversation {}
@@ -336,6 +338,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let rev = s.note.doc.rev()
     let planned = s.conversation.plan.is_some()
     match msg {
+        .Usage { period } => load_usage(mut s, period)
         .Lookup { action } => lookup_action(mut s, action, mut cmds)
         .Keychain { action } => key_action(mut s, action)
         .Navigate { item } => point_to(mut s, item, mut cmds)

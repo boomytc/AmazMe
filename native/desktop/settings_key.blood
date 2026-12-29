@@ -22,6 +22,8 @@ priv fn reset_consent(mut s: State) {
 }
 
 priv fn enter_settings(mut s: State) {
+    let period = s.usage.period.clone()
+    load_usage(mut s, period)
     if s.conversation.searching { chat_action(mut s, .SearchDone) }
     s.conversation.focus_search = false
     s.conversation.search_focused = false

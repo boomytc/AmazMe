@@ -1,5 +1,14 @@
 namespace console
 
+test "instance totals are separate from one session's usage" {
+    assert parse("/usage") is .Some(q) && q.text == "24h"
+    let .Some(cmd) = parse("/usage 7d") else { assert false; return }
+    assert parse("/usage 48d").is_none()
+    let data = agent.Usage { period: "7d", input: 980, output: 21, settled: 4, unconfirmed: 2, pending: 1 }
+    let text = page(agent.Reply { usage: .Some(move data) }, cmd)
+    assert text.contains("1001 tokens") && text.contains("用量未确认 2") && text.contains("运行中 1")
+}
+
 test "search is read only and binds the original text to its session, branch and position" {
     let .Some(q) = parse("/search --after 83 中文 任务") else { assert false; return }
     assert q.number == 83 && q.text == "中文 任务"

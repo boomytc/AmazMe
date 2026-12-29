@@ -1,5 +1,11 @@
 namespace ctl
 
+test "instance usage is an explicit read with bounded periods" {
+    assert parse_agent(["usage"]) is .Some(r) && r.text == "24h" && !writes(r.op)
+    assert parse_agent(["usage", "all"]) is .Some(u) && u.text == "all" && u.id.is_empty()
+    assert parse_agent(["usage", "1h"]).is_none() && parse_agent(["usage", "--id", "a"]).is_none()
+}
+
 test "search and original-message lookup are read-only and preserve the exact source tuple" {
     let page = parse_agent(["search", "检查记录", "--session", "demo", "--after", "327"])
     assert page is .Some(p) && p.session == "demo" && p.after == 327 && !writes(p.op) && p.text == "检查记录"

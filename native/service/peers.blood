@@ -110,7 +110,9 @@ priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db
         return am.Reply { status: "ok" }
     }
     if req.op == "status" {
-        return am.Reply { status: "ok", message: "AmazMe native v${am.PROTOCOL} pid=${endpoint.pid} active=${jobs.len()}" }
+        let checks = jobs.len()
+        let workers = a.steps.len()
+        return am.Reply { status: "ok", message: "AmazMe native v${am.PROTOCOL} pid=${endpoint.pid} active=${checks + workers} checks=$checks workers=$workers" }
     }
     let result = journal.request(mut db, req, wall(), root_id(req))?
     if result.status == "ok" && (req.op == "check" || req.op == "stop") {

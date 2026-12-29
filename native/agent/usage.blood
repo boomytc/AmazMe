@@ -1,0 +1,26 @@
+namespace agent
+
+/// The model ledger is per attempt, never the sum of parent session totals.
+/// Times are Unix milliseconds. A request is counted in the interval in
+/// which it started. "all" also includes runs from before a clock change.
+@derive(std.Json, Eq)
+pub struct Usage {
+    pub period: str = "24h"
+    pub since: u64 = 0
+    pub as_of: u64 = 0
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub settled: u64 = 0
+    pub pending: u64 = 0
+    pub unconfirmed: u64 = 0
+}
+
+pub fn period_hours(period: str) -> Option<u64> {
+    match period {
+        "24h" => .Some(24)
+        "7d" => .Some(168)
+        "30d" => .Some(720)
+        "all" => .Some(0)
+        _ => .None
+    }
+}

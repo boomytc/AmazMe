@@ -1,0 +1,73 @@
+namespace desktop
+
+priv struct UsagePanel {
+    period: str = "24h"
+    pending: bool = false
+    data: Option<agent.Usage> = .None
+    error: str = ""
+}
+
+priv fn load_usage(mut s: State, period: str) {
+    if !in_settings(s) || agent.period_hours(period).is_none() { return }
+    s.usage = UsagePanel { period: period.clone(), pending: true }
+    s.revision += 1
+}
+
+priv fn usage_response(mut s: State, req: agent.Request, revision: u64, reply: agent.Reply) {
+    if !in_settings(s) || req.text != s.usage.period || revision != s.revision || !s.usage.pending { return }
+    s.usage.pending = false
+    if reply.status != "ok" { s.usage.error = problem(reply); return }
+    if reply.usage is .Some(u) && u.period == req.text {
+        s.usage.data = .Some(u.clone())
+    } else { s.usage.error = "未收到所选时段的用量，请刷新。" }
+}
+
+priv fn period_label(period: str) -> str {
+    match period {
+        "24h" => "24 小时"
+        "7d" => "7 天"
+        "30d" => "30 天"
+        _ => "全部"
+    }
+}
+
+priv fn token_number(n: u64) -> str {
+    let raw = "$n"
+    let out = ""
+    for i in 0..raw.len() {
+        if i != 0 && (raw.len() - i) % 3 == 0 { out.push(",") }
+        out.push(raw[i..i+1])
+    }
+    move out
+}
+
+priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let period = s.usage.period
+    bloodlineui.divider(mut v, "ledger-start", t, false)
+    v.row("ledger-title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        line(mut v, "title", "本机实例用量", t.text, bloodlineui.BODY_SIZE, true)
+        bloodlineui.action(mut v, "refresh", "刷新用量", t, bloodlineui.Action { height: 30.0, kind: .Ghost, disabled: s.usage.pending || !s.online },
+            Msg.Usage { period: period.clone() })
+    }
+    v.row("periods", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        for key in ["24h", "7d", "30d", "all"] {
+            bloodlineui.action(mut v, key, period_label(key), t, bloodlineui.Action { height: 30.0, selected: key == period },
+                Msg.Usage { period: key.clone() })
+        }
+    }
+    if !s.online || s.usage.pending || !s.usage.error.is_empty() {
+        let text = if !s.online { "本机服务未连接。" } else if s.usage.pending { "读取中…" } else { s.usage.error.clone() }
+        body_text(mut v, "progress", text, t)
+        return
+    }
+    if s.usage.data is .Some(u) {
+        let sum = token_number(u.input + u.output)
+        line(mut v, "total", "$sum tokens", t.text, 18.0, true)
+        body_text(mut v, "io", "输入 ${token_number(u.input)}    输出 ${token_number(u.output)}    已核算 ${u.settled} 次", t)
+        if u.unconfirmed > 0 || u.pending > 0 {
+            let note = "另有 ${u.pending} 次进行中，${u.unconfirmed} 次用量未确认，未计入合计。"
+            bloodlineui.text(mut v, "unconfirmed", note, t, bloodlineui.Text { fill: true, ink: .Some(t.warning) })
+        }
+        body_text(mut v, "scope", "按模型请求开始时间汇总，包含归档、子任务和复核。仅统计本实例的已知用量。", t)
+    }
+}
