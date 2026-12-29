@@ -8,15 +8,13 @@ import sys
 import tempfile
 
 from desktop_test import Workbench
-from pause_test import build, PauseLab
+from offline import build
 from service_test import Lab, until
 
 REPORT = "Synthetic result from sample 1\n"
 
 
 class ReviewLab(Lab):
-    agent = PauseLab.agent
-
     def start(self):
         if self.proc is None:
             assert (self.source / ".offline-review").is_file()
@@ -126,5 +124,5 @@ if __name__ == "__main__":
         raise SystemExit("usage: review_test.py [--window CLIENT_DIRECTORY]")
     with tempfile.TemporaryDirectory(prefix="am-review-", dir="/tmp") as tmp:
         dest = Path(tmp).resolve() / "fixture"
-        build(dest, review=True)
+        build(dest, ("review",))
         check(dest, Path(sys.argv[2]).resolve(strict=True) if len(sys.argv) > 1 else None)

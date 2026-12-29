@@ -3,94 +3,11 @@
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-
-QA = Path(__file__).resolve().parent
-NATIVE = QA.parent
-MANIFEST = """Package {
-    name: "pauseseed"
-    version: "0.1.0"
-    entry: "pauseseed.main"
-    caps: [.Env, .Fs, .Clock, .Stdio]
-    deps: [
-        Dep { name: "agent" }
-        Dep { name: "agentdb", caps: [.Fs, .Clock, .Stdio] }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Fs, .Clock, .Stdio] }
-    ]
-}
-"""
-DISABLED = """namespace vault
-pub fn read() -> Option<str> needs { std.sys.Process } { .None }
-pub fn save(_key: str) -> bool needs { std.sys.Process } { false }
-pub fn valid(_key: str) -> bool { false }
-"""
-
-
-def build(dest, *, review=False):
-    """Compile only a private fixture. No repository or normal build output writes."""
-    dest = Path(dest).resolve()
-    if dest.exists():
-        raise ValueError("Choose a new directory under a private temporary directory")
-    compiler = Path(os.environ.get("BLOOD", NATIVE.parent / ".blood/toolchains/0.0.26/blood")).resolve(strict=True)
-    default = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / "Library/Caches"))
-    packages = Path(os.environ.get("BLOOD_CACHE_DIR", default / "AmazMe/native/blood-0.0.26/deps")) / "v1/pkgs"
-    with tempfile.TemporaryDirectory(prefix="pause-build-", dir=dest.parent) as stage:
-        stage = Path(stage)
-        work = stage / "src"
-        kind = "review" if review else "pause"
-        target = kind + "seed"
-        seed = work / target
-        seed.mkdir(parents=True)
-        source = (NATIVE / "workspace.blood").read_text()
-        members = re.search(r"members:\s*\[([^\]]+)\]", source).group(1)
-        for member in re.findall(r'"([a-z0-9_]+)"', members):
-            (work / member).mkdir()
-            for f in (NATIVE / member).iterdir():
-                if not f.is_file() or f.suffix not in (".blood", ".c", ".h"):
-                    continue
-                if member != "vault" or f.name == "package.blood":
-                    shutil.copyfile(f, work / member / f.name)
-        (work / "vault/keychain.blood").write_text(DISABLED)
-        shutil.copyfile(QA / (kind + "_seed.blood"), seed / "main.blood")
-        manifest = MANIFEST.replace("pauseseed", target)
-        if review:
-            manifest = manifest.replace(".Env, .Fs,", ".Env, .Random, .Fs,", 1).replace(
-                "    deps: [", '    ffi: Ffi {}\n    deps: [\n        Dep { name: "project", caps: [.Env, .Fs, .Random], allow_ffi: true }')
-        (seed / "package.blood").write_text(manifest)
-        (work / "workspace.blood").write_text(source.replace("members: [", f'members: ["{target}", ', 1))
-        lock = (NATIVE / "package.lock").read_text()
-        (work / "package.lock").write_text(lock)
-        cache = stage / "cache/v1/pkgs"
-        cache.mkdir(parents=True)
-        for digest in re.findall(r'hash: "blake3:([0-9a-f]{64})"', lock):
-            shutil.copytree(packages / digest, cache / digest, symlinks=True)
-        for f in packages.iterdir():
-            if re.fullmatch(r"\.(git|tag|ws)-[a-f0-9]{64}", f.name):
-                shutil.copyfile(f, cache / f.name)
-        if (packages / "ffi-symbols").exists():
-            shutil.copytree(packages / "ffi-symbols", cache / "ffi-symbols")
-        env = dict(PATH="/usr/bin:/bin:/Library/Developer/CommandLineTools/usr/bin", HOME=str(stage),
-                   TMPDIR=str(stage), BLOOD_DB=str(stage / "db"), BLOOD_CACHE_DIR=str(stage / "cache"),
-                   BLOOD_JOBS="3", BLOOD_THREADS="3", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
-                   GIT_TERMINAL_PROMPT="0")
-
-        def blood(*args):
-            subprocess.run([compiler, *args], cwd=work, env=env, check=True)
-
-        blood("pkg", "fetch", "--offline", "--frozen")
-        blood("load", ".", "--frozen")
-        out = stage / "bin"
-        out.mkdir(mode=0o700)
-        for name in [target, "ctl", "service", "executor", "scan"] + (["maintenance"] if review else []):
-            blood("build", name + ".main", "--offline", "--frozen", "-o", out / name)
-        (out / (".offline-" + kind)).touch()
-        out.rename(dest)
-
 
 def gate():
     """Delay, then exec the real read worker with original stdin and PID."""
@@ -119,6 +36,7 @@ def gate():
 if __name__ == "__main__" and Path(__file__).name == "executor":
     raise SystemExit(gate())
 
+from offline import build
 from service_test import Lab, until
 
 
@@ -142,12 +60,6 @@ class PauseLab(Lab):
 
     def release(self, token):
         (self.bin / ("go-" + token)).touch()
-
-    def agent(self, *args, ok=True):
-        p = subprocess.run([self.bin / "ctl", "agent", *args], cwd=self.root, env=self.env,
-                           text=True, capture_output=True, timeout=10)
-        assert p.returncode == (0 if ok else 1), (args, p.stdout[-500:], p.stderr[-300:])
-        return json.loads(p.stdout.strip().splitlines()[-1])
 
     def view(self):
         return self.agent("show", "s")["view"]

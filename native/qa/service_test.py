@@ -279,6 +279,12 @@ class Lab:
         assert ack["status"] == "ok" and ack["seq"] == 1
         return ack
 
+    def agent(self, *args, ok=True):
+        p = subprocess.run([self.bin / "ctl", "agent", *args], cwd=self.root, env=self.env,
+                           text=True, capture_output=True, timeout=10)
+        assert p.returncode == (0 if ok else 1), (args, p.stdout[-500:], p.stderr[-300:])
+        return json.loads(p.stdout.strip().splitlines()[-1])
+
     def ctl(self, op, **fields):
         raw = json.dumps({"op": op, **fields}, ensure_ascii=False)
         result = subprocess.run([self.bin / "ctl", "request", raw], env=self.env, cwd=self.root,

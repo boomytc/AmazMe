@@ -137,7 +137,10 @@ case "$action" in
                 /usr/bin/python3 -B maintenance/verify.py "$bin"
                 BLOOD="$blood" "$here/mcp/verify.sh"
                 /usr/bin/python3 -B console/verify.py "$bin/console"
-                if [[ "$window" == 1 ]]; then /usr/bin/python3 -B qa/desktop_test.py "$bin"; fi
+                if [[ "$window" == 1 ]]; then
+                    /usr/bin/python3 -B qa/desktop_test.py "$bin"
+                    BLOOD="$blood" /usr/bin/python3 -B qa/offline.py "$bin"
+                fi
             fi
         fi
         ;;

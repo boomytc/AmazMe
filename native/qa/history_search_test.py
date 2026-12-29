@@ -8,7 +8,8 @@ import sys
 import tempfile
 
 from desktop_test import Workbench
-from pause_test import PauseLab, build
+from offline import build
+from pause_test import PauseLab
 from service_test import until
 
 
