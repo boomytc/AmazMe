@@ -186,3 +186,13 @@ test "terminal plan declaration is parsed before submission and cancel is scoped
     let text = graph_page(g)
     assert text.contains("复查") && text.contains("依赖未通过") && text.contains("← a")
 }
+
+test "artifact queries distinguish a change number from a page and never print raw escape sequences" {
+    assert parse("/artifact 9 123") is .Some(r) && r.number == 9 && r.position == 123
+    assert parse("/artifacts 32") is .Some(p) && p.position == 32
+    assert parse("/versions 0").is_none() && parse("/verify 9 4").is_none()
+    let .Some(cmd) = parse("/artifact 9") else { assert false; return }
+    let r = agent.Reply { changes: [agent.Change { id: 9, path: "sample" }], content: "a\u{1b}[2J", next: 5, more: true }
+    let result = page(r, cmd)
+    assert result.contains("/artifact 9 5") && result.contains("sample") && !result.contains("\u{1b}")
+}

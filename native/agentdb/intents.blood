@@ -62,5 +62,6 @@ priv fn note_file(mut db: bsqlite.Database, s: agentcore.State, w: agent.Work, r
     let n = db.exec_params("INSERT INTO snapshots SELECT sid,?,body FROM intents WHERE sid=?",
         [num(w.attempt),text(w.session)])?
     if n != 1 { fail .Corrupt }
+    register_change(mut db, entry)?
     true
 }

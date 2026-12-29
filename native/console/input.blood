@@ -30,6 +30,10 @@ priv const HELP: str = """
     /switch 分支名        切换分支
     /compact 摘要         用自己的摘要压缩上下文
     /changes [偏移]       查看本次会话的文件变更
+    /artifacts [偏移]     列出文件成果
+    /versions 版本 [偏移] 列出指定文件的全部登记版本
+    /artifact 版本 [字节] 查看交付时的文件内容
+    /verify 版本          与磁盘上的文件核对
     /preview 变更号       查看文件差异
     /undo 变更号          申请恢复，仍需审阅和批准
     /approve 短码         仅在交互终端批准本次预览
@@ -43,6 +47,7 @@ priv const LINE_LIMIT: u64 = 32768
 
 priv struct Intent {
     op: str
+    position: u64 = 0
     text: str = ""
     number: u64 = 0
     branch: str = ""
@@ -96,6 +101,21 @@ priv fn parse(line: str) -> Option<Intent> {
         "plan" => if agent.parse_tasks(arg).is_none() { return .None }
         "graph" => if !arg.is_empty() && !identifier(arg) { return .None }
         "cancel-task" => if !identifier(arg) { return .None }
+        "artifacts" => if !arg.is_empty() {
+            let .Some(n) = number(arg) else { return .None }
+            cmd.position = n
+        }
+        "versions" | "verify" | "artifact" => {
+            let parts = arg.splitn(" ", 2)
+            if parts.is_empty() || (op == "verify" && parts.len() != 1) { return .None }
+            let .Some(id) = number(parts[0]) else { return .None }
+            if id == 0 { return .None }
+            cmd.number = id
+            if parts.len() == 2 {
+                let .Some(n) = number(parts[1].trim()) else { return .None }
+                cmd.position = n
+            }
+        }
         "skills" | "help" | "quit" | "status" | "retry" | "stop" => if !arg.is_empty() { return .None }
         "sessions" | "history" | "timeline" | "changes" | "preview" | "undo" => {
             if !arg.is_empty() {

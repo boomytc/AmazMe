@@ -74,6 +74,11 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         }
     }
     if req.session != s.book.session { return }
+    if req.op == "unregister" {
+        if inspecting(s) && s.inspector.tab == "artifacts" { pick_tab(mut s, "artifacts") }
+        s.notice = "已解除登记，原文件与改动历史都保留。"
+        return
+    }
     if req.op == "handoff" { set_intent(mut s, "send", 0) }
     s.conversation.panel = if req.op == "plan" || req.op == "cancel_task" { "graph" } else { "" }
     if showing_graph(s) { s.conversation.board.due = 0 }
@@ -159,7 +164,8 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     s.busy = false
     if !s.book.chat { return }
     reachability(mut s, reply.status)
-    let workspace_request = req.op == "inspect" || req.op == "changes" || req.op == "preview" || req.op == "resources" || req.op == "expand"
+    let workspace_request = req.op == "inspect" || req.op == "changes" || req.op == "preview" ||
+        req.op == "resources" || req.op == "expand" || delivery_op(req.op)
     if reply.status == "offline" || reply.status == "version" || (reply.status == "error" && !workspace_request && req.op != "timeline") {
         s.online = false
         s.connection = problem(reply)

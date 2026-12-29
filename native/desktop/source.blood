@@ -28,6 +28,7 @@ priv struct Preview {
 
 priv fn load_preview(mut s: State) {
     let p = s.inspector.preview
+    if p.op == "artifact" { reload_delivery(mut s); return }
     if p.op == "preview" { let id = s.inspector.history.showing; show_patch(mut s, id); return }
     let body = if p.op == "read" {
         std.json.encode(SearchArgs { path: p.path.clone(), offset: p.first, limit: FILE_BATCH })
@@ -37,14 +38,15 @@ priv fn load_preview(mut s: State) {
 }
 
 priv fn turn_preview(mut s: State, forward: bool) {
-    if s.inspector.pending.is_some() || s.inspector.preview.op != "read" { return }
+    let artifact = s.inspector.preview.op == "artifact"
+    if s.inspector.pending.is_some() || (s.inspector.preview.op != "read" && !artifact) { return }
     let first = s.inspector.preview.first
     if forward {
         if s.inspector.preview.next <= first { return }
         s.inspector.preview.history.push(first)
         s.inspector.preview.first = s.inspector.preview.next
     } else {
-        if first == 1 { return }
+        if (artifact && s.inspector.preview.history.is_empty()) || (!artifact && first == 1) { return }
         if s.inspector.preview.history.is_empty() {
             s.inspector.preview.first = std.num.max(1u64, first.saturating_sub(FILE_BATCH))
         } else {
@@ -80,6 +82,8 @@ priv fn layout_preview(mut p: Preview, width: f32) {
             // The service includes exact line numbers and omission markers.
             // A marked excerpt cannot be renumbered like a full Git hunk.
             tone = patch_tone(raw)
+        } else if p.op == "artifact" {
+            tone = ""
         } else if p.op == "read" {
             number = line_number
             line_number += 1
@@ -166,7 +170,7 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.on_click(Msg.Copy { value: p.path.clone() })
             v.describe(ui.SELECTABLE, "复制路径  $title")
         }
-        if !p.path.is_empty() && can_reference(s) && !loading && s.inspector.failure.is_empty() {
+        if p.op != "artifact" && !p.path.is_empty() && can_reference(s) && !loading && s.inspector.failure.is_empty() {
             bloodlineui.action(mut v, "insert", if p.highlight > 0 { "引用行号" } else { "插入路径" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
                 browse(.Insert { path: p.path.clone(), line: p.highlight }))
         }
@@ -180,11 +184,12 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         let room = workspace_room(s, v.height(), true)
         let at = visible_rows(p.rows.len(), p.offset, CODE_HEIGHT, room)
         v.list("source", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 6.0 }) }, at) { mut v =>
-            for n in at.first..at.end { source_row(mut v, t, p.rows[n], n, !diff, p.op != "preview") }
+            for n in at.first..at.end { source_row(mut v, t, p.rows[n], n, p.op == "read", p.op == "read" || p.op == "git_diff") }
         }
         scroll_rows(mut v, p.offset, p.rows.len(), CODE_HEIGHT, true, room)
     }
     if p.op == "preview" { change_buttons(s, mut v, t); return }
+    if p.op == "artifact" { delivery_controls(s, mut v, t); return }
     v.row("file-meta", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         let label = if p.changed { "文件版本已变更，请重新核对。" }
             else if p.partial { "仅显示部分输出。" }

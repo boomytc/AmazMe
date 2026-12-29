@@ -92,6 +92,10 @@ pub struct Session {
 
 @derive(std.Json, Eq)
 pub struct Reply {
+    pub content: str = ""
+    pub next: u64 = 0
+    pub verification: str = ""
+    pub current_version: str = ""
     pub graph: Option<Graph> = .None
     pub timeline: Vec<Activity> = []
     pub entries: Vec<Inspection> = []

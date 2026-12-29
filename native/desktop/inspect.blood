@@ -34,6 +34,7 @@ priv struct Inspector {
     failure: str = ""
     prior_panel: str = ""
     history: ChangeHistory = ChangeHistory {}
+    outputs: Deliveries = Deliveries {}
     resources: Catalog = Catalog {}
     preview: Preview = Preview {}
 }
@@ -50,6 +51,7 @@ priv enum Browse {
     Turn { forward: bool }
     Highlight { line: u64 }
     Change { id: u64 }
+    Delivery { choice: DeliveryAction }
     Resource { name: str }, UseResource { name: str }
     ResourceFilter { query: str }, ResourceOffset { offset: f32 }
     ChangePage { offset: u64 }
@@ -78,6 +80,7 @@ priv fn load_listing(mut s: State) {
         return
     }
     if tab == "changes" { history_query(mut s, 0); return }
+    if tab == "artifacts" { ask_delivery(mut s, "artifacts", s.inspector.outputs.versions, 0); return }
     if tab == "git_status" { request_inspection(mut s, "git_status", "{}"); return }
     let args = SearchArgs { path: s.inspector.directory.clone() }
     if searching(tab) {
@@ -88,9 +91,10 @@ priv fn load_listing(mut s: State) {
 }
 
 priv fn pick_tab(mut s: State, tab: str) {
-    if !(tab == "list" || tab == "find" || tab == "grep" || tab == "git_status" || tab == "changes" || tab == "resources") { return }
+    if !(tab == "list" || tab == "find" || tab == "grep" || tab == "git_status" || tab == "changes" || tab == "resources" || tab == "artifacts") { return }
     s.inspector.preview = Preview {}
     s.inspector.history = ChangeHistory {}
+    s.inspector.outputs = Deliveries {}
     s.inspector.resources = Catalog {}
     s.inspector.tree.clear()
     s.inspector.raw_status = ""
@@ -235,6 +239,7 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
                 row.tone = if row.number == s.inspector.preview.highlight { "target" } else { "" }
             }
         }
+        .Delivery { choice } => delivery_request(mut s, choice)
         .Resource { name } => show_resource(mut s, name)
         .UseResource { name } => insert_resource(mut s, name)
         .ResourceFilter { query } => catalog_query(mut s, query)
@@ -269,6 +274,10 @@ priv fn inspected(mut s: State, req: agent.Request, revision: u64, move reply: a
     if !inspecting(s) || req.session != s.book.session || revision != s.revision ||
         !(s.inspector.pending is .Some(command) && command == req) { return }
     s.inspector.pending = .None
+    if req.op == "artifacts" && reply.status == "conflict" && req.offset > 0 {
+        ask_delivery(mut s, "artifacts", req.change, 0)
+        return
+    }
     if req.op == "changes" && reply.status == "conflict" && req.offset > 0 {
         history_query(mut s, 0)
         return
@@ -278,6 +287,7 @@ priv fn inspected(mut s: State, req: agent.Request, revision: u64, move reply: a
         s.inspector.expanded = ""
         return
     }
+    if delivery_op(req.op) { delivery_received(mut s, req, move reply); return }
     if req.op == "resources" || req.op == "expand" { resource_response(mut s, req, move reply); return }
     if req.op == "changes" || req.op == "preview" { history_received(mut s, req, move reply); return }
     if req.call == "read" || req.call == "git_diff" {

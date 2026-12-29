@@ -75,6 +75,10 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if !reason.is_empty() { return agent.Reply { status: "invalid", message: reason.clone() } }
     }
     if decision != "ok" { return refusal(decision) }
+    if req.op == "unregister" {
+        let status = unregister(mut db, req)?
+        if status != "ok" { return refusal(status) }
+    }
     if req.op == "switch" && !exists(mut db, req.session, req.branch)? { return refusal("missing") }
     if req.op == "fork" || req.op == "handoff" {
         if !fork(mut db, req.session, parent, req.branch, req.at, req.op == "fork")? { return refusal("conflict") }
@@ -120,6 +124,7 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     if req.op == "list" { return list(mut store.db, req)? }
     if !agentcore.identifier(req.session) { return refusal("invalid") }
     if req.op == "show" { return show(mut store.db, req)? }
+    if req.op == "artifacts" || req.op == "artifact" { return artifacts(mut store.db, req)? }
     if req.op == "graph" { return graph(mut store.db, req)? }
     if req.op == "timeline" { return timeline(mut store.db, req)? }
     if req.op == "changes" || req.op == "preview" { return files(mut store.db, req)? }

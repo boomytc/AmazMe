@@ -1,5 +1,16 @@
 namespace ctl
 
+test "artifact selectors use stable version IDs and expose no arbitrary verification path" {
+    let cmd = parse_agent(["artifacts", "s", "--change", "14", "--branch", "main", "--after", "10", "--offset", "32"])
+    assert cmd is .Some(c) && c.change == 14 && c.branch == "main" && c.offset == 32 && c.after == 10
+    assert parse_agent(["artifact", "s", "14", "--offset", "16383"]) is .Some(p) && p.offset == 16383
+    assert parse_agent(["verify_artifact", "s", "14"]) is .Some(v) && v.change == 14 && !writes(v.op)
+    assert parse_agent(["verify_artifact", "s", "/other/file"]).is_none()
+    assert parse_agent(["unregister", "s", "14", "--id", "cmd"]) is .Some(u) && u.id == "cmd" && writes(u.op)
+    assert parse_agent(["unregister", "s", "0"]).is_none()
+    assert parse_agent(["artifacts", "s", "--change", "0"]).is_none()
+}
+
 test "answers carry a run and a question ID but cannot include approval seals" {
     let answer = parse_agent(["answer", "s", "r", "q", "挑第二项"])
     assert answer is .Some(a) && a.op == "answer" && writes(a.op) && a.expected == "r" && a.call == "q" && a.text == "挑第二项"

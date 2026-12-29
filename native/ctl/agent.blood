@@ -11,6 +11,10 @@ priv const AGENT_HELP: str = """
       ctl agent resources SID
       ctl agent expand SID TEXT
       ctl agent changes SID [--offset N] [--after SEQ]
+      ctl agent artifacts SID [--branch NAME] [--change CHANGE] [--offset N] [--after SEQ]
+      ctl agent artifact SID CHANGE [--offset BYTE]
+      ctl agent verify_artifact SID CHANGE
+      ctl agent unregister SID CHANGE [--branch NAME]
       ctl agent preview SID CHANGE
       ctl agent undo SID CHANGE [--branch NAME]
       ctl agent send SID TEXT [--branch NAME] [--budget TOKENS] [--rounds N]
@@ -41,7 +45,7 @@ priv fn writes(op: str) -> bool {
         "create" | "send" | "delegate" | "steer" | "followup" | "stop" | "retry" | "answer" |
         "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
         "fork" | "switch" | "archive" | "restore" | "take" | "undo" | "handoff" => true
-        "plan" | "cancel_task" => true
+        "plan" | "cancel_task" | "unregister" => true
         _ => false
     }
 }
@@ -70,7 +74,13 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
             "--id" if writes(r.op) => r.id = value.clone()
             "--title" if r.op == "create" || r.op == "delegate" => r.title = value.clone()
             "--goal" if r.op == "create" => r.goal = value.clone()
-            "--branch" if r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "plan" => r.branch = value.clone()
+            "--branch" if r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "plan" ||
+                r.op == "artifacts" || r.op == "unregister" => r.branch = value.clone()
+            "--change" if r.op == "artifacts" => {
+                let .Some(n) = natural(value) else { return false }
+                if n == 0 || n > std.i64.MAX.to_u64() { return false }
+                r.change = n
+            }
             "--parallel" if r.op == "plan" => {
                 let .Some(n) = natural(value) else { return false }
                 if n == 0 || n > 4 { return false }
@@ -88,11 +98,13 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
                 if n == 0 || n > 128 { return false }
                 r.rounds = n
             }
-            "--offset" if r.op == "list" || r.op == "show" || r.op == "changes" => {
+            "--offset" if r.op == "list" || r.op == "show" || r.op == "changes" ||
+                r.op == "artifacts" || r.op == "artifact" => {
                 let .Some(n) = natural(value) else { return false }
                 r.offset = n
             }
-            "--after" if r.op == "watch" || r.op == "show" || r.op == "changes" || r.op == "timeline" => {
+            "--after" if r.op == "watch" || r.op == "show" || r.op == "changes" || r.op == "timeline" ||
+                r.op == "artifacts" => {
                 let .Some(n) = natural(value) else { return false }
                 r.after = n
             }
@@ -114,6 +126,8 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
     let n = match r.op {
         "status" | "list" => 1u64
         "create" | "show" | "watch" | "archive" | "restore" | "changes" | "timeline" | "resources" => 2u64
+        "artifacts" => 2u64
+        "artifact" | "verify_artifact" | "unregister" => 3u64
         "graph" => if args.len == 2 { 2u64 } else { 3u64 }
         "preview" | "undo" | "expand" | "plan" => 3u64
         "cancel_task" => 4u64
@@ -134,7 +148,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         if args[2].is_empty() && r.op != "goal" { return .None }
         match r.op {
             "fork" | "switch" | "handoff" => r.branch = args[2].clone()
-            "preview" | "undo" => {
+            "preview" | "undo" | "artifact" | "verify_artifact" | "unregister" => {
                 let .Some(change) = natural(args[2]) else { return .None }
                 if change == 0 || change > std.i64.MAX.to_u64() { return .None }
                 r.change = change

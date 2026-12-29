@@ -99,7 +99,7 @@ priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db
     if e.v != am.PROTOCOL { return am.Reply { status: "version", message: "协议版本不一致，请重启原生工作台与服务。" } }
     let req = e.request
     if req.op == "agent" && req.flow is .Some(query) {
-        let reading = query.op == "inspect" || query.op == "resources" || query.op == "expand" ||
+        let reading = query.op == "inspect" || query.op == "resources" || query.op == "expand" || query.op == "verify_artifact" ||
             (query.op == "send" && project.directive(query.text))
         let answer = if reading { begin_read(mut a, query, mut reader)? } else { command(mut a, query)? }
         return am.Reply { status: answer.status.clone(), flow: .Some(move answer) }

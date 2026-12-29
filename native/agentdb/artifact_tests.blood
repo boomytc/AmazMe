@@ -1,0 +1,161 @@
+namespace agentdb
+
+priv fn artifact_req(op: str, id: u64 = 0, branch: str = "") -> agent.Request {
+    agent.Request { op: op.clone(), session: "s", change: id, branch: branch.clone() }
+}
+
+priv fn edit_report(mut d: Store, run: str, data: agent.Snapshot)
+    -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = send(mut d, "s", run, "update")?
+    let w = take(mut d, "model")?
+    let _ = complete(mut d, w, tool_request("edit", "edit1"), 13)?
+    let prep = take(mut d, "prepare")?
+    let job = approve_file(mut d, prep, data)?
+    let _ = complete(mut d, job, publication(data), 14)?
+    let m = take(mut d, "model")?
+    let _ = complete(mut d, m, answer("ok"), 15)?
+    job.attempt
+}
+
+test "artifacts project a head per branch, immutable UTF-8 pages and their exact run and call" {
+    provide { std.sys.MemFs } {
+        let d = open("/art.db")?
+        defer close(move d)
+        let prefix = std.text.repeat("a", 16383)
+        let body = "${prefix}🍋跨页\n"
+        let first = publish_example(mut d, "s", change_snapshot("old", body))?
+        let second = edit_report(mut d, "second", change_snapshot(body, "current"))?
+        let fork = agent.Request { op: "fork", id: "fork", session: "s", branch: "other" }
+        assert request(mut d, fork, 16)?.status == "ok"
+        let third = edit_report(mut d, "third", change_snapshot("current", "branch copy"))?
+        let list = request(mut d, artifact_req("artifacts"), 17)?
+        assert list.changes.len() == 2 && list.changes[0].id == third && list.changes[1].id == second
+        assert list.changes[1].run == "second" && list.changes[1].tool == "edit" && list.changes[1].call == "edit1"
+        assert list.content.is_empty() && !std.json.encode(list).contains("branch copy")
+        let one = request(mut d, artifact_req("artifacts", 0, "main"), 18)?
+        assert one.changes.len() == 1 && one.changes[0].id == second
+        let versions = request(mut d, artifact_req("artifacts", first), 19)?
+        assert versions.changes.len() == 2 && versions.changes[0].id == second && versions.changes[1].id == first
+        let q = artifact_req("artifact", first)
+        let page = request(mut d, q, 20)?
+        assert page.content == prefix && page.next == 16383 && page.more
+        q.offset = 16384
+        assert request(mut d, q, 21)?.status == "invalid"
+        q.offset = page.next
+        let last = request(mut d, q, 22)?
+        assert last.content == "🍋跨页\n" && last.next == body.len() && !last.more
+        assert request(mut d, artifact_req("artifact", first, "other"), 23)?.status == "missing"
+        let remove = artifact_req("unregister", third)
+        remove.id = "remove"
+        assert request(mut d, remove, 24)?.status == "ok"
+        assert request(mut d, artifact_req("artifacts"), 25)?.changes == one.changes
+    }
+}
+
+test "unregister is metadata only and cannot hide a later publication on replay" {
+    provide { std.sys.MemFs } {
+        let remove = agent.Request { session: "s", op: "unregister", id: "hide" }
+        let ack = agent.Reply {}
+        let first = 0u64
+        {
+            let d = open("/forget.db")?
+            defer close(move d)
+            first = publish_example(mut d, "s", change_snapshot("a", "b"))?
+            let last = edit_report(mut d, "change", change_snapshot("b", "c"))?
+            remove.change = first
+            assert request(mut d, remove, 17)?.status == "conflict"
+            remove.change = last
+            ack = request(mut d, remove, 18)?
+            assert ack.status == "ok" && ack.content.is_empty()
+            assert request(mut d, artifact_req("artifacts"), 19)?.changes.is_empty()
+            assert request(mut d, artifact_req("artifact", first), 20)?.status == "missing"
+            assert changes(mut d)?.changes.len() == 2 && claim(mut d, 21)?.is_none()
+        }
+        let d = open("/forget.db", 22)?
+        defer close(move d)
+        assert request(mut d, artifact_req("artifacts"), 23)?.changes.is_empty()
+        assert request(mut d, undo_command(remove.change), 24)?.status == "ok"
+        let w = take(mut d, "prepare")?
+        assert w.restore is .Some(t) && t.content == "b"
+        let rev = change_snapshot("c", "b")
+        let job = approve_file(mut d, w, rev)?
+        assert complete(mut d, job, publication(rev), 25)?
+        assert request(mut d, remove, 26)? == ack
+        let next = request(mut d, artifact_req("artifacts", job.attempt), 27)?
+        assert next.changes.len() == 1 && next.changes[0].tool == "undo" && next.changes[0].reverses == remove.change
+        assert request(mut d, artifact_req("artifact", first), 28)?.status == "missing"
+        assert request(mut d, artifact_req("artifact", job.attempt), 29)?.content == "b"
+        assert changes(mut d)?.changes.len() == 3 && claim(mut d, 30)?.is_none()
+    }
+}
+
+test "verification is bound to a registered version and cannot accept a caller-supplied path" {
+    provide { std.sys.MemFs } {
+        let d = open("/check.db")?
+        defer close(move d)
+        let id = publish_example(mut d, "s", change_snapshot("before payload", "after payload"))?
+        let q = artifact_req("verify_artifact", id)
+        let .Some(w) = artifact_work(mut d, q)? else { assert false; return }
+        assert w.kind == "inspect" && w.readonly && w.messages.is_empty() && w.restore.is_none()
+        assert w.call is .Some(c) && c.name == "artifact_verify" && c.arguments.contains("report.md")
+        assert !std.json.encode(w).contains("payload")
+        start_session(mut d, "other")?
+        q.session = "other"
+        assert artifact_work(mut d, q)?.is_none()
+        q.session = "s"
+        q.text = "{\"path\":\"different.txt\"}"
+        assert artifact_work(mut d, q)?.is_none()
+        q.text = ""
+        q.call = "read"
+        assert artifact_work(mut d, q)?.is_none()
+        q.call = ""
+        q.folder = "/other"
+        assert artifact_work(mut d, q)?.is_none()
+        q.folder = ""
+        let remove = agent.Request { op: "unregister", id: "hide", change: id, session: "s" }
+        assert request(mut d, remove, 40)?.status == "ok" && artifact_work(mut d, q)?.is_none()
+    }
+}
+
+test "v4 migration backfills a bounded index across batches without losing history" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/prior.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let _ = d.db.exec("DROP TABLE artifacts; PRAGMA user_version=4")?
+            for i in 1..67 {
+                let path = if i == 66 { "./1.txt" } else { "$i.txt" }
+                let data = agent.Snapshot { path: path.clone(), previous: "new", after: "v$i" }
+                let change = agent.Change {
+                    id: i, session: "s", path, tool: "write", branch: "main", run: "r$i"
+                    previous: "new", version: digest(data.after), after_size: data.after.len(), created: true
+                }
+                let _ = d.db.exec_params("""
+                    INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started)
+                    VALUES('s',?,?,'main','tool',1,'root','/demo','settled',0,1)
+                    """, [num(i),text(change.run)])?
+                let _ = d.db.exec_params("INSERT INTO changes VALUES('s',?,'root',?,?)",
+                    [num(i),text(target_id(change.path)),text(std.json.encode(change))])?
+                let _ = d.db.exec_params("INSERT INTO snapshots VALUES('s',?,?)", [num(i),text(std.json.encode(data))])?
+            }
+        }
+        let d = open("/prior.db")?
+        defer close(move d)
+        let q = artifact_req("artifacts")
+        let first = request(mut d, q, 10)?
+        assert first.more && first.changes.len() == 32 && first.changes[0].id == 66
+        q.after = first.seq
+        q.offset = 32
+        let second = request(mut d, q, 11)?
+        assert second.more && second.changes[0].id == 34 && second.changes[31].id == 3
+        q.offset = 64
+        let last = request(mut d, q, 12)?
+        assert !last.more && last.changes.len() == 1 && last.changes[0].id == 2
+        assert request(mut d, artifact_req("artifacts", 1), 13)?.changes.len() == 2
+        assert request(mut d, artifact_req("artifact", 1), 14)?.content == "v1"
+        let drop = agent.Request { op: "unregister", session: "s", id: "hide", change: 66 }
+        assert request(mut d, drop, 15)?.status == "ok"
+        assert request(mut d, q, 16)?.status == "conflict"
+    }
+}

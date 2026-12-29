@@ -1,0 +1,22 @@
+namespace service
+
+test "artifact replies never copy inspection text or malformed versions to the client" {
+    let c = agent.Change {
+        session: "s", id: 3, path: "result.md"
+        version: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }
+    let w = agent.Work { call: .Some(agent.Call { arguments: std.json.encode(c) }) }
+    let raw = agent.Reply {
+        status: "ok", verification: "current", content: "secret", message: "secret", patch: "secret"
+        entries: [agent.Inspection { path: "secret" }], current_version: "secret"
+    }
+    let bad = artifact_reply(w, .Some(raw.clone()), false)
+    assert bad.verification == "error" && !std.json.encode(bad).contains("secret")
+    raw.current_version = c.version.clone()
+    let good = artifact_reply(w, .Some(raw.clone()), false)
+    assert good.verification == "current" && good.changes == [c.clone()] && !std.json.encode(good).contains("secret")
+    raw.current_version = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    assert artifact_reply(w, .Some(raw.clone()), false).verification == "changed"
+    let denied = artifact_reply(w, .Some(raw.clone()), true)
+    assert denied.verification == "denied" && denied.current_version.is_empty()
+}

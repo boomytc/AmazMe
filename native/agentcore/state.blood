@@ -268,7 +268,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     if s.view.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" {
         return "denied"
     }
-    if req.op != "fork" && req.op != "switch" && req.op != "handoff" &&
+    if req.op != "fork" && req.op != "switch" && req.op != "handoff" && req.op != "unregister" &&
         !req.branch.is_empty() && req.branch != s.view.branch {
         return "conflict"
     }
@@ -276,6 +276,12 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     if (s.undo != 0 || !s.graph.run.is_empty()) &&
         (req.op == "retry" || req.op == "steer" || req.op == "followup") { return "conflict" }
     match req.op {
+        // A metadata-only command. The store also checks the exact branch
+        // and current artifact head in this transaction.
+        "unregister" => {
+            if req.change == 0 || !req.text.is_empty() || !req.folder.is_empty() || !req.call.is_empty() ||
+                !req.seal.is_empty() { return "invalid" }
+        }
         "plan" => {
             if busy { return "conflict" }
             if !agent.plan_error(req).is_empty() { return "invalid" }

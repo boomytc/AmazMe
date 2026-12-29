@@ -147,6 +147,7 @@ priv fn page(reply: agent.Reply, cmd: Intent) -> str {
     let out = ""
     let next = cmd.number
     match cmd.op {
+        "artifacts" | "versions" | "artifact" | "verify" => return file_receipts(reply, cmd)
         "graph" => {
             if reply.graph is .Some(g) { return graph_page(g) }
             return "没有可以查看的计划。\n"

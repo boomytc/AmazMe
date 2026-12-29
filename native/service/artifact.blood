@@ -1,0 +1,39 @@
+namespace service
+
+priv fn artifact_missing() -> agent.Reply {
+    agent.Reply { status: "missing", message: "请选择已登记的版本和有效的项目会话。" }
+}
+
+priv fn artifact_change(w: agent.Work) -> Option<agent.Change> {
+    let .Some(call) = w.call else { return .None }
+    let c = std.json.decode<agent.Change>(call.arguments) catch { std.json.Bad { .. } => return .None }
+    .Some(move c)
+}
+
+priv fn valid_version(version: str) -> bool {
+    if version.len() != 64 { return false }
+    for c in std.bytes.of_str(version) {
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+// Only the registration supplies public metadata. Never forward arbitrary
+// worker text, paths, inspection entries, or even a malformed digest.
+priv fn artifact_reply(w: agent.Work, result: Option<agent.Reply>, denied: bool) -> agent.Reply {
+    let .Some(c) = artifact_change(w) else { return artifact_missing() }
+    let r = agent.Reply { status: "ok", verification: "error", changes: [c.clone()] }
+    if denied { r.verification = "denied"; return move r }
+    let .Some(value) = result else { return move r }
+    if value.status != "ok" { return move r }
+    match value.verification {
+        "current" | "changed" => {
+            if !valid_version(value.current_version) { return move r }
+            r.current_version = value.current_version.clone()
+            r.verification = if c.version == r.current_version { "current" } else { "changed" }
+        }
+        "missing" | "denied" => r.verification = value.verification.clone()
+        _ => {}
+    }
+    move r
+}

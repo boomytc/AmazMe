@@ -134,6 +134,7 @@ priv fn search(w: agent.Work, c: agent.Call, args: Args) -> agent.Result needs {
 
 pub fn invoke(w: agent.Work) -> agent.Result needs { std.os.Libc, std.sys.Random } {
     let .Some(c) = w.call else { return problem("Missing tool call.") }
+    if c.name == "artifact_verify" { return verify_artifact(w, c) }
     if w.kind == "inspect" && c.name != "list" && c.name != "read" && c.name != "find" && c.name != "grep" {
         return problem("该工具不属于只读浏览。")
     }

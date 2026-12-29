@@ -1,0 +1,30 @@
+namespace console
+
+priv fn file_receipts(r: agent.Reply, cmd: Intent) -> str {
+    let out = ""
+    for c in r.changes {
+        out.push("#${c.id}  ${safe(c.branch)}  ·  ${safe(c.path)}   ${c.after_size} 字节\n")
+        out.push("│ 来源 ${safe(c.run)}   ${safe(c.tool)}   ${safe(c.call)}\n")
+        out.push("│ SHA-256  ${safe(c.version)}\n")
+    }
+    if r.changes.is_empty() { return "没有已登记的文件。\n" }
+    if cmd.op == "verify" {
+        let label = match r.verification {
+            "current" => "与磁盘一致"
+            "changed" => "磁盘已改动"
+            "missing" => "文件不存在"
+            "denied" => "当前不可读取"
+            _ => "核对未完成"
+        }
+        out.push("$label   ${safe(r.current_version)}\n")
+    }
+    if cmd.op == "artifact" {
+        out.push("│ ${safe(r.content, true)}\n")
+        if r.more { out.push("下一页  /artifact ${cmd.number} ${r.next}\n") }
+    } else if r.more {
+        let at = cmd.position + r.changes.len()
+        if cmd.op == "versions" { out.push("下一页  /versions ${cmd.number} $at\n") }
+        else { out.push("下一页  /artifacts $at\n") }
+    }
+    move out
+}

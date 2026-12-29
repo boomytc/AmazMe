@@ -92,6 +92,40 @@ amazme_agent show demo --branch main
 
 模型上下文过长时，服务会保留当前任务、后续指令和最近的人写摘要，先缩短工具输出，再按完整调用组裁剪历史。查看 `view.context_note` 和 `view.context_bytes` 可了解最近一次请求的裁剪情况和上下文字节数。原消息仍可查看。自动裁剪不生成摘要，也不额外调用模型。若仅保留必要说明仍超出容量，请提供较短的 `compact` 摘要后再重试，或用 `handoff` 另开分支。
 
+## 查找交付物
+
+助手确认写入、编辑或撤销文件后，会把生成的内容版本自动登记为交付物。已有的已确认改动会在升级时补登记。工具预览、结果未知的操作和 shell 命令不会产生登记。
+
+```sh
+amazme_agent artifacts demo
+amazme_agent artifacts demo --branch main
+amazme_agent artifacts demo --change CHANGE
+amazme_agent artifact demo CHANGE
+amazme_agent verify_artifact demo CHANGE
+```
+
+默认按分支和项目相对路径显示最近一版。用 `changes[].id` 替换示例中的 `CHANGE`。`--change` 会列出该文件在同一分支内仍登记的各个版本。记录包含路径、来源运行和调用、时间、字节数以及 SHA-256 指纹。每页最多 32 条，用已读条数作为 `--offset`，同时传第一页的 `--after SEQ`。若提示记录已有更新，请重新读取。
+
+`artifact` 返回登记时的正文 `content`，每次最多 16 KiB。若 `more` 为真，把回复的 `next` 原样作为下一次的 `--offset`。此处偏移按 UTF-8 字节计，服务会避开多字节字符的中间位置。
+
+`verify_artifact` 只核验登记的相对路径，回复不含当前文件正文。读取成功时可对照 `current_version` 与登记版本。核验只反映读取当时的状态。
+
+| `verification` | 含义 |
+| --- | --- |
+| `current` | 当前内容与所选版本相同 |
+| `changed` | 内容指纹不同 |
+| `missing` | 文件或下级目录已不存在 |
+| `denied` | 目录身份改变、权限不足，或文件超出项目可读范围，例如链接或大于 1 MiB 的文件 |
+| `error` | 读取失败或未获得可信结果 |
+
+要从列表中移除一项，请指定它在该分支中的最新版编号。
+
+```sh
+amazme_agent unregister demo CHANGE --branch main --id unlist1
+```
+
+这会解除该分支同一路径下所有版本的登记，保留磁盘原件、改动历史和撤销快照。过期的编号不会移除较新版本。下次助手成功修改同一路径时，会重新开始登记。
+
 ## 查看和撤销文件改动
 
 ```sh

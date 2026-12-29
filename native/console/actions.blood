@@ -161,6 +161,14 @@ priv fn query(s: Screen, cmd: Intent) -> u8
     match cmd.op {
         "timeline" => r.after = cmd.number
         "graph" => r.expected = cmd.text.clone()
+        "artifacts" | "versions" => {
+            r.op = "artifacts"
+            r.change = cmd.number
+            r.offset = cmd.position
+            if r.offset > 0 { r.after = s.view.seq }
+        }
+        "artifact" => { r.change = cmd.number; r.offset = cmd.position }
+        "verify" => { r.op = "verify_artifact"; r.change = cmd.number }
         "skills" => r.op = "resources"
         "expand" => r.text = cmd.text.clone()
         "sessions" => { r.op = "list"; r.session = ""; r.offset = cmd.number }
@@ -206,7 +214,8 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
         if status != 0 { return status }
     }
     match cmd.op {
-        "changes" | "preview" | "history" | "skills" | "expand" | "timeline" | "graph" => return query(s, cmd)?
+        "changes" | "preview" | "history" | "skills" | "expand" | "timeline" | "graph" |
+        "artifacts" | "versions" | "artifact" | "verify" => return query(s, cmd)?
         _ => {}
     }
     let deciding = cmd.op == "approve" || cmd.op == "deny" || cmd.op == "resolve"

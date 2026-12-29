@@ -1,0 +1,67 @@
+namespace desktop
+
+priv fn output_fixture() -> agent.Change {
+    agent.Change { session: "s", branch: "main", path: "导出.md", version: std.text.repeat("a", 64), id: 9,
+        run: "run", tool: "edit", call: "c", after_size: 7 }
+}
+
+test "artifact pages use byte cursors, preserve snapshot text across verification and require explicit removal" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", seq: 12, phase: "done" })
+    let c = output_fixture()
+    act(mut s, .Typed { value: "私人草稿" })
+    act(mut s, browse(.Open { tab: "artifacts" }))
+    assert chat_request(s, 0) is .Some(list) && list.op == "artifacts"
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [c.clone()], seq: 12 })
+    let scene = ui.Scene.open<Msg>(2048, 824.0, 600.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("artifacts:0:0").child("file:9"))
+    assert chat_request(s, 0) is .Some(page) && page.op == "artifact" && page.offset == 0 && page.change == 9
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [c.clone()], content: "你", next: 3, more: true })
+    assert s.inspector.preview.raw == "你"
+    act(mut s, browse(.Turn { forward: true }))
+    assert chat_request(s, 0) is .Some(second) && second.offset == 3
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [c.clone()], content: "好!", next: 7 })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let actions = body.child("artifact-actions")
+    assert s.inspector.outputs.selected.is_some() && s.inspector.failure.is_empty()
+    assert !s.busy && s.inspector.pending.is_none() && s.online && !blocked(s)
+    let .Some(button) = scene.rect_of(actions.child("check")) else { assert false; return }
+    assert button.y > 40.0 && button.y + button.h <= 600.0
+    assert button.x > 0.0 && button.x + button.w <= 824.0
+    click(mut scene, mut s, actions.child("check"))
+    assert chat_request(s, 0) is .Some(query) && query.op == "verify_artifact" && query.text.is_empty()
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [c.clone()], verification: "changed" })
+    scene.invalidate()
+    assert s.inspector.preview.raw == "好!" && s.inspector.outputs.verified == "changed"
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, actions.child("unlist"))
+    assert s.inspector.outputs.confirm == c.id && s.conversation.plan.is_none()
+    act(mut s, delivery(.Remove { id: c.id, version: "different" }))
+    assert s.conversation.plan.is_none()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("confirm-unlist").child("confirm"))
+    assert s.conversation.plan is .Some(r) && r.op == "unregister" && r.change == c.id && r.branch == c.branch
+    assert s.note.doc.text() == "私人草稿"
+}
+
+test "a stale page, mismatched response or version history cannot unregister a head" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", seq: 5, phase: "idle" })
+    let c = output_fixture()
+    act(mut s, browse(.Open { tab: "artifacts" }))
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [c.clone()], seq: 5 })
+    act(mut s, delivery(.Show { id: 9 }))
+    let wrong = c.clone()
+    wrong.session = "x"
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [move wrong], content: "private", next: 7 })
+    assert s.inspector.preview.raw.is_empty() && !s.inspector.failure.is_empty()
+    act(mut s, delivery(.Versions { id: c.id }))
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [c.clone()], seq: 5 })
+    act(mut s, delivery(.Show { id: 9 }))
+    inspected_reply(mut s, agent.Reply { status: "ok", changes: [c.clone()], content: "content", next: 7 })
+    for _ in 0..2 { act(mut s, delivery(.Remove { id: 9, version: c.version.clone() })) }
+    assert s.conversation.plan.is_none() && s.inspector.outputs.versions == 9
+}

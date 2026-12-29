@@ -8,6 +8,12 @@ priv fn inspection_error(description: str) -> agent.Reply {
 
 priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
     needs { std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
+    if !reader.is_empty() { return inspection_error("请等待当前读取结束。") }
+    if q.op == "verify_artifact" {
+        let .Some(w) = agentdb.artifact_work(mut a.db, q)? else { return artifact_missing() }
+        if project.authorize(w.folder, a.home) != w.root { return artifact_reply(w, .None, true) }
+        return start_reader(a, q, w, mut reader)
+    }
     let resource = q.op != "inspect"
     if resource {
         if q.op == "send" {
@@ -22,7 +28,7 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
         }
     }
     let limit = if resource { 32_768u64 } else { 16_384u64 }
-    if q.text.len() > limit || !q.folder.is_empty() || !reader.is_empty() {
+    if q.text.len() > limit || !q.folder.is_empty() {
         return inspection_error("请刷新工作区后重试。")
     }
     let .Some(binding) = agentdb.project(mut a.db, q.session)? else {
@@ -38,6 +44,11 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
         })
         readonly: true
     }
+    start_reader(a, q, w, mut reader)
+}
+
+priv fn start_reader(a: Assistant, q: agent.Request, w: agent.Work, mut reader: Vec<Attempt>) -> agent.Reply
+    needs { std.sys.Process, std.sys.Clock } {
     let packet = std.bytes.Bytes.new()
     packet.push_str(std.json.encode(w))
     packet.push_byte(10)
@@ -57,7 +68,19 @@ priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Rep
     let job = reader.pop() catch { std.NotFound {} => return .Some(inspection_error("文件浏览已停止。")) }
     let result = job.result.clone()
     let directive = job.directive.clone()
+    let w = job.work.clone()
     dispose_step(move job)
+    if w.run == "verify_artifact" {
+        let .Some(mark) = artifact_change(w) else { return .Some(artifact_missing()) }
+        let req = agent.Request { op: "verify_artifact", session: w.session.clone(), change: mark.id }
+        let .Some(current) = agentdb.artifact_work(mut a.db, req)? else { return .Some(artifact_missing()) }
+        if current != w { return .Some(artifact_missing()) }
+        let denied = project.authorize(w.folder, a.home) != w.root
+        if state is .Finished && result is .Some(found) && !found.failed {
+            return .Some(artifact_reply(w, found.inspection, denied))
+        }
+        return .Some(artifact_reply(w, .None, denied))
+    }
     if directive is .Some(q) && agentdb.receipt(mut a.db, q)? is .Some(prior) { return .Some(prior.clone()) }
     if state is .Finished && result is .Some(r) {
         if r.inspection is .Some(reply) {

@@ -1,0 +1,50 @@
+namespace project
+
+priv fn version_work(base: str, root: str, c: agent.Change) -> agent.Work {
+    agent.Work {
+        session: c.session.clone(), branch: c.branch.clone(), folder: base.clone(), root: root.clone()
+        kind: "inspect", run: "verify_artifact", readonly: true
+        call: .Some(agent.Call { id: "inspect", name: "artifact_verify", arguments: std.json.encode(c) })
+    }
+}
+
+test "artifact verification checks bytes without exposing contents or following a replacement" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc } {
+        std.test.with_temp_dir("artifact-check") { dir =>
+            let base = "$dir/project"
+            let home = "$dir/profile"
+            std.sys.Fs.make_dir_all(home)?
+            std.sys.Fs.make_dir_all(base)?
+            let root = authorize(base, home)
+            let name = "file.txt"
+            let mark = agent.Change { id: 7, session: "s", branch: "main", path: name, version: digest("original") }
+            let w = version_work(base, root, mark)
+            assert invoke(w).inspection is .Some(missing) && missing.verification == "missing"
+            std.sys.write_text("$base/file.txt", "original")?
+            assert invoke(w).inspection is .Some(ok) && ok.verification == "current" && ok.current_version == mark.version
+            std.sys.write_text("$base/file.txt", "secret replacement")?
+            let observed = invoke(w)
+            assert observed.inspection is .Some(changed) && changed.verification == "changed"
+            assert !std.json.encode(observed).contains("secret replacement") && observed.text.is_empty()
+            let f = directory(base)?
+            defer std.os.DirFd.close_quiet(move f)
+            let file = f.open_at_bytes("file.txt", std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
+            defer std.os.close_quiet(move file)
+            std.os.fchmod(file.borrow().raw_fd(), 0)?
+            assert invoke(w).inspection is .Some(hidden) && hidden.verification == "denied"
+            std.os.fchmod(file.borrow().raw_fd(), 0o600)?
+            std.sys.Fs.remove("$base/file.txt")?
+            std.sys.write_text("$dir/private", "private bytes")?
+            std.os.symlinkat("$dir/private", f, "file.txt")?
+            let blocked = invoke(w)
+            assert blocked.inspection is .Some(link) && link.verification == "denied" && link.current_version.is_empty()
+            assert !std.json.encode(blocked).contains(digest("private bytes"))
+            let bad = w.clone()
+            bad.kind = "tool"
+            assert invoke(bad).failed
+            bad.kind = "inspect"
+            bad.readonly = false
+            assert invoke(bad).failed
+        }?
+    }
+}

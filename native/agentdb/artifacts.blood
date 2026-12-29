@@ -1,0 +1,138 @@
+namespace agentdb
+
+// Only references are registered. A change and its private snapshot remain
+// immutable even if a user later removes the whole path from this index.
+priv fn artifact_key(path: str) -> str {
+    let parts = ""
+    for name in path.split("/") {
+        if name != "." { parts.push("/$name") }
+    }
+    // Keep distinct paths distinct on case-sensitive filesystems.
+    digest(parts)
+}
+
+priv fn register_change(mut db: bsqlite.Database, c: agent.Change)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if c.tool != "write" && c.tool != "edit" && c.tool != "undo" { fail .Corrupt }
+    let key = artifact_key(c.path)
+    let _ = db.exec_params("UPDATE artifacts SET head=0 WHERE sid=? AND branch=? AND target=? AND head=1",
+        [text(c.session),text(c.branch),text(key)])?
+    let _ = db.exec_params("INSERT INTO artifacts VALUES(?,?,?,?,1)",
+        [text(c.session),num(c.id),text(c.branch),text(key)])?
+}
+
+priv fn upgrade_artifacts(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    // Scan only metadata, in bounded batches. An interrupted migration rolls
+    // back the index and schema marker together; subsequent opens never
+    // resurrect unregistered entries.
+    db.transaction_immediate(|mut tx: bsqlite.Database| {
+        let _ = tx.exec("""
+            CREATE TABLE artifacts(
+                sid TEXT NOT NULL, attempt INTEGER NOT NULL,
+                branch TEXT NOT NULL, target TEXT NOT NULL, head INTEGER NOT NULL,
+                PRIMARY KEY(sid,attempt),
+                FOREIGN KEY(sid,attempt) REFERENCES snapshots(sid,attempt)
+            );
+            CREATE INDEX artifact_list ON artifacts(sid,head,attempt);
+            CREATE INDEX artifact_versions ON artifacts(sid,branch,target,attempt);
+            """)?
+        let pos = 0u64
+        loop {
+            let rows = tx.query_params("SELECT rowid,sid,attempt,metadata FROM changes WHERE rowid>? ORDER BY rowid LIMIT 64",
+                [num(pos)])?
+            for i in 0..rows.len() {
+                pos = integer(rows, i, 0)?
+                let entry = decode<agent.Change>(cell(rows, i, 3)?)?
+                if entry.session != cell(rows, i, 1)? || entry.id != integer(rows, i, 2)? { fail .Corrupt }
+                register_change(mut tx, entry)?
+            }
+            if rows.len() < 64 { break }
+        }
+        let _ = tx.exec("PRAGMA user_version=5")?
+    })?
+}
+
+priv fn registered(mut db: bsqlite.Database, req: agent.Request, head: bool = false)
+    -> Option<agent.Change> needs { std.sys.Fs } fails { bsqlite.Error } {
+    if req.change == 0 || req.change > std.i64.MAX.to_u64() { return .None }
+    let hit = db.query_params("SELECT branch,target,head FROM artifacts WHERE sid=? AND attempt=?",
+        [text(req.session),num(req.change)])?
+    if hit.is_empty() || (head && integer(hit, 0, 2)? != 1) { return .None }
+    let .Some(c) = change_info(mut db, req.session, req.change)? else { fail .Corrupt }
+    if c.branch != cell(hit, 0, 0)? || artifact_key(c.path) != cell(hit, 0, 1)? { fail .Corrupt }
+    if !req.branch.is_empty() && req.branch != c.branch { return .None }
+    .Some(move c)
+}
+
+priv fn unregister(mut db: bsqlite.Database, req: agent.Request)
+    -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(c) = registered(mut db, req, true)? else { return "conflict" }
+    let count = db.exec_params("DELETE FROM artifacts WHERE sid=? AND branch=? AND target=?",
+        [text(c.session),text(c.branch),text(artifact_key(c.path))])?
+    if count == 0 { fail .Corrupt }
+    "ok"
+}
+
+priv fn artifact_page(mut db: bsqlite.Database, req: agent.Request, seq: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(c) = registered(mut db, req)? else { return refusal("missing") }
+    let data = load_snapshot(mut db, c)?
+    let body = data.after
+    if req.offset > body.len() || body.floor_char_boundary(req.offset) != req.offset { return refusal("invalid") }
+    let end = body.floor_char_boundary(std.num.min(req.offset + 16_384, body.len()))
+    agent.Reply {
+        status: "ok", seq, changes: [move c], next: end, more: end < body.len()
+        content: body[req.offset..end].clone()
+    }
+}
+
+priv fn artifacts(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let head = db.query_params("SELECT seq FROM sessions WHERE sid=?", [text(req.session)])?
+    if head.is_empty() { return refusal("missing") }
+    let seq = integer(head, 0, 0)?
+    if req.op == "artifact" { return artifact_page(mut db, req, seq)? }
+    if req.after > seq || (req.offset > 0 && req.after != 0 && req.after != seq) {
+        return agent.Reply { status: "conflict", seq, message: "登记已更新，请重新读取。" }
+    }
+    let n = agent.PAGE + 1
+    let rows = if req.change != 0 {
+        let .Some(c) = registered(mut db, req)? else { return refusal("missing") }
+        db.query_params("""
+            SELECT attempt FROM artifacts WHERE sid=? AND branch=? AND target=? ORDER BY attempt DESC LIMIT ? OFFSET ?
+            """, [text(req.session),text(c.branch),text(artifact_key(c.path)),num(n),num(req.offset)])?
+    } else if !req.branch.is_empty() {
+        if !exists(mut db, req.session, req.branch)? { return refusal("missing") }
+        db.query_params("""
+            SELECT attempt FROM artifacts WHERE sid=? AND branch=? AND head=1 ORDER BY attempt DESC LIMIT ? OFFSET ?
+            """, [text(req.session),text(req.branch),num(n),num(req.offset)])?
+    } else {
+        db.query_params("SELECT attempt FROM artifacts WHERE sid=? AND head=1 ORDER BY attempt DESC LIMIT ? OFFSET ?",
+            [text(req.session),num(n),num(req.offset)])?
+    }
+    let reply = agent.Reply { status: "ok", seq, more: rows.len() > agent.PAGE }
+    for i in 0..std.num.min(rows.len(), agent.PAGE) {
+        let .Some(c) = change_info(mut db, req.session, integer(rows, i, 0)?)? else { fail .Corrupt }
+        reply.changes.push(move c)
+    }
+    move reply
+}
+
+/// The request can identify a registered version, never an arbitrary path.
+/// Only the service may convert the resulting capability into a worker job.
+pub fn artifact_work(mut store: Store, req: agent.Request)
+    -> Option<agent.Work> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let selector = agent.Request {
+        op: "verify_artifact", session: req.session.clone(), id: req.id.clone()
+        change: req.change, branch: req.branch.clone()
+    }
+    if req != selector { return .None }
+    let .Some(binding) = project(mut store, req.session)? else { return .None }
+    let .Some(c) = registered(mut store.db, req)? else { return .None }
+    let (folder, root) = move binding
+    .Some(agent.Work {
+        session: req.session.clone(), branch: c.branch.clone(), run: "verify_artifact"
+        kind: "inspect", readonly: true, folder: move folder, root: move root
+        call: .Some(agent.Call { id: "inspect", name: "artifact_verify", arguments: std.json.encode(c) })
+    })
+}

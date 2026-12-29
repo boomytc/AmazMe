@@ -1,0 +1,204 @@
+namespace desktop
+
+priv struct Deliveries {
+    records: Vec<agent.Change> = []
+    offset: u64 = 0
+    seq: u64 = 0
+    more: bool = false
+    versions: u64 = 0
+    selected: Option<agent.Change> = .None
+    verified: str = ""
+    current: str = ""
+    confirm: u64 = 0
+}
+
+priv enum DeliveryAction {
+    Show { id: u64 }
+    Versions { id: u64 }
+    Page { offset: u64 }
+    Verify { id: u64 }
+    Remove { id: u64, version: str }
+    Keep
+}
+
+priv fn delivery(move action: DeliveryAction) -> Msg { browse(.Delivery { choice: move action }) }
+
+priv fn delivery_op(op: str) -> bool { op == "artifacts" || op == "artifact" || op == "verify_artifact" }
+
+priv fn ask_delivery(mut s: State, op: str, id: u64, offset: u64) {
+    if s.inspector.tab != "artifacts" || s.book.session.is_empty() { return }
+    s.inspector.pending = .Some(agent.Request {
+        op: op.clone(), session: s.book.session.clone(), change: id, offset,
+        after: if op == "artifacts" && offset > 0 { s.inspector.outputs.seq } else { 0 }
+    })
+    s.inspector.failure = ""
+    s.inspector.outputs.confirm = 0
+    s.revision += 1
+}
+
+priv fn delivery_request(mut s: State, action: DeliveryAction) {
+    if s.inspector.tab != "artifacts" || blocked(s) || s.inspector.pending.is_some() { return }
+    match action {
+        .Show { id } => {
+            let c = for r in s.inspector.outputs.records {
+                if r.id == id && r.session == s.book.session { break r.clone() }
+            } else { return }
+            s.inspector.preview = Preview { op: "artifact", path: c.path.clone(), first: 0 }
+            s.inspector.outputs.selected = .Some(move c)
+            s.inspector.outputs.verified = ""
+            s.inspector.outputs.current = ""
+            ask_delivery(mut s, "artifact", id, 0)
+        }
+        .Versions { id } => {
+            if id != 0 && !(s.inspector.outputs.selected is .Some(c) && c.id == id) { return }
+            s.inspector.preview = Preview {}
+            s.inspector.outputs = Deliveries { versions: id }
+            ask_delivery(mut s, "artifacts", id, 0)
+        }
+        .Page { offset } => {
+            let version = s.inspector.outputs.versions
+            ask_delivery(mut s, "artifacts", version, offset)
+        }
+        .Verify { id } => {
+            if !(s.inspector.outputs.selected is .Some(c) && c.id == id && c.session == s.book.session) { return }
+            s.inspector.outputs.verified = ""
+            s.inspector.outputs.current = ""
+            ask_delivery(mut s, "verify_artifact", id, 0)
+        }
+        .Remove { id, version } => {
+            let .Some(c) = s.inspector.outputs.selected else { return }
+            if s.inspector.outputs.versions != 0 || s.inspector.preview.op != "artifact" || !s.inspector.failure.is_empty() ||
+                !s.online || id == 0 || c.id != id || s.book.session != c.session || c.version != version ||
+                !(s.conversation.view is .Some(v) && !v.readonly && !v.archived && v.id == c.session) { return }
+            if s.inspector.outputs.confirm != id { s.inspector.outputs.confirm = id; return }
+            s.conversation.plan = .Some(agent.Request {
+                op: "unregister", session: c.session.clone(), change: id, branch: c.branch.clone()
+            })
+            s.inspector.outputs.confirm = 0
+        }
+        .Keep => s.inspector.outputs.confirm = 0
+    }
+}
+
+priv fn reload_delivery(mut s: State) {
+    let .Some(c) = s.inspector.outputs.selected else { return }
+    let offset = s.inspector.preview.first
+    let id = c.id
+    ask_delivery(mut s, "artifact", id, offset)
+}
+
+priv fn delivery_received(mut s: State, req: agent.Request, move r: agent.Reply) {
+    if s.inspector.tab != "artifacts" { return }
+    if req.op == "artifacts" {
+        for c in r.changes {
+            if c.session != req.session || c.id == 0 { s.inspector.failure = "登记信息不匹配。"; return }
+        }
+        s.inspector.outputs = Deliveries { records: move r.changes, offset: req.offset, seq: r.seq, more: r.more, versions: req.change }
+        return
+    }
+    let .Some(c) = s.inspector.outputs.selected else { return }
+    if c.id != req.change || c.session != req.session || r.changes.len() != 1 || r.changes[0] != c {
+        s.inspector.failure = "版本已变化。请刷新列表。"
+        return
+    }
+    if req.op == "verify_artifact" {
+        s.inspector.outputs.verified = move r.verification
+        s.inspector.outputs.current = move r.current_version
+        return
+    }
+    if r.next != req.offset + r.content.len() || r.next > c.after_size || r.more != (r.next < c.after_size) ||
+        (r.more && r.content.is_empty()) { s.inspector.failure = "版本内容不完整，请重新读取。"; return }
+    let page = agent.Reply { message: move r.content, run: c.version.clone(), seq: r.next, more: r.more }
+    receive_preview(mut s.inspector.preview, move page, s.conversation.viewport)
+}
+
+priv fn artifact_status(outputs: Deliveries) -> str {
+    match outputs.verified {
+        "current" => "核对时与磁盘一致"
+        "changed" => "磁盘已改动   ·   ${short(outputs.current, 12)}"
+        "missing" => "文件已不在原处"
+        "denied" => "当前项目或文件不可读"
+        "" => "未核对磁盘"
+        _ => "核对未完成"
+    }
+}
+
+priv fn delivery_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let out = s.inspector.outputs
+    let .Some(c) = out.selected else { return }
+    let p = s.inspector.preview
+    let disabled = s.inspector.pending.is_some() || blocked(s) || !s.online
+    let confirmed = out.confirm == c.id
+    let remove = delivery(.Remove { id: c.id, version: c.version.clone() })
+    if confirmed {
+        v.row("confirm-unlist", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
+            line(mut v, "question", "移除该分支的全部登记版本，原文件和历史保留。", t.warning, 13.0, true)
+            bloodlineui.action(mut v, "keep", "保留", t, bloodlineui.Action { height: 30.0 }, delivery(.Keep))
+            bloodlineui.action(mut v, "confirm", "确认解除", t, bloodlineui.Action { height: 30.0, disabled }, move remove)
+        }
+        return
+    }
+    v.row("artifact-actions", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 30.0 } }) { mut v =>
+        let ink = if out.verified == "current" { t.success } else if out.verified.is_empty() { t.muted } else { t.warning }
+        line(mut v, "status", artifact_status(out), ink, 13.0, true)
+        bloodlineui.action(mut v, "check", "核对磁盘", t, bloodlineui.Action { height: 30.0, disabled }, delivery(.Verify { id: c.id }))
+        if out.versions == 0 {
+            bloodlineui.action(mut v, "versions", "全部版本", t, bloodlineui.Action { height: 30.0, disabled },
+                delivery(.Versions { id: c.id }))
+            if s.conversation.view is .Some(current) && !current.archived && !current.readonly {
+                bloodlineui.action(mut v, "unlist", "解除登记", t, bloodlineui.Action { height: 30.0, kind: .Ghost,
+                    disabled: disabled || !s.inspector.failure.is_empty() }, move remove)
+            }
+        }
+    }
+    v.row("artifact-meta", ui.Box { gap: 8.0, align: .Center, h: .Fixed { pt: 30.0 } }) { mut v =>
+        let version = short(c.version, 12)
+        line(mut v, "version", "${c.branch}  ·  #${c.id}  ·  $version  ·  ${p.first + p.raw.len()} / ${c.after_size} 字节", t.muted, 13.0, false)
+        v.on_click(Msg.Copy { value: c.version.clone() })
+        v.describe(ui.SELECTABLE, "复制登记版本  ${c.version}")
+        if !p.history.is_empty() || p.next != 0 {
+            bloodlineui.action(mut v, "prev", "上一页", t, bloodlineui.Action { height: 30.0, disabled: disabled || p.history.is_empty() },
+                browse(.Turn { forward: false }))
+            bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: disabled || p.next == 0 },
+                browse(.Turn { forward: true }))
+        }
+    }
+}
+
+priv fn deliveries(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let out = s.inspector.outputs
+    v.row("output-controls", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
+        if out.versions != 0 {
+            bloodlineui.action(mut v, "heads", "全部成果", t, bloodlineui.Action { height: 30.0 }, delivery(.Versions { id: 0 }))
+        }
+        let info = if out.versions == 0 { "原生文件工具的交付版本，按分支和路径分组。" } else { "该文件各次提交时的内容" }
+        line(mut v, "caption", info, t.muted, 13.0, false)
+        if out.offset > 0 || out.more {
+            bloodlineui.action(mut v, "prev", "上一页", t, bloodlineui.Action { height: 30.0, disabled: out.offset == 0 },
+                delivery(.Page { offset: out.offset.saturating_sub(agent.PAGE) }))
+            bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: !out.more },
+                delivery(.Page { offset: out.offset + agent.PAGE }))
+        }
+    }
+    if s.inspector.pending.is_some() || !s.inspector.failure.is_empty() || out.records.is_empty() {
+        inspection_note(s, mut v, t, "这个会话还没有登记的文件。")
+        return
+    }
+    v.scroll("artifacts:${out.versions}:${out.offset}", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        for c in out.records {
+            let key = "file:${c.id}"
+            let style = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
+                radius: 8.0, focus_for: v.scope_id().child(key) })
+            v.row(key, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 10.0), style }) { mut v =>
+                v.col("file", ui.Box { gap: 5.0 }) { mut v =>
+                    line(mut v, "path", c.path, t.text, 14.0, true)
+                    line(mut v, "source", "${c.branch}   ·   #${c.id}   ·   ${c.tool}   ·   ${stamp(c.at, true)}", t.muted, 13.0, false)
+                }
+                bloodlineui.text(mut v, "size", size_text(c.after_size), t, bloodlineui.Text { muted: true, mono: true, size: 13.0 })
+                bloodlineui.text(mut v, "arrow", "›", t, bloodlineui.Text { muted: true })
+            }
+            v.on_click(delivery(.Show { id: c.id }))
+            v.describe(ui.SELECTABLE, "查看成果  ${c.path}  #${c.id}")
+        }
+    }
+}

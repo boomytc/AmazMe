@@ -1,0 +1,37 @@
+namespace project
+
+priv fn current_digest(w: agent.Work, path: str) -> Option<str> needs { std.os.Libc } fails { std.os.Errno } {
+    if !valid(path) { fail denied() }
+    let name = std.path.file_name(path) catch { std.NotFound {} => fail denied() }
+    let p = std.path.parent(path) ?? "."
+    let parent = if p.is_empty() { "." } else { p.clone() }
+    let dir = open_parent(w, parent)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let .Some(value) = load(dir, name)? else { return .None }
+    let check = open_parent(w, parent)?
+    defer std.os.DirFd.close_quiet(move check)
+    if identity(stat(dir)?) != identity(stat(check)?) { fail denied() }
+    .Some(value.version.clone())
+}
+
+// The service has bound this internal inspection to a registered version.
+// Even the worker response contains no file bytes, metadata or tool output.
+priv fn verify_artifact(w: agent.Work, call: agent.Call) -> agent.Result needs { std.os.Libc } {
+    let error = agent.Result { failed: true }
+    if w.kind != "inspect" || !w.readonly || w.run != "verify_artifact" || w.restore.is_some() ||
+        call.id != "inspect" || !call.seal.is_empty() || !call.preview.is_empty() { return move error }
+    let c = std.json.decode<agent.Change>(call.arguments) catch { std.json.Bad { .. } => return move error }
+    if w.session != c.session || w.branch != c.branch || c.id == 0 || c.version.len() != 64 { return move error }
+    let reply = agent.Reply { status: "ok", verification: "missing" }
+    let version = current_digest(w, c.path) catch {
+        std.os.Errno { code } => {
+            reply.verification = if code == std.os.ENOENT { "missing" } else if code == std.os.EIO { "error" } else { "denied" }
+            return agent.Result { inspection: .Some(move reply) }
+        }
+    }
+    if version is .Some(v) {
+        reply.verification = if v == c.version { "current" } else { "changed" }
+        reply.current_version = v.clone()
+    }
+    agent.Result { inspection: .Some(move reply) }
+}
