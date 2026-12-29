@@ -298,7 +298,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             s.nav = false
             s.conversation.panel = if s.conversation.panel == name { "" } else { name.clone() }
             if showing_trail(s) { trail_page(mut s, "refresh") }
-            if showing_graph(s) { s.conversation.board.due = 0 }
+            if showing_graph(s) { s.conversation.board.due = 0; s.conversation.board.pinned = "" }
             if s.conversation.panel == "settings" { s.conversation.due_config = 0 }
             if s.conversation.panel.is_empty() { s.focus_on_open = true }
         }

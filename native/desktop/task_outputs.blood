@@ -1,0 +1,31 @@
+namespace desktop
+
+priv struct TaskOutput { title: str, index: u64 }
+
+// Show the actual answers at the ends of dependency chains. A task consumed
+// by another task stays available from its checklist, not as a second answer.
+priv fn terminal_task(g: agent.Graph, key: str) -> bool {
+    for other in g.nodes { if other.depends.contains(key) { return false } }
+    true
+}
+
+priv fn task_outputs(mut s: State) -> Vec<TaskOutput> {
+    let outputs = Vec.new<TaskOutput>()
+    let .Some(c) = s.conversation.view else { return outputs }
+    let .Some(g) = s.conversation.board.graph else { return outputs }
+    if !live_graph(c, g) || progress_size(s) == 0 || g.phase == "waiting" || agent.active(c) { return outputs }
+    for node in g.nodes {
+        if node.phase != "done" || !terminal_task(g, node.key) { continue }
+        let prefix = agent.task_prefix(node)
+        for i in 0..s.conversation.messages.len() {
+            let m = s.conversation.messages[i]
+            if i >= s.conversation.documents.len() || m.run != g.run || m.role != "tool" ||
+                m.call_id != "task-${node.key}" || m.text.len() <= prefix.len() || !m.text.starts_with(prefix) { continue }
+            let body = m.text[prefix.len()..m.text.len()].clone()
+            if s.conversation.documents[i].source != body { s.conversation.documents[i] = document(body) }
+            outputs.push(TaskOutput { title: visible_name(node.title), index: i })
+            break
+        }
+    }
+    move outputs
+}

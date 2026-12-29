@@ -27,6 +27,10 @@ pub struct Node {
     pub usage_known: bool = true
 }
 
+// The prefix binds the stored transcript receipt to the declared graph node.
+// Keep a single representation for the writer and the read-only desktop view.
+pub fn task_prefix(n: Node) -> str { "[${n.key}] ${n.title} · ${n.phase}\n" }
+
 @derive(std.Json, Eq)
 pub struct Graph {
     pub run: str = ""

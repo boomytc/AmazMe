@@ -111,3 +111,39 @@ test "the checklist replaces graph boilerplate, uses a narrow fixed row and open
     graph_received(mut s, req, rev, response.clone(), 20)
     assert progress_size(s) == 0 && graph_query(s, 9_000_000_001).is_none()
 }
+
+test "completed graph shows the final answer without reprinting intermediate reports or turning it into a user choice" {
+    let c = agent.Session { id: "p", folder: "/demo", phase: "done", seq: 24, run: "plan", plan: "plan",
+        detail: "只读计划已完成 2 / 2 项。" }
+    let s = seeded_chat(c.clone())
+    let first = agent.Node { key: "a", title: "第一步", phase: "done" }
+    let join = agent.Node { key: "b", title: "整理", phase: "done", depends: ["a"] }
+    let final = "核对完成\n\n1. 输入正确\n2. 顺序正确"
+    let g = agent.Graph { phase: "done", branch: "main", run: "plan", nodes: [first.clone(), join.clone()] }
+    let .Some(req) = graph_query(s, 1) else { assert false; return }
+    let rev = s.revision
+    let messages: Vec<agent.Message> = [
+        agent.Message { role: "tool", call_id: "task-a", run: "plan", text: "${agent.task_prefix(first)}中间结果" },
+        agent.Message { role: "tool", call_id: "task-b", run: "plan", text: "${agent.task_prefix(join)}$final" }
+    ]
+    install_chat(mut s, agent.Reply { view: .Some(c.clone()), messages: messages.clone() })
+    graph_received(mut s, req, rev, agent.Reply { status: "ok", seq: 24, graph: .Some(move g) }, 2)
+    let outputs = task_outputs(mut s)
+    assert outputs.len() == 1 && outputs[0].index == 1 && s.conversation.documents[1].source == final
+    assert progress_index(s.conversation.feed) == 0
+    let count = 0u64
+    for row in s.conversation.feed.rows {
+        assert !row.label.contains("中间结果") && !row.label.contains("只读计划")
+        if row.label == "核对完成" { count += 1 }
+        if row.message is .Some(action) { assert action.seq == 0 && action.text == final }
+    }
+    assert count == 1 && s.conversation.messages == messages
+    let foreign = messages.clone()
+    foreign[1].run = "prior"
+    install_chat(mut s, agent.Reply { view: .Some(c.clone()), messages: move foreign })
+    assert task_outputs(mut s).is_empty()
+    let wrong = messages.clone()
+    wrong[1].text = "结果未知"
+    install_chat(mut s, agent.Reply { view: .Some(move c), messages: move wrong })
+    assert task_outputs(mut s).is_empty()
+}

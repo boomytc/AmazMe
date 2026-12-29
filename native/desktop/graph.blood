@@ -6,6 +6,7 @@ priv struct Board {
     observed: u64 = 0
     error: str = ""
     selected: str = ""
+    pinned: str = ""
     parallel: u64 = 2
 }
 
@@ -31,6 +32,7 @@ priv fn graph_received(mut s: State, req: agent.Request, revision: u64, move r: 
     if !tracking_graph(s, c) || revision != s.revision || req.session != s.book.session || req.expected != c.plan { return }
     let width = s.conversation.viewport
     let before = progress_size(s)
+    let prior = if s.conversation.board.graph is .Some(g) { g.phase.clone() } else { "" }
     s.conversation.board.due = now + 2_500_000_000
     if r.status != "ok" || !(r.graph is .Some(g) && g.run == req.expected) {
         s.conversation.board.error = problem(r)
@@ -43,7 +45,7 @@ priv fn graph_received(mut s: State, req: agent.Request, revision: u64, move r: 
     s.conversation.board.graph = move r.graph
     if r.seq > c.seq { s.due_view = 0 }
     // Heights do not change when a node changes phase. The row reads the latest board at draw time.
-    if before != progress_size(s) { rebuild_feed(mut s, width) }
+    if before != progress_size(s) || (s.conversation.board.graph is .Some(g) && g.phase != prior) { rebuild_feed(mut s, width) }
 }
 
 priv const PLAN_EXAMPLE: str = """
@@ -171,8 +173,8 @@ priv fn graph_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
             let reserved = if g.reserved > 0 { "    ·    预留 ${token_number(g.reserved)}" } else { "" }
             body_text(mut v, "progress", "通过 $passed / ${g.nodes.len()}    ·    并发 ${g.parallel}    ·    已用 ${token_number(g.used)} / ${token_number(g.budget)} tokens$reserved", t)
             // A selection from a long checklist must open in view even on the smallest window.
-            for n in g.nodes { if n.key == board.selected { task_card(s, mut v, t, c, g, n) } }
-            for n in g.nodes { if n.key != board.selected { task_card(s, mut v, t, c, g, n) } }
+            for n in g.nodes { if n.key == board.pinned { task_card(s, mut v, t, c, g, n) } }
+            for n in g.nodes { if n.key != board.pinned { task_card(s, mut v, t, c, g, n) } }
         } else { body_text(mut v, "loading", "正在获取计划…", t) }
     }
 }

@@ -51,7 +51,8 @@ def window(dest, clients):
             ui.act("press", "停止")
             until(lambda: lab.view()["phase"] == "stopped", "unapproved task stopped")
         with ui.open("--session", "p"):
-            ui.visible("查看任务 汇总核对结果")
+            ui.visible("查看任务 汇总核对结果", "两项任务均已核对")
+            assert "输入文件 first.txt" not in ui.labels()
             ui.act("press", "查看任务 汇总核对结果")
             ui.visible("收起", "依据上一步汇总", "打开子会话")
             ui.act("press", "打开子会话")

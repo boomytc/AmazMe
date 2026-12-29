@@ -113,6 +113,7 @@ priv fn open_task(mut s: State, run: str, key: str) {
     for node in g.nodes {
         if node.key != key { continue }
         s.conversation.board.selected = key.clone()
+        s.conversation.board.pinned = key.clone()
         s.conversation.board.due = 0
         s.conversation.panel = "graph"
         return

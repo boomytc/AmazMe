@@ -137,6 +137,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         format_resource(mut s.inspector.resources, width)
     }
     if viewing(s.inspector) && s.inspector.preview.width != width { layout_preview(mut s.inspector.preview, width) }
+    let reports = task_outputs(mut s)
     let feed = Transcript {}
     let chat = s.conversation
     let available = content_width(width)
@@ -204,7 +205,14 @@ priv fn rebuild_feed(mut s: State, width: f32) {
     }
     if rows > 0 && insert_at == chat.messages.len() { progress_segment(mut feed, rows, run) }
     if !reading_history(s) && chat.view is .Some(c) {
-        if c.phase == "done" && c.turn == 0 && !c.detail.is_empty() {
+        if !reports.is_empty() {
+            for report in reports {
+                if reports.len() > 1 { plain_rows(mut feed, report.title, available, "heading") }
+                let doc = chat.documents[report.index]
+                assistant_segments(mut feed, doc, agent.Message { text: doc.source.clone() }, available)
+                gap(mut feed, bloodlineui.SPACE_SM)
+            }
+        } else if c.phase == "done" && c.turn == 0 && !c.detail.is_empty() {
             plain_rows(mut feed, c.detail, available, "body")
         }
         if c.phase == "question" && c.question is .Some(q) {

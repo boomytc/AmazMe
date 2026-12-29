@@ -145,7 +145,12 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false)
         // Another client may have approved the same still-pending call.
         // Its seal can survive into queued, executing or unknown.
         if old.phase != current.phase { s.conversation.reviewing = "" }
-        if old.plan != current.plan { s.conversation.board.selected = "" }
+        if old.plan != current.plan {
+            s.conversation.board.selected = ""
+            s.conversation.board.pinned = ""
+            s.conversation.board.error = ""
+            s.conversation.board.graph = .None
+        }
     }
     if showing_trail(s) && !s.conversation.trail.more && current.seq > s.conversation.trail.cursor &&
         !(s.conversation.view is .Some(old) && old.phase == "generating" && current.phase == "generating") {
