@@ -7,7 +7,7 @@ root="$(cd "$here/.." && pwd -P)"
 bin="$here/build"
 offline="${BLOOD_OFFLINE:-0}"
 stage=""
-products=(scan executor runner model service ctl console maintenance desktop terminal)
+products=(scan executor runner gateway model service ctl console maintenance desktop terminal)
 
 fail() { printf 'AmazMe: %s\n' "$*" >&2; exit 2; }
 usage() {
@@ -115,6 +115,7 @@ case "$action" in
                 /usr/bin/python3 -B qa/runner_test.py "$bin"
                 /usr/bin/python3 -B qa/swarm_test.py "$bin"
                 /usr/bin/python3 -B qa/m13_automation_test.py "$bin"
+                /usr/bin/python3 -B qa/gateway_test.py "$bin"
                 /usr/bin/python3 -B qa/fault_recovery_test.py "$bin"
                 BLOOD="$blood" /usr/bin/python3 -B qa/transport_test.py
                 BLOOD="$blood" /usr/bin/python3 -B qa/providers_test.py

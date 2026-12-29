@@ -1,0 +1,25 @@
+namespace desktop
+
+test "web gateway settings panel defaults OFF, displays Tailscale guide and supports instant device revoke" {
+    let s = seeded_chat(agent.Session { id: "gw-s1", folder: "/demo", title: "网关设置", phase: "done", seq: 2 })
+    assert !s.gateway.enabled && s.gateway.port == 0
+    s.gateway.open = true
+    toggle_gateway(mut s.gateway, 18443)
+    assert s.gateway.enabled && s.gateway.tailscale_cmd == "tailscale serve --bg http://127.0.0.1:18443"
+    s.gateway.active_code = "PAIR-9988"
+    s.gateway.devices.push(PairedDeviceView { device_id: "web-1", name: "iPhone", scope: "approve_and_send" })
+    assert revoke_paired_device(mut s.gateway, "web-1") && s.gateway.devices[0].revoked
+
+    act(mut s, chat(.Panel { name: "settings" }))
+    let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let p = ui.key("root").child("body").child("settings").child("gateway-panel")
+    assert scene.rect_of(p.child("ts-guide")).is_some()
+    assert scene.rect_of(p.child("dev:web-1")).is_some()
+
+    toggle_gateway(mut s.gateway, 0)
+    assert !s.gateway.enabled && s.gateway.port == 0 && s.gateway.active_code.is_empty()
+}

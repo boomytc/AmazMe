@@ -1,0 +1,136 @@
+namespace gateway
+
+pub const PAIRING_TTL_MS: u64 = 120_000
+pub const DEVICE_TTL_MS: u64 = 7 * 24 * 3600 * 1000
+pub const REMOTE_AUTO_TTL_MS: u64 = 600_000
+
+/// Strictly enforce loopback-only binding (D7): never bind 0.0.0.0 or public interfaces.
+pub fn valid_bind_host(host: str) -> bool {
+    host == "127.0.0.1"
+}
+
+pub fn valid_scope(scope: str) -> bool {
+    scope == "readonly" || scope == "approve_and_send"
+}
+
+@derive(std.Json, Eq)
+pub struct PairingTicket {
+    pub code: str = ""
+    pub scope: str = "readonly"
+    pub device_name: str = ""
+    pub expires_at: u64 = 0
+    pub consumed: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct DeviceSession {
+    pub device_id: str = ""
+    pub device_name: str = ""
+    pub token: str = ""
+    pub csrf: str = ""
+    pub scope: str = "readonly"
+    pub expires_at: u64 = 0
+    pub revoked: bool = false
+    pub remote_auto_expires_at: u64 = 0
+}
+
+pub struct AuthStore {
+    pub tickets: Vec<PairingTicket> = []
+    pub devices: Vec<DeviceSession> = []
+    pub revocation_epoch: u64 = 0
+    pub allowed_lan_origin: str = ""
+}
+
+pub fn issue_pairing(mut store: AuthStore, code: str, scope: str, device_name: str, now_ms: u64) -> bool {
+    if code.len() < 8 || !valid_scope(scope) { return false }
+    store.tickets.push(PairingTicket {
+        code: code.clone(), scope: scope.clone(), device_name: device_name.clone()
+        expires_at: now_ms + PAIRING_TTL_MS, consumed: false
+    })
+    true
+}
+
+@derive(std.Json, Eq)
+pub struct RedeemInput {
+    pub code: str = ""
+    pub device_id: str = ""
+    pub token: str = ""
+    pub csrf: str = ""
+}
+
+/// Atomic single-use pairing code redemption: rejects expired or replayed codes.
+pub fn redeem_pairing(mut store: AuthStore, input: RedeemInput, now_ms: u64) -> Option<DeviceSession> {
+    for i in 0..store.tickets.len() {
+        if store.tickets[i].code != input.code { continue }
+        if store.tickets[i].consumed || now_ms > store.tickets[i].expires_at { return .None }
+        store.tickets[i].consumed = true
+        let dev = DeviceSession {
+            device_id: input.device_id.clone(), device_name: store.tickets[i].device_name.clone()
+            token: input.token.clone(), csrf: input.csrf.clone(), scope: store.tickets[i].scope.clone()
+            expires_at: now_ms + DEVICE_TTL_MS, revoked: false
+            remote_auto_expires_at: now_ms + REMOTE_AUTO_TTL_MS
+        }
+        store.devices.push(dev.clone())
+        return .Some(move dev)
+    }
+    .None
+}
+
+pub fn authenticate(store: AuthStore, token: str, now_ms: u64) -> Option<DeviceSession> {
+    if token.is_empty() { return .None }
+    for d in store.devices {
+        if d.token == token && !d.revoked && now_ms <= d.expires_at {
+            return .Some(d.clone())
+        }
+    }
+    .None
+}
+
+pub fn allowed_origin(origin: str, lan_origin: str) -> bool {
+    if origin.is_empty() { return true }
+    if origin.starts_with("http://127.0.0.1:") || origin == "http://127.0.0.1" ||
+        origin.starts_with("http://localhost:") || origin == "http://localhost" ||
+        origin.starts_with("https://127.0.0.1:") || origin.starts_with("https://localhost:") {
+        return true
+    }
+    if origin.starts_with("https://") && origin.ends_with(".ts.net") { return true }
+    if !lan_origin.is_empty() && origin == lan_origin { return true }
+    false
+}
+
+@derive(std.Json, Eq)
+pub struct MutationAuth {
+    pub token: str = ""
+    pub csrf: str = ""
+    pub origin: str = ""
+    pub op: str = ""
+}
+
+/// Validate a mutating/approval request from a paired mobile/tablet web client:
+/// - Must have valid non-revoked, non-expired device token
+/// - Must have `approve_and_send` scope (readonly devices rejected!)
+/// - Must present matching `X-AmazMe-CSRF` token
+/// - Must originate from an allowlisted origin (loopback / Tailscale `*.ts.net` / configured LAN HTTPS)
+pub fn authorize_mutation(store: AuthStore, auth: MutationAuth, now_ms: u64) -> str {
+    let .Some(dev) = authenticate(store, auth.token, now_ms) else { return "401" }
+    if !allowed_origin(auth.origin, store.allowed_lan_origin) { return "403_origin" }
+    if auth.csrf.is_empty() || auth.csrf != dev.csrf { return "403_csrf" }
+    if dev.scope != "approve_and_send" { return "403_scope" }
+    if auth.op == "automation_set" && now_ms > dev.remote_auto_expires_at { return "403_auto_expired" }
+    "ok"
+}
+
+pub fn revoke_device(mut store: AuthStore, device_id: str) -> bool {
+    for i in 0..store.devices.len() {
+        if store.devices[i].device_id == device_id {
+            store.devices[i].revoked = true
+            store.revocation_epoch += 1
+            return true
+        }
+    }
+    false
+}
+
+pub fn tailscale_serve_guide(port: u16) -> str {
+    "tailscale serve --bg http://127.0.0.1:$port"
+}

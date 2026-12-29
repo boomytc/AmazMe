@@ -1,0 +1,144 @@
+#!/usr/bin/python3
+"""End-to-end M14 test for the compiled Blood `gateway` binary + real `service`:
+- Default OFF (refuses launch without --enable) and refuses non-loopback --host 0.0.0.0
+- Strictly binds 127.0.0.1 only
+- Unpaired request rejected (401)
+- 120s single-use pairing code works once; replay rejected (401)
+- Readonly device can view sessions/SSE, cannot mutate/approve (403_scope)
+- CSRF & Origin checks reject missing CSRF or evil Origin (403)
+- approve_and_send device talks through private Unix Socket to core service & dual-client idempotency holds
+- SSE cursor catch-up works, instant revoke terminates access (401), shutdown leaves zero listening ports
+"""
+import json
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+from service_test import Lab
+
+
+def http_req(url, method="GET", body=None, headers=None):
+    data = json.dumps(body).encode() if body is not None else None
+    hdrs = dict(headers or {})
+    if data is not None:
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return r.status, r.headers.get("Content-Type", ""), r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers.get("Content-Type", ""), e.read().decode()
+
+
+def check(bindir):
+    gw_bin = bindir / "gateway"
+    assert gw_bin.is_file(), f"missing gateway binary at {gw_bin}"
+
+    # 1. Default OFF and non-loopback bind MUST fail with exit code 2!
+    p_off = subprocess.run([str(gw_bin)], capture_output=True, timeout=5)
+    assert p_off.returncode == 2, p_off.returncode
+    p_any = subprocess.run([str(gw_bin), "--enable", "--host", "0.0.0.0"], capture_output=True, timeout=5)
+    assert p_any.returncode == 2, p_any.returncode
+
+    with Lab(bindir) as lab:
+        with subprocess.Popen(
+            [str(gw_bin), "--enable", "--port", "0"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=lab.root, env=lab.env
+        ) as proc:
+            try:
+                ready = json.loads(proc.stdout.readline())
+                assert ready["status"] == "listening" and ready["host"] == "127.0.0.1", ready
+                port = ready["port"]
+                admin = ready["admin_token"]
+                base = f"http://127.0.0.1:{port}"
+
+                # 2. Serves lightweight zero-external-dep HTML & health
+                st, ct, html = http_req(f"{base}/")
+                assert st == 200 and "text/html" in ct and "AmazMe" in html
+                st, _, _ = http_req(f"{base}/api/sessions")
+                assert st == 401
+
+                # 3. Issue readonly & approve_and_send pairing codes via admin API
+                st, _, ro_code_body = http_req(f"{base}/admin/pair", "POST", {"scope": "readonly", "device_name": "Phone"},
+                                               {"Authorization": f"Bearer {admin}"})
+                assert st == 200, ro_code_body
+                ro_code = json.loads(ro_code_body)["code"]
+
+                st, _, rw_code_body = http_req(f"{base}/admin/pair", "POST", {"scope": "approve_and_send", "device_name": "iPad"},
+                                               {"Authorization": f"Bearer {admin}"})
+                assert st == 200, rw_code_body
+                rw_code = json.loads(rw_code_body)["code"]
+
+                # Redeem once succeeds, replay fails!
+                st, _, ro_dev_s = http_req(f"{base}/api/pair", "POST", {"code": ro_code})
+                assert st == 200, ro_dev_s
+                ro_dev = json.loads(ro_dev_s)
+                st_replay, _, _ = http_req(f"{base}/api/pair", "POST", {"code": ro_code})
+                assert st_replay == 401
+
+                st, _, rw_dev_s = http_req(f"{base}/api/pair", "POST", {"code": rw_code})
+                assert st == 200, rw_dev_s
+                rw_dev = json.loads(rw_dev_s)
+
+                # 4. Readonly device can list sessions & read SSE, CANNOT create/send/approve!
+                st, _, sess = http_req(f"{base}/api/sessions", headers={"Authorization": f"Bearer {ro_dev['token']}"})
+                assert st == 200 and json.loads(sess)["status"] == "ok", sess
+                st, ct, sse = http_req(f"{base}/api/events?after=0", headers={"Authorization": f"Bearer {ro_dev['token']}"})
+                assert st == 200 and "text/event-stream" in ct and "event: snapshot" in sse, sse
+                st, _, ro_mut = http_req(
+                    f"{base}/api/agent", "POST",
+                    {"op": "create", "id": "ro-try", "session": "s-ro", "folder": str(lab.folder)},
+                    {"Authorization": f"Bearer {ro_dev['token']}", "X-AmazMe-CSRF": ro_dev["csrf"], "Origin": "https://mac.ts.net"}
+                )
+                assert st == 403 and "403_scope" in ro_mut, (st, ro_mut)
+
+                # 5. Evil Origin & wrong CSRF rejected even for approve_and_send device!
+                st_org, _, b_org = http_req(
+                    f"{base}/api/agent", "POST",
+                    {"op": "create", "id": "bad-org", "session": "s-org", "folder": str(lab.folder)},
+                    {"Authorization": f"Bearer {rw_dev['token']}", "X-AmazMe-CSRF": rw_dev["csrf"], "Origin": "https://evil.example"}
+                )
+                assert st_org == 403 and "403_origin" in b_org, (st_org, b_org)
+                st_csrf, _, b_csrf = http_req(
+                    f"{base}/api/agent", "POST",
+                    {"op": "create", "id": "bad-csrf", "session": "s-csrf", "folder": str(lab.folder)},
+                    {"Authorization": f"Bearer {rw_dev['token']}", "X-AmazMe-CSRF": "wrong", "Origin": "https://mac.ts.net"}
+                )
+                assert st_csrf == 403 and "403_csrf" in b_csrf, (st_csrf, b_csrf)
+
+                # 6. Legitimate approve_and_send mutation proxies to real core service & idempotency holds across web + local client!
+                create_cmd = {"op": "create", "id": "web-c1", "session": "web-s1", "folder": str(lab.folder), "title": "移动漫游任务"}
+                hdrs = {"Authorization": f"Bearer {rw_dev['token']}", "X-AmazMe-CSRF": rw_dev["csrf"], "Origin": "https://mac.ts.net"}
+                st1, _, r1 = http_req(f"{base}/api/agent", "POST", create_cmd, hdrs)
+                assert st1 == 200 and json.loads(r1)["flow"]["status"] == "ok", r1
+                # Replay same idempotent command from local Unix Socket client -> identical receipt!
+                local_dup = lab.ask("agent", flow=create_cmd)["flow"]
+                assert local_dup["seq"] == json.loads(r1)["flow"]["seq"]
+
+                # 7. Instant revocation immediately terminates device access!
+                st_rev, _, _ = http_req(f"{base}/admin/revoke", "POST", {"device_id": rw_dev["device_id"]},
+                                        {"Authorization": f"Bearer {admin}"})
+                assert st_rev == 200
+                st_after, _, _ = http_req(f"{base}/api/sessions", headers={"Authorization": f"Bearer {rw_dev['token']}"})
+                assert st_after == 401
+                st_sse_after, _, _ = http_req(f"{base}/api/events?after=1", headers={"Authorization": f"Bearer {rw_dev['token']}"})
+                assert st_sse_after == 401
+
+                # 8. Shutdown gateway and verify zero listening port remains!
+                st_sd, _, _ = http_req(f"{base}/admin/shutdown", "POST", {}, {"Authorization": f"Bearer {admin}"})
+                assert st_sd == 200
+                assert proc.wait(timeout=5) == 0
+                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                    assert sock.connect_ex(("127.0.0.1", port)) != 0
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+    print("ok • M14 loopback-only Web Gateway, single-use pairing, CSRF/Origin/scope guards, SSE catch-up, instant revoke and zero port on stop")
+
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]).resolve())

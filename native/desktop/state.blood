@@ -87,6 +87,7 @@ priv struct State {
     theme_studio: ThemeStudioState = ThemeStudioState {}
     ext_manager: ExtensionManagerState = ExtensionManagerState {}
     voice: VoiceInputState = VoiceInputState {}
+    gateway: GatewayPanelState = GatewayPanelState {}
     book: Book
     conversation: Conversation = Conversation {}
     navigation: Navigation = Navigation {}

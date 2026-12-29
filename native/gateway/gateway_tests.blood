@@ -1,0 +1,40 @@
+namespace gateway
+
+test "gateway enforces loopback-only bind, single-use pairing anti-replay, CSRF/Origin, scope isolation and instant revocation" {
+    assert valid_bind_host("127.0.0.1")
+    assert !valid_bind_host("0.0.0.0") && !valid_bind_host("192.168.1.10") && !valid_bind_host("::")
+
+    let store = AuthStore { allowed_lan_origin: "https://mac.local:8443" }
+    assert issue_pairing(mut store, "CODE-1234", "readonly", "iPhone", 1000)
+    assert issue_pairing(mut store, "CODE-5678", "approve_and_send", "iPad", 1000)
+
+    // Expired code fails
+    assert issue_pairing(mut store, "CODE-OLD1", "readonly", "Old", 1000)
+    assert redeem_pairing(mut store, RedeemInput { code: "CODE-OLD1", device_id: "d-old", token: "tok-old", csrf: "csrf-old" }, 130_000).is_none()
+
+    // Single-use pairing works once, replay fails immediately!
+    let .Some(ro) = redeem_pairing(mut store, RedeemInput { code: "CODE-1234", device_id: "d-ro", token: "tok-ro", csrf: "csrf-ro" }, 5000) else { assert false; return }
+    assert redeem_pairing(mut store, RedeemInput { code: "CODE-1234", device_id: "d-ro2", token: "tok-ro2", csrf: "csrf-ro2" }, 5001).is_none()
+
+    let .Some(rw) = redeem_pairing(mut store, RedeemInput { code: "CODE-5678", device_id: "d-rw", token: "tok-rw", csrf: "csrf-rw" }, 5000) else { assert false; return }
+
+    // Readonly device can authenticate for GET, but mutation/approval is rejected with 403_scope!
+    assert authenticate(store, ro.token, 6000).is_some()
+    assert authorize_mutation(store, MutationAuth { token: ro.token.clone(), csrf: ro.csrf.clone(), origin: "https://my-mac.ts.net", op: "approve" }, 6000) == "403_scope"
+
+    // Evil Origin & bad CSRF rejected even for approve_and_send device!
+    assert authorize_mutation(store, MutationAuth { token: rw.token.clone(), csrf: rw.csrf.clone(), origin: "https://evil.example.com", op: "approve" }, 6000) == "403_origin"
+    assert authorize_mutation(store, MutationAuth { token: rw.token.clone(), csrf: "wrong-csrf", origin: "https://my-mac.ts.net", op: "approve" }, 6000) == "403_csrf"
+    assert authorize_mutation(store, MutationAuth { token: rw.token.clone(), csrf: rw.csrf.clone(), origin: "https://my-mac.ts.net", op: "approve" }, 6000) == "ok"
+    assert authorize_mutation(store, MutationAuth { token: rw.token.clone(), csrf: rw.csrf.clone(), origin: "https://mac.local:8443", op: "send" }, 6000) == "ok"
+
+    // 10-minute remote automation approval guard expires after 600s!
+    assert authorize_mutation(store, MutationAuth { token: rw.token.clone(), csrf: rw.csrf.clone(), origin: "https://my-mac.ts.net", op: "automation_set" }, 700_000) == "403_auto_expired"
+
+    // Instant revocation immediately invalidates device & bumps epoch!
+    let prev_epoch = store.revocation_epoch
+    assert revoke_device(mut store, "d-rw")
+    assert store.revocation_epoch == prev_epoch + 1
+    assert authenticate(store, rw.token, 7000).is_none()
+    assert authorize_mutation(store, MutationAuth { token: rw.token.clone(), csrf: rw.csrf.clone(), origin: "https://my-mac.ts.net", op: "approve" }, 7000) == "401"
+}

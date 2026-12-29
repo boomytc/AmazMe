@@ -1,0 +1,14 @@
+Package {
+    name: "gateway"
+    version: "0.1.0"
+    entry: "gateway.main"
+    ffi: Ffi {}
+    caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio]
+    deps: [
+        Dep { name: "agent", caps: [] }
+        Dep { name: "am", caps: [] }
+        Dep { name: "policy", caps: [] }
+        Dep { name: "wire", caps: [.Env, .Fs] }
+        Dep { name: "client", caps: [.Env, .Fs, .Net, .Clock, .Random], allow_ffi: true }
+    ]
+}

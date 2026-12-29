@@ -1,0 +1,62 @@
+namespace desktop
+
+@derive(std.Json, Eq)
+priv struct PairedDeviceView {
+    device_id: str = ""
+    name: str = ""
+    scope: str = "readonly"
+    revoked: bool = false
+}
+
+/// Web Roam Gateway settings panel (default OFF, strictly 127.0.0.1 + Tailscale Serve guide).
+priv struct GatewayPanelState {
+    open: bool = false
+    enabled: bool = false
+    port: u16 = 0
+    active_code: str = ""
+    devices: Vec<PairedDeviceView> = []
+    tailscale_cmd: str = ""
+}
+
+priv fn toggle_gateway(mut gw: GatewayPanelState, port: u16) {
+    gw.enabled = !gw.enabled
+    if gw.enabled {
+        gw.port = port
+        gw.tailscale_cmd = "tailscale serve --bg http://127.0.0.1:$port"
+    } else {
+        gw.port = 0
+        gw.active_code = ""
+        gw.tailscale_cmd = ""
+    }
+}
+
+priv fn revoke_paired_device(mut gw: GatewayPanelState, device_id: str) -> bool {
+    for i in 0..gw.devices.len() {
+        if gw.devices[i].device_id == device_id {
+            gw.devices[i].revoked = true
+            return true
+        }
+    }
+    false
+}
+
+priv fn gateway_panel_view(gw: GatewayPanelState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !gw.open { return }
+    v.col("gateway-panel", ui.Box {
+        gap: 6.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        let state_lbl = if gw.enabled { "已开启 (仅监听 127.0.0.1:${gw.port})" } else { "默认关闭 · 零监听端口" }
+        line(mut v, "title", "轻量 Web 漫游网关 · $state_lbl", t.text, 14.0, true)
+        if !gw.tailscale_cmd.is_empty() {
+            line(mut v, "ts-guide", "Tailscale Serve 推荐命令：${gw.tailscale_cmd}", t.muted, 12.0, false)
+        }
+        if !gw.active_code.is_empty() {
+            line(mut v, "pair-code", "120 秒一次性配对码：${gw.active_code}", t.accent, 13.0, true)
+        }
+        for d in gw.devices {
+            let st = if d.revoked { "已吊销" } else { d.scope.clone() }
+            line(mut v, "dev:${d.device_id}", "${d.name} (${d.device_id}) · $st", if d.revoked { t.muted } else { t.text }, 12.0, false)
+        }
+    }
+}
