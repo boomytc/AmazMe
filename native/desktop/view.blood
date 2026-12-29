@@ -123,7 +123,8 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
         if row.pending { v.on_click(navigation(.Pending { session: id.clone(), folder: row.folder.clone(), run: row.run.clone(), phase: row.phase.clone() })) }
         else { v.on_click(Msg.Visit { session: id.clone(), folder: row.folder.clone() }) }
     }
-    v.describe_label(row.title)
+    let category = if s.book.chat { "会话" } else { "检查" }
+    v.describe_label("$category，${row.title}")
     v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }) | (if blocked(s) { ui.DISABLED } else { 0u8 }), row.subtitle)
     hint_for(mut v, "${row.subtitle}  ·  ${row.title}", t, id)
 }
@@ -164,7 +165,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Theme)
             }
             if !s.book.folder.is_empty() {
-                icon_button(mut v, "new", .NewChat, "新会话", t,
+                icon_button(mut v, "new", .NewChat, if s.book.chat { "新建对话" } else { "新建检查" }, t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) || s.book.session.is_empty() }, Msg.New, "⌘N")
             }
         }

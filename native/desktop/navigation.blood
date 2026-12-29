@@ -209,7 +209,7 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
                 v.decorative()
             }
             if !blocked(s) { v.on_click(navigation(.Project { folder: folder.clone() })) }
-            v.describe_label(name)
+            v.describe_label("项目，$name")
             v.describe(ui.SELECTABLE | (if current { ui.SELECTED } else { 0u8 }) |
                 (if blocked(s) { ui.DISABLED } else { 0u8 }), visible_name(folder))
             let hint = if waiting { "待处理  ·  ${visible_name(folder)}" } else { visible_name(folder) }

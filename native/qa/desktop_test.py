@@ -379,7 +379,8 @@ def rejected_directive(bindir):
             ui.visible("项目已被移动或替换。")
             assert lab.ctl("status")["status"] == "ok"
             assert ui.drafts() == [text] and ui.note() == text
-            ui.act("press", "新会话")
+            ui.visible("会话，新会话", "新建对话")
+            ui.act("press", "新建对话")
             until(lambda: json.loads(ui.book.read_text())["session"] == "", "navigation released")
             assert ui.drafts() == [text]
         assert lab.agent("show", first) == before and not list(lab.folder.iterdir())
