@@ -145,7 +145,7 @@ test "measured transcript follows draft growth, notices and action-only status c
     let sh = ui.FakeShell {}
     let body = ui.key("root").child("body")
     let i = 0u64
-    for phase in ["idle", "generating", "paused", "done"] {
+    for phase in ["idle", "generating", "approval", "paused", "done"] {
         i += 1
         let c = agent.Session { id: "s", folder: "/demo", phase: phase.clone(), run: "r", seq: i }
         install_chat(mut s, agent.Reply { status: "ok", view: .Some(move c),
@@ -154,9 +154,46 @@ test "measured transcript follows draft growth, notices and action-only status c
         if phase == "paused" { s.notice = "需要处理" }
         scene.invalidate()
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        assert scene.rect_of(body.child("status")).is_some() == (phase == "generating" || phase == "paused")
+        assert scene.rect_of(body.child("status")).is_some() == (phase == "approval")
+        assert scene.rect_of(body.child("header").child("activity")).is_some() == (phase == "generating" || phase == "paused")
         let list = box(scene, body.child("dialogue"))
         assert aligned(list.h, transcript_height(s, 520.0, 824.0))
         assert aligned(list.y + list.h + body_gap(520.0), box(scene, body.child("composer")).y)
+    }
+}
+
+test "running controls and verified goals fit the title strip and preserve the return destination" {
+    for w in [600.0f32, 823.0f32, 824.0f32, 854.0f32, 1120.0f32] {
+        let sh = ui.FakeShell {}
+        let scene = ui.Scene.open<Msg>(2048, w, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let c = agent.Session { id: "s", folder: "/demo/very-long-current-workspace-name-here",
+            title: std.text.repeat("长标题", 42), phase: "generating", run: "r", branch: "dev", seq: 6, rounds: 24 }
+        let s = seeded_chat(c.clone())
+        s.more = true
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let body = ui.key("root").child("body")
+        let head = body.child("header")
+        let label = box(scene, head.child("project").child("title"))
+        assert label.w > 42.0 && scene.rect_of(body.child("status")).is_none()
+        let edge = label.x + label.w
+        for name in ["activity", "older", "pause", "timeline", "files", "details"] {
+            let hit = box(scene, head.child(name))
+            assert hit.y >= 32.0 && hit.x >= edge && aligned(label.y + label.h/2.0, hit.y + hit.h/2.0)
+            edge = hit.x + hit.w
+        }
+        assert edge <= w - body_padding(w) + 0.5
+        let done = agent.Session { phase: "done", seq: 8, verified: true, ..move c }
+        install_chat(mut s, agent.Reply { status: "ok", view: .Some(move done) })
+        act(mut s, .Typed { value: "下一条" })
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("status")).is_none()
+        click(mut scene, mut s, head.child("activity"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert showing_evidence(s) && s.conversation.audit.from_chat && s.note.doc.text() == "下一条"
+        click(mut scene, mut s, body.child("review-head").child("back"))
+        assert s.conversation.panel.is_empty() && s.focus_on_open && s.note.doc.text() == "下一条"
     }
 }

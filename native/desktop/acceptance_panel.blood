@@ -108,7 +108,8 @@ priv fn evidence_tabs(a: Acceptance, r: agent.Review, mut v: ui.View<Msg>, t: bl
 
 priv fn acceptance_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let a = s.conversation.audit
-    let back = if !a.parents.is_empty() { "返回上层" } else if a.selected == 0 { "返回管理" } else { "返回列表" }
+    let back = if !a.parents.is_empty() { "返回上层" } else if a.selected != 0 { "返回列表" }
+        else if a.from_chat { "返回对话" } else { "返回管理" }
     v.row("review-head", ui.Box { gap: bloodlineui.SPACE_SM, align: .Center }) { mut v =>
         icon_button(mut v, "back", .Back, back, t, bloodlineui.Action { height: 30.0, kind: .Ghost }, evidence(.Back))
         line(mut v, "title", "目标验收记录", t.text, bloodlineui.SECTION_SIZE, true)

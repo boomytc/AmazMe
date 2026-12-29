@@ -14,6 +14,7 @@ priv enum EvidenceAction {
 priv struct Observation { index: u64, status: str, version: str }
 
 priv struct Acceptance {
+    from_chat: bool = false
     records: Vec<agent.Review> = []
     previous: Vec<u64> = []
     after: u64 = 0
@@ -95,8 +96,8 @@ priv fn evidence_action(mut s: State, action: EvidenceAction) {
         s.nav = false
         s.note.focused = false
         s.focus_on_open = false
+        s.conversation.audit = Acceptance { from_chat: s.conversation.panel.is_empty() }
         s.conversation.panel = "acceptance"
-        s.conversation.audit = Acceptance {}
         list_reviews(mut s)
         return
     }
@@ -108,7 +109,9 @@ priv fn evidence_action(mut s: State, action: EvidenceAction) {
             invalidate_evidence(mut s)
         } else if selected > 0 { close_record(mut s) }
         else {
-            s.conversation.panel = "details"
+            let direct = s.conversation.audit.from_chat
+            s.conversation.panel = if direct { "" } else { "details" }
+            if direct { s.focus_on_open = true }
             s.conversation.audit = Acceptance {}
             s.revision += 1
         }

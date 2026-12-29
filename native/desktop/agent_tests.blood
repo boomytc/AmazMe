@@ -152,7 +152,7 @@ test "virtual transcript follows only while at the bottom and returns to live Ma
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert !s.conversation.tail && aligned(old, s.conversation.scroll)
-    click(mut scene, mut s, body.child("status").child("latest"))
+    click(mut scene, mut s, body.child("header").child("latest"))
     assert s.conversation.tail
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(list.child("row:${s.conversation.feed.rows.len() - 1}")).is_some()
@@ -299,7 +299,7 @@ test "code copy uses the complete unwrapped block, history pages guard against s
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, root.child("dialogue").child("row:1").child("copy"))
     assert s.copy == body
-    click(mut scene, mut s, root.child("status").child("older"))
+    click(mut scene, mut s, root.child("header").child("older"))
     let .Some(old) = chat_request(s, 1) else { assert false; return }
     assert old.offset == 1 && old.after == 36
     let rev = s.revision

@@ -39,7 +39,7 @@ test "a real queue button selects a stable item without sending the visible ordi
         let sh = ui.FakeShell {}
         let body = ui.key("root").child("body")
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        click(mut scene, mut s, body.child("status").child("inbox"))
+        click(mut scene, mut s, body.child("header").child("inbox"))
         assert showing_inbox(s) && !writable(s)
         let .Some(q) = chat_request(s, 1) else { assert false; return }
         assert q.op == "queue" && q.session == "s" && q.branch == "main" && q.expected == "r" && q.id.is_empty()

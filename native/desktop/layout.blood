@@ -34,9 +34,11 @@ priv fn body_room(s: State, height: f32) -> f32 {
 }
 
 priv fn needs_status(s: State, c: agent.Session) -> bool {
-    !(c.phase == "idle" || c.phase == "done") || c.verified || c.archived || c.queued > 0 ||
-        !c.drafts.is_empty() || (c.phase == "idle" && !c.goal.is_empty()) ||
-        !s.conversation.tail || reading_history(s) || s.more || s.offset != 0 || s.conversation.stale
+    // Keep routine execution and navigation in the title strip. A review,
+    // pinned history or a blocked queue needs its own context and action.
+    c.phase == "approval" || c.phase == "unknown" || c.phase == "question" || reading_history(s) || s.offset != 0 ||
+        (c.phase == "queued" && !c.detail.is_empty()) || (c.phase == "idle" && !c.goal.is_empty()) ||
+        ((!s.conversation.tail || s.more) && (c.queued > 0 || !c.drafts.is_empty()) && agent.active(c))
 }
 
 priv fn editor_height(lines: u64) -> f32 {

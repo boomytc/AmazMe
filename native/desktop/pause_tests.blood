@@ -15,7 +15,7 @@ test "the pause action targets this run without taking a draft and attention rev
     let sh = ui.FakeShell {}
     let body = ui.key("root").child("body")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let button = body.child("status").child("pause")
+    let button = body.child("header").child("pause")
     click(mut scene, mut s, button)
     assert s.conversation.plan is .Some(p) && p.op == "pause" && p.expected == "task" && p.text.is_empty() && p.session == "s"
     s.conversation.plan = .None

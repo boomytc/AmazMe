@@ -38,6 +38,11 @@ def window(lab, clients):
         ui.visible("复制表格", "复制 TSV", "复制列表")
         ui.act("type", "保留新任务")
         until(lambda: ui.drafts() == ["保留新任务"], "new work in draft")
+        ui.act("press", "目标已复核")
+        ui.visible("目标验收记录", "返回对话")
+        ui.act("press", "返回对话")
+        ui.visible("目标已复核", "会话管理")
+        assert ui.drafts() == ["保留新任务"]
         # A call and its receipt occupy one row. Inspecting each side does
         # not repeat a read, submit work, or use the system clipboard.
         read = caption("读取    report.md")

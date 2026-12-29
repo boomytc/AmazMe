@@ -93,10 +93,9 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         return
     }
     if s.conversation.view is .Some(c) && s.conversation.panel.is_empty() {
+        inline_activity(s, mut v, t, c)
         if !c.plan.is_empty() && c.plan == c.run {
             icon_button(mut v, "graph", .Graph, "任务图", t, icon, chat(.Panel { name: "graph" }))
-        } else if !c.children.is_empty() {
-            icon_button(mut v, "tasks", .Team, "子任务 ${c.children.len()}", t, icon, chat(.Panel { name: "details" }))
         }
         let usage = if c.used > 0 { "⌘⇧T  ·  ${c.used} tokens  ·  第 ${c.turn} 轮" } else { "⌘⇧T" }
         icon_button(mut v, "timeline", .Clock, "时间线", t, icon, chat(.Panel { name: "timeline" }), usage)
