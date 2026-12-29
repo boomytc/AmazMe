@@ -1,0 +1,59 @@
+namespace project
+
+priv fn transfer(w: agent.Work, call: agent.Call, c: agent.Checkout, path: str, blob: str, executable: bool)
+    -> agent.Result needs { std.os.Libc, std.sys.Random } fails { std.os.Errno }
+{
+    let leaf = std.path.file_name(path) catch { std.NotFound {} => fail denied() }
+    let p = std.path.parent(path) ?? ""
+    let parent = if p.is_empty() { "." } else { p.clone() }
+    let actor = agent.Work { folder: c.folder.clone(), root: c.root.clone() }
+    let src = open_parent(actor, parent)?
+    defer std.os.DirFd.close_quiet(move src)
+    let dst = open_parent(w, parent)?
+    defer std.os.DirFd.close_quiet(move dst)
+    let .Some(input) = load(src, leaf)? else { return problem("作者文件不存在，不能整合删除。") }
+    let old = load(dst, leaf)?
+    let .Some(target) = old else { return problem("来源文件不存在，不支持新增或删除。") }
+    if (input.mode & 0o100 != 0) != executable || (target.mode & 0o100 != 0) != executable ||
+        input.identity == target.identity { return problem("文件模式或身份冲突。") }
+    let hash = std.crypto.Sha1.new()
+    hash.update("blob ${target.content.len()}\0")
+    hash.update(target.content)
+    if std.enc.hex_str(hash.finish()) != blob {
+        return problem("来源文件已偏离作者的基准版本，拒绝覆盖。请手动处理冲突。")
+    }
+    let prefix = "整合独立作者 ${c.author} 的一个文件\n基准 ${c.base} · $blob\n读取 ${physical(c.folder)}/$path\n覆盖 ${physical(c.source)}/$path\n仅更改工作区，保留历史以供撤销，不提交或合并分支。\n"
+    let proposal = call.clone()
+    let inputs: Vec<str> = [
+        "amazme-integrate-1", call.arguments.clone(), w.branch.clone(), std.json.encode(c), blob.clone(),
+        identity(stat(src)?), input.identity.clone(), input.version.clone(), std.json.encode(input.mode)
+    ]
+    proposal.name = "write"
+    proposal.arguments = std.json.encode(inputs)
+    if w.kind == "tool" {
+        if !call.preview.starts_with(prefix) { return problem("整合审批与预览不符。") }
+        proposal.preview = call.preview[prefix.len()..call.preview.len()].clone()
+    } else if !call.seal.is_empty() || !call.preview.is_empty() { return problem("不能重新使用旧审批。") }
+    let args = Args { path: path.clone(), content: .Some(input.content.clone()) }
+    let result = prepare_or_apply(w, proposal, args, dst, parent, leaf, old)?
+    if !result.failed && w.kind == "prepare" {
+        if prefix.len() + result.preview.len() > 120_000 { return problem("整合差异过长。") }
+        result.preview = "$prefix${result.preview}"
+    }
+    move result
+}
+
+pub fn integrate(w: agent.Work, blob: str, executable: bool) -> agent.Result needs { std.os.Libc, std.sys.Random } {
+    let .Some(c) = w.checkout else { return problem("缺少作者工作树。") }
+    let .Some(call) = w.call else { return problem("缺少整合指令。") }
+    let args = std.json.decode<agent.Integration>(call.arguments) catch { std.json.Bad { .. } => return problem("整合参数无效。") }
+    if !valid(args.path) || w.readonly || w.review || w.isolation != "integrate" ||
+        !((w.kind == "prepare" || w.kind == "tool") && call.name == "integrate") ||
+        c.origin != w.session || c.source_root != w.root || c.source != w.folder ||
+        c.author != args.author || c.base != args.base || blob.len() != 40 || !std.enc.is_lower_hex(blob) {
+        return problem("工作树、文件或权限已改变，拒绝整合。")
+    }
+    transfer(w, call, c, args.path, blob, executable) catch {
+        std.os.Errno { .. } => problem("整合需要双侧可读、无链接、不超过 1 MiB 的 UTF-8 常规文件。")
+    }
+}

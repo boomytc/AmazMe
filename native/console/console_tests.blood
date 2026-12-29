@@ -196,3 +196,20 @@ test "artifact queries distinguish a change number from a page and never print r
     let result = page(r, cmd)
     assert result.contains("/artifact 9 5") && result.contains("sample") && !result.contains("\u{1b}")
 }
+
+test "isolation and integration are proposals with an explicit source and a known author" {
+    let s = fixture()
+    let .Some(cmd) = parse("/isolate 文档") else { assert false; return }
+    assert request(s, cmd).is_none()
+    s.view.phase = "done"
+    s.view.pending = .None
+    assert request(s, cmd) is .Some(first) && first.op == "isolate" && first.title == "文档" && first.seal.is_empty()
+    assert parse("/integrate author ../outside").is_none()
+    let .Some(offer) = parse("/integrate author 文档/含 空格.md") else { assert false; return }
+    assert request(s, offer).is_none()
+    s.view.authors.push("author")
+    assert request(s, offer) is .Some(r) && r.session == "unit" && r.expected == "author" &&
+        r.text == "文档/含 空格.md" && r.op == "integrate"
+    s.view.origin = "main"
+    assert request(s, cmd).is_none() && request(s, offer).is_none()
+}

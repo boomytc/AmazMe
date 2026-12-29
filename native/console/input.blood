@@ -22,6 +22,9 @@ priv const HELP: str = """
     /delegate 任务        交给只读子助手调查
     /plan 任务数组        提交有依赖关系的只读计划，按 JSON 数组填写
     /graph [运行号]       查看最近或指定的任务图
+    /isolate [名称]       请求为当前 Git 项目创建独立作者工作树
+    /authors              查看作者会话或其来源
+    /integrate 作者 路径  从作者工作树申请整合单个文件
     /cancel-task 编号     取消当前计划的一项任务
     /steer 说明           在下一轮纠正当前任务
     /answer 内容          回答当前问题并继续任务
@@ -105,6 +108,14 @@ priv fn parse(line: str) -> Option<Intent> {
         "plan" => if agent.parse_tasks(arg).is_none() { return .None }
         "graph" => if !arg.is_empty() && !identifier(arg) { return .None }
         "cancel-task" => if !identifier(arg) { return .None }
+        "isolate" => if arg.len() > 512 { return .None }
+        "authors" => if !arg.is_empty() { return .None }
+        "integrate" => {
+            let parts = arg.splitn(" ", 2)
+            if parts.len() != 2 || !identifier(parts[0]) || !agent.relative_source(parts[1].trim()) { return .None }
+            cmd.branch = parts[0].clone()
+            cmd.text = parts[1].trim()
+        }
         "artifacts" => if !arg.is_empty() {
             let .Some(n) = number(arg) else { return .None }
             cmd.position = n

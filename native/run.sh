@@ -133,6 +133,7 @@ case "$action" in
                 /usr/bin/python3 -B qa/browse_test.py "$bin"
                 /usr/bin/python3 -B qa/timeline_test.py "$bin"
                 /usr/bin/python3 -B qa/resources_test.py "$bin"
+                /usr/bin/python3 -B qa/author_test.py "$bin"
                 /usr/bin/python3 -B maintenance/verify.py "$bin"
                 BLOOD="$blood" "$here/mcp/verify.sh"
                 /usr/bin/python3 -B console/verify.py "$bin/console"

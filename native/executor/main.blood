@@ -21,6 +21,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys
         if Parent.pid() != owner.to_i32() { return 5 }
         let result = if project.authorize(w.folder, args[1]) != w.root || w.root == "invalid" {
             agent.Result { failed: true, detail: "项目目录已经改变。" }
+        } else if w.isolation == "isolate" {
+            command.isolate(w, owner.to_i32())
+        } else if w.checkout is .Some(c) && (!command.bound(c) ||
+            project.authorize(c.source, args[1]) != c.source_root || c.source_root == "invalid" ||
+            project.authorize(c.folder, args[1]) != c.root || c.root == "invalid" ||
+            (w.isolation.is_empty() && (c.folder != w.folder || c.root != w.root))) {
+            agent.Result { failed: true, detail: "独立作者与来源工作树的绑定已改变。" }
+        } else if w.isolation == "integrate" {
+            if command.baseline(w, owner.to_i32()) is .Some(version) {
+                project.integrate(w, version.blob, version.executable)
+            } else {
+                agent.Result { failed: true, detail: "作者、基准、工作树或索引已变化。只支持双方仍跟踪的原有文件。" }
+            }
+        } else if !w.isolation.is_empty() || call.name == "isolate" || call.name == "integrate" {
+            agent.Result { failed: true, detail: "拒绝未经人工发起的工作树操作。" }
+        } else if w.checkout.is_some() && (call.name == "git_status" || call.name == "git_diff") {
+            command.author_git(w, owner.to_i32())
         } else if w.kind == "inspect" && (call.name == "resources" || call.name == "expand") {
             let request = agent.Request { op: call.name.clone(), text: call.arguments.clone() }
             agent.Result { inspection: .Some(project.resources(w.folder, w.root, args[1], request)) }

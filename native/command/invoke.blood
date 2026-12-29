@@ -41,6 +41,7 @@ priv struct Inspection {
     start: std.time.Timer
     dev: u64
     left: u64 = 200_000
+    regular_only: bool = false
 }
 
 // A path-only sandbox cannot distinguish an existing hard link to a file
@@ -57,6 +58,7 @@ priv fn safe_tree(dir: std.os.DirFd, depth: u64, mut scan: Inspection) -> bool
         let name = bytes.view_of()[entry.name_off..entry.name_off+entry.name_len]
         let stat = std.sys.stat_meta(dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?)
         if stat.dev != scan.dev || stat.kind is .Other { return false }
+        if scan.regular_only && !(stat.kind is .File) && !(stat.kind is .Dir) { return false }
         if stat.kind is .File && stat.nlink != 1 { return false }
         if stat.kind is .Dir {
             let child = dir.open_dir_at_nofollow_bytes(name)?

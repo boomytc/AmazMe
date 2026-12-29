@@ -39,7 +39,7 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if replay(mut db, req)? is .Some(prior) { return prior.clone() }
     // Only the scheduler can create an owned, budgeted child.
-    if !req.parent.is_empty() || (req.op == "create" && req.session.starts_with("member-")) {
+    if !req.parent.is_empty() || (req.op == "create" && (req.session.starts_with("member-") || req.session.starts_with("am-author-"))) {
         return refusal("invalid")
     }
     let state = load(mut db, req.session)?
@@ -69,7 +69,12 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if req.op != "send" || req.text.len() > 32_768 || body.trim().is_empty() { return refusal("invalid") }
         effective.text = body.clone()
     }
-    let decision = agentcore.decide(mut state, effective, root, now, mut out, source)
+    let transfer = Option.None<agent.Checkout>
+    if req.op == "isolate" || req.op == "integrate" {
+        transfer = transfer_target(mut db, state, req)?
+        if transfer.is_none() { return refusal("conflict") }
+    }
+    let decision = agentcore.decide(mut state, effective, root, now, mut out, source, transfer)
     if decision == "invalid" && req.op == "plan" {
         let reason = agent.plan_error(req)
         if !reason.is_empty() { return agent.Reply { status: "invalid", message: reason.clone() } }

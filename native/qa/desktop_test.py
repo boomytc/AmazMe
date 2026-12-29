@@ -218,6 +218,88 @@ def workspace(bindir):
         print("ok • native tree, real Git diff, skill preview and draft, no model turn")
 
 
+def authors(bindir):
+    with Lab(bindir) as lab:
+        root = lab.root / "review"
+        root.mkdir(mode=0o700)
+        source = root / "answer.txt"
+        source.write_text("base\n")
+        env = dict(lab.env, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_ATTR_NOSYSTEM="1")
+
+        def git(*args):
+            return subprocess.check_output(["/usr/bin/git", *args], cwd=root, env=env,
+                                           stderr=subprocess.PIPE, text=True, timeout=10).strip()
+
+        git("init", "-q", "-b", "main")
+        git("add", "answer.txt")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
+        head = git("rev-parse", "HEAD")
+        ui = Workbench(lab)
+
+        def get(op, sid=""):
+            return lab.ctl("agent", flow={"op": op, "session": sid})["flow"]
+
+        def review(sid, kind):
+            def pending():
+                v = get("show", sid)["view"]
+                assert v["phase"] not in ("failed", "unknown"), v["detail"]
+                return v["pending"] if v["phase"] == "approval" else None
+
+            p = until(pending, "a pending " + kind, 20)
+            assert p["name"] == kind and p["seal"] and head in p["preview"] and str(root) in p["preview"]
+            ui.visible("查看请求")
+            ui.act("press", "查看请求")
+            ui.visible("允许一次", "拒绝")
+            ui.evidence("review-" + kind)
+            return p
+
+        with ui.open("--folder", root):
+            ui.visible("工作区")
+            ui.act("press", "工作区")
+            ui.visible("Git 变更")
+            ui.act("press", "Git 变更")
+            ui.visible("隔离开发")
+            ui.act("press", "隔离开发")
+            ui.visible("预览新工作树")
+            sid = get("list")["sessions"][0]["id"]
+            ui.act("press", "预览新工作树")
+            item = review(sid, "isolate")
+            actor = json.loads(item["arguments"])["author"]
+            dest = root.parent / actor
+            assert dest.parent == lab.root and actor.startswith("am-author-") and not dest.exists()
+            ui.act("press", "允许一次")
+            until(lambda: get("show", sid)["view"]["authors"] == [actor], "created worktree", 25)
+            assert get("show", actor)["view"]["origin"] == sid
+            assert (dest / source.name).read_text() == source.read_text()
+            ui.visible("已完成", "会话管理")
+            ui.act("press", "会话管理")
+            ui.visible("隔离开发")
+            ui.act("press", "隔离开发")
+            ui.visible("打开会话")
+            ui.evidence("authors")
+            ui.act("press", "打开会话")
+            until(lambda: json.loads(ui.book.read_text())["session"] == actor, "author opened")
+            (dest / source.name).write_text("updated in author copy\n")
+            ui.visible("工作区", "会话管理")
+            ui.act("press", "工作区")
+            ui.visible("Git 变更")
+            ui.act("press", "Git 变更")
+            ui.visible("差异")
+            ui.act("press", "差异")
+            ui.visible("申请整合", "+updated in author copy")
+            ui.evidence("author-diff")
+            ui.act("press", "申请整合")
+            pending = review(sid, "integrate")
+            assert "updated in author copy" in pending["preview"] and source.read_text() == "base\n"
+            ui.act("press", "允许一次")
+            until(lambda: get("show", sid)["view"]["phase"] == "done", "integrated", 25)
+            assert source.read_text() == "updated in author copy\n"
+            assert get("artifacts", sid)["changes"][0]["tool"] == "integrate"
+            assert git("rev-parse", "HEAD") == head and git("diff", "--cached") == ""
+            assert all(not s["turn"] for s in get("list")["sessions"])
+        print("ok • approved new Git tree, visited author, inspected diff, returned to source and integrated")
+
+
 def attachments(bindir):
     with Lab(bindir) as lab:
         ws = Workbench(lab)
@@ -340,4 +422,5 @@ if __name__ == "__main__":
     workspace(Path(sys.argv[1]))
     navigation(Path(sys.argv[1]))
     attachments(Path(sys.argv[1]))
+    authors(Path(sys.argv[1]))
     restart(Path(sys.argv[1]))

@@ -24,6 +24,8 @@ open native/build/AmazMe.app
 | 持续目标 | 在会话中设定目标再发送任务。助手提交带证据的结论，由独立的只读成员复核 |
 | 拆给多名助手 | 新项目选“任务计划”，已有会话选“会话管理 → 任务图 → 新建计划”。可填入项目分析示例，检查前置任务和并发数，再按 ⌘ 回车开始 |
 | 分开尝试两个方案 | 点击标题下的分支或按 ⌘B。分支隔离对话历史，同一目录下的实际文件仍由双方共享 |
+| 让两名作者分别改代码 | 在干净的 Git 仓库打开“工作区 → Git 变更 → 隔离开发”，预览并批准新工作树。从“会话管理 → 隔离开发”进入各自的会话，分别发送任务 |
+| 接受作者的改动 | 在作者的 Git 差异中点“申请整合”，返回来源会话核对版本与差异。每次整合一个已有文本文件，冲突会中止。不会自动提交、暂存或清理工作树。[详情与限制](native/ctl/README.md#创建独立作者逐文件整合) |
 | 追踪进度和用量 | ⌘⇧T 打开时间线，展开事件查看工具、成员、耗时和用量。服务离线时可从窗口重启 |
 | 将工作交给新分支 | 从时间线选择“交接”，填写新分支名与说明，⌘回车确认。只带入手写说明，保留原分支，不会调用模型 |
 | 浏览文件与代码 | 选择“工作区”。⌘P 浏览文件，⌘⇧F 搜索，⌘⇧G 查看 Git 状态和未暂存差异。浏览不会调用模型 |
@@ -67,7 +69,7 @@ open native/build/AmazMe.app
 
 普通测试使用隔离临时目录。前台验收需要 macOS 辅助功能和按键投递权限，需保持窗口在前。选择系统简体拼音可以覆盖候选确认和取消。脚本不会更改输入法。测试驱动使用 Python 与 Swift。
 
-仅在明确接受真实模型费用时，运行 `/usr/bin/python3 -B native/qa/live_test.py native/build --live`。同样的参数也适用于 `live_goal.py`（模板修复代码、运行测试、独立复核）、`live_history.py`（跨重启撤销和重做）、`live_team.py`（并发双助手与有序汇总）、`live_plan.py`（两项并行读取与依赖汇总，可追加 `--window`）、`live_question.py`（跨端回答问题）和 `live_window.py`（桌面拒绝写入）。
+仅在明确接受真实模型费用时，运行 `/usr/bin/python3 -B native/qa/live_test.py native/build --live`。同样的参数也适用于 `live_goal.py`（模板修复代码、运行测试、独立复核）、`live_history.py`（跨重启撤销和重做，可追加 `--window`）、`live_team.py`（并发双助手与有序汇总）、`live_plan.py`（两项并行读取与依赖汇总，可追加 `--window`）、`live_authors.py`（双作者分别改动、整合及冲突拒绝）、`live_question.py`（跨端回答问题）和 `live_window.py`（桌面拒绝写入）。
 
 [架构](docs/blood/architecture.md) · [运行时](docs/blood/runtime.md) · [工作台](docs/blood/workbench.md) · [验收计划](docs/blood/plan.md) · [早期实验](docs/blood/experiments.md)
 

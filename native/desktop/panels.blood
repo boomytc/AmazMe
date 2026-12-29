@@ -90,6 +90,14 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
                 command(c, if c.archived { "restore" } else { "archive" }))
         }
         bloodlineui.divider(mut v, "goal-edge", t, false)
+        if !c.readonly {
+            v.row("authors", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                let heading = if !c.origin.is_empty() { "独立作者   ·   ${short(c.base, 12)}" }
+                    else { "独立工作树   ·   ${c.authors.len()} 位作者" }
+                line(mut v, "label", heading, t.text, 14.0, true)
+                bloodlineui.action(mut v, "open", "隔离开发", t, bloodlineui.Action { disabled: blocked(s) }, author_cmd(.Open))
+            }
+        }
         section(mut v, "goal-title", "目标与子任务", t)
         if !c.goal.is_empty() {
             body_text(mut v, "goal", c.goal, t)
@@ -150,7 +158,7 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
     let unknown = c.phase == "unknown"
     let disabled = !s.online || composing(s.note) || blocked(s)
     panel_title(mut v, t, if unknown { "需要核实执行结果" } else { "核对工具请求" })
-    let file = p.name == "edit" || p.name == "write" || p.name == "undo"
+    let file = p.name == "edit" || p.name == "write" || p.name == "undo" || p.name == "integrate"
     let pages_total = if file { pages(p.arguments) } else { std.num.max(pages(p.preview), pages(p.arguments)) }
     let index = std.num.min(pages_total - 1, s.conversation.preview_page)
     if pages_total > 1 {
@@ -169,6 +177,8 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
             "write" => "写入文件"
             "bash" => "执行 Bash 命令"
             "undo" => "恢复文件 · 核对本次逆向差异"
+            "isolate" => "创建独立 Git 工作树"
+            "integrate" => "整合作者文件 · 核对单文件差异"
             _ => p.name.clone()
         }
         section(mut v, "tool", tool, t)

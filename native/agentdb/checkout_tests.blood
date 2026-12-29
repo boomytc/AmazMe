@@ -1,0 +1,80 @@
+namespace agentdb
+
+priv fn prepared_checkout(mut d: Store) -> agent.Checkout needs { std.sys.Fs } fails { bsqlite.Error } {
+    let create = agent.Request { op: "create", session: "main", id: "open", folder: "/work/source" }
+    if request(mut d, create, 1, "1:1")?.status != "ok" { fail .Corrupt }
+    let req = agent.Request { op: "isolate", session: "main", id: "isolate-one", title: "author" }
+    if request(mut d, req, 2)?.status != "ok" { fail .Corrupt }
+    let w = take(mut d, "prepare")?
+    let .Some(c) = w.checkout else { fail .Corrupt }
+    let bound = c.clone()
+    bound.base = "0123456789abcdef0123456789abcdef01234567"
+    bound.parent_id = "1:2"
+    bound.common_id = "1:3"
+    let ready = agent.Result { checkout: .Some(bound.clone()), preview: "create", seal: "verified" }
+    if !complete(mut d, w, ready, 4)? { fail .Corrupt }
+    let approval = agent.Request {
+        session: "main", op: "approve", id: "approve", expected: "isolate-one", call: "isolate", seal: "verified"
+    }
+    if request(mut d, approval, 5)?.status != "ok" { fail .Corrupt }
+    move bound
+}
+
+test "isolated checkout is not a model tool and a mismatched receipt fences the author and origin" {
+    assert agentcore.access("isolate") == "unsupported" && agentcore.access("integrate") == "unsupported"
+    provide { std.sys.MemFs } {
+        let d = open("/bad-receipt.db")?
+        defer close(move d)
+        let link = prepared_checkout(mut d)?
+        let op = take(mut d, "tool")?
+        assert op.isolation == "isolate" && op.checkout == .Some(link.clone())
+        link.root = "1:4"
+        link.metadata_id = "1:5"
+        link.pointer_id = "1:6"
+        link.common_id = "unexpected"
+        assert complete(mut d, op, agent.Result { checkout: .Some(link.clone()), text: "done" }, 6)?
+        let v = show_one(mut d, "main")?
+        assert v.phase == "unknown" && v.pending.is_some() && v.authors.is_empty()
+        assert request(mut d, agent.Request { op: "show", session: link.author.clone() }, 7)?.status == "missing"
+        let retry = agent.Request { op: "retry", session: "main", id: "retry", expected: "isolate-one" }
+        assert request(mut d, retry, 8)?.status == "conflict"
+        assert claim(mut d, 9)?.is_none()
+    }
+}
+
+test "only accepted author work carries the bound checkout and source import waits for a settled author" {
+    provide { std.sys.MemFs } {
+        let d = open("/paired.db")?
+        defer close(move d)
+        let link = prepared_checkout(mut d)?
+        let op = take(mut d, "tool")?
+        link.root = "1:4"
+        link.metadata_id = "1:5"
+        link.pointer_id = "1:6"
+        assert complete(mut d, op, agent.Result { checkout: .Some(link.clone()), text: "done" }, 6)?
+        let v = show_one(mut d, "main")?
+        assert v.phase == "done" && v.authors.len() == 1 && v.authors[0] == link.author
+        let child = show_one(mut d, link.author)?
+        assert child.origin == v.id && child.base == link.base && !child.readonly && child.phase == "idle"
+        assert claim(mut d, 8)?.is_none()
+        let proposal = agent.Request {
+            op: "integrate", session: v.id.clone(), id: "from-author", expected: link.author.clone(), text: "report.md"
+        }
+        assert request(mut d, proposal, 9)?.status == "ok"
+        let pre = take(mut d, "prepare")?
+        assert pre.isolation == "integrate" && pre.checkout == .Some(link.clone())
+        let ready = agent.Result { seal: "verified", preview: "edit", snapshot: .Some(change_snapshot("old", "updated")) }
+        assert complete(mut d, pre, ready, 10)?
+        assert send(mut d, link.author, "busy", "please read")?.status == "ok"
+        let author = take(mut d, "model")?
+        assert author.checkout == .Some(link.clone()) && author.isolation.is_empty()
+        let approve = agent.Request {
+            op: "approve", session: v.id.clone(), id: "allow", expected: proposal.id.clone(), call: "integrate", seal: "verified"
+        }
+        assert request(mut d, approve, 11)?.status == "ok"
+        assert claim(mut d, 12)?.is_none()
+        assert show_one(mut d, "main")?.phase == "failed"
+        assert complete(mut d, author, answer("ready"), 13)?
+        assert claim(mut d, 14)?.is_none()
+    }
+}

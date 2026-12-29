@@ -3,7 +3,7 @@ namespace agentdb
 priv fn file_step(s: agentcore.State) -> bool {
     if (s.next != "prepare" && s.next != "tool") || s.cursor >= s.calls.len() { return false }
     let c = s.calls[s.cursor]
-    c.name == "write" || c.name == "edit" || (c.name == "undo" && s.undo != 0)
+    c.name == "write" || c.name == "edit" || (c.name == "integrate" && s.transfer.is_some()) || (c.name == "undo" && s.undo != 0)
 }
 
 priv fn valid_snapshot(s: agent.Snapshot, tool: str) -> bool {

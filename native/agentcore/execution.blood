@@ -21,6 +21,7 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
         kind: s.next.clone(), model: s.view.model.clone(), goal: s.view.goal.clone()
         readonly: s.view.readonly, review: s.view.review
     }
+    w.checkout = s.author.clone()
     if s.next == "model" {
         if messages.is_empty() {
             end(mut s, mut out, "limited", "上下文超过安全范围。请先提供摘要，再继续。")
@@ -52,7 +53,11 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
             return .None
         }
         let c = s.calls[s.cursor]
-        let scope = if c.name == "undo" && s.undo != 0 { "write" } else { access(c.name) }
+        let scope = if s.transfer.is_some() && (c.name == "isolate" || c.name == "integrate") {
+            w.checkout = s.transfer.clone()
+            w.isolation = c.name.clone()
+            "write"
+        } else if c.name == "undo" && s.undo != 0 { "write" } else { access(c.name) }
         let allowed = match scope {
             "read" => s.next == "tool"
             "write" => !s.view.readonly && (s.next == "prepare" || (s.next == "tool" && !c.seal.is_empty() &&
@@ -150,6 +155,7 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
         advance(mut s, mut out, false)
     } else if s.next == "prepare" && !r.failed && !r.seal.is_empty() && r.seal.len() <= 512 &&
         !r.preview.is_empty() && r.preview.len() <= PREVIEW_BYTES {
+        if w.isolation == "isolate" && s.transfer.is_some() { s.transfer = r.checkout.clone() }
         let index = s.cursor
         s.calls[index].seal = r.seal.clone()
         s.calls[index].preview = r.preview.clone()
@@ -157,6 +163,13 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
         s.view.pending = .Some(s.calls[index].clone())
         s.view.phase = "approval"
         s.view.detail = "等待确认操作。"
+    } else if s.transfer.is_some() {
+        if r.failed || s.next != "tool" {
+            let reason = if r.detail.is_empty() { "操作未完成，请核对绑定和审批。" } else { r.detail.clone() }
+            end(mut s, mut out, "failed", reason)
+        } else {
+            end(mut s, mut out, "done", r.text)
+        }
     } else if s.undo != 0 {
         if r.failed || s.next != "tool" {
             let reason = if r.detail.is_empty() { "恢复未完成，请重新检查文件和审批。" } else { r.detail.clone() }

@@ -14,6 +14,7 @@ priv struct Outgoing {
 }
 
 priv enum ChatCmd {
+    Author { item: AuthorAction }
     Panel { name: str }
     BranchName { value: str }, FocusSummary
     ChooseAnswer { at: u64, index: u64 }
@@ -94,6 +95,7 @@ priv fn reset_conversation(mut s: State) {
     s.conversation.reviewing = ""
     s.book.branch = "main"
     s.book.intent = "send"
+    s.book.author = ""
     s.book.fork_at = 0
 }
 
@@ -146,6 +148,7 @@ priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
 }
 
 priv fn writable(s: State) -> bool {
+    if s.conversation.panel == "authors" { return false }
     if !s.book.chat || inspecting(s) || showing_trail(s) || showing_graph(s) || s.conversation.search_focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
     if s.book.session.is_empty() { return true }
     s.conversation.view is .Some(c) && !c.archived && !c.readonly && !s.conversation.stale && c.id == s.book.session && c.branch == s.book.branch
@@ -160,6 +163,9 @@ priv fn can_post(s: State) -> bool {
     if s.conversation.view is .Some(c) && (agent.active(c) || c.phase == "unknown") { return false }
     if s.book.intent == "handoff" { return !s.book.session.is_empty() && branch_warning(s, branch_name(s.book)).is_empty() }
     if s.book.intent == "plan" { return s.conversation.configured && plan_request(s).is_some() }
+    if s.book.intent == "integrate" {
+        return s.conversation.view is .Some(c) && c.origin.is_empty() && c.authors.contains(s.book.author) && source_file(s.note.doc.text())
+    }
     if s.book.intent == "send" || s.book.intent == "child" { return s.conversation.configured }
     !s.book.session.is_empty()
 }
@@ -175,6 +181,8 @@ priv fn start_input(mut s: State) {
     if s.book.intent == "rename" && text.len() > 512 { s.notice = "会话名称最多 512 字节。"; return }
     if s.book.intent == "goal" && text.len() > 8192 { s.notice = "目标最多 8,192 字节。"; return }
     let req = match s.book.intent {
+        "integrate" => agent.Request { op: "integrate", session: session.clone(), branch: s.book.branch.clone(),
+            expected: s.book.author.clone(), text: text.trim() }
         "plan" => {
             let .Some(r) = plan_request(s) else { return }
             move r
@@ -226,6 +234,7 @@ priv fn matches_view(c: agent.Session, req: agent.Request, reviewed: str) -> boo
 priv fn chat_action(mut s: State, cmd: ChatCmd) {
     if !s.book.chat { return }
     match cmd {
+        .Author { item } => author_action(mut s, item)
         .UseGoal => if writable(s) && !running(s) && s.book.intent == "send" &&
             !std.text.trim(s.note.doc.text()).is_empty() && !(s.conversation.view is .Some(c) && (c.phase == "unknown" || !c.goal.is_empty())) {
             if s.note.doc.len() > 8192 { s.notice = "目标最多 8,192 字节。"; return }
@@ -365,6 +374,7 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
     }
     req.id = id.clone()
     let owns = match req.op {
+        "integrate" => req.session == s.book.session && s.book.intent == "integrate"
         "send" | "steer" | "followup" | "compact" | "rename" | "fork" | "resolve" | "delegate" | "handoff" | "answer" | "plan" => true
         "goal" => !req.text.is_empty()
         _ => false

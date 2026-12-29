@@ -1,0 +1,12 @@
+namespace ctl
+
+test "author sessions and imports are explicit writes with no root or raw byte overrides" {
+    let a = parse_agent(["isolate", "s", "--title", "作者一", "--branch", "working", "--id", "x"])
+    assert a is .Some(c) && c.session == "s" && c.branch == "working" && c.id == "x" && c.title == "作者一" && writes(c.op)
+    let b = parse_agent(["integrate", "s", "author", "dir/a b.md", "--id", "y"])
+    assert b is .Some(r) && r.session == "s" && r.expected == "author" && r.text == "dir/a b.md" && writes(r.op)
+    assert parse_agent(["isolate", "s", "--folder", "/new"]).is_none()
+    assert parse_agent(["integrate", "s", "author"]).is_none()
+    assert parse_agent(["integrate", "s", "author", "file", "--title", "one"]).is_none()
+    assert parse_agent(["integrate", "s", "author", "file", "--seal", "raw"]).is_none()
+}

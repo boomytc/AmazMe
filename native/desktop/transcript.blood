@@ -139,6 +139,9 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         gap(mut feed, 4.0)
     }
     if s.offset == 0 && chat.view is .Some(c) {
+        if c.phase == "done" && c.turn == 0 && !c.detail.is_empty() {
+            plain_rows(mut feed, c.detail, available, "body")
+        }
         if c.phase == "question" && c.question is .Some(q) {
             plain_rows(mut feed, q.text, available, "body")
             gap(mut feed, 8.0)
@@ -253,7 +256,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
         } else if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
             bloodlineui.action(mut v, "review", if c.phase == "unknown" { "核实结果" } else { "查看请求" }, t,
                 bloodlineui.Action { kind: .Primary, height: 30.0 }, inspect_call(c, p))
-        } else if !c.readonly && (c.plan.is_empty() || c.run != c.plan) &&
+        } else if !c.readonly && c.budget > 0 && (c.plan.is_empty() || c.run != c.plan) &&
             (c.phase == "failed" || c.phase == "interrupted" || c.phase == "limited" || c.phase == "stopped") {
             bloodlineui.action(mut v, "retry", "重新运行", t,
                 bloodlineui.Action { height: 30.0, disabled: blocked(s) || !s.online || !state.configured },

@@ -16,6 +16,7 @@ priv fn start_undo(mut s: State, req: agent.Request, source: agent.Change) -> bo
     s.calls = [agent.Call {
         id: "undo-${source.id}", name: "undo", arguments: std.json.encode(target)
     }]
+    s.transfer = .None
     s.undo = source.id
     s.graph = agent.Graph {}
     s.cursor = 0

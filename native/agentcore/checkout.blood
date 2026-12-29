@@ -1,0 +1,42 @@
+namespace agentcore
+
+// These authorities are never in access(). Model-provided tool names cannot
+// start a checkout, create another writable session or select its origin.
+priv fn start_transfer(mut s: State, req: agent.Request, c: agent.Checkout) -> bool {
+    if c.origin != s.view.id || c.source_root != s.view.root || c.source != s.view.folder ||
+        !identifier(c.author) || !c.author.starts_with("am-author-") || !c.folder.starts_with("/") ||
+        c.folder == c.source || !req.folder.is_empty() || !req.parent.is_empty() ||
+        !req.call.is_empty() || !req.seal.is_empty() || req.change != 0 || !req.model.is_empty() ||
+        !req.goal.is_empty() || req.budget != 0 || req.rounds != 0 || req.at != 0 || req.offset != 0 || req.after != 0 { return false }
+    let args = if req.op == "isolate" {
+        if !req.text.is_empty() || !req.expected.is_empty() || !c.root.is_empty() || !c.base.is_empty() { return false }
+        std.json.encode(agent.Integration { author: c.author.clone() })
+    } else {
+        if req.text.is_empty() || req.text.len() > 4096 || req.expected != c.author ||
+            c.root.is_empty() || c.base.is_empty() || !req.title.is_empty() { return false }
+        std.json.encode(agent.Integration { path: req.text.clone(), author: c.author.clone(), base: c.base.clone() })
+    }
+    s.transfer = .Some(c.clone())
+    s.undo = 0
+    s.graph = agent.Graph {}
+    s.calls = [agent.Call { id: req.op.clone(), name: req.op.clone(), arguments: move args }]
+    s.cursor = 0
+    s.view.run = req.id.clone()
+    s.view.context_note = ""
+    s.view.context_bytes = 0
+    s.view.turn = 0
+    s.view.rounds = 0
+    s.view.budget = 0
+    s.view.reserved = 0
+    s.view.used = 0
+    s.view.rejections = 0
+    s.view.children.clear()
+    invalidate(mut s)
+    queue(mut s, "prepare")
+    true
+}
+
+pub fn stale_transfer(mut s: State, now: u64, mut out: Vec<agent.Message>) {
+    tick(mut s, now)
+    end(mut s, mut out, "failed", "作者会话状态已变化或已被占用，本次未写入。")
+}

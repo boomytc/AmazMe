@@ -8,9 +8,10 @@ priv fn overlaps(a: str, b: str) -> bool {
 // unknown attempt remains a barrier until an explicit matching reconciliation.
 priv fn blocked(mut db: bsqlite.Database, v: agent.Session)
     -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = db.query("SELECT resource,folder FROM attempts WHERE writing=1 AND phase IN ('running','unknown')")?
+    let rows = db.query("SELECT resource,folder,sid FROM attempts WHERE writing=1 AND phase IN ('running','unknown')")?
     for i in 0..rows.len() {
-        if cell(rows, i, 0)? == v.root || overlaps(cell(rows, i, 1)?, v.folder) { return true }
+        if cell(rows, i, 0)? == v.root || overlaps(cell(rows, i, 1)?, v.folder) ||
+            busy_author(mut db, v, cell(rows, i, 2)?)? { return true }
     }
     false
 }
@@ -51,6 +52,11 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
         let before = s.view.seq
         let reserved = s.view.reserved
         let out = Vec.new<agent.Message>()
+        if !transfer_ready(mut db, s)? {
+            agentcore.stale_transfer(mut s, now, mut out)
+            persist(mut db, before, s, "stale-transfer", out)?
+            continue
+        }
         let target = Option.None<agent.Restore>
         if s.undo != 0 {
             target = source_for(mut db, s)?
@@ -139,6 +145,10 @@ priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u6
             return true
         }
         let result = r.clone()
+        if !r.failed && w.isolation == "isolate" && !register_checkout(mut db, mut s, w, r, now)? {
+            if agentcore.writing(s) { lost(mut db, mut s, now)?; return true }
+            result = agent.Result { failed: true, detail: "工作树预览缺少可核验的绑定。" }
+        }
         if !r.failed && file_step(s) && !note_file(mut db, s, w, r, now)? {
             if agentcore.writing(s) {
                 lost(mut db, mut s, now)?

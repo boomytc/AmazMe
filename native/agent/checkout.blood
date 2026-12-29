@@ -1,0 +1,26 @@
+namespace agent
+
+// Private durable capability. Request has no field for supplying a checkout,
+// directory identity, Git metadata path, base revision or approval preimage.
+@derive(std.Json, Eq)
+pub struct Checkout {
+    pub origin: str = ""
+    pub source: str = ""
+    pub source_root: str = ""
+    pub author: str = ""
+    pub folder: str = ""
+    pub title: str = ""
+    pub base: str = ""
+    pub parent_id: str = ""
+    pub common_id: str = ""
+    pub metadata_id: str = ""
+    pub root: str = ""
+    pub pointer_id: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Integration {
+    pub path: str = ""
+    pub author: str = ""
+    pub base: str = ""
+}

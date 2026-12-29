@@ -209,6 +209,11 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.describe(ui.SELECTABLE, "复制 SHA-256  ${p.version}")
         }
         if diff && !p.path.is_empty() {
+            if p.op == "git_diff" && s.conversation.view is .Some(c) && !c.origin.is_empty() {
+                bloodlineui.action(mut v, "offer", "申请整合", t,
+                    bloodlineui.Action { height: 30.0, disabled: !transferable(c) || blocked(s) || loading || p.raw.is_empty() || !s.inspector.failure.is_empty() },
+                    author_cmd(.Offer { session: c.id.clone(), origin: c.origin.clone(), path: p.path.clone() }))
+            }
             bloodlineui.action(mut v, "read", "查看文件", t, bloodlineui.Action { height: 30.0 }, browse(.Read { path: p.path.clone() }))
         } else if !diff {
             bloodlineui.action(mut v, "prev", "上一页", t, bloodlineui.Action { height: 30.0, disabled: loading || p.first <= 1 },

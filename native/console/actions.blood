@@ -115,6 +115,15 @@ priv fn request(s: Screen, cmd: Intent) -> Option<agent.Request> {
     if s.lost || v.id.is_empty() { return .None }
     match cmd.op {
         "approve" | "deny" | "resolve" => return decision(s, cmd)
+        "isolate" | "integrate" => {
+            if !v.origin.is_empty() || agent.active(v) || v.phase == "unknown" || v.archived || v.readonly { return .None }
+            if cmd.op == "isolate" { r.title = cmd.text.clone() }
+            else {
+                if !v.authors.contains(cmd.branch) || !agent.relative_source(cmd.text) { return .None }
+                r.expected = cmd.branch.clone()
+                r.text = cmd.text.clone()
+            }
+        }
         "plan" => {
             if agent.active(v) || v.readonly || v.archived || v.phase == "unknown" { return .None }
             let .Some(tasks) = agent.parse_tasks(cmd.text) else { return .None }
@@ -204,7 +213,7 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
     if cmd.op == "sessions" { return query(s, cmd)? }
     if cmd.op == "new" { return create(mut s, cmd.text, "")? }
     if cmd.op == "resume" { return show(mut s, cmd.text, true)? }
-    if cmd.op == "status" {
+    if cmd.op == "status" || cmd.op == "authors" {
         if s.view.id.is_empty() { put(info(s))?; return 0 }
         let id = s.view.id.clone()
         return show(mut s, id, true)?
@@ -212,11 +221,12 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
     if s.lost { put("会话状态待确认。请先用 /status 或 /resume 会话号 重新连接。\n")?; return 1 }
     if s.view.id.is_empty() {
         let resources = cmd.op == "skills" || cmd.op == "expand" || cmd.op == "attach"
-        if !resources && cmd.op != "goal" && cmd.op != "send" && cmd.op != "delegate" && cmd.op != "plan" {
+        if !resources && cmd.op != "goal" && cmd.op != "send" && cmd.op != "delegate" && cmd.op != "plan" && cmd.op != "isolate" {
             put("尚未选择会话。请用 /sessions 查看，或用 /new 创建。\n")?
             return 1
         }
-        let title = if resources { "" } else if cmd.op == "plan" { "只读任务计划" } else { cmd.text.clone() }
+        let title = if resources { "" } else if cmd.op == "plan" { "只读任务计划" }
+            else if cmd.op == "isolate" { "隔离开发" } else { cmd.text.clone() }
         let status = create(mut s, "", title)?
         if status != 0 { return status }
     }

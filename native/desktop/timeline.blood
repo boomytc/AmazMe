@@ -85,6 +85,9 @@ priv fn event_title(item: agent.Activity) -> str {
         "plan" => "启动任务图"
         "cancel_task" => "取消子任务"
         "unregister" => "解除成果登记"
+        "isolate" => "创建独立工作树"
+        "isolated" => "建立作者会话"
+        "integrate" => "整合作者文件"
         "claim" => "启动${work_name(item)}"
         "completed" => if item.state == "failed" { "${work_name(item)}失败" } else { "${work_name(item)}返回" }
         "retry" => "重新运行"
@@ -151,7 +154,7 @@ priv fn activity_details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, it
                     Msg.Visit { session: member.clone(), folder: s.book.folder.clone() })
             }
         }
-        if item.tool == "edit" || item.tool == "write" || item.tool == "undo" {
+        if item.tool == "edit" || item.tool == "write" || item.tool == "undo" || item.tool == "integrate" {
             bloodlineui.action(mut v, "changes", "打开变更历史", t, bloodlineui.Action { height: 30.0 }, browse(.Open { tab: "changes" }))
         }
     }

@@ -126,6 +126,43 @@ amazme_agent unregister demo CHANGE --branch main --id unlist1
 
 这会解除该分支同一路径下所有版本的登记，保留磁盘原件、改动历史和撤销快照。过期的编号不会移除较新版本。下次助手成功修改同一路径时，会重新开始登记。
 
+## 创建独立作者，逐文件整合
+
+在 macOS 上，先为干净的 Git 仓库根目录创建一个来源会话。来源和作者都是可写的普通会话。创建工作树和整合文件只执行本机操作，均须在来源会话里单独审批。每条命令中的会话号、运行号、工具号和审批标识都要从当前回执读取。
+
+```sh
+amazme_agent create /absolute/project --session source
+amazme_agent isolate source --title "文档" --id create-docs
+amazme_agent watch source
+# 先核对 view.pending.preview。确认目录和副作用后，填入这次的标识。
+amazme_agent approve source create-docs isolate --seal "$SEAL"
+amazme_agent watch source
+# 完成后从 view.authors 取得作者 SID。第二个作者须换一个命令号再申请。
+amazme_agent show "$AUTHOR"
+```
+
+预览列出来源、基准提交、可写父目录、新建的同级目录和 Git 登记位置。批准后，系统 Git 以分离 HEAD 方式登记并签出已跟踪文件。不会复制未跟踪文件、会话消息、目标、凭据或实例配置，不会自动调用模型。提交中已有的项目说明仍随文件签出。工作树与来源共享 Git 对象和仓库配置，AmazMe 只接受有限的本地配置项，运行 Git 时关闭系统和全局配置、钩子、外部过滤器、网络和子进程。手工在其他程序里打开该目录时，其他程序可能使用共享的 Git 配置。
+
+`view.origin` 和 `view.base` 给出作者的来源 SID 和基准提交。可以分别打开作者会话，使用普通的消息、文件预览、审批、Git 状态和差异。作者的写入限于各自独立的工作区。手工发起的模型请求仍按正常用量计费。作者完成且空闲后，在来源会话里申请整合。
+
+```sh
+amazme_agent integrate source "$AUTHOR" docs/guide.md --id import-docs
+amazme_agent watch source
+# 新审批标识来自这次的 view.pending.seal。拒绝时将 approve 改为 deny。
+amazme_agent approve source import-docs integrate --seal "$NEW_SEAL"
+amazme_agent watch source
+amazme_agent artifacts source
+amazme_agent changes source
+```
+
+只整合双方仍跟踪、未暂存、可读且不超过 1 MiB 的 UTF-8 常规文件，保留目标的权限。预览和执行时都会核对来源及作者的目录身份、Git 登记、提交、索引、路径和两侧文件版本。来源文件必须与基准提交完全一致，冲突须手工处理。整合不提交、不暂存、不合并分支。成功后可核验成果，按下节申请撤销。不支持批量覆盖、新增、重命名、删除、模式变更或二进制合并。
+
+每个来源最多登记 64 个作者。创建限一般 SHA-1 Git 仓库根目录，系统须已安装 Apple Command Line Tools。上限为 20,000 个跟踪文件、128 MiB 跟踪内容及每条 Git 检查 4 MiB 输出，另有目录检查和执行时限。冲突、稀疏或部分签出、链接、子模块、敏感文件名、内容转换以及不受支持的仓库配置都可能被拒绝。父目录、仓库根和 Git 元数据须归当前用户并且其他用户不能写，带粘滞位的临时父目录除外。
+
+如果服务中断，核对 `view.pending.preview` 中的目标和 Git 登记。若进入 `unknown`，检查磁盘后再按“操作权限与中断”一节执行 `resolve`。核查不会重放操作或补造成功记录。归档、拒绝和核查都不会自动清理已经生成的目录。保留所有需要的作者改动后，由使用者另行管理 Git 工作树。
+
+可在仓库根目录运行 `/usr/bin/python3 -B native/qa/author_test.py native/build`。测试使用临时仓库、独立实例和本机构建产物，不请求模型，覆盖双作者并发、审批后版本变化、单文件成果和撤销，以及服务在已落盘未收回执时被强制终止。
+
 ## 查看和撤销文件改动
 
 ```sh

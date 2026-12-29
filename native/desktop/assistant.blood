@@ -95,6 +95,7 @@ priv fn prompt_hint(b: Book) -> str {
     match b.intent {
         "answer" => "填写你的回答"
         "plan" => "编号 | 标题 | 前置编号 | 任务"
+        "integrate" => "相对路径，例如 src/main.blood"
         "handoff" => "填写交接说明，包括已完成的工作、证据和下一步"
         "rename" => "输入新的会话名称"
         "fork" => "新分支名可用英文字母、数字、下划线和短横线"
@@ -109,6 +110,7 @@ priv fn prompt_hint(b: Book) -> str {
 priv fn submit_label(intent: str) -> str {
     match intent {
         "plan" => "开始计划"
+        "integrate" => "预览整合"
         "handoff" => "确认交接"
         "rename" => "重命名"
         "fork" => "创建分支"
@@ -163,7 +165,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         detach_action(s, mut v, t)
     } else if !active && ordinary && s.note.doc.len() > 0 && !(s.conversation.view is .Some(c) && (c.archived || c.phase == "unknown" || !c.goal.is_empty())) {
         bloodlineui.action(mut v, "use-goal", "设为目标", t, bloodlineui.Action { kind: .Ghost, disabled: !writable(s) }, chat(.UseGoal))
-    } else if active && s.conversation.view is .Some(c) && c.run != c.plan && s.note.doc.len() > 0 && ordinary {
+    } else if active && s.conversation.view is .Some(c) && c.run != c.plan && c.budget > 0 && s.note.doc.len() > 0 && ordinary {
         bloodlineui.action(mut v, "steer", "插话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Queue { run: c.run.clone(), steer: true }))
         bloodlineui.action(mut v, "queue", "排队", t, bloodlineui.Action { disabled: pending },
@@ -186,6 +188,7 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if s.conversation.view is .Some(c) {
         if showing_trail(s) { timeline(s, mut v, t, c); return }
         if showing_graph(s) { graph_panel(s, mut v, t, c); return }
+        if s.conversation.panel == "authors" { author_list(s, mut v, t, c); return }
         if s.conversation.panel == "details" { details(s, mut v, t, c); return }
         if s.conversation.panel == "branches" { branch_panel(s, mut v, t, c); return }
         if s.conversation.panel == "review" && c.pending is .Some(p) && current_review(s, c, p) {
@@ -195,6 +198,7 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if s.book.intent == "handoff" { handoff_form(s, mut v, t, c); return }
         if s.book.intent == "answer" { question_form(s, mut v, t, c); return }
         if s.book.intent == "plan" { task_editor(s, mut v, t); return }
+        if s.book.intent == "integrate" { integration_form(s, mut v, t, c); return }
         dialogue(s, mut v, t, c)
     } else { greeting(s, mut v, t) }
 }

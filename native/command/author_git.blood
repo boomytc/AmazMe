@@ -1,0 +1,212 @@
+namespace command
+
+// The checkout helper can execute only the system Git executable. Worktree
+// registration and file population are separate commands because the default
+// checkout invokes a subprocess, filters and post-checkout hooks.
+priv const REGISTRATION: str = """
+    (allow file-write* (literal (param "BASE")) (subpath (param "META")))
+    (allow file-read* file-write* (subpath (param "CHILD")))
+    """
+
+priv const POPULATE: str = """
+    (allow file-write* (subpath (param "META")))
+    (allow file-read* file-write* (subpath (param "CHILD")))
+    """
+
+priv const LINKED_READ: str = """
+    (allow file-read* (subpath (param "COMMON")))
+    """
+
+priv const MAX_TREE: u64 = 134_217_728
+priv const MAX_INDEX: u64 = 4_194_304
+
+@derive(Copy)
+priv enum Block { Source, Target, Config, Git, Bound, Dirty, Limit, Invalid, Version, Filter, Interrupted, Approval }
+
+priv fn refused(reason: Block, unknown: bool = false) -> agent.Result {
+    let detail = match reason {
+        .Source => "来源必须是可访问的普通 Git 仓库根目录。"
+        .Target => "新目录、工作树登记已存在，或父目录不可安全写入。"
+        .Config => "Git 本地配置超出安全支持范围，请检查过滤器、嵌入配置和扩展。"
+        .Git => "受限 Git 检查失败。请检查仓库、系统 Git 和沙盒。"
+        .Bound => "工作树绑定已改变，请检查来源、作者目录和 Git 元数据。"
+        .Dirty => "需要干净的 Git 工作区，不能有未提交或未跟踪文件。"
+        .Limit => "仓库或文件超过独立工作树的安全上限。"
+        .Invalid => "不支持该路径、文件模式、链接、私有文件或部分签出。"
+        .Version => "提交、索引或文件版本已改变。请重新核对，未自动覆盖。"
+        .Filter => "工作树中有不支持的内容过滤或编码转换。"
+        .Interrupted => "工作树执行中断或超时。请手动检查目标。"
+        .Approval => "工作树绑定、操作范围或审批不匹配。"
+    }
+    agent.Result { failed: true, detail: detail.clone(), uncertain: unknown }
+}
+
+priv fn git_command(c: agent.Checkout, mode: str, args: [str]) -> std.sys.Command {
+    let registered = mode == "populate" || mode == "linked"
+    let repo = physical(c.source)
+    let child = physical(c.folder)
+    let common = "$repo/.git"
+    let meta = "$common/worktrees/${c.author}"
+    let workspace = if registered { child.clone() } else { repo.clone() }
+    let rules = match mode {
+        "create" => REGISTRATION
+        "populate" => POPULATE
+        "linked" => LINKED_READ
+        _ => ""
+    }
+    let root = if registered { child.clone() } else { repo.clone() }
+    let cmd = std.sys.command("/usr/bin/sandbox-exec")
+    cmd.cwd = workspace.clone()
+    cmd.timeout_ns = 12_000_000_000
+    let git_dir = if registered { meta.clone() } else { common.clone() }
+    cmd.env = .Some([
+        "LC_ALL=C", "HOME=/var/empty", "PATH=/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin",
+        "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1",
+        "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1",
+        "GIT_COMMITTER_NAME=AmazMe", "GIT_COMMITTER_EMAIL=worktree@localhost",
+        "GIT_DIR=$git_dir", "GIT_WORK_TREE=$workspace", "GIT_COMMON_DIR=$common"
+    ])
+    let extra = if mode == "populate" { "$LINKED_READ\n$rules" } else { rules.clone() }
+    cmd.args = [
+        "-D", "ROOT=$root", "-D", "GITBIN=$GIT", "-D", "COMMON=$common", "-D", "BASE=$common/worktrees",
+        "-D", "META=$meta", "-D", "CHILD=$child", "-p", "$COMMON\n$READ\n$extra\n$PRIVATE",
+        GIT, "--no-replace-objects", "--no-pager", "--no-optional-locks",
+        "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+        "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null",
+        "-c", "core.ignoreStat=false", "-c", "core.filemode=true", "-c", "core.sparseCheckout=false",
+        "-c", "core.quotePath=false", "-c", "submodule.recurse=false", "-c", "color.ui=false", "-c", "core.pager=cat"
+    ]
+    for item in args { cmd.args.push(item.clone()) }
+    move cmd
+}
+
+priv fn git(c: agent.Checkout, owner: i32, args: [str], mode: str = "source") -> str
+    needs { Cwd, std.sys.Clock, std.sys.Process } fails { Block }
+{
+    if Cwd.parent() != owner || owner <= 1 { fail .Interrupted }
+    let cmd = git_command(c, mode, args)
+    let started = std.time.Timer.start()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true
+    }) catch { std.sys.IoError { .. } => fail .Git }
+    defer std.sys.IoChild.abort(move child)
+    let output = std.bytes.Bytes.new()
+    loop {
+        if Cwd.parent() != owner || started.elapsed_ns() >= cmd.timeout_ns { fail .Interrupted }
+        let n = child.read_stdout_within(mut output, 100_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            std.sys.IoError { .. } => fail .Git
+        }
+        if output.len() > MAX_INDEX { fail .Limit }
+        if n == 0 { break }
+    }
+    let status = child.wait_within(cmd.timeout_ns) catch { std.sys.IoError { .. } => fail .Git }
+    if !(status is .Some(.Code(0))) { fail .Git }
+    output.to_str() catch { std.Malformed { .. } => fail .Invalid }
+}
+
+priv fn supported_config(c: agent.Checkout, owner: i32) needs { Cwd, std.sys.Clock, std.sys.Process } fails { Block } {
+    // Inspect names rather than values. No URLs, identities or credentials
+    // are returned to the caller, and the process cannot fork or use a network.
+    let bare = git(c, owner, ["rev-parse", "--is-bare-repository"])?
+    if bare != "false\n" { fail .Config }
+    let config = git(c, owner, ["config", "--local", "--no-includes", "--null", "--name-only", "--list"])?
+    for k in config.split("\0") {
+        match k {
+            "" | "core.repositoryformatversion" | "core.filemode" | "core.bare" | "core.logallrefupdates" |
+            "core.ignorecase" | "core.precomposeunicode" | "core.hookspath" | "core.fsmonitor" |
+            "core.excludesfile" | "core.attributesfile" | "user.name" | "user.email" => continue
+            _ => {}
+        }
+        if k.starts_with("remote.") && (k.ends_with(".url") || k.ends_with(".fetch") || k.ends_with(".pushurl")) { continue }
+        if k.starts_with("branch.") && (k.ends_with(".merge") || k.ends_with(".remote")) { continue }
+        fail .Config
+    }
+}
+
+priv fn head(c: agent.Checkout, owner: i32) -> str needs { Cwd, std.sys.Clock, std.sys.Process } fails { Block } {
+    let id = git(c, owner, ["rev-parse", "--verify", "HEAD^{commit}"])?.trim()
+    if id.len() != 40 || !std.enc.is_lower_hex(id) { fail .Source }
+    id.clone()
+}
+
+priv fn relative(path: str) -> bool {
+    if !valid_text(path, false) || path.starts_with("/") || path.contains(":") || path.contains("\\") { return false }
+    for token in path.split("/") {
+        let p = std.text.ascii_lower_str(token)
+        match p {
+            "" | "." | ".." | ".git" | ".ssh" | ".gnupg" | ".aws" | ".amazme" | ".dsh" |
+            ".codex" | ".credentials.yaml" | ".netrc" | ".npmrc" | ".pypirc" | "id_rsa" |
+            "id_ed25519" | "auth.json" | "credentials.json" | ".env" | ".blood" => return false
+            _ => {}
+        }
+        if p.starts_with(".env.") || p.ends_with(".pem") || p.ends_with(".key") || p.ends_with(".p12") ||
+            p.ends_with(".pfx") || p.ends_with(".keychain") || p.ends_with(".keychain-db") { return false }
+    }
+    true
+}
+
+priv struct Tracked {
+    name: str
+    mode: str
+    object: str
+    size: u64
+}
+
+priv fn tracked(row: str, index: str) -> Tracked fails { Block } {
+    let parts = row.splitn("\t", 2)
+    if parts.len() != 2 || !relative(parts[1]) { fail .Invalid }
+    let attrs = parts[0].split_whitespace()
+    if attrs.len() != 4 || (attrs[0] != "100644" && attrs[0] != "100755") || attrs[1] != "blob" ||
+        attrs[2].len() != 40 || !std.enc.is_lower_hex(attrs[2]) { fail .Invalid }
+    if index != "H ${attrs[0]} ${attrs[2]} 0\t${parts[1]}" { fail .Version }
+    let size = std.num.parse_u64(attrs[3]) catch { std.Overflow {} | std.Malformed { .. } => fail .Limit }
+    Tracked { name: parts[1].clone(), mode: attrs[0].clone(), object: attrs[2].clone(), size }
+}
+
+priv fn filters(c: agent.Checkout, owner: i32, batch: [str])
+    needs { Cwd, std.sys.Clock, std.sys.Process } fails { Block }
+{
+    let data = git(c, owner, batch)?
+    let fields = data.split("\0")
+    if fields.len() != (batch.len-9)*15 + 1 { fail .Filter }
+    for i in 0..(fields.len()-1) {
+        if i%3 != 2 || fields[i] == "unspecified" || fields[i] == "unset" { continue }
+        if fields[i-1] == "eol" && fields[i] == "lf" { continue }
+        fail .Filter
+    }
+}
+
+priv fn clean(c: agent.Checkout, owner: i32) -> Vec<Tracked>
+    needs { Cwd, std.sys.Clock, std.sys.Process } fails { Block }
+{
+    let tree = git(c, owner, ["ls-tree", "--full-tree", "-r", "-z", "-l", c.base.clone()])?
+    let index = git(c, owner, ["ls-files", "-v", "--stage", "-z"])?
+    if tree.is_empty() || !tree.ends_with("\0") || !index.ends_with("\0") { fail .Invalid }
+    let lines = tree.split("\0")
+    let entries = index.split("\0")
+    if lines.len() != entries.len() || lines.len() > 20_001 { fail .Invalid }
+    let list = Vec.new<Tracked>()
+    let names = Set.new<str>()
+    let bytes = 0u64
+    let args: Vec<str> = ["check-attr", "--cached", "-z", "filter", "working-tree-encoding", "ident", "eol", "crlf", "--"]
+    let batch = args.clone()
+    let used = 0u64
+    for i in 0..(lines.len()-1) {
+        let item = tracked(lines[i], entries[i])?
+        if !names.insert(std.text.ascii_lower_str(item.name)) { fail .Invalid }
+        if item.size > MAX_TREE - bytes { fail .Limit }
+        bytes += item.size
+        used += item.name.len() + 1
+        batch.push(item.name.clone())
+        list.push(move item)
+        if used >= 60_000 || i+2 == lines.len() {
+            filters(c, owner, batch.view_of())?
+            batch = args.clone()
+            used = 0
+        }
+    }
+    let status = git(c, owner, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=none", "--"])?
+    if !status.is_empty() { fail .Dirty }
+    move list
+}

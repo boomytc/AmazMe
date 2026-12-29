@@ -104,6 +104,10 @@ priv fn query_bar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("location", ui.Box { align: .Center, gap: 6.0, min_h: 30.0 }) { mut v =>
         if i.tab == "git_status" {
             line(mut v, "summary", i.summary, t.muted, 13.0, false)
+            if s.conversation.view is .Some(c) && !c.readonly {
+                bloodlineui.action(mut v, "authors", "隔离开发", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) },
+                    author_cmd(.Open))
+            }
             bloodlineui.action(mut v, "diff", "全部未暂存差异", t, bloodlineui.Action { height: 30.0 }, browse(.Diff {}))
         } else {
             if directory {

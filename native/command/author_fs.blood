@@ -1,0 +1,165 @@
+namespace command
+
+priv fn unsafe_tree() -> std.os.Errno { std.os.Errno { code: std.os.EACCES } }
+
+priv fn missing(dir: std.os.DirFd, name: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let _ = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return true
+        e => fail e
+    }
+    false
+}
+
+priv fn held(dir: std.os.DirFd) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let raw = dir.borrow().fstat()?
+    let st = std.sys.stat_meta(raw)
+    if st.file_id().is_none() || st.mode & 0o700 != 0o700 || st.mode & 0o022 != 0 ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(raw)) || !dir.access_bytes(".", 7) { fail unsafe_tree() }
+    identity(st)
+}
+
+priv fn verified_bytes(dir: std.os.DirFd, name: str, size: u64, mode: str = "") -> std.bytes.Bytes
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let meta = std.sys.stat_meta(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+    if !(meta.kind is .File) || meta.nlink != 1 || meta.len != size || meta.mode & 0o444 == 0 ||
+        (!mode.is_empty() && (meta.mode & 0o100 != 0) != (mode == "100755")) { fail unsafe_tree() }
+    let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK
+    let file = dir.open_at_bytes(name, flags, 0)?
+    defer std.os.close_quiet(move file)
+    if std.sys.stat_meta(file.fstat()?) != meta { fail unsafe_tree() }
+    let data = std.bytes.Bytes.new()
+    while data.len() <= size {
+        if data.read_from_fd_upto(file, size - data.len() + 1)? == 0 { break }
+    }
+    if data.len() != size || std.sys.stat_meta(file.fstat()?) != meta ||
+        std.sys.stat_meta(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) != meta { fail unsafe_tree() }
+    move data
+}
+
+priv fn pointer(dir: std.os.DirFd, name: str, text: str) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let before = std.sys.stat_meta(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+    let data = verified_bytes(dir, name, text.len())?
+    let raw = data.to_str() catch { std.Malformed { .. } => fail unsafe_tree() }
+    if text != raw || before != std.sys.stat_meta(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) { fail unsafe_tree() }
+    identity(before)
+}
+
+// Ensure raw working bytes actually match every Git blob. Status alone may
+// suppress changes on the basis of timestamps, index flags or clean filters.
+priv fn exact_tree(path: str, id: str, items: [Tracked]) needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = root_dir(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    if held(dir)? != id { fail unsafe_tree() }
+    for item in items {
+        let parent = std.path.parent(item.name) ?? ""
+        let leaf = std.path.file_name(item.name) catch { std.NotFound {} => fail unsafe_tree() }
+        let base = dir.open_dir_at_nofollow(".")?
+        defer std.os.DirFd.close_quiet(move base)
+        for part in parent.split("/") {
+            if part.is_empty() { continue }
+            let next = base.open_dir_at_nofollow(part)?
+            std.os.DirFd.close_quiet(move base)
+            base = move next
+        }
+        let data = verified_bytes(base, leaf, item.size, item.mode)?
+        let hash = std.crypto.Sha1.new()
+        hash.update("blob ${item.size}\0")
+        hash.update(data.view_of())
+        if std.enc.hex_str(hash.finish()) != item.object { fail unsafe_tree() }
+    }
+}
+
+priv fn parent_path(c: agent.Checkout) -> str fails { std.os.Errno } {
+    let parent = std.path.parent(physical(c.source)) catch { std.NotFound {} => fail unsafe_tree() }
+    if !valid_text(c.source, false) || !valid_text(c.folder, false) || !c.source.starts_with("/") ||
+        !c.author.starts_with("am-author-") || c.author.len() != 34 || !std.enc.is_lower_hex(c.author[10..34]) ||
+        parent == "/" || physical(c.folder) != "$parent/${c.author}" { fail unsafe_tree() }
+    parent.clone()
+}
+
+priv fn settled(dir: std.os.DirFd) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    // A clean-looking status can still be in the middle of a merge or
+    // rebase, or be racing a writer. No operation resumes those procedures.
+    for name in ["index.lock", "HEAD.lock", "packed-refs.lock", "config.lock",
+        "config.worktree", "MERGE_HEAD", "MERGE_MSG", "REBASE_HEAD", "CHERRY_PICK_HEAD",
+        "REVERT_HEAD", "SQUASH_MSG", "BISECT_START", "rebase-apply", "rebase-merge", "sequencer"] {
+        if !missing(dir, name)? { return false }
+    }
+    true
+}
+
+priv fn locations(c: agent.Checkout, create: bool, inspect: bool) -> agent.Checkout
+    needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno }
+{
+    let link = c.clone()
+    let parent = root_dir(parent_path(link)?)?
+    defer std.os.DirFd.close_quiet(move parent)
+    let parent_st = std.sys.stat_meta(parent.borrow().fstat()?)
+    if parent_st.mode & 0o1000 != 0 {
+        if !parent.access_bytes(".", 7) { fail unsafe_tree() }
+        link.parent_id = identity(parent_st)
+    } else { link.parent_id = held(parent)? }
+    let repo = root_dir(link.source)?
+    defer std.os.DirFd.close_quiet(move repo)
+    if held(repo)? != link.source_root { fail unsafe_tree() }
+    let common = repo.open_dir_at_nofollow(".git")?
+    defer std.os.DirFd.close_quiet(move common)
+    link.common_id = held(common)?
+    let objects = common.open_dir_at_nofollow("objects")?
+    defer std.os.DirFd.close_quiet(move objects)
+    if !missing(objects, "info")? {
+        let info = objects.open_dir_at_nofollow("info")?
+        defer std.os.DirFd.close_quiet(move info)
+        if !missing(info, "alternates")? || !missing(info, "http-alternates")? { fail unsafe_tree() }
+    }
+    if !missing(common, "commondir")? || !missing(common, "modules")? || !settled(common)? { fail unsafe_tree() }
+    for name in ["config", "index", "HEAD"] {
+        let st = std.sys.stat_meta(common.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+        if !(st.kind is .File) || st.nlink != 1 { fail unsafe_tree() }
+    }
+    if inspect {
+        let check = Inspection { start: std.time.Timer.start(), dev: std.sys.stat_meta(repo.borrow().fstat()?).dev }
+        if !safe_tree(repo, 0, mut check)? { fail unsafe_tree() }
+        check.regular_only = true
+        if !safe_tree(common, 0, mut check)? { fail unsafe_tree() }
+    }
+    if create {
+        if !missing(parent, link.author)? { fail unsafe_tree() }
+        if !missing(common, "worktrees")? {
+            let entries = common.open_dir_at_nofollow("worktrees")?
+            defer std.os.DirFd.close_quiet(move entries)
+            let _ = held(entries)?
+            if !missing(entries, link.author)? { fail unsafe_tree() }
+        }
+        return move link
+    }
+    let child = parent.open_dir_at_nofollow(link.author)?
+    defer std.os.DirFd.close_quiet(move child)
+    link.root = held(child)?
+    if inspect {
+        let scan = Inspection { start: std.time.Timer.start(), dev: std.sys.stat_meta(child.borrow().fstat()?).dev }
+        if !safe_tree(child, 0, mut scan)? { fail unsafe_tree() }
+    }
+    let entries = common.open_dir_at_nofollow("worktrees")?
+    defer std.os.DirFd.close_quiet(move entries)
+    let meta = entries.open_dir_at_nofollow(link.author)?
+    defer std.os.DirFd.close_quiet(move meta)
+    link.metadata_id = held(meta)?
+    link.pointer_id = pointer(child, ".git", "gitdir: ${physical(link.source)}/.git/worktrees/${link.author}\n")?
+    let _ = pointer(meta, "gitdir", "${physical(link.folder)}/.git\n")?
+    let _ = pointer(meta, "commondir", "../..\n")?
+    let _ = pointer(meta, "HEAD", "${link.base}\n")?
+    if !settled(meta)? { fail unsafe_tree() }
+    move link
+}
+
+priv fn reserve(c: agent.Checkout) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = root_dir(parent_path(c)?)?
+    defer std.os.DirFd.close_quiet(move dir)
+    if identity(std.sys.stat_meta(dir.borrow().fstat()?)) != c.parent_id { fail unsafe_tree() }
+    dir.mkdir_at_bytes(c.author, 0o700)?
+    let created = dir.open_dir_at_nofollow(c.author)?
+    defer std.os.DirFd.close_quiet(move created)
+    held(created)?
+}

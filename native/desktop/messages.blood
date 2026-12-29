@@ -73,6 +73,10 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
             set_intent(mut s, "send", 0)
         }
     }
+    if req.op == "integrate" && req.expected == s.book.session && req.session != s.book.session {
+        navigate(mut s, req.session, "")
+        return
+    }
     if req.session != s.book.session { return }
     if req.op == "unregister" {
         if inspecting(s) && s.inspector.tab == "artifacts" { pick_tab(mut s, "artifacts") }

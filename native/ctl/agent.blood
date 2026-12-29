@@ -10,6 +10,8 @@ priv const AGENT_HELP: str = """
       ctl agent timeline SID [--after SEQ]
       ctl agent resources SID
       ctl agent expand SID TEXT
+      ctl agent isolate MAIN [--title TEXT] [--branch NAME]
+      ctl agent integrate MAIN AUTHOR RELATIVE_PATH [--branch NAME]
       ctl agent changes SID [--offset N] [--after SEQ]
       ctl agent artifacts SID [--branch NAME] [--change CHANGE] [--offset N] [--after SEQ]
       ctl agent artifact SID CHANGE [--offset BYTE]
@@ -45,7 +47,7 @@ priv fn writes(op: str) -> bool {
         "create" | "send" | "delegate" | "steer" | "followup" | "stop" | "retry" | "answer" |
         "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
         "fork" | "switch" | "archive" | "restore" | "take" | "undo" | "handoff" => true
-        "plan" | "cancel_task" | "unregister" => true
+        "plan" | "cancel_task" | "unregister" | "isolate" | "integrate" => true
         _ => false
     }
 }
@@ -72,10 +74,10 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
         match key {
             "--session" if r.op == "create" => r.session = value.clone()
             "--id" if writes(r.op) => r.id = value.clone()
-            "--title" if r.op == "create" || r.op == "delegate" => r.title = value.clone()
+            "--title" if r.op == "create" || r.op == "delegate" || r.op == "isolate" => r.title = value.clone()
             "--goal" if r.op == "create" => r.goal = value.clone()
             "--branch" if r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "plan" ||
-                r.op == "artifacts" || r.op == "unregister" => r.branch = value.clone()
+                r.op == "artifacts" || r.op == "unregister" || r.op == "isolate" || r.op == "integrate" => r.branch = value.clone()
             "--change" if r.op == "artifacts" => {
                 let .Some(n) = natural(value) else { return false }
                 if n == 0 || n > std.i64.MAX.to_u64() { return false }
@@ -126,11 +128,11 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
     let n = match r.op {
         "status" | "list" => 1u64
         "create" | "show" | "watch" | "archive" | "restore" | "changes" | "timeline" | "resources" => 2u64
-        "artifacts" => 2u64
+        "artifacts" | "isolate" => 2u64
         "artifact" | "verify_artifact" | "unregister" => 3u64
         "graph" => if args.len == 2 { 2u64 } else { 3u64 }
         "preview" | "undo" | "expand" | "plan" => 3u64
-        "cancel_task" => 4u64
+        "cancel_task" | "integrate" => 4u64
         "send" | "goal" | "compact" | "delegate" | "rename" | "fork" | "switch" | "stop" | "retry" => 3u64
         "steer" | "followup" | "approve" | "deny" | "resolve" | "take" | "handoff" => 4u64
         "answer" => 5u64
@@ -155,7 +157,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
             }
             "rename" => r.title = args[2].clone()
             "stop" | "retry" | "steer" | "followup" | "approve" | "deny" | "resolve" | "answer" => r.expected = args[2].clone()
-            "graph" | "cancel_task" => r.expected = args[2].clone()
+            "graph" | "cancel_task" | "integrate" => r.expected = args[2].clone()
             "take" => {
                 let .Some(index) = natural(args[2]) else { return .None }
                 r.at = index
@@ -170,7 +172,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
     } else if n == 4 {
         if args[3].is_empty() { return .None }
         match r.op {
-            "take" | "steer" | "followup" | "handoff" => r.text = args[3].clone()
+            "take" | "steer" | "followup" | "handoff" | "integrate" => r.text = args[3].clone()
             _ => r.call = args[3].clone()
         }
     }
@@ -196,7 +198,7 @@ priv fn agent_request(args: [str]) -> Option<agent.Request> needs { std.sys.Stdi
         return .Some(move req)
     }
     let .Some(r) = parse_agent(args) else { return .None }
-    if r.text == "-" {
+    if r.text == "-" && r.op != "integrate" {
         let .Some(value) = read_input(32768) else { return .None }
         r.text = move value
     }

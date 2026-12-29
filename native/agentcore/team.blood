@@ -133,7 +133,7 @@ priv fn child(mut s: State, id: str, a: Assignment, amount: u64, review: bool) -
         folder: s.view.folder.clone(), root: s.view.root.clone(), model: s.view.model.clone()
         run: id.clone(), budget: amount, rounds: std.num.min(turns, s.view.rounds), updated: s.view.updated
     }
-    let member = State { view: move v, owner_run: s.view.run.clone() }
+    let member = State { view: move v, author: s.author.clone(), owner_run: s.view.run.clone() }
     let messages = Vec.new<agent.Message>()
     emit(mut member, mut messages, agent.Message { role: "user", text: a.task.clone() })
     member.task_start = member.view.seq

@@ -37,6 +37,7 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
     let (folder, root) = move binding
     if project.authorize(folder, a.home) != root { return inspection_error("项目已被移动或替换。") }
     let w = agent.Work {
+        checkout: agentdb.checkout(mut a.db, q.session)?
         session: q.session.clone(), run: "browse", kind: "inspect", folder: move folder, root: move root
         call: .Some(agent.Call {
             id: "inspect", name: if !resource { q.call.clone() } else if q.op == "resources" { "resources" } else { "expand" }

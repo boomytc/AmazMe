@@ -33,7 +33,7 @@ priv fn event_link(s: agentcore.State) -> EventLink {
     if s.next == "verify" { link.tool = "read" }
     else if s.next != "model" && s.cursor < s.calls.len() {
         let name = s.calls[s.cursor].name
-        if agentcore.access(name) != "unsupported" || (s.undo != 0 && name == "undo") {
+        if s.transfer.is_some() || agentcore.access(name) != "unsupported" || (s.undo != 0 && name == "undo") {
             link.tool = name.clone()
         }
     }

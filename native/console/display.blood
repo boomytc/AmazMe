@@ -90,6 +90,10 @@ priv fn info(s: Screen) -> str {
         text.push("\n")
     }
     for child in v.children { text.push("子助手  /resume ${safe(child)}\n") }
+    if !v.origin.is_empty() {
+        text.push("隔离作者   基准提交 ${safe(v.base)}\n来源会话  /resume ${safe(v.origin)}\n")
+    }
+    for id in v.authors { text.push("独立作者  /resume ${safe(id)}\n") }
     move text
 }
 

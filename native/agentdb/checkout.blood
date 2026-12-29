@@ -1,0 +1,85 @@
+namespace agentdb
+
+pub fn checkout(mut store: Store, sid: str) -> Option<agent.Checkout>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    load(mut store.db, sid)?.author.clone()
+}
+
+priv fn eligible(s: agentcore.State) -> bool {
+    !s.view.archived && !s.view.readonly && !agent.active(s.view) && s.view.phase != "unknown" && s.view.seq != 0
+}
+
+priv fn transfer_target(mut db: bsqlite.Database, s: agentcore.State, req: agent.Request) -> Option<agent.Checkout>
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if !eligible(s) || s.author.is_some() || s.view.root.is_empty() || !agentcore.identifier(req.id) { return .None }
+    if req.op == "isolate" {
+        if s.view.authors.len() >= 64 { return .None }
+        let dir = std.path.parent(s.view.folder) catch { std.NotFound {} => return .None }
+        if dir.is_empty() || dir == "/" { return .None }
+        let parts: Vec<str> = [s.view.id.clone(), req.id.clone()]
+        let token = digest(std.json.encode(parts))
+        let id = "am-author-${token[0..24]}"
+        if load(mut db, id)?.view.seq != 0 { return .None }
+        let title = if req.title.trim().is_empty() { "独立作者 ${token[0..6]}" } else { req.title.clone() }
+        return .Some(agent.Checkout {
+            origin: s.view.id.clone(), source: s.view.folder.clone(), source_root: s.view.root.clone(),
+            author: id.clone(), title, folder: "$dir/$id"
+        })
+    }
+    if !agentcore.identifier(req.expected) || !s.view.authors.contains(req.expected) { return .None }
+    let child = load(mut db, req.expected)?
+    let .Some(link) = child.author else { return .None }
+    if !eligible(child) || link.origin != s.view.id || link.author != child.view.id ||
+        link.root != child.view.root || link.folder != child.view.folder ||
+        child.view.origin != link.origin || child.view.base != link.base { return .None }
+    .Some(link.clone())
+}
+
+priv fn transfer_ready(mut db: bsqlite.Database, s: agentcore.State) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let .Some(bound) = s.transfer else { return true }
+    if bound.root.is_empty() { return load(mut db, bound.author)?.view.seq == 0 }
+    let child = load(mut db, bound.author)?
+    eligible(child) && child.author == s.transfer && child.view.folder == bound.folder &&
+        child.view.root == bound.root && !blocked(mut db, child.view)?
+}
+
+priv fn busy_author(mut db: bsqlite.Database, view: agent.Session, sid: str) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let state = load(mut db, sid)?
+    let .Some(link) = state.transfer else { return false }
+    view.root == link.root || overlaps(view.folder, link.folder)
+}
+
+priv fn register_checkout(mut db: bsqlite.Database, mut s: agentcore.State, w: agent.Work, r: agent.Result, now: u64)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    let .Some(planned) = s.transfer else { return false }
+    let .Some(bound) = r.checkout else { return false }
+    if s.transfer != w.checkout || planned.author != bound.author || planned.origin != bound.origin ||
+        planned.source != bound.source || planned.source_root != bound.source_root || planned.folder != bound.folder ||
+        planned.title != bound.title || bound.base.is_empty() || bound.parent_id.is_empty() ||
+        bound.common_id.is_empty() || bound.origin != s.view.id || bound.author == s.view.id { return false }
+    if w.kind == "prepare" {
+        return bound.root.is_empty() && bound.pointer_id.is_empty() && bound.metadata_id.is_empty() &&
+            (planned.base.is_empty() || planned == bound)
+    }
+    if w.kind != "tool" || planned.base != bound.base || planned.common_id != bound.common_id ||
+        planned.parent_id != bound.parent_id || bound.root.is_empty() || bound.pointer_id.is_empty() ||
+        bound.metadata_id.is_empty() || load(mut db, bound.author)?.view.seq != 0 { return false }
+    let child = agentcore.State {
+        author: .Some(bound.clone()),
+        view: agent.Session {
+            id: bound.author.clone(), title: bound.title.clone(), folder: bound.folder.clone(),
+            root: bound.root.clone(), origin: bound.origin.clone(), base: bound.base.clone()
+        }
+    }
+    agentcore.tick(mut child, now)
+    persist(mut db, 0, child, "isolated", [])?
+    s.view.authors.push(bound.author.clone())
+    true
+}

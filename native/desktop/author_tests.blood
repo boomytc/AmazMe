@@ -1,0 +1,63 @@
+namespace desktop
+
+test "only a matching idle source can prepare a worktree and each integration draft is bound to one author" {
+    let c = agent.Session { id: "source", folder: "/demo", seq: 4, phase: "done", authors: ["a", "b"] }
+    let s = seeded_chat(c.clone())
+    act(mut s, .Typed { value: "保留的消息" })
+    act(mut s, author_cmd(.Open))
+    assert !can_post(s)
+    act(mut s, author_cmd(.Prepare { source: "old", branch: "main" }))
+    act(mut s, author_cmd(.Prepare { source: "source", branch: "before" }))
+    assert s.conversation.plan.is_none()
+    let scene = ui.Scene.open<Msg>(2048, 824.0, 600.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let authors = body.child("authors:source")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(body.child("composer")).is_none()
+    click(mut scene, mut s, authors.child("prepare"))
+    assert s.conversation.plan is .Some(req) && req.op == "isolate" && req.session == c.id && req.seal.is_empty()
+    s.conversation.plan = .None
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, authors.child("author:a").child("integrate"))
+    assert s.book.intent == "integrate" && !can_post(s)
+    act(mut s, .Typed { value: "文档/实例 文件.md" })
+    act(mut s, .Start)
+    assert s.conversation.plan is .Some(transfer) && transfer.op == "integrate" && transfer.expected == "a" &&
+        transfer.text == "文档/实例 文件.md" && transfer.branch == c.branch && transfer.session == c.id
+    s.conversation.plan = .None
+    act(mut s, author_cmd(.Select { source: c.id.clone(), author: "b" }))
+    assert s.note.doc.len() == 0
+    act(mut s, .Typed { value: "../elsewhere" })
+    assert !can_post(s)
+    act(mut s, author_cmd(.Select { source: c.id.clone(), author: "a" }))
+    assert s.note.doc.text() == "文档/实例 文件.md"
+    act(mut s, chat(.Intent { name: "send" }))
+    assert s.note.doc.text() == "保留的消息"
+}
+
+test "a reviewed author file can only request integration at its own origin, then return for approval" {
+    let author = agent.Session { id: "a", folder: "/copy", origin: "main-source", phase: "done", seq: 4 }
+    let s = seeded_chat(move author)
+    act(mut s, .Typed { value: "原作者消息" })
+    act(mut s, browse(.Open { tab: "git_status" }))
+    inspected_reply(mut s, agent.Reply { status: "ok" })
+    act(mut s, browse(.Diff { path: "one.txt" }))
+    inspected_reply(mut s, agent.Reply { status: "ok", message: "diff --git a/one.txt b/one.txt\n@@ -1 +1 @@\n-1\n+2\n" })
+    act(mut s, author_cmd(.Offer { session: "a", origin: "other", path: "one.txt" }))
+    act(mut s, author_cmd(.Offer { session: "a", origin: "main-source", path: "two.txt" }))
+    assert s.conversation.plan.is_none()
+    act(mut s, author_cmd(.Offer { session: "a", origin: "main-source", path: "one.txt" }))
+    let .Some(cmd) = s.conversation.plan.clone() else { assert false; return }
+    assert cmd.op == "integrate" && cmd.expected == "a" && cmd.session == "main-source" && cmd.seal.is_empty()
+    s.conversation.plan = .None
+    submit_agent(mut s, move cmd, "merge1", "", "")
+    s.dirty = false
+    let .Some(outgoing) = chat_request(s, 0) else { assert false; return }
+    chat_received(mut s, outgoing, 0, agent.Reply { status: "ok" }, 1)
+    assert s.book.session == "main-source" && s.book.outgoing.is_none() && s.conversation.reviewing.is_empty()
+    navigate(mut s, "a", "/copy")
+    assert s.note.doc.text() == "原作者消息"
+}
