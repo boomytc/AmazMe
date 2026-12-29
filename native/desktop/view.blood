@@ -267,7 +267,7 @@ priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(if s.note.focused { t.accent } else { t.border })), radius: 13.0
     }) }) { mut v =>
         let width = draft_width(v.width())
-        draw_note(s.note, mut v, t, width, if s.book.chat { "对话输入" } else { "检查备注" }, if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" })
+        draw_note(s.note, mut v, t, width, if s.book.chat { "对话输入" } else { "检查备注" }, if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s))
         v.row("commands", ui.Box { gap: bloodlineui.SPACE_SM, align: .Center }) { mut v =>
             if s.book.chat { chat_controls(s, mut v, t) }
             else {
@@ -302,7 +302,11 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             v.col("body", ui.Box { h: .Fill, gap: if v.height() < 640.0 { 10.0 } else { 16.0 }, pad: ui.Insets { left: pad, right: pad, top: TITLE_INSET, bottom: 20.0 } }) { mut v =>
                 toolbar(s, mut v, t, compact)
                 if finding_text(s) { lookup_panel(s, mut v, t); return }
-                if s.book.chat { conversation(s, mut v, t) }
+                if s.book.chat {
+                    if completing(s) && s.conversation.view.is_none() { v.spacer("above-slash", .Fill, .Fill) }
+                    else { conversation(s, mut v, t) }
+                    if completing(s) { slash_menu(s, mut v, t) }
+                }
                 else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
                 else { welcome(s, mut v, t) }
                 if !s.book.folder.is_empty() && !inspecting(s) && !showing_trail(s) && !showing_graph(s) &&

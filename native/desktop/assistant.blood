@@ -106,7 +106,7 @@ priv fn prompt_hint(b: Book) -> str {
         "compact" => "输入已核对的上下文摘要"
         "resolve" => "记录你实际核实的结果，不会自动重复执行"
         "child" => "说明子任务和交付要求"
-        _ => "描述任务，或询问项目中的代码…"
+        _ => "描述任务，或输入 / 查找命令与技能…"
     }
 }
 
@@ -126,6 +126,10 @@ priv fn submit_label(intent: str) -> str {
 }
 
 priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if completing(s) {
+        completion_controls(s, mut v, t)
+        return
+    }
     if s.book.intent == "answer" && s.conversation.view is .Some(c) {
         answer_controls(s, mut v, t, c)
         return

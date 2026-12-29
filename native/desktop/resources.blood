@@ -58,17 +58,21 @@ priv fn format_resource(mut catalog: Catalog, width: f32) {
     catalog.width = width
 }
 
+priv fn catalog_entries(reply: agent.Reply) -> Vec<agent.Inspection> {
+    let all: Vec<agent.Inspection> = []
+    for item in reply.entries {
+        if !((item.kind == "skill" && item.path.starts_with("/skill:") && item.path.len() > 7) ||
+            (item.kind == "prompt" && item.path.starts_with("/prompt:") && item.path.len() > 8)) { continue }
+        if item.path.contains("\n") || item.path.contains("\r") || item.path.contains("\t") || item.path.contains(" ") { continue }
+        all.push(item.clone())
+    }
+    move all
+}
+
 priv fn resource_response(mut s: State, req: agent.Request, move reply: agent.Reply) {
     if s.inspector.tab != "resources" { return }
     if req.op == "resources" {
-        let all: Vec<agent.Inspection> = []
-        for item in reply.entries {
-            if !((item.kind == "skill" && item.path.starts_with("/skill:")) ||
-                (item.kind == "prompt" && item.path.starts_with("/prompt:"))) { continue }
-            if item.path.contains("\n") || item.path.contains("\r") || item.path.contains("\t") || item.path.contains(" ") { continue }
-            all.push(item.clone())
-        }
-        s.inspector.resources.all = move all
+        s.inspector.resources.all = catalog_entries(reply)
         s.inspector.resources.more = reply.more
         let filter = s.inspector.resources.query.clone()
         catalog_query(mut s, filter)

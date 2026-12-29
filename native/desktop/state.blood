@@ -38,6 +38,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    Complete { name: str, generation: u64 }
     Usage { period: str }
     Lookup { action: LookupAction }
     Keychain { action: KeyAction }
@@ -64,6 +65,7 @@ priv struct State {
     lookup: Lookup = Lookup {}
     inspector: Inspector = Inspector {}
     note: Editor
+    slash: Slash = Slash {}
     width: f32 = 1120.0
     height: f32 = 760.0
     nav: bool = false
@@ -339,6 +341,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let rev = s.note.doc.rev()
     let planned = s.conversation.plan.is_some()
     match msg {
+        .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
         .Lookup { action } => lookup_action(mut s, action, mut cmds)
         .Keychain { action } => key_action(mut s, action)
@@ -412,15 +415,23 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Release => s.note.drag = false
         .Return { mods, stamp } => {
             if composing(s.note) || (s.note.preedit_end > 0 && stamp < s.note.preedit_end + 90_000_000) { return }
+            if slash_key(mut s, .Enter, mods, mut cmds) { return }
             let multiline = s.book.command_enter || s.book.intent == "handoff" || s.book.intent == "answer" ||
                 s.book.intent == "plan" || s.book.intent == "integrate"
             if mods.shift || (s.book.chat && multiline && !mods.cmd) { add_text(mut s, "\n") }
             else { start_input(mut s) }
         }
-        .Edit { key, mods } => editing(mut s, key, mods)
+        .Edit { key, mods } => {
+            if slash_key(mut s, key, mods, mut cmds) { return }
+            editing(mut s, key, mods)
+        }
     }
     if !planned && s.conversation.plan is .Some(req) && (req.op == "send" || req.op == "steer" || req.op == "followup") {
         cmds.focus(ui.key("root").child("body").child("composer").child("note"))
     }
-    if s.note.doc.rev() != rev && (msg is .Typed { .. } | .Edit { .. } | .Return { .. }) { remember(mut s) }
+    if s.note.doc.rev() != rev && (msg is .Typed { .. } | .Edit { .. } | .Return { .. }) {
+        remember(mut s)
+        refresh_slash(mut s)
+    }
+    if s.slash.ticket != 0 && !same_composer(s) { s.slash = Slash {} }
 }

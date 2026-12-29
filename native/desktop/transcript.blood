@@ -245,11 +245,17 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
 
 /// The fixed-height bars match the header, separator, state bar and composer.
 /// Constrain the rendered list by its measured slot. Do not scroll the editor.
-priv fn transcript_height(s: State, height: f32) -> f32 {
+priv fn transcript_slot(s: State, height: f32) -> f32 {
     let gap = if height < 640.0 { 10.0f32 } else { 16.0f32 }
     let error = if s.connection.is_empty() && s.notice.is_empty() && !s.save_error { 0.0f32 } else { 36.0 + gap }
     let composer = if s.conversation.view is .Some(c) && c.readonly { 36.0f32 } else { COMPOSER_HEIGHT }
     std.f32.max(60.0, height - TITLE_INSET - HEADER_HEIGHT - 20.0 - 1.0 - composer - 30.0 - gap * 4.0 - error)
+}
+
+priv fn transcript_height(s: State, height: f32) -> f32 {
+    let available = transcript_slot(s, height)
+    if !completing(s) { return available }
+    std.f32.max(60.0, available - menu_size(s, height) - (if height < 640.0 { 10.0f32 } else { 16.0f32 }))
 }
 
 priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {

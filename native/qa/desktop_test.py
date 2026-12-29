@@ -436,6 +436,43 @@ def navigation(bindir):
         print("ok • plan draft, pending filter, branches, key setup cancellation and send preference")
 
 
+def composer_menu(bindir):
+    with Lab(bindir) as lab:
+        prepare_catalog(lab)
+        sid = "slash-demo"
+        lab.agent("create", str(lab.folder), "--session", sid)
+        before = lab.agent("show", sid)
+        ui = Workbench(lab)
+        with ui.open("--session", sid, isolated=True):
+            ui.act("type", "/")
+            ui.visible("命令、技能与模板")
+            ui.act("return")
+            assert ui.note() == "/" and ui.drafts() == ["/"]
+            if ui.info().get("inputSource") == "com.apple.inputmethod.SCIM.ITABC":
+                ui.marked("ceshi")
+                assert ui.drafts() == ["/"]
+                ui.act("escape")
+                until(lambda: ui.note() == "/", "cancelled preedit preserved slash")
+            ui.act("type", "r")
+            ui.visible("命令、技能与模板")
+            ui.act("escape")
+            until(lambda: ui.note() == "/r" and "命令、技能与模板" not in ui.labels(), "Esc keeps input")
+            ui.act("type", "vw")
+            ui.visible("填入")
+            ui.act("press", "填入")
+            until(lambda: ui.drafts() == ["/skill:review "], "selected skill remains unsent")
+            ui.act("select-all")
+            ui.act("type", "/prompt:test")
+            ui.visible("填入")
+            ui.act("tab")
+            until(lambda: ui.drafts() == ["/prompt:test "], "Tab fills the template only")
+            assert ui.note() == "/prompt:test "
+        with ui.open("--session", sid, isolated=True):
+            assert ui.drafts() == ["/prompt:test "] and "命令、技能与模板" not in ui.labels()
+        assert lab.agent("show", sid) == before
+        print("ok • slash menu, Escape, skill click, template Tab and persisted draft without dispatch")
+
+
 def restart(bindir):
     with Lab(bindir) as lab:
         (lab.home / ".amazme-native-v1").touch()
@@ -502,6 +539,7 @@ if __name__ == "__main__":
     workspace(Path(sys.argv[1]))
     navigation(Path(sys.argv[1]))
     rejected_directive(Path(sys.argv[1]))
+    composer_menu(Path(sys.argv[1]))
     latency(Path(sys.argv[1]))
     attachments(Path(sys.argv[1]))
     authors(Path(sys.argv[1]))

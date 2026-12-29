@@ -1,0 +1,175 @@
+namespace desktop
+
+priv fn slash_state() -> State {
+    seeded_chat(agent.Session { id: "s", folder: "/demo", seq: 3, phase: "done" })
+}
+
+priv fn slash_resource(mut s: State) {
+    let .Some(q) = chat_request(s, 0) else { assert false; return }
+    assert q.op == "resources" && q.session == "s" && q.after > 0 && q.id.is_empty() && q.text.is_empty()
+    let rev = s.revision
+    chat_received(mut s, q, rev, catalog_items(), 0)
+}
+
+test "slash completion only edits a draft, preserves original suffix and supports undo" {
+    let s = slash_state()
+    act(mut s, .Typed { value: "请检查 /" })
+    let ticket = s.slash.ticket
+    act(mut s, .Typed { value: "ＲＶＷ" })
+    assert s.slash.ticket == ticket && !can_post(s)
+    slash_resource(mut s)
+    assert s.slash.rows.len() == 1 && s.slash.rows[0].name == "/skill:review"
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.doc.text() == "/skill:review 请检查 " && !completing(s) && !blocked(s)
+    assert draft_for(s.book) == s.note.doc.text()
+    act(mut s, .Edit { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } })
+    assert s.note.doc.text() == "请检查 /ＲＶＷ" && s.book.outgoing.is_none()
+    assert !completing(new_state(std.json.decode<Book>(std.json.encode(s.book))?))
+    let b = slash_state()
+    act(mut b, .Typed { value: " 原有参数" })
+    act(mut b, .Position { at: 0, extend: false })
+    act(mut b, .Typed { value: "/prompt:t" })
+    slash_resource(mut b)
+    act(mut b, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert b.note.doc.text() == "/prompt:test 原有参数" && !blocked(b)
+}
+
+test "slash IME and escape never accept, submit, or reopen dismissed results" {
+    let s = slash_state()
+    act(mut s, .Typed { value: "/" })
+    slash_resource(mut s)
+    assert completing(s)
+    act(mut s, .Compose { text: "fu", stamp: 8 })
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    act(mut s, .Return { mods: ui.Mods {}, stamp: 9 })
+    assert !completing(s) && !blocked(s) && s.note.doc.text() == "/"
+    act(mut s, .Compose { text: "", stamp: 12 })
+    act(mut s, .Typed { value: "复核" })
+    act(mut s, .Return { mods: ui.Mods {}, stamp: 14 })
+    assert s.slash.rows.len() == 1 && s.note.doc.text() == "/复核"
+    act(mut s, .Edit { key: .Escape, mods: ui.Mods {} })
+    act(mut s, .Tick)
+    assert !completing(s) && !blocked(s) && s.note.doc.text() == "/复核"
+    act(mut s, .Typed { value: "代码" })
+    assert completing(s)
+    slash_resource(mut s)
+    assert s.slash.rows.len() == 1 && s.slash.rows[0].name == "/skill:review"
+}
+
+test "slash replies and clicks cannot escape a project, a branch or a palette generation" {
+    let s = slash_state()
+    act(mut s, .Typed { value: "/" })
+    let .Some(q) = completion_request(s) else { assert false; return }
+    let first = s.revision
+    let stale = Msg.Complete { generation: s.book.generation, name: "/goal" }
+    act(mut s, .Edit { key: .Escape, mods: ui.Mods {} })
+    act(mut s, .Typed { value: "rev" })
+    chat_received(mut s, q, first, catalog_items(), 10)
+    assert s.slash.loading && s.slash.catalog.is_empty()
+    act(mut s, stale)
+    assert s.book.intent == "send" && s.note.doc.text() == "/rev"
+    let .Some(current) = completion_request(s) else { assert false; return }
+    act(mut s, .Visit { session: "b", folder: "/else" })
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session { id: "b", folder: "/else", phase: "idle" }) })
+    act(mut s, .Typed { value: "/" })
+    chat_received(mut s, current, first, catalog_items(), 12)
+    assert s.slash.catalog.is_empty() && s.slash.loading && draft_for(s.book) == "/"
+    let .Some(next) = completion_request(s) else { assert false; return }
+    let rev = s.revision
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session { id: "b", folder: "/else", branch: "side" }) })
+    chat_received(mut s, next, rev, catalog_items(), 13)
+    assert !completing(s) && s.slash.catalog.is_empty() && !blocked(s)
+}
+
+test "slash navigation opens only the chosen surface and uses separate intent drafts" {
+    let s = slash_state()
+    act(mut s, .Typed { value: "/goal" })
+    assert completing(s) && !can_post(s)
+    act(mut s, .Start)
+    assert !blocked(s)
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.book.intent == "goal" && !blocked(s) && s.note.doc.len() == 0
+    act(mut s, .Typed { value: "未提交目标" })
+    act(mut s, chat(.Intent { name: "send" }))
+    assert s.note.doc.len() == 0 && !blocked(s)
+    act(mut s, .Typed { value: "/goal" })
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.doc.text() == "未提交目标" && !blocked(s)
+    let fresh = chat_demo()
+    act(mut fresh, .Typed { value: "/skills" })
+    assert completing(fresh) && !blocked(fresh) && completion_request(fresh).is_none()
+    act(mut fresh, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert fresh.conversation.plan is .Some(q) && q.op == "create" && q.text == "resources"
+    assert fresh.book.outgoing.is_none() && fresh.note.doc.len() == 0
+    assert word_before("https://a/b", 11).is_none() && word_before("/src/main", 9).is_none()
+}
+
+test "slash completion keeps an explicit choice across loading and never starts work from an in-flight Return" {
+    let fresh = chat_demo()
+    act(mut fresh, .Typed { value: "/" })
+    act(mut fresh, .Return { mods: ui.Mods {}, stamp: 20 })
+    assert !blocked(fresh) && completing(fresh) && fresh.note.doc.text() == "/"
+    let s = slash_state()
+    act(mut s, .Typed { value: "/" })
+    act(mut s, .Return { mods: ui.Mods {}, stamp: 21 })
+    assert !blocked(s) && !inspecting(s) && s.slash.loading
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+    assert s.slash.rows[s.slash.index].name == "/history"
+    slash_resource(mut s)
+    assert s.slash.rows[s.slash.index].name == "/history" && s.slash.index == 3
+    act(mut s, .Return { mods: ui.Mods {}, stamp: 22 })
+    assert finding_text(s) && !blocked(s)
+    let paused = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "paused" })
+    act(mut paused, .Typed { value: "/goal" })
+    assert !completing(paused) && completion_request(paused).is_none()
+}
+
+test "slash selection respects the original draft byte limit and stale replies cannot overwrite a dismissal" {
+    let s = slash_state()
+    act(mut s, .Typed { value: "${std.text.repeat("a", PROMPT_BYTES - 2)} /" })
+    slash_resource(mut s)
+    let draft = s.note.doc.to_str()
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.doc.text() == draft && draft_for(s.book) == draft && !s.notice.is_empty() && !blocked(s)
+    let dismissed = slash_state()
+    act(mut dismissed, .Typed { value: "/skill:" })
+    let .Some(req) = completion_request(dismissed) else { assert false; return }
+    act(mut dismissed, .Edit { key: .Escape, mods: ui.Mods {} })
+    let rev = dismissed.revision
+    chat_received(mut dismissed, req, rev, agent.Reply { status: "offline" }, 3)
+    assert dismissed.online && !completing(dismissed) && dismissed.note.doc.text() == "/skill:"
+}
+
+test "slash menu is reachable by keyboard and mouse, and leaves room for the editor at the narrowest size" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = slash_state()
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let field = body.child("composer").child("note")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, field)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Commit { text: "/" })
+        slash_resource(mut s)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let menu = box(scene, body.child("slash"))
+        let composer = box(scene, body.child("composer"))
+        assert aligned(menu.x, composer.x) && aligned(menu.w, composer.w)
+        assert menu.y + menu.h <= composer.y && composer.y + composer.h <= 520.0
+        assert s.slash.rows[1].name == "/skill:review" && s.slash.rows[2].name == "/prompt:test"
+        scene.input(mut s, .Key { key: .Down })
+        assert s.slash.index == 1 && scene.focused() == field
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        if width == 600.0 {
+            scene.input(mut s, .Key { key: .Tab })
+        } else {
+            click(mut scene, mut s, body.child("slash").child("option:/skill:review"))
+        }
+        assert s.note.doc.text() == "/skill:review " && !blocked(s)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("slash")).is_none()
+    }
+}

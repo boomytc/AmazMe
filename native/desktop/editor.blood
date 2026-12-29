@@ -186,7 +186,7 @@ priv fn input_cursor(s: State, info: ui.WindowInfo, window: ui.Window) -> ui.Ime
         ui.edit_utf16(bytes, 0, doc.len(), selection.start()), ui.edit_utf16(bytes, 0, doc.len(), selection.end()))
 }
 
-priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, label: str, hint: str) {
+priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, label: str, hint: str, menu: bool = false) {
     let selection = e.selected
     let text = e.doc.text()
     let editing = composing(e)
@@ -232,6 +232,8 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
             .Move if e.drag => .Send(.Position { at: note_hit(presented, rows.view_of(), top, ev.x, ev.y), extend: true })
             .Up { .. } | .Cancel if e.drag => .Send(.Release)
             .Key { key: .Escape, .. } if editing => .Send(.CancelMark)
+            .Key { key, repeat } if menu && (key is .Tab | .Escape) && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.opt =>
+                if repeat { .Take } else { .Send(.Edit { key, mods: ev.mods }) }
             .Key { key: .Space, .. } if editing => .Take
             _ => note_input(move ev)
         }

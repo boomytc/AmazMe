@@ -1,0 +1,188 @@
+namespace desktop
+
+// This state is intentionally absent from Book. Do not reopen a palette
+// while restoring drafts, navigating branches or replaying a pending send.
+priv struct Slash {
+    ticket: u64 = 0
+    key: str = ""
+    folder: str = ""
+    revision: u64 = 0
+    generation: u64 = 0
+    start: u64 = 0
+    caret: u64 = 0
+    query: str = ""
+    loading: bool = false
+    partial: bool = false
+    failure: bool = false
+    catalog: Vec<agent.Inspection> = []
+    rows: Vec<Completion> = []
+    index: u64 = 0
+    moved: bool = false
+}
+
+priv struct Completion {
+    name: str
+    label: str
+    kind: str = "命令"
+    rank: u64 = 0
+}
+
+priv fn can_complete(s: State) -> bool {
+    if !s.book.chat || !s.conversation.panel.is_empty() || s.book.intent != "send" ||
+        s.book.folder.is_empty() || s.nav || s.conversation.search_focused || blocked(s) { return false }
+    if s.book.session.is_empty() { return s.conversation.view.is_none() }
+    s.conversation.view is .Some(c) && c.id == s.book.session && c.branch == s.book.branch &&
+        c.folder == s.book.folder && !s.conversation.stale && !c.readonly && !c.archived &&
+        !agent.active(c) && c.phase != "unknown"
+}
+
+priv fn same_composer(s: State) -> bool {
+    s.slash.ticket != 0 && s.slash.revision == s.revision && s.slash.folder == s.book.folder &&
+        s.slash.key == draft_key(s.book) && can_complete(s)
+}
+
+priv fn completing(s: State) -> bool {
+    same_composer(s) && s.slash.generation == s.book.generation && s.slash.caret == s.note.selected.caret &&
+        s.note.selected.anchor == s.note.selected.caret && !composing(s.note)
+}
+
+// Normalize only the search key. A selected file name and the rest of the
+// draft retain the exact bytes supplied by the catalog and the user.
+priv fn search_key(text: str) -> str {
+    let folded = ""
+    for c in std.text.chars(text) {
+        let ch = if c >= 0xff01 && c <= 0xff5e { c - 0xfee0 } else { c + 0 }
+        if ch != '-' && ch != '_' && ch != '.' { folded.push(std.text.from_scalar(ch)) }
+    }
+    std.text.lower(folded)
+}
+
+priv fn word_before(text: str, caret: u64) -> Option<(u64, str)> {
+    if caret == 0 || caret > text.len() { return .None }
+    let bytes: [u8] = text
+    if caret < bytes.len && bytes[caret] > 32 { return .None }
+    let i = caret
+    while i > 0 && bytes[i - 1] > 32 {
+        i -= 1
+        if caret - i > 128 { return .None }
+    }
+    if i == caret || bytes[i] != '/' { return .None }
+    if i > 0 && text.trim().starts_with("/") { return .None }
+    let query = text[i+1..caret]
+    if query.contains("/") || query.contains("\\") { return .None }
+    .Some((i, search_key(query)))
+}
+
+priv fn relevance(query: str, row: Completion) -> u64 {
+    if query.is_empty() { return 1 }
+    let path = search_key(row.name[1..row.name.len()])
+    let colon = std.text.find(path, ":") ?? path.len()
+    let name = if colon == path.len() { path.clone() } else { path[colon+1..path.len()].clone() }
+    if name == query || path == query { return 6 }
+    if name.starts_with(query) || path.starts_with(query) { return 5 }
+    if name.contains(query) { return 4 }
+    if std.text.lower(row.label).contains(query) || row.kind.contains(query) { return 3 }
+    let i = 0u64
+    let q: [u8] = query
+    if !std.text.is_ascii(query) || query.len() < 2 { return 0 }
+    for ch in std.bytes.of_str(name) {
+        if ch == q[i] { i += 1 }
+        if i == q.len { return 2 }
+    }
+    0
+}
+
+priv fn candidates(mut menu: Slash, bound: bool) {
+    let list = Vec.new<Completion>()
+    if menu.start == 0 {
+        list.push(Completion { name: "/skills", label: if bound { "浏览技能与模板" } else { "建立空会话并浏览技能与模板" } })
+        list.push(Completion { name: "/history", label: "搜索会话原文" })
+        list.push(Completion { name: "/plan", label: "编写只读任务计划" })
+        if bound {
+            list.push(Completion { name: "/goal", label: "填写目标与验收条件" })
+            list.push(Completion { name: "/files", label: "浏览项目文件" })
+            list.push(Completion { name: "/changes", label: "查看文件更改" })
+            list.push(Completion { name: "/delegate", label: "填写只读子任务" })
+            list.push(Completion { name: "/timeline", label: "查看运行时间线" })
+            list.push(Completion { name: "/branches", label: "查看分支" })
+            list.push(Completion { name: "/compact", label: "填写上下文摘要" })
+        }
+    }
+    let first_skill = true
+    let first_prompt = true
+    for item in menu.catalog {
+        let skill = item.kind == "skill"
+        if !skill && menu.start > 0 { continue }
+        let result = Completion {
+            name: item.path.clone(), kind: if skill { "技能" } else { "模板" }
+            label: if item.text.is_empty() { item.status.clone() } else if item.status.is_empty() { item.text.clone() }
+                else { "${item.status} · ${item.text}" }
+        }
+        if menu.start == 0 && menu.query.is_empty() && ((skill && first_skill) || (!skill && first_prompt)) {
+            // Surface one example of each kind, even in the shortest window.
+            list.insert(if skill || first_skill { 1u64 } else { 2u64 }, move result) catch { std.NotFound {} => continue }
+            if skill { first_skill = false } else { first_prompt = false }
+        } else { list.push(move result) }
+    }
+    menu.rows.clear()
+    for row in list {
+        let score = relevance(menu.query, row)
+        if score != 0 { menu.rows.push(Completion { rank: score, ..row.clone() }) }
+    }
+    if !menu.query.is_empty() {
+        menu.rows.sort_by { a, b =>
+            if a.rank > b.rank { .Less } else if a.rank < b.rank { .Greater } else { std.bytes.cmp(a.name, b.name) }
+        }
+    }
+    menu.index = 0
+    menu.moved = false
+}
+
+priv fn refresh_slash(mut s: State) {
+    if !can_complete(s) || composing(s.note) || s.note.selected.anchor != s.note.selected.caret || attached(s) > 0 {
+        s.slash = Slash {}
+        return
+    }
+    let caret = s.note.selected.caret
+    let .Some((start, query)) = word_before(s.note.doc.text(), caret) else { s.slash = Slash {}; return }
+    let bound = !s.book.session.is_empty()
+    if start > 0 && !bound { s.slash = Slash {}; return }
+    if !same_composer(s) || s.slash.start != start {
+        s.slash = Slash {
+            ticket: s.book.generation, key: draft_key(s.book), folder: s.book.folder.clone(), revision: s.revision
+            start, loading: bound && s.online, failure: bound && !s.online
+        }
+    }
+    s.slash.generation = s.book.generation
+    s.slash.caret = caret
+    s.slash.query = query.clone()
+    candidates(mut s.slash, bound)
+}
+
+// This request lists metadata only. No text, provisional IME input,
+// credentials or requested command leaves the composer during filtering.
+priv fn completion_request(s: State) -> Option<agent.Request> {
+    if !completing(s) || !s.slash.loading || s.book.session.is_empty() { return .None }
+    .Some(agent.Request { op: "resources", session: s.book.session.clone(), after: s.slash.ticket })
+}
+
+priv fn completion_reply(mut s: State, req: agent.Request, revision: u64, reply: agent.Reply) {
+    if !same_composer(s) || revision != s.revision || req.session != s.book.session ||
+        req.after != s.slash.ticket || !s.slash.loading { return }
+    s.slash.loading = false
+    s.slash.failure = reply.status != "ok"
+    if s.slash.failure { return }
+    let current = if s.slash.moved && s.slash.index < s.slash.rows.len() { s.slash.rows[s.slash.index].name.clone() } else { "" }
+    s.slash.catalog = catalog_entries(reply)
+    s.slash.partial = reply.more
+    candidates(mut s.slash, true)
+    if !current.is_empty() {
+        for i in 0..s.slash.rows.len() {
+            if s.slash.rows[i].name == current {
+                s.slash.index = i
+                s.slash.moved = true
+                break
+            }
+        }
+    }
+}
