@@ -1,0 +1,18 @@
+Package {
+    name: "amazme_checks"
+    entry: "amazme_checks.main"
+    toolchain: "0.0.25"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+    test_deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.doc", source: .Blood }
+        Dep { name: "bloodlineui", source: .Git {
+            url: "https://github.com/boomytc/BloodlineUI.git"
+            rev: "fcb45e79e9185cf0020afb6af03b0be02a6d441d"
+            path: "packages/kit"
+        } }
+    ]
+}

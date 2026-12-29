@@ -1,67 +1,10 @@
-# AmazMe Repository Guide
+# AmazMe
 
-AmazMe is an Electron desktop and web AI workspace built on the **Pi Roam 1.11.0** architecture (`apps/roam` + `apps/electron` + 8 core `packages/*`), branded as **AmazMe** (`AmazingBoom`) and fully isolated for zero-conflict side-by-side operation alongside installed `/Applications/Pi Roam.app`.
+AmazMe 是 macOS 上的 Blood 原生编程工作台。[架构](docs/blood/architecture.md)和[运行时契约](docs/blood/runtime.md)说明产品边界。产品源码、依赖清单和验证入口在 `native/`。系统窗口与平台 ABI 是适配边界，业务逻辑归 Blood。测试驱动和开发构建工具不进入产品进程。
 
-## Architecture
+## 开发和验收
 
-- **`packages/*`** (8 workspace libraries): `telemetry`, `schema`, `codemode`, `mcp`, `ai`, `chord`, `durable`, `env`.
-- **`apps/roam`**: Node + TypeScript server, web app, and built-in plugins (`apps/roam/plugins/*`).
-  - **Compatibility invariant**: Keep `@earendil-works/pi-roam/v1*` package exports and `/_pi-roam/` internal routes unchanged so built-in and third-party Pi Roam plugins remain 100% compatible.
-- **`apps/electron`**: Electron desktop window, sandboxed preload and macOS packaging. It runs the same plugin pages as the browser.
-- **`./start.sh`**: Single entry point for launching (`run [--build]`), foreground dev server (`dev`), stopping (`stop`), status (`status`), checking (`check`), testing (`test`), and building (`build`).
-
-## Toolchain & Node Requirement
-
-- **Node `>= 26.15.1`** is strictly required (`apps/roam/src/minimum-node.ts` and `engines.node`).
-- On macOS hosts where login-shell `PATH` puts an older Node (e.g. `node@22`) before `/opt/homebrew/bin/node`, always prepend `/opt/homebrew/bin` or set `AMAZME_NODE` / `PI_ROAM_NODE`:
-  ```bash
-  export PATH="/opt/homebrew/bin:$PATH"
-  node -v  # must be >= v26.15.1
-  ```
-- `start.sh` selects a compatible Node from `AMAZME_NODE`, `PI_ROAM_NODE`, Homebrew, `/usr/local/bin` or `PATH`.
-- Model provider data under `packages/ai/src/providers/data/` is gitignored; regenerate with `PATH="/opt/homebrew/bin:$PATH" npm run hydrate:model-data` when needed.
-
-## Side-by-Side Isolation Invariants (vs `/Applications/Pi Roam.app`)
-
-AmazMe MUST NEVER collide with Pi Roam (`com.earendil.pi-roam`, port `8799`, `~/Library/Application Support/Pi`, `~/.config/pi`, `pi-roam-socket:*`):
-
-| Resource | Pi Roam | AmazMe |
-| --- | --- | --- |
-| Default HTTP port | `8799` | **`8899`** (`apps/roam/src/files.ts`) |
-| macOS config / data / state / cache | `~/.config/pi`, `~/Library/{Application Support,Logs,Caches}/Pi` | **`~/.config/amazme`**, **`~/Library/{Application Support,Logs,Caches}/AmazMe`** (`packages/env/src/paths.ts`, `Pi.swift`) |
-| Windows config / local appdata | `<home>\.config\pi`, `%LOCALAPPDATA%\Pi` | **`<home>\.config\amazme`**, **`%LOCALAPPDATA%\AmazMe`** |
-| Linux / XDG | `$XDG_*_HOME/pi` | **`$XDG_*_HOME/amazme`** |
-| Socket short-link folder & take lock | `pi`, `pi-roam-socket:*` | **`amazme`**, **`amazme-socket:*`** (`apps/roam/src/local-socket.ts`) |
-| Windows named pipe & HMAC domain | `\\.\pipe\pi-roam-`, `pi-roam-channel-v1\0` | **`\\.\pipe\amazme-`**, **`amazme-channel-v1\0`** (`apps/roam/src/local-pipe.ts`) |
-| Managed preferences / policy paths | `com.earendil.pi`, `/Library/Application Support/Pi`, `/etc/pi`, `HKLM\SOFTWARE\Policies\Pi` | **`app.amazingboom.amazme`**, **`/Library/Application Support/AmazMe`**, **`/etc/amazme`**, **`HKLM\SOFTWARE\Policies\AmazMe`** (`apps/roam/src/config/places.ts`) |
-| macOS bundle IDs & product names | `com.earendil.pi-roam[.dev]`, `Pi Roam[ Dev]` | **`app.amazingboom.amazme[.dev]`**, **`AmazMe[ Dev]`** (`apps/electron/build.mjs`) |
-| Desktop browser data | `pi-roam:<key>` | `~/Library/Application Support/AmazMe/Electron` |
-
-`./start.sh stop` must ONLY terminate AmazMe desktop apps and AmazMe checkout/server processes, never touching `/Applications/Pi Roam.app` or port `8799`.
-
-Note: While AmazMe's own server, daemon, socket, and desktop app state are fully isolated under `~/.config/amazme` and `~/Library/*/AmazMe`, agent files prefer `~/.config/amazme` and project `.amazme`. Each machine falls back to `~/.config/pi` for missing global instructions. Skills and templates also load from Pi directories, with project entries first and AmazMe winning ties within a scope. Shared `.agents/skills` discovery is preserved.
-
-## Mandatory Verification Gates
-
-Run with `PATH="/opt/homebrew/bin:$PATH"`:
-
-1. **Lint, typecheck & machine-path check**:
-   ```bash
-   PATH="/opt/homebrew/bin:$PATH" npm run check
-   ```
-2. **Packages & Roam tests**:
-   ```bash
-   PATH="/opt/homebrew/bin:$PATH" npm --prefix packages/env run build
-   PATH="/opt/homebrew/bin:$PATH" PI_ENV_DAEMON="" npm --prefix packages/env test -- test/paths.test.ts
-   PATH="/opt/homebrew/bin:$PATH" npm --prefix apps/roam test
-   ```
-3. **Electron tests and local macOS build with signature verification**
-   ```bash
-   npm --prefix apps/electron test
-   npm --prefix apps/electron run build
-   ```
-
-## Security, Privacy & Attribution Rules
-
-- **Zero personal secrets / identifiers**: Never commit API keys, OAuth tokens, personal account IDs/UUIDs, machine-specific absolute paths, or local session state.
-- **MIT license & upstream attribution**: Preserve `LICENSE` attribution for both **Earendil Inc.** (upstream Pi Roam) and **AmazingBoom / AmazMe Contributors**.
+- 在 [workspace.blood](native/workspace.blood) 锁定的工具链上工作。通过 `BLOOD` 指定本机编译器。以锁中公开的 BloodlineUI 提交和本机编译器的 `share/skill` 为准。
+- 运行 `./start.sh check`、`./start.sh test`。改动原生视图、输入、进程边界或重连时，使用 `./start.sh test --window` 在前台验收。只使用本次创建的私有实例和临时工作区。说明未覆盖的路径及实际副作用。
+- UI 遵循 BloodlineUI 的可见对齐、文字基线和原生交互。真实模型验收使用 `deepseek-flash`，区分离线合成测试和真实调用。不要将凭据、个人标识、机器路径、运行记录或模型输入提交到仓库。
+- AmazMe 只管理自己的实例。不要改动 Pi 的安装、进程、端口、存储或凭据，不导入旧库。保留 LICENSE 中两方的 MIT 归属。

@@ -11,10 +11,10 @@ stage=""
 fail() { printf 'AmazMe: %s\n' "$*" >&2; exit 2; }
 usage() {
     cat <<'USAGE'
-./start.sh native dev [--folder /path | --session ID] [--dark]
-./start.sh native start | status | stop
-./start.sh native ctl help
-./start.sh native check | build | test [--offline] [--window]
+./start.sh dev [--folder /path | --session ID] [--dark]
+./start.sh start | status | stop
+./start.sh ctl help
+./start.sh check | build | test [--offline] [--window]
 AMAZME_NATIVE_INSTANCE selects a local profile (default dev).
 AMAZME_NATIVE_HOME overrides its private directory for an isolated instance.
 Set BLOOD to the pinned compiler executable when building from source.
@@ -134,7 +134,7 @@ case "$action" in
         if [[ "$action" == dev || "$action" == start ]]; then
             if ! fresh; then (prepare; build_all) >&2; fi
         fi
-        [[ -x "$bin/ctl" ]] || fail 'run ./start.sh native build first'
+        [[ -x "$bin/ctl" ]] || fail 'run ./start.sh build first'
         if [[ "$action" == ctl && "${1:-help}" == help ]]; then exec "$bin/ctl" help; fi
         instance
         case "$action" in

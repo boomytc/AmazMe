@@ -1,0 +1,82 @@
+namespace amazme_checks
+
+// The test driver kills this child while it waits for EOF at a known boundary.
+priv fn hold(name: str, when: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if name == when {
+        std.sys.Stdio.write_out("barrier $name\n")?
+        let _ = std.sys.Stdio.read_all_bytes(128)?
+    }
+}
+
+priv fn run(step: str) needs { std.sys.Fs, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
+    if !std.sys.Fs.exists(".isolated-probe")? { fail bsqlite.Error.Usage }
+    let db = bsqlite.Database.open_rw("test.db")?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA fullfsync=ON;")?
+    if step == "init" {
+        let _ = db.exec("""
+            CREATE TABLE commands(id INTEGER PRIMARY KEY);
+            CREATE TABLE events(seq INTEGER PRIMARY KEY, cmd INTEGER NOT NULL REFERENCES commands(id), stage TEXT NOT NULL);
+            CREATE TABLE effects(id INTEGER PRIMARY KEY, cmd INTEGER NOT NULL REFERENCES commands(id), state TEXT NOT NULL);
+            """)?
+        return
+    }
+    if step == "inspect" {
+        let _ = db.write_tsv("SELECT count(*) FROM commands", false, 1)?
+        let _ = db.write_tsv("SELECT seq, cmd, stage FROM events ORDER BY seq", false, 1)?
+        let _ = db.write_tsv("SELECT id, cmd, state FROM effects ORDER BY id", false, 1)?
+        return
+    }
+    if step != "repeat" {
+        // Report the actual connection settings before it writes the command.
+        let _ = db.write_tsv("PRAGMA journal_mode", false, 1)?
+        let _ = db.write_tsv("PRAGMA synchronous", false, 1)?
+        let _ = db.write_tsv("PRAGMA foreign_keys", false, 1)?
+        let _ = db.write_tsv("PRAGMA fullfsync", false, 1)?
+    }
+    // There is exactly one command with a fixed payload in this experiment.
+    match step {
+        "before" | "prepared" | "started" | "wrote" | "done" | "repeat" => {}
+        _ => fail bsqlite.Error.Usage
+    }
+    let _ = db.exec("BEGIN IMMEDIATE")?
+    if !db.query("SELECT 1 FROM commands WHERE id=1")?.is_empty() {
+        let _ = db.exec("ROLLBACK")?
+        std.sys.Stdio.write_out("duplicate\n")?
+        return
+    }
+    let _ = db.exec("""
+        INSERT INTO commands VALUES (1);
+        INSERT INTO events VALUES(1,1,'requested');
+        INSERT INTO effects VALUES(1,1,'prepared');
+        """)?
+    hold(step, "before")?
+    let _ = db.exec("COMMIT")?
+    hold(step, "prepared")?
+    let _ = db.exec("""
+        BEGIN IMMEDIATE;
+        UPDATE effects SET state='started' WHERE id=1;
+        INSERT INTO events VALUES(2,1,'started');
+        COMMIT;
+        """)?
+    hold(step, "started")?
+    std.sys.write_text("marker", "first")?
+    hold(step, "wrote")?
+    let _ = db.exec("""
+        BEGIN IMMEDIATE;
+        UPDATE effects SET state='done' WHERE id=1;
+        INSERT INTO events VALUES(3,1,'done');
+        COMMIT;
+        """)?
+    hold(step, "done")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 { return 2 }
+    run(args[0]) catch {
+        bsqlite.Error.Io => { std.sys.Stdio.eprintln("sqlite io"); return 4 }
+        _ => { std.sys.Stdio.eprintln("sqlite or filesystem error"); return 3 }
+    }
+    0
+}

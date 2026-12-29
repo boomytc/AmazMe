@@ -1,37 +1,14 @@
-node_modules/
-dist/
-.artifacts/
-*.log
+# Local toolchain, compiled applications and QA scratch
+/.blood/
+/.artifacts/
+/native/build/
+/native/qa/__pycache__/
 .DS_Store
-*.tsbuildinfo
-packages/*/dist/
-apps/roam/dist/
-packages/ai/src/providers/data/
-packages/ai/src/providers/.model-generation-*/
-*.cpuprofile
-
-# Environment
 .env
-
-# Editor files
-.vscode/
-.zed/
-.idea/
-.claude/
+.env.*
+*.log
 *.swp
 *.swo
 *~
-
-# Package specific
-.npm/
-coverage/
-.nyc_output/
-.pi_config/
-packages/env/bin/
-packages/env/daemon/target/
-apps/roam/test/timings.json
-
-# Blood compiler, local dependency cache and native binaries
-/.blood/
-/native/build/
-/native/qa/__pycache__/
+.idea/
+.vscode/

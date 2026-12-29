@@ -1,8 +1,0 @@
-{
-	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
-	"name": "pi.backup",
-	"title": "Backup",
-	"description": "Back up and restore AmazMe, including session history and saved settings.",
-	"icon": "cloud",
-	"requires": ["pi.secrets", "pi.sessions", "pi.environments"]
-}

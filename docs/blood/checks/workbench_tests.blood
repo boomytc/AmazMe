@@ -1,0 +1,146 @@
+namespace amazme_checks
+
+@derive(Copy, Eq)
+priv enum Decision { AllowOnce, Deny }
+
+@derive(Copy)
+priv struct Request {
+    id: u64
+    revision: u64
+    choice: Option<Decision> = .None
+    submitted: Option<Decision> = .None
+}
+
+priv fn spec(s: Request) -> bloodlineui.FlowSpec {
+    bloodlineui.FlowSpec {
+        title: "写入前检查"
+        items: [bloodlineui.FlowItem { id: s.id, label: "report.md", summary: "新增文件" }]
+        choices: ["仅允许这一次", "拒绝"]
+        primary: "确认"
+        blocked: s.submitted.is_some()
+    }
+}
+
+priv fn view(s: Request, count: u64) -> bloodlineui.FlowView {
+    let option: u64 = match s.choice {
+        .Some(.AllowOnce) => 0
+        .Some(.Deny) => 1
+        .None => count
+    }
+    bloodlineui.FlowView { selected: s.id, option }
+}
+
+priv enum Msg { Respond { id: u64, revision: u64, event: bloodlineui.FlowEvent } }
+
+priv fn respond(mut s: Request, msg: Msg) {
+    match msg {
+        .Respond { id, revision, event } => {
+            if id != s.id || revision != s.revision || s.submitted.is_some() { return }
+            match event {
+                .Option { index } => s.choice = match index {
+                    0 => .Some(.AllowOnce)
+                    1 => .Some(.Deny)
+                    _ => .None
+                }
+                .Perform => s.submitted = s.choice
+                _ => {}
+            }
+        }
+    }
+}
+
+impl ui.App<Msg> for Request {
+    fn draw(s: Request, mut v: ui.View<Msg>) {
+        let cfg = spec(s)
+        let id = s.id
+        let revision = s.revision
+        v.col("root", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+            bloodlineui.workflow(mut v, "request", .TaskReview, cfg, view(s, cfg.choices.len()),
+                bloodlineui.theme(false), { move e => .Respond { id, revision, event: move e } })
+        }
+    }
+    fn on(mut s: Request, msg: Msg, mut _cmds: ui.Cmds<Msg>) { respond(mut s, msg) }
+}
+
+@derive(Copy)
+priv enum Input { Pointer, Key }
+
+priv fn activate(mut scene: ui.Scene<Msg>, mut s: Request, id: ui.Id, input: Input) {
+    match input {
+        .Key => {
+            scene.input(mut s, .Focus { id })
+            scene.input(mut s, .Key { key: .Space })
+        }
+        .Pointer => {
+            let .Some(rect) = scene.rect_of(id) else { return }
+            let x = rect.x + rect.w * 0.5
+            let y = rect.y + rect.h * 0.5
+            scene.input(mut s, .Move { x, y })
+            scene.input(mut s, .Down { x, y })
+            scene.input(mut s, .Up { x, y })
+        }
+    }
+}
+
+priv fn exercise(width: f32, input: Input, expected: Decision) -> bool {
+    let s = Request { id: 6, revision: 1 }
+    let scene = ui.Scene.open<Msg>(160, width, 540.0)
+    let sh = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let root = ui.key("root").child("request")
+    let confirm = root.child("confirm")
+    let allow = root.child("options").child("option-0")
+    let deny = root.child("options").child("option-1")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    for id in [allow, deny, confirm] {
+        let .Some(rect) = scene.rect_of(id) else { return false }
+        if rect.w <= 0.0 || rect.h <= 0.0 || rect.x < 0.0 || rect.y < 0.0 ||
+            rect.x + rect.w > width || rect.y + rect.h > 540.0 { return false }
+    }
+    scene.input(mut s, .Activate { id: confirm })
+    if s.submitted.is_some() { return false }
+    activate(mut scene, mut s, if expected == .AllowOnce { allow } else { deny }, input)
+    if s.choice != .Some(expected) || s.submitted.is_some() { return false }
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    activate(mut scene, mut s, confirm, input)
+    s.submitted == .Some(expected)
+}
+
+test "both decisions need an explicit selection and a separate confirmation" {
+    for width in [380.0f32, 960.0f32] {
+        for input in [Input.Pointer, Input.Key] {
+            assert exercise(width, input, .AllowOnce)
+            assert exercise(width, input, .Deny)
+        }
+    }
+}
+
+test "unselected, stale and duplicate decisions cannot authorize an action" {
+    let s = Request { id: 1, revision: 2 }
+    let cfg = spec(s)
+    assert !bloodlineui.workflow_ready(.TaskReview, cfg, view(s, cfg.choices.len()))
+    respond(mut s, .Respond { id: 1, revision: 1, event: .Option { index: 0 } })
+    respond(mut s, .Respond { id: 2, revision: 2, event: .Option { index: 0 } })
+    assert s.choice.is_none()
+    respond(mut s, .Respond { id: 1, revision: 2, event: .Option { index: 1 } })
+    respond(mut s, .Respond { id: 1, revision: 1, event: .Perform })
+    assert s.submitted.is_none()
+    respond(mut s, .Respond { id: 1, revision: 2, event: .Perform })
+    respond(mut s, .Respond { id: 1, revision: 2, event: .Option { index: 0 } })
+    respond(mut s, .Respond { id: 1, revision: 2, event: .Perform })
+    assert s.choice == .Some(.Deny) && s.submitted == .Some(.Deny)
+}
+
+test "a draft preserves multiline Unicode and refuses edits from a replaced revision" {
+    let a = "审批前先运行测试\n🔧"
+    let doc = ui.doc.Document.new(a.clone(), ui.doc.HistoryLimit {})
+    let caret = ui.doc.Selection { anchor: a.len(), caret: a.len() }
+    assert doc.apply(0, .Replace { selection: caret, text: " 修复 é\n" }).is_some()
+    assert doc.line_count() == 3
+    assert doc.apply(0, .Replace { selection: caret, text: "stale" }).is_none()
+    assert doc.to_str() == "审批前先运行测试\n🔧 修复 é\n"
+    assert doc.apply(1, .Undo).is_some()
+    assert doc.text() == a
+    assert doc.apply(2, .Redo).is_some()
+    assert doc.text() == "审批前先运行测试\n🔧 修复 é\n"
+}

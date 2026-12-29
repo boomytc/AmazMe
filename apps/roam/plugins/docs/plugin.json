@@ -1,8 +1,0 @@
-{
-	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
-	"name": "pi.docs",
-	"title": "Docs",
-	"description": "Gives the assistant access to AmazMe and plugin documentation.",
-	"icon": "description",
-	"requires": ["pi.harness"]
-}
