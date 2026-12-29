@@ -1,0 +1,44 @@
+namespace agent
+
+test "manual revisions bind the normalized project-relative path, exact text and visible branch" {
+    let old = "初稿\r\n"
+    let fresh = "另一个版本\r\n"
+    let req = Request {
+        op: "revise", title: "目录/便笺 1.md", branch: "main", text: fresh.clone(),
+        session: "s", id: "r", expected: revision_version(old)
+    }
+    let .Some(target) = revision_target(req) else { assert false; return }
+    assert mutates(req.op) && target.path == req.title && target.version != revision_version("另一个版本\n")
+    let call = Call { name: "revise", id: "revise", arguments: std.json.encode(target) }
+    let work = Work { session: "s", run: "r", root: "1:20", folder: "/demo", branch: "main", kind: "prepare", call: .Some(call.clone()) }
+    assert proposed_revision(work).is_none()
+    work.revision = .Some(fresh.clone())
+    assert proposed_revision(work) == .Some(target.clone())
+    work.branch = "other"
+    assert proposed_revision(work).is_none()
+    work.branch = "main"
+    work.readonly = true
+    assert proposed_revision(work).is_none()
+    work.readonly = false
+    work.revision = .Some("tampered")
+    assert proposed_revision(work).is_none()
+    for path in ["", "/tmp/test", "../x", "./x", "bin//data", "src/../info", ".git/config",
+        ".Env.prod", ".ssh/config", ".amazme/rules", "sub/credentials.json", "file.PEM", "bundle.keychain-db",
+        "paste\nspoof", "name\\file"] {
+        assert !revision_path(path)
+    }
+    assert !revision_path("可见\u{202e}fdp") && !revision_path(".config/pi/settings.json")
+    assert !revision_scope("/tmp/private/.ssh") && revision_scope("/tmp/项目 1/")
+    assert !revision_file("/tmp/.config", "pi/options.json") && revision_file("/work/项目/", "示例.md")
+    let limit = ""
+    for _ in 0..4096 { limit.push("字x") }
+    assert limit.len() == REVISION_BYTES && revision_text(limit)
+    limit.push("x")
+    assert !revision_text(limit) && !revision_text("a\0b") && !revision_text("a\u{1b}b")
+    assert revision_text("") && revision_text("\t换行\n\r\n") && revision_path(".gitignore")
+    let empty = req.clone()
+    empty.text = ""
+    assert revision_target(empty).is_some()
+    empty.expected = revision_version("")
+    assert revision_target(empty).is_none()
+}

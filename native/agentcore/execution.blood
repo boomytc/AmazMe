@@ -57,7 +57,8 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
             w.checkout = s.transfer.clone()
             w.isolation = c.name.clone()
             "write"
-        } else if c.name == "undo" && s.undo != 0 { "write" } else { access(c.name) }
+        } else if (c.name == "undo" && s.undo != 0) || (c.name == "revise" && s.revision) { "write" }
+        else { access(c.name) }
         let allowed = match scope {
             "read" => s.next == "tool"
             "write" => !s.view.readonly && (s.next == "prepare" || (s.next == "tool" && !c.seal.is_empty() &&
@@ -164,7 +165,7 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
         s.view.pending = .Some(s.calls[index].clone())
         s.view.phase = "approval"
         s.view.detail = "等待确认操作。"
-    } else if s.transfer.is_some() {
+    } else if s.transfer.is_some() || s.revision {
         if r.failed || s.next != "tool" {
             let reason = if r.detail.is_empty() { "操作未完成，请核对绑定和审批。" } else { r.detail.clone() }
             end(mut s, mut out, "failed", reason)

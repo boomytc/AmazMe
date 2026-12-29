@@ -25,7 +25,7 @@ pub fn mutates(op: str) -> bool {
         "create" | "send" | "delegate" | "steer" | "followup" | "stop" | "retry" | "answer" | "pause" | "resume" |
         "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
         "fork" | "switch" | "archive" | "restore" | "take" | "undo" | "handoff" => true
-        "plan" | "cancel_task" | "unregister" | "isolate" | "integrate" => true
+        "plan" | "cancel_task" | "unregister" | "isolate" | "integrate" | "revise" => true
         _ => false
     }
 }

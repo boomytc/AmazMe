@@ -23,7 +23,7 @@ priv fn checkpoint(mut s: State) {
 }
 
 priv fn resumable(s: State) -> bool {
-    if s.transfer.is_some() || s.undo != 0 || !s.graph.run.is_empty() || !s.waiting.is_empty() ||
+    if manual(s) || !s.graph.run.is_empty() || !s.waiting.is_empty() ||
         s.view.readonly || s.view.archived || s.view.rounds == 0 || !identifier(s.view.run) { return false }
     match s.next {
         "model" => s.calls.is_empty()

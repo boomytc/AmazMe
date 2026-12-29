@@ -1,0 +1,96 @@
+namespace agent
+
+pub const REVISION_BYTES: u64 = 16_384
+
+/// Both the complete original and replacement must fit. An empty string is
+/// a valid file. Do not normalize tabs, line endings or the final newline.
+pub fn revision_text(value: str) -> bool {
+    if value.len() > REVISION_BYTES { return false }
+    for b in std.bytes.of_str(value) {
+        if (b < 32 && b != 9 && b != 10 && b != 13) || b == 127 { return false }
+    }
+    true
+}
+
+priv fn revision_names(path: str) -> bool {
+    let normalized = "/${std.text.ascii_lower_str(path)}/"
+    if normalized.contains("/.config/pi/") || normalized.contains("/library/application support/pi/") ||
+        normalized.contains("/library/caches/pi/") || normalized.contains("/library/logs/pi/") { return false }
+    for b in std.bytes.of_str(path) { if b < 32 || b == 127 { return false } }
+    for hidden in ["\u{200b}", "\u{202a}", "\u{202b}", "\u{202c}", "\u{202d}", "\u{202e}",
+        "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}", "\u{feff}"] {
+        if path.contains(hidden) { return false }
+    }
+    for part in path.split("/") {
+        let key = std.text.ascii_lower_str(part)
+        match key {
+            "" | "." | ".." | ".pi" | ".git" | ".ssh" | ".gnupg" | ".aws" | ".kube" | ".docker" | ".amazme" | ".codex" |
+            ".dsh" | ".blood" | ".env" | ".credentials.yaml" | ".netrc" | ".npmrc" | ".pypirc" |
+            "auth.json" | "credentials.json" | "id_rsa" | "id_ed25519" | "id_ecdsa" | "id_dsa" | "keychains" => return false
+            _ => {}
+        }
+        if key.starts_with(".env.") || key.ends_with(".pem") || key.ends_with(".key") ||
+            key.ends_with(".p12") || key.ends_with(".pfx") || key.ends_with(".keychain") ||
+            key.ends_with(".keychain-db") { return false }
+    }
+    true
+}
+
+pub fn revision_path(path: str) -> bool {
+    !path.is_empty() && path.len() <= 512 && !path.starts_with("/") && !path.contains("\\") &&
+        !path.contains(":") && revision_names(path)
+}
+
+// A private directory may itself have been selected as the project root.
+pub fn revision_scope(folder: str) -> bool {
+    if !folder.starts_with("/") || folder.len() <= 1 { return false }
+    let end = if folder.ends_with("/") { folder.len()-1 } else { folder.len() }
+    revision_names(folder[1..end])
+}
+
+pub fn revision_file(folder: str, path: str) -> bool {
+    revision_scope(folder) && revision_path(path) && revision_scope(std.path.join(folder, path))
+}
+
+pub fn revision_version(text: str) -> str {
+    std.enc.hex_32(std.crypto.sha256(text))
+}
+
+/// Public pending arguments contain references only. The service obtains the
+/// exact replacement bytes from the original private command receipt.
+@derive(std.Json, Eq)
+pub struct Revision {
+    pub branch: str
+    pub path: str
+    pub expected: str
+    pub version: str
+}
+
+pub fn revision_target(req: Request) -> Option<Revision> {
+    if req.op != "revise" || req.branch.is_empty() || !revision_path(req.title) ||
+        !revision_text(req.text) || req.expected.len() != 64 || !std.enc.is_lower_hex(req.expected) ||
+        !req.call.is_empty() || !req.seal.is_empty() || !req.parent.is_empty() || !req.folder.is_empty() ||
+        !req.model.is_empty() || !req.goal.is_empty() || req.change != 0 || req.at != 0 || req.offset != 0 ||
+        req.after != 0 || req.rounds != 0 || req.budget != 0 || !req.tasks.is_empty() || req.parallel != 0 { return .None }
+    let version = revision_version(req.text)
+    if req.expected == version { return .None }
+    .Some(Revision { path: req.title.clone(), branch: req.branch.clone(), expected: req.expected.clone(), version })
+}
+
+pub fn proposed_revision(w: Work) -> Option<Revision> {
+    let .Some(c) = w.call else { return .None }
+    let .Some(text) = w.revision else { return .None }
+    if c.name != "revise" || c.id != "revise" || w.readonly || w.review || w.restore.is_some() ||
+        !w.isolation.is_empty() || (w.kind != "prepare" && w.kind != "tool") ||
+        w.session.is_empty() || w.run.is_empty() || w.root.is_empty() || w.branch.is_empty() ||
+        !revision_text(text) { return .None }
+    let target = std.json.decode<Revision>(c.arguments) catch { std.json.Bad { .. } => return .None }
+    if target.branch != w.branch || !revision_file(w.folder, target.path) || target.expected.len() != 64 ||
+        !std.enc.is_lower_hex(target.expected) || target.version == target.expected ||
+        target.version != revision_version(text) { return .None }
+    .Some(move target)
+}
+
+pub fn revision_preview(branch: str, snapshot: Snapshot, version: str) -> str {
+    "手动修改 · 会话分支 $branch · 仅覆盖下列文件，可从变更记录申请撤销。\n${diff(snapshot, version)}"
+}

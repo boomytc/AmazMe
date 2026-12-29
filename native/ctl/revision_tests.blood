@@ -1,0 +1,13 @@
+namespace ctl
+
+test "revise accepts a complete replacement, not a grant, and requires an explicit branch" {
+    let before = agent.revision_version("before")
+    let r = parse_agent(["revise", "s", "folder/中文 file", before.clone(), "-", "--branch", "main", "--id", "r"])
+    assert r is .Some(c) && writes(c.op) && c.text == "-" && c.session == "s" && c.expected == before &&
+        c.branch == "main" && c.id == "r" && c.title == "folder/中文 file" && c.seal.is_empty()
+    assert parse_agent(["revise", "s", "f", before.clone(), "", "--branch", "work"]).is_some()
+    assert parse_agent(["revise", "s", "f", before.clone(), "body"]).is_none()
+    assert parse_agent(["revise", "s", ".env", before.clone(), "body", "--branch", "work"]).is_none()
+    assert parse_agent(["revise", "s", "f", "bad", "body", "--branch", "work"]).is_none()
+    assert parse_agent(["revise", "s", "f", before.clone(), "body", "--branch", "work", "--seal", "old"]).is_none()
+}

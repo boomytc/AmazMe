@@ -1,0 +1,36 @@
+namespace agentcore
+
+// A manual command has one synthetic call, no model budget, no user/tool
+// messages and no automatic continuation. Its authority never comes from
+// a provider-supplied name or arguments.
+priv fn manual(s: State) -> bool { s.undo != 0 || s.revision || s.transfer.is_some() }
+
+priv fn start_manual(mut s: State, req: agent.Request, move call: agent.Call,
+    change: u64 = 0, transfer: Option<agent.Checkout> = .None) {
+    s.revision = req.op == "revise"
+    s.undo = change
+    s.transfer = transfer.clone()
+    s.calls = [move call]
+    s.graph = agent.Graph {}
+    s.cursor = 0
+    s.view.run = req.id.clone()
+    s.view.context_note = ""
+    s.view.context_bytes = 0
+    s.view.turn = 0
+    s.view.rounds = 0
+    s.view.budget = 0
+    s.view.reserved = 0
+    s.view.used = 0
+    s.view.rejections = 0
+    s.view.children.clear()
+    invalidate(mut s)
+    queue(mut s, "prepare")
+}
+
+priv fn start_revision(mut s: State, req: agent.Request) -> bool {
+    if req.session != s.view.id || req.branch != s.view.branch || s.view.review ||
+        !agent.revision_file(s.view.folder, req.title) || s.view.root.is_empty() || s.view.root == "invalid" { return false }
+    let .Some(target) = agent.revision_target(req) else { return false }
+    start_manual(mut s, req, agent.Call { id: "revise", name: "revise", arguments: std.json.encode(target) })
+    true
+}

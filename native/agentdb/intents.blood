@@ -3,7 +3,8 @@ namespace agentdb
 priv fn file_step(s: agentcore.State) -> bool {
     if (s.next != "prepare" && s.next != "tool") || s.cursor >= s.calls.len() { return false }
     let c = s.calls[s.cursor]
-    c.name == "write" || c.name == "edit" || (c.name == "integrate" && s.transfer.is_some()) || (c.name == "undo" && s.undo != 0)
+    c.name == "write" || c.name == "edit" || (c.name == "revise" && s.revision) ||
+        (c.name == "integrate" && s.transfer.is_some()) || (c.name == "undo" && s.undo != 0)
 }
 
 priv fn valid_snapshot(s: agent.Snapshot, tool: str) -> bool {
@@ -22,6 +23,12 @@ priv fn matches(s: agentcore.State, w: agent.Work, data: agent.Snapshot) -> bool
     if s.view.readonly || w.call != .Some(c.clone()) || !valid_snapshot(data, c.name) { return false }
     let path = try { std.json.Cursor.new(c.arguments).field("path")?.as_str()? } catch { std.json.Bad { .. } => return false }
     if path != data.path { return false }
+    if s.revision {
+        let .Some(target) = agent.proposed_revision(w) else { return false }
+        return target.expected == data.previous && target.path == data.path && agent.revision_text(data.before) &&
+            w.revision == .Some(data.after.clone()) && w.session == s.view.id && w.run == s.view.run &&
+            w.branch == s.view.branch && w.root == s.view.root && w.folder == s.view.folder
+    }
     if s.undo == 0 { return w.restore.is_none() }
     let .Some(target) = w.restore else { return false }
     target.change == s.undo && target.path == path && target.expected == data.previous &&
@@ -44,6 +51,7 @@ priv fn note_file(mut db: bsqlite.Database, s: agentcore.State, w: agent.Work, r
     if !matches(s, w, data) { return false }
     let c = s.calls[s.cursor]
     if s.next == "prepare" {
+        if s.revision && r.preview != agent.revision_preview(w.branch, data, digest(data.after)) { return false }
         let seal = agent.approval_seal(w, r)
         if seal.is_empty() { return false }
         let _ = db.exec_params("INSERT OR REPLACE INTO intents VALUES(?,?,?,?,?,?)",

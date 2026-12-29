@@ -24,6 +24,7 @@ priv const AGENT_HELP: str = """
       ctl agent verify_artifact SID CHANGE
       ctl agent unregister SID CHANGE [--branch NAME]
       ctl agent preview SID CHANGE
+      ctl agent revise SID RELATIVE_PATH OLD_SHA256 TEXT_OR_- --branch NAME
       ctl agent undo SID CHANGE [--branch NAME]
       ctl agent send SID TEXT [--branch NAME] [--budget TOKENS] [--rounds N]
       ctl agent delegate SID TASK [--branch NAME] [--title NAME] [--budget TOKENS] [--rounds N]
@@ -78,7 +79,7 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
             "--goal" if r.op == "create" => r.goal = value.clone()
             "--from" if agent.targets_branch(r.op) && !value.is_empty() => r.expected = value.clone()
             "--branch" if r.op == "compact" || r.op == "goal" || r.op == "delegate" || r.op == "rename" ||
-                r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "plan" ||
+                r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "revise" || r.op == "plan" ||
                 r.op == "artifacts" || r.op == "unregister" || r.op == "isolate" || r.op == "integrate" ||
                 r.op == "pause" || r.op == "resume" || r.op == "reviews" => r.branch = value.clone()
             "--run" if r.op == "reviews" => r.expected = value.clone()
@@ -149,7 +150,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         "cancel_task" | "integrate" => 4u64
         "send" | "goal" | "compact" | "delegate" | "rename" | "fork" | "switch" | "stop" | "retry" => 3u64
         "steer" | "followup" | "approve" | "deny" | "resolve" | "take" | "handoff" => 4u64
-        "answer" => 5u64
+        "answer" | "revise" => 5u64
         "pause" => 3u64
         "resume" => if args.len >= 5 && !args[4].starts_with("--") { 5u64 } else { 4u64 }
         _ => return .None
@@ -173,7 +174,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
                 if change == 0 || change > std.i64.MAX.to_u64() { return .None }
                 r.change = change
             }
-            "rename" => r.title = args[2].clone()
+            "rename" | "revise" => r.title = args[2].clone()
             "review" | "verify_review" => {
                 let .Some(seq) = natural(args[2]) else { return .None }
                 if seq == 0 || seq > std.i64.MAX.to_u64() { return .None }
@@ -188,7 +189,12 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
             _ => r.text = args[2].clone()
         }
     }
-    if n == 5 {
+    if r.op == "revise" {
+        if !agent.revision_path(r.title) || args[3].len() != 64 || !std.enc.is_lower_hex(args[3]) ||
+            !agent.revision_text(args[4]) { return .None }
+        r.expected = args[3].clone()
+        r.text = args[4].clone()
+    } else if n == 5 {
         if args[3].is_empty() || args[4].trim().is_empty() { return .None }
         r.call = args[3].clone()
         r.text = args[4].clone()
@@ -209,7 +215,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
             _ => r.call = args[3].clone()
         }
     }
-    if !options(mut r, args[n..args.len]) { return .None }
+    if !options(mut r, args[n..args.len]) || (r.op == "revise" && r.branch.is_empty()) { return .None }
     .Some(move r)
 }
 
@@ -236,7 +242,7 @@ priv fn agent_request(args: [str]) -> Option<agent.Request> needs { std.sys.Stdi
         if r.op == "resume" && value.trim().is_empty() { return .None }
         r.text = move value
     }
-    if r.text.len() > 32768 { return .None }
+    if r.text.len() > 32768 || (r.op == "revise" && agent.revision_target(r).is_none()) { return .None }
     if r.op == "search" && (r.text.len() > 256 || r.text.trim().is_empty()) { return .None }
     if r.op == "plan" {
         let .Some(tasks) = agent.parse_tasks(r.text) else { return .None }

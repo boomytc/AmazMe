@@ -1,0 +1,17 @@
+namespace agentdb
+
+// Never reconstruct the replacement from a preview or place it in the
+// public call. Re-read the accepted immutable request on both dispatches.
+priv fn revision_body(mut db: bsqlite.Database, s: agentcore.State) -> str
+    needs { std.sys.Fs } fails { bsqlite.Error }
+{
+    if s.view.readonly || s.view.review || s.calls.len() != 1 || s.cursor != 0 ||
+        s.calls[0].name != "revise" || s.calls[0].id != "revise" ||
+        s.undo != 0 || s.transfer.is_some() || (s.next != "prepare" && s.next != "tool") { fail .Corrupt }
+    let rows = db.query_params("SELECT args FROM commands WHERE sid=? AND id=?", [text(s.view.id), text(s.view.run)])?
+    let req = decode<agent.Request>(cell(rows, 0, 0)?)?
+    let .Some(target) = agent.revision_target(req) else { fail .Corrupt }
+    if req.session != s.view.id || req.id != s.view.run || req.branch != s.view.branch ||
+        s.calls[0].arguments != std.json.encode(target) { fail .Corrupt }
+    req.text.clone()
+}

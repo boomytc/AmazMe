@@ -124,6 +124,7 @@ pub struct Reply {
 
 @derive(std.Json, Eq)
 pub struct Work {
+    pub revision: Option<str> = .None
     pub checkout: Option<Checkout> = .None
     pub isolation: str = ""
     pub restore: Option<Restore> = .None

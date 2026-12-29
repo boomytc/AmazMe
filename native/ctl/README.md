@@ -216,6 +216,41 @@ amazme_agent changes source
 
 可在仓库根目录运行 `/usr/bin/python3 -B native/qa/author_test.py native/build`。测试使用临时仓库、独立实例和本机构建产物，不请求模型，覆盖双作者并发、审批后版本变化、单文件成果和撤销，以及服务在已落盘未收回执时被强制终止。
 
+## 手动修改单个文件
+
+在空闲、可写的普通会话中，先读取准备修改的原文件。下例假定项目里已存在 `docs/note.md`，当前会话分支为 `main`。
+
+```sh
+amazme_agent request '{"op":"inspect","session":"demo","call":"read","text":"{\"path\":\"docs/note.md\",\"offset\":1,\"limit\":500}"}'
+```
+
+确认读取成功且 `more` 为 `false`，核对完整正文。把响应 `run` 中的 64 位小写 SHA-256 赋给 `OLD_SHA256`。若内容需要分多页读取，先按行拼接所有页，逐页核对版本不变。不要把页面片段直接当作整份文件。
+
+```sh
+amazme_agent revise demo docs/note.md "$OLD_SHA256" - --branch main --id update-note < revised-note.md
+amazme_agent watch demo
+# 核对 view.pending.preview 后，使用本次 view.pending.seal 批准。拒绝时把 approve 改为 deny。
+amazme_agent approve demo update-note revise --seal "$SEAL"
+amazme_agent watch demo
+amazme_agent changes demo
+```
+
+`revise` 接受完整替换正文或标准输入 `-`。原文和新版各限 16 KiB，允许空正文、制表符和换行，保留 CRLF 和末尾换行。空输入会把已有文件改为零字节，仍须批准。路径必须是项目内不超过 512 字节的相对路径。拒绝新增、删除、同内容替换、敏感路径、非文本、符号链接和多重硬链接。
+
+原始请求中的 `title` 放路径，`expected` 放原文的完整 SHA-256，`branch` 必填，`text` 放新版正文。服务会在准备预览及发布前再次检查项目、文件身份和原有版本。修改失败时重新读取并用新命令号申请。若仅丢失回执，用相同命令号和完全相同的参数重试。遇到 `unknown` 请先人工核查。手动修改及其审批、拒绝、撤销、重做均不发起模型请求。原始命令和确认后的版本快照保存在本地私有实例内。
+
+在临时目录编译禁用凭据的测试工具后可运行离线验收。
+
+```sh
+(
+  set -eu
+  lab=$(mktemp -d /tmp/amazme-revise-test.XXXXXXXX)
+  trap 'rm -rf "$lab"' EXIT
+  /usr/bin/python3 -B native/qa/pause_test.py build "$lab/bin"
+  /usr/bin/python3 -B native/qa/revise_test.py "$lab/bin"
+)
+```
+
 ## 查看和撤销文件改动
 
 ```sh
@@ -225,7 +260,7 @@ amazme_agent undo demo CHANGE --branch main --id undo1
 amazme_agent watch demo
 ```
 
-`changes` 列出本会话各分支已确认的文件改动，每页最多 32 条，按最新在前排列，翻页参数与 `show` 相同。用 `changes[].id` 替换上例的 `CHANGE`。`preview` 展示历史改动的原版与新版，省略的大段内容会明确标出。每次改动的完整文件快照保存在本机实例数据库内，可能包含敏感内容。只有成功的 `write`、`edit` 和 `undo` 会生成记录。Shell 命令、外部程序、启用快照之前的改动都不在此列。
+`changes` 列出本会话各分支已确认的文件改动，每页最多 32 条，按最新在前排列，翻页参数与 `show` 相同。用 `changes[].id` 替换上例的 `CHANGE`。`preview` 展示历史改动的原版与新版，省略的大段内容会明确标出。每次改动的完整文件快照保存在本机实例数据库内，可能包含敏感内容。只有成功的 `write`、`edit`、`integrate`、`revise` 和 `undo` 会生成记录。Shell 命令、外部程序、启用快照之前的改动都不在此列。
 
 `undo` 只会提出恢复请求。请核对 `watch` 返回的反向预览，确认当前版本、目标和恢复后的版本，再从该回复抄取本次的运行、调用与审批标识。
 

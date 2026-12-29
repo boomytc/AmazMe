@@ -66,6 +66,7 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
                 continue
             }
         }
+        let revision: Option<str> = if s.revision { .Some(revision_body(mut db, s)?) } else { .None }
         let claim = agentcore.claim(mut s, move messages, now, mut out)
         persist(mut db, before, s, "claim", out)?
         if claim.is_none() && s.view.readonly {
@@ -76,6 +77,7 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
         }
         if claim is .Some(w) {
             w.restore = move target
+            w.revision = move revision
             let _ = db.exec_params("""
                 INSERT INTO attempts(sid,attempt,run,branch,kind,writing,resource,folder,phase,reserved,started)
                 VALUES(?,?,?,?,?,?,?,?,'running',?,?)

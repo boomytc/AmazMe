@@ -31,6 +31,7 @@ pub struct State {
     pub waiting: Vec<Slot> = []
     pub unbilled_children: Vec<str> = []
     pub undo: u64 = 0
+    pub revision: bool = false
     pub graph: agent.Graph = agent.Graph {}
     pub reports: Vec<str> = []
 }
@@ -57,7 +58,7 @@ pub fn access(name: str) -> str {
 
 pub fn writing(s: State) -> bool {
     s.next == "tool" && s.cursor < s.calls.len() &&
-        (s.undo != 0 || s.transfer.is_some() || access(s.calls[s.cursor].name) == "write")
+        (manual(s) || access(s.calls[s.cursor].name) == "write")
 }
 
 pub fn in_flight(s: State) -> bool {
@@ -109,7 +110,7 @@ priv fn end(mut s: State, mut out: Vec<agent.Message>, phase: str, detail: str) 
     if !s.view.preview.is_empty() {
         emit(mut s, mut out, agent.Message { role: "interrupted", text: s.view.preview.clone() })
     }
-    while s.undo == 0 && s.transfer.is_none() && s.cursor < s.calls.len() {
+    while !manual(s) && s.cursor < s.calls.len() {
         report_tool(mut s, mut out, "Tool interrupted or cancelled. No result was confirmed.")
     }
     release_inputs(mut s)
@@ -211,6 +212,7 @@ priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
     s.graph = agent.Graph {}
     s.reports.clear()
     s.undo = 0
+    s.revision = false
     s.transfer = .None
     s.view.context_note = ""
     s.view.context_bytes = 0
@@ -288,7 +290,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     if !agent.matches_branch(req, s.view.branch) { return "conflict" }
     if !s.view.pause_id.is_empty() && req.op != "resume" && req.op != "stop" { return "conflict" }
     let busy = agent.active(s.view) || s.view.phase == "unknown"
-    if (s.undo != 0 || s.transfer.is_some() || !s.graph.run.is_empty()) &&
+    if (manual(s) || !s.graph.run.is_empty()) &&
         (req.op == "retry" || req.op == "steer" || req.op == "followup") { return "conflict" }
     match req.op {
         "pause" | "resume" => {
@@ -313,6 +315,10 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             if busy || s.author.is_some() || s.view.readonly { return "conflict" }
             let .Some(bound) = transfer else { return "denied" }
             if !start_transfer(mut s, req, bound) { return "invalid" }
+        }
+        "revise" => {
+            if busy { return "conflict" }
+            if !start_revision(mut s, req) { return "invalid" }
         }
         "undo" => {
             if busy { return "conflict" }
@@ -365,6 +371,8 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             if s.view.phase != "approval" || !targets(s, req) { return "conflict" }
             if req.op == "approve" {
                 queue(mut s, "tool")
+            } else if s.revision {
+                end(mut s, mut out, "stopped", "已拒绝手动修改，文件保持原状。")
             } else if s.transfer.is_some() {
                 end(mut s, mut out, "stopped", "已拒绝此次工作树操作。")
             } else if s.undo != 0 {
@@ -377,7 +385,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         "resolve" => {
             if s.view.phase != "unknown" || !targets(s, req) { return "conflict" }
             if req.text.trim().is_empty() { return "invalid" }
-            if s.undo == 0 && s.transfer.is_none() {
+            if !manual(s) {
                 report_tool(mut s, mut out, "User manually reconciled interrupted operation: ${req.text}")
             }
             end(mut s, mut out, "stopped", "已记录核查结果，未重试操作。")
@@ -391,6 +399,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             s.view.branch = req.branch.clone()
             s.graph = agent.Graph {}
             s.undo = 0
+            s.revision = false
             s.transfer = .None
             s.objective = ""
             s.task_start = 0

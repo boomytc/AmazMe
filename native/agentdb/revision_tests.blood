@@ -1,0 +1,142 @@
+namespace agentdb
+
+priv fn revision_command() -> agent.Request {
+    agent.Request {
+        op: "revise", session: "s", branch: "main", id: "r", title: "report.md"
+        text: "private\r\n", expected: digest("old\n")
+    }
+}
+
+priv fn revision_plan() -> agent.Result {
+    let data = change_snapshot("old\n", "private\r\n")
+    agent.Result {
+        preview: agent.revision_preview("main", data, digest(data.after)), seal: "raw",
+        snapshot: .Some(move data)
+    }
+}
+
+priv fn accept_revision(mut d: Store, w: agent.Work, id: str) -> agent.Request
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let preview = revision_plan()
+    if !complete(mut d, w, preview, 5)? { fail .Corrupt }
+    let req = agent.Request {
+        session: "s", op: "approve", id: id.clone(), expected: "r", call: "revise", seal: agent.approval_seal(w, preview)
+    }
+    if request(mut d, req, 6)?.status != "ok" { fail .Corrupt }
+    move req
+}
+
+test "a local revision restores its exact private body after reopen and binds the approval attempt" {
+    provide { std.sys.MemFs } {
+        let first = agent.Reply {}
+        let grant = agent.Request {}
+        let req = revision_command()
+        {
+            let d = open("/revise.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            first = request(mut d, req, 2)?
+            assert first.status == "ok" && !std.json.encode(first).contains("private")
+            let prep = take(mut d, "prepare")?
+            assert prep.revision == .Some(req.text.clone()) && prep.messages.is_empty()
+            assert prep.call is .Some(c) && c.name == "revise" && !c.arguments.contains("private")
+            grant = accept_revision(mut d, prep, "approval")?
+            assert claim(mut d, 2_000_000)? is .Some(again) && again.kind == "prepare" && again.attempt != prep.attempt
+            // An interrupted second preview may only rerun that read-only preview.
+        }
+        let d = open("/revise.db", 2_100_000)?
+        defer close(move d)
+        let second = take(mut d, "prepare")?
+        assert second.revision == .Some(req.text.clone())
+        let receipt = revision_plan()
+        assert complete(mut d, second, receipt, 12)?
+        assert request(mut d, grant, 13)?.status == "ok" && claim(mut d, 14)?.is_none()
+        grant.id = "stale"
+        assert request(mut d, grant, 15)?.status == "conflict"
+        grant.id = "fresh"
+        grant.seal = agent.approval_seal(second, receipt)
+        assert request(mut d, grant, 16)?.status == "ok"
+        let worker = take(mut d, "tool")?
+        let data = change_snapshot("old\n", req.text)
+        assert worker.revision == .Some(req.text.clone()) && worker.restore.is_none()
+        assert complete(mut d, worker, publication(data), 17)?
+        assert !complete(mut d, worker, publication(data), 18)? && claim(mut d, 19)?.is_none()
+        assert request(mut d, req, 20)? == first
+        let history = request(mut d, agent.Request { session: "s", op: "show" }, 21)?
+        assert history.messages.is_empty() && history.view is .Some(v) && v.phase == "done" && v.turn == 0
+        let files = changes(mut d)?
+        assert files.changes.len() == 1 && files.changes[0].tool == "revise"
+        assert request(mut d, agent.Request { session: "s", op: "artifacts" }, 22)?.changes == files.changes
+    }
+}
+
+test "a bad preimage cannot mint an approval and an ambiguous revision fences later writers" {
+    provide { std.sys.MemFs } {
+        let d = open("/revise-bad.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let req = revision_command()
+        let _ = request(mut d, req, 2)?
+        let prep = take(mut d, "prepare")?
+        let bad = revision_plan()
+        bad.snapshot = .Some(change_snapshot("unreviewed", req.text))
+        assert complete(mut d, prep, bad, 4)?
+        assert show_one(mut d, "s")?.phase == "failed" && claim(mut d, 5)?.is_none()
+        let retry = agent.Request { op: "retry", session: "s", id: "retry", expected: "r" }
+        assert request(mut d, retry, 6)?.status == "conflict"
+        start_session(mut d, "other")?
+        let hold = req.clone()
+        hold.session = "other"
+        let _ = request(mut d, hold, 7)?
+        let read = take(mut d, "prepare")?
+        let result = revision_plan()
+        assert complete(mut d, read, result, 8)?
+        let grant = agent.Request {
+            session: "other", op: "approve", id: "permit", expected: "r", call: "revise", seal: agent.approval_seal(read, result)
+        }
+        assert request(mut d, grant, 9)?.status == "ok"
+        let write = take(mut d, "tool")?
+        assert complete(mut d, write, publication(change_snapshot("old\n", "wrong")), 10)?
+        assert show_one(mut d, "other")?.phase == "unknown"
+        let next = req.clone()
+        next.id = "second"
+        assert request(mut d, next, 11)?.status == "ok"
+        let review = take(mut d, "prepare")?
+        assert complete(mut d, review, result, 12)?
+        let approve = grant.clone()
+        approve.session = "s"
+        approve.expected = "second"
+        approve.seal = agent.approval_seal(review, result)
+        assert request(mut d, approve, 13)?.status == "ok" && claim(mut d, 14)?.is_none()
+        let resolve = grant.clone()
+        resolve.op = "resolve"
+        resolve.text = "checked"
+        resolve.id = "manual"
+        assert request(mut d, resolve, 15)?.status == "ok" && take(mut d, "tool")?.session == "s"
+    }
+}
+
+test "revise is unavailable to the model, read-only members and busy or mismatched branches" {
+    provide { std.sys.MemFs } {
+        let d = open("/revise-scope.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let req = revision_command()
+        req.branch = "other"
+        assert request(mut d, req, 2)?.status == "conflict"
+        req.branch = ""
+        assert request(mut d, req, 3)?.status == "invalid"
+        req.branch = "main"
+        let _ = send(mut d, "s", "run", "test")?
+        assert request(mut d, req, 4)?.status == "conflict" && agentcore.access("revise") == "unsupported"
+        let model = take(mut d, "model")?
+        assert complete(mut d, model, tool_request("revise", "revise"), 5)?
+        let next = take(mut d, "model")?
+        assert next.revision.is_none() && next.messages[2].text.contains("unavailable")
+        assert complete(mut d, next, agent.Result { calls: [assignment("delegate")], usage_known: true }, 6)?
+        let member = take(mut d, "model")?
+        req.session = member.session.clone()
+        assert member.readonly && request(mut d, req, 7)?.status == "denied"
+        assert changes(mut d)?.changes.is_empty()
+    }
+}

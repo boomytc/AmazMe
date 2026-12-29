@@ -138,10 +138,15 @@ pub fn invoke(w: agent.Work) -> agent.Result needs { std.os.Libc, std.sys.Random
     if w.kind == "inspect" && c.name != "list" && c.name != "read" && c.name != "find" && c.name != "grep" {
         return problem("该工具不属于只读浏览。")
     }
-    let args = std.json.decode<Args>(c.arguments) catch { std.json.Bad { .. } => return problem("Invalid tool arguments.") }
+    let args = if c.name == "revise" {
+        let .Some(target) = agent.proposed_revision(w) else { return problem("无效的手动文件修改请求。") }
+        Args { path: target.path.clone() }
+    } else {
+        std.json.decode<Args>(c.arguments) catch { std.json.Bad { .. } => return problem("Invalid tool arguments.") }
+    }
     let result = try {
         match c.name {
-            "read" | "write" | "edit" | "undo" => file_tool(w, c, args)?
+            "read" | "write" | "edit" | "undo" | "revise" => file_tool(w, c, args)?
             "list" | "find" | "grep" => search(w, c, args)?
             _ => return problem("Unknown project tool.")
         }

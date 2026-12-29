@@ -16,23 +16,8 @@ priv fn start_transfer(mut s: State, req: agent.Request, c: agent.Checkout) -> b
             c.root.is_empty() || c.base.is_empty() || !req.title.is_empty() { return false }
         std.json.encode(agent.Integration { path: req.text.clone(), author: c.author.clone(), base: c.base.clone() })
     }
-    s.transfer = .Some(c.clone())
-    s.undo = 0
-    s.graph = agent.Graph {}
-    s.calls = [agent.Call { id: req.op.clone(), name: req.op.clone(), arguments: move args }]
-    s.cursor = 0
-    s.view.run = req.id.clone()
-    s.view.context_note = ""
-    s.view.context_bytes = 0
-    s.view.turn = 0
-    s.view.rounds = 0
-    s.view.budget = 0
-    s.view.reserved = 0
-    s.view.used = 0
-    s.view.rejections = 0
-    s.view.children.clear()
-    invalidate(mut s)
-    queue(mut s, "prepare")
+    start_manual(mut s, req, agent.Call { id: req.op.clone(), name: req.op.clone(), arguments: move args },
+        0, .Some(c.clone()))
     true
 }
 

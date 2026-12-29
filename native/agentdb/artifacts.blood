@@ -13,7 +13,7 @@ priv fn artifact_key(path: str) -> str {
 
 priv fn register_change(mut db: bsqlite.Database, c: agent.Change)
     needs { std.sys.Fs } fails { bsqlite.Error } {
-    if c.tool != "write" && c.tool != "edit" && c.tool != "undo" && c.tool != "integrate" { fail .Corrupt }
+    if c.tool != "write" && c.tool != "edit" && c.tool != "undo" && c.tool != "integrate" && c.tool != "revise" { fail .Corrupt }
     let key = artifact_key(c.path)
     let _ = db.exec_params("UPDATE artifacts SET head=0 WHERE sid=? AND branch=? AND target=? AND head=1",
         [text(c.session),text(c.branch),text(key)])?

@@ -13,25 +13,9 @@ priv fn start_undo(mut s: State, req: agent.Request, source: agent.Change) -> bo
     if source.id == 0 || source.id != req.change || source.session != s.view.id || source.created ||
         source.branch != s.view.branch || source.path.is_empty() || source.previous == "new" { return false }
     let target = UndoTarget { path: source.path.clone(), change: source.id }
-    s.calls = [agent.Call {
+    start_manual(mut s, req, agent.Call {
         id: "undo-${source.id}", name: "undo", arguments: std.json.encode(target)
-    }]
-    s.transfer = .None
-    s.undo = source.id
-    s.graph = agent.Graph {}
-    s.cursor = 0
-    s.view.run = req.id.clone()
-    s.view.context_note = ""
-    s.view.context_bytes = 0
-    s.view.turn = 0
-    s.view.rounds = 0
-    s.view.budget = 0
-    s.view.reserved = 0
-    s.view.used = 0
-    s.view.rejections = 0
-    s.view.children.clear()
-    invalidate(mut s)
-    queue(mut s, "prepare")
+    }, source.id)
     true
 }
 
