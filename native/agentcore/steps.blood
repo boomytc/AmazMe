@@ -80,5 +80,5 @@ priv fn update_steps(mut s: State) -> str {
     }
     s.view.steps = move steps
     s.view.steps_run = s.view.run.clone()
-    "Plan recorded. This report grants no permission and is not evidence of completed work."
+    agent.STEPS_RECORDED
 }

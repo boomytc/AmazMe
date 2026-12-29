@@ -136,9 +136,31 @@ priv fn rebuild_feed(mut s: State, width: f32) {
     let chat = s.conversation
     let available = content_width(width)
     let used = Vec.filled(chat.messages.len(), false)
+    let rows = progress_size(s)
+    let run = if rows > 0 && chat.view is .Some(c) { c.run.clone() } else { "" }
+    let tasks = rows > 0 && chat.view is .Some(c) && current_graph(c)
+    let insert_at = chat.messages.len()
+    if rows > 0 {
+        for i in 0..chat.messages.len() {
+            let m = chat.messages[i]
+            if m.run != run { continue }
+            if insert_at == chat.messages.len() { insert_at = if !tasks && m.role == "user" { i + 1 } else { i } }
+            if tasks { break }
+            for p in m.calls {
+                if p.name == "update_plan" && paired_result(chat.messages.view_of(), i, p.id) is .Some(j) &&
+                    chat.messages[j].text == agent.STEPS_RECORDED { insert_at = i }
+            }
+        }
+    }
     for i in 0..chat.messages.len() {
+        if i == insert_at { progress_segment(mut feed, rows, run) }
         if used[i] { continue }
         let m = chat.messages[i]
+        // The generated plan and its dispatch repeat the same names. The
+        // checklist opens the complete task and the corresponding child session.
+        if tasks && m.run == run && ((m.role == "user" && m.text.starts_with("只读任务计划\n[")) ||
+            m.role == "dispatch" || (m.role == "tool" && m.call_id.starts_with("task-"))) { continue }
+        let prior = feed.rows.len()
         if m.role == "tool" {
             standalone_result(mut feed, chat, m, available)
         } else {
@@ -152,12 +174,27 @@ priv fn rebuild_feed(mut s: State, width: f32) {
                 else { plain_rows(mut feed, m.text, available, if user { "request" } else { "body" }) }
                 gap(mut feed, 8.0)
             }
+            let current = !reading_history(s) && !m.run.is_empty() && m.role == "assistant" &&
+                chat.view is .Some(c) && c.run == m.run && agent.active(c)
+            let waiting = false
             for p in m.calls {
+                let receipt = paired_result(chat.messages.view_of(), i, p.id)
+                if current && receipt.is_none() {
+                    if waiting { continue }
+                    waiting = true
+                    if p.name == "update_plan" { continue }
+                }
+                if rows > 0 && !tasks && m.run == run && p.name == "update_plan" &&
+                    receipt is .Some(j) && chat.messages[j].text == agent.STEPS_RECORDED {
+                    used[j] = true
+                    continue
+                }
                 tool_call(mut feed, chat, i, p, available, mut used)
             }
         }
-        gap(mut feed, 4.0)
+        if feed.rows.len() > prior { gap(mut feed, 4.0) }
     }
+    if rows > 0 && insert_at == chat.messages.len() { progress_segment(mut feed, rows, run) }
     if !reading_history(s) && chat.view is .Some(c) {
         if c.phase == "done" && c.turn == 0 && !c.detail.is_empty() {
             plain_rows(mut feed, c.detail, available, "body")
@@ -293,7 +330,11 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
     let at = list.shown()
     let fork = !blocked(s) && !agent.active(c) && !c.archived && !c.readonly && c.phase != "unknown"
     v.list("dialogue", ui.Box { h: .Fill }, at) { mut v =>
-        for i in at.first..at.end { render_row(mut v, t, feed.rows[i], i, state.expanded, fork, offset) }
+        for i in at.first..at.end {
+            let row = feed.rows[i]
+            if row.kind == "steps" { progress_block(s, mut v, t, row, i) }
+            else { render_row(mut v, t, row, i, state.expanded, fork, offset) }
+        }
     }
     v.on_input { move ev =>
         match ev.kind {

@@ -43,12 +43,14 @@ from service_test import Lab, until
 class PauseLab(Lab):
     """An isolated session s / run r with two reads and a write proposal."""
 
+    fixture = "pause"
+
     def start(self):
         if self.proc is None:
-            if not (self.source / ".offline-pause").is_file():
-                raise ValueError("Expected the fixture built by pause_test.py build")
+            if not (self.source / (".offline-" + self.fixture)).is_file():
+                raise ValueError("Expected a private offline fixture")
             (self.home / ".amazme-native-v1").touch(mode=0o600, exist_ok=False)
-            subprocess.run([self.source / "pauseseed", self.home, self.folder], check=True, cwd=self.root,
+            subprocess.run([self.source / (self.fixture + "seed"), self.home, self.folder], check=True, cwd=self.root,
                            env=self.env, timeout=10)
             exe = self.bin / "executor"
             exe.rename(self.bin / "executor-real")

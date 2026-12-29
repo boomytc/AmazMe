@@ -1,0 +1,113 @@
+namespace desktop
+
+priv fn progress_call(id: str, name: str) -> agent.Call {
+    agent.Call { id: id.clone(), name: name.clone(), arguments: "{}" }
+}
+
+priv fn step_history() -> Vec<agent.Message> {
+    [agent.Message { role: "user", run: "r", seq: 2, text: "准备项目说明" },
+        agent.Message { role: "assistant", run: "r", seq: 3, calls: [
+            progress_call("a", "update_plan"), progress_call("b", "read"),
+            progress_call("c", "update_plan"), progress_call("d", "write")
+        ] },
+        agent.Message { role: "tool", run: "r", seq: 4, call_id: "a", text: agent.STEPS_RECORDED }]
+}
+
+priv fn progress_index(feed: Transcript) -> u64 {
+    let index = feed.rows.len()
+    for i in 0..feed.rows.len() {
+        if feed.rows[i].kind == "steps" { assert index == feed.rows.len(); index = i }
+    }
+    index
+}
+
+priv fn displayed_tools(s: State) -> Vec<str> {
+    let keys: Vec<str> = []
+    for row in s.conversation.feed.rows { if row.kind == "tool" { keys.push(row.key.clone()) } }
+    move keys
+}
+
+test "the latest progress replaces recorded calls, pending work never appears as an executed tool" {
+    let steps: Vec<agent.Step> = [agent.Step { title: "确定范围", status: "completed" },
+        agent.Step { title: "检查", status: "in_progress" }, agent.Step { title: "核对", status: "pending" }]
+    let c = agent.Session { id: "s", folder: "/demo", seq: 6, run: "r", phase: "executing", steps_run: "r", steps: steps.clone() }
+    let s = seeded_chat(c.clone())
+    let msgs = step_history()
+    install_chat(mut s, agent.Reply { view: .Some(c.clone()), messages: msgs.clone() })
+    assert progress_size(s) == 3 && progress_index(s.conversation.feed) < s.conversation.feed.rows.len()
+    assert displayed_tools(s) == ["call:3:b"] && s.conversation.messages == msgs
+    assert report_row(c, steps[0]).muted && report_row(c, steps[0]).glyph == .CheckCircle
+    assert !report_row(c, steps[1]).muted && report_row(c, steps[1]).glyph == .Busy
+    assert report_row(c, steps[2]).glyph == .Circle
+    let next = agent.Session { phase: "paused", seq: 7, ..c.clone() }
+    assert report_row(next, steps[1]).glyph == .Pause
+    for phase in ["stopped", "done", "failed", "interrupted"] {
+        let frozen = agent.Session { phase: phase.clone(), ..c.clone() }
+        let row = report_row(frozen, steps[1])
+        assert row.glyph == .Circle && row.status == "未报告完成"
+    }
+    msgs.push(agent.Message { role: "tool", run: "r", seq: 5, call_id: "b", text: "file" })
+    msgs.push(agent.Message { role: "tool", run: "r", seq: 6, call_id: "c", text: "Plan unchanged." })
+    install_chat(mut s, agent.Reply { view: .Some(move next), messages: msgs.clone() })
+    assert displayed_tools(s) == ["call:3:b", "call:3:c", "call:3:d"]
+    msgs[4].text = agent.STEPS_RECORDED
+    install_chat(mut s, agent.Reply { view: .Some(agent.Session { phase: "done", seq: 8, ..c.clone() }), messages: msgs.clone() })
+    assert displayed_tools(s) == ["call:3:b", "call:3:d"]
+    install_chat(mut s, agent.Reply { view: .Some(agent.Session { run: "other", seq: 9, ..c.clone() }), messages: msgs.clone() })
+    assert progress_size(s) == 0 && displayed_tools(s).len() == 4
+}
+
+test "the checklist replaces graph boilerplate, uses a narrow fixed row and opens only the live task" {
+    let c = agent.Session { id: "s", folder: "/demo", phase: "waiting", seq: 6, run: "run", plan: "run" }
+    let s = seeded_chat(c.clone())
+    let rows: Vec<agent.Message> = [agent.Message { role: "user", run: "run", seq: 2, text: "只读任务计划\n[a] 检查" },
+        agent.Message { role: "dispatch", run: "run", seq: 3, calls: [progress_call("task-a", "delegate")] }]
+    install_chat(mut s, agent.Reply { view: .Some(c.clone()), messages: rows.clone() })
+    act(mut s, .Typed { value: "未发送" })
+    let .Some(req) = graph_query(s, 1) else { assert false; return }
+    let board = agent.Graph { phase: "waiting", run: "run", branch: "main", nodes: [
+        agent.Node { title: "核对输入", phase: "done", key: "a" },
+        agent.Node { title: "整理数据", phase: "executing", key: "b" },
+        agent.Node { title: "合并结果", phase: "pending", key: "c", depends: ["b"] }
+    ] }
+    let response = agent.Reply { status: "ok", seq: c.seq, graph: .Some(board.clone()) }
+    let rev = s.revision
+    chat_received(mut s, req, rev, response.clone(), 10)
+    assert progress_size(s) == 3 && graph_query(s, 11).is_none() && graph_query(s, 600_000_000).is_some()
+    assert progress_index(s.conversation.feed) == 0 && s.conversation.feed.rows.len() == 2 && displayed_tools(s).is_empty()
+    for width in [600.0f32, 824.0f32, 1180.0f32] {
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let body = ui.key("root").child("body")
+        let group = body.child("dialogue").child("row:0")
+        let outline = box(scene, group)
+        let input = box(scene, body.child("composer"))
+        assert aligned(outline.w, input.w) && aligned(outline.x, input.x) && outline.h == 95.0
+        for i in 0..3u64 {
+            let id = group.child("step:$i")
+            let rect = box(scene, id)
+            let icon = box(scene, id.child("mark"))
+            let title = box(scene, id.child("title"))
+            assert rect.h == STEP_HEIGHT && rect.y == outline.y + STEP_MARGIN + i.to_f32() * STEP_HEIGHT
+            assert aligned(icon.y + icon.h/2.0, title.y + title.h/2.0)
+            assert aligned(icon.x, outline.x + MESSAGE_INSET)
+        }
+        act(mut s, chat(.OpenTask { key: "c", run: "old" }))
+        assert !showing_graph(s)
+        click(mut scene, mut s, group.child("step:2"))
+        assert showing_graph(s) && s.conversation.board.selected == "c"
+        assert s.note.doc.text() == "未发送" && s.conversation.plan.is_none()
+        act(mut s, chat(.Panel { name: "graph" }))
+    }
+    let final = agent.Session { phase: "done", seq: 8, ..c.clone() }
+    install_chat(mut s, agent.Reply { view: .Some(move final), messages: rows.clone() })
+    let done = agent.Graph { phase: "done", ..move board }
+    graph_received(mut s, req, rev, agent.Reply { seq: 8, graph: .Some(move done), status: "ok" }, 18)
+    assert graph_query(s, 9_000_000_000).is_none()
+    install_chat(mut s, agent.Reply { view: .Some(agent.Session { run: "another", seq: 10, ..c.clone() }), messages: rows.clone() })
+    graph_received(mut s, req, rev, response.clone(), 20)
+    assert progress_size(s) == 0 && graph_query(s, 9_000_000_001).is_none()
+}

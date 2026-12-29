@@ -21,6 +21,7 @@ priv fn tool_field(call: agent.Call, name: str) -> str {
 priv fn tool_heading(call: agent.Call) -> (icons.Symbol, str) {
     let (glyph, verb, field): (icons.Symbol, str, str) = match call.name {
         "read" => (.FileText, "读取", "path")
+        "update_plan" => (.ListCheck, "更新步骤", "")
         "list" => (.FolderOpen, "列出目录", "path")
         "write" => (.File, "写入", "path")
         "edit" => (.Edit, "编辑", "path")

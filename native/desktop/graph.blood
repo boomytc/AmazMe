@@ -3,6 +3,7 @@ namespace desktop
 priv struct Board {
     graph: Option<agent.Graph> = .None
     due: u64 = 0
+    observed: u64 = 0
     error: str = ""
     selected: str = ""
     parallel: u64 = 2
@@ -10,25 +11,39 @@ priv struct Board {
 
 priv fn showing_graph(s: State) -> bool { s.book.chat && s.conversation.panel == "graph" }
 
+priv fn tracking_graph(s: State, c: agent.Session) -> bool {
+    if !s.book.chat || s.book.session != c.id || c.plan.is_empty() || s.conversation.stale { return false }
+    showing_graph(s) || (current_graph(c) && s.conversation.panel.is_empty() && !reading_history(s) &&
+        !inspecting(s) && !finding_text(s) && s.buffer.is_none())
+}
+
 priv fn graph_query(s: State, now: u64) -> Option<agent.Request> {
-    if !showing_graph(s) || s.conversation.board.due > now { return .None }
     let .Some(c) = s.conversation.view else { return .None }
-    if c.id != s.book.session || c.plan.is_empty() || s.conversation.stale { return .None }
+    let board = s.conversation.board
+    if !tracking_graph(s, c) || board.due > now { return .None }
+    if board.due != 0 && board.error.is_empty() && board.observed == c.seq &&
+        board.graph is .Some(g) && g.run == c.plan && g.phase != "waiting" { return .None }
     .Some(agent.Request { op: "graph", session: c.id.clone(), expected: c.plan.clone() })
 }
 
 priv fn graph_received(mut s: State, req: agent.Request, revision: u64, move r: agent.Reply, now: u64) {
     let .Some(c) = s.conversation.view else { return }
-    if !showing_graph(s) || revision != s.revision || req.session != s.book.session || req.expected != c.plan { return }
+    if !tracking_graph(s, c) || revision != s.revision || req.session != s.book.session || req.expected != c.plan { return }
+    let width = s.conversation.viewport
+    let before = progress_size(s)
     s.conversation.board.due = now + 2_500_000_000
     if r.status != "ok" || !(r.graph is .Some(g) && g.run == req.expected) {
         s.conversation.board.error = problem(r)
+        if before > 0 { rebuild_feed(mut s, width) }
         return
     }
     if r.graph is .Some(g) && g.phase == "waiting" { s.conversation.board.due = now + 550_000_000 }
+    s.conversation.board.observed = r.seq
     s.conversation.board.error = ""
     s.conversation.board.graph = move r.graph
     if r.seq > c.seq { s.due_view = 0 }
+    // Heights do not change when a node changes phase. The row reads the latest board at draw time.
+    if before != progress_size(s) { rebuild_feed(mut s, width) }
 }
 
 priv const PLAN_EXAMPLE: str = """
@@ -155,7 +170,9 @@ priv fn graph_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
             for n in g.nodes { if n.phase == "done" { passed += 1 } }
             let reserved = if g.reserved > 0 { "    ·    预留 ${token_number(g.reserved)}" } else { "" }
             body_text(mut v, "progress", "通过 $passed / ${g.nodes.len()}    ·    并发 ${g.parallel}    ·    已用 ${token_number(g.used)} / ${token_number(g.budget)} tokens$reserved", t)
-            for n in g.nodes { task_card(s, mut v, t, c, g, n) }
+            // A selection from a long checklist must open in view even on the smallest window.
+            for n in g.nodes { if n.key == board.selected { task_card(s, mut v, t, c, g, n) } }
+            for n in g.nodes { if n.key != board.selected { task_card(s, mut v, t, c, g, n) } }
         } else { body_text(mut v, "loading", "正在获取计划…", t) }
     }
 }

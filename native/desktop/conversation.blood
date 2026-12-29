@@ -21,6 +21,7 @@ priv enum ChatCmd {
     BranchName { value: str }, FocusSummary
     ChooseAnswer { at: u64, index: u64 }
     FillPlan, Parallel { n: u64 }, TaskInfo { key: str }
+    OpenTask { run: str, key: str }
     Events { step: str }, Detail { seq: u64 }
     Intent { name: str, at: u64 = 0 }
     Queue { run: str, steer: bool }
@@ -275,6 +276,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .FocusSummary => s.conversation.search_focused = false
         .Events { step } => trail_page(mut s, step)
         .Detail { seq } => s.conversation.trail.selected = if s.conversation.trail.selected == seq { 0 } else { seq }
+        .OpenTask { run, key } => open_task(mut s, run, key)
         .TaskInfo { key } => if showing_graph(s) {
             s.conversation.board.selected = if s.conversation.board.selected == key { "" } else { key.clone() }
         }

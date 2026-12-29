@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="990" viewBox="0 0 1080 990" color="#213047">
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1089" viewBox="0 0 1080 1089" color="#213047">
   <title>AmazMe</title>
-  <rect width="1080" height="990" fill="#f7f9fc"/>
+  <rect width="1080" height="1089" fill="#f7f9fc"/>
   <g font-family="system-ui, sans-serif" font-size="12" text-anchor="middle" fill="#4b5d76">
     <g transform="translate(60 36)">
       <g transform="translate(-19.2 -19.2) scale(1.6)">
@@ -541,6 +541,12 @@
         <path id="Bookmark" stroke-width="1.8" d="M6 5Q6 3 8 3H16Q18 3 18 5V21L12 17L6 21Z" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
       </g>
       <text y="39">Bookmark</text>
+    </g>
+    <g transform="translate(60 1026)">
+      <g transform="translate(-19.2 -19.2) scale(1.6)">
+        <path id="Busy" stroke-width="5.8" d="M7.45 7.5H7.55M16.45 7.5H16.55M7.45 16.5H7.55M16.45 16.5H16.55" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text y="39">Busy</text>
     </g>
   </g>
 </svg>

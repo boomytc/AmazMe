@@ -88,7 +88,7 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         return
     }
     if req.op == "handoff" { set_intent(mut s, "send", 0) }
-    s.conversation.panel = if req.op == "plan" || req.op == "cancel_task" { "graph" } else { "" }
+    s.conversation.panel = if req.op == "cancel_task" { "graph" } else { "" }
     if showing_graph(s) { s.conversation.board.due = 0 }
     s.conversation.reviewing = ""
     s.conversation.stale = true

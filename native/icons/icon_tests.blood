@@ -1,6 +1,6 @@
 namespace icons
 
-priv const ALL: [Symbol; 90] = [
+priv const ALL: [Symbol; 91] = [
     .Mark, .Folder, .FolderOpen, .FolderCode, .FolderCheck, .File, .Code, .Terminal, .Search, .SearchText,
     .Settings, .Sun, .Moon, .Sidebar, .Plus, .NewChat, .Chat, .Stack, .Check, .ChevronRight,
     .ChevronDown, .ChevronLeft, .ChevronUp, .ArrowUp, .ArrowDown, .Send, .Stop, .Pause, .Play, .Retry,
@@ -9,14 +9,14 @@ priv const ALL: [Symbol; 90] = [
     .More, .List, .Grid, .ListCheck, .Team, .User, .Target, .Graph, .Box, .Book,
     .Bolt, .Prompt, .Key, .Shield, .Info, .Help, .Alert, .Bell, .Trash, .Eye,
     .Filter, .Globe, .Download, .Square, .Circle, .FilledDot, .Expand, .Collapse, .Rewind, .Compass,
-    .Layers, .Keyboard, .CheckCircle, .AlertTriangle, .PlusCircle, .FileText, .FileDiff, .FolderPlus, .PlusSmall, .Bookmark
+    .Layers, .Keyboard, .CheckCircle, .AlertTriangle, .PlusCircle, .FileText, .FileDiff, .FolderPlus, .PlusSmall, .Bookmark, .Busy
 ]
 
 test "editable SVG and embedded icon sources have the same keys, widths and path data" {
     provide { std.sys.SystemFs } {
         let file = if std.sys.Fs.exists("icons/sheet.svg")? { "icons/sheet.svg" } else { "sheet.svg" }
         let sheet = std.sys.Fs.read_text(file)?
-        assert sheet.count("<path ") == 90
+        assert sheet.count("<path ") == ALL.len
         let seen = Set.new<str>()
         for key in ALL {
             let id = std.json.encode(key)

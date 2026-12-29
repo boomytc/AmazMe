@@ -30,7 +30,7 @@ pub fn valid(_key: str) -> bool { false }
 
 def build(dest, kinds=("pause",)):
     """Compile only a private fixture. No repository or normal build output writes."""
-    if not kinds or not set(kinds).issubset({"pause", "review"}):
+    if not kinds or not set(kinds).issubset({"pause", "review", "plan"}):
         raise ValueError("Unknown offline fixture")
     dest = Path(dest).resolve()
     if dest.exists():
@@ -101,15 +101,17 @@ def build(dest, kinds=("pause",)):
 def acceptance(clients):
     import history_search_test
     import pause_test
+    import plan_test
     import queue_test
     import review_test
 
     with tempfile.TemporaryDirectory(prefix="am-accept-", dir="/tmp") as tmp:
         fixture = Path(tmp).resolve() / "fixtures"
-        build(fixture, ("pause", "review"))
+        build(fixture, ("pause", "review", "plan"))
         pause_test.check(fixture)
         queue_test.check(fixture, clients)
         pause_test.window(fixture, clients)
+        plan_test.window(fixture, clients)
         history_search_test.check(fixture, clients, True)
         review_test.check(fixture, clients)
 

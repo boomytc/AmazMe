@@ -242,6 +242,7 @@ priv fn snapshot(mut s: State, file: str) -> u8
         if !s.book.session.is_empty() {
             let show = agent.Request { op: "show", session: s.book.session.clone() }
             chat_received(mut s, show, rev, client.ask(show), 0)
+            if graph_query(s, 0) is .Some(query) { chat_received(mut s, query, rev, client.ask(query), 0) }
         }
     } else {
         let list = am.Request { op: "list" }

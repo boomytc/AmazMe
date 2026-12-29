@@ -1,0 +1,120 @@
+namespace desktop
+
+priv const STEP_HEIGHT: f32 = 27.0
+priv const STEP_MARGIN: f32 = 7.0
+
+// A user-defined graph is authoritative for its own run. An assistant report
+// cannot advance a graph, verify a goal or authorize a tool.
+priv fn current_graph(c: agent.Session) -> bool { !c.run.is_empty() && c.plan == c.run }
+
+priv fn live_graph(c: agent.Session, g: agent.Graph) -> bool {
+    current_graph(c) && g.run == c.run && g.branch == c.branch && !g.nodes.is_empty()
+}
+
+priv fn progress_size(s: State) -> u64 {
+    let .Some(c) = s.conversation.view else { return 0 }
+    if reading_history(s) || c.id != s.book.session || c.branch != s.book.branch { return 0 }
+    if agent.has_steps(c) { return c.steps.len() }
+    let board = s.conversation.board
+    if board.error.is_empty() && board.graph is .Some(g) && live_graph(c, g) { return g.nodes.len() }
+    0
+}
+
+priv fn progress_segment(mut feed: Transcript, rows: u64, run: str) {
+    segment(mut feed, Segment { kind: "steps", key: run.clone(), height: 2.0 * STEP_MARGIN + rows.to_f32() * STEP_HEIGHT })
+    gap(mut feed, bloodlineui.SPACE_SM)
+}
+
+priv struct Progress {
+    title: str
+    status: str
+    glyph: icons.Symbol
+    muted: bool = false
+    warning: bool = false
+    task: str = ""
+}
+
+priv fn report_row(c: agent.Session, step: agent.Step) -> Progress {
+    let title = step.title.clone()
+    if step.status == "completed" { return Progress { title, status: "已完成", glyph: .CheckCircle, muted: true } }
+    if step.status != "in_progress" { return Progress { title, status: "待处理", glyph: .Circle } }
+    if agent.is_paused(c) || !c.pause_id.is_empty() {
+        return Progress { title, status: chat_phase(c), glyph: .Pause }
+    }
+    if !agent.active(c) { return Progress { title, status: "未报告完成", glyph: .Circle } }
+    if c.phase == "approval" || c.phase == "question" {
+        return Progress { title, status: chat_phase(c), glyph: if c.phase == "question" { .Help } else { .Shield }, warning: true }
+    }
+    Progress { title, status: "进行中", glyph: .Busy }
+}
+
+priv fn graph_row(n: agent.Node) -> Progress {
+    let glyph: icons.Symbol = match n.phase {
+        "done" => icons.Symbol.CheckCircle
+        "pending" => .Circle
+        "stopped" => .Stop
+        "paused" => .Pause
+        "queued" => if n.session.is_empty() { .Circle } else { .Clock }
+        "failed" | "blocked" | "limited" | "interrupted" | "unknown" => .AlertTriangle
+        _ => .Busy
+    }
+    Progress { title: visible_name(n.title), status: task_state(n), glyph, muted: n.phase == "done",
+        task: n.key.clone(), warning: glyph == .AlertTriangle }
+}
+
+priv fn progress_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Progress, run: str, index: u64) {
+    let key = "step:$index"
+    let job = !row.task.is_empty()
+    let ink = if row.warning { t.warning } else if row.glyph == .Busy { t.text } else { t.muted }
+    let style = v.style(ui.Style { radius: 6.0,
+        hover_bg: if job { .Some(bloodlineui.color(t.raised)) } else { .None },
+        focus_for: if job { v.scope_id().child(key) } else { ui.Id.none() }
+    })
+    let name = if job { "后台任务" } else { "助手报告" }
+    let description = "$name · ${row.status} · ${row.title}"
+    v.row(key, ui.Box { h: .Fixed { pt: STEP_HEIGHT }, align: .Center, gap: 10.0, style,
+        pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+        icons.icon(mut v, "mark", row.glyph, 18.0, ink)
+        line(mut v, "title", row.title, if row.muted { t.muted } else { t.text }, 14.0, false)
+        if job { v.decorative() }
+        else { v.describe(0, description) }
+    }
+    if job {
+        v.on_click(chat(.OpenTask { key: row.task.clone(), run: run.clone() }))
+        v.describe_label("查看任务 ${row.title}")
+        v.describe(0, row.status)
+        v.describe_click_label("查看任务详情")
+    }
+    hint_for(mut v, description, t, key)
+}
+
+priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64) {
+    let key = "row:$index"
+    let .Some(c) = s.conversation.view else { return }
+    if c.run != row.key || progress_size(s) == 0 { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
+    v.col(key, ui.Box { h: .Fixed { pt: row.height },
+        pad: ui.Insets.xy(8.0, STEP_MARGIN), style: v.style(ui.Style {
+            radius: 12.0, border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        }) }) { mut v =>
+        if agent.has_steps(c) {
+            for i in 0..c.steps.len() { progress_row(mut v, t, report_row(c, c.steps[i]), c.run, i) }
+        } else if s.conversation.board.graph is .Some(g) && live_graph(c, g) {
+            for i in 0..g.nodes.len() { progress_row(mut v, t, graph_row(g.nodes[i]), c.run, i) }
+        }
+    }
+    v.describe_live_polite()
+}
+
+priv fn open_task(mut s: State, run: str, key: str) {
+    let .Some(c) = s.conversation.view else { return }
+    let .Some(g) = s.conversation.board.graph else { return }
+    if !live_graph(c, g) || c.run != run || progress_size(s) == 0 || s.conversation.stale ||
+        !s.conversation.panel.is_empty() || composing(s.note) || blocked(s) { return }
+    for node in g.nodes {
+        if node.key != key { continue }
+        s.conversation.board.selected = key.clone()
+        s.conversation.board.due = 0
+        s.conversation.panel = "graph"
+        return
+    }
+}
