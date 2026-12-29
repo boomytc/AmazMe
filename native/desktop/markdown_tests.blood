@@ -49,6 +49,8 @@ test "native table headers and values align in light and dark windows and copy o
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let top = list.child("row:1")
         let toolbar = top.child("rail").child("actions")
+        assert scene.rect_of(toolbar.child("copy-message")).is_none()
+        assert scene.rect_of(toolbar.child("fork")).is_some()
         let header = top.child("fields")
         let row = list.child("row:2")
         let h1 = box(scene, header.child("cell:0"))
@@ -120,6 +122,7 @@ test "list hanging indent survives a two-digit transition and list copy retains 
         }
     }
     assert found
+    assert scene.rect_of(list.child("row:1").child("copy-message")).is_none()
     click(mut scene, mut s, list.child("row:1").child("copy"))
     assert s.copy == source && s.conversation.plan.is_none()
 }
@@ -203,5 +206,18 @@ test "fenced code keeps the language in its copy tip and preserves source beyond
         assert s.copy == snippet && !blocked(s)
         click(mut scene, mut s, head.child("copy-message"))
         assert s.copy == text && !blocked(s)
+    }
+}
+
+test "a partial first block never displaces the complete original" {
+    for block in ["1. 列表\n1. 第二项", "项目 | 值\n---|---\n阶段 | 已完成"] {
+        let source = "$block\n\n附上备注。"
+        let s = reading(source)
+        rebuild_feed(mut s, 824.0)
+        let row = s.conversation.feed.rows[1]
+        assert !row.key.is_empty() && row.message is .Some(action) && action.text == source
+        let prefix = reading("\n$block")
+        rebuild_feed(mut prefix, 824.0)
+        assert prefix.conversation.feed.rows[1].message is .Some(m) && m.text == "\n$block"
     }
 }

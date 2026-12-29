@@ -39,12 +39,27 @@ priv fn request_segment(mut feed: Transcript, m: agent.Message, width: f32, expa
         message: .Some(MessageActions { text: m.text.clone(), seq: m.seq }) })
 }
 
+// A table or ordered list can be the whole reply. In that case its
+// Markdown button already copies every byte, including the final newline.
+priv fn copies_message(doc: Document, head: Segment) -> bool {
+    if head.key.is_empty() || head.key != doc.token { return false }
+    if head.kind == "list" || head.kind == "list-quote" {
+        if head.seq >= doc.lists.len() { return false }
+        let group = doc.lists[head.seq]
+        return group.ordered && group.start == 0 && group.end == doc.source.len()
+    }
+    if head.seq >= doc.parts.len() { return false }
+    let part = doc.parts[head.seq]
+    (part.code || part.table.is_some()) && part.body == doc.source
+}
+
 priv fn assistant_segments(mut feed: Transcript, doc: Document, m: agent.Message, width: f32) {
     gap(mut feed, bloodlineui.SPACE_XS)
     let at = feed.rows.len()
     append_markdown(mut feed, doc, width, false, true)
     if feed.rows.len() <= at { return }
-    feed.rows[at].message = .Some(MessageActions { text: m.text.clone(), seq: if m.calls.is_empty() { m.seq } else { 0 } })
+    let text = if copies_message(doc, feed.rows[at]) { "" } else { m.text.clone() }
+    feed.rows[at].message = .Some(MessageActions { text, seq: if m.calls.is_empty() { m.seq } else { 0 } })
 }
 
 priv fn listen_message(mut v: ui.View<Msg>, row: Segment) {
@@ -65,7 +80,8 @@ priv fn message_actions(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme,
         icon_button(mut v, "fork", .Fork, "从这里分支", quiet, style,
             chat(.Intent { name: "fork", at: action.seq }), "", visible)
     }
-    icon_button(mut v, "copy-message", .Copy, "复制消息", quiet, style,
+    if action.text.is_empty() { return }
+    icon_button(mut v, "copy-message", .CopyMessage, "复制消息", quiet, style,
         Msg.Copy { value: action.text.clone() }, "", visible)
 }
 

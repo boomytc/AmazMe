@@ -548,5 +548,11 @@
       </g>
       <text y="39">Busy</text>
     </g>
+    <g transform="translate(180 1026)">
+      <g transform="translate(-19.2 -19.2) scale(1.6)">
+        <path id="CopyMessage" stroke-width="1.8" d="M10 7.5H18Q21 7.5 21 10.5V15Q21 18 18 18H14.3L10 21V18Q7 18 7 15V10.5Q7 7.5 10 7.5ZM3.2 13.4V6Q3.2 3.2 6 3.2H16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text y="39">CopyMessage</text>
+    </g>
   </g>
 </svg>

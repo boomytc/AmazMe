@@ -1,6 +1,6 @@
 namespace icons
 
-priv const ALL: [Symbol; 91] = [
+priv const ALL: [Symbol; 92] = [
     .Mark, .Folder, .FolderOpen, .FolderCode, .FolderCheck, .File, .Code, .Terminal, .Search, .SearchText,
     .Settings, .Sun, .Moon, .Sidebar, .Plus, .NewChat, .Chat, .Stack, .Check, .ChevronRight,
     .ChevronDown, .ChevronLeft, .ChevronUp, .ArrowUp, .ArrowDown, .Send, .Stop, .Pause, .Play, .Retry,
@@ -9,7 +9,7 @@ priv const ALL: [Symbol; 91] = [
     .More, .List, .Grid, .ListCheck, .Team, .User, .Target, .Graph, .Box, .Book,
     .Bolt, .Prompt, .Key, .Shield, .Info, .Help, .Alert, .Bell, .Trash, .Eye,
     .Filter, .Globe, .Download, .Square, .Circle, .FilledDot, .Expand, .Collapse, .Rewind, .Compass,
-    .Layers, .Keyboard, .CheckCircle, .AlertTriangle, .PlusCircle, .FileText, .FileDiff, .FolderPlus, .PlusSmall, .Bookmark, .Busy
+    .Layers, .Keyboard, .CheckCircle, .AlertTriangle, .PlusCircle, .FileText, .FileDiff, .FolderPlus, .PlusSmall, .Bookmark, .Busy, .CopyMessage
 ]
 
 test "editable SVG and embedded icon sources have the same keys, widths and path data" {
