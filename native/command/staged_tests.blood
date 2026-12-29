@@ -1,0 +1,121 @@
+namespace command
+
+priv fn fixture_git(dir: str, move args: Vec<str>) -> str
+    needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(GIT)
+    cmd.cwd = dir.clone()
+    cmd.stdout = .Capture
+    cmd.env = .Some([
+        "HOME=/var/empty", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+        "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+        "GIT_AUTHOR_NAME=Fixture", "GIT_AUTHOR_EMAIL=test@example.invalid",
+        "GIT_COMMITTER_NAME=Fixture", "GIT_COMMITTER_EMAIL=test@example.invalid"
+    ])
+    cmd.args = move args
+    std.sys.Process.run(cmd)?.stdout.clone()
+}
+
+priv fn inspect_git(dir: str, args: str, link: Option<agent.Checkout> = .None) -> agent.Reply
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc, Cwd } fails { std.sys.IoError } {
+    let w = work(dir, "git_diff", args)?
+    w.kind = "inspect"
+    w.readonly = true
+    w.checkout = link.clone()
+    let result = if link.is_some() { author_git(w, Cwd.parent()) } else { run_call(w) }
+    result.inspection.clone() ?? agent.Reply { status: "error", message: result.detail.clone() }
+}
+
+test "staged is an inspector-only boolean, never a provider argument or user-supplied Git option" {
+    let call = agent.Call { name: "git_diff", arguments: "{\"staged\":true}" }
+    assert parse(call)?.is_none()
+    let .Some(spec) = parse(call, true)? else { assert false; return }
+    assert spec.staged && plan(call, spec, "/fixture", true).args.contains("--cached")
+    assert !plan(call, spec, "/fixture").args.contains("--cached")
+    for bad in ["{\"staged\":\"true\"}", "{\"staged\":1}", "{\"staged\":null}",
+        "{\"staged\":true,\"staged\":false}", "{\"staged\":true,\"ref\":\"HEAD\"}", "{\"path\":\"../x\",\"staged\":true}"] {
+        call.arguments = bad.clone()
+        let parsed = parse(call, true) catch { std.json.Bad { .. } => .None }
+        assert parsed.is_none()
+    }
+    call.arguments = "{\"staged\":false}"
+    assert parse(call, true)? is .Some(item) && !item.staged
+    call.name = "git_status"
+    assert parse(call, true)?.is_none()
+    call.name = "bash"
+    call.arguments = "{\"staged\":true,\"command\":\"pwd\"}"
+    assert parse(call, true)?.is_none()
+}
+
+test "staged inspection compares HEAD with the index, including first commit, deletions and protected tracked names" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, Cwd } {
+        std.test.with_temp_dir("git-stage") { base =>
+            let dir = "$base/repo"
+            std.sys.Fs.make_dir_all(dir)?
+            let _ = fixture_git(dir, ["init", "-q", "-b", "main"])?
+            std.sys.write_text("$dir/item", "committed-A\n")?
+            std.sys.write_text("$dir/gone", "removed\n")?
+            let _ = fixture_git(dir, ["add", "--", "item", "gone"])?
+            let first = inspect_git(dir, "{\"staged\":true}")?
+            assert first.status == "ok" && first.message.contains("+committed-A") && first.message.contains("+removed")
+            std.sys.write_text("$dir/.env", "PRIVATE_FIXTURE\n")?
+            let _ = fixture_git(dir, ["add", "-f", "--", ".env"])?
+            let _ = fixture_git(dir, ["commit", "-qm", "synthetic baseline"])?
+            let _ = fixture_git(dir, ["rm", "-q", "--", "gone", ".env"])?
+            std.sys.write_text("$dir/item", "index-B\n")?
+            std.sys.write_text("$dir/new", "added\n")?
+            let _ = fixture_git(dir, ["add", "--", "item", "new"])?
+            std.sys.write_text("$dir/item", "working-C\n")?
+            let index = std.sys.Fs.read("$dir/.git/index")?
+            let staged = inspect_git(dir, "{\"staged\":true}")?
+            assert staged.status == "ok" && staged.message.contains("-committed-A") && staged.message.contains("+index-B")
+            assert staged.message.contains("+added") && staged.message.contains("-removed")
+            assert !staged.message.contains("working-C") && !staged.message.contains("PRIVATE_FIXTURE") && !staged.message.contains(".env")
+            let only = inspect_git(dir, "{\"staged\":true,\"path\":\"item\"}")?
+            assert only.status == "ok" && only.message.contains("+index-B") && !only.message.contains("-removed")
+            let gone = inspect_git(dir, "{\"staged\":true,\"path\":\"gone\"}")?
+            assert gone.status == "ok" && gone.message.contains("-removed")
+            let secret = inspect_git(dir, "{\"staged\":true,\"path\":\".env\"}")?
+            assert !secret.message.contains("PRIVATE_FIXTURE")
+            let literal = inspect_git(dir, "{\"staged\":true,\"path\":\":(glob)*\"}")?
+            assert literal.status == "ok" && literal.message.is_empty()
+            let plain = inspect_git(dir, "{\"path\":\"item\"}")?
+            assert plain.status == "ok" && plain.message.contains("-index-B") && plain.message.contains("+working-C")
+            assert !plain.message.contains("committed-A")
+            assert std.bytes.cmp(index.view_of(), std.sys.Fs.read("$dir/.git/index")?.view_of()) == .Equal
+            assert std.sys.Fs.read_text("$dir/item")? == "working-C\n"
+        }?
+    }
+}
+
+test "an isolated author reads its own staged and unstaged changes without changing the source" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, Cwd } {
+        std.test.with_temp_dir("author-stage") { tmp =>
+            let base = std.sys.Fs.resolve(tmp)?
+            let dir = "$base/project"
+            let author = "am-author-0123456789abcdef01234567"
+            let copy = "$base/$author"
+            std.sys.Fs.make_dir_all(dir)?
+            let _ = fixture_git(dir, ["init", "-q", "-b", "main"])?
+            std.sys.write_text("$dir/item", "source-A\n")?
+            let _ = fixture_git(dir, ["add", "--", "item"])?
+            let _ = fixture_git(dir, ["commit", "-qm", "synthetic author"])?
+            let head = fixture_git(dir, ["rev-parse", "HEAD"])?.trim()
+            let _ = fixture_git(dir, ["worktree", "add", "-q", "--detach", copy.clone(), head.clone()])?
+            let checkout = agent.Checkout {
+                source: dir.clone(), author: author.clone(), folder: copy.clone(), origin: "origin", base: head.clone()
+                source_root: identity(std.sys.Fs.lstat(dir)?)
+            }
+            let c = locations(checkout, false, true)?
+            std.sys.write_text("$copy/item", "author-B\n")?
+            let _ = fixture_git(copy, ["add", "--", "item"])?
+            std.sys.write_text("$copy/item", "author-C\n")?
+            let staged = inspect_git(copy, "{\"path\":\"item\",\"staged\":true}", .Some(c.clone()))?
+            assert staged.status == "ok" && staged.message.contains("-source-A") && staged.message.contains("+author-B")
+            assert !staged.message.contains("author-C")
+            let disk = inspect_git(copy, "{\"path\":\"item\"}", .Some(c.clone()))?
+            assert disk.status == "ok" && disk.message.contains("-author-B") && disk.message.contains("+author-C")
+            assert inspect_git(dir, "{\"staged\":true}")?.message.is_empty()
+            assert std.sys.Fs.read_text("$dir/item")? == "source-A\n"
+        }?
+    }
+}

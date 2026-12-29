@@ -118,7 +118,10 @@ priv fn query_bar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 icon_button(mut v, "authors", .Team, "隔离开发", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: blocked(s) },
                     author_cmd(.Open))
             }
-            icon_button(mut v, "diff", .Diff, "全部未暂存差异", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Diff {}))
+            icon_button(mut v, "staged", .Stack, "全部已暂存差异", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+                browse(.Diff { staged: true }), "对比上次提交，首次提交前对比空树")
+            icon_button(mut v, "diff", .Diff, "全部未暂存差异", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+                browse(.Diff {}), "对比暂存区与工作区")
         } else {
             if directory {
                 icon_button(mut v, "root", .Folder, "根目录", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Root))
@@ -136,21 +139,48 @@ priv fn query_bar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 
 
 
-priv fn git_state(status: str) -> str {
+// Porcelain v1 reports index changes in X, worktree changes in Y.
+// Conflicts have their own XY alphabet, never two independent diffs.
+@derive(Copy)
+priv struct GitLayers {
+    staged: bool = false
+    working: bool = false
+    conflict: bool = false
+    deleted: bool = false
+}
+
+priv fn git_layers(status: str) -> GitLayers {
+    if status.len() != 2 || status == "??" || status == "!!" { return GitLayers {} }
+    let conflict = status.contains("U") || status == "AA" || status == "DD"
+    GitLayers {
+        staged: !conflict && !status.starts_with(" "), working: conflict || !status.ends_with(" ")
+        conflict, deleted: status.contains("D")
+    }
+}
+
+priv fn git_summary(items: [agent.Inspection]) -> str {
+    let staged = 0u64
+    let working = 0u64
+    let other = 0u64
+    for item in items {
+        let layers = git_layers(item.status)
+        if layers.staged { staged += 1 }
+        if layers.working { working += 1 }
+        if item.status == "??" { other += 1 }
+    }
+    let untracked = if other == 0 { "" } else { "  ·  未跟踪 $other" }
+    "已暂存 $staged  ·  未暂存 $working$untracked"
+}
+
+priv fn git_state(status: str, layers: GitLayers) -> str {
     if status == "??" { return "未跟踪" }
     if status == "!!" { return "已忽略" }
-    if status.contains("U") || status == "AA" || status == "DD" { return "冲突" }
-    if status.len() == 2 && status.ends_with(" ") {
-        if status.starts_with("D") { return "暂存删除" }
-        if status.starts_with("A") { return "暂存新增" }
-        return "已暂存"
-    }
-    if status.len() == 2 && !status.starts_with(" ") { return "两处改动" }
-    if status.contains("D") { return "删除" }
-    if status.contains("R") { return "重命名" }
-    if status.contains("A") { return "新增" }
-    if status.contains("M") { return "修改" }
-    status.clone()
+    if layers.conflict { return "冲突" }
+    if layers.staged && layers.working { return "部分暂存" }
+    let area = if layers.staged { "已暂存" } else { "未暂存" }
+    let kind = if layers.deleted { "删除" } else if status.contains("A") { "新增" }
+        else if status.contains("R") { "重命名" } else { "修改" }
+    "$area$kind"
 }
 
 priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: TreeEntry, n: u64, height: f32) {
@@ -164,7 +194,7 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
     let columns = std.f32.max(10.0, (content_width(v.width()) - inset - (if git { 242.0f32 } else { 152.0f32 })) / 8.0).to_u64()
     let label = ui.tokens.fit(clean, columns, .Middle)
     let key = "entry:$n"
-    let changed = git && e.status.len() == 2 && !e.status.ends_with(" ") && e.status != "??"
+    let layers = if git { git_layers(e.status) } else { GitLayers {} }
     v.row(key, ui.Box { h: .Fixed { pt: height }, align: .Center, gap: 8.0, pad: ui.Insets { left: inset, right: 6.0 } }) { mut v =>
         if tree {
             if dir {
@@ -177,9 +207,9 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
             }
         }
         if git {
-            let status = git_state(e.status)
+            let status = git_state(e.status, layers)
             let ink = if e.status.contains("D") { t.danger } else if e.status.contains("A") || e.status == "??" { t.success } else { t.warning }
-            v.text_box("status", status, .Fixed { pt: 60.0 }, .Hug, v.style(ui.Style { font: ui.Font { size_pt: 13.0 }, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
+            v.text_box("status", status, .Fixed { pt: 80.0 }, .Hug, v.style(ui.Style { font: ui.Font { size_pt: 13.0 }, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
         }
         let st = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
             radius: 6.0, focus_for: v.scope_id().child("open") })
@@ -191,17 +221,25 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
             }
         }
         let action = if dir { browse(.Directory { path: if e.path.ends_with("/") { e.path[0..e.path.len()-1].clone() } else { e.path.clone() } }) }
-            else if changed { browse(.Diff { path: e.path.clone() }) } else { browse(.Read { path: e.path.clone(), line: e.line }) }
+            else if layers.working || layers.staged {
+                browse(.Diff { path: e.path.clone(), staged: !layers.working, deleted: layers.deleted })
+            } else { browse(.Read { path: e.path.clone(), line: e.line }) }
         v.on_click(move action)
         v.describe(ui.SELECTABLE, title)
-        if git && changed {
+        // Keep each Git action in its own column as the pointer moves
+        // between files. A removed file never acquires a path action.
+        if layers.staged {
+            icon_button(mut v, "cached", .Stack, "已暂存差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
+                browse(.Diff { path: e.path.clone(), staged: true, deleted: layers.deleted }))
+        } else if git { v.spacer("cached-space", .Fixed { pt: 28.0 }, .Hug) }
+        if layers.working {
             icon_button(mut v, "compare", .Diff, "差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
-                browse(.Diff { path: e.path.clone() }))
-        }
-        if can_reference(s) {
+                browse(.Diff { path: e.path.clone(), deleted: layers.deleted }), "未暂存")
+        } else if git { v.spacer("compare-space", .Fixed { pt: 28.0 }, .Hug) }
+        if can_reference(s) && !layers.deleted {
             icon_button(mut v, "insert", .Link, "插入", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
                 browse(.Insert { path: e.path.clone(), line: e.line }))
-        }
+        } else if git && can_reference(s) { v.spacer("insert-space", .Fixed { pt: 28.0 }, .Hug) }
     }
 }
 

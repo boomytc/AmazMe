@@ -142,7 +142,7 @@ pub fn author_git(w: agent.Work, owner: i32) -> agent.Result
         !(w.kind == "inspect" || w.kind == "tool") || w.folder != c.folder || w.root != c.root ||
         !w.isolation.is_empty() || !bound(c) { return refused(.Bound) }
     current(c, owner) catch { reason => return refused(reason) }
-    let options = parse(call) catch { std.json.Bad { .. } => .None }
+    let options = parse(call, w.kind == "inspect") catch { std.json.Bad { .. } => .None }
     let .Some(spec) = move options else { return refused(.Invalid) }
     if !spec.path.is_empty() && !agent.project_path(c.folder, spec.path) { return refused(.Invalid) }
     let inspect = w.kind == "inspect"

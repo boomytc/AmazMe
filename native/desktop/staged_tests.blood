@@ -1,0 +1,111 @@
+namespace desktop
+
+test "Git status separates index and disk entries without offering conflicting or untracked paths as staged" {
+    for code in ["D ", "A ", "M ", "T "] {
+        let layers = git_layers(code)
+        assert layers.staged && !layers.working && git_state(code, layers).starts_with("已暂存")
+    }
+    for code in [" D", " M", " T"] {
+        let layers = git_layers(code)
+        assert !layers.staged && layers.working && git_state(code, layers).starts_with("未暂存")
+    }
+    for code in ["AM", "MM", "AD", "MD"] {
+        let layers = git_layers(code)
+        assert layers.staged && layers.working && git_state(code, layers) == "部分暂存"
+    }
+    for code in ["UU", "DD", "AA", "UD", "DU", "AU", "UA"] {
+        let layers = git_layers(code)
+        assert !layers.staged && layers.working && layers.conflict
+    }
+    for code in ["??", "!!", ""] { assert !git_layers(code).staged && !git_layers(code).working }
+    assert std.json.encode(DiffArgs {}) == "{}"
+    assert std.json.encode(DiffArgs { staged: .Some(true) }) == "{\"staged\":true}"
+}
+
+priv fn git_workspace() -> State {
+    let s = seeded_chat(agent.Session { id: "copy", folder: "/demo", origin: "source", phase: "done" })
+    act(mut s, .Typed { value: "待发送的内容" })
+    act(mut s, browse(.Open { tab: "git_status" }))
+    inspected_reply(mut s, agent.Reply { status: "ok", entries: [
+        agent.Inspection { path: "removed", status: "D ", kind: "status" },
+        agent.Inspection { path: "目录/混合改动 file.txt", status: "MM", kind: "status" },
+        agent.Inspection { path: "added", status: "A ", kind: "status" },
+        agent.Inspection { path: "untracked", status: "??", kind: "status" }
+    ] })
+    move s
+}
+
+test "staged deletions open their patch and cannot read a missing file or offer it for integration" {
+    let s = git_workspace()
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let row = body.child("entries").child("entry:0")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.inspector.summary == "已暂存 3  ·  未暂存 1  ·  未跟踪 1"
+    assert scene.rect_of(row.child("cached")).is_some() && scene.rect_of(row.child("compare")).is_none()
+    click(mut scene, mut s, row.child("open"))
+    let .Some(query) = chat_request(s, 0) else { assert false; return }
+    let arg = std.json.decode<DiffArgs>(query.text)?
+    assert query.op == "inspect" && query.call == "git_diff" && arg.path == "removed" && arg.staged == .Some(true)
+    act(mut s, browse(.Refresh))
+    assert chat_request(s, 0) == .Some(query.clone())
+    inspected_reply(mut s, agent.Reply { status: "ok", message: "diff --git a/removed b/removed\ndeleted file mode 100644\n@@ -1 +0,0 @@\n-old" })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let meta = body.child("file-meta")
+    assert scene.rect_of(meta.child("read")).is_none() && scene.rect_of(meta.child("offer")).is_none()
+    assert scene.rect_of(body.child("file-title").child("insert")).is_none()
+    assert s.note.doc.text() == "待发送的内容" && !blocked(s)
+}
+
+test "staged and working previews switch without mixing delayed replies and reject a staged author offer" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let s = git_workspace()
+        let scene = ui.Scene.open<Msg>(2048, width, 550.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let row = body.child("entries").child("entry:1")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert box(scene, row.child("cached")).x < box(scene, row.child("compare")).x
+        let deleted = body.child("entries").child("entry:0")
+        let added = body.child("entries").child("entry:2")
+        assert aligned(box(scene, deleted.child("cached")).x, box(scene, row.child("cached")).x)
+        assert aligned(box(scene, added.child("cached")).x, box(scene, row.child("cached")).x)
+        assert box(scene, row.child("insert")).x + 28.0 <= width
+        click(mut scene, mut s, row.child("open"))
+        let .Some(disk) = chat_request(s, 0) else { assert false; return }
+        let version = s.revision
+        assert std.json.decode<DiffArgs>(disk.text)?.staged.is_none()
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let toggle = body.child("file-title").child("switch-diff")
+        click(mut scene, mut s, toggle)
+        let .Some(index) = chat_request(s, 0) else { assert false; return }
+        let args = std.json.decode<DiffArgs>(index.text)?
+        assert args.path == "目录/混合改动 file.txt" && args.staged == .Some(true)
+        chat_received(mut s, disk, version, agent.Reply { status: "ok", message: "+wrong" }, 1)
+        assert s.inspector.preview.raw.is_empty() && chat_request(s, 0) == .Some(index.clone())
+        inspected_reply(mut s, agent.Reply { status: "ok", message: "@@ -1 +1 @@\n-A\n+B\n" })
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("file-meta").child("offer")).is_none()
+        let offer = author_cmd(.Offer { session: "copy", origin: "source", path: args.path.clone() })
+        act(mut s, offer)
+        assert !blocked(s) && s.book.outgoing.is_none() && s.inspector.preview.staged
+        click(mut scene, mut s, toggle)
+        assert chat_request(s, 0) == .Some(disk.clone())
+        inspected_reply(mut s, agent.Reply { status: "ok", message: "@@ -1 +1 @@\n-B\n+C\n" })
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("file-meta").child("offer")).is_some()
+        act(mut s, browse(.Back))
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, body.child("location").child("staged"))
+        assert s.inspector.preview.staged && s.inspector.preview.path.is_empty()
+        assert chat_request(s, 0) is .Some(req) && req.text == "{\"staged\":true}"
+    }
+}

@@ -52,13 +52,34 @@ def main(bindir):
 
         git("init", "-q")
         git("add", "--", path)
+        unborn = inspect("git_diff", staged=True)
+        assert unborn["status"] == "ok" and "+查询结果" in unborn["message"]
+        (lab.folder / "removed.txt").write_text("previous content\n")
+        git("add", "-f", "--", "removed.txt", ".env")
         git("-c", "user.name=AmazMe Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "sample")
+        git("rm", "-q", "--", "removed.txt", ".env")
+        (lab.folder / path).write_text("第 1 行\n暂存版本\n结尾")
+        (lab.folder / "added.txt").write_text("new content\n")
+        git("add", "--", path, "added.txt")
         (lab.folder / path).write_text("第 1 行\n核验通过\n结尾")
+        index = (lab.folder / ".git/index").read_bytes()
         status = inspect("git_status")
         assert status["status"] == "ok", status["message"]
-        assert any(row["path"] == path and row["status"] == " M" for row in status["entries"]), status["entries"]
+        rows = {row["path"]: row["status"] for row in status["entries"]}
+        assert rows[path] == "MM" and rows["removed.txt"] == "D " and rows["added.txt"] == "A ", rows
         patch = inspect("git_diff", path=path)
-        assert "+核验通过" in patch["message"] and "-查询结果" in patch["message"], patch["message"]
+        assert "+核验通过" in patch["message"] and "-暂存版本" in patch["message"]
+        assert inspect("git_diff", path=path, staged=False) == patch
+        staged = inspect("git_diff", path=path, staged=True)["message"]
+        assert "+暂存版本" in staged and "-查询结果" in staged and "核验通过" not in staged
+        assert "removed.txt" not in staged and "added.txt" not in staged
+        changes = inspect("git_diff", staged=True)["message"]
+        assert "-previous content" in changes and "+new content" in changes
+        assert ".env" not in changes and "not for reading" not in changes
+        assert "not for reading" not in inspect("git_diff", staged=True, path=".env")["message"]
+        assert inspect("git_diff", staged="true")["status"] == "error"
+        assert inspect("git_status", staged=True)["status"] == "error"
+        assert (lab.folder / ".git/index").read_bytes() == index
         assert not any(row["path"] == ".env" for row in status["entries"])
         assert inspect("read", path=path)["run"] != first["run"]
         with ThreadPoolExecutor(max_workers=6) as workers:

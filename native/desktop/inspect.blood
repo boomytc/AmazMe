@@ -11,7 +11,10 @@ priv struct SearchArgs {
 }
 
 @derive(std.Json)
-priv struct DiffArgs { path: str }
+priv struct DiffArgs {
+    @std.Json(omit_empty: true) path: str = ""
+    @std.Json(omit_empty: true) staged: Option<bool> = .None
+}
 
 priv struct TreeEntry {
     item: agent.Inspection
@@ -49,7 +52,7 @@ priv enum Browse {
     Query { value: str }
     Directory { path: str }, Toggle { path: str }
     Read { path: str, line: u64 = 0 }
-    Diff { path: str = "" }
+    Diff { path: str = "", staged: bool = false, deleted: bool = false }
     Scroll { offset: f32, preview: bool }
     Turn { forward: bool }
     Highlight { line: u64 }
@@ -237,8 +240,8 @@ priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
             s.inspector.preview = Preview { op: "read", path: path.clone(), highlight: line, first: std.num.max(1u64, line.saturating_sub(3)) }
             load_preview(mut s)
         }
-        .Diff { path } => {
-            s.inspector.preview = Preview { op: "git_diff", path: path.clone() }
+        .Diff { path, staged, deleted } => {
+            s.inspector.preview = Preview { op: "git_diff", path: path.clone(), staged, deleted }
             load_preview(mut s)
         }
         .Turn { forward } => turn_preview(mut s, forward)
@@ -311,7 +314,7 @@ priv fn inspected(mut s: State, req: agent.Request, revision: u64, move reply: a
     let partial = if s.inspector.partial { "  ·  仅部分结果" } else { "" }
     if req.call == "git_status" {
         s.inspector.raw_status = move reply.message
-        s.inspector.summary = "${reply.entries.len()} 项变更$partial"
+        s.inspector.summary = "${git_summary(reply.entries.view_of())}$partial"
     } else if req.call == "list" {
         let hint = if s.inspector.partial { "仅显示部分条目，请按文件名搜索" } else { "" }
         s.inspector.summary = if reply.message.is_empty() { hint.clone() }

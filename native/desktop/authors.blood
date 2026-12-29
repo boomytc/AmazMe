@@ -41,7 +41,8 @@ priv fn author_action(mut s: State, item: AuthorAction) {
         }
         .Offer { session, origin, path } => {
             let p = s.inspector.preview
-            if !inspecting(s) || p.op != "git_diff" || p.path != path || !source_file(path) || p.raw.is_empty() ||
+            if !inspecting(s) || p.op != "git_diff" || p.staged || p.deleted ||
+                p.path != path || !source_file(path) || p.raw.is_empty() ||
                 s.inspector.pending.is_some() || !s.inspector.failure.is_empty() || c.id != session ||
                 origin.is_empty() || c.origin != origin { return }
             // This opens a proposal in the source. Only the source session

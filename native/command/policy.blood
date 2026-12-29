@@ -44,6 +44,7 @@ priv const OUTPUT_LIMIT: u64 = 65_536
 priv struct Spec {
     script: str = ""
     path: str = ""
+    staged: bool = false
     seconds: u64 = 15
 }
 
@@ -62,7 +63,7 @@ priv fn valid_text(value: str, script: bool) -> bool {
     true
 }
 
-priv fn parse(c: agent.Call) -> Option<Spec> fails { std.json.Bad } {
+priv fn parse(c: agent.Call, inspect: bool = false) -> Option<Spec> fails { std.json.Bad } {
     if c.arguments.is_empty() || c.arguments.len() > 32768 { return .None }
     let doc = std.json.Cursor.new(c.arguments)
     if !(doc.kind()? is .Object) { return .None }
@@ -71,7 +72,7 @@ priv fn parse(c: agent.Call) -> Option<Spec> fails { std.json.Bad } {
     while fields.next_field()? is .Some(k) {
         let key = k.key_str()?
         let allowed = match c.name {
-            "git_diff" => key == "path"
+            "git_diff" => key == "path" || (inspect && key == "staged")
             "bash" => key == "command" || key == "timeout"
             _ => false
         }
@@ -87,11 +88,14 @@ priv fn parse(c: agent.Call) -> Option<Spec> fails { std.json.Bad } {
             if spec.seconds == 0 || spec.seconds > 120 { return .None }
         }
         "git_status" => {}
-        "git_diff" => if doc.get_field("path")? is .Some(p) {
-            spec.path = p.as_str()?
-            if !valid_text(spec.path, false) || spec.path.starts_with("/") { return .None }
-            for part in spec.path.split("/") {
-                if part == ".." || part.is_empty() { return .None }
+        "git_diff" => {
+            if doc.get_field("staged")? is .Some(flag) { spec.staged = flag.as_bool()? }
+            if doc.get_field("path")? is .Some(p) {
+                spec.path = p.as_str()?
+                if !valid_text(spec.path, false) || spec.path.starts_with("/") { return .None }
+                for part in spec.path.split("/") {
+                    if part == ".." || part.is_empty() { return .None }
+                }
             }
         }
         _ => return .None
@@ -134,9 +138,13 @@ priv fn plan(c: agent.Call, spec: Spec, root: str, inspect: bool = false) -> std
             if inspect { cmd.args.push("-z"); cmd.args.push("--no-renames") }
             cmd.args.push("--")
         } else {
-            for s in ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-color", "--"] {
+            for s in ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-color"] {
                 cmd.args.push(s.clone())
             }
+            // No explicit revision: Git can also show the first staged files
+            // of a repository with no commit. Keep status paths independent.
+            if inspect && spec.staged { cmd.args.push("--cached"); cmd.args.push("--no-renames") }
+            cmd.args.push("--")
             if !spec.path.is_empty() { cmd.args.push(":(top,literal)${spec.path}") }
         }
         // A deleted sensitive file no longer has a path for Seatbelt to deny.

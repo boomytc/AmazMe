@@ -202,7 +202,7 @@ pub fn invoke(w: agent.Work, owner: i32) -> agent.Result
         ((w.readonly || w.review) && c.name == "bash") {
         return error("该工作区或调用没有执行此命令的权限。")
     }
-    let parsed = parse(c) catch { std.json.Bad { .. } => .None }
+    let parsed = parse(c, w.kind == "inspect") catch { std.json.Bad { .. } => .None }
     let .Some(spec) = move parsed else { return error("命令参数无效。请使用相对路径，命令最长 4096 字节，超时 1 至 120 秒。") }
     checked(w, c, spec, owner) catch {
         std.os.Errno { .. } | std.sys.IoError { .. } => error("工程已被替换、不可访问或无法完成安全检查。")

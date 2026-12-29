@@ -182,6 +182,27 @@ def run(lab):
         assert got["entries"][0]["path"] == path
         inspect.update(call="git_diff", text=json.dumps(dict(path=path)))
         assert "+actor " in ctl("request", json.dumps(inspect))["message"]
+    # Stage a distinct version only in the linked checkout, then restore
+    # that checkout's original index before exercising integration below.
+    disk = (a / path).read_bytes()
+    (a / path).write_text("index-only\n")
+    git("-C", str(a), "add", "--", path)
+    (a / path).write_bytes(disk)
+    for staged in [True, False]:
+        inspect = dict(op="inspect", session=a.name, call="git_diff", text=json.dumps(dict(path=path, staged=staged)))
+        patch = ctl("request", json.dumps(inspect))["message"]
+        if staged:
+            assert "-base" in patch and "+index-only" in patch and "actor A" not in patch
+        else:
+            assert "-index-only" in patch and "+actor A" in patch
+    assert file.read_text() == "base\n" and (repo / ".git/index").read_bytes() == index
+    assert not (a / "EXECUTED").exists()
+    # Git restore itself can run post-checkout. Only fixture cleanup
+    # bypasses the sentinel. The production queries above see the hook.
+    git("-C", str(a), "-c", "core.hooksPath=/dev/null", "restore", "--staged", "--", path)
+    assert git("-C", str(a), "diff", "--cached", "--", path) == ""
+    assert (a / path).read_bytes() == disk and not (a / "EXECUTED").exists()
+    assert (a / path).read_bytes() == disk
     print("author: concurrent native worker edits, stale seals refused, per-author git status/diff", flush=True)
 
     def propose(tree, name=path):

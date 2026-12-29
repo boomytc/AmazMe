@@ -13,6 +13,8 @@ priv struct CodeLine {
 priv struct Preview {
     op: str = ""
     path: str = ""
+    staged: bool = false
+    deleted: bool = false
     first: u64 = 1
     highlight: u64 = 0
     history: Vec<u64> = []
@@ -33,7 +35,9 @@ priv fn load_preview(mut s: State) {
     if p.op == "preview" { let id = s.inspector.history.showing; show_patch(mut s, id); return }
     let body = if p.op == "read" {
         std.json.encode(SearchArgs { path: p.path.clone(), offset: p.first, limit: FILE_BATCH })
-    } else if p.path.is_empty() { "{}" } else { std.json.encode(DiffArgs { path: p.path.clone() }) }
+    } else {
+        std.json.encode(DiffArgs { path: p.path.clone(), staged: if p.staged { .Some(true) } else { .None } })
+    }
     let op = p.op.clone()
     request_inspection(mut s, op, move body)
 }
@@ -125,6 +129,7 @@ priv fn layout_preview(mut p: Preview, width: f32) {
 }
 
 priv fn receive_preview(mut p: Preview, move reply: agent.Reply, width: f32) {
+    if p.op == "git_diff" && !p.path.is_empty() && reply.message.contains("\ndeleted file mode ") { p.deleted = true }
     p.changed = p.op == "read" && !p.version.is_empty() && p.version != reply.run
     if p.changed { p.history.clear(); p.highlight = 0 }
     p.version = move reply.run
@@ -159,28 +164,47 @@ priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: CodeLine, ind
     }
 }
 
+priv fn switch_layer(i: Inspector) -> bool {
+    let p = i.preview
+    if p.op != "git_diff" { return false }
+    if p.path.is_empty() { return true }
+    for row in i.tree {
+        if row.item.path != p.path { continue }
+        let layers = git_layers(row.item.status)
+        if layers.working && layers.staged { return true }
+    }
+    false
+}
+
 priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let p = s.inspector.preview
     let loading = s.inspector.pending.is_some()
     let diff = p.op == "git_diff" || p.op == "preview"
     v.row("file-title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         icon_button(mut v, "back", .Back, "返回列表", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Back))
-        let title = if p.path.is_empty() { "未暂存的变更" } else { p.path.clone() }
+        let title = if !p.path.is_empty() { p.path.clone() } else if p.staged { "已暂存的变更" } else { "未暂存的变更" }
         let columns = std.f32.max(12.0, (content_width(v.width()) - 285.0) / 8.0).to_u64()
         line(mut v, "label", ui.tokens.fit(title, columns, .Middle), t.text, 14.0, true)
         if !p.path.is_empty() {
             v.on_click(Msg.Copy { value: p.path.clone() })
             v.describe(ui.SELECTABLE, "复制路径  $title")
         }
-        if p.op != "artifact" && !p.path.is_empty() && can_reference(s) && !loading && s.inspector.failure.is_empty() {
+        if p.op != "artifact" && !p.deleted && !p.path.is_empty() && can_reference(s) && !loading && s.inspector.failure.is_empty() {
             icon_button(mut v, "insert", .Link, if p.highlight > 0 { "引用行号" } else { "插入路径" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
                 browse(.Insert { path: p.path.clone(), line: p.highlight }))
         }
         attach_action(s, mut v, t)
+        if switch_layer(s.inspector) {
+            icon_button(mut v, "switch-diff", if p.staged { .Diff } else { .Stack },
+                if p.staged { "查看未暂存差异" } else { "查看已暂存差异" }, t,
+                bloodlineui.Action { kind: .Ghost, height: 30.0 },
+                browse(.Diff { path: p.path.clone(), staged: !p.staged, deleted: p.deleted }))
+        }
         icon_button(mut v, "copy", .Copy, if diff { "复制差异" } else { "复制本页" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: p.raw.is_empty() || loading || !s.inspector.failure.is_empty() }, browse(.CopyContents))
     }
     if loading || !s.inspector.failure.is_empty() || p.rows.is_empty() {
-        let empty = if diff { "此范围没有未暂存的改动。" } else { "没有可显示的内容。" }
+        let empty = if p.staged { "此范围没有已暂存的改动。" }
+            else if p.op == "git_diff" { "此范围没有未暂存的改动。" } else { "没有可显示的内容。" }
         inspection_note(s, mut v, t, empty)
     } else {
         let room = workspace_room(s, v.height(), true)
@@ -195,7 +219,8 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("file-meta", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         let label = if p.changed { "文件版本已变更，请刷新后核对。" }
             else if p.partial { "仅显示部分输出。" }
-            else if diff { "工作区与暂存区对比" }
+            else if p.staged { "已暂存  ·  提交基线与暂存区" }
+            else if diff { "未暂存  ·  暂存区与工作区" }
             else if !loading && p.fragment is .Some(f) && can_attach(s) {
                 let mark = if f.partial_line { "（截断）" } else { "" }
                 "第 ${p.first}–${f.page_last} 行  ·  附 ${f.first}–${f.last}$mark  ·  SHA-256  ${short(p.version, 10)}"
@@ -207,13 +232,14 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.on_click(Msg.Copy { value: p.version.clone() })
             v.describe(ui.SELECTABLE, "复制 SHA-256  ${p.version}")
         }
-        if diff && !p.path.is_empty() {
-            if p.op == "git_diff" && s.conversation.view is .Some(c) && !c.origin.is_empty() {
+        if diff && !p.deleted && !p.path.is_empty() {
+            if p.op == "git_diff" && !p.staged && s.conversation.view is .Some(c) && !c.origin.is_empty() {
                 bloodlineui.action(mut v, "offer", "申请整合", t,
                     bloodlineui.Action { height: 30.0, disabled: !transferable(c) || blocked(s) || loading || p.raw.is_empty() || !s.inspector.failure.is_empty() },
                     author_cmd(.Offer { session: c.id.clone(), origin: c.origin.clone(), path: p.path.clone() }))
             }
-            icon_button(mut v, "read", .FileText, "查看文件", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Read { path: p.path.clone() }))
+            icon_button(mut v, "read", .FileText, if p.staged { "查看工作区文件" } else { "查看文件" }, t,
+                bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Read { path: p.path.clone() }))
         } else if !diff {
             file_edit_button(s, mut v, t)
             icon_button(mut v, "prev", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: loading || p.first <= 1 },
