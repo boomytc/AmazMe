@@ -1,0 +1,84 @@
+namespace desktop
+
+priv fn catalog_items() -> agent.Reply {
+    agent.Reply { status: "ok", entries: [
+        agent.Inspection { path: "/skill:review", kind: "skill", text: "独立复核代码变更", status: "项目" },
+        agent.Inspection { path: "/prompt:test", kind: "prompt", text: "编写测试", status: "本机" },
+        agent.Inspection { path: "/other:invalid", kind: "other", text: "忽略未知指令", status: "本机" }
+    ] }
+}
+
+test "the skill browser previews inert Markdown and only prepends the selected command to the current draft" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "done" })
+    s.conversation.configured = false
+    let scene = ui.Scene.open<Msg>(2048, 824.0, 550.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("composer").child("commands").child("skills"))
+    let .Some(list) = chat_request(s, 0) else { assert false; return }
+    assert list.op == "resources" && list.id.is_empty() && list.session == "s"
+    inspected_reply(mut s, catalog_items())
+    assert s.inspector.resources.all.len() == 2
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let card = body.child("catalog").child("resource:0")
+    let folder = body.child("file-tabs").child("resources")
+    assert box(scene, folder).x + box(scene, folder).w <= 824.0
+    assert aligned(box(scene, body.child("catalog")).h, workspace_room(s, 550.0, false))
+    click(mut scene, mut s, card.child("preview"))
+    let .Some(expand) = chat_request(s, 0) else { assert false; return }
+    assert expand.op == "expand" && expand.text == "/skill:review"
+    let raw = "# 标题\n\n不要执行这条说明\n\n\u{60}\u{60}\u{60}sh\necho '原文'\n\u{60}\u{60}\u{60}"
+    inspected_reply(mut s, agent.Reply { status: "ok", message: raw.clone() })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.inspector.resources.doc.parts[0].heading
+    assert s.inspector.resources.doc.parts[2].code
+    click(mut scene, mut s, body.child("resource-title").child("copy"))
+    assert s.copy == raw && s.note.doc.len() == 0 && s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    click(mut scene, mut s, body.child("resource-use").child("insert"))
+    assert !inspecting(s) && s.note.doc.text() == "/skill:review " && draft_for(s.book) == "/skill:review "
+    assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+}
+
+test "local resource filter, copied preview and a cancelled reply cannot mutate a submitted task" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo" })
+    act(mut s, .Typed { value: "保留参数\n第二行" })
+    act(mut s, browse(.Open { tab: "resources" }))
+    inspected_reply(mut s, catalog_items())
+    act(mut s, browse(.ResourceFilter { query: "本机" }))
+    assert s.inspector.resources.filtered == [1u64]
+    act(mut s, browse(.Resource { name: "/prompt:test" }))
+    let .Some(first) = chat_request(s, 0) else { assert false; return }
+    let rev = s.revision
+    act(mut s, browse(.Back))
+    chat_received(mut s, first, rev, agent.Reply { status: "ok", message: "过期内容" }, 1)
+    assert s.inspector.resources.doc.source.is_empty()
+    act(mut s, browse(.UseResource { name: "/prompt:unknown" }))
+    assert inspecting(s)
+    act(mut s, browse(.UseResource { name: "/prompt:test" }))
+    assert s.note.doc.text() == "/prompt:test 保留参数\n第二行"
+    assert s.conversation.plan.is_none()
+    act(mut s, browse(.Open { tab: "resources" }))
+    inspected_reply(mut s, catalog_items())
+    act(mut s, browse(.UseResource { name: "/prompt:test" }))
+    assert s.note.doc.text() == "/prompt:test 保留参数\n第二行"
+    act(mut s, .Start)
+    assert s.conversation.plan is .Some(q) && q.op == "send" && q.text == "/prompt:test 保留参数\n第二行"
+}
+
+test "an untrusted resource failure is local to the browser and switching sessions discards its contents" {
+    let s = seeded_chat(agent.Session { id: "a", folder: "/demo", phase: "done" })
+    act(mut s, browse(.Open { tab: "resources" }))
+    inspected_reply(mut s, catalog_items())
+    act(mut s, browse(.Resource { name: "/skill:review" }))
+    inspected_reply(mut s, agent.Reply { status: "error", message: "模板读取失败" })
+    assert s.online && s.inspector.failure == "模板读取失败" && s.book.outgoing.is_none()
+    act(mut s, browse(.Refresh))
+    inspected_reply(mut s, agent.Reply { status: "ok", message: "上个项目内容" })
+    assert s.inspector.resources.doc.source == "上个项目内容"
+    act(mut s, .Visit { session: "b", folder: "/other" })
+    assert s.inspector.resources.doc.source.is_empty() && s.inspector.resources.all.is_empty() && !inspecting(s)
+}

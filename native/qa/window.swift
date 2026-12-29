@@ -166,8 +166,12 @@ case "press":
     var matches: [AXUIElement] = []
     func search(_ item: AXUIElement, _ depth: Int) {
         guard depth <= 12 else { return }
-        if attribute(item, kAXRoleAttribute) as? String == kAXButtonRole,
-           attribute(item, kAXTitleAttribute) as? String == args[4] { matches.append(item) }
+        if attribute(item, kAXRoleAttribute) as? String == kAXButtonRole {
+            // BloodlineUI rows can carry their accessible name as a value.
+            let title = attribute(item, kAXTitleAttribute) as? String
+            let name = title ?? (attribute(item, kAXValueAttribute) as? String)
+            if name == args[4] { matches.append(item) }
+        }
         for child in attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
             search(child, depth + 1)
         }

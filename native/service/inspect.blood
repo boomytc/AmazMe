@@ -1,18 +1,28 @@
 namespace service
 
-// Inspection is an ephemeral read on behalf of one authenticated client.
-// No transcript, model context or permission to write crosses this path.
+// Keep directory enumeration and Markdown expansion off the service loop.
+// Only an original send can continue from an expansion into a model turn.
 priv fn inspection_error(description: str) -> agent.Reply {
     agent.Reply { status: "error", message: description.clone() }
 }
 
 priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
     needs { std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
-    match q.call {
-        "list" | "read" | "find" | "grep" | "git_status" | "git_diff" => ()
-        _ => return inspection_error("不支持的浏览操作。")
+    let resource = q.op != "inspect"
+    if resource {
+        if q.op == "send" {
+            if agentdb.receipt(mut a.db, q)? is .Some(prior) { return prior.clone() }
+            if !valid_id(q.id) { return agent.Reply { status: "invalid" } }
+        }
+        if !q.call.is_empty() { return inspection_error("无效的技能或模板请求。") }
+    } else {
+        match q.call {
+            "list" | "read" | "find" | "grep" | "git_status" | "git_diff" => ()
+            _ => return inspection_error("不支持的浏览操作。")
+        }
     }
-    if q.text.len() > 16_384 || !q.folder.is_empty() || !reader.is_empty() {
+    let limit = if resource { 32_768u64 } else { 16_384u64 }
+    if q.text.len() > limit || !q.folder.is_empty() || !reader.is_empty() {
         return inspection_error("请刷新工作区后重试。")
     }
     let .Some(binding) = agentdb.project(mut a.db, q.session)? else {
@@ -23,7 +33,8 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
     let w = agent.Work {
         session: q.session.clone(), run: "browse", kind: "inspect", folder: move folder, root: move root
         call: .Some(agent.Call {
-            id: "inspect", name: q.call.clone(), arguments: if q.text.is_empty() { "{}" } else { q.text.clone() }
+            id: "inspect", name: if !resource { q.call.clone() } else if q.op == "resources" { "resources" } else { "expand" }
+            arguments: if !resource && q.text.is_empty() { "{}" } else { q.text.clone() }
         })
         readonly: true
     }
@@ -33,19 +44,28 @@ priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>)
     let job = spawn_step(a.bin, a.home, w, move packet) catch {
         std.sys.IoError { .. } => return inspection_error("无法启动文件浏览进程。")
     }
+    if q.op == "send" { job.directive = .Some(q.clone()) }
     reader.push(move job)
     agent.Reply { status: "pending" }
 }
 
-priv fn end_read(mut reader: Vec<Attempt>) -> Option<agent.Reply> needs { std.sys.Process, std.sys.Clock } {
+priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Reply>
+    needs { std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
     let state = transfer(mut reader[0])
     let timed_out = std.sys.Clock.now() - reader[0].time > 4_000_000_000
     if state is .Wait && !timed_out { return .None }
     let job = reader.pop() catch { std.NotFound {} => return .Some(inspection_error("文件浏览已停止。")) }
     let result = job.result.clone()
+    let directive = job.directive.clone()
     dispose_step(move job)
+    if directive is .Some(q) && agentdb.receipt(mut a.db, q)? is .Some(prior) { return .Some(prior.clone()) }
     if state is .Finished && result is .Some(r) {
-        if r.inspection is .Some(reply) { return .Some(reply.clone()) }
+        if r.inspection is .Some(reply) {
+            if directive is .Some(q) && reply.status == "ok" {
+                return .Some(command(mut a, q, .Some(reply.message.clone()))?)
+            }
+            return .Some(reply.clone())
+        }
         if r.failed && !r.detail.is_empty() { return .Some(inspection_error(r.detail)) }
     }
     .Some(inspection_error(if timed_out { "读取超时，请缩小范围。" } else { "文件浏览进程已中断。" }))

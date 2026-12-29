@@ -19,14 +19,25 @@ priv fn refusal(status: str) -> agent.Reply {
     agent.Reply { status: status.clone(), message }
 }
 
-priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str)
-    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+priv fn replay(mut db: bsqlite.Database, req: agent.Request)
+    -> Option<agent.Reply> needs { std.sys.Fs } fails { bsqlite.Error } {
     let found = db.query_params("SELECT args,answer FROM commands WHERE sid=? AND id=?",
         [text(req.session), text(req.id)])?
-    if !found.is_empty() {
-        if decode<agent.Request>(cell(found, 0, 0)?)? != req { return refusal("conflict") }
-        return decode<agent.Reply>(cell(found, 0, 1)?)?
-    }
+    if found.is_empty() { return .None }
+    if decode<agent.Request>(cell(found, 0, 0)?)? != req { return .Some(refusal("conflict")) }
+    .Some(decode<agent.Reply>(cell(found, 0, 1)?)?)
+}
+
+/// A previously accepted directive remains valid after its file disappears.
+/// submit also rechecks inside the transaction to serialize competing reads.
+pub fn receipt(mut store: Store, req: agent.Request)
+    -> Option<agent.Reply> needs { std.sys.Fs } fails { bsqlite.Error } {
+    replay(mut store.db, req)?
+}
+
+priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str, expansion: Option<str>)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if replay(mut db, req)? is .Some(prior) { return prior.clone() }
     // Only the scheduler can create an owned, budgeted child.
     if !req.parent.is_empty() || (req.op == "create" && req.session.starts_with("member-")) {
         return refusal("invalid")
@@ -51,7 +62,14 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         }
         source = .Some(move c)
     }
-    let decision = agentcore.decide(mut state, req, root, now, mut out, source)
+    // The receipt binds the original input. Only the accepted transcript
+    // and model work see the immutable expansion, never a later re-read.
+    let effective = req.clone()
+    if expansion is .Some(body) {
+        if req.op != "send" || req.text.len() > 32_768 || body.trim().is_empty() { return refusal("invalid") }
+        effective.text = body.clone()
+    }
+    let decision = agentcore.decide(mut state, effective, root, now, mut out, source)
     if decision != "ok" { return refusal(decision) }
     if req.op == "switch" && !exists(mut db, req.session, req.branch)? { return refusal("missing") }
     if req.op == "fork" || req.op == "handoff" {
@@ -80,7 +98,7 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     move reply
 }
 
-pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "")
+pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", expansion: Option<str> = .None)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if req.at > std.i64.MAX.to_u64() || req.offset > 2_147_483_647 || req.after > std.i64.MAX.to_u64() ||
         req.change > std.i64.MAX.to_u64() {
@@ -92,6 +110,6 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "")
     if req.op == "timeline" { return timeline(mut store.db, req)? }
     if req.op == "changes" || req.op == "preview" { return files(mut store.db, req)? }
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
-        submit(mut db, req, now, root)?
+        submit(mut db, req, now, root, expansion)?
     })?
 }

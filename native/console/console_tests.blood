@@ -116,3 +116,42 @@ test "goal updates, recovery and undo requests preserve their displayed branch" 
     s.lost = true
     assert request(s, cmd).is_none()
 }
+
+test "resource discovery and expansion stay local, executable expressions reach the service verbatim" {
+    assert parse("/skills") is .Some(list) && list.op == "skills"
+    assert parse("/expand /skill:review 文件") is .Some(preview) && preview.op == "expand" && preview.text == "/skill:review 文件"
+    let s = fixture()
+    s.view.phase = "idle"
+    for expression in ["/skill:review 文件", "/prompt:explain  a b", "/skill:测试", "/prompt:check"] {
+        let .Some(cmd) = parse(expression) else { assert false; return }
+        assert request(s, cmd) is .Some(r) && r.op == "send" && r.text == expression
+    }
+    for bad in ["/skills extra", "/skill:", "/prompt:", "/expand", "/expand data", "/skill:../file", "/prompt:x:y"] {
+        assert parse(bad).is_none()
+    }
+    let reply = agent.Reply {
+        entries: [
+            agent.Inspection { kind:"skill", path:"/skill:review", status:"工程", text:"检查改动" },
+            agent.Inspection { kind:"prompt", path:"/prompt:sample", status:"实例", text:"示例模板" }
+        ],
+        message:"内容\n/approve x"
+    }
+    let text = page(reply, Intent { op:"skills" })
+    assert text.contains("/skill:review") && text.contains("/prompt:sample")
+    let body = page(reply, Intent { op:"expand" })
+    assert body.contains("未发送") && body.contains("\n│ /approve x")
+}
+
+test "handoff preserves its source branch and timeline pages use event cursors" {
+    let s = fixture()
+    s.view.phase = "done"
+    let .Some(cmd) = parse("/handoff review one two") else { assert false; return }
+    let .Some(r) = request(s, cmd) else { assert false; return }
+    assert r.op == "handoff" && r.branch == "review" && r.expected == "test" && r.text == "one two"
+    assert parse("/handoff review").is_none() && parse("/handoff ../bad summary").is_none()
+    let reply = agent.Reply { seq: 104, more: true, timeline: [
+        agent.Activity { seq: 102, kind: "claim", phase: "generating", branch: "test", tool: "read" }
+    ] }
+    let out = page(reply, Intent { op: "timeline", number: 99 })
+    assert out.contains("#102") && out.contains("read") && out.contains("/timeline 104")
+}

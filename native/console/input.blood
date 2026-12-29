@@ -9,7 +9,12 @@ priv const HELP: str = """
     /sessions [偏移]      查看会话列表
     /resume 会话号        恢复对话和运行进度
     /history [偏移]       查看最近消息或翻页
+    /timeline [游标]      查看按时间顺序排列的会话活动
     /status               会话、分支、目标、用量和待处理操作
+    /skills               列出本工程可用的技能和提示模板
+    /expand /skill:名称   本地查看展开内容，也支持 /prompt:名称 和参数
+    /skill:名称 [参数]    使用技能发送任务
+    /prompt:名称 [参数]   使用提示模板发送任务
     /goal 目标            设置目标，使用 /goal - 清除
     /delegate 任务        交给只读子助手调查
     /steer 说明           在下一轮纠正当前任务
@@ -17,6 +22,7 @@ priv const HELP: str = """
     /stop                 请求停止当前运行
     /retry                手动重试失败或已停止的任务
     /fork 分支名 [序号]   从当前对话分出新分支
+    /handoff 分支名 说明  新分支只带入手写交接说明
     /switch 分支名        切换分支
     /compact 摘要         用自己的摘要压缩上下文
     /changes [偏移]       查看本次会话的文件变更
@@ -35,6 +41,7 @@ priv struct Intent {
     op: str
     text: str = ""
     number: u64 = 0
+    branch: str = ""
 }
 
 priv fn identifier(value: str) -> bool {
@@ -53,20 +60,37 @@ priv fn number(s: str) -> Option<u64> {
     .Some(value)
 }
 
+priv fn resource(text: str) -> bool {
+    if !text.starts_with("/skill:") && !text.starts_with("/prompt:") { return false }
+    let prefix = if text.starts_with("/skill:") { 7u64 } else { 8u64 }
+    let names = text.splitn(" ", 2)
+    if names.is_empty() || names[0].len() <= prefix { return false }
+    let name = names[0][prefix..names[0].len()]
+    if name == "." || name == ".." || name.len() > 128 { return false }
+    for b in std.bytes.of_str(name) {
+        if b <= 32 || b == 127 || b == '/' || b == '\\' || b == ':' { return false }
+    }
+    true
+}
+
 priv fn parse(line: str) -> Option<Intent> {
     if line.len() > LINE_LIMIT || line.contains("\0") { return .None }
     let text = line.trim()
     if text.is_empty() { return .Some(Intent { op: "empty" }) }
     if !text.starts_with("/") { return .Some(Intent { op: "send", text: line.clone() }) }
     if text.starts_with("//") { return .Some(Intent { op: "send", text: text[1..text.len()].clone() }) }
+    // The service re-resolves the expression at submission time. Never
+    // substitute a cached preview or trust the terminal to read skill files.
+    if resource(text) { return .Some(Intent { op: "send", text: text.clone() }) }
     let pieces = text[1..text.len()].clone().splitn(" ", 2)
     if pieces.is_empty() { return .None }
     let op = pieces[0]
     let arg = if pieces.len() == 2 { pieces[1].trim() } else { "" }
     let cmd = Intent { op: op.clone(), text: arg.clone() }
     match op {
-        "help" | "quit" | "status" | "retry" | "stop" => if !arg.is_empty() { return .None }
-        "sessions" | "history" | "changes" | "preview" | "undo" => {
+        "expand" => if !resource(arg) { return .None }
+        "skills" | "help" | "quit" | "status" | "retry" | "stop" => if !arg.is_empty() { return .None }
+        "sessions" | "history" | "timeline" | "changes" | "preview" | "undo" => {
             if !arg.is_empty() {
                 let .Some(n) = number(arg) else { return .None }
                 cmd.number = n
@@ -74,6 +98,12 @@ priv fn parse(line: str) -> Option<Intent> {
             if cmd.number == 0 && (op == "preview" || op == "undo") { return .None }
         }
         "resume" | "switch" => if !identifier(arg) { return .None }
+        "handoff" => {
+            let tokens = arg.splitn(" ", 2)
+            if tokens.len() != 2 || !identifier(tokens[0]) || tokens[1].trim().is_empty() { return .None }
+            cmd.branch = tokens[0].clone()
+            cmd.text = tokens[1].trim()
+        }
         "fork" => {
             let tokens = arg.split_whitespace()
             if tokens.is_empty() || tokens.len() > 2 || !identifier(tokens[0]) { return .None }

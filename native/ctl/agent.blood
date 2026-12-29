@@ -8,6 +8,8 @@ priv const AGENT_HELP: str = """
       ctl agent show SID [--branch NAME] [--offset N] [--after SEQ]
       ctl agent watch SID [--after SEQ]
       ctl agent timeline SID [--after SEQ]
+      ctl agent resources SID
+      ctl agent expand SID TEXT
       ctl agent changes SID [--offset N] [--after SEQ]
       ctl agent preview SID CHANGE
       ctl agent undo SID CHANGE [--branch NAME]
@@ -100,8 +102,8 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
     let r = agent.Request { op: args[0].clone() }
     let n = match r.op {
         "status" | "list" => 1u64
-        "create" | "show" | "watch" | "archive" | "restore" | "changes" | "timeline" => 2u64
-        "preview" | "undo" => 3u64
+        "create" | "show" | "watch" | "archive" | "restore" | "changes" | "timeline" | "resources" => 2u64
+        "preview" | "undo" | "expand" => 3u64
         "send" | "goal" | "compact" | "delegate" | "rename" | "fork" | "switch" | "stop" | "retry" => 3u64
         "steer" | "followup" | "approve" | "deny" | "resolve" | "take" | "handoff" => 4u64
         _ => return .None

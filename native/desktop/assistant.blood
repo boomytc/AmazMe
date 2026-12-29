@@ -136,6 +136,9 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             bloodlineui.Action { kind: .Ghost, selected: s.conversation.panel == "settings" }, chat(.Panel { name: "settings" }))
     }
     let in_ime = composing(s.note)
+    if ordinary && !active && !in_ime && s.note.doc.len() == 0 {
+        bloodlineui.action(mut v, "skills", "技能", t, bloodlineui.Action { kind: .Ghost, disabled: pending }, browse(.Open { tab: "resources" }))
+    }
     let hint = if pending { "等待服务确认" } else if in_ime { "正在输入" } else if !ordinary { prompt_hint(s.book) }
         else if !s.conversation.configured { "请运行 ./start.sh auth" }
         else if active { "" } else { "Shift + 回车换行" }

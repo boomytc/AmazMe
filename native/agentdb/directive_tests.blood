@@ -1,0 +1,27 @@
+namespace agentdb
+
+test "a resource is expanded once and a replay matches the original directive, even across restarts" {
+    provide { std.sys.MemFs } {
+        let cmd = agent.Request { op: "send", id: "cmd1", session: "s", text: "/prompt:check README" }
+        let ack = agent.Reply {}
+        {
+            let d = open("/resource.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            assert request(mut d, cmd, 2, "", .Some(""))?.status == "invalid"
+            assert receipt(mut d, cmd)?.is_none() && claim(mut d, 2)?.is_none()
+            ack = request(mut d, cmd, 3, "", .Some("Read and review README"))?
+            assert ack.status == "ok"
+            assert request(mut d, cmd, 4, "", .Some("A replaced template"))? == ack
+        }
+        let d = open("/resource.db")?
+        defer close(move d)
+        assert receipt(mut d, cmd)? is .Some(old) && old == ack
+        let changed = cmd.clone()
+        changed.text = "/prompt:check LICENSE"
+        assert request(mut d, changed, 6, "", .Some("Read and review README"))?.status == "conflict"
+        let w = take(mut d, "model")?
+        assert w.messages.len() == 1 && w.messages[0].text == "Read and review README"
+        assert claim(mut d, 8)?.is_none()
+    }
+}

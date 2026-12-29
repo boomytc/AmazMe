@@ -1,0 +1,231 @@
+namespace project
+
+// Names are derived from one directory entry. A resource never chooses a
+// command, path or base directory on the caller's behalf.
+priv struct Source {
+    path: str
+    kind: str
+    label: str
+    personal: bool = false
+}
+
+priv fn sources() -> Vec<Source> {
+    [
+        Source { path: ".amazme/skills", kind: "skill", label: "项目" },
+        Source { path: ".agents/skills", kind: "skill", label: "项目" },
+        Source { path: ".amazme/prompts", kind: "prompt", label: "项目" },
+        Source { path: "skills", kind: "skill", label: "本机", personal: true },
+        Source { path: "prompts", kind: "prompt", label: "本机", personal: true }
+    ]
+}
+
+priv fn usable(name: str) -> bool {
+    if name.is_empty() || name.len() > 96 || name.starts_with(".") || private_name(name) { return false }
+    for b in std.bytes.of_str(name) {
+        if b >= 128 || (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) { continue }
+        if b != '-' && b != '_' && b != '.' { return false }
+    }
+    true
+}
+
+priv fn guide(dir: std.os.DirFd, source: Source, leaf: str) -> Option<Snapshot>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    if source.kind == "prompt" {
+        let name = "$leaf.md"
+        if meta(dir, name)?.len > 32_768 { return .None }
+        return load(dir, name)?
+    }
+    let folder = dir.open_dir_at_nofollow(leaf)?
+    defer std.os.DirFd.close_quiet(move folder)
+    if meta(folder, "SKILL.md")?.len > 32_768 { return .None }
+    load(folder, "SKILL.md")?
+}
+
+priv fn document(content: str) -> (str, str) {
+    let body = content.replace("\r\n", "\n")
+    let summary = ""
+    let start = 0u64
+    if body.starts_with("---\n") {
+        let stop = std.text.find_from(body, "\n---\n", 3) ?? body.len()
+        if stop < body.len() {
+            for row in body[0..stop].lines() {
+                if row.starts_with("description:") { summary = short(row[12..row.len()].trim(), 240) }
+            }
+            start = stop + 5
+        }
+    }
+    let text = body[start..body.len()].trim()
+    if summary.is_empty() {
+        for row in text.lines() {
+            if !row.trim().is_empty() { summary = short(row.trim(), 160); break }
+        }
+    }
+    (move summary, text.clone())
+}
+
+priv fn tokenize(raw: str) -> Vec<str> {
+    let words = Vec.new<str>()
+    let data = std.bytes.of_str(raw)
+    let i = 0u64
+    while i < data.len() {
+        while i < data.len() && data[i] <= 32 { i += 1 }
+        if i == data.len() { break }
+        let quoted = data[i] == 34 || data[i] == 39
+        let mark = data[i]
+        let start = i
+        if quoted { i += 1 }
+        let word = std.bytes.Bytes.new()
+        let closed = false
+        while i < data.len() {
+            if quoted && data[i] == mark { closed = true; i += 1; break }
+            if !quoted && data[i] <= 32 { break }
+            if quoted && data[i] == 92 && i + 1 < data.len() && data[i+1] == mark { i += 1 }
+            word.push_byte(data[i])
+            i += 1
+        }
+        if quoted && !closed { words.push(raw[start..i].clone()) }
+        else { words.push(word.to_str() ?? "") }
+    }
+    move words
+}
+
+priv fn parameter(expr: str, args: Vec<str>) -> Option<str> {
+    let at = std.text.find(expr, ":-") ?? expr.len()
+    let label = expr[0..at].clone()
+    let fallback = if at < expr.len() { expr[at+2..expr.len()].clone() } else { "" }
+    let value = ""
+    if label == "@" || label == "ARGUMENTS" { value = std.text.join(args, " ") }
+    else if label.starts_with("@:") {
+        let slice = label.split(":")
+        if slice.len() != 3 { return .None }
+        let n = std.num.parse_u64(slice[1]) ?? 0
+        let count = std.num.parse_u64(slice[2]) ?? 0
+        if n == 0 { return .None }
+        let parts = Vec.new<str>()
+        let i = n - 1
+        while i < args.len() && i - (n - 1) < count {
+            parts.push(args[i].clone())
+            i += 1
+        }
+        value = std.text.join(parts, " ")
+    } else {
+        let n = std.num.parse_u64(label) ?? 0
+        if n == 0 { return .None }
+        if n <= args.len() { value = args[n-1].clone() }
+    }
+    if value.is_empty() { .Some(move fallback) } else { .Some(move value) }
+}
+
+// Substitute a single time. User text is never reparsed as a template or shell.
+priv fn render(body: str, raw: str) -> str {
+    let args = tokenize(raw)
+    let buf = std.bytes.Bytes.new()
+    let data = std.bytes.of_str(body)
+    let i = 0u64
+    let used = false
+    while i < data.len() {
+        if buf.len() > 32_768 { return "" }
+        if data[i] != 36 || i + 1 == data.len() { buf.push_byte(data[i]); i += 1; continue }
+        let first = i + 1
+        let stop = first
+        let token = ""
+        if data[first] == '{' {
+            stop = std.text.find_from(body, "}", first) ?? body.len()
+            if stop == body.len() { buf.push_byte(36); i += 1; continue }
+            token = body[first+1..stop].clone()
+            stop += 1
+        } else if data[first] == '@' { stop += 1; token = "@" }
+        else if body[first..body.len()].starts_with("ARGUMENTS") { stop += 9; token = "ARGUMENTS" }
+        else {
+            while stop < data.len() && data[stop] >= 48 && data[stop] <= 57 { stop += 1 }
+            token = body[first..stop].clone()
+        }
+        if !token.is_empty() && parameter(token, args) is .Some(value) {
+            buf.push_str(value)
+            i = stop
+            used = true
+        } else { buf.push_byte(36); i += 1 }
+    }
+    if !used && !raw.is_empty() { buf.push_str("\n\n"); buf.push_str(raw) }
+    if buf.len() > 32_768 { return "" }
+    buf.to_str() ?? ""
+}
+
+pub fn directive(text: str) -> bool { text.starts_with("/skill:") || text.starts_with("/prompt:") }
+
+priv fn read_catalog(dir: std.os.DirFd, source: Source, mut reply: agent.Reply, mut seen: Set<str>)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let entries = std.os.DirCursor.new()
+    let data = std.bytes.Bytes.new()
+    let count = 0u64
+    while entries.next(dir, mut data, 65_536)? is .Some(d) {
+        count += 1
+        if count > 512 || reply.entries.len() >= 128 { reply.more = true; break }
+        let filename = std.text.from_utf8_slice(data.view_range(d.name_off, d.name_off + d.name_len)) catch {
+            std.Malformed { .. } => continue
+        }
+        let name = if source.kind == "prompt" {
+            if !filename.ends_with(".md") { continue }
+            filename[0..filename.len()-3].clone()
+        } else { filename.clone() }
+        if !usable(name) { continue }
+        let path = "/${source.kind}:$name"
+        if seen.contains(path) { continue }
+        let .Some(file) = (guide(dir, source, name) catch { std.os.Errno { .. } => continue }) else { continue }
+        let (summary, body) = document(file.content)
+        if body.is_empty() { continue }
+        let _ = seen.insert(path.clone())
+        reply.entries.push(agent.Inspection {
+            path: move path, kind: source.kind.clone(), text: move summary, status: source.label.clone()
+        })
+    }
+}
+
+priv fn source_dir(folder: str, root: str, home: str, source: Source) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = directory(if source.personal { home.clone() } else { folder.clone() })?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    if !source.personal && identity(stat(dir)?) != root { fail denied() }
+    for part in source.path.split("/") {
+        let next = dir.open_dir_at_nofollow(part)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+        let info = stat(dir)?
+        if info.mode & 0o111 == 0 || info.mode & 0o444 == 0 { fail denied() }
+    }
+    move dir
+}
+
+pub fn resources(folder: str, root: str, home: str, req: agent.Request) -> agent.Reply needs { std.os.Libc } {
+    let list = req.op == "resources"
+    if (!list && req.op != "expand") || req.text.len() > 32_768 || req.text.contains("\0") {
+        return agent.Reply { status: "invalid", message: "无效的技能或模板请求。" }
+    }
+    let reply = agent.Reply { status: "ok" }
+    let seen = Set.new<str>()
+    let input = req.text.trim()
+    let cut = std.text.find_byte_from(input, 0, |b: u8| -> bool { b <= 32 }) ?? input.len()
+    let tag = input[0..cut]
+    let args = input[cut..input.len()].trim()
+    for source in sources() {
+        let prefix = "/${source.kind}:"
+        if !list && !tag.starts_with(prefix) { continue }
+        let dir = source_dir(folder, root, home, source) catch { std.os.Errno { .. } => continue }
+        defer std.os.DirFd.close_quiet(move dir)
+        if list {
+            read_catalog(dir, source, mut reply, mut seen) catch { std.os.Errno { .. } => reply.more = true }
+            continue
+        }
+        let name = tag[prefix.len()..tag.len()]
+        if !usable(name) { break }
+        let .Some(file) = (guide(dir, source, name) catch { std.os.Errno { .. } => continue }) else { continue }
+        let (_, body) = document(file.content)
+        let text = if source.kind == "prompt" { render(body, args) }
+            else if args.is_empty() { body.clone() } else { "$body\n\n$args" }
+        if body.is_empty() || text.trim().is_empty() || text.len() > 32_768 { break }
+        return agent.Reply { status: "ok", run: file.version.clone(), message: move text }
+    }
+    if !list { return agent.Reply { status: "invalid", message: "技能或模板不存在、不可读或展开后超出 32 KiB。" } }
+    reply.entries.sort_by { a, b => std.bytes.cmp(a.path, b.path) }
+    move reply
+}

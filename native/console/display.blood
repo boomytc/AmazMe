@@ -79,6 +79,9 @@ priv fn info(s: Screen) -> str {
     text.push(summary(v))
     text.push("标题 ${safe(v.title)}  ·  模型 ${safe(v.model)}\n")
     if !v.goal.is_empty() { text.push("目标\n│ ${safe(v.goal, true)}\n") }
+    if v.context_bytes != 0 || !v.context_note.is_empty() {
+        text.push("最近上下文 ${v.context_bytes} 字节  ${safe(v.context_note)}\n")
+    }
     if s.branches.len() > 1 {
         text.push("分支")
         for name in s.branches { text.push("  ${safe(name)}") }
@@ -143,6 +146,33 @@ priv fn page(reply: agent.Reply, cmd: Intent) -> str {
     let out = ""
     let next = cmd.number
     match cmd.op {
+        "timeline" => {
+            for row in reply.timeline {
+                out.push("#${row.seq}  ${safe(row.branch)}  ·  ${safe(row.kind)}")
+                if !row.phase.is_empty() { out.push("  ·  ${label(row.phase)}") }
+                if !row.tool.is_empty() { out.push("  ·  ${safe(row.tool)}") }
+                if !row.state.is_empty() { out.push("  ·  ${safe(row.state)}") }
+                if row.waiting > 0 { out.push("  ·  等候 ${row.waiting}") }
+                if row.work == "model" && row.ended != 0 {
+                    if row.usage_known { out.push("  ·  输入 ${row.input} 输出 ${row.output}") }
+                    else { out.push("  ·  用量待确认") }
+                }
+                if row.legacy { out.push("  ·  历史记录") }
+                out.push("\n")
+            }
+            if reply.timeline.is_empty() { out.push("暂无新活动。\n") }
+            next = reply.seq
+        }
+        "skills" => {
+            for entry in reply.entries {
+                let kind = match entry.kind { "skill" => "技能", "prompt" => "模板", _ => continue }
+                out.push("$kind  ${safe(entry.path)}  ·  ${short(entry.status, 100)}\n│ ${short(entry.text, 280)}\n")
+            }
+            if out.is_empty() { out.push("本工程未发现可用的技能或提示模板。\n") }
+            else { out.push("使用 /expand 指令 [参数] 本地预览，直接输入指令会发送给模型。\n") }
+            return move out
+        }
+        "expand" => return "展开预览（未发送）\n│ ${safe(reply.message, true)}\n"
         "sessions" => {
             for v in reply.sessions {
                 out.push("${safe(v.id)}  ${label(v.phase)}  ${short(v.title, 96)}  ·  ${short(v.folder, 180)}\n")

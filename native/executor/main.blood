@@ -21,6 +21,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys
         if Parent.pid() != owner.to_i32() { return 5 }
         let result = if project.authorize(w.folder, args[1]) != w.root || w.root == "invalid" {
             agent.Result { failed: true, detail: "项目目录已经改变。" }
+        } else if w.kind == "inspect" && (call.name == "resources" || call.name == "expand") {
+            let request = agent.Request { op: call.name.clone(), text: call.arguments.clone() }
+            agent.Result { inspection: .Some(project.resources(w.folder, w.root, args[1], request)) }
         } else if call.name == "mcp_list" || call.name == "mcp_call" {
             mcp.invoke(w, owner.to_i32(), args[1])
         } else if call.name == "bash" || call.name == "git_status" || call.name == "git_diff" {

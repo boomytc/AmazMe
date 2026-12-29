@@ -1,0 +1,191 @@
+namespace desktop
+
+/// A catalog entry is a reference. Only the explicitly selected Markdown
+/// preview enters this in-memory pane. The composer receives the slash command.
+priv struct Catalog {
+    all: Vec<agent.Inspection> = []
+    filtered: Vec<u64> = []
+    query: str = ""
+    selected: str = ""
+    more: bool = false
+    doc: Document = Document {}
+    feed: Transcript = Transcript {}
+    width: f32 = 0.0
+    position: f32 = 0.0
+}
+
+priv fn catalog_lookup(catalog: Catalog, value: str) -> bool {
+    for item in catalog.all { if item.path == value { return true } }
+    false
+}
+
+priv fn catalog_query(mut s: State, value: str) {
+    s.inspector.resources.query = value.clone()
+    s.inspector.resources.filtered.clear()
+    s.inspector.offset = 0.0
+    let query = std.text.lower(std.text.trim(value))
+    for n in 0..s.inspector.resources.all.len() {
+        let item = s.inspector.resources.all[n]
+        let kind = if item.kind == "skill" { "技能" } else { "模板" }
+        if query.is_empty() || kind.contains(query) || item.status.contains(query) ||
+            std.text.lower(item.path).contains(query) || std.text.lower(item.text).contains(query) {
+            s.inspector.resources.filtered.push(n)
+        }
+    }
+}
+
+priv fn list_resources(mut s: State) {
+    s.inspector.pending = .Some(agent.Request { op: "resources", session: s.book.session.clone() })
+    s.inspector.failure = ""
+    s.revision += 1
+}
+
+priv fn show_resource(mut s: State, name: str) {
+    if s.inspector.tab != "resources" || !catalog_lookup(s.inspector.resources, name) { return }
+    s.inspector.resources.selected = name.clone()
+    s.inspector.resources.position = 0.0
+    s.inspector.resources.feed = Transcript {}
+    s.inspector.resources.doc = Document {}
+    s.inspector.pending = .Some(agent.Request { op: "expand", session: s.book.session.clone(), text: name.clone() })
+    s.inspector.failure = ""
+    s.revision += 1
+}
+
+priv fn format_resource(mut catalog: Catalog, width: f32) {
+    let feed = Transcript {}
+    append_markdown(mut feed, catalog.doc, content_width(width))
+    catalog.feed = move feed
+    catalog.width = width
+}
+
+priv fn resource_response(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if s.inspector.tab != "resources" { return }
+    if req.op == "resources" {
+        let all: Vec<agent.Inspection> = []
+        for item in reply.entries {
+            if !((item.kind == "skill" && item.path.starts_with("/skill:")) ||
+                (item.kind == "prompt" && item.path.starts_with("/prompt:"))) { continue }
+            if item.path.contains("\n") || item.path.contains("\r") || item.path.contains("\t") || item.path.contains(" ") { continue }
+            all.push(item.clone())
+        }
+        s.inspector.resources.all = move all
+        s.inspector.resources.more = reply.more
+        let filter = s.inspector.resources.query.clone()
+        catalog_query(mut s, filter)
+    } else if req.text == s.inspector.resources.selected {
+        s.inspector.resources.doc = document(reply.message)
+        format_resource(mut s.inspector.resources, s.conversation.viewport)
+    }
+}
+
+priv fn insert_resource(mut s: State, name: str) {
+    if s.inspector.tab != "resources" || !can_reference(s) || composing(s.note) || !catalog_lookup(s.inspector.resources, name) { return }
+    let current = s.note.doc.text()
+    let prefix = "$name "
+    if current != name && !current.starts_with(prefix) {
+        if current.len() + prefix.len() > PROMPT_BYTES { s.inspector.failure = "草稿太长，无法插入这条指令。"; return }
+        s.note.selected = cursor(0)
+        add_text(mut s, prefix)
+        remember(mut s)
+    }
+    let end = s.note.doc.len()
+    move_to(mut s.note, end, false)
+    close_inspector(mut s)
+}
+
+priv fn resource_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, item: agent.Inspection, index: u64) {
+    let key = "resource:$index"
+    let skill = item.kind == "skill"
+    let label = if skill { "技能" } else { "模板" }
+    let scope = if item.status.is_empty() { label.clone() } else { "${item.status} · $label" }
+    v.row(key, ui.Box { h: .Fixed { pt: 56.0 }, gap: 8.0, align: .Center }) { mut v =>
+        let style = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
+            radius: 7.0, focus_for: v.scope_id().child("preview") })
+        v.row("preview", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center, style }) { mut v =>
+            v.col("meta", ui.Box { gap: 5.0 }) { mut v =>
+                line(mut v, "name", item.path, t.text, 14.0, true)
+                line(mut v, "hint", if item.text.is_empty() { "查看说明" } else { short(item.text, 256) }, t.muted, 13.0, false)
+            }
+            bloodlineui.text(mut v, "scope", scope, t, bloodlineui.Text { size: 13.0, ink: .Some(if skill { t.accent } else { t.muted }) })
+        }
+        v.on_click(browse(.Resource { name: item.path.clone() }))
+        v.describe(ui.SELECTABLE, "查看 $scope   ${item.path}")
+        if can_reference(s) {
+            bloodlineui.action(mut v, "insert", "插入", t, bloodlineui.Action { height: 30.0 }, browse(.UseResource { name: item.path.clone() }))
+        }
+    }
+}
+
+priv fn resource_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let catalog = s.inspector.resources
+    v.row("catalog-search", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        v.field("query", "搜索技能、模板或来源", catalog.query,
+            ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move text =>
+            browse(.ResourceFilter { query: move text })
+        }
+        v.on_input { move event =>
+            match event.kind {
+                .Focus => .Send(chat(.SearchFocus))
+                .Blur => .Send(chat(.SearchBlur))
+                _ => .Pass
+            }
+        }
+        bloodlineui.action(mut v, "clear", "清空", t, bloodlineui.Action { height: 30.0, disabled: catalog.query.is_empty() },
+            browse(.ResourceFilter { query: "" }))
+    }
+    v.row("catalog-count", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
+        let hint = if catalog.more { "仅显示部分结果。" } else { "点击名称可预览。发送时才展开指令。" }
+        line(mut v, "hint", "${catalog.filtered.len()} 项   ·   $hint", t.muted, 13.0, false)
+    }
+    if s.inspector.pending.is_some() || !s.inspector.failure.is_empty() || catalog.filtered.is_empty() {
+        inspection_note(s, mut v, t, if catalog.query.is_empty() { "这个项目没有可用的技能或模板。" } else { "未找到匹配项。" })
+        return
+    }
+    let count = catalog.filtered.len()
+    let room = workspace_room(s, v.height(), false)
+    let at = visible_rows(count, s.inspector.offset, 56.0, room)
+    v.list("catalog", ui.Box { h: .Fill }, at) { mut v =>
+        for n in at.first..at.end { resource_card(s, mut v, t, catalog.all[catalog.filtered[n]], n) }
+    }
+    scroll_rows(mut v, s.inspector.offset, count, 56.0, false, room)
+}
+
+priv fn resource_preview(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let catalog = s.inspector.resources
+    let feed = catalog.feed
+    let ready = s.inspector.pending.is_none() && s.inspector.failure.is_empty()
+    v.row("resource-title", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
+        bloodlineui.action(mut v, "back", "返回列表", t, bloodlineui.Action { height: 30.0 }, browse(.Back))
+        line(mut v, "name", catalog.selected, t.text, 14.0, true)
+        if ready && !catalog.doc.source.is_empty() {
+            bloodlineui.action(mut v, "copy", "复制原文", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, Msg.Copy { value: catalog.doc.source.clone() })
+        }
+    }
+    if !ready || feed.rows.is_empty() { inspection_note(s, mut v, t, "没有可预览的内容。") }
+    else {
+        let room = workspace_room(s, v.height(), true)
+        let limit = std.f32.max(0.0, feed.total - room)
+        let offset = std.f32.min(catalog.position, limit)
+        let list = ui.VList.from(feed.rows.len(), 0, feed.heights, Vec.filled(feed.rows.len(), false), room, 34.0)
+        let _ = list.scroll_to((offset * 64.0).to_i64())
+        let at = list.shown()
+        v.list("resource-body", ui.Box { h: .Fill }, at) { mut v =>
+            for n in at.first..at.end { render_row(mut v, t, feed.rows[n], n, "", false, offset) }
+        }
+        v.on_input { move event =>
+            match event.kind {
+                .Wheel { dy, .. } => .Send(browse(.ResourceOffset { offset: std.f32.min(limit, std.f32.max(0.0, offset + dy)) }))
+                _ => .Pass
+            }
+        }
+        v.key(.PageUp, ui.Mods {}, browse(.ResourceOffset { offset: std.f32.max(0.0, offset - room + 24.0) }))
+        v.key(.PageDown, ui.Mods {}, browse(.ResourceOffset { offset: std.f32.min(limit, offset + room - 24.0) }))
+    }
+    v.row("resource-use", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
+        line(mut v, "hint", "只在草稿开头插入指令，发送时才展开。", t.muted, 13.0, false)
+        if can_reference(s) {
+            bloodlineui.action(mut v, "insert", "插入草稿", t, bloodlineui.Action { kind: .Primary, height: 30.0, disabled: !ready },
+                browse(.UseResource { name: catalog.selected.clone() }))
+        }
+    }
+}

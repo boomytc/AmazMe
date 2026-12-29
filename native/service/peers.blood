@@ -99,7 +99,9 @@ priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db
     if e.v != am.PROTOCOL { return am.Reply { status: "version", message: "协议版本不一致，请重启原生工作台与服务。" } }
     let req = e.request
     if req.op == "agent" && req.flow is .Some(query) {
-        let answer = if query.op == "inspect" { begin_read(mut a, query, mut reader)? } else { command(mut a, query)? }
+        let reading = query.op == "inspect" || query.op == "resources" || query.op == "expand" ||
+            (query.op == "send" && project.directive(query.text))
+        let answer = if reading { begin_read(mut a, query, mut reader)? } else { command(mut a, query)? }
         return am.Reply { status: answer.status.clone(), flow: .Some(move answer) }
     }
     if req.flow.is_some() || !valid(req) { return am.Reply { status: "invalid", message: "命令参数无效或超出长度限制。" } }
@@ -138,7 +140,7 @@ priv fn serve_one(mut p: Peer, ep: wire.Endpoint, mut control: Control, mut db: 
     if std.sys.Clock.now() - p.since > 5_000_000_000 { return false }
     if p.tx.len() != 0 { return flush(mut p) }
     if !p.reader.is_empty() {
-        let .Some(reply) = end_read(mut p.reader) else { return true }
+        let .Some(reply) = end_read(mut a, mut p.reader)? else { return true }
         p.tx = wire.encode(am.Reply { status: reply.status.clone(), flow: .Some(move reply) })
         if p.tx.len() > wire.MAX_REPLY + 4 { return false }
         return flush(mut p)

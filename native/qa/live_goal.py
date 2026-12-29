@@ -22,10 +22,19 @@ def exercise(lab):
     lab.open()
     lab.request("create", str(lab.project), "--session", sid, "--title", "修复计算并独立核验")
     lab.request("goal", sid, "修复 sum.sh 的减号，使它输出两个整数的和。只改 sum.sh，运行 bash test.sh 验证两个算例。")
-    lab.request("send", sid, "请先读取 sum.sh 和 test.sh。只用 edit 把 sum.sh 的减号换成加号。"
-                 "随后用 bash 工具执行完全相同的命令 bash test.sh。"
-                 "通过后用 finish_goal 提交简要结论，以 edit 和 bash 的工具结果作为证据。不要做其他改动。",
-                 "--budget", "28000", "--rounds", "8")
+    template = lab.project / ".amazme/prompts/repair.md"
+    template.parent.mkdir(parents=True)
+    template.write_text("请先读取 $1 和 test.sh。只用 edit 把 $1 的减号换成加号。"
+                        "随后用 bash 工具执行完全相同的命令 bash test.sh。"
+                        "通过后用 finish_goal 提交简要结论，以 edit 和 bash 的工具结果作为证据。不要做其他改动。")
+    task = "/prompt:repair sum.sh"
+    expected = lab.request("expand", sid, task)["message"]
+    assert expected == template.read_text().replace("$1", "sum.sh")
+    command = ("send", sid, task, "--id", "fix1", "--budget", "28000", "--rounds", "8")
+    receipt = lab.request(*command)
+    template.unlink()
+    assert lab.request(*command) == receipt
+    assert lab.request("show", sid)["messages"][0]["text"] == expected
     start = time.monotonic()
     seen = set()
     prior = None

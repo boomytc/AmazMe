@@ -9,7 +9,7 @@ priv fn can_reference(s: State) -> bool {
 priv fn workspace_room(s: State, height: f32, preview: bool) -> f32 {
     let gap = if height < 640.0 { 10.0f32 } else { 16.0f32 }
     let error = if s.connection.is_empty() && s.notice.is_empty() && !s.save_error { 0.0f32 } else { 36.0 + gap }
-    let extra = if preview { 30.0f32 + gap } else if searching(s.inspector.tab) { 34.0f32 + gap } else { 0.0f32 }
+    let extra = if preview { 30.0f32 + gap } else if searching(s.inspector.tab) || s.inspector.tab == "resources" { 34.0f32 + gap } else { 0.0f32 }
     std.f32.max(60.0, height - TITLE_INSET - HEADER_HEIGHT - 20.0 - 1.0 - 32.0 - 30.0 - 4.0 * gap - error - extra)
 }
 
@@ -65,6 +65,7 @@ priv fn explorer_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         mode(mut v, i, t, "grep", "代码")
         mode(mut v, i, t, "git_status", "Git 变更")
         mode(mut v, i, t, "changes", "历史")
+        mode(mut v, i, t, "resources", "技能")
         v.spacer("gutter", .Fill, .Hug)
         if s.conversation.view is .Some(c) {
             if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
@@ -208,6 +209,11 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
 priv fn workspace(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let i = s.inspector
     explorer_header(s, mut v, t)
+    if i.tab == "resources" {
+        if i.resources.selected.is_empty() { resource_list(s, mut v, t) }
+        else { resource_preview(s, mut v, t) }
+        return
+    }
     if viewing(i) { source_panel(s, mut v, t); return }
     if i.tab == "changes" { change_history(s, mut v, t); return }
     query_bar(s, mut v, t)

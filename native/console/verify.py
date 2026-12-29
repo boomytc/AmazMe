@@ -67,12 +67,24 @@ def handle(req):
         view = row.copy()
         history = view.pop("messages")
         return dict(status="ok", view=view, messages=history, seq=row["seq"], branches=["main", "alt"])
+    if op == "timeline":
+        assert req["after"] == 7
+        return dict(status="ok", seq=10, more=True, timeline=[dict(seq=10, branch="main", kind="claim", tool="read")])
+    if op == "resources":
+        return dict(status="ok", entries=[dict(kind="skill", path="/skill:review", status="project", text="Check files"),
+                                          dict(kind="prompt", path="/prompt:sample", status="profile", text="Example")])
+    if op == "expand":
+        assert req["text"] == "/skill:review sample"
+        return dict(status="ok", message="expanded\npreview")
     if op == "changes" or op == "preview":
         return dict(status="ok", changes=[dict(id=7, path="sample.txt", tool="edit", branch="main")],
                     patch="diff body" if op == "preview" else "")
     assert req["id"]
     row["seq"] += 1
     if op == "send":
+        if req["text"] in ("/skill:review sample", "/prompt:sample one"):
+            row.update(phase="done")
+            return dict(status="ok")
         assert req["text"] == "stream-test"
         row.update(phase="generating", turn=1)
         answer = "流式🌱完成\n\x1b[2Junsafe\x1b]52;c;paste\x07\u202e"
@@ -88,6 +100,9 @@ def handle(req):
         row.update(phase="stopped")
     elif op == "goal":
         row.update(goal=req["text"])
+    elif op == "handoff":
+        assert req["expected"] == "main" and req["text"] == "交接说明"
+        row.update(branch=req["branch"], phase="idle", context_note="已重置")
     elif op in ("fork", "switch"):
         row.update(branch=req["branch"])
     elif op == "undo":
@@ -169,12 +184,18 @@ assert not run("")
 assert "/approve" in run("", "--help")
 run(" \r\n/status\n/quit\n")
 assert not requests
+resources = run("/skills\n/expand /skill:review sample\n")
+assert "/skill:review" in resources and "/prompt:sample" in resources and "expanded" in resources
+assert not any(r["op"] == "send" for r in requests)
 assert "已停止" in run("/stop", "--session", "pipe_busy")
 run("/approve 00000000\n", "--session", "waiting", code=4)
 assert not any(r["op"] == "approve" for r in requests)
 text = run("stream-test\n", "--folder", ".")
 assert text.count("流式🌱完成") == 1 and "U+001B" in text and "U+202E" in text, text
 assert len([r for r in requests if r["op"] == "send"]) == 1
+
+run("/skill:review sample\n/prompt:sample one\n")
+assert [r["text"] for r in requests if r["op"] == "send"][-2:] == ["/skill:review sample", "/prompt:sample one"]
 
 master, slave = pty.openpty()
 proc = subprocess.Popen([binary, "--session", "waiting"], stdin=slave, stdout=slave, stderr=slave,
@@ -203,7 +224,8 @@ try:
         ("/fork alt 3", "alt"), ("/changes", "sample.txt"),
         ("/preview 7", "diff body"), ("/undo 7", "/approve"),
         ("/deny 不恢复", "已完成"), ("/switch main", "main"),
-        ("/delegate 复核", "已完成")
+        ("/delegate 复核", "已完成"), ("/timeline 7", "/timeline 10"),
+        ("/handoff summary 交接说明", "已重置")
     ]:
         send(cmd)
         assert expected in read_to(), cmd

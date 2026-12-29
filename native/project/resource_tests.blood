@@ -1,0 +1,33 @@
+namespace project
+
+test "explicit skills and templates use the project, reject escapes and never execute a template" {
+    provide { std.os.Libc, std.sys.SystemFs, std.sys.SystemEnv } {
+        std.test.with_temp_dir("resources") { tmp =>
+            let home = "$tmp/state"
+            let root = "$tmp/repo"
+            std.sys.Fs.make_dir_all("$root/.agents/skills/review")?
+            std.sys.Fs.make_dir_all("$root/.amazme/prompts")?
+            std.sys.Fs.make_dir_all("$home/skills/review")?
+            std.sys.Fs.make_dir_all("$home/prompts")?
+            std.sys.write_text("$root/.agents/skills/review/SKILL.md", "---\ndescription: 核对任务\n---\n逐行检查")?
+            std.sys.write_text("$home/skills/review/SKILL.md", "本机版本")?
+            std.sys.write_text("$home/prompts/personal.md", "问答")?
+            std.sys.write_text("$root/.amazme/prompts/show.md", "show $$1 and $${2:-文件}. $$ARGUMENTS")?
+            let p = directory("$root/.amazme/prompts")?
+            defer std.os.DirFd.close_quiet(move p)
+            std.os.symlinkat("$home/prompts/personal.md", p, "bad.md")?
+            let identity = authorize(root, home)
+            assert resources(root, "changed", home, agent.Request { op: "expand", text: "/prompt:show" }).status == "invalid"
+            let items = resources(root, identity, home, agent.Request { op: "resources" })
+            assert items.entries.len() == 3
+            assert items.entries[2].text == "核对任务"
+            let read = resources(root, identity, home, agent.Request { op: "expand", text: "/skill:review 源码" })
+            assert read.message == "逐行检查\n\n源码" && read.run.len() == 64
+            let value = resources(root, identity, home, agent.Request { op: "expand", text: "/prompt:show \"例 子\"" })
+            assert value.message == "show 例 子 and 文件. 例 子"
+            assert resources(root, identity, home, agent.Request { op: "expand", text: "/prompt:bad" }).status == "invalid"
+            assert resources(root, identity, home, agent.Request { op: "expand", text: "/skill:../review" }).status == "invalid"
+            assert render("literal $$1 $$2 $${@:2:1} $$@", "$$2 abc") == "literal $$2 abc abc $$2 abc"
+        }?
+    }
+}

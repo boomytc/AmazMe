@@ -28,6 +28,7 @@ priv struct StreamFrame {
 
 priv struct Attempt {
     work: agent.Work
+    directive: Option<agent.Request> = .None
     child: std.sys.IoChild
     sending: std.bytes.Bytes
     sent: u64 = 0
@@ -72,7 +73,7 @@ priv fn close_assistant(move a: Assistant) needs { std.sys.Fs, std.sys.Process }
     agentdb.close(move db)
 }
 
-priv fn command(mut a: Assistant, req: agent.Request) -> agent.Reply
+priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None) -> agent.Reply
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
     if req.op == "config" || req.op == "status" {
         let ready = vault.read().is_some()
@@ -82,7 +83,7 @@ priv fn command(mut a: Assistant, req: agent.Request) -> agent.Reply
         }
     }
     let root = if req.op == "create" { project.authorize(req.folder, a.home) } else { "" }
-    let reply = agentdb.request(mut a.db, req, wall(), root)?
+    let reply = agentdb.request(mut a.db, req, wall(), root, expansion)?
     if req.op != "list" && req.op != "show" && reply.status == "ok" {
         a.check = true
         a.wake = true

@@ -131,6 +131,22 @@ amazme_agent show CHILD_SESSION
 
 在父会话的 `view.children` 查看成员 ID。`waiting` 代表正在等待子任务或复核。只读成员不能写文件、执行 shell 或再次委派。父任务预算包含成员和复核额度。`used`、`reserved` 属于本轮，`input`、`output` 为累计用量。未知账单保留预留，实际用量可能超过估算。默认每轮任务 120,000 token、24 次主模型请求，可用 `--budget` 和 `--rounds` 指定上限。
 
+## 技能与提示词模板
+
+以下命令仅在本机读取内容。发送任务时将 `expand` 换为 `send`，会调用模型。
+
+```sh
+amazme_agent resources demo
+amazme_agent expand demo '/skill:review 对照测试检查修改'
+amazme_agent expand demo '/prompt:compare "first example" second'
+```
+
+技能从项目的 `.amazme/skills/<名称>/SKILL.md`、`.agents/skills/<名称>/SKILL.md` 和当前实例的 `skills/<名称>/SKILL.md` 按序读取。模板从项目的 `.amazme/prompts/<名称>.md` 和当前实例的 `prompts/<名称>.md` 读取。项目内同名资源优先。目录和文件不能是符号链接，正文和展开结果均限 32 KiB。列表最多显示 128 项。
+
+技能正文与补充要求分段拼接。模板可用 `$1`、`$2`、`$@`、`$ARGUMENTS`、`${1:-默认值}` 和 `${@:2:1}`。带空格的参数可加单引号或双引号。没有占位符时追加输入。只替换一次，模板内容不在本机作为命令执行。只在普通消息开头显式引用资源。请在发送前检查项目内的指令。
+
+发送时按当时的文件内容展开并记录为用户消息。后续用原始指令和同一请求号重试，只返回首次回执。修改或删除模板不会改变已经提交的消息。
+
 ## 程序调用
 
 ```sh

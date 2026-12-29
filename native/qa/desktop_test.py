@@ -13,6 +13,7 @@ import sys
 import time
 
 from service_test import Lab, files, terminate, until, verify_report
+from resources_test import setup as prepare_catalog
 
 
 class Workbench:
@@ -178,6 +179,7 @@ def main(bindir):
 
 def workspace(bindir):
     with Lab(bindir) as lab:
+        prepare_catalog(lab)
         def git(*args):
             subprocess.run(["/usr/bin/git", *args], env=lab.env, cwd=lab.folder,
                            check=True, capture_output=True)
@@ -199,9 +201,20 @@ def workspace(bindir):
             ui.evidence("diff")
             ui.act("press", "返回对话")
             assert not ui.drafts()
+            ui.visible("工作区")
+            ui.act("press", "工作区")
+            ui.visible("技能")
+            ui.act("press", "技能")
+            ui.visible("/skill:review", "/prompt:解释")
+            ui.evidence("skills")
+            ui.act("press", "查看 项目 · 技能   /skill:review")
+            ui.visible("插入草稿", "检查每个文件")
+            ui.evidence("skill")
+            ui.act("press", "插入草稿")
+            until(lambda: ui.drafts() == ["/skill:review "], "skill draft saved")
         sessions = lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
         assert len(sessions) == 1 and sessions[0]["phase"] == "idle" and sessions[0]["turn"] == 0
-        print("ok • native project tree and real Git diff, no model turn")
+        print("ok • native tree, real Git diff, skill preview and draft, no model turn")
 
 
 def restart(bindir):

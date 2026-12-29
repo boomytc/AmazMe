@@ -1,5 +1,12 @@
 namespace ctl
 
+test "resources and expansion are explicit reads without a mutation id" {
+    assert parse_agent(["resources", "s"]) is .Some(r) && r.session == "s" && !writes(r.op)
+    assert parse_agent(["expand", "s", "/prompt:one 值"]) is .Some(e) && e.text == "/prompt:one 值" && !writes(e.op)
+    assert parse_agent(["expand", "s"]).is_none()
+    assert parse_agent(["resources", "s", "--id", "id"]).is_none()
+}
+
 test "timeline cursors and user-authored handoff have separate read and write semantics" {
     let page = parse_agent(["timeline", "s", "--after", "73"])
     assert page is .Some(p) && p.after == 73 && !writes(p.op)

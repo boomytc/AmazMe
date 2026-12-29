@@ -309,6 +309,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             v.key(.Char { ch: 'p' }, cmd, browse(.Open { tab: "find" }))
             v.key(.Char { ch: 'f' }, shifted, browse(.Open { tab: "grep" }))
             v.key(.Char { ch: 'g' }, shifted, browse(.Open { tab: "git_status" }))
+            v.key(.Char { ch: 'k' }, shifted, browse(.Open { tab: "resources" }))
             if inspecting(s) { v.key(.Escape, ui.Mods {}, browse(.Back)) }
         }
         v.key(.Char { ch: 'f' }, cmd, chat(.Search))
