@@ -34,6 +34,9 @@ priv struct Book {
     outgoing: Option<Outgoing> = .None
     dark: bool = false
     command_enter: bool = false
+    task_tracker: bool = true
+    reduced_motion: bool = false
+    bookmarks: Vec<TurnBookmark> = []
     drafts: Vec<Draft> = []
     pending: Option<Pending> = .None
     generation: u64 = 0
@@ -42,6 +45,7 @@ priv struct Book {
 priv enum Msg {
     PickText { index: u64, action: PickAction }
     Draft { action: DraftAction }
+    Confirm { action: ConfirmAction }
     Connection { action: ConnectionAction }
     Hint { event: HintEvent }
     EditFile { target: FileTarget, version: str }
@@ -99,6 +103,8 @@ priv struct State {
     notice: str = ""
     connection: str = ""
     startup_error: str = ""
+    confirm: Option<ConfirmTarget> = .None
+    host_reduced_motion: bool = false
     safety: DraftSafety = DraftSafety {}
     dirty: bool = false
     picking: bool = false
@@ -353,6 +359,8 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if s.pick.origin != 0 && !(msg is .Tick | .Hint { .. } | .Chat { cmd: .Scroll { .. } } | .PickText { .. }) { s.pick = ReplyPick {} }
     if msg is .Draft { action } { draft_action(mut s, action); return }
     if s.safety.closing && !finishing_input(msg) { return }
+    if msg is .Confirm { action } { handle_confirm(mut s, action); return }
+    if s.confirm.is_some() && !finishing_input(msg) { return }
     if msg is .PickText { index, action } { pick_action(mut s, index, action); return }
     if msg is .Connection { action } { connection_action(mut s, action); return }
     if connection_alert(s) && !finishing_input(msg) {
@@ -375,7 +383,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let edit_at = s.note.selected.start()
     let planned = s.conversation.plan.is_some()
     match msg {
-        .Draft { .. } | .Connection { .. } | .PickText { .. } => {}
+        .Draft { .. } | .Confirm { .. } | .Connection { .. } | .PickText { .. } => {}
         .Hint { .. } => {}
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
@@ -449,7 +457,10 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Filter => { s.exceptions = !s.exceptions; s.selected = "" }
         .Inspect { path } => s.selected = if s.selected == path { "" } else { path.clone() }
         .Copy { value } => s.copy = value.clone()
-        .Typed { value } => add_text(mut s, value)
+        .Typed { value } => {
+            s.conversation.prompt_cursor = .None
+            add_text(mut s, value)
+        }
         .Compose { text, stamp } => {
             if composing(s.note) && text.is_empty() { s.note.preedit_end = stamp }
             s.note.marked = text.clone()
@@ -459,6 +470,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Return { mods, stamp } => {
             if composing(s.note) || (s.note.preedit_end > 0 && stamp < s.note.preedit_end + 90_000_000) { return }
             if slash_key(mut s, .Enter, mods, mut cmds) { return }
+            s.conversation.prompt_cursor = .None
             let multiline = s.book.command_enter || s.book.intent == "handoff" || s.book.intent == "answer" ||
                 s.book.intent == "plan" || s.book.intent == "integrate"
             if mods.shift || (s.book.chat && multiline && !mods.cmd) { add_text(mut s, "\n") }
@@ -466,6 +478,8 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Edit { key, mods } => {
             if slash_key(mut s, key, mods, mut cmds) { return }
+            if recall_prompt_key(mut s, key, mods) { return }
+            s.conversation.prompt_cursor = .None
             editing(mut s, key, mods)
         }
     }

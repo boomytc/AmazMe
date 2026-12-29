@@ -1,0 +1,241 @@
+namespace desktop
+
+test "sidebar draft indicator renders in idle and running layouts and persists across session switches" {
+    let running_s = agent.Session { id: "run-1", folder: "/demo/AmazMe", title: "运行中任务", phase: "generating", run: "r1", seq: 4 }
+    let idle_s = agent.Session { id: "idle-2", folder: "/demo/AmazMe", title: "已完成任务", phase: "done", seq: 2 }
+    let s = seeded_chat(running_s.clone())
+    s.conversation.sessions = [running_s.clone(), idle_s.clone()]
+    // Type a draft in the running session, then switch to the idle session.
+    act(mut s, .Typed { value: "稍后补充测试" })
+    assert session_has_draft(s, "run-1") && !session_has_draft(s, "idle-2")
+    act(mut s, .Visit { session: "idle-2", folder: "/demo/AmazMe" })
+    assert session_has_draft(s, "run-1") && !session_has_draft(s, "idle-2")
+
+    let scene = ui.Scene.open<Msg>(2048, 1080.0, 600.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let items = ui.key("root").child("nav").child("chats-0-false").child("project:/demo/AmazMe").child("items")
+    // Running session keeps BOTH its draft pencil marker and running status indicator.
+    assert scene.rect_of(items.child("run-1").child("draft")).is_some()
+    assert scene.rect_of(items.child("run-1").child("state")).is_some()
+    assert scene.rect_of(items.child("idle-2").child("draft")).is_none()
+
+    // Switch back and clear draft: indicator clears immediately.
+    act(mut s, .Visit { session: "run-1", folder: "/demo/AmazMe" })
+    assert s.note.doc.text() == "稍后补充测试"
+    act(mut s, .Edit { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    act(mut s, .Edit { key: .Backspace, mods: ui.Mods {} })
+    assert !session_has_draft(s, "run-1")
+}
+
+test "bottom-docked archived sessions group by workspace, collapse independently and bound height while keeping active list" {
+    let active = agent.Session { id: "live-1", folder: "/work/alpha", title: "活跃会话", phase: "done", seq: 3 }
+    let arc_a = agent.Session { id: "arc-1", folder: "/work/alpha", title: "旧需求", phase: "done", archived: true, seq: 2 }
+    let arc_b = agent.Session { id: "arc-2", folder: "/work/beta", title: "归档排查", phase: "done", archived: true, seq: 1 }
+    let s = seeded_chat(active.clone())
+    s.online = true
+    s.conversation.sessions = [active.clone()]
+    s.due_view = std.u64.MAX
+
+    act(mut s, chat(.Archive))
+    assert s.conversation.archive
+    let .Some(req) = chat_request(s, 0) else { assert false; return }
+    assert req.op == "list" && req.expected == "archived"
+    chat_received(mut s, req, s.revision, agent.Reply { status: "ok", sessions: [arc_a.clone(), arc_b.clone()] }, 1)
+    assert s.conversation.sessions.len() == 1 && s.conversation.archived_sessions.len() == 2
+
+    let scene = ui.Scene.open<Msg>(2048, 1080.0, 600.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let nav = ui.key("root").child("nav")
+    // Active session remains visible above the bottom-docked archive drawer.
+    assert scene.rect_of(nav.child("chats-0-false").child("project:/work/alpha").child("items").child("live-1")).is_some()
+    let dock = nav.child("archived-dock")
+    let scroll_box = box(scene, dock.child("archived-list"))
+    assert scroll_box.h <= 220.0 && scroll_box.h >= 108.0
+    assert box(scene, dock).y > box(scene, nav.child("chats-0-false")).y
+    assert scene.rect_of(dock.child("archived-list").child("archived-project:/work/alpha").child("items").child("arc-1")).is_some()
+    assert scene.rect_of(dock.child("archived-list").child("archived-project:/work/beta").child("items").child("arc-2")).is_some()
+
+    // Collapse one archived workspace group without collapsing the other.
+    click(mut scene, mut s, dock.child("archived-list").child("archived-project:/work/alpha").child("header").child("toggle"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(dock.child("archived-list").child("archived-project:/work/alpha").child("items")).is_none()
+    assert scene.rect_of(dock.child("archived-list").child("archived-project:/work/beta").child("items").child("arc-2")).is_some()
+}
+
+test "delete and removal confirmations display concrete target name and use generic fallback only when unnamed" {
+    assert confirm_title("archive", "核心重构会话") == "归档会话「核心重构会话」？"
+    assert confirm_title("archive", "   ") == "归档此会话？"
+    assert confirm_title("clear_goal", "完成 M7 验收") == "清除目标「完成 M7 验收」？"
+    assert confirm_title("clear_goal", "") == "清除当前目标？"
+    assert confirm_title("unregister", "src/report.md") == "解除登记「src/report.md」？"
+    assert confirm_title("unregister", "") == "解除此成果登记？"
+    assert confirm_title("delete", "临时文件.txt") == "删除「临时文件.txt」？"
+    assert confirm_title("delete", "") == "确认删除此项目？"
+
+    let c = agent.Session { id: "s1", folder: "/demo", title: "核心重构会话", goal: "完成 M7 验收", phase: "done", seq: 4 }
+    let s = seeded_chat(c.clone())
+    s.online = true
+    act(mut s, chat(.Panel { name: "details" }))
+    let scene = ui.Scene.open<Msg>(2048, 1080.0, 600.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+
+    // Clicking archive opens confirmation dialog and does NOT mutate immediately.
+    click(mut scene, mut s, ui.key("root").child("body").child("details:s1").child("edit").child("archive"))
+    assert s.confirm is .Some(t) && t.name == "核心重构会话" && s.conversation.plan.is_none()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let card = ui.key("root").child("confirm-host").child("confirm").child("card")
+    assert scene.rect_of(card).is_some()
+    // Cancelling closes without mutating.
+    click(mut scene, mut s, card.child("actions").child("cancel"))
+    assert s.confirm.is_none() && s.conversation.plan.is_none()
+
+    // Escape key also closes without mutating.
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, ui.key("root").child("body").child("details:s1").child("edit").child("archive"))
+    assert s.confirm.is_some()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Escape })
+    assert s.confirm.is_none() && s.conversation.plan.is_none()
+
+    // Re-opening and confirming dispatches the exact guarded archive command.
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, ui.key("root").child("body").child("details:s1").child("edit").child("archive"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, card.child("actions").child("accept"))
+    assert s.confirm.is_none() && s.conversation.plan is .Some(req) && req.op == "archive" && req.session == "s1"
+}
+
+test "task tracker tracks active elapsed time, freezes on pause and respects user preference toggle" {
+    let steps: Vec<agent.Step> = [
+        agent.Step { title: "分析代码", status: "completed" }
+        agent.Step { title: "编写实现", status: "in_progress" }
+    ]
+    let c = agent.Session { id: "s", folder: "/demo", seq: 5, run: "r1", phase: "executing", steps_run: "r1", steps: move steps }
+    let s = seeded_chat(c.clone())
+    install_chat(mut s, agent.Reply { view: .Some(c.clone()) }, false, 1_000_000_000)
+    assert sync_tracker_timer(mut s, 6_000_000_000)
+    assert s.conversation.tracker.active_ms == 5000 && tracker_elapsed_label(s, c) == "5s"
+
+    // Pause freezes active elapsed time; time spent paused does NOT accumulate.
+    let paused = agent.Session { phase: "paused", pause_id: "p1", seq: 6, ..c.clone() }
+    install_chat(mut s, agent.Reply { view: .Some(paused.clone()) }, false, 7_000_000_000)
+    assert s.conversation.tracker.active_ms == 6000 && s.conversation.tracker.resumed_ns == 0
+    assert !sync_tracker_timer(mut s, 27_000_000_000)
+    assert s.conversation.tracker.active_ms == 6000 && tracker_elapsed_label(s, paused) == "已暂停 · 6s"
+
+    // Resuming continues from the frozen 6s baseline.
+    let resumed = agent.Session { phase: "executing", pause_id: "", seq: 7, ..c.clone() }
+    install_chat(mut s, agent.Reply { view: .Some(resumed.clone()) }, false, 30_000_000_000)
+    assert sync_tracker_timer(mut s, 34_000_000_000)
+    assert s.conversation.tracker.active_ms == 10000 && tracker_elapsed_label(s, resumed) == "10s"
+
+    // User preference toggle hides and restores the tracker card cleanly.
+    assert progress_size(s) == 2
+    act(mut s, navigation(.TaskTrackerPreference { enabled: false }))
+    assert !s.book.task_tracker && progress_size(s) == 0
+    act(mut s, navigation(.TaskTrackerPreference { enabled: true }))
+    assert s.book.task_tracker && progress_size(s) == 2
+}
+
+test "empty composer Up/Down recalls current session prompts without hijacking non-empty drafts" {
+    let c = agent.Session { id: "s", folder: "/demo", seq: 6, phase: "done" }
+    let s = seeded_chat(c.clone())
+    install_chat(mut s, agent.Reply { view: .Some(c.clone()), messages: [
+        agent.Message { seq: 1, role: "user", text: "第一条提问" }
+        agent.Message { seq: 2, role: "assistant", text: "第一条答复" }
+        agent.Message { seq: 3, role: "user", text: "第二条提问" }
+        agent.Message { seq: 4, role: "assistant", text: "第二条答复" }
+    ] })
+    // Empty composer: Up recalls newest -> older; Down walks forward -> restores empty.
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.note.doc.text() == "第二条提问"
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.note.doc.text() == "第一条提问"
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.note.doc.text() == "第一条提问"
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+    assert s.note.doc.text() == "第二条提问"
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+    assert s.note.doc.text().is_empty() && draft_for(s.book).is_empty()
+
+    // Non-empty draft: Up/Down must move caret instead of replacing draft.
+    act(mut s, .Typed { value: "用户正在输入的草稿" })
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.note.doc.text() == "用户正在输入的草稿" && s.conversation.prompt_cursor.is_none()
+
+    // Editing a recalled prompt exits history recall and keeps Up/Down as normal caret movement.
+    act(mut s, .Edit { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    act(mut s, .Edit { key: .Backspace, mods: ui.Mods {} })
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.note.doc.text() == "第二条提问"
+    act(mut s, .Typed { value: "补充" })
+    assert s.conversation.prompt_cursor.is_none() && s.note.doc.text() == "第二条提问补充"
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    assert s.note.doc.text() == "第二条提问补充"
+}
+
+test "wide-window Q&A index renders ticks, hover previews, reduced-motion jump and per-branch bookmarks" {
+    let c = agent.Session { id: "s", folder: "/demo", branch: "main", seq: 10, phase: "done" }
+    let s = seeded_chat(c.clone())
+    s.width = 1180.0
+    s.height = 520.0
+    s.conversation.viewport = 1180.0
+    let long_reply = std.text.repeat("详细分析说明段落。\n\n", 30)
+    install_chat(mut s, agent.Reply { view: .Some(c.clone()), messages: [
+        agent.Message { seq: 1, role: "user", text: "如何排查并发锁？" }
+        agent.Message { seq: 2, role: "assistant", text: long_reply.clone() }
+        agent.Message { seq: 3, role: "user", text: "如何验证恢复路径？" }
+        agent.Message { seq: 4, role: "assistant", text: "先构造强杀并重启服务。" }
+    ] })
+    let turns = qa_turns(s)
+    assert turns.len() == 2 && turns[0].seq == 1 && turns[1].seq == 3
+    assert turns[1].y > turns[0].y + 100.0
+    assert qa_tick_hint(turns[1]).contains("如何验证恢复路径？") && qa_tick_hint(turns[1]).contains("先构造强杀并重启服务。")
+
+    // Narrow window hides the left-side index rail; wide window displays it without shifting dialogue/composer.
+    assert !show_qa_index(s, 824.0) && show_qa_index(s, 1180.0)
+    let scene = ui.Scene.open<Msg>(4096, 1180.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let rail = ui.key("root").child("qa-index-host").child("qa-index-anchor").child("qa-index")
+    assert scene.rect_of(rail.child("ticks").child("tick:1")).is_some()
+    assert scene.rect_of(rail.child("ticks").child("tick:3")).is_some()
+    let body = ui.key("root").child("body")
+    assert aligned(box(scene, body.child("dialogue")).x, box(scene, body.child("composer")).x)
+
+    // Full motion starts smooth scroll animation; reduced motion jumps instantly.
+    s.book.reduced_motion = false
+    act(mut s, navigation(.JumpTurn { seq: 1 }))
+    assert s.conversation.scroll_target is .Some(t) && t == 0.0
+    assert step_scroll(mut s)
+    s.book.reduced_motion = true
+    act(mut s, navigation(.JumpTurn { seq: 3 }))
+    assert s.conversation.scroll_target.is_none() && s.conversation.scroll > 0.0
+
+    // Clicking bookmark button toggles current turn bookmark; per-branch bookmark isolation holds.
+    act(mut s, navigation(.ToggleBookmark { seq: 3 }))
+    assert is_bookmarked(s.book, "s", "main", 3) && !is_bookmarked(s.book, "s", "alt", 3)
+    s.book.branch = "alt"
+    assert !qa_turns(s)[1].bookmarked
+    act(mut s, navigation(.ToggleBookmark { seq: 1 }))
+    assert is_bookmarked(s.book, "s", "alt", 1) && is_bookmarked(s.book, "s", "main", 3)
+
+    // Wide overlay rail must not block clicking sidebar items on the left.
+    let other = agent.Session { id: "s2", folder: "/demo", title: "另一个会话", phase: "done", seq: 2 }
+    s.conversation.sessions = [c.clone(), other.clone()]
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, ui.key("root").child("nav").child("chats-0-false").child("project:/demo").child("items").child("s2"))
+    assert s.book.session == "s2"
+}

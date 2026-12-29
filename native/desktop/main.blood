@@ -39,8 +39,13 @@ priv fn shell(s: State, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     spec.kind = .Standard { close: .Ask, initial_size: ui.Size { w: s.width, h: s.height }, min: .Some(ui.Size { w: 600.0, h: 520.0 }) }
     spec.capacity = 4096
     spec.theme = if s.book.dark { .Dark } else { .Light }
+    spec.motion = if reduced_motion(s) { .Reduced } else { .Full }
     sh.window_with(ui.app.MAIN, "AmazMe", spec)
-    sh.every("service", std.time.millis(if s.busy || s.safety.wait_until != 0 { 24 } else if running(s) { 100 } else { 350 }), Msg.Tick)
+    let tick_ms = if s.conversation.scroll_target.is_some() { 16 }
+        else if s.busy || s.safety.wait_until != 0 { 24 }
+        else if running(s) { 100 }
+        else { 350 }
+    sh.every("service", std.time.millis(tick_ms), Msg.Tick)
 }
 
 priv fn load_book(file: str) -> Option<Book> needs { std.sys.Fs } {
@@ -168,6 +173,8 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         }
         let now = std.perf.now_ns()
         if expire_feedback(mut s, now) { runner.invalidate_all() }
+        if sync_tracker_timer(mut s, now) { runner.invalidate_all() }
+        if step_scroll(mut s) { runner.invalidate_all() }
         while move signals.try_recv() is .Ok(ev) {
             match move ev {
                 .Connected { seq } => watch_connected(mut s, seq)

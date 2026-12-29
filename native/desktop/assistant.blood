@@ -46,15 +46,14 @@ priv fn chat_title(c: agent.Session) -> str {
 }
 
 priv fn chat_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let key = if filtering(s) { "matches:${s.navigation.attention}:${s.conversation.query}" } else { "chats-${s.session_offset}-${s.conversation.archive}" }
+    let key = if filtering(s) { "matches:${s.navigation.attention}:${s.conversation.query}" } else { "chats-${s.session_offset}-false" }
     v.scroll(key, ui.Box { h: .Fill, gap: if filtering(s) { 0.0 } else { bloodlineui.SPACE_XS } }) { mut v =>
         if s.session_more && filtering(s) { body_text(mut v, "limit", "显示前 128 条，请缩小搜索范围。", t) }
         if s.conversation.sessions.is_empty() && filtering(s) {
             body_text(mut v, "miss", if s.due_list == 0 { "搜索中…" } else if s.navigation.attention { "暂无待处理会话" } else { "未找到匹配会话" }, t)
-        } else if s.conversation.sessions.is_empty() && (s.conversation.archive || s.conversation.pinned.is_empty()) {
+        } else if s.conversation.sessions.is_empty() && s.conversation.pinned.is_empty() {
             v.col("empty", ui.Box { pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
-                let hint = if s.conversation.archive { "没有归档会话" } else { "暂无会话" }
-                bloodlineui.text(mut v, "hint", hint, t, bloodlineui.Text { muted: true, fill: true, size: 13.0 })
+                bloodlineui.text(mut v, "hint", "暂无会话", t, bloodlineui.Text { muted: true, fill: true, size: 13.0 })
             }
         }
         project_list(s, mut v, t)

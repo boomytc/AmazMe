@@ -74,6 +74,7 @@ priv fn pager(mut v: ui.View<Msg>, offset: u64, more: bool, sessions: bool, t: b
 priv struct SidebarRow {
     id: str, folder: str, title: str, subtitle: str, ink: u32
     pending: bool = false, run: str = "", phase: str = "", member: bool = false
+    draft: bool = false
 }
 
 priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: SidebarRow) {
@@ -98,7 +99,8 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
     let badge_width = if badge.is_empty() { 0.0f32 } else { std.f32.max(26.0, v.measure_text(badge, label_font).ceil()) + gap }
     let indent = if s.book.chat && !filtering(s) { NAV_INDENT } else { 0.0f32 }
     let state = row.member || (!row.phase.is_empty() && row.phase != "done" && row.phase != "idle" && !row.pending)
-    let room = nav_space(v.width()) - indent - 2.0 * bloodlineui.SPACE_SM - badge_width - (if state { dot_slot + gap } else { 0.0f32 })
+    let draft_width = if row.draft { dot_slot + gap } else { 0.0f32 }
+    let room = nav_space(v.width()) - indent - 2.0 * bloodlineui.SPACE_SM - badge_width - draft_width - (if state { dot_slot + gap } else { 0.0f32 })
     let title = nav_label(mut v, row.title, room - 2.0, font)
     v.row(id, ui.Box { style: st, gap, h: .Fixed { pt: NAV_CONTROL }, align: .Center,
         pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0) }) { mut v =>
@@ -106,6 +108,11 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
             color: .Some(bloodlineui.color(ink)), font, text_trim: .Cap
         }))
         v.decorative()
+        if row.draft {
+            v.row("draft", ui.Box { w: .Fixed { pt: dot_slot }, h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                icons.icon(mut v, "draft-icon", .Edit, 12.0, t.muted)
+            }
+        }
         if state {
             v.row("state", ui.Box { w: .Fixed { pt: dot_slot }, h: .Fill, justify: .Center, align: .Center }) { mut v =>
                 if row.member { icons.icon(mut v, "member-icon", .User, dot_slot, row.ink) }
@@ -124,9 +131,10 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
         else { v.on_click(Msg.Visit { session: id.clone(), folder: row.folder.clone() }) }
     }
     let category = if s.book.chat { "会话" } else { "检查" }
+    let subtitle = if row.draft { "${row.subtitle}  ·  有草稿" } else { row.subtitle.clone() }
     v.describe_label("$category，${row.title}")
-    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }) | (if blocked(s) { ui.DISABLED } else { 0u8 }), row.subtitle)
-    hint_for(mut v, "${row.subtitle}  ·  ${row.title}", t, id)
+    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }) | (if blocked(s) { ui.DISABLED } else { 0u8 }), subtitle)
+    hint_for(mut v, "$subtitle  ·  ${row.title}", t, id)
 }
 
 priv fn check_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
@@ -141,7 +149,7 @@ priv fn check_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             let title = if row.note.trim().is_empty() { name } else { "$name  ·  ${visible_name(row.note.trim())}" }
             let caption = "${phase(row)}  ·  ${row.valid + row.issues} 项  ·  ${visible_name(row.folder)}"
             session_row(s, mut v, t, SidebarRow { id: row.id.clone(), folder: row.folder.clone(), title: move title,
-                subtitle: move caption, phase: row.phase.clone(), ink: status_ink(row, t) })
+                subtitle: move caption, phase: row.phase.clone(), ink: status_ink(row, t), draft: session_has_draft(s, row.id) })
         }
     }
 }
@@ -173,8 +181,11 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
             if s.conversation.searching { search_field(s, mut v, t) }
             chat_sessions(s, mut v, t)
         } else { check_sessions(s, mut v, t) }
-        if !s.book.chat || !filtering(s) {
+        if !s.book.chat || (!filtering(s) && !s.conversation.archive) {
             pager(mut v, s.session_offset, s.session_more, true, t, if s.book.chat { agent.PAGE } else { am.PAGE })
+        }
+        if s.book.chat && s.conversation.archive {
+            archived_dock(s, mut v, t)
         }
         if s.book.chat {
             v.row("manage", ui.Box { gap: bloodlineui.SPACE_XS, align: .Center }) { mut v =>
@@ -281,8 +292,10 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
         if s.safety.closing { draft_dialog(s, mut v, t) }
         else if connection_alert(s) { connection_dialog(s, mut v, t) }
+        else if s.confirm.is_some() { confirm_dialog(s, mut v, t) }
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t) }
         else { hint_overlay(s.hint, mut v, t) }
+        qa_index_overlay(s, mut v, t)
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
         if !compact || s.nav { side(s, mut v, t, compact) }
         if !compact { bloodlineui.divider(mut v, "edge", t, true) }
@@ -302,7 +315,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
-    if s.buffer.is_some() || connection_alert(s) || s.safety.closing { return }
+    if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() { return }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: 'o' }, cmd, .Pick)
     v.key(.Char { ch: 'n' }, cmd, .New)

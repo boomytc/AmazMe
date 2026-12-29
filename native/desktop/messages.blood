@@ -175,7 +175,7 @@ priv fn sync_conversation_row(mut s: State, from_list: bool = false) {
     }
 }
 
-priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false) {
+priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false, now: u64 = 0) {
     let .Some(current) = reply.view else { return }
     if current.id != s.book.session { return }
     if s.conversation.view is .Some(previous) && previous.seq > current.seq { return }
@@ -224,6 +224,8 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false)
         if composing(s.note) { s.cancel_ime = true }
         s.book.branch = current.branch.clone()
         s.note = editor(draft_for(s.book))
+        s.conversation.prompt_cursor = .None
+        s.conversation.scroll_target = .None
         s.focus_on_open = true
         s.conversation.tail = true
         s.conversation.expanded = ""
@@ -238,6 +240,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false)
     if watch || held {
         s.conversation.branches = move reply.branches
         s.conversation.view = move reply.view
+        let _ = sync_tracker_timer(mut s, now)
         if held {
             let width = s.conversation.viewport
             rebuild_feed(mut s, width)
@@ -259,6 +262,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false)
     s.conversation.branches = move reply.branches
     s.more = reply.more
     s.conversation.view = move reply.view
+    let _ = sync_tracker_timer(mut s, now)
     let width = s.conversation.viewport
     rebuild_feed(mut s, width)
     s.conversation.stale = false
@@ -319,11 +323,16 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
             if reply.attention == 0 && s.conversation.view is .Some(c) && needs_attention(c) {
                 s.due_view = 0
             }
-            if req.expected.is_empty() { s.conversation.pinned = reply.pinned.clone() }
-            if filtering(s) { filtered_sessions(mut s, reply, now) }
-            else {
-                s.conversation.sessions = move reply.sessions
-                s.session_more = reply.more
+            if req.expected == "archived" && !filtering(s) {
+                s.conversation.archived_sessions = move reply.sessions
+                s.conversation.archived_more = reply.more
+            } else {
+                if req.expected.is_empty() { s.conversation.pinned = reply.pinned.clone() }
+                if filtering(s) { filtered_sessions(mut s, reply, now) }
+                else {
+                    s.conversation.sessions = move reply.sessions
+                    s.session_more = reply.more
+                }
             }
             sync_conversation_row(mut s, true)
         } else { s.notice = problem(reply) }
@@ -331,7 +340,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     }
     if req.session != s.book.session || req.offset != s.offset || req.at != s.conversation.history.at { return }
     s.due_view = now + (if s.watch_live { 15_000_000_000 } else { 2_000_000_000 })
-    if reply.status == "ok" { install_chat(mut s, move reply, req.expected == "watch") }
+    if reply.status == "ok" { install_chat(mut s, move reply, req.expected == "watch", now) }
     else if reply.status == "conflict" && reading_history(s) {
         history_conflict(mut s)
         return

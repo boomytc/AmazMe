@@ -132,7 +132,7 @@ priv fn delivery_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let remove = delivery(.Remove { id: c.id, version: c.version.clone() })
     if confirmed {
         v.row("confirm-unlist", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
-            line(mut v, "question", "移除该分支的全部登记版本，原文件和历史保留。", t.warning, 13.0, true)
+            line(mut v, "question", "${confirm_title("unregister", c.path)} 原文件和历史保留。", t.warning, 13.0, true)
             bloodlineui.action(mut v, "keep", "保留", t, bloodlineui.Action { height: 30.0 }, delivery(.Keep))
             bloodlineui.action(mut v, "confirm", "确认解除", t, bloodlineui.Action { height: 30.0, disabled }, move remove)
         }

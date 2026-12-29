@@ -3,6 +3,78 @@ namespace desktop
 priv const STEP_HEIGHT: f32 = 27.0
 priv const STEP_MARGIN: f32 = 7.0
 
+priv struct TrackerTimer {
+    session: str = ""
+    run: str = ""
+    active_ms: u64 = 0
+    resumed_ns: u64 = 0
+}
+
+priv fn tracker_running(c: agent.Session) -> bool {
+    agent.active(c) && !agent.is_paused(c) && c.pause_id.is_empty() &&
+        c.phase != "approval" && c.phase != "question"
+}
+
+priv fn sync_tracker_timer(mut s: State, now_ns: u64) -> bool {
+    let before_sec = s.conversation.tracker.active_ms / 1000
+    let .Some(c) = s.conversation.view else {
+        s.conversation.tracker.resumed_ns = 0
+        return false
+    }
+    if c.run.is_empty() {
+        s.conversation.tracker = TrackerTimer {}
+        return false
+    }
+    let active = tracker_running(c)
+    if s.conversation.tracker.session != c.id || s.conversation.tracker.run != c.run {
+        s.conversation.tracker = TrackerTimer {
+            session: c.id.clone(), run: c.run.clone()
+            active_ms: 0, resumed_ns: if active { now_ns } else { 0 }
+        }
+        return false
+    }
+    if active {
+        if s.conversation.tracker.resumed_ns == 0 {
+            s.conversation.tracker.resumed_ns = now_ns
+        } else if now_ns > s.conversation.tracker.resumed_ns {
+            let delta_ms = (now_ns - s.conversation.tracker.resumed_ns) / 1_000_000
+            if delta_ms > 0 {
+                s.conversation.tracker.active_ms += delta_ms
+                s.conversation.tracker.resumed_ns += delta_ms * 1_000_000
+            }
+        }
+    } else if s.conversation.tracker.resumed_ns != 0 {
+        if now_ns > s.conversation.tracker.resumed_ns {
+            s.conversation.tracker.active_ms += (now_ns - s.conversation.tracker.resumed_ns) / 1_000_000
+        }
+        s.conversation.tracker.resumed_ns = 0
+    }
+    (s.conversation.tracker.active_ms / 1000) != before_sec
+}
+
+priv fn format_elapsed(ms: u64) -> str {
+    let secs = ms / 1000
+    if secs == 0 { return "" }
+    if secs < 60 { return "${secs}s" }
+    let mins = secs / 60
+    let rem = secs % 60
+    if mins < 60 {
+        let pad = if rem < 10 { "0$rem" } else { "$rem" }
+        return "${mins}m ${pad}s"
+    }
+    let hrs = mins / 60
+    let rmin = mins % 60
+    let pad = if rmin < 10 { "0$rmin" } else { "$rmin" }
+    "${hrs}h ${pad}m"
+}
+
+priv fn tracker_elapsed_label(s: State, c: agent.Session) -> str {
+    if s.conversation.tracker.session != c.id || s.conversation.tracker.run != c.run { return "" }
+    let dur = format_elapsed(s.conversation.tracker.active_ms)
+    if dur.is_empty() { return "" }
+    if agent.is_paused(c) || !c.pause_id.is_empty() { "已暂停 · $dur" } else { move dur }
+}
+
 // A user-defined graph is authoritative for its own run. An assistant report
 // cannot advance a graph, verify a goal or authorize a tool.
 priv fn current_graph(c: agent.Session) -> bool { !c.run.is_empty() && c.plan == c.run }
@@ -12,6 +84,7 @@ priv fn live_graph(c: agent.Session, g: agent.Graph) -> bool {
 }
 
 priv fn progress_size(s: State) -> u64 {
+    if !s.book.task_tracker { return 0 }
     let .Some(c) = s.conversation.view else { return 0 }
     if reading_history(s) || c.id != s.book.session || c.branch != s.book.branch { return 0 }
     if agent.has_steps(c) { return c.steps.len() }
@@ -32,6 +105,7 @@ priv struct Progress {
     muted: bool = false
     warning: bool = false
     task: str = ""
+    elapsed: str = ""
 }
 
 priv fn report_row(c: agent.Session, step: agent.Step) -> Progress {
@@ -71,13 +145,21 @@ priv fn progress_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Progress, r
         focus_for: if job { v.scope_id().child(key) } else { ui.Id.none() }
     })
     let name = if job { "后台任务" } else { "助手报告" }
-    let description = "$name · ${row.status} · ${row.title}"
+    let description = if row.elapsed.is_empty() { "$name · ${row.status} · ${row.title}" }
+        else { "$name · ${row.status} · ${row.elapsed} · ${row.title}" }
     v.row(key, ui.Box { h: .Fixed { pt: STEP_HEIGHT }, align: .Center, gap: 10.0, style,
         pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
         icons.icon(mut v, "mark", row.glyph, 18.0, ink)
         line(mut v, "title", row.title, if row.muted { t.muted } else { t.text }, 14.0, false)
         if job { v.decorative() }
         else { v.describe(0, description) }
+        if !row.elapsed.is_empty() {
+            v.text_box("elapsed", row.elapsed, .Hug, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 12.0, face: ui.FACE_MONO }
+                color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+            }))
+            v.decorative()
+        }
     }
     if job {
         v.on_click(chat(.OpenTask { key: row.task.clone(), run: run.clone() }))
@@ -92,14 +174,31 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
     let key = "row:$index"
     let .Some(c) = s.conversation.view else { return }
     if c.run != row.key || progress_size(s) == 0 { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
+    let elapsed = tracker_elapsed_label(s, c)
     v.col(key, ui.Box { h: .Fixed { pt: row.height },
         pad: ui.Insets.xy(8.0, STEP_MARGIN), style: v.style(ui.Style {
             radius: 12.0, border_w: 1.0, border: .Some(bloodlineui.color(t.border))
         }) }) { mut v =>
         if agent.has_steps(c) {
-            for i in 0..c.steps.len() { progress_row(mut v, t, report_row(c, c.steps[i]), c.run, i) }
+            let stamped = false
+            for i in 0..c.steps.len() {
+                let item = report_row(c, c.steps[i])
+                if !stamped && !elapsed.is_empty() && (c.steps[i].status == "in_progress" || i + 1 == c.steps.len()) {
+                    item.elapsed = elapsed.clone()
+                    stamped = true
+                }
+                progress_row(mut v, t, item, c.run, i)
+            }
         } else if s.conversation.board.graph is .Some(g) && live_graph(c, g) {
-            for i in 0..g.nodes.len() { progress_row(mut v, t, graph_row(g.nodes[i]), c.run, i) }
+            let stamped = false
+            for i in 0..g.nodes.len() {
+                let item = graph_row(g.nodes[i])
+                if !stamped && !elapsed.is_empty() && (item.glyph == .Busy || item.glyph == .Pause || i + 1 == g.nodes.len()) {
+                    item.elapsed = elapsed.clone()
+                    stamped = true
+                }
+                progress_row(mut v, t, item, c.run, i)
+            }
         }
     }
     v.describe_live_polite()

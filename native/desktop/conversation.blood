@@ -50,11 +50,16 @@ priv struct Conversation {
     audit: Acceptance = Acceptance {}
     sessions: Vec<agent.Session> = []
     pinned: Vec<agent.Session> = []
+    archived_sessions: Vec<agent.Session> = []
+    archived_more: bool = false
     messages: Vec<agent.Message> = []
     branches: Vec<str> = []
     documents: Vec<Document> = []
     preview: Document = Document {}
     feed: Transcript = Transcript {}
+    tracker: TrackerTimer = TrackerTimer {}
+    prompt_cursor: Option<u64> = .None
+    scroll_target: Option<f32> = .None
     viewport: f32 = 1120.0
     due_config: u64 = 0
     config_known: bool = false
@@ -101,6 +106,9 @@ priv fn reset_conversation(mut s: State) {
     s.conversation.branches.clear()
     s.conversation.preview = Document {}
     s.conversation.feed = Transcript {}
+    s.conversation.tracker = TrackerTimer {}
+    s.conversation.prompt_cursor = .None
+    s.conversation.scroll_target = .None
     s.conversation.tail = true
     s.conversation.mark = .None
     s.conversation.scroll = 0.0
@@ -130,6 +138,9 @@ priv fn change_mode(mut s: State) {
     s.sessions.clear()
     s.conversation.sessions.clear()
     s.conversation.pinned.clear()
+    s.conversation.archived_sessions.clear()
+    s.conversation.archived_more = false
+    s.confirm = .None
     s.navigation = Navigation {}
     s.conversation.archive = false
     s.conversation.searching = false
@@ -323,6 +334,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Scroll { y, bottom } => {
             if bottom && s.conversation.history.held { latest_chat(mut s); return }
             s.conversation.mark = .None
+            s.conversation.scroll_target = .None
             s.conversation.scroll = y
             s.conversation.tail = bottom
         }
@@ -333,7 +345,10 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             s.navigation.attention = false
             s.navigation.matches.clear()
             s.conversation.archive = !s.conversation.archive
-            s.conversation.sessions.clear()
+            if s.conversation.archive {
+                s.conversation.archived_sessions.clear()
+                s.conversation.archived_more = false
+            }
             s.session_offset = 0
             s.session_more = false
             s.due_list = 0

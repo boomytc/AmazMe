@@ -47,6 +47,20 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             bloodlineui.action(mut v, "command", "⌘ 回车", t, bloodlineui.Action { selected: s.book.command_enter },
                 navigation(.SendPreference { command: true }))
         }
+        v.row("task-tracker", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
+            line(mut v, "label", "任务进度卡片", t.text, bloodlineui.BODY_SIZE, true)
+            bloodlineui.action(mut v, "show", "显示", t, bloodlineui.Action { selected: s.book.task_tracker },
+                navigation(.TaskTrackerPreference { enabled: true }))
+            bloodlineui.action(mut v, "hide", "隐藏", t, bloodlineui.Action { selected: !s.book.task_tracker },
+                navigation(.TaskTrackerPreference { enabled: false }))
+        }
+        v.row("motion-pref", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
+            line(mut v, "label", "减少动态效果", t.text, bloodlineui.BODY_SIZE, true)
+            bloodlineui.action(mut v, "auto", "跟随系统", t, bloodlineui.Action { selected: !s.book.reduced_motion },
+                navigation(.ReducedMotionPreference { enabled: false }))
+            bloodlineui.action(mut v, "reduced", "开启", t, bloodlineui.Action { selected: s.book.reduced_motion },
+                navigation(.ReducedMotionPreference { enabled: true }))
+        }
         section(mut v, "limits", "下次运行", t)
         v.row("budget", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             line(mut v, "label", "Token 预算", t.muted, 14.0, false)
@@ -97,10 +111,18 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
             bloodlineui.action(mut v, "compact", "压缩上下文", t, bloodlineui.Action { disabled }, chat(.Intent { name: "compact" }))
             hint_for(mut v, "为后续对话填写摘要，原始历史仍保留", t)
             v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+            let archive_msg = if c.archived { command(c, "restore") } else {
+                confirm_open(ConfirmTarget {
+                    kind: "archive", name: c.title.clone()
+                    detail: "归档后会话将移至归档区，历史记录保留，可随时恢复。"
+                    confirm_label: "归档会话"
+                    request: .Some(agent.Request { op: "archive", session: c.id.clone(), branch: c.branch.clone() })
+                })
+            }
             icon_button(mut v, "archive", if c.archived { .Restore } else { .Archive },
                 if c.archived { "恢复会话" } else { "归档会话" }, t,
                 bloodlineui.Action { kind: .Ghost, disabled: blocked(s) || agent.active(c) || c.phase == "unknown" || !s.online },
-                command(c, if c.archived { "restore" } else { "archive" }))
+                move archive_msg)
         }
         bloodlineui.divider(mut v, "goal-edge", t, false)
         if !c.readonly {
@@ -125,7 +147,15 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
         v.row("subtasks", ui.Box { gap: 8.0 }) { mut v =>
             bloodlineui.action(mut v, "goal", if c.goal.is_empty() { "设定目标" } else { "修改目标" }, t,
                 bloodlineui.Action { disabled }, chat(.Intent { name: "goal" }))
-            if !c.goal.is_empty() { bloodlineui.action(mut v, "clear", "清除目标", t, bloodlineui.Action { disabled }, command(c, "goal")) }
+            if !c.goal.is_empty() {
+                bloodlineui.action(mut v, "clear", "清除目标", t, bloodlineui.Action { disabled },
+                    confirm_open(ConfirmTarget {
+                        kind: "clear_goal", name: c.goal.clone()
+                        detail: "清除目标后不再执行目标复核，已生成的验收记录仍会保留。"
+                        confirm_label: "清除目标"
+                        request: .Some(agent.Request { op: "goal", session: c.id.clone(), branch: c.branch.clone() })
+                    }))
+            }
             bloodlineui.action(mut v, "child", "新建子任务", t, bloodlineui.Action { disabled }, chat(.Intent { name: "child" }))
             if !c.readonly {
                 icon_button(mut v, "graph", .Graph, "任务图", t, bloodlineui.Action { disabled: blocked(s) }, chat(.Panel { name: "graph" }))

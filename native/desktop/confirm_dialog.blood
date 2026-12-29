@@ -1,0 +1,88 @@
+namespace desktop
+
+priv enum ConfirmAction {
+    Open { target: ConfirmTarget }
+    Cancel
+    Accept
+}
+
+priv struct ConfirmTarget {
+    kind: str
+    name: str = ""
+    detail: str = ""
+    confirm_label: str = "确认"
+    request: Option<agent.Request> = .None
+}
+
+priv fn confirm_title(kind: str, raw_name: str) -> str {
+    let trimmed = std.text.trim(raw_name)
+    let clean = if trimmed.is_empty() { "" } else { visible_name(short(trimmed, 64)) }
+    if !clean.is_empty() {
+        return match kind {
+            "archive" => "归档会话「$clean」？"
+            "clear_goal" => "清除目标「$clean」？"
+            "unregister" => "解除登记「$clean」？"
+            _ => "删除「$clean」？"
+        }
+    }
+    match kind {
+        "archive" => "归档此会话？"
+        "clear_goal" => "清除当前目标？"
+        "unregister" => "解除此成果登记？"
+        _ => "确认删除此项目？"
+    }
+}
+
+priv fn confirm_open(target: ConfirmTarget) -> Msg {
+    .Confirm { action: .Open { target: target.clone() } }
+}
+
+priv fn handle_confirm(mut s: State, action: ConfirmAction) {
+    match action {
+        .Open { target } => {
+            if blocked(s) || composing(s.note) { return }
+            s.confirm = .Some(target.clone())
+        }
+        .Cancel => {
+            s.confirm = .None
+            s.focus_on_open = true
+        }
+        .Accept => {
+            let .Some(target) = s.confirm.clone() else { return }
+            s.confirm = .None
+            if target.request is .Some(req) {
+                chat_action(mut s, .Command { request: req })
+            }
+        }
+    }
+}
+
+priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let .Some(target) = s.confirm else { return }
+    let title = confirm_title(target.kind, target.name)
+    let host = v.style(ui.Style { overlay: true, transition: .Snap })
+    let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.58 } else { 0.24 })) })
+    let panel = v.style(ui.Style { overlay: true, transition: .Snap, radius: 14.0,
+        bg: .Some(bloodlineui.color(t.panel)), border: .Some(bloodlineui.color(t.border)),
+        border_w: 1.0, shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: 0.18 })
+    v.col("confirm-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
+        v.col("confirm", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
+            v.key(.Escape, ui.Mods {}, .Confirm { action: .Cancel })
+            v.col("card", ui.Box { w: .Fixed { pt: std.f32.min(440.0, v.width() - 32.0) }, gap: 14.0, pad: ui.Insets.all(20.0), style: panel }) { mut v =>
+                v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    icons.icon(mut v, "warning", .AlertTriangle, 20.0, t.warning)
+                    line(mut v, "title", title, t.text, 16.0, true)
+                    v.describe_heading()
+                    v.describe_live_polite()
+                }
+                if !target.detail.is_empty() { body_text(mut v, "detail", target.detail, t) }
+                v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    v.spacer("space", .Fill, .Hug)
+                    bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action { kind: .Ghost }, .Confirm { action: .Cancel })
+                    bloodlineui.action(mut v, "accept", target.confirm_label, t, bloodlineui.Action { kind: .Danger }, .Confirm { action: .Accept })
+                }
+            }
+        }
+    }
+}
