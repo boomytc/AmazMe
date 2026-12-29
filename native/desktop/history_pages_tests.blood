@@ -1,0 +1,132 @@
+namespace desktop
+
+priv fn message_page(c: agent.Session, first: u64, count: u64, newest: u64) -> agent.Reply {
+    let page = agent.Reply { status: "ok", view: .Some(c.clone()), seq: c.seq, next: newest, more: first > 1 }
+    for n in first..first+count {
+        page.messages.push(agent.Message { seq: n, role: "user", text: "消息 $n" })
+    }
+    move page
+}
+
+priv fn reading_demo() -> State {
+    let s = chat_demo()
+    s.book.session = "s"
+    let c = agent.Session { id: "s", folder: "/demo", seq: 101, phase: "generating", run: "run" }
+    install_chat(mut s, message_page(c, 85, 16, 0))
+    move s
+}
+
+priv fn receive_page(mut s: State, move page: agent.Reply) {
+    let req = chat_page_request(s)
+    let rev = s.revision
+    chat_received(mut s, req, rev, move page, 1)
+}
+
+test "pinned history buttons retrace short pages and keep the old head until latest" {
+    let s = reading_demo()
+    let c = agent.Session { id: "s", folder: "/demo", seq: 109, phase: "done", run: "run" }
+    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let status = ui.key("root").child("body").child("status")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, status.child("older"))
+    let q = chat_page_request(s)
+    assert q.at == 100 && q.offset == 16 && q.branch == "main" && q.after == 101 && q.expected.is_empty()
+    act(mut s, chat(.History { older: true }))
+    assert s.offset == 16 && s.conversation.stale
+    receive_page(mut s, message_page(c, 74, 11, 107))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, status.child("older"))
+    assert chat_page_request(s).offset == 27
+    receive_page(mut s, message_page(c, 69, 5, 107))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, status.child("newer"))
+    assert chat_page_request(s).offset == 16
+    receive_page(mut s, message_page(c, 74, 11, 107))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, status.child("newer"))
+    assert chat_page_request(s).at == 100 && s.offset == 0
+    receive_page(mut s, message_page(c, 85, 16, 107))
+    assert reading_history(s) && s.conversation.history.unread && s.conversation.messages[0].seq == 85
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, status.child("latest"))
+    let live = chat_page_request(s)
+    assert live.at == 0 && live.after == 0 && live.branch.is_empty() && live.offset == 0
+    assert !reading_history(s) && s.conversation.tail && s.conversation.history.newer.is_empty()
+}
+
+test "pinned history watches the current question and revokes stale approvals without scrolling" {
+    let s = reading_demo()
+    let c = agent.Session { id: "s", folder: "/demo", seq: 102, phase: "generating", run: "run" }
+    act(mut s, chat(.History { older: true }))
+    receive_page(mut s, message_page(c, 53, 32, 100))
+    act(mut s, chat(.Scroll { y: 130.0, bottom: false }))
+    let watch = chat_page_request(s)
+    assert watch.expected == "watch" && watch.after == 102 && watch.at == 100
+    c.preview = "新进度"
+    c.seq = 103
+    receive_page(mut s, agent.Reply { status: "ok", view: .Some(c.clone()), next: 100 })
+    assert !s.conversation.history.unread && s.offset == 16 && !s.conversation.tail && s.conversation.scroll == 130.0
+    assert s.conversation.messages[0].seq == 53 && chat_page_request(s).after == 103
+    let call = agent.Call { id: "a", name: "write", arguments: "{}", seal: "v1", preview: "新建报告" }
+    c.pending = .Some(call.clone())
+    c.preview = ""
+    c.phase = "approval"
+    c.seq = 106
+    receive_page(mut s, agent.Reply { status: "ok", view: .Some(c.clone()), next: 104 })
+    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(body.child("status").child("review")).is_some()
+    act(mut s, decision(c, call, "approve"))
+    assert s.conversation.plan.is_none()
+    act(mut s, inspect_call(c, call))
+    assert s.conversation.panel == "review"
+    let queued = agent.Session { phase: "queued", seq: 107, ..c.clone() }
+    receive_page(mut s, agent.Reply { status: "ok", view: .Some(move queued), next: 104 })
+    // Approval on another client retains the same pending call until execution.
+    act(mut s, inspect_call(c, call))
+    act(mut s, decision(c, call, "approve"))
+    assert s.conversation.panel.is_empty() && s.conversation.reviewing.is_empty() && s.conversation.plan.is_none()
+    let ask = agent.Session { id: "s", folder: "/demo", seq: 109, phase: "question", run: "run",
+        question: .Some(agent.Question { at: 108, text: "是否保留？", call: "q" }) }
+    receive_page(mut s, agent.Reply { status: "ok", view: .Some(ask.clone()), next: 108 })
+    act(mut s, decision(c, call, "approve"))
+    assert s.conversation.plan.is_none() && s.conversation.panel.is_empty() && s.conversation.history.unread
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(body.child("status").child("reply")).is_some()
+    assert s.conversation.scroll == 130.0 && s.conversation.messages[0].seq == 53
+}
+
+test "pinned history refresh, navigation and branch conflict discard delayed snapshots" {
+    for action in ["refresh", "navigate", "conflict", "return"] {
+        let s = reading_demo()
+        let c = agent.Session { id: "s", folder: "/demo", seq: 102, phase: "generating", run: "run" }
+        act(mut s, chat(.History { older: true }))
+        receive_page(mut s, message_page(c, 53, 32, 100))
+        let old = chat_page_request(s)
+        let rev = s.revision
+        if action == "refresh" { act(mut s, .Refresh) }
+        else if action == "navigate" { navigate(mut s, "another", "/demo") }
+        else if action == "return" {
+            act(mut s, chat(.History { older: false }))
+            receive_page(mut s, message_page(c, 85, 16, 100))
+        } else { receive_page(mut s, agent.Reply { status: "conflict", seq: 113 }) }
+        assert !reading_history(s) && s.offset == 0 && s.conversation.history.newer.is_empty()
+        let fresh = chat_page_request(s)
+        if action != "return" { assert fresh.after == 0 }
+        else { assert fresh.after == 102 && s.conversation.tail }
+        c.seq = 114
+        c.phase = "approval"
+        chat_received(mut s, old, rev, agent.Reply { status: "ok", view: .Some(move c), next: 114 }, 2)
+        assert !(s.conversation.view is .Some(stale) && stale.phase == "approval")
+    }
+}

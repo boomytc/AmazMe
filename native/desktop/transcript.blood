@@ -158,7 +158,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         }
         gap(mut feed, 4.0)
     }
-    if s.offset == 0 && chat.view is .Some(c) {
+    if !reading_history(s) && chat.view is .Some(c) {
         if c.phase == "done" && c.turn == 0 && !c.detail.is_empty() {
             plain_rows(mut feed, c.detail, available, "body")
         }
@@ -257,24 +257,25 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
         line(mut v, "status", status, t.muted, 13.0, false)
         if !c.drafts.is_empty() { hint_for(mut v, "可在会话管理中取回未发送消息", t) }
         else if c.phase == "idle" && !c.goal.is_empty() { hint_for(mut v, "目标已保存，发送消息后开始执行", t) }
-        if s.offset == 0 && state.tail {
+        if !reading_history(s) && state.tail {
             icon_button(mut v, "timeline", .Clock, "时间线", t, bloodlineui.Action { height: 30.0, kind: .Ghost }, chat(.Panel { name: "timeline" }), "⌘⇧T")
         }
-        if !c.plan.is_empty() && c.plan == c.run && s.offset == 0 && state.tail {
+        if !c.plan.is_empty() && c.plan == c.run && !reading_history(s) && state.tail {
             icon_button(mut v, "graph", .Graph, "任务图", t, bloodlineui.Action { height: 30.0, kind: .Ghost }, chat(.Panel { name: "graph" }))
-        } else if !c.children.is_empty() && s.offset == 0 && state.tail {
+        } else if !c.children.is_empty() && !reading_history(s) && state.tail {
             icon_button(mut v, "tasks", .Team, "子任务 ${c.children.len()}", t, bloodlineui.Action { height: 30.0, kind: .Ghost }, chat(.Panel { name: "details" }))
         }
-        if !state.tail || s.offset > 0 {
-            icon_button(mut v, "latest", .ArrowDown, "回到最新", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, chat(.Latest))
+        if !state.tail || reading_history(s) {
+            icon_button(mut v, "latest", .ArrowDown, "回到最新", t, bloodlineui.Action { kind: .Ghost, height: 30.0, selected: state.history.unread }, chat(.Latest),
+                if state.history.unread { "有新消息" } else { "" })
         }
         if s.more {
-            icon_button(mut v, "older", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
-                chat(.History { offset: s.offset + state.messages.len() }))
+            icon_button(mut v, "older", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: state.stale || blocked(s) },
+                chat(.History { older: true }))
         }
         if s.offset > 0 {
-            icon_button(mut v, "newer", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
-                chat(.History { offset: s.offset.saturating_sub(agent.PAGE) }))
+            icon_button(mut v, "newer", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: state.stale || blocked(s) },
+                chat(.History { older: false }))
         }
         if agent.can_pause(c) {
             icon_button(mut v, "pause", .Pause, "暂停", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !writable(s) }, command(c, "pause"))

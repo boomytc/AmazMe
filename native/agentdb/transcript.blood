@@ -71,11 +71,27 @@ priv fn show(mut db: bsqlite.Database, req: agent.Request)
     let v = state.view
     if v.seq == 0 { return agent.Reply { status: "missing" } }
     let branch = if req.branch.is_empty() { v.branch.clone() } else { req.branch.clone() }
+    // An anchor is an immutable message on the active branch. Session seq also
+    // moves on streaming previews and approvals, which do not shift this page.
+    let anchored = req.at != 0
+    let watch = anchored && req.expected == "watch"
+    let head = 0u64
+    if anchored {
+        if req.branch != v.branch || req.at > v.seq {
+            return agent.Reply { status: "conflict", seq: v.seq }
+        }
+        let row = db.query_params("""
+            SELECT (SELECT seq FROM history WHERE sid=h.sid AND branch=h.branch ORDER BY seq DESC LIMIT 1)
+            FROM history h WHERE sid=? AND branch=? AND seq=?
+            """, [text(v.id),text(branch),num(req.at)])?
+        if row.is_empty() { return agent.Reply { status: "conflict", seq: v.seq } }
+        head = integer(row, 0, 0)?
+    }
     if branch != v.branch && !exists(mut db, req.session, branch)? { return agent.Reply { status: "missing" } }
-    if req.after > v.seq || (req.offset > 0 && req.after != 0 && req.after != v.seq) {
+    if req.after > v.seq || (!anchored && req.offset > 0 && req.after != 0 && req.after != v.seq) {
         return agent.Reply { status: "conflict", seq: v.seq, message: "历史已更新，请重新读取。" }
     }
-    if req.after == v.seq && req.offset == 0 && branch == v.branch {
+    if req.after == v.seq && (watch || (!anchored && req.offset == 0 && branch == v.branch)) {
         return agent.Reply { status: "unchanged", seq: v.seq, run: v.run.clone() }
     }
     // A historical view must never include controls (especially approval
@@ -90,7 +106,11 @@ priv fn show(mut db: bsqlite.Database, req: agent.Request)
     let reply = agent.Reply { status: "ok", seq: v.seq, run: visible.run.clone(), view: .Some(move visible) }
     let names = db.query_params("SELECT name FROM branches WHERE sid=? ORDER BY rowid", [text(v.id)])?
     for i in 0..names.len() { reply.branches.push(cell(names, i, 0)?) }
-    let rows = history(mut db, v.id, branch, req.offset)?
+    // While reading a loaded page, refresh the current controls and unread
+    // boundary without reloading, re-encoding or rendering its messages.
+    reply.next = head
+    if watch { return move reply }
+    let rows = history(mut db, v.id, branch, req.offset, if anchored { req.at + 1 } else { 0 })?
     // Keep whole messages within the transport budget, even on a page of
     // large tool outputs. Offset counts actual rows returned, not page slots.
     let n = 0u64

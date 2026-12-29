@@ -29,7 +29,7 @@ priv enum ChatCmd {
     UseGoal, Archive, Search, SearchDone, SearchFocus, SearchBlur
     Find { value: str }
     PreviewPage { index: u64 }
-    History { offset: u64 }
+    History { older: bool }
     Budget { tokens: u64 }
     Rounds { turns: u64 }
     Recover { session: str, index: u64, value: str }
@@ -42,6 +42,7 @@ priv enum ChatCmd {
 
 priv struct Conversation {
     view: Option<agent.Session> = .None
+    history: HistoryPages = HistoryPages {}
     trail: Trail = Trail {}
     board: Board = Board {}
     audit: Acceptance = Acceptance {}
@@ -85,6 +86,7 @@ priv fn reset_conversation(mut s: State) {
     s.slash = Slash {}
     s.lookup = Lookup {}
     s.inspector = Inspector {}
+    s.conversation.history = HistoryPages {}
     s.conversation.trail = Trail {}
     s.conversation.board = Board {}
     s.conversation.audit = Acceptance {}
@@ -305,7 +307,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             rebuild_feed(mut s, width)
         }
         .Scroll { y, bottom } => { s.conversation.scroll = y; s.conversation.tail = bottom }
-        .Latest => { s.conversation.tail = true; if s.offset != 0 { s.offset = 0; s.conversation.stale = true; clear_page(mut s) } }
+        .Latest => latest_chat(mut s)
         .Budget { tokens } => { s.book.budget = tokens; s.dirty = true }
         .Rounds { turns } => { s.book.rounds = turns; s.dirty = true }
         .Archive => {
@@ -318,13 +320,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             s.due_list = 0
             s.revision += 1
         }
-        .History { offset } => {
-            s.offset = offset
-            s.conversation.tail = offset == 0
-            s.conversation.scroll = 0.0
-            s.conversation.stale = true
-            clear_page(mut s)
-        }
+        .History { older } => turn_history(mut s, older)
         .ChooseAnswer { at, index } => use_choice(mut s, at, index)
         .Intent { name, at } => if !blocked(s) && !composing(s.note) {
             if name == "answer" && !(s.conversation.view is .Some(c) && c.phase == "question" &&
@@ -332,8 +328,8 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             set_intent(mut s, name, at)
         }
         .Review { session, run, call, seal } => {
-            if s.conversation.view is .Some(c) && c.id == session && c.run == run &&
-                c.pending is .Some(p) && p.id == call && p.seal == seal && !seal.is_empty() {
+            if !s.conversation.stale && s.conversation.view is .Some(c) && c.id == session && c.run == run &&
+                (c.phase == "approval" || c.phase == "unknown") && c.pending is .Some(p) && p.id == call && p.seal == seal && !seal.is_empty() {
                 s.conversation.reviewing = seal.clone()
                 s.conversation.preview_page = 0
                 s.conversation.reviewed_run = run.clone()

@@ -416,7 +416,11 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Theme => { s.book.dark = !s.book.dark; s.dirty = true }
         .Sidebar => s.nav = !s.nav
-        .Refresh => { if s.book.chat && filtering(s) { restart_search(mut s) }; s.conversation.due_config = 0; s.due_list = 0; s.due_view = 0; s.backoff = 0; s.notice = ""; s.dirty = true }
+        .Refresh => {
+            if s.book.chat && reading_history(s) { latest_chat(mut s) }
+            if s.book.chat && filtering(s) { restart_search(mut s) }
+            s.conversation.due_config = 0; s.due_list = 0; s.due_view = 0; s.backoff = 0; s.notice = ""; s.dirty = true
+        }
         .Start => start_input(mut s)
         .Stop { session, run } => if s.view is .Some(item) && am.active(item) && item.run == run &&
             s.book.session == session && s.book.pending.is_none() && !composing(s.note) { s.stopping = run.clone() }

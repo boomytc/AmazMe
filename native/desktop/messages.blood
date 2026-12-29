@@ -17,8 +17,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if s.conversation.due_config <= now { return .Some(agent.Request { op: "config" }) }
     if in_settings(s) && s.usage.pending { return .Some(agent.Request { op: "usage", text: s.usage.period.clone() }) }
     if !s.book.session.is_empty() && s.due_view <= now {
-        let after = if s.conversation.view is .Some(c) && (!s.conversation.stale || s.offset > 0) { c.seq } else { 0 }
-        return .Some(agent.Request { op: "show", session: s.book.session.clone(), after, offset: s.offset })
+        return .Some(chat_page_request(s))
     }
     if s.due_list <= now {
         return .Some(agent.Request { op: "list", expected: if s.conversation.archive { "archived" } else { "" }, offset: s.session_offset })
@@ -93,6 +92,7 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     s.conversation.reviewing = ""
     s.conversation.stale = true
     s.conversation.tail = true
+    s.conversation.history = HistoryPages {}
     s.offset = 0
     s.revision += 1
     if req.op == "archive" || req.op == "restore" {
@@ -115,13 +115,27 @@ priv fn sync_conversation_row(mut s: State) {
     }
 }
 
-priv fn install_chat(mut s: State, move reply: agent.Reply) {
+priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false) {
     let .Some(current) = reply.view else { return }
     if current.id != s.book.session { return }
     if s.conversation.view is .Some(previous) && previous.seq > current.seq { return }
+    if reading_history(s) {
+        if current.branch != s.book.branch || (!watch && reply.messages.is_empty()) {
+            history_conflict(mut s)
+            return
+        }
+        s.conversation.history.unread = reply.next > s.conversation.history.at
+        if !watch && s.offset == 0 && !s.conversation.history.unread {
+            s.conversation.history = HistoryPages {}
+            s.conversation.tail = true
+        }
+    }
     file_published(mut s, current)
     if s.conversation.view is .Some(old) && (old.plan != current.plan || old.phase != current.phase) {
         s.conversation.board.due = 0
+        // Another client may have approved the same still-pending call.
+        // Its seal can survive into queued, executing or unknown.
+        if old.phase != current.phase { s.conversation.reviewing = "" }
         if old.plan != current.plan { s.conversation.board.selected = "" }
     }
     if showing_trail(s) && !s.conversation.trail.more && current.seq > s.conversation.trail.cursor &&
@@ -143,10 +157,10 @@ priv fn install_chat(mut s: State, move reply: agent.Reply) {
         s.conversation.reviewing = ""
         if s.conversation.panel == "review" { s.conversation.panel = "" }
     }
-    if s.offset > 0 && reply.messages.is_empty() {
-        s.offset = 0
-        s.conversation.stale = true
-        s.due_view = 0
+    if watch {
+        s.conversation.branches = move reply.branches
+        s.conversation.view = move reply.view
+        sync_conversation_row(mut s)
         return
     }
     let previous = s.conversation.documents
@@ -157,7 +171,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply) {
         else if i < previous.len() && previous[i].source == m.text { docs.push(previous[i].clone()) }
         else { docs.push(document(m.text)) }
     }
-    if current.preview != s.conversation.preview.source { s.conversation.preview = document(current.preview) }
+    if !reading_history(s) && current.preview != s.conversation.preview.source { s.conversation.preview = document(current.preview) }
     s.conversation.documents = move docs
     s.conversation.messages = move reply.messages
     s.conversation.branches = move reply.branches
@@ -221,15 +235,11 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         } else { s.notice = problem(reply) }
         return
     }
-    if req.session != s.book.session || req.offset != s.offset { return }
+    if req.session != s.book.session || req.offset != s.offset || req.at != s.conversation.history.at { return }
     s.due_view = now + 2_000_000_000
-    if reply.status == "ok" { install_chat(mut s, move reply) }
-    else if reply.status == "conflict" && req.offset > 0 {
-        s.offset = 0
-        s.conversation.tail = true
-        s.conversation.stale = true
-        s.due_view = 0
-        s.notice = "历史已经更新，已返回最新消息。"
+    if reply.status == "ok" { install_chat(mut s, move reply, req.expected == "watch") }
+    else if reply.status == "conflict" && reading_history(s) {
+        history_conflict(mut s)
         return
     }
     else if reply.status != "unchanged" { s.notice = problem(reply) }

@@ -1,0 +1,59 @@
+namespace desktop
+
+// The anchor pins only the transcript. Approvals, questions and status always
+// come from the latest session view, never from a stored historical snapshot.
+priv struct HistoryPages {
+    at: u64 = 0
+    newer: Vec<u64> = []
+    unread: bool = false
+}
+
+priv fn reading_history(s: State) -> bool { s.conversation.history.at != 0 }
+
+priv fn chat_page_request(s: State) -> agent.Request {
+    let pinned = reading_history(s)
+    let after = if s.conversation.view is .Some(c) && (!s.conversation.stale || pinned) { c.seq } else { 0 }
+    agent.Request { op: "show", session: s.book.session.clone(), after, offset: s.offset,
+        at: s.conversation.history.at, branch: if pinned { s.book.branch.clone() } else { "" },
+        expected: if pinned && !s.conversation.stale { "watch" } else { "" } }
+}
+
+priv fn latest_chat(mut s: State) {
+    s.conversation.tail = true
+    if !reading_history(s) && s.offset == 0 { return }
+    s.conversation.history = HistoryPages {}
+    s.offset = 0
+    s.conversation.stale = true
+    s.conversation.scroll = 0.0
+    clear_page(mut s)
+}
+
+priv fn history_conflict(mut s: State) {
+    latest_chat(mut s)
+    s.conversation.reviewing = ""
+    if s.conversation.panel == "review" { s.conversation.panel = "" }
+    s.notice = "历史已经更新，已返回最新消息。"
+}
+
+// Record real offsets. A full transport frame can contain fewer than PAGE messages.
+priv fn turn_history(mut s: State, older: bool) {
+    if s.conversation.stale || blocked(s) { return }
+    if older {
+        let count = s.conversation.messages.len()
+        if !s.more || count == 0 { return }
+        if !reading_history(s) {
+            let seq = s.conversation.messages[count - 1].seq
+            if seq == 0 { return }
+            s.conversation.history.at = seq
+        }
+        s.conversation.history.newer.push(s.offset)
+        s.offset += count
+    } else {
+        let page = s.conversation.history.newer.pop() catch { std.NotFound {} => return }
+        s.offset = page
+    }
+    s.conversation.tail = false
+    s.conversation.scroll = 0.0
+    s.conversation.stale = true
+    clear_page(mut s)
+}

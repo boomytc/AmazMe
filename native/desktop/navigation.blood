@@ -79,13 +79,13 @@ priv fn resume_request(mut s: State) {
 }
 
 priv fn direct_request(mut s: State, move target: Reminder, folder: str) {
-    let same = target.session == s.book.session && s.offset == 0 && !s.conversation.stale &&
+    let same = target.session == s.book.session && !reading_history(s) && !s.conversation.stale &&
         s.conversation.view is .Some(c) && c.run == target.run && c.phase == target.phase
     navigate(mut s, target.session, folder)
     s.navigation.reminder = .Some(move target)
     s.focus_on_open = false
     if same { resume_request(mut s) }
-    else { s.offset = 0; s.conversation.stale = true; s.due_view = 0 }
+    else { latest_chat(mut s); s.conversation.stale = true; s.due_view = 0 }
 }
 
 priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {

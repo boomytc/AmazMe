@@ -1,0 +1,66 @@
+namespace agentdb
+
+test "pinned history survives preview ticks and reopen while controls remain live" {
+    provide { std.sys.MemFs } {
+        let page = agent.Request { op: "show", session: "s", branch: "main", offset: agent.PAGE }
+        {
+            let d = open("/history.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            for i in 0..17 {
+                let _ = send(mut d, "s", "run$i", "prompt$i")?
+                let model = take(mut d, "model")?
+                assert complete(mut d, model, answer("answer$i"), 4)?
+            }
+            let _ = send(mut d, "s", "next", "new prompt")?
+            let model = take(mut d, "model")?
+            let first = request(mut d, agent.Request { op: "show", session: "s" }, 5)?
+            assert first.more && first.messages.len() == agent.PAGE
+            page.at = first.messages[agent.PAGE - 1].seq
+            page.after = first.seq
+            let old = request(mut d, page, 6)?
+            assert old.status == "ok" && old.messages.len() == 3 && old.messages[0].text == "prompt0"
+            assert partial(mut d, model, "正在查看", 7)?
+            let same = request(mut d, page, 8)?
+            assert same.status == "ok" && same.seq > first.seq && same.messages == old.messages && same.next == page.at
+            let legacy = page.clone()
+            legacy.at = 0
+            assert request(mut d, legacy, 8)?.status == "conflict"
+            let watch = page.clone()
+            watch.expected = "watch"
+            let update = request(mut d, watch, 9)?
+            assert update.status == "ok" && update.messages.is_empty() && update.view is .Some(v) && v.phase == "generating"
+            watch.after = update.seq
+            assert request(mut d, watch, 10)?.status == "unchanged"
+            assert complete(mut d, model, tool_request("write", "w"), 11)?
+            let prep = take(mut d, "prepare")?
+            let review = agent.Result { seal: "new:abc", preview: "create report.md", snapshot: .Some(fixture_new()) }
+            assert complete(mut d, prep, review, 12)?
+            let approval = request(mut d, watch, 13)?
+            assert approval.messages.is_empty() && approval.next > page.at && approval.view is .Some(v) &&
+                v.phase == "approval" && v.pending is .Some(p) && p.id == "w" && !p.seal.is_empty()
+            let back = page.clone()
+            back.offset = 0
+            let original = request(mut d, back, 14)?
+            assert original.messages == first.messages && original.next == approval.next
+        }
+        let d = open("/history.db", 15)?
+        defer close(move d)
+        let reopened = request(mut d, page, 16)?
+        assert reopened.messages.len() == 3 && reopened.messages[0].text == "prompt0"
+        assert reopened.view is .Some(v) && v.phase == "approval" && claim(mut d, 17)?.is_none()
+        let bad = page.clone()
+        bad.at = 1
+        assert request(mut d, bad, 18)?.status == "conflict"
+        bad = page.clone()
+        bad.branch = ""
+        assert request(mut d, bad, 19)?.status == "conflict"
+        assert request(mut d, agent.Request { op: "stop", id: "stop", session: "s", expected: "next" }, 20)?.status == "ok"
+        assert request(mut d, agent.Request { op: "fork", id: "fork", session: "s", branch: "other" }, 21)?.status == "ok"
+        for mode in ["", "watch"] {
+            page.expected = mode.clone()
+            let stale = request(mut d, page, 22)?
+            assert stale.status == "conflict" && stale.view.is_none() && stale.messages.is_empty()
+        }
+    }
+}
