@@ -1,0 +1,90 @@
+namespace desktop
+
+test "wide identifiers reflow before the native label clips them, Chinese punctuation stays with its line" {
+    provide { ui.WindowHost } {
+        let w = ui.Window.open(600.0, 520.0, "Text metrics", .Light, .Headless { scale: .Scale1x })
+        defer w.close()
+        assert w.is_open()
+        for size in [600.0f32, 824.0f32, 1120.0f32] {
+            let width = content_width(size)
+            for unit in ["W", "m", "交付👩‍💻", "目录，", "—", "src/CLI.md"] {
+                let input = std.text.repeat(unit, 88)
+                for kind in ["request", "body", "heading"] {
+                    let feed = Transcript {}
+                    plain_rows(mut feed, input, width, kind)
+                    let visible = ""
+                    let pts = if kind == "heading" { 16.0f32 } else { 14.0f32 }
+                    let face = if kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+                    for row in feed.rows {
+                        assert w.measure_text(row.label, pts, face, "") <= width - 2.0 * MESSAGE_INSET
+                        visible.push(row.label)
+                    }
+                    assert visible == input
+                }
+            }
+        }
+    }
+    let mixed = Transcript {}
+    plain_rows(mut mixed, "Markdown 表格中嵌入中文与数字，保证列头对齐和内容完整。", content_width(824.0), "body")
+    assert mixed.rows.len() == 1
+    let chinese = Transcript {}
+    let text = std.text.repeat("汉", 33)
+    text.push("，请再次核对。")
+    plain_rows(mut chinese, text, content_width(824.0), "body")
+    assert chinese.rows.len() == 2
+    assert chinese.rows[0].label.len() >= 30 * 3 && !chinese.rows[1].label.starts_with("，")
+}
+
+test "the entire option row fills only its answer draft and a second click cannot replace it" {
+    for width in [600.0f32, 824.0f32, 1120.0f32] {
+        let q = agent.Question { at: 7, call: "q", text: "已存在的文件如何处理？",
+            options: ["保留源文件。", "生成一份带日期的新文件，保留当前文件以便对比，并验证导出结果中的列顺序、编码和金额。"] }
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "question", question: .Some(q.clone()) })
+        s.book.dark = width == 824.0
+        act(mut s, chat(.Intent { name: "answer", at: 7 }))
+        let scene = ui.Scene.open<Msg>(1024, width, 520.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let area = ui.key("root").child("body").child("question")
+        let row = area.child("choice:1")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let frame = box(scene, row)
+        let use = box(scene, row.child("use"))
+        assert frame.h >= bloodlineui.ROW_HEIGHT && use.x + use.w <= frame.x + frame.w
+        assert aligned(frame.y + frame.h/2.0, use.y + use.h/2.0)
+        if width == 1120.0 {
+            scene.input(mut s, .Focus { id: row })
+            scene.input(mut s, .Key { key: .Enter })
+        } else { click(mut scene, mut s, row.child("option").child("label")) }
+        assert draft_for(s.book) == q.options[1] && s.conversation.plan.is_none()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, area.child("choice:0"))
+        assert s.note.doc.text() == q.options[1] && s.book.outgoing.is_none()
+    }
+}
+
+test "paging raw file arguments reveals the requested page without repeating the long diff" {
+    let p = agent.Call { id: "edit", name: "edit", seal: "v", arguments: std.text.repeat("x", 5100),
+        preview: std.text.repeat("+  1 │ 需要核对的改动\n", 100) }
+    let c = agent.Session { id: "s", folder: "/demo", phase: "approval", run: "r", pending: .Some(p.clone()) }
+    let s = seeded_chat(c.clone())
+    act(mut s, inspect_call(c, p))
+    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let first = body.child("review:edit:v:0")
+    let second = body.child("review:edit:v:1")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(first.child("diff")).is_some()
+    let initial = box(scene, body.child("decision").child("approve"))
+    click(mut scene, mut s, body.child("preview-pages").child("after"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let viewport = box(scene, second)
+    let text = box(scene, second.child("arguments").child("body"))
+    assert text.y + 20.0 <= viewport.y + viewport.h && scene.rect_of(second.child("diff")).is_none()
+    assert aligned(box(scene, body.child("decision").child("approve")).y, initial.y)
+    click(mut scene, mut s, body.child("preview-pages").child("before"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(first.child("diff")).is_some() && s.conversation.plan.is_none()
+}

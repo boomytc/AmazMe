@@ -18,7 +18,8 @@ priv fn reading_unit(text: str) -> f32 {
         if byte > 127 || byte <= 32 { continue }
         if byte == 'W' || byte == 'M' || byte == '@' || byte == '%' { return 13.8 }
         if byte >= 'A' && byte <= 'Z' { unit = std.f32.max(unit, 10.8) }
-        else if byte == 'm' || byte == 'w' { unit = std.f32.max(unit, 11.2) }
+        else if byte == 'm' { unit = std.f32.max(unit, 12.2) }
+        else if byte == 'w' { unit = std.f32.max(unit, 11.2) }
         else { unit = std.f32.max(unit, 8.8) }
     }
     unit

@@ -163,7 +163,7 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
     let index = std.num.min(pages_total - 1, s.conversation.preview_page)
     if pages_total > 1 {
         v.row("preview-pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            let title = if file { "原始参数" } else { "操作预览" }
+            let title = if file && !p.preview.is_empty() && index > 0 { "原始参数（差异见首段）" } else if file { "原始参数" } else { "操作预览" }
             line(mut v, "part", "$title   第 ${index + 1} / $pages_total 段", t.muted, 13.0, false)
             bloodlineui.action(mut v, "before", "上一段", t, bloodlineui.Action { height: 28.0, disabled: index == 0 },
                 chat(.PreviewPage { index: index.saturating_sub(1) }))
@@ -184,8 +184,11 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
         section(mut v, "tool", tool, t)
         body_text(mut v, "folder", c.folder, t)
         if unknown { body_text(mut v, "reason", "本次操作的结果尚未确认。请先核对实际文件，再记录结论。", t) }
-        if file && !p.preview.is_empty() { authoritative_diff(mut v, p.preview, t) }
-        else if !p.preview.is_empty() && index < pages(p.preview) {
+        // File paging advances only the raw arguments. A new scroll pane
+        // should not repeat the entire diff above each subsequent page.
+        if file {
+            if index == 0 && !p.preview.is_empty() { authoritative_diff(mut v, p.preview, t) }
+        } else if !p.preview.is_empty() && index < pages(p.preview) {
             section(mut v, "preview-title", "操作预览", t)
             sample(mut v, "preview", page_text(p.preview, index), t)
         }

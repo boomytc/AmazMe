@@ -28,22 +28,54 @@ priv fn segment(mut feed: Transcript, move row: Segment) {
 
 priv fn gap(mut feed: Transcript, height: f32) { segment(mut feed, Segment { kind: "gap", height }) }
 
+/// Estimate this line in points, then let the existing Unicode wrapper choose
+/// the word boundary. A single wide Latin capital must not shorten a paragraph.
+priv fn prose_columns(text: str, start: u64, room: f32) -> u64 {
+    let used = 0.0f32
+    let columns = 0u64
+    let at = start
+    while at < text.len() {
+        let end = std.text.cluster_at(text, at).end
+        if end <= at { break }
+        let cells = ui.tokens.cluster_width_with(text, at, end, .Unicode)
+        let unit = if text.byte(at) == ' ' { 4.0f32 }
+            else if cells == 1 && end - at >= 3 { bloodlineui.BODY_SIZE } // A dash can occupy a full em.
+            else if cells > 1 && end - at >= 4 { 10.4f32 } // Emoji glyphs can exceed a Han character.
+            else { reading_unit(text[at..end]) }
+        used += unit * cells.to_f32()
+        if used > room { break }
+        columns += cells
+        at = end
+    }
+    std.num.max(1u64, columns)
+}
+
 priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str) {
     if value.is_empty() { return }
     let code = kind == "code"
     let title = kind == "heading"
     let height = if code { 20.0f32 } else if title { 28.0f32 } else { 23.0f32 }
-    let per = if code { 8.1f32 } else if title { 10.5f32 } else { 8.9f32 }
-    let columns = std.f32.max(10.0, (width - 2.0 * MESSAGE_INSET - 2.0) / per).to_u64()
+    let room = width - 2.0 * MESSAGE_INSET - 2.0
     let start = 0u64
     while start < value.len() {
         let end = line_end(value, start)
+        let text = value[start..end]
+        let columns = std.f32.max(10.0, room / 8.1).to_u64()
+        let at = 0u64
         loop {
-            let split = ui.tokens.wrap_break(value, start, end, columns)
-            let next = if split.next <= start || split.next >= end { end } else { split.next }
-            segment(mut feed, Segment { kind: kind.clone(), label: value[start..next].clone(), height })
-            if next >= end { break }
-            start = next
+            // Preserve source indentation exactly. Prose uses the same
+            // punctuation-aware line breaks as tables and list items.
+            let label = if code {
+                let from = at
+                let split = ui.tokens.wrap_break(text, at, text.len(), columns)
+                at = if split.next <= at { text.len() } else { split.next }
+                text[from..at].clone()
+            } else {
+                let limit = prose_columns(text, at, if title { room / 1.20 } else { room })
+                reading_line(text, limit, mut at)
+            }
+            segment(mut feed, Segment { kind: kind.clone(), label: move label, height })
+            if at >= text.len() { break }
         }
         start = end + 1
     }

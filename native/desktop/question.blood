@@ -23,13 +23,24 @@ priv fn question_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: ag
                 for index in 0..q.options.len() {
                     let label = q.options[index]
                     let name = "choice:$index"
-                    v.row(name, ui.Box { gap: 12.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0),
-                        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 8.0 }) }) { mut v =>
-                        v.col("option", ui.Box {}) { mut v => body_text(mut v, "label", label, t) }
-                        bloodlineui.action(mut v, "use", "填入", t, bloodlineui.Action {
-                            height: 30.0, disabled: !writable(s) || s.note.doc.len() > 0
-                        }, chat(.ChooseAnswer { at: q.at, index }))
+                    let disabled = !writable(s) || s.note.doc.len() > 0
+                    let style = v.style(ui.Style {
+                        bg: .Some(bloodlineui.color(t.page)), radius: bloodlineui.CONTROL_RADIUS,
+                        hover_bg: .Some(bloodlineui.color(if disabled { t.page } else { t.raised })),
+                        pressed_bg: .Some(bloodlineui.color(if disabled { t.page } else { t.accent_soft })),
+                        focus_for: if disabled { ui.Id.none() } else { v.scope_id().child(name) }
+                    })
+                    v.row(name, ui.Box { gap: bloodlineui.SPACE_MD, align: .Center, min_h: bloodlineui.ROW_HEIGHT,
+                        pad: ui.Insets.xy(bloodlineui.CONTROL_INSET, bloodlineui.SPACE_SM), style }) { mut v =>
+                        v.col("option", ui.Box {}) { mut v =>
+                            bloodlineui.text(mut v, "label", label, t, bloodlineui.Text { fill: true, muted: disabled })
+                        }
+                        bloodlineui.text(mut v, "use", "填入", t, bloodlineui.Text { strong: true, ink: .Some(if disabled { t.muted } else { t.accent }) })
+                        v.decorative()
                     }
+                    if !disabled { v.on_click(chat(.ChooseAnswer { at: q.at, index })) }
+                    v.describe(if disabled { ui.DISABLED } else { 0u8 }, label)
+                    v.describe_click_label("填入回答，不发送")
                 }
             }
             body_text(mut v, "hint", "可以自行填写或修改选项。发送后助手将继续工作。请勿提供密码、密钥等敏感信息。", t)
