@@ -15,10 +15,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys
     let w = std.json.decode_bytes<agent.Work>(bytes.view_of()) catch { std.json.Bad { .. } => return 3 }
     let .Some(call) = w.call else { return 3 }
     if !w.messages.is_empty() || (w.kind != "tool" && w.kind != "prepare") { return 3 }
-    provide { std.os.Libc, Parent, command.Cwd } {
+    provide { std.os.Libc, Parent, command.Cwd, mcp.Host } {
         if Parent.pid() != owner.to_i32() { return 5 }
         let result = if project.authorize(w.folder, args[1]) != w.root || w.root == "invalid" {
             agent.Result { failed: true, detail: "项目目录已经改变。" }
+        } else if call.name == "mcp_list" || call.name == "mcp_call" {
+            mcp.invoke(w, owner.to_i32(), args[1])
         } else if call.name == "bash" || call.name == "git_status" || call.name == "git_diff" {
             command.invoke(w, owner.to_i32())
         } else { project.invoke(w) }

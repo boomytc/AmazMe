@@ -1,0 +1,173 @@
+namespace mcp
+
+pub extern service Host {
+    fn parent() -> i32 = "getppid"
+}
+
+priv const TOTAL_NS: u64 = 15_000_000_000
+priv const PROBE_NS: u64 = 2_000_000_000
+priv const LINE_MAX: u64 = 262_144
+priv const WIRE_MAX: u64 = 1_048_576
+
+priv struct Session {
+    owner: i32
+    start: std.time.Timer
+    input: std.bytes.Bytes = std.bytes.Bytes.new()
+    total: u64 = 0
+    frames: u64 = 0
+    pending: u64 = 0
+    late_probe: bool = false
+    modern: bool = true
+}
+
+priv fn live(s: Session) needs { Host, std.sys.Clock } fails { Failure } {
+    if Host.parent() != s.owner { fail .Detached }
+    if s.start.elapsed_ns() >= TOTAL_NS { fail .Timeout }
+}
+
+priv fn send(mut child: std.sys.IoChild, s: Session, frame: str)
+    needs { Host, std.sys.Clock } fails { Failure, std.sys.IoError }
+{
+    if frame.contains("\n") || frame.contains("\r") || frame.len() > 65_536 { fail .Protocol }
+    let packet = "$frame\n"
+    let bytes: [u8] = packet
+    let at = 0u64
+    while at < bytes.len {
+        live(s)?
+        let n = child.write_some(bytes[at..bytes.len]) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            }
+            e => fail e
+        }
+        if n == 0 { fail .Protocol }
+        at += n
+    }
+}
+
+priv fn incoming(mut child: std.sys.IoChild, mut s: Session) -> Option<str>
+    needs { Host, std.sys.Clock } fails { Failure, std.sys.IoError }
+{
+    loop {
+        live(s)?
+        if std.bytes.find_byte_opt(s.input.view_of(), 10) is .Some(end) {
+            s.frames += 1
+            if s.frames > 128 || end > LINE_MAX { fail .Limit }
+            let text = s.input.to_str_range(0, end) catch { std.Malformed { .. } => fail .Protocol }
+            s.input.consume(end + 1)
+            return .Some(move text)
+        }
+        if s.input.len() > LINE_MAX { fail .Limit }
+        if s.pending == 1 && s.start.elapsed_ns() >= PROBE_NS {
+            if !s.input.is_empty() { fail .Protocol }
+            s.late_probe = true
+            return .None
+        }
+        let n = child.read_stdout_within(mut s.input, 50_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            e => fail e
+        }
+        if n == 0 { fail .Protocol }
+        s.total += n
+        if s.total > WIRE_MAX { fail .Limit }
+    }
+}
+
+priv fn rpc(mut child: std.sys.IoChild, mut s: Session, method: str, id: u64, req: Request) -> Option<str>
+    needs { Host, std.sys.Clock } fails { Failure, std.sys.IoError, std.json.Bad }
+{
+    let packet = envelope(method, id, s.modern, req)?
+    send(mut child, s, packet)?
+    s.pending = id
+    while incoming(mut child, mut s)? is .Some(line) {
+        let doc = object(line)?
+        fields(doc, [])?
+        if doc.field("jsonrpc")?.as_str()? != "2.0" { fail .Protocol }
+        if doc.get_field("method")? is .Some(m) {
+            let name = m.as_str()?
+            if doc.get_field("result")?.is_some() || doc.get_field("error")?.is_some() { fail .Protocol }
+            if doc.get_field("id")? is .Some(server_id) {
+                // No callbacks are advertised. Only a legacy ping is safe.
+                if s.modern || name != "ping" { fail .Unsupported }
+                let kind = server_id.kind()?
+                if !(kind is .Str) && !(kind is .Number) { fail .Protocol }
+                let token = raw(server_id)?
+                if token.len() > 256 { fail .Limit }
+                send(mut child, s, "{\"jsonrpc\":\"2.0\",\"id\":$token,\"result\":{}}")?
+            } else if !name.starts_with("notifications/") { fail .Protocol }
+            continue
+        }
+        let selected = doc.field("id")?.as_u64()?
+        if selected == 1 && s.late_probe {
+            s.late_probe = false
+            continue
+        }
+        if selected != id { fail .Protocol }
+        s.pending = 0
+        let result = doc.get_field("result")?
+        if doc.get_field("error")? is .Some(err) {
+            if result.is_some() { fail .Protocol }
+            let code = err.field("code")?.as_i64()?
+            if id == 1 {
+                if code == -32020 || code == -32021 || code == -32022 { fail .Version }
+                return .None
+            }
+            fail .Server
+        }
+        let .Some(value) = result else { fail .Protocol }
+        fields(value, [])?
+        return .Some(raw(value)?)
+    }
+    .None
+}
+
+priv fn exchange(mut child: std.sys.IoChild, mut s: Session, req: Request) -> str
+    needs { Host, std.sys.Clock } fails { Failure, std.sys.IoError, std.json.Bad }
+{
+    // Probe before invoking any era-ambiguous method. A failed tools/call is
+    // never repeated, even when the server closes stdout without a response.
+    let probe = rpc(mut child, mut s, "server/discover", 1, req)?
+    let protocol = if probe is .Some(discovery) {
+        version(std.json.Cursor.new(discovery), true)?
+    } else {
+        s.modern = false
+        let .Some(info) = rpc(mut child, mut s, "initialize", 2, req)? else { fail .Version }
+        let selected = version(std.json.Cursor.new(info), false)?
+        send(mut child, s, envelope("notifications/initialized", 0, false, req)?)?
+        selected.clone()
+    }
+    let method = if req.name.is_empty() { "tools/list" } else { "tools/call" }
+    let .Some(result) = rpc(mut child, mut s, method, 3, req)? else { fail .Protocol }
+    projected(std.json.Cursor.new(result), req, protocol)?
+}
+
+priv fn shutdown(move child: std.sys.IoChild, s: Session) needs { std.sys.Process, std.sys.Clock } {
+    defer std.sys.IoChild.abort(move child)
+    if s.pending == 3 {
+        let _ = child.write_some("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":3}}\n") catch { std.sys.IoError { .. } => return }
+    }
+    child.close_stdin()
+    for _ in 0..20 {
+        let stopped = child.try_wait() catch { std.sys.IoError { .. } => return }
+        if stopped.is_some() { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+priv fn run(cmd: std.sys.Command, owner: i32, req: Request) -> str
+    needs { Host, std.sys.Clock, std.sys.Process } fails { Failure, std.sys.IoError }
+{
+    let options = std.sys.SpawnOptions.piped()
+    // The service owns the executor group. Seatbelt additionally denies fork.
+    options.own_group = false
+    options.stderr = .Null
+    let state = Session { owner, start: std.time.Timer.start() }
+    live(state)?
+    let child = std.sys.spawn_io(cmd, options)?
+    defer shutdown(move child, state)
+    exchange(mut child, mut state, req) catch {
+        std.json.Bad { .. } | Failure.Invalid => fail .Protocol
+        _ => ?
+    }
+}

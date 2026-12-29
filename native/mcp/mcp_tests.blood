@@ -1,0 +1,115 @@
+namespace mcp
+
+test "configuration is a small explicit allowlist with no inherited environment or remote transport" {
+    let valid = "{\"mcpServers\":{\"docs\":{\"command\":\"/example/local-mcp\",\"args\":[\"--stdio\"]}}}"
+    let entries = servers(valid)?
+    assert entries.len() == 1 && entries[0].name == "docs" && entries[0].args[0] == "--stdio"
+    for bad in [
+        valid.replace("/example/local-mcp", "local-mcp"),
+        valid.replace("/example/local-mcp", "/../other"),
+        valid.replace("\"args\"", "\"env\""),
+        valid.replace("\"args\"", "\"cwd\""),
+        valid.replace("\"command\"", "\"url\""),
+        valid.replace("\"args\"", "\"command\""),
+        valid.replace("\"docs\"", "\"bad name\""),
+        "$valid{}"
+    ] {
+        let rejected: Option<Vec<Server>> = try servers(bad)
+        assert rejected.is_none()
+    }
+}
+
+test "only private profile files advertise aliases, without launching any tool" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        std.test.with_temp_dir("mcp-config") { base =>
+            let home = "$base/profile"
+            let path = "$home/mcp.json"
+            std.sys.Fs.create_dir_mode(home, 0o700)?
+            let file = std.os.open(path, std.os.O_CREAT | std.os.O_EXCL | std.os.O_RDWR, 0o600)?
+            defer std.os.close_quiet(move file)
+            let data = "{\"mcpServers\":{\"docs\":{\"command\":\"/example/not-installed\"}}}"
+            std.os.write_all(file, data)?
+            let ids = names(home)
+            assert ids.len() == 1 && ids[0] == "docs"
+            std.os.fchmod(file.borrow().raw_fd(), 0o644)?
+            assert names(home).is_empty()
+            std.os.fchmod(file.borrow().raw_fd(), 0o600)?
+            std.os.link(path, "$base/linked")?
+            assert names(home).is_empty()
+            std.sys.Fs.remove(path)?
+            std.os.symlink("$base/linked", path)?
+            assert names(home).is_empty()
+        }?
+    }
+}
+
+test "version negotiation requires the tools capability and an explicit supported version" {
+    let modern = "{\"resultType\":\"complete\",\"supportedVersions\":[\"2026-07-28\"],\"capabilities\":{\"tools\":{}}}"
+    let legacy = "{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}}}"
+    assert version(std.json.Cursor.new(modern), true)? == MODERN
+    assert version(std.json.Cursor.new(legacy), false)? == "2025-06-18"
+    let unknown = modern.replace(MODERN, "unrecognized")
+    let bad: Option<str> = try version(std.json.Cursor.new(unknown), true)
+    assert bad.is_none()
+    let no_tools = legacy.replace("tools", "resources")
+    let missing: Option<str> = try version(std.json.Cursor.new(no_tools), false)
+    assert missing.is_none()
+}
+
+test "JSON-RPC requests keep arguments on one line, separate request metadata and reject ambiguous calls" {
+    let args = "{\"server\":\"docs\",\"name\":\"read\",\"arguments\":{\n\"q\":\"hi\\n你好\"}}"
+    let spec = request(agent.Call { name: "mcp_call", arguments: move args })?
+    let packet = envelope("tools/call", 3, true, spec)?
+    assert !packet.contains("\n") && packet.contains("io.modelcontextprotocol/clientCapabilities")
+    let params = std.json.Cursor.new(packet).field("params")?
+    assert params.field("arguments")?.field("q")?.as_str()? == "hi\n你好"
+    assert params.field("_meta")?.field("io.modelcontextprotocol/protocolVersion")?.as_str()? == MODERN
+    let init = envelope("initialize", 2, false, spec)?
+    assert !init.contains("_meta") && init.contains(LEGACY) && !init.contains("你好")
+    let ready = envelope("notifications/initialized", 0, false, spec)?
+    assert std.json.Cursor.new(ready).get_field("id")?.is_none()
+    let page = envelope("tools/list", 3, false, Request { server: "docs", cursor: "next" })?
+    assert std.json.Cursor.new(page).field("params")?.field("cursor")?.as_str()? == "next"
+    for invalid in ["[]", "{\"q\":1,\"q\":2}", "{\"nested\":[{\"x\":1,\"x\":2}]}"] {
+        let bad: Option<Request> = try request(agent.Call {
+            name: "mcp_call", arguments: "{\"server\":\"docs\",\"name\":\"read\",\"arguments\":$invalid}"
+        })
+        assert bad.is_none()
+    }
+}
+
+test "MCP result projection drops private metadata and rejects errors, incomplete requests and oversized text" {
+    let doc = """
+        {"resultType":"complete","tools":[{"name":"echo","inputSchema":{"type":"object"},
+        "description":"Echo","_meta":{"secret":"PRIVATE"}}],"nextCursor":"page-2","instructions":"PRIVATE"}
+        """
+    let req = Request { server: "docs" }
+    let page = projected(std.json.Cursor.new(doc), req, MODERN)?
+    assert page.contains("echo") && page.contains("page-2") && !page.contains("PRIVATE")
+    req.name = "echo"
+    let ok = "{\"resultType\":\"complete\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"_meta\":{\"secret\":\"PRIVATE\"}}"
+    let reply = projected(std.json.Cursor.new(ok), req, MODERN)?
+    assert reply.contains("ok") && !reply.contains("PRIVATE")
+    for bad in [
+        ok.replace("\"_meta\"", "\"isError\":true,\"_meta\""),
+        ok.replace("complete", "input_required"),
+        ok.replace("\"type\":\"text\"", "\"type\":\"image\""),
+        ok.replace("\"ok\"", std.json.encode(std.text.repeat("a", OUTPUT)))
+    ] {
+        let result: Option<str> = try projected(std.json.Cursor.new(bad), req, MODERN)
+        assert result.is_none()
+    }
+}
+
+test "approval binds profile, executable identity and the exact command arguments" {
+    let server = Server { name: "docs", command: "/example/tool", args: [] }
+    let cmd = plan(server, server.command)
+    let w = agent.Work { session: "s", run: "r", root: "1:2" }
+    let c = agent.Call { id: "c", name: "mcp_list", arguments: "{\"server\":\"docs\"}" }
+    let original = signature(w, c, cmd, "profile", "configuration", "binary")
+    assert original != signature(w, c, cmd, "profile", "configuration", "new-binary")
+    assert original != signature(w, c, cmd, "profile", "changed", "binary")
+    assert original != signature(w, c, cmd, "other", "configuration", "binary")
+    c.arguments.push(" ")
+    assert original != signature(w, c, cmd, "profile", "configuration", "binary")
+}

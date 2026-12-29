@@ -1,0 +1,122 @@
+namespace mcp
+
+priv const MODERN: str = "2026-07-28"
+priv const LEGACY: str = "2025-11-25"
+priv const INFO: str = "{\"name\":\"AmazMe\",\"version\":\"0.1.0\"}"
+priv const OUTPUT: u64 = 24_000
+
+priv fn envelope(method: str, id: u64, modern: bool, req: Request) -> str fails { std.json.Bad } {
+    let w = std.json.Writer.new()
+    w.begin_object()
+    w.field_str("jsonrpc", "2.0")
+    if id > 0 { w.field_u64("id", id) }
+    w.field_str("method", method)
+    w.key("params")
+    w.begin_object()
+    if modern {
+        w.key("_meta")
+        w.begin_object()
+        w.field_str("io.modelcontextprotocol/protocolVersion", MODERN)
+        w.field_raw("io.modelcontextprotocol/clientInfo", INFO)?
+        w.field_raw("io.modelcontextprotocol/clientCapabilities", "{}")?
+        w.end_object()
+    }
+    match method {
+        "initialize" => {
+            w.field_str("protocolVersion", LEGACY)
+            w.field_raw("clientInfo", INFO)?
+            w.field_raw("capabilities", "{}")?
+        }
+        "tools/list" => if !req.cursor.is_empty() { w.field_str("cursor", req.cursor) }
+        "tools/call" => {
+            w.field_str("name", req.name)
+            w.field_raw("arguments", req.arguments)?
+        }
+        _ => {}
+    }
+    w.end_object()
+    w.end_object()
+    std.json.Writer.finish(move w)
+}
+
+priv fn version(result: std.json.Cursor, modern: bool) -> str fails { std.json.Bad, Failure } {
+    if !(result.field("capabilities")?.field("tools")?.kind()? is .Object) { fail .Unsupported }
+    if modern {
+        if result.field("resultType")?.as_str()? != "complete" { fail .Unsupported }
+        let supported = result.field("supportedVersions")?
+        while supported.next_elem()? is .Some(item) {
+            if item.as_str()? == MODERN { return MODERN }
+        }
+        fail .Version
+    }
+    let selected = result.field("protocolVersion")?.as_str()?
+    match selected {
+        "2025-11-25" | "2025-06-18" | "2025-03-26" | "2024-11-05" => selected.clone()
+        _ => fail .Version
+    }
+}
+
+priv fn tools(result: std.json.Cursor, mut out: std.json.Writer) fails { std.json.Bad, Failure } {
+    let catalog = result.field("tools")?
+    let known = Set.new<str>()
+    out.key("tools")
+    out.begin_array()
+    while catalog.next_elem()? is .Some(tool) {
+        fields(tool, [])?
+        let name = tool.field("name")?.as_str()?
+        if !identifier(name) || !known.insert(name.clone()) { fail .Protocol }
+        if known.len() > 128 { fail .Limit }
+        let schema = tool.field("inputSchema")?
+        fields(schema, [])?
+        if schema.field("type")?.as_str()? != "object" { fail .Protocol }
+        out.begin_object()
+        out.field_str("name", name)
+        if tool.opt_str("description")? is .Some(desc) { out.field_str("description", desc) }
+        out.field_raw("inputSchema", raw(schema)?)?
+        out.end_object()
+        if out.len() > OUTPUT { fail .Limit }
+    }
+    out.end_array()
+    if result.opt_str("nextCursor")? is .Some(cursor) {
+        if !readable(cursor, 1024) { fail .Protocol }
+        out.field_str("nextCursor", cursor)
+    }
+}
+
+priv fn response(result: std.json.Cursor, mut out: std.json.Writer) fails { std.json.Bad, Failure } {
+    if result.bool_or("isError", false)? { fail .Server }
+    let count = 0u64
+    if result.opt_field("structuredContent")? is .Some(data) {
+        fields(data, [])?
+        out.field_raw("structuredContent", raw(data)?)?
+        count += 1
+    }
+    let blocks = result.field("content")?
+    out.key("text")
+    out.begin_array()
+    while blocks.next_elem()? is .Some(block) {
+        fields(block, [])?
+        if block.field("type")?.as_str()? != "text" { fail .Unsupported }
+        out.str(block.field("text")?.as_str()?)
+        count += 1
+        if count > 128 || out.len() > OUTPUT { fail .Limit }
+    }
+    if count == 0 { fail .Protocol }
+    out.end_array()
+}
+
+priv fn projected(result: std.json.Cursor, req: Request, protocol: str) -> str fails { std.json.Bad, Failure } {
+    if protocol == MODERN && result.field("resultType")?.as_str()? != "complete" { fail .Unsupported }
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.field_str("server", req.server)
+    out.field_str("protocolVersion", protocol)
+    if req.name.is_empty() { tools(result, mut out)? }
+    else {
+        out.field_str("name", req.name)
+        response(result, mut out)?
+    }
+    out.end_object()
+    if out.len() > OUTPUT { fail .Limit }
+    std.json.Writer.finish(move out)
+}

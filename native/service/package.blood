@@ -5,6 +5,7 @@ Package {
     caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Process]
     ffi: Ffi {}
     deps: [
+        Dep { name: "mcp", caps: [.Fs, .Process, .Clock], allow_ffi: true }
         Dep { name: "project", caps: [.Env, .Fs, .Random], allow_ffi: true }
         Dep { name: "agent" }
         Dep { name: "prompt" }

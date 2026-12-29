@@ -114,11 +114,12 @@ priv fn spawn_step(bin: str, home: str, w: agent.Work, move payload: std.bytes.B
     Attempt { child: move child, sending: move payload, work: w.clone(), time: now, last: now }
 }
 
-priv fn prepare(w: agent.Work, mut packet: std.bytes.Bytes) -> str
+priv fn prepare(w: agent.Work, home: str, mut packet: std.bytes.Bytes) -> str
     needs { std.sys.Process, std.os.Libc } {
     if w.kind == "model" {
         let .Some(key) = vault.read() else { return "未配置 DeepSeek。运行 ./start.sh auth 后可重试。" }
-        let body = prompt.build(w, project.instructions(w))
+        let names = mcp.names(home)
+        let body = prompt.build_with_mcp(w, project.instructions(w), names.view_of())
         if body.is_empty() || body.len() > 4_194_304 { return "当前对话无法构成有效请求，请压缩后重试。" }
         packet.push_str(std.json.encode(Inference { key: key.clone(), body: move body }))
     } else {
@@ -154,7 +155,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
     a.wake = true
     let input = std.bytes.Bytes.new()
     let error = if project.authorize(w.folder, a.home) != w.root { "项目目录已更换或无法访问，请重新选择项目。" }
-        else { prepare(w, mut input) }
+        else { prepare(w, a.home, mut input) }
     if !error.is_empty() {
         let _ = agentdb.complete(mut a.db, w, local_failure(error), wall())?
         return

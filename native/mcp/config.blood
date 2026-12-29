@@ -1,0 +1,231 @@
+namespace mcp
+
+priv const CONFIG_MAX: u64 = 65536
+priv const BINARY_MAX: u64 = 134217728
+
+@derive(Copy)
+priv enum Failure {
+    Invalid, Disabled, Unsafe, Approval, Protocol, Version, Timeout, Detached, Limit, Server, Unsupported
+}
+
+priv struct Server {
+    name: str
+    command: str
+    args: Vec<str>
+}
+
+priv struct Request {
+    server: str
+    name: str = ""
+    cursor: str = ""
+    arguments: str = ""
+}
+
+priv fn readable(value: str, limit: u64) -> bool {
+    if value.is_empty() || value.len() > limit { return false }
+    let bytes: [u8] = value
+    for i in 0..bytes.len {
+        if bytes[i] < 32 || bytes[i] == 127 { return false }
+        if i+2 >= bytes.len || bytes[i] != 0xe2 { continue }
+        if bytes[i+1] == 0x80 && bytes[i+2] >= 0xaa && bytes[i+2] <= 0xae { return false }
+        if bytes[i+1] == 0x81 && bytes[i+2] >= 0xa6 && bytes[i+2] <= 0xa9 { return false }
+    }
+    true
+}
+
+priv fn identifier(value: str) -> bool {
+    if value.len() > 128 || value.is_empty() { return false }
+    for b in std.bytes.of_str(value) {
+        if (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') ||
+            b == '_' || b == '-' || b == '.' { continue }
+        return false
+    }
+    true
+}
+
+priv fn fields(obj: std.json.Cursor, allowed: [str]) fails { std.json.Bad, Failure } {
+    if !(obj.kind()? is .Object) { fail .Invalid }
+    let doc = obj
+    let seen = Set.new<str>()
+    while doc.next_field()? is .Some(field) {
+        let key = field.key_str()?
+        if !seen.insert(key.clone()) || seen.len() > 256 { fail .Invalid }
+        if allowed.is_empty() { continue }
+        let ok = for name in allowed { if key == name { break true } } else { false }
+        if !ok { fail .Invalid }
+    }
+}
+
+priv fn object(text: str) -> std.json.Cursor from { text } fails { std.json.Bad, Failure } {
+    let doc = std.json.Cursor.new(text)
+    if !(doc.kind()? is .Object) { fail .Invalid }
+    doc.skip_value()?
+    if !doc.at_end() { fail .Invalid }
+    std.json.Cursor.new(text)
+}
+
+priv fn raw(value: std.json.Cursor) -> str fails { std.json.Bad, Failure } {
+    let bytes = value.raw()?
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => fail .Invalid }
+    // Valid JSON can have literal CR and LF only between values, never inside strings.
+    text.replace("\r", "").replace("\n", "")
+}
+
+// A server and the approval UI must not disagree over repeated JSON keys.
+priv fn validate_args(value: std.json.Cursor, depth: u64) fails { std.json.Bad, Failure } {
+    if depth > 24 { fail .Limit }
+    let cursor = value
+    match value.kind()? {
+        .Object => {
+            fields(value, [])?
+            while cursor.next_field()? is .Some(item) { validate_args(item.value, depth+1)? }
+        }
+        .Array => while cursor.next_elem()? is .Some(item) { validate_args(item, depth+1)? }
+        _ => {}
+    }
+}
+
+priv fn request(c: agent.Call) -> Request fails { std.json.Bad, Failure } {
+    if c.arguments.len() > 16_384 { fail .Limit }
+    // Reject directional controls that could reorder the visible approval.
+    if !readable(std.json.encode(c.arguments), 65_536) { fail .Invalid }
+    let obj = object(c.arguments)?
+    let server = obj.field("server")?.as_str()?
+    if !identifier(server) { fail .Invalid }
+    if c.name == "mcp_list" {
+        fields(obj, ["server", "cursor"])?
+        let cursor = obj.str_or("cursor", "")?
+        if !cursor.is_empty() && !readable(cursor, 1024) { fail .Invalid }
+        return Request { server, cursor }
+    }
+    if c.name != "mcp_call" { fail .Invalid }
+    fields(obj, ["server", "name", "arguments"])?
+    let name = obj.field("name")?.as_str()?
+    if !identifier(name) { fail .Invalid }
+    let args = obj.field("arguments")?
+    if !(args.kind()? is .Object) { fail .Invalid }
+    validate_args(args, 0)?
+    Request { server, name, arguments: raw(args)? }
+}
+
+priv fn servers(text: str) -> Vec<Server> fails { std.json.Bad, Failure } {
+    let doc = object(text)?
+    fields(doc, ["mcpServers"])?
+    let list = doc.field("mcpServers")?
+    fields(list, [])?
+    let out = Vec.new<Server>()
+    while list.next_field()? is .Some(item) {
+        let name = item.key_str()?
+        if !identifier(name) || out.len() >= 32 { fail .Invalid }
+        fields(item.value, ["command", "args"])?
+        let command = item.value.field("command")?.as_str()?
+        if !readable(command, 4096) || !command.starts_with("/") || command.ends_with("/") ||
+            command.contains("/../") || command.contains("/./") || command.contains("//") { fail .Invalid }
+        let args = Vec.new<str>()
+        if item.value.get_field("args")? is .Some(a) {
+            let values = a
+            while values.next_elem()? is .Some(v) {
+                let arg = v.as_str()?
+                if !readable(arg, 1024) || args.len() >= 16 { fail .Invalid }
+                args.push(move arg)
+            }
+        }
+        out.push(Server { name, command, args: move args })
+    }
+    move out
+}
+
+priv fn identity(stat: std.sys.Stat) -> str { "${stat.dev}:${stat.inode}" }
+
+priv fn physical(path: str) -> str {
+    if path.starts_with("/tmp/") || path.starts_with("/var/") { return "/private$path" }
+    path.clone()
+}
+
+priv fn folder(path: str, blocked: str) -> std.os.DirFd needs { std.os.Libc }
+    fails { std.os.Errno, Failure }
+{
+    if !path.starts_with("/") || !readable(path, 4096) || path == "/" { fail .Unsafe }
+    let fd = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer std.os.DirFd.close_quiet(move fd)
+    for name in physical(path).split("/") {
+        if name.is_empty() { continue }
+        if name == ".." || name == "." { fail .Unsafe }
+        let next = fd.open_dir_at_nofollow(name)?
+        std.os.DirFd.close_quiet(move fd)
+        fd = move next
+        let st = std.sys.stat_meta(fd.borrow().fstat()?)
+        if identity(st) == blocked || st.file_id().is_none() { fail .Unsafe }
+    }
+    move fd
+}
+
+priv fn open_file(dir: std.os.DirFd, leaf: str, max: u64, binary: bool) -> std.os.Fd
+    needs { std.os.Libc } fails { std.os.Errno, Failure }
+{
+    let expected = std.sys.stat_meta(dir.fstatat(leaf, std.os.AT_SYMLINK_NOFOLLOW)?)
+    if !(expected.kind is .File) || expected.nlink != 1 { fail .Unsafe }
+    let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK
+    let file = dir.open_at_bytes(leaf, flags, 0)?
+    errdefer std.os.close_quiet(move file)
+    let stat = file.fstat()?
+    let st = std.sys.stat_meta(stat)
+    if st != expected || st.len == 0 || st.len > max || st.file_id().is_none() ||
+        std.os.current_euid() != .Some(std.sys.stat_uid(stat)) || st.mode & 0o6022 != 0 { fail .Unsafe }
+    if binary {
+        if st.mode & 0o100 == 0 { fail .Unsafe }
+    } else if st.mode & 0o077 != 0 { fail .Unsafe }
+    move file
+}
+
+priv fn configuration(home: str) -> str needs { std.os.Libc } fails { std.os.Errno, Failure } {
+    let dir = folder(home, "")?
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = dir.borrow().fstat()?
+    if std.os.current_euid() != .Some(std.sys.stat_uid(st)) || std.sys.stat_mode(st) & 0o077 != 0 { fail .Unsafe }
+    let file = open_file(dir, "mcp.json", CONFIG_MAX, false)?
+    defer std.os.close_quiet(move file)
+    let before = std.sys.stat_meta(file.fstat()?)
+    let data = std.bytes.Bytes.new()
+    while data.len() <= before.len {
+        if data.read_from_fd_upto(file, before.len - data.len() + 1)? == 0 { break }
+    }
+    if data.len() != before.len || before != std.sys.stat_meta(file.fstat()?) { fail .Unsafe }
+    data.to_str() catch { std.Malformed { .. } => fail .Invalid }
+}
+
+/// Reads aliases only from an explicitly configured private profile. This
+/// path neither inspects an executable nor starts a process.
+pub fn names(home: str) -> Vec<str> needs { std.os.Libc } {
+    let parsed: Option<Vec<Server>> = try { servers(configuration(home)?)? }
+    let .Some(list) = move parsed else { return [] }
+    let result = Vec.new<str>()
+    for entry in list { result.push(entry.name.clone()) }
+    move result
+}
+
+priv fn binary_id(command: str, root: str) -> str needs { std.os.Libc } fails { std.os.Errno, Failure } {
+    let parent = std.path.parent(command) ?? ""
+    let name = std.path.file_name(command) catch { std.NotFound {} => fail .Unsafe }
+    let dir = folder(parent, root)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let file = open_file(dir, name, BINARY_MAX, true)?
+    defer std.os.close_quiet(move file)
+    let before = std.sys.stat_meta(file.fstat()?)
+    let left = before.len
+    let sha = std.crypto.Sha256.new()
+    let buf = Vec.filled<u8>(65536, 0)
+    while left > 0 {
+        let n = file.read(mut buf.items.slice_mut(0, std.num.min(left, 65536)))?
+        if n == 0 { fail .Unsafe }
+        if left == before.len {
+            let magic = if n < 4 { "" } else { std.enc.hex_str(buf.view_of()[0..4]) }
+            if magic != "cffaedfe" && magic != "cafebabe" && magic != "cafebabf" { fail .Unsafe }
+        }
+        sha.update(buf.view_of()[0..n])
+        left -= n
+    }
+    if before != std.sys.stat_meta(file.fstat()?) ||
+        before != std.sys.stat_meta(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) { fail .Unsafe }
+    "${identity(before)}:${std.enc.hex_32(sha.finish())}"
+}

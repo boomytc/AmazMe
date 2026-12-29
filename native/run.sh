@@ -128,6 +128,7 @@ case "$action" in
             if [[ "$action" == build ]]; then "$here/mac/bundle.sh" "$bin"; fi
             if [[ "$action" == test ]]; then
                 /usr/bin/python3 -B qa/service_test.py "$bin"
+                BLOOD="$blood" "$here/mcp/verify.sh"
                 if [[ "$window" == 1 ]]; then /usr/bin/python3 -B qa/desktop_test.py "$bin"; fi
             fi
         fi

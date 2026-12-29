@@ -39,7 +39,7 @@ pub fn identifier(id: str) -> bool {
 pub fn access(name: str) -> str {
     match name {
         "list" | "read" | "find" | "grep" | "git_status" | "git_diff" => "read"
-        "write" | "edit" | "bash" => "write"
+        "write" | "edit" | "bash" | "mcp_list" | "mcp_call" => "write"
         "delegate" => "delegate"
         "finish_goal" => "review"
         _ => "unsupported"

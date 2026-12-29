@@ -162,3 +162,22 @@ test "goal results carry explicit current IDs and mark prior runs as unusable" {
     assert msgs.index(3)?.field("content")?.as_str()?.contains("Not valid evidence")
     assert msgs.index(6)?.field("content")?.as_str()? == "[Current run tool_call_id=\"b\"]\ntwo"
 }
+
+test "MCP is absent by default and aliases are visible only to an authorized main assistant" {
+    let w = agent.Work { messages: [user("test")] }
+    assert build(w, "") == build_with_mcp(w, "", [])
+    let doc = build_with_mcp(w, "", ["local_docs", "sample"])
+    let methods = std.json.Cursor.new(doc).field("tools")?
+    assert count_items(methods)? == 12
+    assert methods.index(10)?.field("function")?.field("name")?.as_str()? == "mcp_list"
+    let call = methods.index(11)?.field("function")?
+    assert call.field("name")?.as_str()? == "mcp_call"
+    let props = call.field("parameters")?.field("properties")?
+    assert props.field("server")?.field("enum")?.index(0)?.as_str()? == "local_docs"
+    assert props.field("arguments")?.field("type")?.as_str()? == "object"
+    w.readonly = true
+    assert build(w, "") == build_with_mcp(w, "", ["local_docs"])
+    w.readonly = false
+    w.review = true
+    assert build(w, "") == build_with_mcp(w, "", ["local_docs"])
+}

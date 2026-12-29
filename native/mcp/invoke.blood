@@ -1,0 +1,105 @@
+namespace mcp
+
+// No fallback to a directly executed command. Allow this binary and its
+// system runtime only. Default deny also excludes process-fork, mach-lookup,
+// Keychain services, all network endpoints, and workspace/profile files.
+priv const POLICY: str = """
+    (version 1)
+    (deny default)
+    (allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/urandom"))
+    (allow file-read* file-map-executable (subpath "/usr/lib") (subpath "/System/Library"))
+    (allow file-read* file-map-executable process-exec (literal (param "SERVER")))
+    (deny file-read* (regex #"/Library/Keychains(/|$)") (regex #"[.]keychain(-db)?$"))
+    """
+
+priv fn plan(server: Server, path: str) -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/sandbox-exec")
+    cmd.cwd = "/"
+    cmd.env = .Some(["HOME=/var/empty", "LC_ALL=C"])
+    cmd.args = ["-D", "SERVER=$path", "-p", POLICY, path.clone()]
+    for arg in server.args { cmd.args.push(arg.clone()) }
+    cmd.timeout_ns = TOTAL_NS + 1_000_000_000
+    move cmd
+}
+
+priv fn signature(w: agent.Work, c: agent.Call, cmd: std.sys.Command, home: str, configuration: str, executable: str) -> str {
+    let data: Vec<str> = [
+        "amazme-mcp-v1", w.folder.clone(), w.root.clone(), w.session.clone(), w.branch.clone(), w.run.clone(),
+        c.id.clone(), c.name.clone(), c.arguments.clone(), home.clone(), std.enc.hex_32(std.crypto.sha256(configuration)),
+        executable.clone(), cmd.program.clone(), cmd.cwd.clone(), std.json.encode(cmd.args), std.json.encode(cmd.env),
+        std.json.encode(cmd.timeout_ns), MODERN, LEGACY
+    ]
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(data)))
+}
+
+priv fn authorized(w: agent.Work, owner: i32, home: str) -> agent.Result
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc, Host }
+    fails { std.sys.IoError, std.os.Errno, std.json.Bad, Failure }
+{
+    let .Some(c) = w.call else { fail .Invalid }
+    if owner <= 1 || owner != Host.parent() { fail .Detached }
+    if !(std.os.target() is .MacOs) || w.readonly || w.review ||
+        w.session.is_empty() || w.run.is_empty() || w.root.is_empty() || c.id.is_empty() ||
+        (w.kind != "prepare" && w.kind != "tool") { fail .Approval }
+    let req = request(c)?
+    let profile = folder(home, w.root)?
+    defer std.os.DirFd.close_quiet(move profile)
+    let here = folder(w.folder, identity(std.sys.stat_meta(profile.borrow().fstat()?)))?
+    defer std.os.DirFd.close_quiet(move here)
+    if identity(std.sys.stat_meta(here.borrow().fstat()?)) != w.root { fail .Unsafe }
+    let data = configuration(home)?
+    for server in servers(data)? {
+        if server.name != req.server { continue }
+        let file = binary_id(server.command, w.root)?
+        let path = std.sys.Fs.resolve(server.command)?
+        if path != physical(server.command) { fail .Unsafe }
+        let cmd = plan(server, path)
+        let seal = signature(w, c, cmd, home, data, file)
+        let preview = """
+            受限 MCP · ${server.name} · 15 秒
+            将启动以下本机程序一次。禁止网络、工程文件和钥匙串访问，工具返回的文本和结构化数据可提供给模型。
+            程序 ${std.json.encode(path)}
+            参数 ${std.json.encode(server.args)}
+            操作 ${c.name} ${std.json.encode(c.arguments)}
+            """
+        if w.kind == "prepare" {
+            if !c.preview.is_empty() || !c.seal.is_empty() { fail .Approval }
+            return agent.Result { preview: move preview, seal: move seal }
+        }
+        if c.preview != preview || c.seal != seal { fail .Approval }
+        let text = run(cmd, owner, req)?
+        return agent.Result { text: move text }
+    }
+    fail .Disabled
+}
+
+priv fn error(code: Failure) -> agent.Result {
+    let reason = match code {
+        .Invalid => "MCP 请求或配置无效。"
+        .Disabled => "该 MCP 服务未在当前实例中配置。"
+        .Unsafe => "MCP 文件权限、工程目录或已安装程序不符合安全要求。"
+        .Approval => "本次 MCP 操作未获批准，或程序、配置、参数已改变。"
+        .Protocol => "MCP 消息无效或服务提前断开，操作结果未知。"
+        .Version => "未能协商兼容的 MCP 版本。"
+        .Timeout => "MCP 超时，操作结果未知。"
+        .Detached => "服务已断开。"
+        .Limit => "MCP 消息或结果超过安全限额。"
+        .Server => "MCP 服务返回错误。"
+        .Unsupported => "MCP 服务请求了不支持的功能或返回了非文本内容。"
+    }
+    agent.Result { failed: true, detail: reason.clone() }
+}
+
+/// One approval launches one isolated stdio process for one list or call.
+/// The parent executor owns a fresh process group and supplies the profile.
+pub fn invoke(w: agent.Work, owner: i32, home: str) -> agent.Result
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs, std.os.Libc, Host }
+{
+    authorized(w, owner, home) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => error(.Timeout)
+        std.sys.IoError { .. } => error(.Protocol)
+        std.os.Errno { .. } => error(.Unsafe)
+        std.json.Bad { .. } => error(.Invalid)
+        cause => error(cause)
+    }
+}
