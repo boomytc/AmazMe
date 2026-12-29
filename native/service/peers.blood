@@ -113,6 +113,18 @@ priv fn valid_remote_scope(s: str) -> bool {
     s == "readonly" || s == "approve" || s == "approve_and_send"
 }
 
+priv fn remote_op_allowed(scope: str, op: str) -> bool {
+    if !agent.mutates(op) { return true }
+    if scope == "readonly" { return false }
+    match op {
+        "approve" | "deny" | "stop" | "pause" | "resume" | "answer" | "resolve" | "revoke_policy" => true
+        "send" | "steer" | "followup" | "withdraw" | "retry" | "create" | "rename" |
+        "fork" | "switch" | "pin" | "unpin" | "compact" | "goal" |
+        "set_model" | "set_prefs" | "automation_set" => scope == "approve_and_send"
+        _ => false
+    }
+}
+
 priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db: journal.Store, mut jobs: Vec<Job>, mut a: Assistant, mut p: Peer, watchers: u64, mut notices: Vec<wire.Notice>) -> am.Reply
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
     let e = std.json.decode<wire.Envelope>(body) catch { std.json.Bad { .. } => return am.Reply { status: "invalid" } }
@@ -127,13 +139,13 @@ priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db
         return am.Reply { status: "denied", message: "远程设备禁止关闭本地核心服务。" }
     }
     if req.op == "agent" && req.flow is .Some(query) {
-        if remote && e.scope == "readonly" && agent.mutates(query.op) {
+        if remote && !remote_op_allowed(e.scope, query.op) {
             agentdb.record_policy_audit(mut a.db, policy.AuditRecord {
                 sid: query.session.clone(), run: query.expected.clone()
                 action: "principal:${e.principal}:op:${query.op}"
-                decision: "deny", reason: "核心服务强制拦截只读远程设备写操作", at: wall()
+                decision: "deny", reason: "核心服务强制拦截越权远程设备操作 (scope=${e.scope})", at: wall()
             })?
-            let denied = agent.Reply { status: "denied", message: "只读远程设备禁止执行写入或审批操作。" }
+            let denied = agent.Reply { status: "denied", message: "当前远程设备权限范围 (${e.scope}) 禁止执行 ${query.op} 操作。" }
             return am.Reply { status: "denied", message: denied.message.clone(), flow: .Some(move denied) }
         }
         let reading = query.op == "inspect" || query.op == "resources" || query.op == "expand" ||
@@ -141,17 +153,18 @@ priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db
             (query.op == "send" && project.directive(query.text))
         let answer = if reading { begin_read(mut a, query, mut p.reader)? } else { command(mut a, query)? }
         if remote && agent.mutates(query.op) {
+            let allowed = if reading { !p.reader.is_empty() || answer.status == "ok" } else { answer.status == "ok" }
             agentdb.record_policy_audit(mut a.db, policy.AuditRecord {
                 sid: query.session.clone(), run: answer.run.clone()
                 action: "principal:${e.principal}:op:${query.op}"
-                decision: if answer.status == "ok" { "allow" } else { "deny" }
+                decision: if allowed { "allow" } else { "deny" }
                 reason: "远程设备操作 (scope=${e.scope})", at: wall()
             })?
         }
         return am.Reply { status: answer.status.clone(), flow: .Some(move answer) }
     }
-    if remote && e.scope == "readonly" && (req.op == "create" || req.op == "check" || req.op == "stop") {
-        return am.Reply { status: "denied", message: "只读远程设备禁止执行写入操作。" }
+    if remote && e.scope != "approve_and_send" && (req.op == "create" || req.op == "check" || req.op == "stop") {
+        return am.Reply { status: "denied", message: "当前远程设备权限范围禁止执行写入操作。" }
     }
     if req.flow.is_some() || !valid(req) { return am.Reply { status: "invalid", message: "命令参数无效或超出长度限制。" } }
     if req.op == "watch" {

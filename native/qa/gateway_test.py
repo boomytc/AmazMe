@@ -206,6 +206,22 @@ def check(bindir):
                     ):
                         res = raw_rpc(lab, bad_req, principal="web:ro-phone", scope="readonly")
                         assert res["status"] == "denied", (bad_req, res)
+                    # `approve` scope allows only approval/control ops; refuses send/set_policy/schedule_save directly in core service!
+                    for bad_app in (
+                        {"op": "agent", "flow": {"op": "send", "id": "ap-send", "session": "mac-s1", "text": "escalate"}},
+                        {"op": "agent", "flow": {"op": "set_policy", "id": "ap-pol", "session": "mac-s1", "text": '{"mode":"full_auto"}'}},
+                        {"op": "agent", "flow": {"op": "schedule_save", "id": "ap-sch", "session": "mac-s1", "text": "{}"}},
+                    ):
+                        res = raw_rpc(lab, bad_app, principal="web:ap-phone", scope="approve")
+                        assert res["status"] == "denied", (bad_app, res)
+                    # Even `approve_and_send` refuses local privilege escalation (set_policy/schedule_save/bg_write) directly in core service!
+                    for bad_rw in (
+                        {"op": "agent", "flow": {"op": "set_policy", "id": "rw-pol", "session": "mac-s1", "text": '{"mode":"full_auto"}'}},
+                        {"op": "agent", "flow": {"op": "schedule_save", "id": "rw-sch", "session": "mac-s1", "text": "{}"}},
+                        {"op": "agent", "flow": {"op": "bg_write", "id": "rw-bg", "session": "mac-s1", "call": "b1", "text": "ls\n"}},
+                    ):
+                        res = raw_rpc(lab, bad_rw, principal="web:rw-phone", scope="approve_and_send")
+                        assert res["status"] == "denied", (bad_rw, res)
                     # Verify per-device audit principal recorded directly in core policy_audit!
                     # Also perform a legitimate web rename on mac-s1 to confirm allowed web principal audit.
                     st_ren, _, r_ren = http_req(

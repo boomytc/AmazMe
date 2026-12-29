@@ -1,6 +1,6 @@
 namespace gateway
 
-priv const MAX_CONNS: u64 = 15
+priv const MAX_CONNS: u64 = 14
 priv const MAX_REQ_BYTES: u64 = 262_144
 priv const READ_TIMEOUT_NS: u64 = 5_000_000_000
 
@@ -324,7 +324,7 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
             return
         }
         let principal = "web:${dev.device_id}"
-        let scope = if dev.scope == "approve_and_send" { "approve" } else { "readonly" }
+        let scope = if dev.scope == "approve_and_send" { "approve_and_send" } else { "readonly" }
         let reply = client.call_as(am.Request { op: "agent", flow: .Some(agent.Request { op: "list" }) }, principal, scope)
         queue_response(mut c, "200 OK", "application/json", std.json.encode(reply))
         return
@@ -342,7 +342,7 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
         let cur = if event_seq > after { event_seq } else { after + 1 }
         if cur > event_seq { event_seq = cur }
         let principal = "web:${dev.device_id}"
-        let scope = if dev.scope == "approve_and_send" { "approve" } else { "readonly" }
+        let scope = if dev.scope == "approve_and_send" { "approve_and_send" } else { "readonly" }
         let list_reply = client.call_as(am.Request { op: "agent", flow: .Some(agent.Request { op: "list" }) }, principal, scope)
         let body = "id: $cur\nevent: snapshot\ndata: ${std.json.encode(list_reply)}\n\nid: ${cur + 1}\nevent: auth\ndata: {\"device\":${std.json.encode(dev.device_id)},\"epoch\":${store.revocation_epoch}}\n\n"
         if query_once(req.query) {
@@ -387,7 +387,7 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
         }
         let mutated = agent.mutates(flow.op)
         let principal = "web:${dev.device_id}"
-        let scope = if dev.scope == "approve_and_send" { "approve" } else { "readonly" }
+        let scope = if dev.scope == "approve_and_send" { "approve_and_send" } else { "readonly" }
         let reply = client.call_as(am.Request { op: "agent", flow: .Some(move flow) }, principal, scope)
         if mutated && reply.status == "ok" { event_seq += 1 }
         queue_response(mut c, "200 OK", "application/json", std.json.encode(reply))
