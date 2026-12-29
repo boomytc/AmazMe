@@ -1,6 +1,6 @@
 # AmazMe 阶段交接
 
-更新于 2026 年 12 月 29 日。**M0–M15 全路线图已完成离线、前台实窗（`--window`）、持久化/离屏渲染负载与 11 二进制签名压缩包解包（`bundle_test.py`）验收。** 当前产品为 29 个 Blood 原生包、11 个 arm64 Mach-O 原生可执行程序与 `conversations.sqlite` v13 schema，无 Electron、Node、WebView 或旧 JS 插件 ABI。
+更新于 2026 年 12 月 29 日。**M0–M15 全路线图及端到端运行时/交互闭环（`de5558dc` / `e2c5d26e` / `37d4c95f`）已完成离线、前台实窗（`--window`）、持久化/离屏渲染负载与 11 二进制签名压缩包解包（`bundle_test.py`）验收。** 当前产品为 29 个 Blood 原生包、11 个 arm64 Mach-O 原生可执行程序与 `conversations.sqlite` v13 schema（469 项工作区 Blood 单测 + 8 项 MCP 测试全绿，0 lint），无 Electron、Node、WebView 或旧 JS 插件 ABI。
 
 ## 下次从这里开始
 
