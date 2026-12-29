@@ -52,12 +52,17 @@ priv fn list(mut db: bsqlite.Database, req: agent.Request)
     move r
 }
 
-priv fn history(mut db: bsqlite.Database, id: str, branch: str, offset: u64)
+priv fn history(mut db: bsqlite.Database, id: str, branch: str, offset: u64, before: u64 = 0)
     -> bsqlite.RowSet needs { std.sys.Fs } fails { bsqlite.Error } {
+    // Restrict the indexed branch keys first. With the limit on the outer
+    // join, a short page can otherwise materialize the entire transcript.
+    let last = if before == 0 { std.i64.MAX.to_u64() } else { before - 1 }
     db.query_params("""
-        SELECT m.body FROM history h JOIN messages m ON h.sid=m.sid AND h.seq=m.seq
-        WHERE h.sid=? AND h.branch=? ORDER BY h.seq DESC LIMIT ? OFFSET ?
-        """, [text(id),text(branch),num(agent.PAGE + 1),num(offset)])?
+        SELECT m.body FROM (
+            SELECT sid,seq FROM history WHERE sid=? AND branch=? AND seq<=?
+            ORDER BY seq DESC LIMIT ? OFFSET ?
+        ) h JOIN messages m ON h.sid=m.sid AND h.seq=m.seq ORDER BY h.seq DESC
+        """, [text(id),text(branch),num(last),num(agent.PAGE + 1),num(offset)])?
 }
 
 priv fn show(mut db: bsqlite.Database, req: agent.Request)

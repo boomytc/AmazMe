@@ -1,0 +1,207 @@
+namespace workload
+
+// Only for durable_load.py's temporary workspace. No provider, network,
+// external worker or project access. The token counts are synthetic too.
+priv fn clock() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() }
+
+priv fn emit(label: str, n: u64, a: u64, b: u64 = 0, c: u64 = 0)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$label $n $a $b $c\n")?
+}
+
+priv fn submit(mut d: agentdb.Store, r: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let reply = agentdb.request(mut d, r, clock() / 1_000_000)?
+    if reply.status != "ok" { fail .Corrupt }
+    move reply
+}
+
+priv fn create(mut d: agentdb.Store, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let req = agent.Request { session: id.clone(), op: "create", id: "open", folder: "/synthetic" }
+    if agentdb.request(mut d, req, 1, "synthetic")?.status != "ok" { fail .Corrupt }
+}
+
+priv fn claim(mut d: agentdb.Store) -> agent.Work needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let .Some(job) = agentdb.claim(mut d, clock()/1_000_000)? else { fail .Corrupt }
+    if job.kind != "model" { fail .Corrupt }
+    move job
+}
+
+priv fn seed(mut d: agentdb.Store)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
+    create(mut d, "main")?
+    let fixture = std.text.repeat("资料", 80)
+    let result = agent.Result { text: "[synthetic reply] $fixture", usage_known: true, input: 100, output: 50 }
+    for i in 0..1000 {
+        let q = agent.Request {
+            op: "send", session: "main", id: "r$i"
+            text: "[synthetic input $i] A fixed fixture for history and persistence."
+        }
+        let start = clock()
+        let _ = submit(mut d, q)?
+        let sent = clock()
+        let job = claim(mut d)?
+        let claimed = clock()
+        if !agentdb.complete(mut d, job, result, claimed/1_000_000)? { fail .Corrupt }
+        let end = clock()
+        if job.messages.is_empty() || job.messages[job.messages.len()-1].text != q.text { fail .Corrupt }
+        emit("turn", i+1, sent-start, claimed-sent, end-claimed)?
+    }
+}
+
+priv fn reads(mut d: agentdb.Store)
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    let q = agent.Request { op: "show", session: "main" }
+    let original = submit(mut d, q)?
+    let .Some(v) = original.view else { fail .Corrupt }
+    if v.used != 150 || v.input != 100000 || v.output != 50000 || v.context_note.is_empty() { fail .Corrupt }
+    for i in 0..100 {
+        let t = clock()
+        q.offset = 0
+        q.after = 0
+        let top = submit(mut d, q)?
+        let a = clock()
+        q.after = top.seq
+        q.offset = 2000 - agent.PAGE
+        let bottom = submit(mut d, q)?
+        let b = clock()
+        q.offset = 0
+        let steady = agentdb.request(mut d, q, b/1_000_000)?
+        let c = clock()
+        if bottom.messages.len() != agent.PAGE || steady.status != "unchanged" { fail .Corrupt }
+        emit("read", i+1, a-t, b-a, c-b)?
+    }
+    let previous = original.seq+1
+    let start = clock()
+    loop {
+        q.after = if q.offset == 0 { 0u64 } else { original.seq }
+        let page = submit(mut d, q)?
+        for i in 0..page.messages.len() {
+            let m = page.messages[page.messages.len()-1-i]
+            if m.seq >= previous || !m.text.starts_with("[synthetic") { fail .Corrupt }
+            previous = m.seq
+            q.offset += 1
+        }
+        if !page.more { break }
+    }
+    let read_end = clock()
+    if q.offset != 2000 { fail .Corrupt }
+    let cursor = 0u64
+    let total = 0u64
+    loop {
+        let page = submit(mut d, agent.Request { op: "timeline", session: "main", after: cursor })?
+        for event in page.timeline {
+            if event.seq <= cursor { fail .Corrupt }
+            cursor = event.seq
+            total += 1
+        }
+        if !page.more { break }
+    }
+    if total != 3001 { fail .Corrupt }
+    let timeline_end = clock()
+    let _ = submit(mut d, agent.Request { op: "fork", session: "main", id: "copy", branch: "comparison" })?
+    emit("scan", q.offset, read_end-start, timeline_end-read_end, clock()-timeline_end)?
+}
+
+// Concurrency here means outstanding agentdb claims. Actual service-worker
+// concurrency, network latency and pacing are deliberately outside this test.
+priv fn stream(mut d: agentdb.Store, fanout: u64)
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    let jobs = Vec.new<agent.Work>()
+    if fanout == 1 {
+        let _ = submit(mut d, agent.Request { session: "main", op: "send", id: "long", text: "[synthetic long]" })?
+    } else {
+        for i in 0..2 {
+            let sid = "group$i"
+            create(mut d, sid)?
+            let tasks = Vec.new<agent.Task>()
+            for j in 0..4 { tasks.push(agent.Task { key: "k$j", title: "[synthetic]", task: "[synthetic $i $j]" }) }
+            let _ = submit(mut d, agent.Request { session: sid.clone(), op: "plan", id: "plan", parallel: 4, tasks: move tasks })?
+        }
+    }
+    for _ in 0..fanout { jobs.push(claim(mut d)?) }
+    let block = std.text.repeat("a", 1024)
+    let text = ""
+    for i in 1..121 {
+        text.push(block)
+        let t = clock()
+        for w in jobs {
+            if !agentdb.partial(mut d, w, text, t/1_000_000)? { fail .Corrupt }
+        }
+        let a = clock()
+        let selected = submit(mut d, agent.Request { op: "show", session: jobs[0].session.clone() })?
+        let b = clock()
+        let _ = submit(mut d, agent.Request { op: "list" })?
+        let c = clock()
+        if !(selected.view is .Some(v) && v.preview == text) { fail .Corrupt }
+        emit("stream$fanout", i, a-t, b-a, c-b)?
+    }
+    if fanout == 1 {
+        let result = agent.Result { text: move text, usage_known: true, input: 100, output: 500 }
+        if !agentdb.complete(mut d, jobs[0], result, clock()/1_000_000)? { fail .Corrupt }
+    }
+}
+
+priv fn stops(mut d: agentdb.Store)
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    create(mut d, "stop")?
+    for i in 0..100 {
+        let _ = submit(mut d, agent.Request { session: "stop", op: "send", id: "q$i", text: "[synthetic stop]" })?
+        let w = claim(mut d)?
+        let cmd = agent.Request { session: "stop", op: "stop", id: "halt$i", expected: "q$i" }
+        let t = clock()
+        let reply = submit(mut d, cmd)?
+        let a = clock()
+        if !(reply.view is .Some(v) && v.phase == "stopped") { fail .Corrupt }
+        if agentdb.complete(mut d, w, agent.Result { usage_known: true }, a/1_000_000)? { fail .Corrupt }
+        emit("stop", i+1, a-t, clock()-a)?
+    }
+}
+
+priv fn recovered(mut d: agentdb.Store)
+    needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } fails { bsqlite.Error, std.sys.IoError } {
+    let total = 0u64
+    let start = clock()
+    for i in 0..2 {
+        let parent = submit(mut d, agent.Request { op: "graph", session: "group$i" })?
+        let .Some(g) = parent.graph else { fail .Corrupt }
+        if g.phase != "failed" || g.nodes.len() != 4 { fail .Corrupt }
+        for node in g.nodes {
+            if node.phase != "interrupted" || node.usage_known { fail .Corrupt }
+            let r = submit(mut d, agent.Request { op: "show", session: node.session.clone() })?
+            if r.messages.len() != 2 || r.messages[1].role != "interrupted" || r.messages[1].text.len() != 122880 {
+                fail .Corrupt
+            }
+            total += 1
+        }
+    }
+    if agentdb.claim(mut d, clock()/1_000_000)?.is_some() { fail .Corrupt }
+    emit("recovered", total, clock()-start)?
+}
+
+priv fn run(mode: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { bsqlite.Error, std.sys.IoError } {
+    let start = clock()
+    let db = agentdb.open("synthetic.sqlite", start/1_000_000)?
+    defer agentdb.close(move db)
+    emit("open", 0, clock()-start)?
+    match mode {
+        "seed" => seed(mut db)?
+        "exercise" => {
+            reads(mut db)?
+            stream(mut db, 1)?
+            stops(mut db)?
+            stream(mut db, 8)?
+            emit("barrier", 8, 0)?
+            let _ = std.sys.Stdio.read_all_bytes(1)?
+        }
+        "recover" => recovered(mut db)?
+        _ => fail .Usage
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() != 1 || std.sys.Env.var("AMAZME_LOAD") != .Some("synthetic") { return 2 }
+    run(args[0]) catch { _ => { std.sys.Stdio.eprintln("Synthetic workload failed"); return 1 } }
+    0
+}

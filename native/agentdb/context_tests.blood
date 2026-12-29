@@ -1,5 +1,43 @@
 namespace agentdb
 
+test "history pages cross a skipped preview and a branch gap without repeating or importing messages" {
+    provide { std.sys.MemFs } {
+        let d = open("/window.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        for i in 0..18 {
+            let _ = send(mut d, "s", "r$i", "before$i")?
+            let initial = take(mut d, "model")?
+            let _ = complete(mut d, initial, answer("reply$i"), 4)?
+        }
+        let fork = agent.Request { session: "s", op: "fork", id: "fork", branch: "alt" }
+        let _ = request(mut d, fork, 5)?
+        let _ = send(mut d, "s", "partial", "retained")?
+        let lost = take(mut d, "model")?
+        assert partial(mut d, lost, "excluded preview", 6)? && interrupt(mut d, lost, 7)?
+        let _ = request(mut d, agent.Request { op: "switch", session: "s", branch: "main", id: "main" }, 8)?
+        let _ = send(mut d, "s", "hidden", "excluded branch")?
+        let hidden = take(mut d, "model")?
+        let _ = complete(mut d, hidden, answer("excluded reply"), 9)?
+        let _ = request(mut d, agent.Request { op: "switch", session: "s", branch: "alt", id: "back" }, 10)?
+        // The next 30 messages plus the final input put the interrupted
+        // preview exactly at the backward page boundary.
+        for i in 0..15 {
+            let _ = send(mut d, "s", "a$i", "after$i")?
+            let active = take(mut d, "model")?
+            let _ = complete(mut d, active, answer("reply$i"), 11)?
+        }
+        let _ = send(mut d, "s", "final", "last")?
+        let w = take(mut d, "model")?
+        assert w.messages.len() == 68 && w.messages[36].text == "retained" && w.messages[67].text == "last"
+        let prior = 0u64
+        for m in w.messages {
+            assert m.seq > prior && !m.text.contains("excluded")
+            prior = m.seq
+        }
+    }
+}
+
 test "necessary instructions exceeding the window pause without a charge until a human supplies a summary" {
     provide { std.sys.MemFs } {
         let d = open("/required.db")?

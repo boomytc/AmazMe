@@ -34,13 +34,14 @@ priv fn as_input(mut m: agent.Message) {
 priv fn read_window(mut db: bsqlite.Database, v: agent.Session)
     -> Window needs { std.sys.Fs } fails { bsqlite.Error } {
     let w = Window {}
-    let offset = 0u64
+    let before = 0u64
     loop {
-        let rows = history(mut db, v.id, v.branch, offset)?
+        let rows = history(mut db, v.id, v.branch, 0, before)?
         let n = std.num.min(agent.PAGE, rows.len())
-        offset += n
         for i in 0..n {
             let m = decode<agent.Message>(cell(rows, i, 0)?)?
+            if m.seq == 0 || (before != 0 && m.seq >= before) { fail .Corrupt }
+            before = m.seq
             if m.role == "interrupted" { continue }
             let summary = m.role == "summary"
             let tool = m.role == "tool"
