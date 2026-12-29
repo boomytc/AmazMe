@@ -47,9 +47,10 @@ test "native table headers and values align in light and dark windows and copy o
         let sh = ui.FakeShell {}
         let list = ui.key("root").child("body").child("dialogue")
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let toolbar = list.child("row:1")
-        let header = list.child("row:2")
-        let row = list.child("row:3")
+        let top = list.child("row:1")
+        let toolbar = top.child("rail").child("actions")
+        let header = top.child("fields")
+        let row = list.child("row:2")
         let h1 = box(scene, header.child("cell:0"))
         let h2 = box(scene, header.child("cell:1"))
         let h3 = box(scene, header.child("cell:2"))
@@ -59,7 +60,17 @@ test "native table headers and values align in light and dark windows and copy o
         assert aligned(a.x, h1.x) && aligned(b.x, h2.x) && aligned(c.x, h3.x) && aligned(c.w, h3.w)
         assert aligned(a.y, b.y) && aligned(b.y, c.y) && h1.x+h1.w < h2.x && h2.x+h2.w < h3.x
         assert aligned(h1.x, body_origin(width)+MESSAGE_INSET) && c.x+c.w <= width-body_padding(width)
-        assert box(scene, toolbar.child("copy")).x > box(scene, toolbar.child("tsv")).x
+        let action = toolbar.child("copy")
+        assert box(scene, action).x > box(scene, toolbar.child("tsv")).x
+        assert aligned(box(scene, action).y + 13.5, h1.y + h1.h/2.0)
+        assert !s.conversation.feed.rows[1].cells.is_empty() && s.conversation.feed.rows[1].height == 30.0
+        assert s.conversation.feed.rows[1].label == "2 行 · 3 列"
+        assert scene.rect_of(top.child("count")).is_none() && scene.rect_of(action.child("glyph")).is_none()
+        assert sidebar_button(scene, action, "复制表格") && sidebar_button(scene, toolbar.child("tsv"), "复制 TSV")
+        hover_control(mut scene, mut s, action)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert box(scene, header.child("cell:0")) == h1 && box(scene, header.child("cell:2")) == h3
+        assert scene.rect_of(action.child("glyph")).is_some() && s.hint.text.contains("2 行 · 3 列")
         assert s.copy.is_empty() && s.conversation.feed.rows[1].raw.is_empty()
         click(mut scene, mut s, toolbar.child("copy"))
         assert s.copy == raw
@@ -74,12 +85,12 @@ test "wide records reflow to labels and values and incomplete drafts stay intact
     let doc = document(raw)
     let feed = Transcript {}
     append_markdown(mut feed, doc, 340.0)
-    assert feed.rows[0].kind == "grid-title" && feed.rows.len() == 8
-    assert feed.rows[1].cells[0].label == "A" && feed.rows[1].cells[1].label == "一"
-    assert feed.rows[7].cells[0].label == "G" && feed.rows[7].cells[1].label == "七"
+    assert !feed.rows[0].key.is_empty() && feed.rows.len() == 7
+    assert feed.rows[0].cells[0].label == "A" && feed.rows[0].cells[1].label == "一"
+    assert feed.rows[6].cells[0].label == "G" && feed.rows[6].cells[1].label == "七"
     let full = Transcript {}
     append_markdown(mut full, doc, 900.0)
-    assert full.rows.len() == 3 && full.rows[2].cells.len() == 7
+    assert full.rows.len() == 2 && full.rows[1].cells.len() == 7
     let edited = "A|B\n---|---\n1|2|还在生成"
     let live = Transcript {}
     append_markdown(mut live, document(edited), 640.0, true)
@@ -148,7 +159,8 @@ test "once a streaming row is valid again it reflows without carrying stale span
     let current = "名称|内容\n---|---\n文本|中文\\|信息"
     let draft = Transcript {}
     append_markdown(mut draft, document(current), 446.0, true)
-    assert draft.rows.len() == 3 && draft.rows[2].cells[1].label == "中文|信息"
+    assert draft.rows.len() == 2 && draft.rows[0].cells[1].label == "内容"
+    assert draft.rows[1].cells[1].label == "中文|信息" && draft.total == 60.0
     let clipped = document("名字 | 内容\n:--- | ---:\n临时 | abc\\")
     assert clipped.parts[0].body.ends_with("abc\\")
     let list = "1. 父项\n   1. 子项\n   1. 子项二\n1. 另一个父项\n"

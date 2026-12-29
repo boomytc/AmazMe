@@ -149,7 +149,6 @@ priv fn table_rows(mut feed: Transcript, part: Part, table: MarkdownGrid, doc: D
         "${table.values.len()/count - 1} 行 · $count 列"
     }
     feed.blocks += 1
-    segment(mut feed, Segment { block: feed.blocks, kind: "grid-title", key: doc.token.clone(), seq: i, label: move label, height: 34.0 })
     if (live && table.overflow) || !table_body(mut feed, table, width) {
         feed.rows.truncate(before)
         feed.heights.truncate(before)
@@ -158,6 +157,18 @@ priv fn table_rows(mut feed: Transcript, part: Part, table: MarkdownGrid, doc: D
         let title = if live { "表格原文" } else { "表格 · 原文显示" }
         segment(mut feed, Segment { block: feed.blocks + 1, kind: "grid-raw", key: doc.token.clone(), seq: i, label: title.clone(), height: 34.0 })
         plain_rows(mut feed, part.body.replace("\t", "    "), width, "code")
+        return
+    }
+    // Fold table metadata into the first real row. The column layout and
+    // scroll anchor never depend on whether contextual actions are visible.
+    if feed.rows.len() == before { return }
+    feed.rows[before].key = doc.token.clone()
+    feed.rows[before].seq = i
+    feed.rows[before].label = move label
+    if feed.rows[before].height < 30.0 {
+        feed.total += 30.0 - feed.rows[before].height
+        feed.rows[before].height = 30.0
+        feed.heights[before] = 30 * 64
     }
 }
 
@@ -189,8 +200,7 @@ priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32, actio
     }
 }
 
-priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
-    let paper = if row.kind == "grid-head" { t.accent_soft } else if row.kind == "grid-odd" { t.page } else { t.panel }
+priv fn cell_fields(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, paper: u32) {
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: TABLE_GAP, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0),
         style: v.style(ui.Style { bg: .Some(bloodlineui.color(paper)) })
@@ -205,19 +215,41 @@ priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui
     }
 }
 
-priv fn render_table_bar(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, branchable: bool, hint: HintState) {
+priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, branchable: bool, hint: HintState) {
+    let paper = if row.kind == "grid-head" { t.accent_soft } else if row.kind == "grid-odd" { t.page } else { t.panel }
+    if row.key.is_empty() { cell_fields(mut v, key, row, t, paper); return }
+    let owner = v.scope_id().child(key)
+    v.stack(key, ui.Box { h: .Fixed { pt: row.height } }) { mut v =>
+        cell_fields(mut v, "fields", row, t, paper)
+        v.row("rail", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0) }) { mut v =>
+            let tray = v.scope_id().child("actions")
+            let focused = hint.keyboard && (hint.owner == tray.child("copy") || hint.owner == tray.child("tsv") ||
+                hint.owner == tray.child("fork") || hint.owner == tray.child("copy-message"))
+            let reveal = focused || v.hover_within(owner)
+            let style = v.style(ui.Style { radius: bloodlineui.CONTROL_RADIUS,
+                bg: .Some(if reveal { bloodlineui.color(paper) } else { ui.Color.clear() }), transition: .Snap })
+            v.row("actions", ui.Box { w: .Hug, h: .Fill, gap: 3.0, pad: ui.Insets { left: 5.0 }, align: .Center, style }) { mut v =>
+                let action = bloodlineui.Action { kind: .Ghost, height: 27.0 }
+                icon_button(mut v, "tsv", .Grid, "复制 TSV", t, action,
+                    chat(.CopyTool { key: "md:tsv:${row.seq}:${row.key}" }), row.label, reveal)
+                v.describe_click_label("复制表格为制表符分隔文本")
+                icon_button(mut v, "copy", .Copy, "复制表格", t, action,
+                    chat(.CopyTool { key: "md:table:${row.seq}:${row.key}" }), "Markdown  ·  ${row.label}", reveal)
+                v.describe_click_label("复制表格 Markdown 原文")
+                message_actions(mut v, row, t, branchable, hint, owner)
+            }
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move _event => .Pass }
+}
+
+priv fn render_raw_table(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, branchable: bool, hint: HintState) {
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: 4.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
     }) { mut v =>
-        line(mut v, "count", row.label, t.muted, 13.0, false)
-        let action = bloodlineui.Action { kind: .Ghost, height: 28.0 }
-        if row.kind == "grid-title" {
-            icon_button(mut v, "tsv", .Grid, "复制 TSV", t, action,
-                chat(.CopyTool { key: "md:tsv:${row.seq}:${row.key}" }))
-            v.describe_click_label("复制表格为制表符分隔文本")
-        }
-        icon_button(mut v, "copy", .Copy, "复制表格", t, action,
-            chat(.CopyTool { key: "md:table:${row.seq}:${row.key}" }))
+        line(mut v, "fallback", row.label, t.muted, 13.0, false)
+        icon_button(mut v, "copy", .Copy, "复制表格", t, bloodlineui.Action { kind: .Ghost, height: 28.0 },
+            chat(.CopyTool { key: "md:table:${row.seq}:${row.key}" }), "Markdown")
         v.describe_click_label("复制表格 Markdown 原文")
         message_actions(mut v, row, t, branchable, hint, v.scope_id())
     }
@@ -249,11 +281,13 @@ priv fn render_marker(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineu
         }
         line(mut v, "text", row.label, if tick || row.kind == "list-quote" { t.muted } else { t.text }, 14.0, false)
         if !row.key.is_empty() {
+            let visible = v.hover_within(v.scope_id()) || (hint.keyboard && hint.owner == v.scope_id().child("copy"))
             icon_button(mut v, "copy", .Copy, "复制列表", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
-                chat(.CopyTool { key: "md:list:${row.seq}:${row.key}" }))
+                chat(.CopyTool { key: "md:list:${row.seq}:${row.key}" }), "Markdown", visible)
             v.describe_click_label("复制有序列表 Markdown 原文")
         }
         message_actions(mut v, row, t, branchable, hint, v.scope_id())
     }
-    listen_message(mut v, row)
+    if !row.key.is_empty() { v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move _event => .Pass } }
+    else { listen_message(mut v, row) }
 }

@@ -304,9 +304,9 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
     if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, branchable, offset, hint); return }
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
     if row.kind == "tool" { tool_row(mut v, key, row, t, expanded == row.key, offset); return }
-    if !row.cells.is_empty() { render_cells(mut v, key, row, t); return }
+    if !row.cells.is_empty() { render_cells(mut v, key, row, t, branchable, hint); return }
     if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t, branchable, hint); return }
-    if row.kind == "grid-title" || row.kind == "grid-raw" { render_table_bar(mut v, key, row, t, branchable, hint); return }
+    if row.kind == "grid-raw" { render_raw_table(mut v, key, row, t, branchable, hint); return }
     let code = row.kind == "code" || row.kind == "source" || row.kind == "payload"
     let band = pick_band(pick, index, row)
     let background = if code { t.page } else { t.panel }
