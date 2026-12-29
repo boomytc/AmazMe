@@ -1,6 +1,7 @@
 namespace console
 
 priv struct Screen {
+    monitor: Monitor = Monitor {}
     tty: bool
     attached: Attachments = Attachments {}
     // Compact targets from the last explicit queue read, never indexed

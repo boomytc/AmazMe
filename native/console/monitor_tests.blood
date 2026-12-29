@@ -1,0 +1,38 @@
+namespace console
+
+test "interactive waits poll slowly and pipelines never watch waiting sessions" {
+    let s = fixture()
+    assert waiting(s) && !busy(s) && interval(s) >= 1_000_000_000
+    for phase in ["idle", "question", "paused", "unknown", "done", "stopped"] {
+        s.view.phase = phase.clone()
+        assert waiting(s) && !busy(s) && interval(s) >= 1_000_000_000
+    }
+    s.view.phase = "generating"
+    assert busy(s) && interval(s) == 140_000_000
+    s.lost = true
+    s.monitor.reconnect = "requested"
+    assert !busy(s) && waiting(s) && interval(s) >= 2_000_000_000 && watch_session(s) == "requested"
+    s.tty = false
+    assert !waiting(s) && retain_input(mut s, "管道").is_empty() && s.monitor.held.is_empty()
+}
+
+test "cross-client control changes cannot redirect a decision and drafts are local and scoped" {
+    let s = fixture()
+    let next = s.view.clone()
+    next.pending = .Some(agent.Call { id: "replacement", seal: "new" })
+    let _ = observed(mut s, next)
+    assert guarded(s, "deny") && guarded(s, "answer") && guarded(s, "continue")
+    assert !guarded(s, "queue") && !guarded(s, "drafts")
+    next.branch = "new"
+    assert !observed(mut s, next).is_empty()
+    s.view = move next
+    for op in ["send", "approve", "withdraw", "goal", "switch", "cancel-task"] {
+        assert guarded(s, op)
+    }
+    let _ = retain_input(mut s, "未发送\u{1b}消息")
+    let note = local_drafts(s)
+    assert note.contains("test") && note.contains("未发送⟦U+001B⟧消息")
+    assert s.view.drafts.is_empty() && s.withdrawals.is_empty()
+    s.view.id = "other"
+    assert local_drafts(s).is_empty()
+}

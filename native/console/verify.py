@@ -70,6 +70,10 @@ def handle(req):
         view = row.copy()
         history = view.pop("messages")
         return dict(status="ok", view=view, messages=history, seq=row["seq"], branches=["main", "alt"])
+    if op == "queue":
+        assert sid == "sync" and req["expected"] == row["run"]
+        return dict(status="ok", run=row["run"], branches=[row["branch"]],
+                    entries=[dict(kind="followup", path="saved", text="队列里的消息")])
     if op == "timeline":
         assert req["after"] == 7
         return dict(status="ok", seq=10, more=True, timeline=[dict(seq=10, branch="main", kind="claim", tool="read")])
@@ -88,7 +92,15 @@ def handle(req):
                     patch="diff body" if op == "preview" else "")
     assert req["id"]
     row["seq"] += 1
+    if op == "withdraw":
+        assert sid == "sync" and req["call"] == "saved" and req["expected"] == row["run"]
+        row.update(queued=0, drafts=["队列里的消息"])
+        return dict(status="ok")
     if op == "send":
+        if sid == "sync":
+            assert req["branch"] == "side" and req["text"] in ("新分支", "不重放")
+            row.update(phase="done", title=req["text"])
+            return dict(status="offline" if req["text"] == "不重放" else "ok")
         if req["text"] in ("/skill:review sample", "/prompt:sample one"):
             row.update(phase="done")
             return dict(status="ok")
@@ -201,6 +213,7 @@ pending("waiting", "first")
 session("busy", "generating")
 session("pipe_busy", "generating")
 session("park", "generating").update(rounds=6)
+session("sync", "paused").update(rounds=6, pause_id="p1")
 thread = threading.Thread(target=serve, daemon=True)
 thread.start()
 assert not run("")
@@ -269,6 +282,89 @@ try:
     read_to("生成中")
     send("/stop")
     assert "已停止" in read_to()
+    # Desktop resumes a paused run and then changes the question under an
+    # unfinished canonical input line. The replacement must not take the answer.
+    send("/resume sync")
+    assert "已暂停" in read_to()
+    events["sync"] = [dict(phase="done", pause_id="")]
+    assert "已完成" in read_to()
+    start = len(requests)
+    assert not select.select([master], [], [], 1.7)[0]
+    assert 1 <= len(requests) - start <= 2
+    assert all(r["op"] == "show" and r["after"] for r in requests[start:])
+    send("/status")
+    read_to()
+    events["sync"] = [dict(phase="question", question=dict(at=3, call="q", text="原问题"))]
+    assert "原问题" in read_to()
+    os.write(master, "/answer 旧".encode())
+    events["sync"] = [dict(question=dict(at=4, call="q2", text="新问题"))]
+    assert "新问题" in read_to()
+    send("回答")
+    assert "未执行" in read_to()
+    assert not any(r["op"] == "answer" for r in requests[start:])
+
+    # A displayed queue item survives streaming refreshes and remains tied
+    # to its stable ID. Reconnecting invalidates the old approval short code.
+    sessions["sync"].update(question=None, queued=1)
+    pending("sync", "check")
+    challenge(read_to())
+    send("/queue")
+    assert "队列里的消息" in read_to()
+    send("/withdraw 1")
+    prior = challenge(read_to())
+    send("/drafts")
+    assert "队列里的消息" in read_to()
+    (home / "endpoint.json").rename(home / "offline.json")
+    assert "[offline]" in read_to()
+    send("离线正文")
+    assert "未发送" in read_to()
+    send("/drafts")
+    assert "离线正文" in read_to()
+    assert not select.select([master], [], [], 2.8)[0]
+    (home / "offline.json").rename(home / "endpoint.json")
+    online = read_to()
+    assert "已重新连接" in online and challenge(online) != prior
+    assert requests[-1]["op"] == "show" and requests[-1]["after"] == 0
+    send("/approve " + prior)
+    assert "未执行" in read_to()
+    assert not any(r["op"] == "approve" for r in requests[start:])
+
+    events["sync"] = [dict(phase="done", pending=None)]
+    assert "已完成" in read_to()
+    os.write(master, "未提交的".encode())
+    events["sync"] = [dict(branch="side", title="桌面切换")]
+    assert "会话或分支已变化" in read_to()
+    send("草稿")
+    assert "未发送" in read_to()
+    send("/drafts")
+    held = read_to()
+    assert "未提交的草稿" in held and "离线正文" in held and "队列里的消息" in held
+    assert not any(r["op"] == "send" for r in requests[start:])
+    send("/status")
+    assert "side" in read_to()
+    send("新分支")
+    read_to()
+    send("不重放")
+    assert "回执未知" in read_to()
+    assert "已重新连接" in read_to()
+    assert [r["text"] for r in requests[start:] if r["op"] == "send"] == ["新分支", "不重放"]
+    send("/quit")
+    assert proc.wait(timeout=3) == 0
+    os.close(master)
+
+    # An explicit session remains selected even when offline at launch. A
+    # pipeline returns its existing error instead of becoming a background watcher.
+    (home / "endpoint.json").rename(home / "offline.json")
+    run("", "--session", "sync", code=3)
+    master, slave = pty.openpty()
+    proc = subprocess.Popen([binary, "--session", "sync"], stdin=slave, stdout=slave, stderr=slave,
+                            env=env, cwd=repo)
+    os.close(slave)
+    assert "[offline]" in read_to()
+    (home / "offline.json").rename(home / "endpoint.json")
+    restored = read_to()
+    assert "已重新连接" in restored and "side" in restored
+    assert requests[-1]["op"] == "show" and requests[-1]["session"] == "sync" and not requests[-1]["after"]
     send("/quit")
     assert proc.wait(timeout=3) == 0
 finally:

@@ -1,0 +1,91 @@
+namespace console
+
+// Canonical TTY input stays in the line discipline until Return. A refresh
+// cannot know when editing began, so it must never retarget an unfinished line.
+priv const SWITCH_NOTICE: str = "会话或分支已变化，请先用 /status 核对再发送。\n"
+
+priv struct TerminalDraft {
+    session: str
+    branch: str
+    text: str
+}
+
+priv struct Monitor {
+    prompt: bool = false
+    reconnect: str = ""
+    failure: str = ""
+    previous_branch: str = ""
+    changed_request: bool = false
+    held: Vec<TerminalDraft> = []
+}
+
+priv fn watch_session(s: Screen) -> str {
+    if s.tty && s.lost && !s.monitor.reconnect.is_empty() { s.monitor.reconnect.clone() } else { s.view.id.clone() }
+}
+
+priv fn interval(s: Screen) -> u64 {
+    if busy(s) { 140_000_000 }
+    else if s.lost { 2_500_000_000 }
+    else { 1_200_000_000 }
+}
+
+priv fn waiting(s: Screen) -> bool {
+    s.tty && (!s.view.id.is_empty() || !s.monitor.reconnect.is_empty())
+}
+
+priv fn prompt_break(mut s: Screen) -> str {
+    if !s.monitor.prompt { return "" }
+    s.monitor.prompt = false
+    "\n"
+}
+
+priv fn observed(mut s: Screen, next: agent.Session) -> str {
+    let old = s.view
+    if old.id.is_empty() { return "" }
+    if old.id != next.id || old.branch != next.branch || old.folder != next.folder || old.root != next.root {
+        if s.monitor.previous_branch.is_empty() { s.monitor.previous_branch = old.branch.clone() }
+        return SWITCH_NOTICE
+    }
+    if (old.phase == "question" && old.question != next.question) ||
+        (old.phase == "paused" && old.pause_id != next.pause_id) ||
+        ((old.phase == "unknown" || old.phase == "approval") &&
+            (old.phase != next.phase || old.pending != next.pending)) ||
+        (!old.run.is_empty() && old.run != next.run) {
+        s.monitor.changed_request = true
+    }
+    ""
+}
+
+priv fn guarded(s: Screen, op: str) -> bool {
+    if !s.tty { return false }
+    if !s.monitor.previous_branch.is_empty() {
+        return agent.mutates(op) || op == "continue" || op == "cancel-task"
+    }
+    // Approval uses a one-use challenge and withdraw uses its exact queue id.
+    if !s.monitor.changed_request { return false }
+    match op {
+        "answer" | "continue" | "resolve" | "deny" | "stop" | "pause" | "retry" |
+        "cancel-task" | "steer" | "followup" => true
+        _ => false
+    }
+}
+
+priv fn retain_input(mut s: Screen, text: str) -> str {
+    if !s.tty || text.is_empty() { return "" }
+    let branch = if s.monitor.previous_branch.is_empty() { s.view.branch.clone() } else { s.monitor.previous_branch.clone() }
+    if s.monitor.held.len() >= 16 { return "未发送。终端草稿已满，请自行保留本行。\n" }
+    let id = watch_session(s)
+    s.monitor.held.push(TerminalDraft { session: move id, branch, text: text.clone() })
+    "未发送，已暂存在本次终端。用 /drafts 查看，退出后清除。\n"
+}
+
+priv fn local_drafts(s: Screen) -> str {
+    let out = ""
+    let session = watch_session(s)
+    for d in s.monitor.held {
+        if d.session == session {
+            out.push("终端草稿 · ${safe(d.branch)} · 未发送\n│ ${safe(d.text, true)}\n")
+        }
+    }
+    move out
+}

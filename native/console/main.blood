@@ -4,8 +4,8 @@ priv fn refresh(mut s: Screen) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
     fails { std.sys.IoError }
 {
-    let id = s.view.id.clone()
-    show(mut s, id, false)?
+    let id = watch_session(s)
+    show(mut s, id, s.lost, s.tty)?
 }
 
 priv fn leave(mut s: Screen) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -54,18 +54,18 @@ priv fn run(mut s: Screen, session: str) -> u8
     }
     if !session.is_empty() {
         let code = show(mut s, session, true)?
-        if code != 0 { return code }
+        if code != 0 && !(s.tty && code == 3) { return code }
     }
     let input = Input {}
     let queued: Option<Line> = .None
-    let prompted = false
-    let next = std.sys.Clock.now()
+    let next = std.sys.Clock.now() + (if s.tty { interval(s) } else { 0 })
     loop {
         let active = busy(s)
-        if active && std.sys.Clock.now() >= next {
+        let watching = waiting(s)
+        if (active || watching) && std.sys.Clock.now() >= next {
             let rc = refresh(mut s)?
             if rc != 0 && !s.tty { return rc }
-            next = std.sys.Clock.now() + 140_000_000
+            next = std.sys.Clock.now() + interval(s)
             continue
         }
         // A pipeline serializes normal messages. Still accept an explicit
@@ -74,9 +74,9 @@ priv fn run(mut s: Screen, session: str) -> u8
             std.sys.Clock.sleep(std.time.millis(50))
             continue
         }
-        if s.tty && !active && !prompted {
+        if s.tty && !active && !s.monitor.prompt {
             put("› ")?
-            prompted = true
+            s.monitor.prompt = true
         }
         let line = if queued is .Some(saved) {
             let event = saved.clone()
@@ -84,7 +84,11 @@ priv fn run(mut s: Screen, session: str) -> u8
             move event
         } else { next_line(mut input) }
         if line is .Wait {
-            let n = std.os.term_poll(0, std.os.POLLIN, if active { 70i32 } else { -1i32 })
+            let delay = if active { 70i32 } else if watching {
+                let ms = next.saturating_sub(std.sys.Clock.now()) / 1_000_000
+                std.num.max(1u64, std.num.min(2500u64, ms)).to_i32()
+            } else { -1i32 }
+            let n = std.os.term_poll(0, std.os.POLLIN, delay)
             if n == 0 || n == -std.os.EINTR { continue }
             if n < 0 { return 1 }
             if std.sys.Stdio.read_in_max(mut input.pending, 4096)? == 0 { input.eof = true }
@@ -102,8 +106,9 @@ priv fn run(mut s: Screen, session: str) -> u8
                 }
             }
         }
-        prompted = false
+        s.monitor.prompt = false
         let rc = turn(mut s, line)?
+        if s.tty && (active != busy(s) || !watching) { next = std.sys.Clock.now() + interval(s) }
         if rc == 9 { return leave(mut s)? }
         if rc != 0 && !s.tty { return rc }
     }

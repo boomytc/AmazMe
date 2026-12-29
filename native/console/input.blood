@@ -34,7 +34,7 @@ priv const HELP: str = """
     /followup 任务        追加后续工作
     /queue                查看未送达的插话和排队消息
     /withdraw 序号        从刚查看的队列取回一项，保留到会话草稿
-    /drafts               查看会话退回的草稿，不发送
+    /drafts               查看会话退回的草稿和本次终端暂存的正文，不发送
     /pause                等当前步骤结束后暂停任务
     /continue [新说明]    从已暂停的步骤继续，可发送新的要求
     /stop                 请求停止当前运行

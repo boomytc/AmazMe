@@ -18,39 +18,62 @@ priv fn problem(reply: agent.Reply) -> str {
     "提示  $text  [${safe(reply.status)}]\n"
 }
 
-priv fn receive(mut s: Screen, id: str, reply: agent.Reply, force: bool) -> u8
+priv fn receive(mut s: Screen, id: str, reply: agent.Reply, force: bool, automatic: bool = false) -> u8
     needs { std.sys.Stdio, std.sys.Random } fails { std.sys.IoError }
 {
     if reply.status == "unchanged" { return 0 }
     if reply.status != "ok" || !(reply.view is .Some(v) && v.id == id) {
+        if automatic && s.lost && reply.status == s.monitor.failure { return if reply.status == "offline" { 3 } else { 1 } }
         s.lost = true
+        s.monitor.failure = reply.status.clone()
+        if s.tty && reply.status == "offline" { s.monitor.reconnect = id.clone() }
         s.withdrawals.clear()
         s.challenge = ""
+        put(prompt_break(mut s))?
         put(break_line(mut s))?
         put(problem(reply))?
         return if reply.status == "offline" { 3 } else { 1 }
     }
     let code = if s.tty && reply.view is .Some(current) && current.phase == "approval" { client.new_id() } else { "" }
-    put(render(mut s, reply, force, code))?
+    let notice = ""
+    let details = force
+    if automatic && reply.view is .Some(next) {
+        if s.lost { notice.push("已重新连接。\n") }
+        notice.push(observed(mut s, next))
+        if s.view.title != next.title || s.view.goal != next.goal || s.view.archived != next.archived ||
+            s.view.queued != next.queued || s.view.drafts != next.drafts { details = true }
+    } else if force {
+        s.monitor.previous_branch = ""
+        s.monitor.changed_request = false
+    }
+    s.monitor.failure = ""
+    s.monitor.reconnect = ""
+    let output = render(mut s, reply, details, code)
+    if !output.is_empty() || !notice.is_empty() {
+        put(prompt_break(mut s))?
+        put(output)?
+        if !notice.is_empty() { put(break_line(mut s))?; put(notice)? }
+    }
     0
 }
 
-priv fn show(mut s: Screen, id: str, force: bool) -> u8
+priv fn show(mut s: Screen, id: str, force: bool, automatic: bool = false) -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
     fails { std.sys.IoError }
 {
     let after = if force || s.view.id != id { 0u64 } else { s.view.seq }
     let reply = client.ask(agent.Request { op: "show", session: id.clone(), after })
-    receive(mut s, id, reply, force)?
+    receive(mut s, id, reply, force, automatic)?
 }
 
-priv fn write(mut s: Screen, mut request: agent.Request) -> u8
+priv fn write(mut s: Screen, mut request: agent.Request, original: str = "") -> u8
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Random }
     fails { std.sys.IoError }
 {
     request.id = client.new_id()
     if request.session.is_empty() || request.id.is_empty() {
         put("无法生成安全请求号，未发送。\n")?
+        if request.op == "send" { put(retain_input(mut s, original))? }
         return 1
     }
     s.challenge = ""
@@ -62,18 +85,29 @@ priv fn write(mut s: Screen, mut request: agent.Request) -> u8
         put(problem(reply))?
         if reply.status == "offline" {
             s.lost = true
+            if s.tty { s.monitor.failure = "offline"; s.monitor.reconnect = request.session.clone(); s.withdrawals.clear() }
             put("回执未知，请勿重复提交。会话 ${safe(request.session)}  请求 ${safe(request.id)}\n")?
             return 3
         }
+        if request.op == "send" { put(retain_input(mut s, original))? }
         if s.view.id == request.session {
-            let _ = show(mut s, request.session, true)?
+            let _ = show(mut s, request.session, true, s.tty)?
         }
         return 1
     }
+    s.monitor.changed_request = false
     if request.op == "withdraw" { put("已取回，使用 /drafts 查看。\n")? }
     let verbose = request.op == "create" || request.op == "delegate" || request.op == "goal" || request.op == "switch" ||
         request.op == "fork" || request.op == "handoff" || request.op == "steer" || request.op == "followup"
-    show(mut s, request.session, verbose)?
+    // A different client can switch the branch between our receipt and show.
+    let branch = if s.tty && request.op != "create" && !agent.targets_branch(request.op) { s.view.branch.clone() } else { "" }
+    let result = show(mut s, request.session, verbose)?
+    if !branch.is_empty() && branch != s.view.branch {
+        s.monitor.previous_branch = move branch
+        put(break_line(mut s))?
+        put(SWITCH_NOTICE)?
+    }
+    result
 }
 
 priv fn create(mut s: Screen, path: str, title: str) -> u8
@@ -232,11 +266,20 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
     if cmd.op == "new" { return create(mut s, cmd.text, "")? }
     if cmd.op == "resume" { return show(mut s, cmd.text, true)? }
     if cmd.op == "status" || cmd.op == "authors" {
-        if s.view.id.is_empty() { put(info(s))?; return 0 }
-        let id = s.view.id.clone()
+        let id = watch_session(s)
+        if id.is_empty() { put(info(s))?; return 0 }
         return show(mut s, id, true)?
     }
-    if s.lost { put("会话状态待确认。请先用 /status 或 /resume 会话号 重新连接。\n")?; return 1 }
+    if cmd.op == "drafts" && s.tty {
+        put(local_drafts(s))?
+        if s.lost { return 0 }
+    }
+    if s.lost || guarded(s, cmd.op) {
+        put(if s.lost { "会话状态待确认。请先用 /status 或 /resume 会话号 重新连接。\n" }
+            else { "操作对象已变化，本次指令未执行。请先用 /status 核对。\n" })?
+        if cmd.op == "send" { put(retain_input(mut s, cmd.text))? }
+        return 1
+    }
     if s.view.id.is_empty() {
         let resources = cmd.op == "skills" || cmd.op == "expand" || cmd.op == "attach"
         if !resources && cmd.op != "goal" && cmd.op != "send" && cmd.op != "delegate" && cmd.op != "plan" && cmd.op != "isolate" {
@@ -246,7 +289,10 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
         let title = if resources { "" } else if cmd.op == "plan" { "只读任务计划" }
             else if cmd.op == "isolate" { "隔离开发" } else { cmd.text.clone() }
         let status = create(mut s, "", title)?
-        if status != 0 { return status }
+        if status != 0 {
+            if cmd.op == "send" { put(retain_input(mut s, cmd.text))? }
+            return status
+        }
     }
     match cmd.op {
         "queue" | "drafts" => return inbox(mut s, cmd.op)?
@@ -270,6 +316,7 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
         else if agent.active(s.view) { put("任务正在运行。可用 /steer 纠正、/followup 追加或 /stop 停止。\n")? }
         else if cmd.op == "send" && !s.attached.parts.is_empty() { put("请使用普通消息并确保连同快照不超过 32768 字节，或先 /detach。未发送。\n")? }
         else { put("当前状态不允许此操作，请用 /status 检查。\n")? }
+        if cmd.op == "send" { put(retain_input(mut s, cmd.text))? }
         return 1
     }
     if deciding {
@@ -282,5 +329,5 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
         }
     }
     let req = r.clone()
-    write(mut s, mut req)?
+    write(mut s, mut req, cmd.text)?
 }
