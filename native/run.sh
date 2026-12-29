@@ -111,6 +111,7 @@ case "$action" in
                 /usr/bin/python3 -B qa/author_test.py "$bin"
                 /usr/bin/python3 -B qa/revise_test.py "$bin"
                 BLOOD="$blood" /usr/bin/python3 -B qa/transport_test.py
+                BLOOD="$blood" /usr/bin/python3 -B qa/local_model_test.py
                 /usr/bin/python3 -B maintenance/verify.py "$bin"
                 BLOOD="$blood" "$here/mcp/verify.sh"
                 /usr/bin/python3 -B console/verify.py "$bin/console"
