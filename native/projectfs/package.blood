@@ -2,6 +2,7 @@ Package {
     name: "projectfs"
     version: "0.1.0"
     caps: [.Fs]
+    test_caps: [.Env, .Random]
     ffi: Ffi {}
     deps: [Dep { name: "agent" }]
 }

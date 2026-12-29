@@ -1,36 +1,76 @@
 namespace agentdb
 
-// Comparison only. Match the directory walk's ignored components without
-// resolving ".." or changing the path kept in work, approvals and receipts.
+// Comparison only. Match the directory walk's ignored components and APFS
+// NFD/NFC normalization without resolving ".." or altering stored paths.
 priv fn write_scope(folder: str) -> str {
-    let key = ""
-    for part in folder.split("/") {
-        if !part.is_empty() && part != "." { key.push("/$part") }
-    }
-    if key.is_empty() { "/" } else { agent.system_path(key) }
+    agent.apfs_key(folder, false)
 }
 
 priv fn overlaps(a: str, b: str) -> bool {
     let x = write_scope(a)
     let y = write_scope(b)
     if x == y || x == "/" || y == "/" { return true }
-    // The caller also checks directory identities. Fold ASCII only for
+    // The caller also checks directory identities. Fold Unicode case only for
     // ancestry on macOS, so distinct case-sensitive peers remain independent.
     if std.os.target() is .MacOs {
-        x = std.text.ascii_lower_str(x)
-        y = std.text.ascii_lower_str(y)
+        x = std.text.lower(x)
+        y = std.text.lower(y)
     }
     x.starts_with("$y/") || y.starts_with("$x/")
 }
 
-// Serialize mutations across aliases and overlapping workspaces. A recovered
-// unknown attempt remains a barrier until an explicit matching reconciliation.
+priv fn dir_lineage(folder: str, root: str = "") -> Vec<str> needs { std.sys.Fs } {
+    let ids: Vec<str> = []
+    if folder.starts_with("/") && folder.len() <= 4096 && !folder.contains("\0") {
+        let current = ""
+        for part in agent.system_path(folder).split("/") {
+            if part.is_empty() || part == "." { continue }
+            if part == ".." { break }
+            current.push("/$part")
+            let st = std.sys.Fs.lstat(current) catch { std.sys.IoError { .. } => break }
+            if !(st.kind is .Dir) || st.file_id().is_none() { break }
+            let id = "${st.dev}:${st.inode}"
+            if !ids.contains(id) { ids.push(move id) }
+        }
+    }
+    if !root.is_empty() && root != "invalid" && !ids.contains(root) { ids.push(root.clone()) }
+    move ids
+}
+
+priv fn merge_lineage(mut saved: Vec<str>, folder: str, root: str) needs { std.sys.Fs } {
+    for id in dir_lineage(folder, root) {
+        if !saved.contains(id) { saved.push(id.clone()) }
+    }
+}
+
+priv fn has_id(items: [str], needle: str) -> bool {
+    if needle.is_empty() { return false }
+    for item in items { if item == needle { return true } }
+    false
+}
+
+priv fn same_workspace_tree(a_folder: str, a_root: str, a_ancestors: [str], b_folder: str, b_root: str, b_ancestors: [str], b_live: [str])
+    -> bool needs { std.sys.Fs } {
+    if !a_root.is_empty() && a_root == b_root { return true }
+    if has_id(b_ancestors, a_root) || has_id(b_live, a_root) { return true }
+    if has_id(a_ancestors, b_root) || (!b_root.is_empty() && dir_lineage(a_folder).contains(b_root)) { return true }
+    overlaps(a_folder, b_folder)
+}
+
+// Serialize mutations across aliases, renames and overlapping workspaces. A
+// recovered unknown attempt remains a barrier until explicit reconciliation.
 priv fn blocked(mut db: bsqlite.Database, v: agent.Session)
     -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     let rows = db.query("SELECT resource,folder,sid FROM attempts WHERE writing=1 AND phase IN ('running','unknown')")?
+    if rows.is_empty() { return false }
+    let v_live = dir_lineage(v.folder)
     for i in 0..rows.len() {
-        if cell(rows, i, 0)? == v.root || overlaps(cell(rows, i, 1)?, v.folder) ||
-            busy_author(mut db, v, cell(rows, i, 2)?)? { return true }
+        let res = cell(rows, i, 0)?
+        let folder = cell(rows, i, 1)?
+        let sid = cell(rows, i, 2)?
+        let other = load(mut db, sid)?
+        if same_workspace_tree(folder, res, other.view.ancestors.view_of(), v.folder, v.root, v.ancestors.view_of(), v_live.view_of()) ||
+            busy_author(mut db, v, sid)? { return true }
     }
     false
 }
@@ -86,6 +126,7 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
             }
         }
         let revision: Option<str> = if s.revision { .Some(revision_body(mut db, s)?) } else { .None }
+        if write { merge_lineage(mut s.view.ancestors, s.view.folder, s.view.root) }
         let claim = agentcore.claim(mut s, move messages, now, mut out)
         persist(mut db, before, s, "claim", out)?
         if claim.is_none() && s.view.readonly {

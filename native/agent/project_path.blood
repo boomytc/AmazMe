@@ -11,6 +11,149 @@ pub fn system_path(path: str) -> str {
     path.clone()
 }
 
+priv fn combining_class(cp: u32) -> u8 {
+    match cp {
+        0x0327 | 0x0328 => 202u8
+        0x0300 | 0x0301 | 0x0302 | 0x0303 | 0x0304 | 0x0306 | 0x0307 | 0x0308 | 0x030A | 0x030B | 0x030C => 230u8
+        0x3099 | 0x309A => 8u8
+        _ => if cp >= 0x0300 && cp <= 0x036F { 230u8 } else { 0u8 }
+    }
+}
+
+priv fn decompose_latin(cp: u32) -> Option<(u32, u32)> {
+    match cp {
+        0x00C0 => .Some((0x0041, 0x0300))
+        0x00C1 => .Some((0x0041, 0x0301))
+        0x00C2 => .Some((0x0041, 0x0302))
+        0x00C3 => .Some((0x0041, 0x0303))
+        0x00C4 => .Some((0x0041, 0x0308))
+        0x00C5 => .Some((0x0041, 0x030A))
+        0x00C7 => .Some((0x0043, 0x0327))
+        0x00C8 => .Some((0x0045, 0x0300))
+        0x00C9 => .Some((0x0045, 0x0301))
+        0x00CA => .Some((0x0045, 0x0302))
+        0x00CB => .Some((0x0045, 0x0308))
+        0x00CC => .Some((0x0049, 0x0300))
+        0x00CD => .Some((0x0049, 0x0301))
+        0x00CE => .Some((0x0049, 0x0302))
+        0x00CF => .Some((0x0049, 0x0308))
+        0x00D1 => .Some((0x004E, 0x0303))
+        0x00D2 => .Some((0x004F, 0x0300))
+        0x00D3 => .Some((0x004F, 0x0301))
+        0x00D4 => .Some((0x004F, 0x0302))
+        0x00D5 => .Some((0x004F, 0x0303))
+        0x00D6 => .Some((0x004F, 0x0308))
+        0x00D9 => .Some((0x0055, 0x0300))
+        0x00DA => .Some((0x0055, 0x0301))
+        0x00DB => .Some((0x0055, 0x0302))
+        0x00DC => .Some((0x0055, 0x0308))
+        0x00DD => .Some((0x0059, 0x0301))
+        0x00E0 => .Some((0x0061, 0x0300))
+        0x00E1 => .Some((0x0061, 0x0301))
+        0x00E2 => .Some((0x0061, 0x0302))
+        0x00E3 => .Some((0x0061, 0x0303))
+        0x00E4 => .Some((0x0061, 0x0308))
+        0x00E5 => .Some((0x0061, 0x030A))
+        0x00E7 => .Some((0x0063, 0x0327))
+        0x00E8 => .Some((0x0065, 0x0300))
+        0x00E9 => .Some((0x0065, 0x0301))
+        0x00EA => .Some((0x0065, 0x0302))
+        0x00EB => .Some((0x0065, 0x0308))
+        0x00EC => .Some((0x0069, 0x0300))
+        0x00ED => .Some((0x0069, 0x0301))
+        0x00EE => .Some((0x0069, 0x0302))
+        0x00EF => .Some((0x0069, 0x0308))
+        0x00F1 => .Some((0x006E, 0x0303))
+        0x00F2 => .Some((0x006F, 0x0300))
+        0x00F3 => .Some((0x006F, 0x0301))
+        0x00F4 => .Some((0x006F, 0x0302))
+        0x00F5 => .Some((0x006F, 0x0303))
+        0x00F6 => .Some((0x006F, 0x0308))
+        0x00F9 => .Some((0x0075, 0x0300))
+        0x00FA => .Some((0x0075, 0x0301))
+        0x00FB => .Some((0x0075, 0x0302))
+        0x00FC => .Some((0x0075, 0x0308))
+        0x00FD => .Some((0x0079, 0x0301))
+        0x00FF => .Some((0x0079, 0x0308))
+        _ => .None
+    }
+}
+
+priv fn decompose_kana(cp: u32) -> Option<(u32, u32)> {
+    // Hiragana / Katakana voiced (dakuten U+3099) & semi-voiced (handakuten U+309A).
+    let base = if cp >= 0x30A0 && cp <= 0x30FF { cp - 0x60 } else { cp }
+    let shift = cp - base
+    if (base >= 0x304C && base <= 0x3062 && (base % 2) == 0) ||
+        (base >= 0x3065 && base <= 0x3069 && (base % 2) == 1) {
+        return .Some((base - 1 + shift, 0x3099))
+    }
+    if base >= 0x3070 && base <= 0x307D {
+        let rem = (base - 0x306F) % 3
+        if rem == 1 { return .Some((base - 1 + shift, 0x3099)) }
+        if rem == 2 { return .Some((base - 2 + shift, 0x309A)) }
+    }
+    if base == 0x3094 { return .Some((0x3046 + shift, 0x3099)) }
+    .None
+}
+
+/// Canonical NFD normalization for APFS path comparison (Hangul syllables,
+/// Latin-1 precomposed forms, Kana dakuten/handakuten, and combining order).
+pub fn normalize_nfd(text: str) -> str {
+    let scalars: Vec<u32> = []
+    for ch in text.chars() {
+        let cp: u32 = ch
+        if cp >= 0xAC00 && cp <= 0xD7A3 {
+            let s_idx = cp - 0xAC00
+            let l = 0x1100 + s_idx / 588
+            let v = 0x1161 + (s_idx % 588) / 28
+            let t = s_idx % 28
+            scalars.push(l)
+            scalars.push(v)
+            if t != 0 { scalars.push(0x11A7 + t) }
+        } else if decompose_latin(cp) is .Some((b, m)) {
+            scalars.push(b)
+            scalars.push(m)
+        } else if decompose_kana(cp) is .Some((b, m)) {
+            scalars.push(b)
+            scalars.push(m)
+        } else {
+            scalars.push(cp)
+        }
+    }
+    // Bubble-sort adjacent non-starter combining marks by canonical combining class.
+    let i = 1u64
+    while i < scalars.len() {
+        let cc = combining_class(scalars[i])
+        if cc != 0 {
+            let j = i
+            while j > 0 {
+                let prev_cc = combining_class(scalars[j - 1])
+                if prev_cc == 0 || prev_cc <= cc { break }
+                let tmp = scalars[j]
+                scalars[j] = scalars[j - 1]
+                scalars[j - 1] = tmp
+                j -= 1
+            }
+        }
+        i += 1
+    }
+    let out = ""
+    for cp in scalars { out.push_scalar(cp) }
+    move out
+}
+
+/// Normalize a workspace path for APFS/POSIX comparison without resolving ".."
+/// or altering the stored path string.
+pub fn apfs_key(path: str, fold_case: bool = false) -> str {
+    let key = ""
+    for part in path.split("/") {
+        if !part.is_empty() && part != "." { key.push("/$part") }
+    }
+    let physical = if key.is_empty() { "/" } else { system_path(key) }
+    let nfd = normalize_nfd(physical)
+    if fold_case { std.text.lower(nfd) } else { move nfd }
+}
+
 // Carry only the suffix needed to recognize a multi-component private
 // location. The selected root is part of that suffix, not a trust boundary.
 @derive(Copy)

@@ -2,6 +2,7 @@ Package {
     name: "agentdb"
     version: "0.1.0"
     caps: [.Clock, .Fs, .Stdio]
+    test_caps: [.Env, .Random]
     deps: [
         Dep { name: "agent" }
         Dep { name: "agentcore" }

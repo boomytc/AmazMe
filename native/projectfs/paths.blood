@@ -2,6 +2,45 @@ namespace projectfs
 
 pub fn physical(path: str) -> str { agent.system_path(path) }
 
+pub fn normalize_nfd(text: str) -> str { agent.normalize_nfd(text) }
+
+pub fn alias_key(path: str, fold_case: bool = false) -> str { agent.apfs_key(path, fold_case) }
+
+/// Collect non-root directory identities ("dev:inode") from shallowest prefix
+/// down to `path`. Used to preserve parent/child exclusivity even after renames
+/// or across APFS NFD/NFC and case-insensitive aliases.
+pub fn lineage(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let ids: Vec<str> = []
+    if !path.starts_with("/") || path.len() > 4096 || path.contains("\0") { return move ids }
+    let current = ""
+    for part in physical(path).split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { break }
+        current.push("/$part")
+        let st = std.sys.Fs.lstat(current) catch { std.sys.IoError { .. } => break }
+        if !(st.kind is .Dir) || st.file_id().is_none() { break }
+        let id = "${st.dev}:${st.inode}"
+        if !ids.contains(id) { ids.push(move id) }
+    }
+    move ids
+}
+
+priv fn has_id(items: [str], needle: str) -> bool {
+    if needle.is_empty() { return false }
+    for item in items { if item == needle { return true } }
+    false
+}
+
+pub fn shares_tree(folder_a: str, root_a: str, ancestors_a: [str], folder_b: str, root_b: str, ancestors_b: [str])
+    -> bool needs { std.sys.Fs } {
+    if !root_a.is_empty() && root_a == root_b { return true }
+    if has_id(ancestors_a, root_b) { return true }
+    if has_id(ancestors_b, root_a) { return true }
+    if !root_a.is_empty() && lineage(folder_b).contains(root_a) { return true }
+    if !root_b.is_empty() && lineage(folder_a).contains(root_b) { return true }
+    false
+}
+
 // A second instance can live anywhere, including a nested folder with an
 // ordinary name. Treat any marker (including a link) as private. Only a
 // confirmed missing entry permits access; never open the marker itself.

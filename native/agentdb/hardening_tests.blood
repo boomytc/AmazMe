@@ -1,0 +1,132 @@
+namespace agentdb
+
+priv fn real_dir_id(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    "${st.dev}:${st.inode}"
+}
+
+test "renamed parent and child workspaces preserve exclusivity in both directions while siblings stay free" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        std.test.with_temp_dir("agentdb-rename") { base =>
+            let db_path = "$base/conv.sqlite"
+            let parent = "$base/old-parent"
+            let child = "$parent/child"
+            let sibling = "$base/sibling"
+            std.sys.Fs.make_dir_all(child)?
+            std.sys.Fs.make_dir_all(sibling)?
+            let parent_id = real_dir_id(parent)?
+            let child_id = real_dir_id(child)?
+            let sibling_id = real_dir_id(sibling)?
+
+            // Direction 1: parent quarantined, then renamed; child under renamed parent MUST remain fenced.
+            let old_work = agent.Work {}
+            {
+                let d = open(db_path)?
+                defer close(move d)
+                prepare_write(mut d, "p1", parent, parent_id)?
+                assert decide_pending(mut d, "p1", "approve", 7)?.status == "ok"
+                old_work = take(mut d, "tool")?
+            }
+            let moved = "$base/new-parent"
+            std.sys.Fs.rename(parent, moved)?
+            let moved_child = "$moved/child"
+            assert real_dir_id(moved)? == parent_id && real_dir_id(moved_child)? == child_id
+            {
+                let d = open(db_path, 20)?
+                defer close(move d)
+                assert show_one(mut d, "p1")?.phase == "unknown"
+                // Late worker receipt from before crash MUST be rejected and MUST NOT clear the fence.
+                assert !complete(mut d, old_work, agent.Result { text: "late write" }, 21)?
+                assert show_one(mut d, "p1")?.phase == "unknown"
+                prepare_write(mut d, "c1", moved_child, child_id)?
+                assert decide_pending(mut d, "c1", "approve", 22)?.status == "ok"
+                assert claim(mut d, 23)?.is_none()
+                // Unrelated sibling is NOT fenced.
+                prepare_write(mut d, "sib", sibling, sibling_id)?
+                assert decide_pending(mut d, "sib", "approve", 24)?.status == "ok"
+                let sib_work = take(mut d, "tool")?
+                assert sib_work.session == "sib"
+                assert complete(mut d, sib_work, agent.Result { text: "ok", seal: digest("saved"), snapshot: .Some(fixture_new()) }, 25)?
+                // Reconciling p1 releases c1.
+                let resolve = permission(mut d, "p1", "resolve")?
+                resolve.text = "Verified renamed tree manually."
+                assert request(mut d, resolve, 26)?.status == "ok"
+                // A second late receipt after reconciliation is STILL rejected.
+                assert !complete(mut d, old_work, agent.Result { text: "still late" }, 27)?
+                let c1_work = take(mut d, "tool")?
+                assert c1_work.session == "c1"
+                // Settle pending model turn for sib so ready queue is clean for p2.
+                let sib_model = take(mut d, "model")?
+                assert sib_model.session == "sib"
+                assert complete(mut d, sib_model, answer("sib done"), 28)?
+                assert claim(mut d, 29)?.is_none()
+                // Direction 2: child c1 is running/quarantined; rename parent again; newly opened parent MUST be fenced via persisted ancestors.
+                assert interrupt(mut d, c1_work, 30)?
+                let moved2 = "$base/renamed-again"
+                std.sys.Fs.rename(moved, moved2)?
+                prepare_write(mut d, "p2", moved2, parent_id)?
+                assert decide_pending(mut d, "p2", "approve", 31)?.status == "ok"
+                assert claim(mut d, 32)?.is_none()
+            }
+        }?
+    }
+}
+
+test "APFS NFD/NFC and Unicode case-alias paths enforce write exclusivity across spellings" {
+    assert overlaps("/work/caf\u{00E9}", "/work/cafe\u{0301}")
+    assert overlaps("/work/caf\u{00E9}/sub", "/work/cafe\u{0301}")
+    assert overlaps("/work/\u{D55C}\u{AE00}", "/work/\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}/src")
+    if std.os.target() is .MacOs {
+        assert overlaps("/tmp/Caf\u{00E9}", "/private/tmp/CAFE\u{0301}/sub")
+        assert overlaps("/private/var/\u{D55C}\u{AE00}/Sub", "/var/\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}")
+    }
+    provide { std.sys.MemFs } {
+        let d = open("/apfs.db")?
+        defer close(move d)
+        prepare_write(mut d, "nfc", "/work/caf\u{00E9}", "1:50")?
+        assert decide_pending(mut d, "nfc", "approve", 7)?.status == "ok"
+        let running = take(mut d, "tool")?
+        prepare_write(mut d, "nfd-child", "/work/cafe\u{0301}/pkg", "1:51")?
+        assert decide_pending(mut d, "nfd-child", "approve", 8)?.status == "ok"
+        assert claim(mut d, 9)?.is_none()
+        assert complete(mut d, running, agent.Result { text: "ok", seal: digest("saved"), snapshot: .Some(fixture_new()) }, 10)?
+        assert take(mut d, "tool")?.session == "nfd-child"
+    }
+}
+
+test "disk-full write failure and crash preserve committed state while corrupt index is refused on reopen" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        {
+            let d = open("/full.db")?
+            defer close(move d)
+            start_session(mut d, "base")?
+            let _ = send(mut d, "base", "r1", "hello")?
+            let w = take(mut d, "model")?
+            assert complete(mut d, w, answer("saved"), 10)?
+            // Enforce a tight disk space ceiling so the next valid-sized write hits ENOSPC mid-transaction.
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 1024 })
+            let big = std.text.repeat("满盘测试内容", 1000)
+            let failed = try {
+                let r = send(mut d, "base", "r2", big)?
+                assert r.status == "ok"
+            }
+            assert failed is .Err(_)
+            // Simulate an immediate power loss / SIGKILL right after the disk-full failure.
+            std.sim.Disk.crash(42)
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        }
+        // Reopen cleanly after disk-full + crash: committed session and index survive intact.
+        {
+            let d = open("/full.db", 20)?
+            defer close(move d)
+            assert show_one(mut d, "base")?.phase == "done"
+            // Corrupt session_index to verify recover() refuses inconsistent state.
+            let _ = d.db.exec("DELETE FROM session_index")?
+        }
+        let corrupt = try { open("/full.db", 21)? }
+        match move corrupt {
+            .Ok(opened) => { close(move opened); assert false }
+            .Err(_) => ()
+        }
+    }
+}

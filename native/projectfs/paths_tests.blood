@@ -1,0 +1,45 @@
+namespace projectfs
+
+priv fn dir_id(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.lstat(path)?
+    "${st.dev}:${st.inode}"
+}
+
+test "lineage detects renamed parent/child relationships and APFS NFD/NFC or case aliases without blocking siblings" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live } {
+        std.test.with_temp_dir("projectfs") { base =>
+            let parent = "$base/old-parent"
+            let child = "$parent/sub"
+            let sibling = "$base/sibling"
+            std.sys.Fs.make_dir_all(child)?
+            std.sys.Fs.make_dir_all(sibling)?
+            let parent_id = dir_id(parent)?
+            let child_id = dir_id(child)?
+            let sibling_id = dir_id(sibling)?
+            let child_ancestors = lineage(child)
+            assert child_ancestors.contains(parent_id) && child_ancestors.contains(child_id)
+
+            // Rename parent directory: both directions still detect parent/child tree overlap.
+            let moved = "$base/renamed-parent"
+            std.sys.Fs.rename(parent, moved)?
+            let moved_child = "$moved/sub"
+            assert dir_id(moved)? == parent_id && dir_id(moved_child)? == child_id
+            // Direction 1: old child ancestors catch newly opened renamed parent.
+            assert shares_tree(child, child_id, child_ancestors.view_of(), moved, parent_id, [])
+            // Direction 2: live lineage of child under renamed parent catches old quarantined parent.
+            assert shares_tree(parent, parent_id, [], moved_child, child_id, [])
+            // Unrelated sibling stays independent.
+            assert !shares_tree(moved, parent_id, [], sibling, sibling_id, lineage(sibling).view_of())
+
+            // Real APFS NFD/NFC directory identity & alias key check.
+            let nfc = "$base/caf\u{00E9}"
+            let nfd = "$base/cafe\u{0301}"
+            std.sys.Fs.make_dir_all(nfc)?
+            assert alias_key(nfc) == alias_key(nfd)
+            if std.os.target() is .MacOs && (std.sys.Fs.exists(nfd) ?? false) {
+                assert dir_id(nfc)? == dir_id(nfd)?
+                assert shares_tree(nfc, dir_id(nfc)?, [], nfd, dir_id(nfd)?, [])
+            }
+        }?
+    }
+}

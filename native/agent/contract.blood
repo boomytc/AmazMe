@@ -67,6 +67,7 @@ pub struct Session {
     pub id: str = ""
     pub folder: str = ""
     pub root: str = ""
+    pub ancestors: Vec<str> = []
     pub title: str = ""
     pub branch: str = "main"
     pub seq: u64 = 0

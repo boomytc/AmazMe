@@ -44,3 +44,13 @@ test "shell and Git exclusions agree with contextual path classification" {
     for suffix in PRIVATE_SUFFIXES { assert !project_path("/example", "sub/file$suffix") }
     for stem in PRIVATE_TREES { assert !project_path("/example", "ordinary/$stem/data") }
 }
+
+test "APFS path normalization equates NFC/NFD Latin, Hangul, Kana and Unicode case aliases" {
+    assert normalize_nfd("caf\u{00E9}") == normalize_nfd("cafe\u{0301}")
+    assert normalize_nfd("Caf\u{00E9}") == "Cafe\u{0301}"
+    assert normalize_nfd("\u{D55C}\u{AE00}") == "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}"
+    assert normalize_nfd("\u{304C}\u{3071}\u{30AC}") == "\u{304B}\u{3099}\u{306F}\u{309A}\u{30AB}\u{3099}"
+    assert normalize_nfd("a\u{0301}\u{0327}") == normalize_nfd("a\u{0327}\u{0301}")
+    assert apfs_key("/work/caf\u{00E9}/./src/", false) == apfs_key("/work/cafe\u{0301}/src", false)
+    assert apfs_key("/work/Caf\u{00E9}/Sub", true) == apfs_key("/work/CAFE\u{0301}/sub", true)
+}
