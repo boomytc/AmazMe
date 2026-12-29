@@ -94,6 +94,8 @@ amazme_agent stop demo "$RUN"
 
 ## 分支、历史、摘要和归档
 
+多端同时操作时，可以在 `fork`、`handoff`、`switch` 上用 `--from main` 指定来源分支。在 `send`、`compact`、`delegate`、`goal` 等命令上使用 `--branch main`。提交前若其他客户端已切换分支，服务会拒绝这条命令。桌面和交互终端会自动绑定可见分支。无头命令省略来源时，使用服务收到请求时的当前分支。
+
 ```sh
 amazme_agent show demo --offset 0
 amazme_agent fork demo alternative --at 7

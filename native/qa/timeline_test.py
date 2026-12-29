@@ -40,7 +40,18 @@ def check(bindir):
         assert timeline[-1]["kind"] == "handoff" and timeline[-1]["source"] == "main"
         assert handoff[3] not in json.dumps(timeline, ensure_ascii=False)
         assert not ask("timeline", sid, "--after", str(rest["seq"]))["timeline"]
-        print("ok • durable timeline pagination, clean handoff and deduplicated restart")
+        # The old client composed these while viewing main. An intervening
+        # switch in another client must not silently redirect its commands.
+        for args in [("compact", sid, "Only on main", "--branch", "main"),
+                     ("fork", sid, "stale", "--from", "main"),
+                     ("switch", sid, "main", "--from", "main"),
+                     ("handoff", sid, "wrong", "Old request", "--from", "main")]:
+            assert lab.agent(*args, ok=False)["status"] == "conflict"
+        assert ask("show", sid) == current
+        created = ask("fork", sid, "copy", "--from", "release", "--id", "copy-once")
+        assert ask("fork", sid, "copy", "--from", "release", "--id", "copy-once") == created
+        assert ask("show", sid)["messages"] == current["messages"]
+        print("ok • timeline pagination, clean handoff, stale branch refusal and deduplicated restart")
 
 
 if __name__ == "__main__":

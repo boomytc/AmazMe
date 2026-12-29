@@ -26,7 +26,7 @@ priv const AGENT_HELP: str = """
       ctl agent preview SID CHANGE
       ctl agent undo SID CHANGE [--branch NAME]
       ctl agent send SID TEXT [--branch NAME] [--budget TOKENS] [--rounds N]
-      ctl agent delegate SID TASK [--title NAME] [--budget TOKENS] [--rounds N]
+      ctl agent delegate SID TASK [--branch NAME] [--title NAME] [--budget TOKENS] [--rounds N]
       ctl agent plan SID TEXT [--parallel N] [--budget TOKENS] [--rounds N] [--branch NAME]
       ctl agent graph SID [RUN]
       ctl agent cancel_task SID RUN KEY
@@ -38,10 +38,10 @@ priv const AGENT_HELP: str = """
       ctl agent retry SID RUN [--budget TOKENS] [--rounds N]
       ctl agent approve|deny SID RUN CALL --seal SEAL [--reason TEXT]
       ctl agent resolve SID RUN CALL --seal SEAL --reason TEXT
-      ctl agent goal|compact|rename SID TEXT
-      ctl agent fork SID NAME [--at MESSAGE_SEQ]
-      ctl agent handoff SID NAME TEXT
-      ctl agent switch SID NAME
+      ctl agent goal|compact|rename SID TEXT [--branch NAME]
+      ctl agent fork SID NAME [--from SOURCE] [--at MESSAGE_SEQ]
+      ctl agent handoff SID NAME TEXT [--from SOURCE]
+      ctl agent switch SID NAME [--from SOURCE]
       ctl agent archive|restore SID
       ctl agent take SID INDEX TEXT
       ctl agent request 'JSON'
@@ -76,7 +76,9 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
             "--id" if writes(r.op) => r.id = value.clone()
             "--title" if r.op == "create" || r.op == "delegate" || r.op == "isolate" => r.title = value.clone()
             "--goal" if r.op == "create" => r.goal = value.clone()
-            "--branch" if r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "plan" ||
+            "--from" if agent.targets_branch(r.op) && !value.is_empty() => r.expected = value.clone()
+            "--branch" if r.op == "compact" || r.op == "goal" || r.op == "delegate" || r.op == "rename" ||
+                r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "plan" ||
                 r.op == "artifacts" || r.op == "unregister" || r.op == "isolate" || r.op == "integrate" ||
                 r.op == "pause" || r.op == "resume" || r.op == "reviews" => r.branch = value.clone()
             "--run" if r.op == "reviews" => r.expected = value.clone()

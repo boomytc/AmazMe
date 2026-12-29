@@ -1,5 +1,18 @@
 namespace console
 
+test "the interactive console separates a branch destination from the original project head" {
+    let s = Screen { tty: true, cwd: "/demo", folder: "/demo", view: agent.Session { id: "s", branch: "here" } }
+    for line in ["/fork next", "/switch next", "/handoff next summary"] {
+        let .Some(cmd) = parse(line) else { assert false; return }
+        let .Some(r) = request(s, cmd) else { assert false; return }
+        assert r.expected == "here" && r.branch == "next" && !agent.matches_branch(r, "elsewhere")
+    }
+    for line in ["/compact note", "/delegate task", "ordinary message"] {
+        let .Some(cmd) = parse(line) else { assert false; return }
+        assert request(s, cmd) is .Some(r) && r.branch == "here"
+    }
+}
+
 test "instance totals are separate from one session's usage" {
     assert parse("/usage") is .Some(q) && q.text == "24h"
     let .Some(cmd) = parse("/usage 7d") else { assert false; return }

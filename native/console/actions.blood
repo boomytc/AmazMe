@@ -161,7 +161,6 @@ priv fn request(s: Screen, cmd: Intent) -> Option<agent.Request> {
         }
         "fork" | "switch" => { r.branch = cmd.text.clone(); r.at = cmd.number }
         "handoff" => {
-            r.expected = v.branch.clone()
             r.branch = cmd.branch.clone()
             r.text = cmd.text.clone()
         }
@@ -176,7 +175,7 @@ priv fn request(s: Screen, cmd: Intent) -> Option<agent.Request> {
         }
         _ => return .None
     }
-    .Some(move r)
+    .Some(agent.from_branch(move r, v.branch))
 }
 
 priv fn query(s: Screen, cmd: Intent) -> u8

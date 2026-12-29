@@ -4,6 +4,7 @@ priv fn chat(move cmd: ChatCmd) -> Msg { .Chat { cmd: move cmd } }
 
 priv fn command(c: agent.Session, op: str) -> Msg {
     chat(.Command { request: agent.Request { op: op.clone(), session: c.id.clone(),
+        branch: c.branch.clone(),
         expected: if op == "stop" || op == "retry" || op == "pause" { c.run.clone() } else { "" } } })
 }
 

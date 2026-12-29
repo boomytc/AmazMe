@@ -199,7 +199,7 @@ priv fn start_input(mut s: State) {
             agent.Request { op: "answer", session: session.clone(), expected: c.run.clone(),
                 call: q.call.clone(), branch: c.branch.clone(), text: text.clone() }
         }
-        "handoff" => agent.Request { op: "handoff", session: session.clone(), expected: s.book.branch.clone(), branch: branch_name(s.book), text: text.clone() }
+        "handoff" => agent.Request { op: "handoff", session: session.clone(), branch: branch_name(s.book), text: text.clone() }
         "rename" => agent.Request { op: "rename", session: session.clone(), title: std.text.trim(text) }
         "fork" => agent.Request { op: "fork", session: session.clone(), branch: std.text.trim(text), at: s.book.fork_at }
         "resolve" => {
@@ -215,13 +215,13 @@ priv fn start_input(mut s: State) {
         _ => return
     }
     s.conversation.submitted_generation = s.book.generation
-    s.conversation.plan = .Some(move req)
+    s.conversation.plan = .Some(agent.from_branch(move req, s.book.branch))
 }
 
 /// Every destructive or billable action carries the identity shown on its button.
 /// Matching only the verb could authorize a newer request after reconnect.
 priv fn matches_view(c: agent.Session, req: agent.Request, reviewed: str) -> bool {
-    if req.session != c.id || req.op.is_empty() || !req.id.is_empty() { return false }
+    if req.session != c.id || req.op.is_empty() || !req.id.is_empty() || !agent.matches_branch(req, c.branch) { return false }
     if c.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" { return false }
     if c.archived { return req.op == "restore" }
     match req.op {
@@ -248,7 +248,8 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
             !std.text.trim(s.note.doc.text()).is_empty() && !(s.conversation.view is .Some(c) && (c.phase == "unknown" || !c.goal.is_empty())) {
             if s.note.doc.len() > 8192 { s.notice = "目标最多 8,192 字节。"; return }
             s.conversation.submitted_generation = s.book.generation
-            s.conversation.plan = .Some(agent.Request { op: "goal", session: s.book.session.clone(), text: s.note.doc.to_str() })
+            s.conversation.plan = .Some(agent.Request { op: "goal", session: s.book.session.clone(),
+                branch: s.book.branch.clone(), text: s.note.doc.to_str() })
         }
         .Search => if !composing(s.note) {
             s.nav = s.conversation.viewport < BREAKPOINT

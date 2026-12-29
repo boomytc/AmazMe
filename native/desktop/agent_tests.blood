@@ -1,5 +1,33 @@
 namespace desktop
 
+test "branch sensitive edits retain their visible source across reconnect and a rejected cross-client switch" {
+    for intent in ["compact", "goal", "child", "fork", "rename", "send"] {
+        let c = agent.Session { id: "a", folder: "/demo", phase: "idle", branch: "old", seq: 3 }
+        let s = seeded_chat(c.clone())
+        act(mut s, chat(.Intent { name: intent.clone() }))
+        act(mut s, .Typed { value: "draft" })
+        act(mut s, .Start)
+        let .Some(r) = s.conversation.plan.clone() else { assert false; return }
+        if intent == "fork" { assert r.expected == "old" && r.branch == "draft" }
+        else { assert r.branch == "old" }
+        s.conversation.plan = .None
+        submit_agent(mut s, move r, "draft-id", "", "")
+        let reopened = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+        let .Some(q) = chat_request(reopened, 0) else { assert false; return }
+        assert agent.matches_branch(q, "old") && !agent.matches_branch(q, "new")
+        chat_received(mut reopened, q, 0, agent.Reply { status: "conflict" }, 1)
+        assert !blocked(reopened) && draft_for(reopened.book) == "draft"
+        let next = c.clone()
+        next.seq += 1
+        next.branch = "new"
+        install_chat(mut reopened, agent.Reply { status: "ok", view: .Some(move next) })
+        assert reopened.note.doc.len() == 0
+        c.seq += 2
+        install_chat(mut reopened, agent.Reply { status: "ok", view: .Some(move c) })
+        assert reopened.note.doc.text() == "draft"
+    }
+}
+
 priv fn chat_demo() -> State {
     let s = new_state(Book { folder: "/demo", chat: true })
     s.online = true

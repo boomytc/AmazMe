@@ -1,5 +1,23 @@
 namespace agent
 
+// Navigation puts the destination in branch and the visible source in
+// expected. All other branch-sensitive commands use branch as their source.
+pub fn targets_branch(op: str) -> bool {
+    op == "fork" || op == "handoff" || op == "switch"
+}
+
+pub fn from_branch(move req: Request, origin: str) -> Request {
+    if targets_branch(req.op) { req.expected = origin.clone() }
+    else { req.branch = origin.clone() }
+    move req
+}
+
+pub fn matches_branch(req: Request, active: str) -> bool {
+    if req.op == "unregister" { return true } // identifies the artifact's branch
+    if targets_branch(req.op) { return req.expected.is_empty() || req.expected == active }
+    req.branch.is_empty() || req.branch == active
+}
+
 // The client allocates an idempotency key and the service reconsiders its
 // runnable queue only for these operations. Reading never queues any work.
 pub fn mutates(op: str) -> bool {

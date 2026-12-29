@@ -285,10 +285,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     if s.view.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" {
         return "denied"
     }
-    if req.op != "fork" && req.op != "switch" && req.op != "handoff" && req.op != "unregister" &&
-        !req.branch.is_empty() && req.branch != s.view.branch {
-        return "conflict"
-    }
+    if !agent.matches_branch(req, s.view.branch) { return "conflict" }
     if !s.view.pause_id.is_empty() && req.op != "resume" && req.op != "stop" { return "conflict" }
     let busy = agent.active(s.view) || s.view.phase == "unknown"
     if (s.undo != 0 || s.transfer.is_some() || !s.graph.run.is_empty()) &&
@@ -390,7 +387,6 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             if !identifier(req.branch) { return "invalid" }
             if req.op == "handoff" {
                 if req.text.trim().is_empty() || req.at != 0 { return "invalid" }
-                if !req.expected.is_empty() && req.expected != s.view.branch { return "conflict" }
             }
             s.view.branch = req.branch.clone()
             s.graph = agent.Graph {}

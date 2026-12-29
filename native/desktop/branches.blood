@@ -52,7 +52,8 @@ priv fn branch_controls(mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Sess
             line(mut v, "title", branch, t.text, 14.0, branch == c.branch)
             bloodlineui.action(mut v, "switch", if branch == c.branch { "当前分支" } else { "切换" }, t,
                 bloodlineui.Action { disabled: disabled || branch == c.branch },
-                chat(.Command { request: agent.Request { op: "switch", session: c.id.clone(), branch: branch.clone() } }))
+                chat(.Command { request: agent.from_branch(agent.Request { op: "switch", session: c.id.clone(),
+                    branch: branch.clone() }, c.branch) }))
         }
     }
 }
