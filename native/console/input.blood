@@ -29,6 +29,8 @@ priv const HELP: str = """
     /steer 说明           在下一轮纠正当前任务
     /answer 内容          回答当前问题并继续任务
     /followup 任务        追加后续工作
+    /pause                等当前步骤结束后暂停任务
+    /continue [新说明]    从已暂停的步骤继续，可发送新的要求
     /stop                 请求停止当前运行
     /retry                手动重试失败或已停止的任务
     /fork 分支名 [序号]   从当前对话分出新分支
@@ -103,6 +105,8 @@ priv fn parse(line: str) -> Option<Intent> {
     let arg = if pieces.len() == 2 { pieces[1].trim() } else { "" }
     let cmd = Intent { op: op.clone(), text: arg.clone() }
     match op {
+        "pause" => if !arg.is_empty() { return .None }
+        "continue" => if arg.len() > 32768 { return .None }
         "attach" => return attach_intent(arg)
         "expand" => if !resource(arg) { return .None }
         "plan" => if agent.parse_tasks(arg).is_none() { return .None }

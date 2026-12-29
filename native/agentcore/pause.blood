@@ -1,0 +1,79 @@
+namespace agentcore
+
+// The existing session row is the continuation. Leave the call cursor,
+// provider turn, usage and completed receipts intact. Only queued work can
+// be frozen. Never invalidate a running attempt to satisfy a pause request.
+priv fn checkpoint(mut s: State) {
+    if s.view.pause_id.is_empty() || in_flight(s) || agent.is_paused(s.view) { return }
+    if s.view.phase != "queued" {
+        // A final answer, a question, approval or uncertain write has its
+        // own mandatory handling. A resume token cannot replace any of it.
+        s.view.pause_id = ""
+        return
+    }
+    let grant = writing(s)
+    if grant {
+        // An approved mutation that has not yet started must be proposed
+        // again. Clear the old grant and let storage drop its private intent.
+        refresh_preview(mut s)
+        s.prepared_at = 0
+    }
+    s.view.phase = "paused"
+    s.view.detail = if grant { "已暂停。继续后会重新预览并请求批准。" } else { "已暂停，等待你继续或发送补充说明。" }
+}
+
+priv fn resumable(s: State) -> bool {
+    if s.transfer.is_some() || s.undo != 0 || !s.graph.run.is_empty() || !s.waiting.is_empty() ||
+        s.view.readonly || s.view.archived || s.view.rounds == 0 || !identifier(s.view.run) { return false }
+    match s.next {
+        "model" => s.calls.is_empty()
+        "prepare" | "tool" | "delegate" | "review" | "verify" => s.cursor < s.calls.len()
+        _ => false
+    }
+}
+
+/// Both commit and reopen check the same invariant. In particular a parked
+/// session cannot carry a grant that would let a write skip its fresh preview.
+pub fn valid_pause(s: State) -> bool {
+    if s.view.pause_id.is_empty() { return !agent.is_paused(s.view) }
+    if !identifier(s.view.pause_id) || !resumable(s) { return false }
+    if in_flight(s) { return true }
+    if !agent.is_paused(s.view) || s.view.pending.is_some() || s.view.question.is_some() || writing(s) { return false }
+    s.cursor >= s.calls.len() || (s.calls[s.cursor].seal.is_empty() && s.calls[s.cursor].preview.is_empty())
+}
+
+priv fn control_pause(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) -> str {
+    if !req.seal.is_empty() || !req.folder.is_empty() || !req.parent.is_empty() || !req.title.is_empty() ||
+        !req.goal.is_empty() || !req.model.is_empty() || req.change != 0 || req.rounds != 0 || req.budget != 0 ||
+        req.at != 0 || req.after != 0 || req.offset != 0 { return "invalid" }
+    if req.expected != s.view.run || !resumable(s) { return "conflict" }
+    if req.op == "pause" {
+        if !req.call.is_empty() || !req.text.is_empty() { return "invalid" }
+        if !agent.can_pause(s.view) { return "conflict" }
+        s.view.pause_id = req.id.clone()
+        if in_flight(s) { s.view.detail = "已申请暂停，等待当前步骤返回。" }
+        checkpoint(mut s)
+        return "ok"
+    }
+    if !agent.is_paused(s.view) || !valid_pause(s) || req.call != s.view.pause_id { return "conflict" }
+    if !req.text.is_empty() && (req.text.trim().is_empty() || req.text.contains("\0")) { return "invalid" }
+    s.view.pause_id = ""
+    if req.text.is_empty() {
+        let step = s.next.clone()
+        queue(mut s, step)
+        return "ok"
+    }
+    // A user signal supersedes work proposed before the signal. Close only
+    // outstanding calls, in order, then persist one ordinary user message.
+    while s.cursor < s.calls.len() {
+        report_tool(mut s, mut out, "Cancelled before execution: the user updated the request while paused.")
+    }
+    s.candidate = ""
+    s.verify_files.clear()
+    s.verify_index = 0
+    s.review_note = ""
+    s.steer.push(req.text.clone())
+    flush_steering(mut s, mut out)
+    advance(mut s, mut out, false)
+    "ok"
+}

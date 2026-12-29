@@ -216,5 +216,5 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         return
     }
     else if reply.status != "unchanged" { s.notice = problem(reply) }
-    if running(s) { s.due_view = now + 140_000_000 }
+    if running(s) && s.conversation.view is .Some(c) && !needs_attention(c) { s.due_view = now + 140_000_000 }
 }

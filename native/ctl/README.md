@@ -56,6 +56,36 @@ amazme_agent deny demo RUN CALL --seal SEAL --reason '请只读取项目' --id d
 
 停止之后，未送达的输入保留在 `view.drafts`，索引从 0 开始。先另存原文再用 `take` 确认取回。出现 `unknown` 时，先核对文件、进程、外部系统和残留影响，确保旧执行器已经不能继续修改目标，再提交核查结论。核查命令只记账，不重做、不撤销操作。未核实的写入会阻止冲突写入。
 
+## 暂停、等待信号与继续
+
+普通任务和独立作者都可在排队、生成答复、准备工具或执行工具时申请暂停。把 `RUN` 换成当前 `view.run`。暂停命令号也是本次等待的标识，可由命令行自动生成。
+
+```sh
+amazme_agent pause demo "$RUN" --id wait-for-data
+amazme_agent watch demo
+```
+
+收到暂停回执后，`view.pause_id` 非空表示请求已记录。等 `view.phase` 到达 `paused` 后才可继续。在途的任务会先返回结果，暂停后不占用执行进程，重开服务仍会等待。已经批准但尚未派发的写入会失去原授权，继续时须重新预览和批准。如果先遇到问题、审批、终态或需要人工核查的写入，则按该状态处理，暂停请求到此结束。不会自动重发中断的模型调用或未知结果的写入。只读成员、任务图、等待子任务、手动撤销与工作树整合期间不支持暂停。
+
+从最新视图读取 `PAUSE_ID`。以下三种操作只选择一个。
+
+```sh
+amazme_agent resume demo "$RUN" "$PAUSE_ID" --id continue-once
+amazme_agent resume demo "$RUN" "$PAUSE_ID" '新文件已到，请先读取它。' --id signal-once
+amazme_agent stop demo "$RUN"
+```
+
+直接继续会从原步骤恢复。附加说明会保留已完成的工具结果、取消尚未派发的旧操作，把说明作为用户消息一次性加入对话。说明也可用 `-` 从标准输入读取。继续可能引发计费的模型调用，信号不提供写入权限。停止会结束该次运行。同一操作和命令号可安全重取回执，再次暂停需要新的暂停命令号。使用旧等待标识无法唤醒同一任务的下一次暂停。
+
+原始请求中，`pause` 和 `resume` 的 `expected` 都必须是运行号，`resume.call` 必须是本次 `view.pause_id`，`resume.text` 是可选说明。信号由本机调用者发出，服务不会轮询文件或订阅外部事件。
+
+离线进程验收使用已缓存的依赖和固定工具链。测试在临时目录编译禁用了凭据读写的服务，只使用两个可控读操作和一次写入预览。不会编译或启动模型网关。
+
+```sh
+/usr/bin/python3 -B native/qa/pause_test.py
+/usr/bin/python3 -B native/qa/pause_test.py --window native/build
+```
+
 ## 分支、历史、摘要和归档
 
 ```sh

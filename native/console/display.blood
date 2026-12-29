@@ -13,7 +13,7 @@ priv struct Screen {
 }
 
 priv fn busy(s: Screen) -> bool {
-    !s.lost && agent.active(s.view) && s.view.phase != "approval" && s.view.phase != "question"
+    !s.lost && agent.active(s.view) && s.view.phase != "approval" && s.view.phase != "question" && !agent.is_paused(s.view)
 }
 
 // Only trusted UI lines are flush left. Print embedded control characters as
@@ -49,6 +49,7 @@ priv fn label(phase: str) -> str {
         "waiting" => "等待子助手或复核"
         "approval" => "等待批准"
         "question" => "等待回答"
+        "paused" => "已暂停"
         "unknown" => "结果待核查"
         "done" => "已完成"
         "failed" => "失败"
@@ -249,7 +250,7 @@ priv fn render(mut s: Screen, reply: agent.Reply, force: bool, code: str) -> str
         }
     }
     if switched && reply.more { out.push("较早消息  /history ${reply.messages.len()}\n") }
-    let changed = switched || old.phase != v.phase || old.run != v.run || old.turn != v.turn
+    let changed = switched || old.phase != v.phase || old.run != v.run || old.turn != v.turn || old.pause_id != v.pause_id
     s.view = v.clone()
     s.folder = v.folder.clone()
     s.branches = reply.branches.clone()
@@ -262,7 +263,15 @@ priv fn render(mut s: Screen, reply: agent.Reply, force: bool, code: str) -> str
         if agent.active(v) { out.push("· ${label(v.phase)}  ·  第 ${v.turn} 轮\n") }
         else { out.push(summary(v)) }
     }
-    if v.phase == "question" && v.question is .Some(q) {
+    if agent.is_paused(v) {
+        s.challenge = ""
+        out.push(break_line(mut s))
+        out.push("用 /continue 继续原任务，/continue 说明 改变执行方向，或 /stop 停止。继续可能产生模型费用。\n")
+    } else if !v.pause_id.is_empty() && old.pause_id != v.pause_id {
+        s.challenge = ""
+        out.push(break_line(mut s))
+        out.push("已请求暂停，等待当前步骤结束。\n")
+    } else if v.phase == "question" && v.question is .Some(q) {
         s.challenge = ""
         out.push(break_line(mut s))
         out.push("助手提问\n│ ${safe(q.text, true)}\n")

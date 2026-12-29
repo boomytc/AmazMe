@@ -20,7 +20,7 @@ priv struct Navigation {
 priv fn navigation(move item: Destination) -> Msg { .Navigate { item: move item } }
 
 priv fn needs_attention(c: agent.Session) -> bool {
-    !c.archived && (c.phase == "approval" || c.phase == "unknown" || c.phase == "question")
+    !c.archived && (c.phase == "approval" || c.phase == "unknown" || c.phase == "question" || agent.is_paused(c))
 }
 
 priv fn filtering(s: State) -> bool { s.navigation.attention || !s.conversation.query.is_empty() }
@@ -65,7 +65,10 @@ priv fn resume_request(mut s: State) {
         s.notice = "请求已变化。请核对最新会话。"
         return
     }
-    if c.phase == "question" {
+    if agent.is_paused(c) {
+        set_intent(mut s, "send", 0)
+        s.focus_on_open = true
+    } else if c.phase == "question" {
         if s.book.intent != "answer" { set_intent(mut s, "send", 0) }
         s.focus_on_open = true
     } else if c.pending is .Some(call) {

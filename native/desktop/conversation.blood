@@ -14,6 +14,7 @@ priv struct Outgoing {
 }
 
 priv enum ChatCmd {
+    ContinueRun { session: str, run: str, ticket: str, note: bool, generation: u64 }
     Author { item: AuthorAction }
     Panel { name: str }
     BranchName { value: str }, FocusSummary
@@ -220,6 +221,7 @@ priv fn matches_view(c: agent.Session, req: agent.Request, reviewed: str) -> boo
     if c.archived { return req.op == "restore" }
     match req.op {
         "stop" => agent.active(c) && req.expected == c.run
+        "pause" => agent.can_pause(c) && req.expected == c.run && req.call.is_empty() && req.text.is_empty()
         "cancel_task" => c.phase == "waiting" && c.plan == c.run && req.expected == c.run && !req.call.is_empty()
         "retry" => !agent.active(c) && c.phase != "unknown" && req.expected == c.run
         "approve" | "deny" => c.phase == "approval" && c.run == req.expected &&
@@ -234,6 +236,7 @@ priv fn matches_view(c: agent.Session, req: agent.Request, reviewed: str) -> boo
 priv fn chat_action(mut s: State, cmd: ChatCmd) {
     if !s.book.chat { return }
     match cmd {
+        .ContinueRun { session, run, ticket, note, generation } => continue_run(mut s, session, run, ticket, note, generation)
         .Author { item } => author_action(mut s, item)
         .UseGoal => if writable(s) && !running(s) && s.book.intent == "send" &&
             !std.text.trim(s.note.doc.text()).is_empty() && !(s.conversation.view is .Some(c) && (c.phase == "unknown" || !c.goal.is_empty())) {
@@ -349,7 +352,7 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         }
         .Queue { run, steer } => {
             if !writable(s) || s.book.intent != "send" || std.text.trim(s.note.doc.text()).is_empty() { return }
-            if s.conversation.view is .Some(c) && c.run == run && agent.active(c) {
+            if s.conversation.view is .Some(c) && c.run == run && c.pause_id.is_empty() && agent.active(c) {
                 s.conversation.submitted_generation = s.book.generation
                 s.conversation.plan = .Some(agent.Request { op: if steer { "steer" } else { "followup" },
                     session: c.id.clone(), expected: c.run.clone(), text: s.note.doc.to_str() })
@@ -374,6 +377,7 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
     }
     req.id = id.clone()
     let owns = match req.op {
+        "resume" => !req.text.is_empty()
         "integrate" => req.session == s.book.session && s.book.intent == "integrate"
         "send" | "steer" | "followup" | "compact" | "rename" | "fork" | "resolve" | "delegate" | "handoff" | "answer" | "plan" => true
         "goal" => !req.text.is_empty()

@@ -47,7 +47,7 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
     let parent = state.view.branch.clone()
     let live = agentcore.in_flight(state)
     let link = EventLink {}
-    if req.op == "approve" || req.op == "deny" || req.op == "resolve" || (req.op == "stop" && live) {
+    if req.op == "approve" || req.op == "deny" || req.op == "resolve" || ((req.op == "stop" || req.op == "pause") && live) {
         link = event_link(state)
     }
     let out = Vec.new<agent.Message>()

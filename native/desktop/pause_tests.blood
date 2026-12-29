@@ -1,0 +1,78 @@
+namespace desktop
+
+priv fn suspended() -> agent.Session {
+    agent.Session { id: "s", folder: "/demo", run: "task", seq: 12, phase: "paused", pause_id: "p-1", rounds: 6, budget: 4000 }
+}
+
+test "the pause action targets this run without taking a draft and attention reveals only reached pauses" {
+    let c = suspended()
+    c.phase = "generating"
+    c.pause_id = ""
+    let s = seeded_chat(c.clone())
+    act(mut s, .Typed { value: "保留" })
+    let scene = ui.Scene.open<Msg>(2048, 640.0, 560.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let button = body.child("status").child("pause")
+    click(mut scene, mut s, button)
+    assert s.conversation.plan is .Some(p) && p.op == "pause" && p.expected == "task" && p.text.is_empty() && p.session == "s"
+    s.conversation.plan = .None
+    c.seq += 1
+    c.pause_id = "p-1"
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    assert !needs_attention(c) && chat_phase(c) == "正在暂停"
+    act(mut s, command(c, "pause"))
+    act(mut s, chat(.Queue { run: "task", steer: true }))
+    assert s.conversation.plan.is_none()
+    c.phase = "paused"
+    c.seq += 1
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(button).is_none() && needs_attention(c) && !can_post(s)
+    let controls = body.child("composer").child("commands")
+    assert scene.rect_of(controls.child("signal")).is_some()
+    click(mut scene, mut s, controls.child("continue"))
+    let .Some(r) = s.conversation.plan.clone() else { assert false; return }
+    assert r.op == "resume" && r.call == "p-1" && r.expected == "task" && r.text.is_empty()
+    s.conversation.plan = .None
+    submit_agent(mut s, move r, "continue", "", "")
+    let .Some(out) = s.book.outgoing.clone() else { assert false; return }
+    assert out.key.is_empty()
+    chat_received(mut s, out.request, 0, agent.Reply { status: "ok" }, 1)
+    assert s.note.doc.text() == "保留" && draft_for(s.book) == "保留"
+}
+
+test "only the current pause with the displayed draft can continue with new instructions" {
+    let c = suspended()
+    let s = seeded_chat(c.clone())
+    act(mut s, .Typed { value: "只读" })
+    let old = resume_button(c, s.book.generation, true)
+    act(mut s, .Typed { value: "检查" })
+    act(mut s, old)
+    act(mut s, .Start)
+    assert s.conversation.plan.is_none()
+    let delayed = resume_button(c, s.book.generation, false)
+    c.pause_id = "p-2"
+    c.seq += 2
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    act(mut s, delayed)
+    assert s.conversation.plan.is_none()
+    s.note.marked = "zhong"
+    act(mut s, resume_button(c, s.book.generation, true))
+    assert s.conversation.plan.is_none()
+    s.note.marked = ""
+    act(mut s, resume_button(c, s.book.generation, true))
+    let .Some(r) = s.conversation.plan.clone() else { assert false; return }
+    assert r.text == "只读检查" && r.op == "resume" && r.call == "p-2" && r.expected == "task"
+    s.conversation.plan = .None
+    submit_agent(mut s, move r, "with-note", "", "")
+    let .Some(out) = s.book.outgoing.clone() else { assert false; return }
+    assert out.key == draft_key(s.book) && out.generation == s.book.generation
+    act(mut s, .Typed { value: "，稍后再改" })
+    let restored = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    chat_received(mut restored, out.request, 0, agent.Reply { status: "ok" }, 1)
+    assert restored.note.doc.text() == "只读检查，稍后再改" && restored.book.outgoing.is_none()
+}

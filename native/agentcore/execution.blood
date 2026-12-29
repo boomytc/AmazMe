@@ -193,6 +193,7 @@ pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out:
         report_tool(mut s, mut out, result)
         advance(mut s, mut out, false)
     }
+    checkpoint(mut s)
     true
 }
 
@@ -214,4 +215,5 @@ pub fn interrupt(mut s: State, now: u64, mut out: Vec<agent.Message>) {
         queue(mut s, kind)
         s.view.detail = "重新调度未完成的只读操作。"
     }
+    checkpoint(mut s)
 }

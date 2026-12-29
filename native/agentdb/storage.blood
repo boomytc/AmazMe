@@ -110,7 +110,7 @@ priv fn persist(mut db: bsqlite.Database, before: u64, state: agentcore.State, k
     link: EventLink = EventLink {})
     needs { std.sys.Fs } fails { bsqlite.Error } {
     let v = state.view
-    if v.seq <= before { fail .Corrupt }
+    if v.seq <= before || !agentcore.valid_pause(state) { fail .Corrupt }
     if before == 0 {
         let _ = db.exec_params("INSERT INTO sessions VALUES(?,?,?,?,?)",
             [text(v.id),num(v.seq),num(v.updated),bsqlite.OwnedVal.bool(v.archived),text(std.json.encode(state))])?

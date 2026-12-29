@@ -17,7 +17,7 @@ priv fn leave(mut s: Screen) -> u8 needs { std.sys.Stdio } fails { std.sys.IoErr
         return 0
     }
     match s.view.phase {
-        "approval" | "unknown" | "question" => 4
+        "approval" | "unknown" | "question" | "paused" => 4
         "failed" | "limited" | "interrupted" => 5
         _ => 0
     }
@@ -97,7 +97,7 @@ priv fn run(mut s: Screen, session: str) -> u8
         if active && !s.tty && line is .Ready(text) {
             if parse(text) is .Some(input_cmd) {
                 match input_cmd.op {
-                    "stop" | "steer" | "followup" | "approve" | "deny" | "resolve" | "empty" | "cancel-task" => {}
+                    "stop" | "pause" | "steer" | "followup" | "approve" | "deny" | "resolve" | "empty" | "cancel-task" => {}
                     _ => { queued = .Some(line.clone()); continue }
                 }
             }

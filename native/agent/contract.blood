@@ -52,6 +52,9 @@ pub struct Message {
 
 @derive(std.Json, Eq)
 pub struct Session {
+    /// ID of the pending or reached pause. It is a one-use resume target,
+    /// independent of the run ID and of any approval or question.
+    pub pause_id: str = ""
     pub authors: Vec<str> = []
     pub origin: str = ""
     pub base: str = ""
@@ -168,7 +171,20 @@ pub struct Inspection {
 
 pub fn active(s: Session) -> bool {
     match s.phase {
-        "queued" | "generating" | "preparing" | "approval" | "executing" | "waiting" | "question" => true
+        "queued" | "generating" | "preparing" | "approval" | "executing" | "waiting" | "question" | "paused" => true
+        _ => false
+    }
+}
+
+pub fn is_paused(s: Session) -> bool { s.phase == "paused" }
+
+/// Ordinary model runs and author sessions can be paused. Manual operations
+/// such as undo and worktree imports do not allocate model rounds.
+pub fn can_pause(s: Session) -> bool {
+    if s.readonly || s.archived || s.run.is_empty() || s.plan == s.run || s.rounds == 0 ||
+        !s.pause_id.is_empty() { return false }
+    match s.phase {
+        "queued" | "generating" | "preparing" | "executing" => true
         _ => false
     }
 }

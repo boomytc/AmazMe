@@ -1,0 +1,281 @@
+namespace agentdb
+
+priv fn pause_request(id: str = "hold") -> agent.Request {
+    agent.Request { op: "pause", id: id.clone(), session: "s", expected: "r" }
+}
+
+priv fn signal_request(call: str = "hold", id: str = "go", text: str = "") -> agent.Request {
+    agent.Request { op: "resume", id: id.clone(), session: "s", expected: "r", call: call.clone(), text: text.clone() }
+}
+
+priv fn stopped_request() -> agent.Request {
+    agent.Request { op: "stop", id: "halt", session: "s", expected: "r" }
+}
+
+test "a queued session leaves the runnable set, survives reopen and consumes exactly one matching signal" {
+    provide { std.sys.MemFs } {
+        let receipt = agent.Reply {}
+        {
+            let d = open("/park.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            assert request(mut d, pause_request(), 1)?.status == "conflict"
+            let _ = send(mut d, "s", "r", "work")?
+            assert agent.can_pause(show_one(mut d, "s")?)
+            let wrong = pause_request()
+            wrong.expected = "other"
+            assert request(mut d, wrong, 3)?.status == "conflict"
+            receipt = request(mut d, pause_request(), 4)?
+            let parked = show_one(mut d, "s")?
+            assert receipt.status == "ok" && agent.is_paused(parked) && parked.pause_id == "hold"
+            assert agent.active(parked) && !agent.can_pause(parked) && parked.turn == 0 && parked.reserved == 0
+            assert request(mut d, pause_request(), 5)? == receipt
+            assert send(mut d, "s", "new", "do not replace")?.status == "conflict"
+            assert claim(mut d, 6)?.is_none()
+            start_session(mut d, "other")?
+            let _ = send(mut d, "other", "different", "next")?
+            let work = take(mut d, "model")?
+            assert work.session == "other" && complete(mut d, work, answer("finished"), 8)?
+        }
+        let d = open("/park.db", 9)?
+        defer close(move d)
+        for at in 10..25 { assert claim(mut d, at)?.is_none() }
+        let parked = show_one(mut d, "s")?
+        assert agent.is_paused(parked) && parked.seq == receipt.seq && parked.pause_id == "hold"
+        assert request(mut d, signal_request("wrong"), 26)?.status == "conflict"
+        let stale = signal_request()
+        stale.expected = "not-r"
+        assert request(mut d, stale, 27)?.status == "conflict"
+        let first = request(mut d, signal_request(), 28)?
+        assert first.status == "ok" && request(mut d, signal_request(), 29)? == first
+        assert request(mut d, pause_request("second"), 30)?.status == "ok"
+        // The first ID may replay its receipt but cannot consume the second pause.
+        assert request(mut d, signal_request(), 31)? == first
+        assert request(mut d, signal_request("hold", "stale"), 32)?.status == "conflict"
+        assert show_one(mut d, "s")?.pause_id == "second" && claim(mut d, 33)?.is_none()
+        let signal = signal_request("second", "new-signal", "已收到数据")
+        let agreed = request(mut d, signal, 34)?
+        assert agreed.status == "ok" && request(mut d, signal, 35)? == agreed
+        assert request(mut d, signal_request("second", "newer"), 36)?.status == "conflict"
+        let next = take(mut d, "model")?
+        assert next.run == "r" && next.messages.len() == 2 && next.messages[1].text == signal.text
+        assert next.messages[1].role == "user" && claim(mut d, 37)?.is_none()
+        assert complete(mut d, next, answer("done"), 38)?
+        assert request(mut d, pause_request("too-late"), 39)?.status == "conflict"
+        let trail = activity_page(mut d, "s", 0)?
+        let n = 0u64
+        for item in trail.timeline { if item.kind == "pause" && item.phase == "paused" { n += 1 } }
+        assert n == 2 && !std.json.encode(trail.timeline).contains(signal.text)
+    }
+}
+
+test "the pending pause keeps the provider stream live, stops before a tool and closes skipped calls in order" {
+    provide { std.sys.MemFs } {
+        let d = open("/stream.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "inspect")?
+        let work = take(mut d, "model")?
+        assert partial(mut d, work, "part", 4)?
+        assert request(mut d, pause_request(), 5)?.status == "ok"
+        let pending = show_one(mut d, "s")?
+        assert pending.phase == "generating" && pending.pause_id == "hold" && !agent.can_pause(pending)
+        assert active(mut d, work)? && partial(mut d, work, "partial", 6)?
+        assert request(mut d, signal_request(), 7)?.status == "conflict"
+        let result = tool_request("read", "read-1")
+        result.calls.push(agent.Call { name: "bash", id: "cmd", arguments: "{}" })
+        assert complete(mut d, work, result, 8)?
+        assert !complete(mut d, work, result, 9)? && !partial(mut d, work, "late", 10)?
+        let parked = show_one(mut d, "s")?
+        assert agent.is_paused(parked) && parked.turn == 1 && parked.used == 33 && parked.reserved == 0
+        assert claim(mut d, 11)?.is_none()
+        assert request(mut d, signal_request("hold", "go", "仅说明"), 12)?.status == "ok"
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 5 && next.messages[1].calls.len() == 2
+        assert next.messages[2].call_id == "read-1" && next.messages[3].call_id == "cmd"
+        assert next.messages[4].role == "user" && next.messages[4].text == "仅说明"
+        assert complete(mut d, next, answer("ok"), 13)?
+    }
+}
+
+test "approval and questions take precedence and a paused queued grant requires a fresh preview" {
+    provide { std.sys.MemFs } {
+        let d = open("/grants.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "write")?
+        let model = take(mut d, "model")?
+        assert complete(mut d, model, tool_request("write", "w1"), 3)?
+        let prep = take(mut d, "prepare")?
+        assert request(mut d, pause_request("preparing"), 4)?.status == "ok"
+        let preview = agent.Result { seal: "file-version-1", preview: "first", snapshot: .Some(fixture_new()) }
+        assert complete(mut d, prep, preview, 5)?
+        let gate = show_one(mut d, "s")?
+        assert gate.phase == "approval" && gate.pause_id.is_empty() && !agent.can_pause(gate)
+        assert request(mut d, pause_request(), 6)?.status == "conflict"
+        assert request(mut d, signal_request("preparing"), 7)?.status == "conflict"
+        assert request(mut d, permission("s", "approve"), 8)?.status == "ok"
+        assert request(mut d, pause_request(), 9)?.status == "ok"
+        let parked = show_one(mut d, "s")?
+        assert agent.is_paused(parked) && parked.pending.is_none() && claim(mut d, 10)?.is_none()
+        assert d.db.query("SELECT sid FROM intents")?.is_empty()
+        assert request(mut d, signal_request(), 11)?.status == "ok"
+        let fresh = take(mut d, "prepare")?
+        assert fresh.call is .Some(c) && c.seal.is_empty() && c.preview.is_empty()
+        let updated = preview.clone()
+        updated.seal = "version-2"
+        assert complete(mut d, fresh, updated, 12)?
+        let stale = permission("s", "approve")
+        stale.id = "old-approval"
+        assert request(mut d, stale, 13)?.status == "conflict" && claim(mut d, 14)?.is_none()
+        let deny = permission("s", "deny")
+        deny.seal = "version-2"
+        assert request(mut d, deny, 15)?.status == "ok"
+        let follow = take(mut d, "model")?
+        assert request(mut d, pause_request("before-question"), 16)?.status == "ok"
+        assert complete(mut d, follow, asking("q1"), 17)?
+        let q = show_one(mut d, "s")?
+        assert q.phase == "question" && !agent.can_pause(q) && q.pause_id.is_empty() && q.question.is_some()
+        assert request(mut d, signal_request("before-question", "skip", "not an answer"), 18)?.status == "conflict"
+        assert claim(mut d, 19)?.is_none()
+    }
+}
+
+test "a dispatched write commits exactly once before parking and is not repeated on resume" {
+    provide { std.sys.MemFs } {
+        let work = agent.Work {}
+        let data = fixture_new()
+        {
+            let d = open("/receipt.db")?
+            defer close(move d)
+            prepare_write(mut d, "s")?
+            assert request(mut d, permission("s", "approve"), 7)?.status == "ok"
+            work = take(mut d, "tool")?
+            assert request(mut d, pause_request(), 8)?.status == "ok"
+            assert active(mut d, work)? && show_one(mut d, "s")?.phase == "executing"
+            assert complete(mut d, work, publication(data), 9)?
+            assert changes(mut d)?.changes.len() == 1 && agent.is_paused(show_one(mut d, "s")?)
+            assert claim(mut d, 10)?.is_none()
+        }
+        let d = open("/receipt.db", 11)?
+        defer close(move d)
+        assert !complete(mut d, work, publication(data), 12)?
+        assert changes(mut d)?.changes.len() == 1 && claim(mut d, 13)?.is_none()
+        assert request(mut d, signal_request(), 14)?.status == "ok"
+        let follow = take(mut d, "model")?
+        assert follow.messages.len() == 3 && follow.messages[2].call_id == "w1" && follow.messages[2].text == "written"
+        assert complete(mut d, follow, answer("done"), 15)?
+        assert changes(mut d)?.changes.len() == 1
+    }
+}
+
+test "interrupted writes remain unknown, interrupted models end and interrupted reads stay parked" {
+    provide { std.sys.MemFs } {
+        for kind in ["write", "read", "model"] {
+            let path = "/lost-$kind.db"
+            let operation = agent.Work {}
+            {
+                let d = open(path)?
+                defer close(move d)
+                if kind == "write" {
+                    operation = prepared_operation(mut d, "s", "bash")?
+                } else {
+                    start_session(mut d, "s")?
+                    let _ = send(mut d, "s", "r", "check")?
+                    operation = take(mut d, "model")?
+                    if kind == "read" {
+                        assert complete(mut d, operation, tool_request("read", "first"), 4)?
+                        operation = take(mut d, "tool")?
+                    }
+                }
+                assert request(mut d, pause_request(), 8)?.status == "ok" && active(mut d, operation)?
+            }
+            let d = open(path, 9)?
+            defer close(move d)
+            let v = show_one(mut d, "s")?
+            assert claim(mut d, 10)?.is_none()
+            if kind == "read" {
+                assert agent.is_paused(v) && v.pause_id == "hold"
+                assert request(mut d, signal_request(), 11)?.status == "ok"
+                let retried = take(mut d, "tool")?
+                assert retried.call == operation.call && retried.attempt != operation.attempt
+                assert !complete(mut d, operation, answer("stale"), 12)?
+                assert complete(mut d, retried, agent.Result { text: "fresh" }, 13)?
+            } else {
+                assert v.pause_id.is_empty() && request(mut d, signal_request(), 11)?.status == "conflict"
+                if kind == "write" {
+                    assert v.phase == "unknown" && v.pending == operation.call && !complete(mut d, operation, answer("late"), 12)?
+                } else {
+                    assert v.phase == "interrupted" && !v.usage_known
+                    assert !complete(mut d, operation, answer("billing only"), 12)?
+                    assert !complete(mut d, operation, answer("duplicate"), 13)?
+                    let late = show_one(mut d, "s")?
+                    assert late.usage_known && late.used == 64 && late.turn == 1
+                }
+                assert show_one(mut d, "s")?.phase == v.phase && claim(mut d, 14)?.is_none()
+            }
+        }
+    }
+}
+
+
+test "a parked handoff cannot spawn workers and stop closes the outstanding provider message" {
+    provide { std.sys.MemFs } {
+        let d = open("/park-delegate.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "work")?
+        let w = take(mut d, "model")?
+        assert request(mut d, pause_request(), 4)?.status == "ok"
+        assert complete(mut d, w, agent.Result { calls: [assignment("worker")], usage_known: true }, 5)?
+        let s = show_one(mut d, "s")?
+        assert agent.is_paused(s) && s.children.is_empty() && claim(mut d, 6)?.is_none()
+        let follow = agent.Request { op: "followup", session: "s", id: "late", expected: "r", text: "change" }
+        assert request(mut d, follow, 7)?.status == "conflict"
+        assert request(mut d, signal_request("hold", "bad", " "), 8)?.status == "invalid"
+        assert request(mut d, stopped_request(), 9)?.status == "ok"
+        let result = request(mut d, agent.Request { op: "show", session: "s" }, 10)?
+        assert result.view is .Some(v) && v.phase == "stopped" && v.pause_id.is_empty() && !agent.active(v)
+        assert result.messages.len() == 3 && result.messages[2].call_id == "worker"
+        assert request(mut d, signal_request(), 11)?.status == "conflict" && claim(mut d, 12)?.is_none()
+    }
+}
+
+test "pause at the first successful tool keeps its receipt, a new user signal cancels only the remainder" {
+    provide { std.sys.MemFs } {
+        let d = open("/ordered.db")?
+        defer close(move d)
+        let operation = prepared_operation(mut d, "s", "bash")?
+        assert request(mut d, pause_request(), 7)?.status == "ok"
+        assert complete(mut d, operation, agent.Result { text: "stdout" }, 8)?
+        assert agent.is_paused(show_one(mut d, "s")?) && claim(mut d, 9)?.is_none()
+        let signal = signal_request("hold", "update", "改用新规则")
+        assert request(mut d, signal, 10)?.status == "ok"
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 5 && next.messages[2].text == "stdout" && next.messages[2].call_id == "w1"
+        assert next.messages[3].call_id == "later" && next.messages[3].text.contains("Cancelled")
+        assert next.messages[4].role == "user" && next.messages[4].text == signal.text
+        assert request(mut d, pause_request("end"), 11)?.status == "ok"
+        assert complete(mut d, next, answer("finished"), 12)?
+        let v = show_one(mut d, "s")?
+        assert v.phase == "done" && v.pause_id.is_empty() && claim(mut d, 13)?.is_none()
+    }
+}
+
+test "pause does not apply to manual work, task plans or read-only members" {
+    provide { std.sys.MemFs } {
+        let d = open("/excluded.db")?
+        defer close(move d)
+        start_session(mut d, "p")?
+        assert request(mut d, plan_request(), 2)?.status == "ok"
+        let cmd = agent.Request { session: "p", op: "pause", id: "hold-plan", expected: "plan1" }
+        assert request(mut d, cmd, 3)?.status == "conflict" && !agent.can_pause(show_one(mut d, "p")?)
+        let worker = take(mut d, "model")?
+        let child = agent.Request { session: worker.session.clone(), op: "pause", id: "hold-worker", expected: worker.run.clone() }
+        assert request(mut d, child, 4)?.status == "denied" && !agent.can_pause(show_one(mut d, worker.session)?)
+        let create = agent.Request { op: "create", session: "s", id: "new", folder: "/work/source" }
+        assert request(mut d, create, 5, "1:1")?.status == "ok"
+        assert request(mut d, agent.Request { op: "isolate", id: "r", session: "s" }, 6)?.status == "ok"
+        assert request(mut d, pause_request(), 7)?.status == "conflict" && !agent.can_pause(show_one(mut d, "s")?)
+    }
+}

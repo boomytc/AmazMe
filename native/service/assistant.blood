@@ -84,7 +84,9 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     }
     let root = if req.op == "create" { project.authorize(req.folder, a.home) } else { "" }
     let reply = agentdb.request(mut a.db, req, wall(), root, expansion)?
-    if req.op != "list" && req.op != "show" && reply.status == "ok" {
+    // Pausing can only remove queued work or mark an existing worker.
+    // Its in-flight stream and write receipt must be consumed normally.
+    if req.op != "list" && req.op != "show" && req.op != "pause" && reply.status == "ok" {
         a.check = true
         a.wake = true
     }

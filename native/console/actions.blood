@@ -113,7 +113,19 @@ priv fn request(s: Screen, cmd: Intent) -> Option<agent.Request> {
     let v = s.view
     let r = agent.Request { op: cmd.op.clone(), session: v.id.clone(), branch: v.branch.clone() }
     if s.lost || v.id.is_empty() { return .None }
+    if !v.pause_id.is_empty() && cmd.op != "continue" && cmd.op != "stop" { return .None }
     match cmd.op {
+        "pause" => {
+            if !agent.can_pause(v) || !cmd.text.is_empty() { return .None }
+            r.expected = v.run.clone()
+        }
+        "continue" => {
+            if !agent.is_paused(v) || v.run.is_empty() || v.pause_id.is_empty() { return .None }
+            r.op = "resume"
+            r.expected = v.run.clone()
+            r.call = v.pause_id.clone()
+            r.text = cmd.text.clone()
+        }
         "approve" | "deny" | "resolve" => return decision(s, cmd)
         "isolate" | "integrate" => {
             if !v.origin.is_empty() || agent.active(v) || v.phase == "unknown" || v.archived || v.readonly { return .None }
@@ -240,6 +252,8 @@ priv fn execute(mut s: Screen, cmd: Intent) -> u8
     let .Some(r) = request(s, cmd) else {
         if deciding && !s.tty { put("管道模式禁止批准、拒绝或核查操作。\n")?; return 4 }
         if deciding { put("未执行。请核对当前预览和短码，使用 /status 刷新。\n")? }
+        else if agent.is_paused(s.view) { put("本次任务已暂停。用 /continue 继续，或用 /stop 停止。\n")? }
+        else if !s.view.pause_id.is_empty() { put("已请求暂停，等待当前步骤结束。\n")? }
         else if s.view.phase == "question" { put("请用 /answer 加回答继续，或用 /stop 停止。\n")? }
         else if agent.active(s.view) { put("任务正在运行。可用 /steer 纠正、/followup 追加或 /stop 停止。\n")? }
         else if cmd.op == "send" && !s.attached.parts.is_empty() { put("请使用普通消息并确保连同快照不超过 32768 字节，或先 /detach。未发送。\n")? }

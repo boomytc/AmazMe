@@ -1,0 +1,15 @@
+namespace ctl
+
+test "pause and resume bind to the active run and the exact pause ID" {
+    let hold = parse_agent(["pause", "s", "r", "--id", "p", "--branch", "b"])
+    assert hold is .Some(a) && writes(a.op) && a.id == "p" && a.session == "s" && a.expected == "r" && a.branch == "b"
+    let resume = parse_agent(["resume", "s", "r", "p", "--id", "x"])
+    assert resume is .Some(b) && writes(b.op) && b.id == "x" && b.call == "p" && b.expected == "r" && b.text.is_empty()
+    let event = parse_agent(["resume", "s", "r", "p", "新数据就绪", "--id", "y"])
+    assert event is .Some(c) && c.expected == "r" && c.call == "p" && c.text == "新数据就绪"
+    assert parse_agent(["resume", "s", "r"]).is_none()
+    assert parse_agent(["resume", "s", "r", "p", " "]).is_none()
+    assert parse_agent(["resume", "s", "r", "p", "--seal", "grant"]).is_none()
+    assert parse_agent(["pause", "s"]).is_none()
+    assert parse_agent(["pause", "s", "r", "--budget", "1"]).is_none()
+}

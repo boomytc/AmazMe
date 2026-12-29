@@ -26,6 +26,8 @@ priv const AGENT_HELP: str = """
       ctl agent cancel_task SID RUN KEY
       ctl agent steer|followup SID RUN TEXT
       ctl agent answer SID RUN CALL TEXT
+      ctl agent pause SID RUN [--id PAUSE_ID]
+      ctl agent resume SID RUN PAUSE_ID [TEXT] [--id KEY]
       ctl agent stop SID RUN
       ctl agent retry SID RUN [--budget TOKENS] [--rounds N]
       ctl agent approve|deny SID RUN CALL --seal SEAL [--reason TEXT]
@@ -39,12 +41,12 @@ priv const AGENT_HELP: str = """
       ctl agent request 'JSON'
     写命令可以加 --id KEY。正文、--reason 或 JSON 参数为 - 时从标准输入读取。
     plan 接受 JSON 数组，或每行一项「编号 | 标题 | 依赖编号（逗号分隔，可留空） | 任务」。
-    watch 输出每次变化的完整 JSON 视图，进入待批准、待回答、待核查或终态时返回。
+    watch 输出每次变化的完整 JSON 视图，进入已暂停、待批准、待回答、待核查或终态时返回。
     """
 
 priv fn writes(op: str) -> bool {
     match op {
-        "create" | "send" | "delegate" | "steer" | "followup" | "stop" | "retry" | "answer" |
+        "create" | "send" | "delegate" | "steer" | "followup" | "stop" | "retry" | "answer" | "pause" | "resume" |
         "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
         "fork" | "switch" | "archive" | "restore" | "take" | "undo" | "handoff" => true
         "plan" | "cancel_task" | "unregister" | "isolate" | "integrate" => true
@@ -77,7 +79,8 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
             "--title" if r.op == "create" || r.op == "delegate" || r.op == "isolate" => r.title = value.clone()
             "--goal" if r.op == "create" => r.goal = value.clone()
             "--branch" if r.op == "show" || r.op == "send" || r.op == "undo" || r.op == "plan" ||
-                r.op == "artifacts" || r.op == "unregister" || r.op == "isolate" || r.op == "integrate" => r.branch = value.clone()
+                r.op == "artifacts" || r.op == "unregister" || r.op == "isolate" || r.op == "integrate" ||
+                r.op == "pause" || r.op == "resume" => r.branch = value.clone()
             "--change" if r.op == "artifacts" => {
                 let .Some(n) = natural(value) else { return false }
                 if n == 0 || n > std.i64.MAX.to_u64() { return false }
@@ -136,6 +139,8 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         "send" | "goal" | "compact" | "delegate" | "rename" | "fork" | "switch" | "stop" | "retry" => 3u64
         "steer" | "followup" | "approve" | "deny" | "resolve" | "take" | "handoff" => 4u64
         "answer" => 5u64
+        "pause" => 3u64
+        "resume" => if args.len >= 5 && !args[4].starts_with("--") { 5u64 } else { 4u64 }
         _ => return .None
     }
     if args.len < n { return .None }
@@ -157,7 +162,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
             }
             "rename" => r.title = args[2].clone()
             "stop" | "retry" | "steer" | "followup" | "approve" | "deny" | "resolve" | "answer" => r.expected = args[2].clone()
-            "graph" | "cancel_task" | "integrate" => r.expected = args[2].clone()
+            "graph" | "cancel_task" | "integrate" | "pause" | "resume" => r.expected = args[2].clone()
             "take" => {
                 let .Some(index) = natural(args[2]) else { return .None }
                 r.at = index
@@ -200,6 +205,7 @@ priv fn agent_request(args: [str]) -> Option<agent.Request> needs { std.sys.Stdi
     let .Some(r) = parse_agent(args) else { return .None }
     if r.text == "-" && r.op != "integrate" {
         let .Some(value) = read_input(32768) else { return .None }
+        if r.op == "resume" && value.trim().is_empty() { return .None }
         r.text = move value
     }
     if r.text.len() > 32768 { return .None }
@@ -252,7 +258,7 @@ priv fn assistant(args: [str]) -> u8
         if r.status != "unchanged" {
             if r.status != "ok" { return print_agent(r) }
             let .Some(s) = r.view else { return 1 }
-            let stop = !agent.active(s) || s.phase == "approval" || s.phase == "question"
+            let stop = !agent.active(s) || agent.is_paused(s) || s.phase == "approval" || s.phase == "question"
             if first && cursor > r.seq { return print_agent(agent.Reply { status: "conflict", seq: r.seq }) }
             if !first || r.seq != cursor || stop {
                 let code = print_agent(r)

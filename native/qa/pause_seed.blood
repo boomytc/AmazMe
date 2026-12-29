@@ -1,0 +1,33 @@
+namespace pauseseed
+
+// Used only by the offline QA workspace. Commit an ordinary proposed tool
+// round to a brand-new profile, without a provider or a background service.
+priv fn seed(path: str, folder: str, root: str) -> u8 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = agentdb.open(path)?
+    defer agentdb.close(move db)
+    let create = agent.Request { op: "create", session: "s", id: "create", folder: folder.clone(), title: "暂停测试" }
+    if agentdb.request(mut db, create, 1, root)?.status != "ok" { return 3 }
+    let run = agent.Request { op: "send", session: "s", id: "r", text: "读取两次后，预览写入。" }
+    if agentdb.request(mut db, run, 2)?.status != "ok" { return 4 }
+    let .Some(job) = agentdb.claim(mut db, 3)? else { return 5 }
+    let ops = agent.Result {
+        usage_known: true
+        calls: [
+            agent.Call { id: "first", name: "read", arguments: "{\"path\":\"first.txt\"}" }
+            agent.Call { id: "second", name: "read", arguments: "{\"path\":\"first.txt\"}" }
+            agent.Call { id: "proposal", name: "write", arguments: "{\"path\":\"proposal.txt\",\"content\":\"preview only\"}" }
+        ]
+    }
+    if !agentdb.complete(mut db, job, ops, 4)? { return 6 }
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs } {
+    let args = std.os.args()
+    if args.len() != 2 || !args[0].starts_with("/") || !args[1].starts_with("/") { return 1 }
+    let path = "${args[0]}/conversations.sqlite"
+    let st = std.sys.Fs.lstat(args[1]) catch { std.sys.IoError { .. } => return 2 }
+    let present = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => return 2 }
+    if present { return 2 }
+    seed(path, args[1], "${st.dev}:${st.inode}") catch { _ => return 7 }
+}

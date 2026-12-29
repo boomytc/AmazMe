@@ -4,11 +4,12 @@ priv fn chat(move cmd: ChatCmd) -> Msg { .Chat { cmd: move cmd } }
 
 priv fn command(c: agent.Session, op: str) -> Msg {
     chat(.Command { request: agent.Request { op: op.clone(), session: c.id.clone(),
-        expected: if op == "stop" || op == "retry" { c.run.clone() } else { "" } } })
+        expected: if op == "stop" || op == "retry" || op == "pause" { c.run.clone() } else { "" } } })
 }
 
 priv fn chat_phase(c: agent.Session) -> str {
     if c.archived { return "已归档" }
+    if !c.pause_id.is_empty() && !agent.is_paused(c) { return "正在暂停" }
     match c.phase {
         "idle" => "新会话"
         "queued" => "排队中"
@@ -16,6 +17,7 @@ priv fn chat_phase(c: agent.Session) -> str {
         "preparing" => "准备工具"
         "approval" => "等待确认"
         "question" => "等待回答"
+        "paused" => "已暂停"
         "executing" => "执行工具"
         "waiting" => "等待子任务"
         "done" => if c.verified { "目标已复核" } else { "已完成" }
@@ -30,7 +32,7 @@ priv fn chat_phase(c: agent.Session) -> str {
 
 priv fn chat_ink(c: agent.Session, t: bloodlineui.Theme) -> u32 {
     match c.phase {
-        "approval" | "question" | "unknown" | "limited" | "interrupted" => t.warning
+        "approval" | "question" | "paused" | "unknown" | "limited" | "interrupted" => t.warning
         "failed" => t.danger
         "done" => t.success
         _ => if agent.active(c) { t.accent } else { t.muted }
@@ -138,6 +140,10 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let ordinary = s.book.intent == "send"
     let active = running(s)
     let pending = blocked(s)
+    if ordinary && s.conversation.view is .Some(c) && agent.is_paused(c) {
+        pause_controls(s, mut v, t, c)
+        return
+    }
     if !ordinary {
         bloodlineui.action(mut v, "cancel-intent", "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Intent { name: "send" }))
@@ -165,7 +171,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         detach_action(s, mut v, t)
     } else if !active && ordinary && s.note.doc.len() > 0 && !(s.conversation.view is .Some(c) && (c.archived || c.phase == "unknown" || !c.goal.is_empty())) {
         bloodlineui.action(mut v, "use-goal", "设为目标", t, bloodlineui.Action { kind: .Ghost, disabled: !writable(s) }, chat(.UseGoal))
-    } else if active && s.conversation.view is .Some(c) && c.run != c.plan && c.budget > 0 && s.note.doc.len() > 0 && ordinary {
+    } else if active && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0 && s.note.doc.len() > 0 && ordinary {
         bloodlineui.action(mut v, "steer", "插话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Queue { run: c.run.clone(), steer: true }))
         bloodlineui.action(mut v, "queue", "排队", t, bloodlineui.Action { disabled: pending },

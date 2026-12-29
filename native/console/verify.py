@@ -107,6 +107,13 @@ def handle(req):
         assert req["call"] == row["pending"]["id"] and req["seal"] == row["pending"]["seal"]
         assert req["expected"] == row["run"]
         row.update(phase="done", pending=None)
+    elif op == "pause":
+        assert req["expected"] == row["run"] and not req["call"] and not req["text"]
+        row.update(phase="paused", pause_id=req["id"])
+    elif op == "resume":
+        assert row["phase"] == "paused" and req["call"] == row["pause_id"]
+        assert req["expected"] == row["run"] and req["text"] == "只读"
+        row.update(phase="done", pause_id="")
     elif op == "stop":
         assert req["expected"] == row["run"]
         row.update(phase="stopped")
@@ -190,6 +197,7 @@ session("waiting")
 pending("waiting", "first")
 session("busy", "generating")
 session("pipe_busy", "generating")
+session("park", "generating").update(rounds=6)
 thread = threading.Thread(target=serve, daemon=True)
 thread.start()
 assert not run("")
@@ -200,6 +208,8 @@ resources = run("/skills\n/expand /skill:review sample\n")
 assert "/skill:review" in resources and "/prompt:sample" in resources and "expanded" in resources
 assert not any(r["op"] == "send" for r in requests)
 assert "已停止" in run("/stop", "--session", "pipe_busy")
+assert "/continue" in run("/pause\n", "--session", "park", code=4)
+assert "已完成" in run("/continue 只读\n", "--session", "park")
 run("/approve 00000000\n", "--session", "waiting", code=4)
 assert not any(r["op"] == "approve" for r in requests)
 text = run("stream-test\n", "--folder", ".")

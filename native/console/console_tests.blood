@@ -1,5 +1,27 @@
 namespace console
 
+test "pause and continue relay the exact run and current pause while resume only selects a session" {
+    let s = Screen { cwd: "/demo", folder: "/demo", tty: true }
+    s.view = agent.Session { id: "s", run: "r", phase: "generating", rounds: 6, seq: 3 }
+    let .Some(pause) = parse("/pause") else { assert false; return }
+    let .Some(go) = parse("/continue 先检查入口") else { assert false; return }
+    assert parse("/pause later").is_none() && parse("/resume").is_none()
+    assert busy(s) && request(s, pause) is .Some(p) && p.op == "pause" && p.expected == "r"
+    assert request(s, go).is_none()
+    s.view.pause_id = "p"
+    assert busy(s) && request(s, pause).is_none() && request(s, go).is_none()
+    assert request(s, Intent { op: "followup", text: "later" }).is_none()
+    let v = s.view.clone()
+    v.seq += 1
+    v.phase = "paused"
+    let notice = render(mut s, agent.Reply { status: "ok", view: .Some(move v) }, true, "no")
+    assert !busy(s) && notice.contains("/continue") && s.challenge.is_empty()
+    assert request(s, go) is .Some(r) && r.op == "resume" && r.call == "p" && r.expected == "r" && r.text == go.text
+    assert request(s, Intent { op: "stop" }) is .Some(stop) && stop.expected == "r"
+    s.lost = true
+    assert request(s, go).is_none()
+}
+
 test "the terminal pauses on questions, binds replies to the visible question, and never approves them" {
     let s = Screen { cwd: "/demo", folder: "/demo", tty: true }
     let q = agent.Question { at: 5, call: "q", text: "格式？", options: ["JSON", "CSV"] }
