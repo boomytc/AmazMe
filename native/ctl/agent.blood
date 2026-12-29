@@ -5,7 +5,7 @@ priv const AGENT_HELP: str = """
       ctl agent status
       ctl agent usage [24h|7d|30d|all]
       ctl agent create /absolute/folder [--session SID] [--title TEXT] [--goal TEXT]
-      ctl agent list [--archived] [--offset N]
+      ctl agent list [--archived|--attention] [--offset N]
       ctl agent search TEXT [--session SID] [--after NEXT]
       ctl agent locate SID BRANCH SEQ
       ctl agent show SID [--branch NAME] [--offset N] [--after SEQ]
@@ -45,7 +45,7 @@ priv const AGENT_HELP: str = """
       ctl agent fork SID NAME [--from SOURCE] [--at MESSAGE_SEQ]
       ctl agent handoff SID NAME TEXT [--from SOURCE]
       ctl agent switch SID NAME [--from SOURCE]
-      ctl agent archive|restore SID
+      ctl agent archive|restore|pin|unpin SID
       ctl agent take SID INDEX TEXT --branch NAME --draft-version N [--run RUN]
       ctl agent request 'JSON'
     写命令可以加 --id KEY。正文、--reason 或 JSON 参数为 - 时从标准输入读取。
@@ -68,7 +68,13 @@ priv fn options(mut r: agent.Request, flags: [str]) -> bool {
         if !seen.insert(key.clone()) { return false }
         i += 1
         if key == "--archived" && r.op == "list" {
+            if !r.expected.is_empty() { return false }
             r.expected = "archived"
+            continue
+        }
+        if key == "--attention" && r.op == "list" {
+            if !r.expected.is_empty() { return false }
+            r.expected = "attention"
             continue
         }
         if i == flags.len || flags[i].is_empty() { return false }
@@ -146,7 +152,7 @@ priv fn parse_agent(args: [str]) -> Option<agent.Request> {
         "status" | "list" => 1u64
         "search" => 2u64
         "locate" => 4u64
-        "create" | "show" | "watch" | "archive" | "restore" | "changes" | "timeline" | "resources" => 2u64
+        "create" | "show" | "watch" | "archive" | "restore" | "pin" | "unpin" | "changes" | "timeline" | "resources" => 2u64
         "artifacts" | "isolate" | "reviews" | "queue" => 2u64
         "review" => 3u64
         "verify_review" => 4u64

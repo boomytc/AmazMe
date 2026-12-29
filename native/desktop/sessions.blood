@@ -27,16 +27,21 @@ priv fn search_for(mut s: State, value: str) {
     restart_search(mut s)
 }
 
+priv fn append_match(mut s: State, c: agent.Session, query: str) {
+    if s.navigation.attention && !needs_attention(c) { return }
+    if !query.is_empty() && !std.text.contains(std.text.lower(c.title), query) && !std.text.contains(std.text.lower(c.folder), query) &&
+        !std.text.contains(std.text.lower(c.branch), query) && !std.text.contains(std.text.lower(c.goal), query) && !chat_phase(c).contains(query) { return }
+    let found = for item in s.navigation.matches { if item.id == c.id { break true } } else { false }
+    if !found && s.navigation.matches.len() < am.PAGE { s.navigation.matches.push(c.clone()) }
+}
+
 priv fn filtered_sessions(mut s: State, reply: agent.Reply, now: u64) {
     let query = std.text.lower(std.text.trim(s.conversation.query))
-    if s.session_offset == 0 { s.navigation.matches.clear() }
-    for c in reply.sessions {
-        if s.navigation.attention && !needs_attention(c) { continue }
-        if !query.is_empty() && !std.text.contains(std.text.lower(c.title), query) && !std.text.contains(std.text.lower(c.folder), query) &&
-            !std.text.contains(std.text.lower(c.branch), query) && !std.text.contains(std.text.lower(c.goal), query) && !chat_phase(c).contains(query) { continue }
-        let found = for item in s.navigation.matches { if item.id == c.id { break true } } else { false }
-        if !found && s.navigation.matches.len() < am.PAGE { s.navigation.matches.push(c.clone()) }
+    if s.session_offset == 0 {
+        s.navigation.matches.clear()
+        for c in reply.pinned { append_match(mut s, c, query) }
     }
+    for c in reply.sessions { append_match(mut s, c, query) }
     if reply.more && s.navigation.matches.len() < am.PAGE {
         if s.conversation.sessions.is_empty() { s.conversation.sessions = s.navigation.matches.clone() }
         s.session_offset += agent.PAGE

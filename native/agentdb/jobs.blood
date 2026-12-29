@@ -246,6 +246,7 @@ priv fn recover(mut db: bsqlite.Database, now: u64) needs { std.sys.Fs } fails {
         let seq = integer(rows, i, 1)?
         db.transaction_immediate(|mut tx: bsqlite.Database| {
             let s = load(mut tx, id)?
+            verify_index(mut tx, s.view)?
             verify_graph(mut tx, s)?
             if !agentcore.valid_pause(s) { fail .Corrupt }
             let head = tx.query_params("SELECT seq FROM events WHERE sid=? ORDER BY seq DESC LIMIT 1", [text(id)])?

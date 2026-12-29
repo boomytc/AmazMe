@@ -1,0 +1,91 @@
+namespace desktop
+
+test "cross-page attention lights the bell without constant text and clears when remote clients handle it" {
+    let s = chat_demo()
+    let scene = ui.Scene.open<Msg>(1024, 1080.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    // Zero attention & zero pinned: no pinned header, no persistent attention count text.
+    let nav = ui.key("root").child("nav")
+    assert scene.rect_of(nav.child("chats-0-false").child("pinned")).is_none()
+    assert !has_attention(s)
+    let ax = scene.a11y.curr.name_bytes()
+    assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("固定")) == ax.len()
+    // Page 1 contains only idle sessions, while page 2 has 2 pending items reported via reply.attention.
+    let .Some(req) = chat_request(s, 0) else { assert false; return }
+    assert req.op == "list" && req.expected.is_empty() && req.offset == 0
+    let rev = s.revision
+    chat_received(mut s, req, rev, agent.Reply { status: "ok", more: true, attention: 2,
+        sessions: [agent.Session { id: "idle-1", folder: "/demo", title: "日常任务", phase: "done" }] }, 1)
+    assert has_attention(s) && s.navigation.pending_count == 2
+    // Archive view still reflects global pending count.
+    act(mut s, chat(.Archive))
+    let .Some(arc_req) = chat_request(s, 2) else { assert false; return }
+    assert arc_req.op == "list" && arc_req.expected == "archived"
+    chat_received(mut s, arc_req, s.revision, agent.Reply { status: "ok", attention: 1 }, 3)
+    assert has_attention(s)
+    // Once another client handles the pending items, the bell automatically clears.
+    act(mut s, chat(.Archive))
+    let .Some(req2) = chat_request(s, 4) else { assert false; return }
+    chat_received(mut s, req2, s.revision, agent.Reply { status: "ok", attention: 0,
+        sessions: [agent.Session { id: "idle-1", folder: "/demo", title: "日常任务", phase: "done" }] }, 5)
+    assert !has_attention(s) && s.navigation.pending_count == 0
+}
+
+test "pinned sessions render without duplication, disambiguate same-name projects and keep active approval and draft intact" {
+    let pin_a = agent.Session { id: "pa", folder: "/work/a/demo", title: "重要会话", phase: "approval", run: "r1", pinned: 100,
+        seq: 5, pending: .Some(agent.Call { id: "c1", name: "write", seal: "s1", preview: "+hi" }) }
+    let unpin_b = agent.Session { id: "ub", folder: "/work/b/demo", title: "对照会话", phase: "done", pinned: 0, seq: 2 }
+    let s = seeded_chat(pin_a.clone())
+    s.online = true
+    s.conversation.reviewing = "s1"
+    s.conversation.reviewed_run = "r1"
+    s.conversation.reviewed_call = "c1"
+    s.conversation.panel = "details"
+    act(mut s, .Typed { value: "保留草稿" })
+    s.due_view = std.u64.MAX
+    let .Some(req) = chat_request(s, 0) else { assert false; return }
+    assert req.op == "list"
+    chat_received(mut s, req, s.revision, agent.Reply {
+        status: "ok", attention: 1,
+        pinned: [agent.Session { pending: .None, ..pin_a.clone() }],
+        sessions: [agent.Session { pending: .None, ..pin_a.clone() }, unpin_b.clone()]
+    }, 1)
+    let scene = ui.Scene.open<Msg>(2048, 1120.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let chats = ui.key("root").child("nav").child("chats-0-false")
+    let pinned_box = chats.child("pinned")
+    // Pinned item appears in pinned section and NOT duplicated inside project:/work/a/demo.
+    assert scene.rect_of(pinned_box.child("items").child("pa")).is_some()
+    assert scene.rect_of(chats.child("project:/work/a/demo")).is_none()
+    assert scene.rect_of(chats.child("project:/work/b/demo").child("items").child("ub")).is_some()
+    // Same-name projects disambiguate across pinned + regular lists.
+    assert project_title_for(s, "/work/a/demo") != project_title_for(s, "/work/b/demo")
+    // Unpinning from details panel preserves approval seal, details panel and draft text.
+    click(mut scene, mut s, ui.key("root").child("body").child("details:pa").child("edit").child("pin"))
+    let .Some(unpin) = s.conversation.plan.clone() else { assert false; return }
+    assert unpin.op == "unpin" && unpin.session == "pa"
+    submit_agent(mut s, unpin, "cmd-unpin", "", "")
+    s.dirty = false
+    let .Some(sent) = chat_request(s, 2) else { assert false; return }
+    let unpinned_view = agent.Session { pinned: 0, seq: 6, ..pin_a.clone() }
+    chat_received(mut s, sent, s.revision, agent.Reply { status: "ok", seq: 6, view: .Some(move unpinned_view) }, 3)
+    assert s.conversation.pinned.is_empty()
+    assert s.conversation.reviewing == "s1" && s.conversation.panel == "details" && s.note.doc.text() == "保留草稿"
+    // Search/filter deduplicates pinned + regular lists cleanly.
+    s.due_view = std.u64.MAX
+    act(mut s, chat(.Find { value: "demo" }))
+    let .Some(f_req) = chat_request(s, 4) else { assert false; return }
+    assert f_req.op == "list"
+    chat_received(mut s, f_req, s.revision, agent.Reply {
+        status: "ok",
+        pinned: [agent.Session { pending: .None, ..pin_a.clone() }],
+        sessions: [agent.Session { pending: .None, ..pin_a.clone() }, unpin_b.clone()]
+    }, 5)
+    assert s.conversation.sessions.len() == 2 && s.conversation.sessions[0].id == "pa" && s.conversation.sessions[1].id == "ub"
+}

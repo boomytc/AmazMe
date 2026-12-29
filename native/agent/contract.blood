@@ -87,6 +87,7 @@ pub struct Session {
     pub output: u64 = 0
     pub usage_known: bool = true
     pub archived: bool = false
+    pub pinned: u64 = 0
     pub readonly: bool = false
     pub review: bool = false
     pub rejections: u64 = 0
@@ -119,6 +120,8 @@ pub struct Reply {
     pub run: str = ""
     pub view: Option<Session> = .None
     pub sessions: Vec<Session> = []
+    pub pinned: Vec<Session> = []
+    pub attention: u64 = 0
     pub messages: Vec<Message> = []
     pub branches: Vec<str> = []
     pub more: bool = false
@@ -184,6 +187,10 @@ pub fn active(s: Session) -> bool {
 }
 
 pub fn is_paused(s: Session) -> bool { s.phase == "paused" }
+
+pub fn needs_attention(s: Session) -> bool {
+    !s.archived && (s.phase == "approval" || s.phase == "unknown" || s.phase == "question" || is_paused(s))
+}
 
 /// Ordinary model runs and author sessions can be paused. Manual operations
 /// such as undo and worktree imports do not allocate model rounds.

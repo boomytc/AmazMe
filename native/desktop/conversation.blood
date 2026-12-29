@@ -49,6 +49,7 @@ priv struct Conversation {
     inbox: Inbox = Inbox {}
     audit: Acceptance = Acceptance {}
     sessions: Vec<agent.Session> = []
+    pinned: Vec<agent.Session> = []
     messages: Vec<agent.Message> = []
     branches: Vec<str> = []
     documents: Vec<Document> = []
@@ -128,6 +129,7 @@ priv fn change_mode(mut s: State) {
     s.nav = false
     s.sessions.clear()
     s.conversation.sessions.clear()
+    s.conversation.pinned.clear()
     s.navigation = Navigation {}
     s.conversation.archive = false
     s.conversation.searching = false
@@ -231,9 +233,11 @@ priv fn start_input(mut s: State) {
 /// Matching only the verb could authorize a newer request after reconnect.
 priv fn matches_view(c: agent.Session, req: agent.Request, reviewed: str) -> bool {
     if req.session != c.id || req.op.is_empty() || !req.id.is_empty() || !agent.matches_branch(req, c.branch) { return false }
-    if c.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" { return false }
+    if c.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" && req.op != "pin" && req.op != "unpin" { return false }
     if c.archived { return req.op == "restore" }
     match req.op {
+        "pin" => c.pinned == 0
+        "unpin" => c.pinned != 0
         "stop" => agent.active(c) && req.expected == c.run
         "pause" => agent.can_pause(c) && req.expected == c.run && req.call.is_empty() && req.text.is_empty()
         "cancel_task" => c.phase == "waiting" && c.plan == c.run && req.expected == c.run && !req.call.is_empty()

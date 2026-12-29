@@ -87,7 +87,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     // Only a committed command can have created or invalidated runnable
     // work. Pausing or taking back a queued input leaves any in-flight
     // attempt, pending approval and scheduling decision intact.
-    if agent.mutates(req.op) && req.op != "pause" && req.op != "withdraw" && reply.status == "ok" {
+    if agent.mutates(req.op) && req.op != "pause" && req.op != "withdraw" && req.op != "pin" && req.op != "unpin" && reply.status == "ok" {
         a.check = true
         a.wake = true
     }

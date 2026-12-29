@@ -178,7 +178,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
         }
         if s.book.chat {
             v.row("manage", ui.Box { gap: bloodlineui.SPACE_XS, align: .Center }) { mut v =>
-                let waiting = has_pending(s.conversation.sessions.view_of())
+                let waiting = has_attention(s)
                 icon_button(mut v, "pending", .Bell, "待处理", if waiting { bloodlineui.Theme { text: t.warning, ..t } } else { t },
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: s.navigation.attention }, navigation(.Attention), "⌘⇧A")
                 icon_button(mut v, "archive", .Archive, "归档", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL,

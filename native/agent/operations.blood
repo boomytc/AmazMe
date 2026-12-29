@@ -24,7 +24,7 @@ pub fn mutates(op: str) -> bool {
     match op {
         "create" | "send" | "delegate" | "steer" | "followup" | "withdraw" | "stop" | "retry" | "answer" | "pause" | "resume" |
         "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
-        "fork" | "switch" | "archive" | "restore" | "take" | "undo" | "handoff" => true
+        "fork" | "switch" | "archive" | "restore" | "pin" | "unpin" | "take" | "undo" | "handoff" => true
         "plan" | "cancel_task" | "unregister" | "isolate" | "integrate" | "revise" => true
         _ => false
     }
@@ -36,4 +36,5 @@ test "read queries never wake workers or require a mutation id" {
         assert !mutates(name)
     }
     assert mutates("withdraw") && mutates("resume") && mutates("pause") && mutates("integrate") && mutates("send")
+    assert mutates("pin") && mutates("unpin")
 }

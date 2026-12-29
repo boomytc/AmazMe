@@ -1,5 +1,11 @@
 namespace desktop
 
+priv fn list_scope(s: State) -> str {
+    if s.conversation.archive { "archived" }
+    else if s.navigation.attention && s.conversation.query.is_empty() { "attention" }
+    else { "" }
+}
+
 priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if s.busy || now < s.backoff { return .None }
     if probe_connection(s) { return .Some(agent.Request { op: "config" }) }
@@ -22,7 +28,7 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
         return .Some(chat_page_request(s))
     }
     if s.due_list <= now {
-        return .Some(agent.Request { op: "list", expected: if s.conversation.archive { "archived" } else { "" }, offset: s.session_offset })
+        return .Some(agent.Request { op: "list", expected: list_scope(s), offset: s.session_offset })
     }
     // File name lookups wait for a typing pause and yield to due state refreshes.
     completion_request(s, now)
@@ -95,6 +101,13 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         confirm_action(mut s, .Unregistered, std.perf.now_ns())
         return
     }
+    if req.op == "pin" || req.op == "unpin" {
+        if reply.view is .Some(v) && v.id == s.book.session {
+            s.conversation.view = .Some(v.clone())
+            sync_conversation_row(mut s)
+        }
+        return
+    }
     if req.op == "handoff" { set_intent(mut s, "send", 0) }
     s.conversation.panel = if req.op == "cancel_task" { "graph" } else { "" }
     if showing_graph(s) { s.conversation.board.due = 0 }
@@ -115,6 +128,22 @@ priv fn sync_conversation_row(mut s: State) {
     if s.navigation.attention && !needs_attention(c) {
         s.conversation.sessions.retain(|row: agent.Session| -> bool { row.id != c.id || row.seq > c.seq })
         s.navigation.matches.retain(|row: agent.Session| -> bool { row.id != c.id || row.seq > c.seq })
+    }
+    if c.archived || c.pinned == 0 {
+        s.conversation.pinned.retain(|row: agent.Session| -> bool { row.id != c.id || row.seq > c.seq })
+    } else {
+        let updated = for row in mut s.conversation.pinned {
+            if row.id != c.id { continue }
+            if row.seq > c.seq { s.due_view = 0; break true }
+            row = c.clone()
+            break true
+        } else { false }
+        if !updated && !s.conversation.archive {
+            let next = Vec.new<agent.Session>()
+            next.push(c.clone())
+            for row in s.conversation.pinned { next.push(row.clone()) }
+            s.conversation.pinned = move next
+        }
     }
     for row in mut s.conversation.sessions {
         if row.id != c.id { continue }
@@ -144,7 +173,9 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false)
         old.run != current.run || old.queued != current.queued || old.draft_version != current.draft_version ||
         old.drafts != current.drafts) { reset_inbox(mut s) }
     file_published(mut s, current)
-    if s.conversation.view is .Some(old) && (old.plan != current.plan || old.phase != current.phase) {
+    if s.conversation.view is .Some(old) && (old.plan != current.plan || old.phase != current.phase ||
+        needs_attention(old) != needs_attention(current) || old.pinned != current.pinned) {
+        if needs_attention(old) != needs_attention(current) || old.pinned != current.pinned { s.due_list = 0 }
         s.conversation.board.due = 0
         // Another client may have approved the same still-pending call.
         // Its seal can survive into queued, executing or unknown.
@@ -252,9 +283,11 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     }
     if revision != s.revision { return }
     if req.op == "list" {
-        if req.offset != s.session_offset || (req.expected == "archived") != s.conversation.archive { return }
+        if req.offset != s.session_offset || req.expected != list_scope(s) { return }
         s.due_list = now + 2_500_000_000
         if reply.status == "ok" {
+            s.navigation.pending_count = reply.attention
+            if req.expected.is_empty() { s.conversation.pinned = reply.pinned.clone() }
             if filtering(s) { filtered_sessions(mut s, reply, now) }
             else {
                 s.conversation.sessions = move reply.sessions

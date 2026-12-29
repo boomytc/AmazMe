@@ -1,0 +1,82 @@
+namespace agentdb
+
+priv const PINNED_LIMIT: u64 = 64
+
+priv fn summary(s: agentcore.State) -> agent.Session {
+    let v = s.view.clone()
+    v.pending = .None
+    v.question = .None
+    v.preview = ""
+    v.drafts.clear()
+    v.steps.clear()
+    v.steps_run = ""
+    move v
+}
+
+priv fn index_session(mut db: bsqlite.Database, v: agent.Session)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let _ = db.exec_params("INSERT OR REPLACE INTO session_index VALUES(?,?,?,?,?)",
+        [text(v.id), bsqlite.OwnedVal.bool(v.archived), num(v.pinned),
+         bsqlite.OwnedVal.bool(agent.needs_attention(v)), num(v.updated)])?
+}
+
+priv fn verify_index(mut db: bsqlite.Database, v: agent.Session)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let row = db.query_params("SELECT archived,pinned,attention,updated FROM session_index WHERE sid=?",
+        [text(v.id)])?
+    if row.len() != 1 { fail .Corrupt }
+    let want_archived = if v.archived { 1u64 } else { 0u64 }
+    let want_attention = if agent.needs_attention(v) { 1u64 } else { 0u64 }
+    if integer(row, 0, 0)? != want_archived || integer(row, 0, 1)? != v.pinned ||
+        integer(row, 0, 2)? != want_attention || integer(row, 0, 3)? != v.updated {
+        fail .Corrupt
+    }
+}
+
+priv fn upgrade_index(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate(|mut tx: bsqlite.Database| {
+        let _ = tx.exec("""
+            CREATE TABLE IF NOT EXISTS session_index(
+                sid TEXT PRIMARY KEY NOT NULL REFERENCES sessions(sid),
+                archived INTEGER NOT NULL,
+                pinned INTEGER NOT NULL,
+                attention INTEGER NOT NULL,
+                updated INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS session_index_attention ON session_index(archived,attention,updated DESC,sid);
+            CREATE INDEX IF NOT EXISTS session_index_pinned ON session_index(archived,pinned DESC,updated DESC,sid);
+            DELETE FROM session_index;
+            """)?
+        let pos = 0u64
+        loop {
+            let rows = tx.query_params("SELECT rowid,sid,state FROM sessions WHERE rowid>? ORDER BY rowid LIMIT 64",
+                [num(pos)])?
+            for i in 0..rows.len() {
+                pos = integer(rows, i, 0)?
+                let sid = cell(rows, i, 1)?
+                let state = decode<agentcore.State>(cell(rows, i, 2)?)?
+                if state.view.id != sid { fail .Corrupt }
+                index_session(mut tx, state.view)?
+            }
+            if rows.len() < 64 { break }
+        }
+        let _ = tx.exec("PRAGMA user_version=7")?
+    })?
+}
+
+priv fn attention_count(mut db: bsqlite.Database) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    integer(db.query("SELECT COUNT(*) FROM session_index WHERE archived=0 AND attention=1")?, 0, 0)?
+}
+
+priv fn pinned_sessions(mut db: bsqlite.Database) -> Vec<agent.Session>
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("""
+        SELECT s.state FROM session_index i JOIN sessions s ON s.sid=i.sid
+        WHERE i.archived=0 AND i.pinned>0 ORDER BY i.pinned DESC,i.updated DESC,i.sid LIMIT ?
+        """, [num(PINNED_LIMIT)])?
+    let out = Vec.new<agent.Session>()
+    for i in 0..rows.len() {
+        out.push(summary(decode<agentcore.State>(cell(rows, i, 0)?)?))
+    }
+    move out
+}

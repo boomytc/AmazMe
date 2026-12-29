@@ -1,0 +1,166 @@
+namespace agentdb
+
+priv fn make_session(mut d: Store, id: str, at: u64, folder: str = "/demo") needs { std.sys.Fs } fails { bsqlite.Error } {
+    let req = agent.Request { op: "create", id: "c-$id", session: id.clone(), folder: folder.clone(), title: id.clone() }
+    assert request(mut d, req, at, "root-$folder")?.status == "ok"
+}
+
+priv fn make_write_approval(mut d: Store, sid: str, run: str, call_id: str, at: u64) -> str
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    assert request(mut d, agent.Request { op: "send", id: run.clone(), session: sid.clone(), text: "write" }, at)?.status == "ok"
+    let w = take(mut d, "model")?
+    assert w.session == sid
+    assert complete(mut d, w, tool_request("write", call_id), at + 1)?
+    let prep = take(mut d, "prepare")?
+    assert prep.session == sid
+    let seal = "seal-$sid"
+    assert complete(mut d, prep, agent.Result { seal: seal.clone(), preview: "+hi", snapshot: .Some(fixture_new()), usage_known: true }, at + 2)?
+    let view = show_one(mut d, sid)?
+    assert view.phase == "approval"
+    let .Some(p) = view.pending else { assert false; return "" }
+    p.seal.clone()
+}
+
+test "cross-page attention aggregates beyond page 1 without leaking seals and clears after handling" {
+    provide { std.sys.MemFs } {
+        let d = open("/attention.db")?
+        defer close(move d)
+        // Put four different attention states at earliest timestamps so they fall strictly on page 2.
+        make_session(mut d, "s01", 10)?
+        let seal1 = make_write_approval(mut d, "s01", "r1", "c1", 11)?
+        make_session(mut d, "s02", 20)?
+        assert request(mut d, agent.Request { op: "send", id: "r2", session: "s02", text: "ask" }, 21)?.status == "ok"
+        let w2 = take(mut d, "model")?
+        assert complete(mut d, w2, asking("q2"), 22)?
+        make_session(mut d, "s03", 30)?
+        assert request(mut d, agent.Request { op: "send", id: "r3", session: "s03", text: "pause" }, 31)?.status == "ok"
+        assert request(mut d, agent.Request { op: "pause", id: "p3", session: "s03", expected: "r3" }, 32)?.status == "ok"
+        make_session(mut d, "s04", 40)?
+        let seal4 = make_write_approval(mut d, "s04", "r4", "c4", 41)?
+        assert request(mut d, agent.Request { op: "approve", id: "a4", session: "s04", expected: "r4", call: "c4", seal: seal4.clone() }, 44)?.status == "ok"
+        let exec4 = take(mut d, "tool")?
+        assert interrupt(mut d, exec4, 45)?
+        assert show_one(mut d, "s04")?.phase == "unknown"
+        // Add 34 newer idle sessions so s01..s04 are pushed completely off page 1 (32 items).
+        for i in 0u64..34u64 {
+            make_session(mut d, "idle-$i", 100 + i)?
+        }
+        let page1 = request(mut d, agent.Request { op: "list", offset: 0 }, 200)?
+        assert page1.status == "ok" && page1.more && page1.sessions.len() == agent.PAGE && page1.attention == 4
+        for row in page1.sessions {
+            assert row.id != "s01" && row.id != "s02" && row.id != "s03" && row.id != "s04"
+            assert row.pending.is_none() && row.question.is_none()
+        }
+        let attn = request(mut d, agent.Request { op: "list", expected: "attention" }, 201)?
+        assert attn.status == "ok" && !attn.more && attn.attention == 4 && attn.sessions.len() == 4
+        let raw_attn = std.json.encode(attn)
+        assert !raw_attn.contains(seal1) && !raw_attn.contains(seal4)
+        for row in attn.sessions { assert row.pending.is_none() && row.question.is_none() }
+        // Archived list still reports global non-archived attention count.
+        assert request(mut d, agent.Request { op: "list", expected: "archived" }, 202)?.attention == 4
+        // Resolve each page-2 attention item and verify the aggregate decrements to zero.
+        assert request(mut d, agent.Request { op: "deny", id: "d1", session: "s01", expected: "r1", call: "c1", seal: seal1 }, 210)?.status == "ok"
+        let m1 = take(mut d, "model")?
+        assert complete(mut d, m1, answer("done"), 211)?
+        assert request(mut d, agent.Request { op: "list", offset: 0 }, 212)?.attention == 3
+        assert request(mut d, agent.Request { op: "stop", id: "st2", session: "s02", expected: "r2" }, 213)?.status == "ok"
+        assert request(mut d, agent.Request { op: "list", offset: 0 }, 214)?.attention == 2
+        assert request(mut d, agent.Request { op: "stop", id: "st3", session: "s03", expected: "r3" }, 215)?.status == "ok"
+        assert request(mut d, agent.Request { op: "list", offset: 0 }, 216)?.attention == 1
+        let u4 = show_one(mut d, "s04")?
+        let .Some(p4) = u4.pending else { assert false; return }
+        assert request(mut d, agent.Request { op: "resolve", id: "res4", session: "s04", expected: "r4", call: "c4", seal: p4.seal, text: "verified" }, 217)?.status == "ok"
+        let cleared = request(mut d, agent.Request { op: "list", offset: 0 }, 218)?
+        assert cleared.attention == 0
+        assert request(mut d, agent.Request { op: "list", expected: "attention" }, 219)?.sessions.is_empty()
+    }
+}
+
+test "pinned sessions survive pagination, restart, archive-restore, readonly members and active approvals without mutating drafts" {
+    provide { std.sys.MemFs } {
+        let approval_seal = ""
+        {
+            let d = open("/pins.db")?
+            defer close(move d)
+            make_session(mut d, "old-pin", 10, "/work/a/demo")?
+            make_session(mut d, "active-pin", 20, "/work/b/demo")?
+            approval_seal = make_write_approval(mut d, "active-pin", "ra", "ca", 21)?
+            // Queue a follow-up and stop? No, keep approval active and add a follow-up so queue/drafts are tested too.
+            assert request(mut d, agent.Request { op: "followup", id: "fq", session: "active-pin", expected: "ra", text: "keep-me" }, 25)?.status == "ok"
+            assert request(mut d, agent.Request { op: "withdraw", id: "wd", session: "active-pin", expected: "ra", title: "followup", call: "fq", branch: "main" }, 26)?.status == "ok"
+            // Create a readonly child via delegate so readonly pinning is verified.
+            make_session(mut d, "parent-s", 30, "/work/a/demo")?
+            assert request(mut d, agent.Request { op: "delegate", id: "del", session: "parent-s", text: "check" }, 31)?.status == "ok"
+            let child_work = take(mut d, "model")?
+            assert complete(mut d, child_work, answer("ok"), 32)?
+            let child_id = child_work.session.clone()
+            assert show_one(mut d, child_id)?.readonly
+            // Push old-pin to page 2 with 35 newer sessions.
+            for i in 0u64..35u64 {
+                make_session(mut d, "newer-$i", 100 + i, "/work/a/demo")?
+            }
+            let p1 = request(mut d, agent.Request { op: "pin", id: "pin-1", session: "old-pin" }, 200)?
+            assert p1.status == "ok" && request(mut d, agent.Request { op: "pin", id: "pin-1", session: "old-pin" }, 201)? == p1
+            assert request(mut d, agent.Request { op: "pin", id: "pin-dup", session: "old-pin" }, 202)?.status == "conflict"
+            assert request(mut d, agent.Request { op: "pin", id: "pin-2", session: "active-pin" }, 203)?.status == "ok"
+            assert request(mut d, agent.Request { op: "pin", id: "pin-ro", session: child_id.clone() }, 204)?.status == "ok"
+            // Pinning an approval session keeps its exact seal, phase, run and returned draft intact.
+            let active_view = show_one(mut d, "active-pin")?
+            assert active_view.pinned == 203 && active_view.phase == "approval" && active_view.run == "ra"
+            assert active_view.pending is .Some(p) && p.seal == approval_seal
+            assert active_view.drafts == ["keep-me"]
+            // Page 1 list returns all 3 pinned sessions even though old-pin is on page 2, without leaking seals.
+            assert show_one(mut d, "old-pin")?.updated == 10
+            let page1 = request(mut d, agent.Request { op: "list", offset: 0 }, 205)?
+            assert page1.pinned.len() == 3 && page1.pinned[0].id == child_id && page1.pinned[1].id == "active-pin" && page1.pinned[2].id == "old-pin"
+            for row in page1.sessions { assert row.id != "old-pin" }
+            assert !std.json.encode(page1).contains(approval_seal)
+            // Archiving a pinned session removes it from active pinned list; restoring returns it.
+            assert request(mut d, agent.Request { op: "archive", id: "arc", session: "old-pin" }, 206)?.status == "ok"
+            assert request(mut d, agent.Request { op: "pin", id: "pin-arc", session: "old-pin" }, 207)?.status == "conflict"
+            assert request(mut d, agent.Request { op: "unpin", id: "unpin-arc", session: "old-pin" }, 208)?.status == "conflict"
+            let after_arc = request(mut d, agent.Request { op: "list", offset: 0 }, 209)?
+            assert after_arc.pinned.len() == 2
+            assert request(mut d, agent.Request { op: "restore", id: "res", session: "old-pin" }, 210)?.status == "ok"
+            assert request(mut d, agent.Request { op: "list", offset: 0 }, 211)?.pinned.len() == 3
+        }
+        // Reopen database (simulated service restart): pinned sessions & approval remain valid.
+        let d = open("/pins.db", 220)?
+        defer close(move d)
+        let after_restart = request(mut d, agent.Request { op: "list", offset: 0 }, 221)?
+        assert after_restart.pinned.len() == 3 && after_restart.attention == 1
+        assert request(mut d, agent.Request { op: "unpin", id: "unpin-active", session: "active-pin" }, 222)?.status == "ok"
+        assert request(mut d, agent.Request { op: "unpin", id: "unpin-again", session: "active-pin" }, 223)?.status == "conflict"
+        // Original approval seal still succeeds after pin + restart + unpin.
+        let ok = request(mut d, agent.Request { op: "approve", id: "ok-a", session: "active-pin", expected: "ra", call: "ca", seal: approval_seal }, 224)?
+        assert ok.status == "ok"
+        assert request(mut d, agent.Request { op: "list", offset: 0 }, 225)?.pinned.len() == 2
+    }
+}
+
+test "v6 to v7 migration rebuilds session_index and reopen catches index corruption" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/migrate7.db")?
+            defer close(move d)
+            make_session(mut d, "s1", 10)?
+            let _ = make_write_approval(mut d, "s1", "r1", "c1", 11)?
+            assert request(mut d, agent.Request { op: "pin", id: "p1", session: "s1" }, 15)?.status == "ok"
+            let _ = d.db.exec("DROP TABLE session_index; PRAGMA user_version=6")?
+        }
+        {
+            let d = open("/migrate7.db", 20)?
+            defer close(move d)
+            assert integer(d.db.query("PRAGMA user_version")?, 0, 0)? == 7
+            let list = request(mut d, agent.Request { op: "list" }, 21)?
+            assert list.attention == 1 && list.pinned.len() == 1 && list.pinned[0].id == "s1"
+            let _ = d.db.exec("DELETE FROM session_index WHERE sid='s1'")?
+        }
+        let broken = open("/migrate7.db", 30) catch {
+            bsqlite.Error.Corrupt => return
+            _ => { assert false; return }
+        }
+        close(move broken)
+        assert false
+    }
+}

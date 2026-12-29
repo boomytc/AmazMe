@@ -296,11 +296,11 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     }
     if s.view.seq == 0 { return "missing" }
     if s.view.archived && req.op != "restore" { return "conflict" }
-    if s.view.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" {
+    if s.view.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" && req.op != "pin" && req.op != "unpin" {
         return "denied"
     }
     if !agent.matches_branch(req, s.view.branch) { return "conflict" }
-    if !s.view.pause_id.is_empty() && req.op != "resume" && req.op != "stop" { return "conflict" }
+    if !s.view.pause_id.is_empty() && req.op != "resume" && req.op != "stop" && req.op != "pin" && req.op != "unpin" { return "conflict" }
     let busy = agent.active(s.view) || s.view.phase == "unknown"
     if (manual(s) || !s.graph.run.is_empty()) &&
         (req.op == "retry" || req.op == "steer" || req.op == "followup") { return "conflict" }
@@ -457,6 +457,17 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         "archive" | "restore" => {
             if busy || s.view.archived == (req.op == "archive") { return "conflict" }
             s.view.archived = req.op == "archive"
+        }
+        "pin" | "unpin" => {
+            if !req.text.is_empty() || !req.folder.is_empty() || !req.call.is_empty() || !req.seal.is_empty() {
+                return "invalid"
+            }
+            let want = req.op == "pin"
+            if (s.view.pinned != 0) == want { return "conflict" }
+            s.view.pinned = if want { if now == 0 { 1 } else { now } } else { 0 }
+            // Keep chronological recency intact when pinning or unpinning.
+            s.view.seq += 1
+            return "ok"
         }
         "take" => {
             if !take_returned(mut s.view, req) { return "conflict" }

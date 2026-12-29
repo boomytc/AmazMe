@@ -36,20 +36,21 @@ priv fn fork(mut db: bsqlite.Database, sid: str, parent: str, branch: str, at: u
 
 priv fn list(mut db: bsqlite.Database, req: agent.Request)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = db.query_params("""
-        SELECT state FROM sessions WHERE archived=? ORDER BY updated DESC,sid LIMIT ? OFFSET ?
-        """, [bsqlite.OwnedVal.bool(req.expected == "archived"),num(agent.PAGE + 1),num(req.offset)])?
-    let r = agent.Reply { status: "ok", more: rows.len() > agent.PAGE }
+    let attention = attention_count(mut db)?
+    let rows = if req.expected == "attention" {
+        db.query_params("""
+            SELECT s.state FROM session_index i JOIN sessions s ON s.sid=i.sid
+            WHERE i.archived=0 AND i.attention=1 ORDER BY i.pinned DESC,i.updated DESC,i.sid LIMIT ? OFFSET ?
+            """, [num(agent.PAGE + 1),num(req.offset)])?
+    } else {
+        db.query_params("""
+            SELECT state FROM sessions WHERE archived=? ORDER BY updated DESC,sid LIMIT ? OFFSET ?
+            """, [bsqlite.OwnedVal.bool(req.expected == "archived"),num(agent.PAGE + 1),num(req.offset)])?
+    }
+    let r = agent.Reply { status: "ok", more: rows.len() > agent.PAGE, attention }
+    if req.expected.is_empty() { r.pinned = pinned_sessions(mut db)? }
     for i in 0..std.num.min(agent.PAGE, rows.len()) {
-        let s = decode<agentcore.State>(cell(rows, i, 0)?)?
-        let v = s.view.clone()
-        v.pending = .None
-        v.question = .None
-        v.preview = ""
-        v.drafts.clear()
-        v.steps.clear()
-        v.steps_run = ""
-        r.sessions.push(move v)
+        r.sessions.push(summary(decode<agentcore.State>(cell(rows, i, 0)?)?))
     }
     move r
 }

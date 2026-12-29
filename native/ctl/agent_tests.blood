@@ -101,6 +101,10 @@ test "agent commands preserve explicit targets, ids and budgets" {
     assert parse_agent(["send", "s", "x", "--rounds", "129"]).is_none()
     assert parse_agent(["send", "s", "x", "--id", "first", "--id", "second"]).is_none()
     assert parse_agent(["list", "--archived", "--offset", "32"]) is .Some(r) && r.expected == "archived"
+    assert parse_agent(["list", "--attention", "--offset", "0"]) is .Some(a) && a.expected == "attention"
+    assert parse_agent(["list", "--archived", "--attention"]).is_none()
+    assert parse_agent(["pin", "s", "--id", "p1"]) is .Some(p) && p.op == "pin" && p.session == "s" && p.id == "p1" && writes(p.op)
+    assert parse_agent(["unpin", "s"]) is .Some(u) && u.op == "unpin" && u.session == "s" && writes(u.op)
     assert parse_agent(["show", "s", "--after", "9", "--offset", "32"]) is .Some(q) && q.after == 9
     assert parse_agent(["fork", "s", "draft", "--at", "7"]) is .Some(f) && f.at == 7
     assert parse_agent(["stop", "s"]).is_none()

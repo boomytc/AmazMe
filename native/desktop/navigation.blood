@@ -13,15 +13,14 @@ priv struct Reminder { session: str, run: str, phase: str }
 priv struct Navigation {
     collapsed: Vec<str> = []
     attention: bool = false
+    pending_count: u64 = 0
     reminder: Option<Reminder> = .None
     matches: Vec<agent.Session> = []
 }
 
 priv fn navigation(move item: Destination) -> Msg { .Navigate { item: move item } }
 
-priv fn needs_attention(c: agent.Session) -> bool {
-    !c.archived && (c.phase == "approval" || c.phase == "unknown" || c.phase == "question" || agent.is_paused(c))
-}
+priv fn needs_attention(c: agent.Session) -> bool { agent.needs_attention(c) }
 
 priv fn filtering(s: State) -> bool { s.navigation.attention || !s.conversation.query.is_empty() }
 
@@ -126,8 +125,12 @@ priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {
                 return
             }
             let id = for record in s.conversation.sessions {
-                if record.folder == folder { break record.id.clone() }
-            } else { "" }
+                if record.folder == folder && (s.conversation.archive || record.pinned == 0) { break record.id.clone() }
+            } else {
+                for record in s.conversation.pinned {
+                    if record.folder == folder { break record.id.clone() }
+                } else { "" }
+            }
             navigate(mut s, id, folder)
         }
         .Starter { text } => {
@@ -145,6 +148,11 @@ priv fn has_pending(items: [agent.Session]) -> bool {
     false
 }
 
+priv fn has_attention(s: State) -> bool {
+    s.navigation.pending_count > 0 || has_pending(s.conversation.sessions.view_of()) ||
+        has_pending(s.conversation.pinned.view_of())
+}
+
 priv fn project_title(folder: str, items: [agent.Session]) -> str {
     let name = project(folder)
     let suffix = "/$name"
@@ -158,6 +166,13 @@ priv fn project_title(folder: str, items: [agent.Session]) -> str {
         suffix = "/$hint$suffix"
         parent = std.path.parent(parent) ?? ""
     }
+}
+
+priv fn project_title_for(s: State, folder: str) -> str {
+    let combined = Vec.new<agent.Session>()
+    for c in s.conversation.pinned { combined.push(c.clone()) }
+    for c in s.conversation.sessions { combined.push(c.clone()) }
+    project_title(folder, combined.view_of())
 }
 
 priv fn nav_label(mut v: ui.View<Msg>, name: str, room: f32, font: ui.Font) -> str {
@@ -174,24 +189,40 @@ priv fn nav_space(width: f32) -> f32 {
     (if width < BREAKPOINT { width } else { SIDEBAR_WIDTH }) - 2.0 * NAV_PAD
 }
 
-priv fn chat_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
+priv fn chat_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session, show_project: bool = false) {
     let title = visible_name(if c.title.trim().is_empty() { project(c.folder) } else { c.title.trim() })
     let context = chat_phase(c)
     if !c.branch.is_empty() && c.branch != "main" { context.push("  ·  ${visible_name(c.branch)}") }
-    if filtering(s) { context.push("  ·  ${visible_name(project_title(c.folder, s.conversation.sessions.view_of()))}") }
+    if filtering(s) || show_project { context.push("  ·  ${visible_name(project_title_for(s, c.folder))}") }
     session_row(s, mut v, t, SidebarRow { id: c.id.clone(), folder: c.folder.clone(), title: move title,
         subtitle: move context, ink: chat_ink(c, t), pending: needs_attention(c), run: c.run.clone(),
         phase: c.phase.clone(), member: !c.parent.is_empty() })
 }
 
+priv fn pinned_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.col("pinned", ui.Box {}) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 28.0 },
+            pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0) }) { mut v =>
+            icons.icon(mut v, "type", .Bookmark, 14.0, t.muted)
+            line(mut v, "title", "固定", t.muted, 12.0, true)
+            v.describe_heading()
+        }
+        v.col("items", ui.Box { pad: ui.Insets { left: NAV_INDENT } }) { mut v =>
+            for c in s.conversation.pinned { chat_row(s, mut v, t, c, true) }
+        }
+    }
+}
+
 priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folder: str) {
     let active = folder == s.book.folder
     let expanded = !folded(s, folder)
-    let name = visible_name(project_title(folder, s.conversation.sessions.view_of()))
+    let name = visible_name(project_title_for(s, folder))
     let font = ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_SEMIBOLD }
     let room = nav_space(v.width()) - NAV_CONTROL - 2.0 * bloodlineui.SPACE_SM - 16.0 - 6.0
     let group = nav_label(mut v, name, room - 2.0, font)
-    let waiting = for c in s.conversation.sessions { if c.folder == folder && needs_attention(c) { break true } } else { false }
+    let waiting = for c in s.conversation.sessions {
+        if (s.conversation.archive || c.pinned == 0) && c.folder == folder && needs_attention(c) { break true }
+    } else { false }
     let current = active && !expanded
     v.col("project:$folder", ui.Box {}) { mut v =>
         v.row("header", ui.Box { align: .Center, h: .Fixed { pt: 34.0 } }) { mut v =>
@@ -223,7 +254,9 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
         }
         if expanded {
             v.col("items", ui.Box { pad: ui.Insets { left: NAV_INDENT } }) { mut v =>
-                for c in s.conversation.sessions { if c.folder == folder { chat_row(s, mut v, t, c) } }
+                for c in s.conversation.sessions {
+                    if (s.conversation.archive || c.pinned == 0) && c.folder == folder { chat_row(s, mut v, t, c) }
+                }
             }
         }
     }
@@ -234,8 +267,12 @@ priv fn project_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         for c in s.conversation.sessions { chat_row(s, mut v, t, c) }
         return
     }
+    if !s.conversation.archive && !s.conversation.pinned.is_empty() {
+        pinned_group(s, mut v, t)
+    }
     let seen: Vec<str> = []
     for c in s.conversation.sessions {
+        if !s.conversation.archive && c.pinned != 0 { continue }
         let found = for key in seen { if key == c.folder { break true } } else { false }
         if found { continue }
         seen.push(c.folder.clone())
