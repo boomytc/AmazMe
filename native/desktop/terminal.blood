@@ -28,9 +28,8 @@ priv fn terminal_action(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if c.archived || c.readonly { return }
     let target = terminal_target(c)
     let busy = s.inspector.opening_terminal || s.inspector.terminal.is_some()
-    bloodlineui.action(mut v, "terminal", if busy { "正在打开…" } else { "打开终端" }, t,
-        bloodlineui.Action { height: 30.0, disabled: busy || !can_open_terminal(s, target) },
-        browse(.Terminal { target: target.clone() }))
+    icon_button(mut v, "terminal", if busy { .Clock } else { .Terminal }, if busy { "正在打开…" } else { "打开终端" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: busy || !can_open_terminal(s, target) },
+        browse(.Terminal { target: target.clone() }), "项目根目录 · 本机账户")
 }
 
 priv fn request_terminal(mut s: State, queries: std.sync.Channel<Query>) -> bool {

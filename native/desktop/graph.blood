@@ -50,28 +50,30 @@ priv fn task_editor(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("plan-head", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 32.0 } }) { mut v =>
         line(mut v, "title", "只读任务计划", t.text, 16.0, true)
         bloodlineui.text(mut v, "label", "并发", t, bloodlineui.Text { muted: true })
+        hint_for(mut v, "可同时工作的只读助手数量", t)
         for n in 1..5 {
             bloodlineui.action(mut v, "limit:$n", "$n", t, bloodlineui.Action {
                 selected: s.conversation.board.parallel == n, height: 30.0, disabled: locked }, chat(.Parallel { n }))
         }
     }
     v.scroll("plan-check", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-        body_text(mut v, "hint", "每行填写  编号 | 标题 | 前置编号 | 任务。多项依赖用英文逗号分开，可留空。", t)
+        bloodlineui.text(mut v, "notice", "各助手调用模型会产生费用，合并计入总用量。", t,
+            bloodlineui.Text { fill: true, size: bloodlineui.META_SIZE, ink: .Some(t.warning) })
         if s.note.doc.len() == 0 {
             bloodlineui.action(mut v, "sample", "填入项目分析示例", t,
                 bloodlineui.Action { height: 32.0, disabled: locked }, chat(.FillPlan))
-            body_text(mut v, "teach", "助手在同一项目中只读工作。所有前置任务通过后，后续助手才会收到对应报告。失败的支路会暂停，独立支路可以继续。", t)
+            hint_for(mut v, "填入示例，不启动任务。多个前置编号用英文逗号分隔，可留空。", t)
         } else if plan_request(s) is .Some(request) {
             let count = request.tasks.len()
             body_text(mut v, "estimate", "$count 项任务   ·   总预算 ${request.budget} tokens   ·   每项最多 ${request.rounds} 轮", t)
             for item in request.tasks {
                 let links = if item.depends.is_empty() { "可直接开始" } else { "依赖 ${std.text.join(item.depends, "、")}" }
-                line(mut v, "task:${item.key}", "${item.key}   ·   ${item.title}    ←    $links", t.text, 14.0, true)
+                line(mut v, "task:${item.key}", "${item.key}   ·   ${item.title}   ·   $links", t.text, 14.0, true)
             }
         } else {
-            body_text(mut v, "invalid", "计划尚未就绪。请检查四列格式、预算和依赖，编号不可重复，任务之间不能互相依赖。最多 12 项。", t)
+            body_text(mut v, "invalid", "请检查四列格式、预算和依赖关系，最多 12 项。", t)
+            hint_for(mut v, "编号 | 标题 | 前置编号 | 任务。编号不能重复，前置项用英文逗号分隔，不能循环依赖。", t)
         }
-        body_text(mut v, "notice", "⌘ 回车开始。每位助手将调用模型并计入总用量。", t)
     }
 }
 
@@ -96,19 +98,20 @@ priv fn task_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.
             dot(mut v, ink)
             line(mut v, "title", "${n.key}   ·   ${n.title}", t.text, 14.0, true)
             bloodlineui.text(mut v, "phase", task_state(n), t, bloodlineui.Text { ink: .Some(ink), size: 13.0 })
-            bloodlineui.action(mut v, "details", if open { "收起" } else { "详情" }, t,
-                bloodlineui.Action { height: 28.0 }, chat(.TaskInfo { key: n.key.clone() }))
+            icon_button(mut v, "details", if open { .ChevronUp } else { .ChevronDown }, if open { "收起" } else { "详情" }, t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0 }, chat(.TaskInfo { key: n.key.clone() }))
         }
         let tokens = if n.usage_known { "已用 ${n.used} / ${n.budget}" } else { "用量未确认" }
         let dependencies = if linked { "依赖 ${std.text.join(n.depends, "、")}" } else { "独立任务" }
-        line(mut v, "meta", "$dependencies    ·    $tokens", t.muted, 13.0, false)
+        let meta = if open && linked { tokens.clone() } else { "$dependencies    ·    $tokens" }
+        line(mut v, "meta", meta, t.muted, 13.0, false)
         if open {
             body_text(mut v, "task", n.task, t)
             if linked { body_text(mut v, "depends", dependencies, t) }
             if !n.detail.is_empty() { body_text(mut v, "note", n.detail, t) }
             v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 if !n.session.is_empty() {
-                    bloodlineui.action(mut v, "open", "打开子会话", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) },
+                    icon_button(mut v, "open", .Forward, "打开子会话", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) },
                         Msg.Visit { session: n.session.clone(), folder: c.folder.clone() })
                 }
                 if c.run == g.run && c.phase == "waiting" && active {
@@ -123,23 +126,35 @@ priv fn task_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.
 priv fn graph_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     panel_title(mut v, t, "任务图")
     let disabled = blocked(s) || c.archived || c.readonly || agent.active(c) || c.phase == "unknown"
-    v.row("actions", ui.Box { h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center }) { mut v =>
-        let caption = if c.plan.is_empty() { "尚无计划" } else { "最近计划   ·   ${c.plan}" }
-        line(mut v, "name", caption, t.muted, 13.0, false)
-        if c.run == c.plan && c.phase == "waiting" && !c.plan.is_empty() {
+    let empty = c.plan.is_empty()
+    let actions = if empty {
+        v.open_col("actions", ui.Box { h: .Fill, gap: 12.0, justify: .Center, align: .Center })
+    } else {
+        v.open_row("actions", ui.Box { h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center })
+    }
+    if empty {
+        icons.icon(mut v, "empty", .Graph, 36.0, t.muted)
+        bloodlineui.text(mut v, "name", "尚无计划", t, bloodlineui.Text { muted: true })
+    } else {
+        line(mut v, "name", "最近计划   ·   ${c.plan}", t.muted, 13.0, false)
+        if c.run == c.plan && c.phase == "waiting" {
             bloodlineui.action(mut v, "stop", "停止计划", t, bloodlineui.Action { disabled: !s.online || blocked(s) }, command(c, "stop"))
         }
-        bloodlineui.action(mut v, "plan", "新建计划", t, bloodlineui.Action { height: 30.0, disabled },
-            chat(.Intent { name: "plan" }))
     }
+    bloodlineui.action(mut v, "plan", "新建计划", t, bloodlineui.Action {
+        height: if empty { 36.0 } else { 30.0 }, disabled, kind: if empty { .Primary } else { .Secondary } },
+        chat(.Intent { name: "plan" }))
+    hint_for(mut v, "拆分只读任务。前置任务通过后交接报告，依赖失败的任务暂停。", t)
+    v.end(move actions)
+    if empty { return }
     let board = s.conversation.board
     v.scroll("graph:${c.plan}", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
-        if c.plan.is_empty() { body_text(mut v, "help", "把任务拆给多名只读助手。可以并发查找证据，也能让后续成员根据先前的报告进行复核。", t) }
-        else if !board.error.is_empty() { body_text(mut v, "error", board.error, t) }
+        if !board.error.is_empty() { body_text(mut v, "error", board.error, t) }
         else if board.graph is .Some(g) && g.run == c.plan {
             let passed = 0u64
             for n in g.nodes { if n.phase == "done" { passed += 1 } }
-            body_text(mut v, "progress", "通过 $passed / ${g.nodes.len()}    ·    并发 ${g.parallel}    ·    已用 ${g.used}    ·    预留 ${g.reserved}    ·    预算 ${g.budget}", t)
+            let reserved = if g.reserved > 0 { "    ·    预留 ${token_number(g.reserved)}" } else { "" }
+            body_text(mut v, "progress", "通过 $passed / ${g.nodes.len()}    ·    并发 ${g.parallel}    ·    已用 ${token_number(g.used)} / ${token_number(g.budget)} tokens$reserved", t)
             for n in g.nodes { task_card(s, mut v, t, c, g, n) }
         } else { body_text(mut v, "loading", "正在获取计划…", t) }
     }

@@ -4,7 +4,7 @@ priv fn file_edit_button(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let .Some(target) = current_file(s) else { return }
     let saved = edit_draft(s.book, target)
     let label = if saved is .Some(d) && d.text != s.inspector.preview.raw { "继续编辑" } else { "编辑文件" }
-    bloodlineui.action(mut v, "edit", label, t, bloodlineui.Action { height: 30.0, disabled: !edit_allowed(s) },
+    icon_button(mut v, "edit", .Edit, label, t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !edit_allowed(s) },
         .EditFile { target: target.clone(), version: s.inspector.preview.version.clone() })
 }
 
@@ -94,7 +94,7 @@ priv fn file_page(s: State, b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.T
     v.col("file-edit", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { left: PAGE_PAD, right: PAGE_PAD, top: 36.0, bottom: 20.0 },
         style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
         v.row("header", ui.Box { align: .Center, gap: 12.0, h: .Fixed { pt: 38.0 } }) { mut v =>
-            bloodlineui.action(mut v, "back", "返回预览", t, bloodlineui.Action { height: 32.0, disabled: waiting || b.confirm },
+            icon_button(mut v, "back", .Back, "返回预览", t, bloodlineui.Action { kind: .Ghost, height: 32.0, disabled: waiting || b.confirm },
                 file_action(epoch, .Close))
             let columns = std.f32.max(16.0, (v.width() - 350.0) / 10.5).to_u64()
             line(mut v, "path", ui.tokens.fit(k.path, columns, .Middle), t.text, 15.0, true)
@@ -111,12 +111,13 @@ priv fn file_page(s: State, b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.T
                 bloodlineui.action(mut v, "forget", "确认放弃", t, bloodlineui.Action {}, file_action(epoch, .Confirm))
             } else {
                 let ending = if b.crlf { "CRLF" } else { "LF" }
-                let detail = if warning.is_empty() { "${bytes.len()} 字节  ·  $ending  ·  仅本机" } else { warning.clone() }
+                let detail = if warning.is_empty() { "${bytes.len()} 字节  ·  $ending " } else { warning.clone() }
                 line(mut v, "info", detail, if warning.is_empty() { t.muted } else { t.warning }, 13.0, false)
                 bloodlineui.action(mut v, "forget", "放弃修改", t, bloodlineui.Action { disabled: waiting || !changed, kind: .Ghost },
                     file_action(epoch, .Discard))
                 bloodlineui.action(mut v, "preview", "预览修改", t, bloodlineui.Action { kind: .Primary, disabled: !can_send },
                     file_action(epoch, .Propose))
+                hint_for(mut v, "⌘S  预览后仍需批准", t)
             }
         }
     }

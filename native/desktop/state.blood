@@ -39,6 +39,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    Hint { event: HintEvent }
     EditFile { target: FileTarget, version: str }
     FileAction { epoch: u64, action: FileAction }
     Complete { name: str, generation: u64 }
@@ -59,6 +60,7 @@ priv enum Msg {
 }
 
 priv struct State {
+    hint: HintState = HintState {}
     buffer: Option<FileBuffer> = .None
     children: Vec<u32> = []
     usage: UsagePanel = UsagePanel {}
@@ -340,6 +342,12 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
 }
 
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Hint { event } { update_hint(mut s.hint, event); return }
+    // The UI can deliver a delayed field focus immediately after a pointer
+    // move. Only the hint owner can dismiss a different control's hover.
+    if !(msg is .Tick | .Focus | .Blur | .Release |
+        .FileAction { action: .Focus, .. } | .FileAction { action: .Blur, .. } | .FileAction { action: .Release, .. } |
+        .Chat { cmd: .SearchFocus } | .Chat { cmd: .SearchBlur }) { s.hint = HintState {} }
     if s.buffer.is_some() {
         if msg is .FileAction { epoch, action } { file_command(mut s, epoch, action, mut cmds) }
         return
@@ -349,6 +357,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let rev = s.note.doc.rev()
     let planned = s.conversation.plan.is_some()
     match msg {
+        .Hint { .. } => {}
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
         .Usage { period } => load_usage(mut s, period)
         .EditFile { target, version } => open_buffer(mut s, target, version, mut cmds)

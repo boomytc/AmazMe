@@ -46,7 +46,7 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     bloodlineui.divider(mut v, "ledger-start", t, false)
     v.row("ledger-title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         line(mut v, "title", "本机实例用量", t.text, bloodlineui.BODY_SIZE, true)
-        bloodlineui.action(mut v, "refresh", "刷新用量", t, bloodlineui.Action { height: 30.0, kind: .Ghost, disabled: s.usage.pending || !s.online },
+        icon_button(mut v, "refresh", .Refresh, "刷新用量", t, bloodlineui.Action { height: 30.0, kind: .Ghost, disabled: s.usage.pending || !s.online },
             Msg.Usage { period: period.clone() })
     }
     v.row("periods", ui.Box { gap: 6.0, align: .Center }) { mut v =>
@@ -63,11 +63,13 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if s.usage.data is .Some(u) {
         let sum = token_number(u.input + u.output)
         line(mut v, "total", "$sum tokens", t.text, 18.0, true)
+        hint_for(mut v, "按请求开始时间统计本实例已知用量，含归档、子任务与复核", t)
         body_text(mut v, "io", "输入 ${token_number(u.input)}    输出 ${token_number(u.output)}    已核算 ${u.settled} 次", t)
         if u.unconfirmed > 0 || u.pending > 0 {
-            let note = "另有 ${u.pending} 次进行中，${u.unconfirmed} 次用量未确认，未计入合计。"
+            let pending = if u.pending > 0 { "   ·   进行中 ${u.pending} 次" } else { "" }
+            let unknown = if u.unconfirmed > 0 { "   ·   待确认 ${u.unconfirmed} 次" } else { "" }
+            let note = "未计入合计$pending$unknown"
             bloodlineui.text(mut v, "unconfirmed", note, t, bloodlineui.Text { fill: true, ink: .Some(t.warning) })
         }
-        body_text(mut v, "scope", "按模型请求开始时间汇总，包含归档、子任务和复核。仅统计本实例的已知用量。", t)
     }
 }

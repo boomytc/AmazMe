@@ -1,0 +1,182 @@
+namespace desktop
+
+priv struct HintExample {
+    hint: HintState = HintState {}
+    hits: u64 = 0
+    dark: bool = false
+    guidance: str = "⌘⇧F"
+}
+
+impl ui.App<Msg> for HintExample {
+    fn draw(s: HintExample, mut v: ui.View<Msg>) {
+        let t = bloodlineui.theme(s.dark)
+        v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
+            hint_overlay(s.hint, mut v, t)
+            v.col("content", ui.Box { h: .Fill }) { mut v =>
+                icon_button(mut v, "find", .Search, "搜索", t, bloodlineui.Action { kind: .Ghost }, .Theme, "⌘F")
+                v.on_key(.Char { ch: 'k' }, ui.Mods {}, .Sidebar)
+                icon_button(mut v, "stop", .Stop, "停止", t, bloodlineui.Action { kind: .Danger }, .Sidebar)
+                icon_button(mut v, "off", .Stop, "不能停止", t, bloodlineui.Action { disabled: true }, .Sidebar, "没有正在运行的任务")
+                v.scroll("scroll", ui.Box { h: .Fill }) { mut v =>
+                    icon_button(mut v, "inside", .Search, "跳转", t, bloodlineui.Action { selected: true, height: 32.0 }, .Theme)
+                    v.spacer("pad", .Fill, .Fixed { pt: 380.0 })
+                    icon_button(mut v, "bottom", .Stop, "末尾", t, bloodlineui.Action {}, .Theme)
+                }
+                v.row("row", ui.Box { h: .Hug }) { mut v =>
+                    bloodlineui.action(mut v, "plain", "返回", t, bloodlineui.Action {}, .Theme)
+                    hint_for(mut v, "回到会话", t)
+                    v.spacer("gap", .Fill, .Fill)
+                    icon_button(mut v, "right", .Search, "搜索会话", t, bloodlineui.Action { kind: .Primary }, .Theme, s.guidance)
+                }
+            }
+        }
+    }
+    fn on(mut s: HintExample, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        if msg is .Hint { event } { update_hint(mut s.hint, event); return }
+        s.hint = HintState {}
+        if msg is .Sidebar { s.hits += 10 }
+        if msg is .Theme { s.hits += 1; s.dark = !s.dark }
+    }
+}
+
+priv fn tip_id() -> ui.Id { ui.key("root").child("hint-layer").child("anchor").child("bubble") }
+
+test "icon buttons retain alignment, accessible labels and click-through tips" {
+    let scene = ui.Scene.open<Msg>(256, 320.0, 320.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let s = HintExample {}
+    let root = ui.key("root").child("content")
+    let find = root.child("find")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let first = box(scene, find)
+    let glyph = box(scene, find.child("glyph"))
+    assert first.h == 36.0 && first.w == first.h
+    assert aligned(first.x + first.w / 2.0, glyph.x + glyph.w / 2.0)
+    assert aligned(first.y + first.h / 2.0, glyph.y + glyph.h / 2.0)
+    let .Some(node) = scene.a11y.node(find) else { assert false; return }
+    assert node.role == .Button && node.value_len == 0u32
+    let start = node.label_at.to_u64()
+    assert scene.a11y.curr.name_bytes()[start..start + node.label_len.to_u64()] == std.bytes.of_str("搜索")
+    scene.input(mut s, .Move { x: 15.0, y: 15.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.hint.text == "搜索  ⌘F" && s.hint.anchor == first
+    let tip = box(scene, tip_id())
+    assert tip.x >= 6.0 && tip.y >= first.y + first.h && tip.w > 50.0 && tip.h > 20.0
+    assert box(scene, find) == first
+    scene.input(mut s, .Down { x: 21.0, y: tip.y + 6.0 })
+    scene.input(mut s, .Up { x: 21.0, y: tip.y + 6.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.hits == 10 && scene.rect_of(tip_id()).is_none()
+}
+
+test "icon buttons disabled hover leaves the action inert" {
+    let scene = ui.Scene.open<Msg>(256, 320.0, 320.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let s = HintExample {}
+    let off = ui.key("root").child("content").child("off")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let area = box(scene, off)
+    scene.input(mut s, .Move { x: 14.0, y: area.y + 10.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.hovered() == off
+    assert s.hint.text == "不能停止  没有正在运行的任务" && scene.rect_of(tip_id()).is_some()
+    scene.input(mut s, .Down { x: 14.0, y: area.y + 10.0 })
+    scene.input(mut s, .Up { x: 14.0, y: area.y + 10.0 })
+    scene.input(mut s, .Activate { id: off })
+    assert s.hits == 0
+    scene.input(mut s, .Key { key: .Enter })
+    scene.input(mut s, .Key { key: .Space })
+    assert s.hits == 0
+    assert scene.a11y.node(off.child("disabled")) is .Some(node) && node.role == .Button && node.flags & ui.DISABLED != 0u8
+    assert scene.a11y.node(off) is .Some(node) && node.role == .Group
+}
+
+test "icon buttons focus and shortcut routing" {
+    let scene = ui.Scene.open<Msg>(256, 320.0, 320.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let s = HintExample {}
+    let find = ui.key("root").child("content").child("find")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Tab })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.focused() == find && scene.focus_visible()
+    assert s.hint.keyboard && s.hint.text == "搜索  ⌘F" && scene.rect_of(tip_id()).is_some()
+    scene.input(mut s, .Key { key: .Char { ch: 'k' } })
+    assert s.hits == 10
+    scene.input(mut s, .Key { key: .Enter })
+    assert s.hits == 11
+    let root = ui.key("root").child("content")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    for id in [root.child("stop"), root.child("off"), root.child("scroll").child("inside")] {
+        scene.input(mut s, .Key { key: .Tab })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.focused() == id
+        assert s.hint.keyboard && hint_present(s.hint, scene)
+    }
+    let .Some(selected) = scene.a11y.node(scene.focused()) else { assert false; return }
+    assert selected.flags & ui.SELECTED != 0u8
+}
+
+test "icon buttons scroll and edge placement" {
+    for width in [260.0f32, 600.0f32, 1120.0f32] {
+        let scene = ui.Scene.open<Msg>(256, width, 320.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let s = HintExample { dark: width == 600.0 }
+        let content = ui.key("root").child("content")
+        let right = content.child("row").child("right")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let lower = box(scene, right)
+        scene.input(mut s, .Move { x: lower.x + 5.0, y: lower.y + 5.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let tip = box(scene, tip_id())
+        assert tip.x + tip.w <= width - 6.0 && tip.y + tip.h <= lower.y - 6.0
+        scene.input(mut s, .Move { x: 9.0, y: lower.y + 5.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.hint.text == "回到会话"
+        scene.input(mut s, .Move { x: 190.0, y: 96.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(tip_id()).is_none()
+        let scroll = content.child("scroll")
+        let trigger = box(scene, scroll.child("inside"))
+        scene.input(mut s, .Move { x: 10.0, y: trigger.y + 10.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let top = box(scene, tip_id())
+        assert top.y < box(scene, scroll).y && s.hint.text == "跳转"
+        assert hint_present(s.hint, scene)
+        scene.input(mut s, .Wheel { x: 10.0, y: trigger.y + 10.0, dy: 280.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.scroll_of(scroll) > 0.0 && !hint_present(s.hint, scene)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.hovered() != scroll.child("inside")
+        assert scene.rect_of(tip_id()).is_none()
+    }
+}
+
+test "icon buttons wrap guidance, discard an obsolete anchor and clear on theme change" {
+    let scene = ui.Scene.open<Msg>(256, 260.0, 320.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let s = HintExample { guidance: "在所有项目和已归档的对话内查找原始消息正文，按日期排序。" }
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let owner = ui.key("root").child("content").child("row").child("right")
+    let area = box(scene, owner)
+    scene.input(mut s, .Move { x: area.x + 6.0, y: area.y + 6.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert hint_present(s.hint, scene)
+    let tip = box(scene, tip_id())
+    assert tip.h >= 44.0 && tip.y + tip.h <= area.y - 6.0 && tip.x >= 6.0 && tip.x + tip.w <= 254.0
+    scene.input(mut s, .Resize { width: 340.0, height: 320.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !hint_present(s.hint, scene) && scene.rect_of(tip_id()).is_none()
+    let next = box(scene, owner)
+    scene.input(mut s, .Move { x: next.x + 6.0, y: next.y + 6.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Down { x: next.x + 6.0, y: next.y + 6.0 })
+    scene.input(mut s, .Up { x: next.x + 6.0, y: next.y + 6.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.hits == 1 && s.dark && scene.rect_of(tip_id()).is_none()
+}

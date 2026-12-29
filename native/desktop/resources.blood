@@ -108,14 +108,14 @@ priv fn resource_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, item:
         v.row("preview", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0), align: .Center, style }) { mut v =>
             v.col("meta", ui.Box { gap: 5.0 }) { mut v =>
                 line(mut v, "name", item.path, t.text, 14.0, true)
-                line(mut v, "hint", if item.text.is_empty() { "查看说明" } else { short(item.text, 256) }, t.muted, 13.0, false)
+                line(mut v, "hint", if item.text.is_empty() { "" } else { short(item.text, 256) }, t.muted, 13.0, false)
             }
             bloodlineui.text(mut v, "scope", scope, t, bloodlineui.Text { size: 13.0, ink: .Some(if skill { t.accent } else { t.muted }) })
         }
         v.on_click(browse(.Resource { name: item.path.clone() }))
         v.describe(ui.SELECTABLE, "查看 $scope   ${item.path}")
         if can_reference(s) {
-            bloodlineui.action(mut v, "insert", "插入", t, bloodlineui.Action { height: 30.0 }, browse(.UseResource { name: item.path.clone() }))
+            icon_button(mut v, "insert", .Plus, "插入", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.UseResource { name: item.path.clone() }))
         }
     }
 }
@@ -134,12 +134,12 @@ priv fn resource_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 _ => .Pass
             }
         }
-        bloodlineui.action(mut v, "clear", "清空", t, bloodlineui.Action { height: 30.0, disabled: catalog.query.is_empty() },
+        icon_button(mut v, "clear", .Close, "清空", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: catalog.query.is_empty() },
             browse(.ResourceFilter { query: "" }))
     }
     v.row("catalog-count", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
-        let hint = if catalog.more { "仅显示部分结果。" } else { "点击名称可预览。发送时才展开指令。" }
-        line(mut v, "hint", "${catalog.filtered.len()} 项   ·   $hint", t.muted, 13.0, false)
+        let hint = if catalog.more { " · 部分结果" } else { "" }
+        line(mut v, "hint", "${catalog.filtered.len()} 项$hint", t.muted, 13.0, false)
     }
     if s.inspector.pending.is_some() || !s.inspector.failure.is_empty() || catalog.filtered.is_empty() {
         inspection_note(s, mut v, t, if catalog.query.is_empty() { "这个项目没有可用的技能或模板。" } else { "未找到匹配项。" })
@@ -159,10 +159,10 @@ priv fn resource_preview(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let feed = catalog.feed
     let ready = s.inspector.pending.is_none() && s.inspector.failure.is_empty()
     v.row("resource-title", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
-        bloodlineui.action(mut v, "back", "返回列表", t, bloodlineui.Action { height: 30.0 }, browse(.Back))
+        icon_button(mut v, "back", .Back, "返回列表", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Back))
         line(mut v, "name", catalog.selected, t.text, 14.0, true)
         if ready && !catalog.doc.source.is_empty() {
-            bloodlineui.action(mut v, "copy", "复制原文", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, Msg.Copy { value: catalog.doc.source.clone() })
+            icon_button(mut v, "copy", .Copy, "复制原文", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, Msg.Copy { value: catalog.doc.source.clone() })
         }
     }
     if !ready || feed.rows.is_empty() { inspection_note(s, mut v, t, "没有可预览的内容。") }
@@ -186,10 +186,10 @@ priv fn resource_preview(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         v.key(.PageDown, ui.Mods {}, browse(.ResourceOffset { offset: std.f32.min(limit, offset + room - 24.0) }))
     }
     v.row("resource-use", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
-        line(mut v, "hint", "只在草稿开头插入指令，发送时才展开。", t.muted, 13.0, false)
+        v.spacer("hint", .Fill, .Hug)
         if can_reference(s) {
-            bloodlineui.action(mut v, "insert", "插入草稿", t, bloodlineui.Action { kind: .Primary, height: 30.0, disabled: !ready },
-                browse(.UseResource { name: catalog.selected.clone() }))
+            icon_button(mut v, "insert", .Plus, "插入草稿", t, bloodlineui.Action { kind: .Primary, height: 30.0, disabled: !ready },
+                browse(.UseResource { name: catalog.selected.clone() }), "发送时展开")
         }
     }
 }

@@ -1,0 +1,93 @@
+namespace desktop
+
+priv fn hover_control(mut scene: ui.Scene<Msg>, mut s: State, id: ui.Id) {
+    let r = box(scene, id)
+    scene.input(mut s, .Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 })
+}
+
+test "workspace glyphs share centers and hits across both themes at and around the sidebar breakpoint" {
+    for width in [600.0f32, 823.0f32, 824.0f32, 1120.0f32] {
+        let s = seeded_chat(agent.Session { id: "demo", folder: "/demo" })
+        s.book.dark = width == 600.0 || width == 824.0
+        let shell = ui.FakeShell {}
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+        let body = ui.key("root").child("body")
+        let header = body.child("header")
+        let open = header.child("files")
+        let original = box(scene, open)
+        let commands = body.child("composer").child("commands")
+        let send = box(scene, commands.child("start"))
+        let skills = box(scene, commands.child("skills"))
+        assert aligned(send.y, skills.y) && aligned(send.h, skills.h)
+        assert send.x + send.w <= width - body_padding(width) && send.y + send.h < 520.0
+        if width >= BREAKPOINT {
+            let nav = ui.key("root").child("nav")
+            hover_control(mut scene, mut s, nav.child("pick"))
+            let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+            assert hint_present(s.hint, scene) && s.hint.text.contains("⌘O")
+            let row = nav.child("manage")
+            let pending = box(scene, row.child("pending"))
+            let prefs = box(scene, row.child("prefs"))
+            assert aligned(pending.y, prefs.y) && prefs.x + prefs.w <= SIDEBAR_WIDTH
+        }
+        hover_control(mut scene, mut s, open)
+        let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+        assert s.hint.text == "工作区" && scene.rect_of(tip_id()).is_some()
+        assert original == box(scene, open) && original.w == original.h
+        assert box(scene, commands.child("start")) == send
+        click(mut scene, mut s, open)
+        let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+        let tabs = body.child("file-tabs")
+        let left = box(scene, tabs.child("list"))
+        let x = left.x
+        for tab in ["list", "find", "grep", "git_status", "changes", "artifacts", "resources"] {
+            let id = tabs.child(tab)
+            let r = box(scene, id)
+            let glyph = box(scene, id.child("glyph"))
+            assert aligned(r.x, x) && aligned(r.y, left.y) && r.h == 32.0 && r.w == r.h
+            assert aligned(r.x + r.w / 2.0, glyph.x + glyph.w / 2.0)
+            assert aligned(r.y + r.h / 2.0, glyph.y + glyph.h / 2.0)
+            x += r.w + 4.0
+        }
+        assert x < width && scene.rect_of(tip_id()).is_none()
+        hover_control(mut scene, mut s, tabs.child("grep"))
+        let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+        assert s.hint.text.contains("⌘⇧F")
+        click(mut scene, mut s, tabs.child("grep"))
+        assert s.inspector.tab == "grep" && s.conversation.plan.is_none()
+    }
+}
+
+test "tooltips do not authorize or cancel credential reads or escape the file editor" {
+    let s = chat_demo()
+    let _ = start_setup(mut s)
+    let ticket = s.setup.ticket
+    let before = std.json.encode(s.book)
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    hover_control(mut scene, mut s, ui.key("root").child("body").child("header").child("switch"))
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    assert s.hint.text == "本地检查" && s.setup.ticket == ticket && s.setup.stage is .Confirm
+    act(mut s, .Tick)
+    assert !claim_key_read(mut s) && std.json.encode(s.book) == before
+    let file = read_buffer("保留草稿")
+    scene.invalidate()
+    let _ = scene.step_outline(file, mut shell, ui.OutlineText {})
+    click(mut scene, mut file, ui.key("root").child("body").child("file-meta").child("edit"))
+    let _ = scene.step_outline(file, mut shell, ui.OutlineText {})
+    let back = ui.key("root").child("file-edit").child("header").child("back")
+    hover_control(mut scene, mut file, back)
+    assert scene.hovered() == back
+    assert file.hint.text == "返回预览"
+    let _ = scene.step_outline(file, mut shell, ui.OutlineText {})
+    assert file.buffer.is_some() && file.hint.text == "返回预览"
+    assert hint_present(file.hint, scene) && scene.rect_of(tip_id()).is_some()
+    assert file.conversation.plan.is_none() && file.note.doc.text() == "待会发出的消息"
+    assert visible_name("a\n") != visible_name("a\\n")
+}

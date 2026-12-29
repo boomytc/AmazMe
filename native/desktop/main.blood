@@ -152,6 +152,7 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
     let shown = false
     let previous_cursor = ui.ImeCursor.inactive()
     while runner.next(mut s, shell, draw, update) {
+        refresh_hint(mut s.hint, mut runner)
         shown = true
         reap_children(mut s.children)
         file_clipboard(mut s, mut runner)

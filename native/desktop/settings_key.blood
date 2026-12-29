@@ -88,29 +88,33 @@ priv fn credentials(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let confirming = s.setup.stage is .Confirm
     let saving = s.setup.stage is .Requested | .Saving
     let copy = match s.setup.stage {
-        .Confirm => "确认时将读取此刻的剪贴板，并替换钥匙串中的原密钥。"
-        .Requested | .Saving => "正在写入 macOS 钥匙串并核对保存结果…"
-        .Saved => "已保存到钥匙串，尚未验证模型连接。请自行清理剪贴板。"
-        .Invalid => "未保存。请仅复制一行有效的 DeepSeek API Key。"
-        .Failed => "无法确认保存结果。请检查钥匙串访问权限后重试。"
-        .Idle => "复制 DeepSeek API Key，确认后存入 macOS 钥匙串。"
+        .Confirm => "确认后将剪贴板中的密钥存入钥匙串，覆盖已有密钥。"
+        .Requested | .Saving => "正在写入并核对钥匙串…"
+        .Saved => "密钥已保存，连接未验证。请清理剪贴板。"
+        .Invalid => "未保存。请复制单行 DeepSeek API Key。"
+        .Failed => "保存未确认，请检查钥匙串权限。"
+        .Idle => ""
     }
     let ink = if confirming || s.setup.stage is .Invalid | .Failed { t.warning }
         else if s.setup.stage is .Saved { t.success } else { t.text }
-    bloodlineui.text(mut v, "key-status", copy, t, bloodlineui.Text { fill: true, ink: .Some(ink) })
-    v.describe_live_polite()
+    if !copy.is_empty() {
+        bloodlineui.text(mut v, "key-status", copy, t, bloodlineui.Text { fill: true, ink: .Some(ink) })
+        v.describe_live_polite()
+    }
     v.row("credential", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
         if confirming {
             bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action {}, Msg.Keychain { action: .Cancel { ticket } })
-            line(mut v, "hint", "不显示密钥，也不改动剪贴板。", t.muted, bloodlineui.META_SIZE, false)
+            v.spacer("hint", .Fill, .Fixed { pt: 1.0 })
             bloodlineui.action(mut v, "confirm", "确认保存", t, bloodlineui.Action { kind: .Primary },
                 Msg.Keychain { action: .Commit { ticket } })
             v.describe_click_label("读取当前剪贴板，保存并替换 DeepSeek 密钥")
             v.key(.Escape, ui.Mods {}, Msg.Keychain { action: .Cancel { ticket } })
         } else {
             let label = if saving { "正在保存…" } else if s.conversation.configured || s.setup.stage is .Saved { "从剪贴板更换…" } else { "从剪贴板设置…" }
+            icons.icon(mut v, "key", .Key, 16.0, t.muted)
+            bloodlineui.text(mut v, "hint", "DeepSeek API Key", t, bloodlineui.Text { muted: true })
             bloodlineui.action(mut v, "begin", label, t, bloodlineui.Action { disabled: saving }, Msg.Keychain { action: .Begin })
-            line(mut v, "hint", "只在确认时读取，不会改变剪贴板。", t.muted, bloodlineui.META_SIZE, false)
+            hint_for(mut v, "确认后读取剪贴板并保存至 macOS 钥匙串。不会显示密钥或改动剪贴板。", t)
         }
     }
 }

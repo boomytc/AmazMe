@@ -79,7 +79,7 @@ test "Markdown headings, lists, code and raw HTML become native inert blocks" {
     let parsed = document("# 变更\n\n- [x] **完成**\n\n\u{60}\u{60}\u{60}blood\nlet x = 1\n\u{60}\u{60}\u{60}\n\n<script>ignored()</script>")
     assert parsed.parts.len() == 4
     assert parsed.parts[0].heading && parsed.parts[0].body == "变更"
-    assert parsed.parts[1].body.starts_with("☑  完成")
+    assert parsed.parts[1].marker == "[x]" && parsed.parts[1].body.starts_with("[x]  完成")
     assert parsed.parts[2].code && parsed.parts[2].language == "blood"
     assert parsed.parts[2].body.starts_with("let x = 1")
     assert parsed.parts[3].code

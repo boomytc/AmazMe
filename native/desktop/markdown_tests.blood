@@ -20,7 +20,7 @@ test "ordered list numbers, nested levels and literal source belong to the same 
     assert doc.parts.len() == 6 && doc.lists.len() == 2
     assert doc.parts[1].marker == "9." && doc.parts[2].marker == "10." && doc.parts[4].marker == "11."
     assert doc.lists[0].depth == 0 && doc.lists[1].depth == 1
-    assert doc.parts[3].marker == "•" && doc.parts[5].marker.is_empty() && doc.parts[5].list_id == 0
+    assert doc.parts[3].marker == "-" && doc.parts[5].marker.is_empty() && doc.parts[5].list_id == 0
     let .Some(raw) = markdown_selection(doc, doc.token, 0, "list") else { assert false; return }
     assert raw.trim() == "9) **甲**\n1) 乙\n   - 子项\n1) 丙"
 }

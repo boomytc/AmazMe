@@ -49,8 +49,8 @@ def check(fixture, clients, window):
                 ui.act("type", "新任务")
                 until(lambda: ui.drafts() == ["新任务"], "initial task")
                 ui.act("press", "搜索")
-                ui.visible("查找正文   ⌘⌥F")
-                ui.act("press", "查找正文   ⌘⌥F")
+                ui.visible("查找正文")
+                ui.act("press", "查找正文")
                 ui.visible("关闭查找", "查找")
                 until(lambda: ui.info().get("focused", {}).get("description") ==
                       "查找消息正文，包括已归档的会话", "focused search input")

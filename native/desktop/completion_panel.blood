@@ -13,15 +13,16 @@ priv fn menu_count(s: State, height: f32) -> u64 {
 priv fn menu_size(s: State, height: f32) -> f32 { MENU_CHROME + menu_count(s, height).to_f32() * PICK_HEIGHT }
 
 priv fn completion_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let tip = if s.slash.start > 0 { "选中的技能会移到消息开头" } else { "↑ ↓  选择      Tab  确认      Esc  关闭" }
+    let tip = if s.slash.start > 0 { "技能会移到开头" } else { "" }
     v.spacer("help-inset", .Fixed { pt: bloodlineui.SPACE_XS }, .Hug)
     line(mut v, "help", tip, t.muted, bloodlineui.META_SIZE, false)
-    bloodlineui.action(mut v, "dismiss", "关闭", t, bloodlineui.Action { kind: .Ghost },
-        Msg.Complete { generation: s.slash.generation, name: "" })
+    icon_button(mut v, "dismiss", .Close, "关闭", t, bloodlineui.Action { kind: .Ghost },
+        Msg.Complete { generation: s.slash.generation, name: "" }, "Esc")
     if s.slash.index < s.slash.rows.len() {
         let row = s.slash.rows[s.slash.index]
         bloodlineui.action(mut v, "select", if row.kind == "命令" { "打开" } else { "填入" }, t,
             bloodlineui.Action { kind: .Primary }, Msg.Complete { generation: s.slash.generation, name: row.name.clone() })
+        hint_for(mut v, "方向键选择，Tab 确认", t)
     }
 }
 

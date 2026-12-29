@@ -89,7 +89,7 @@ priv fn open_buffer(mut s: State, target: FileTarget, version: str, mut cmds: ui
     s.buffer = .Some(FileBuffer { source: move source, field: move field, epoch: s.revision, crlf })
     s.notice = ""
     s.focus_on_open = false
-    cmds.focus(ui.key("file-edit").child("surface").child("document"))
+    cmds.focus(ui.key("root").child("file-edit").child("surface").child("document"))
 }
 
 priv fn file_bytes(e: FileBuffer) -> str {

@@ -36,7 +36,8 @@ priv fn handoff_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: age
     let warning = branch_warning(s, name)
     v.scroll("handoff", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
         section(mut v, "title", "交接到新分支", t)
-        body_text(mut v, "scope", "仅带入下方填写的交接说明。原分支 ${c.branch} 的完整历史和草稿会保留，项目文件保持原状。", t)
+        hint_for(mut v, "交接保留项目文件，不调用模型", t)
+        body_text(mut v, "scope", "新分支仅接收交接说明。历史和草稿保留在 ${c.branch}。", t)
         v.row("destination", ui.Box { gap: 12.0, align: .Center }) { mut v =>
             bloodlineui.text(mut v, "name", "分支名称", t, bloodlineui.Text { strong: true })
             v.field("branch", "新分支，例如 next-pass", name,
@@ -52,11 +53,10 @@ priv fn handoff_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: age
                 }
             }
         }
-        if !warning.is_empty() {
-            bloodlineui.text(mut v, "hint", warning, t, bloodlineui.Text { ink: .Some(if name.is_empty() { t.muted } else { t.warning }) })
+        if !name.is_empty() && !warning.is_empty() {
+            bloodlineui.text(mut v, "hint", warning, t, bloodlineui.Text { ink: .Some(t.warning) })
             v.describe_live_polite()
         }
-        body_text(mut v, "notice", "确认后只保存说明，不会发起模型请求。", t)
         if !c.context_note.is_empty() { body_text(mut v, "context", c.context_note, t) }
     }
 }

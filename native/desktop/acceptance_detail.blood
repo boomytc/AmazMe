@@ -28,7 +28,7 @@ priv fn evidence_link(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, title
             line(mut v, "title", title, t.text, bloodlineui.BODY_SIZE, true)
             line(mut v, "caption", caption, t.muted, bloodlineui.META_SIZE, false)
         }
-        bloodlineui.text(mut v, "open", "›", t, bloodlineui.Text { ink: .Some(t.accent), size: 17.0 })
+        icons.icon(mut v, "open", .ChevronRight, 16.0, t.accent)
     }
     v.on_click(evidence(.Show { page: target, ticket }))
     v.describe(ui.SELECTABLE, "$title，$caption")
@@ -54,7 +54,7 @@ priv fn review_checks(a: Acceptance, r: agent.Review, mut v: ui.View<Msg>, t: bl
             body_text(mut v, "detail", r.detail, t)
         }
         section(mut v, "reviewer", "复核意见   ·   ${reviewer_opinion(r.decision)}", t)
-        if !r.reason.is_empty() { body_text(mut v, "reason", r.reason, t) }
+        if !r.reason.is_empty() && r.reason != r.detail { body_text(mut v, "reason", r.reason, t) }
         bloodlineui.divider(mut v, "line", t, false)
         if r.checks.is_empty() { body_text(mut v, "empty", "此轮没有记录检查项。", t) }
         for i in 0..r.checks.len() {
@@ -136,8 +136,10 @@ priv fn review_file(s: State, r: agent.Review, index: u64, mut v: ui.View<Msg>, 
         v.describe_heading()
         let historical = status_at_review(file.status)
         bloodlineui.text(mut v, "then", historical, t, bloodlineui.Text { ink: .Some(if file.status == "current" { t.success } else { t.warning }) })
-        digest_text(mut v, t, "expected", "记录版本   ·   SHA-256", file.version)
-        digest_text(mut v, t, "observed", "验收时读到的版本", file.observed)
+        let same = !file.version.is_empty() && file.version == file.observed
+        let label = if same { "记录与验收版本   ·   SHA-256" } else { "记录版本   ·   SHA-256" }
+        digest_text(mut v, t, "expected", label, file.version)
+        if !same { digest_text(mut v, t, "observed", "验收时读到的版本", file.observed) }
         bloodlineui.divider(mut v, "line", t, false)
         if !a.error.is_empty() { body_text(mut v, "failure", a.error, t) }
         else if busy { body_text(mut v, "progress", "正在读取磁盘文件…", t) }
@@ -147,13 +149,14 @@ priv fn review_file(s: State, r: agent.Review, index: u64, mut v: ui.View<Msg>, 
                 let ink = if o.status == "current" { t.success } else { t.warning }
                 bloodlineui.text(mut v, "now", observation_status(o.status), t, bloodlineui.Text { strong: true, ink: .Some(ink) })
                 v.describe_live_polite()
-                digest_text(mut v, t, "actual", "本次读到的版本", o.version)
+                if o.version != file.version { digest_text(mut v, t, "actual", "本次读到的版本", o.version) }
             } else { body_text(mut v, "unchecked", "尚未手动核对磁盘。", t) }
         }
     }
     v.row("verify-file", ui.Box { gap: bloodlineui.SPACE_SM, align: .Center }) { mut v =>
-        line(mut v, "note", "只读核对，不更改原验收结论。", t.muted, bloodlineui.META_SIZE, false)
+        v.spacer("note", .Fill, .Fixed { pt: 1.0 })
         bloodlineui.action(mut v, "verify", if busy { "核对中…" } else { "核对磁盘" }, t,
             bloodlineui.Action { disabled: busy || !s.online || file.version.is_empty() }, evidence(.Verify { index, ticket: a.ticket }))
+        hint_for(mut v, "只读核对磁盘上的文件，不更改原验收结论", t)
     }
 }

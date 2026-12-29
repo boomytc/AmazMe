@@ -164,7 +164,7 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let loading = s.inspector.pending.is_some()
     let diff = p.op == "git_diff" || p.op == "preview"
     v.row("file-title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        bloodlineui.action(mut v, "back", "返回列表", t, bloodlineui.Action { height: 30.0 }, browse(.Back))
+        icon_button(mut v, "back", .Back, "返回列表", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Back))
         let title = if p.path.is_empty() { "未暂存的变更" } else { p.path.clone() }
         let columns = std.f32.max(12.0, (content_width(v.width()) - 285.0) / 8.0).to_u64()
         line(mut v, "label", ui.tokens.fit(title, columns, .Middle), t.text, 14.0, true)
@@ -173,12 +173,11 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.describe(ui.SELECTABLE, "复制路径  $title")
         }
         if p.op != "artifact" && !p.path.is_empty() && can_reference(s) && !loading && s.inspector.failure.is_empty() {
-            bloodlineui.action(mut v, "insert", if p.highlight > 0 { "引用行号" } else { "插入路径" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+            icon_button(mut v, "insert", .Link, if p.highlight > 0 { "引用行号" } else { "插入路径" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
                 browse(.Insert { path: p.path.clone(), line: p.highlight }))
         }
         attach_action(s, mut v, t)
-        bloodlineui.action(mut v, "copy", if diff { "复制差异" } else { "复制本页" }, t,
-            bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: p.raw.is_empty() || loading || !s.inspector.failure.is_empty() }, browse(.CopyContents))
+        icon_button(mut v, "copy", .Copy, if diff { "复制差异" } else { "复制本页" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: p.raw.is_empty() || loading || !s.inspector.failure.is_empty() }, browse(.CopyContents))
     }
     if loading || !s.inspector.failure.is_empty() || p.rows.is_empty() {
         let empty = if diff { "此范围没有未暂存的改动。" } else { "没有可显示的内容。" }
@@ -214,12 +213,12 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     bloodlineui.Action { height: 30.0, disabled: !transferable(c) || blocked(s) || loading || p.raw.is_empty() || !s.inspector.failure.is_empty() },
                     author_cmd(.Offer { session: c.id.clone(), origin: c.origin.clone(), path: p.path.clone() }))
             }
-            bloodlineui.action(mut v, "read", "查看文件", t, bloodlineui.Action { height: 30.0 }, browse(.Read { path: p.path.clone() }))
+            icon_button(mut v, "read", .FileText, "查看文件", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Read { path: p.path.clone() }))
         } else if !diff {
             file_edit_button(s, mut v, t)
-            bloodlineui.action(mut v, "prev", "上一页", t, bloodlineui.Action { height: 30.0, disabled: loading || p.first <= 1 },
+            icon_button(mut v, "prev", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: loading || p.first <= 1 },
                 browse(.Turn { forward: false }))
-            bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: loading || p.next <= p.first },
+            icon_button(mut v, "next", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: loading || p.next <= p.first },
                 browse(.Turn { forward: true }))
         }
     }
@@ -241,7 +240,7 @@ priv fn authoritative_diff(mut v: ui.View<Msg>, value: str, t: bloodlineui.Theme
     layout_preview(mut patch, v.width())
     v.row("diff-commands", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         line(mut v, "title", "变更预览", t.text, 14.0, true)
-        bloodlineui.action(mut v, "copy", "复制差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
+        icon_button(mut v, "copy", .Copy, "复制差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
             Msg.Copy { value: value.clone() })
     }
     v.col("diff", ui.Box { style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 6.0 }) }) { mut v =>

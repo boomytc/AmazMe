@@ -1,0 +1,167 @@
+namespace desktop
+
+priv struct HintState {
+    owner: ui.Id = ui.Id.none()
+    anchor: ui.Rect = ui.Rect.zero()
+    text: str = ""
+    keyboard: bool = false
+    viewport: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+}
+
+priv enum HintEvent {
+    Show { hint: HintState }
+    Hide { owner: ui.Id }
+}
+
+priv fn update_hint(mut s: HintState, event: HintEvent) {
+    match event {
+        .Show { hint } => s = hint.clone()
+        .Hide { owner } => if owner == s.owner { s = HintState {} }
+    }
+}
+
+// A wheel gesture can move a trigger without generating a Move or Leave. Compare
+// presented geometry, including the scroll offset, instead of consuming wheel events.
+priv fn hint_present(s: HintState, scene: ui.Scene<Msg>) -> bool {
+    if s.keyboard {
+        if scene.focused() != s.owner || !scene.focus_visible() { return false }
+    } else if scene.hovered() != s.owner { return false }
+    scene.rect_of(s.owner) == .Some(s.anchor)
+}
+
+priv fn refresh_hint(mut s: HintState, mut runner: ui.app.Runner<ui.app.Main, Msg>) {
+    if s.text.is_empty() { return }
+    let .Some(ix) = runner.find_slot(ui.app.MAIN) else { s = HintState {}; return }
+    let slot = runner.take_slot(ix)
+    if move slot is .Some(win) {
+        defer runner.restore_slot(ix, move win)
+        if !hint_present(s, win.session.scene) {
+            s = HintState {}
+            win.session.invalidate()
+        }
+    }
+}
+
+// Listen only for crossing and focus changes. Down, keys and wheel still belong to the control.
+priv fn hint_target(mut v: ui.View<Msg>, owner: ui.Id, label: str, extra: str) {
+    if label.is_empty() { return }
+    let viewport = v.vp()
+    v.on_input_masked(ui.InputMask.focus_change().with(.Move).with(.Leave).with(.Cancel)) { move ev =>
+        match ev.kind {
+            .Move | .Focus => {
+                let text = if extra.is_empty() { label.clone() } else { "${label}  ${extra}" }
+                .Send(.Hint { event: .Show { hint: HintState {
+                    owner, anchor: ev.rect, text, keyboard: ev.kind is .Focus, viewport
+                } } })
+            }
+            .Leave | .Blur | .Cancel => .Send(.Hint { event: .Hide { owner } })
+            _ => .Pass
+        }
+    }
+}
+
+// A populated container’s last emitted id belongs to its last leaf, so pass its key explicitly.
+priv fn hint_for(mut v: ui.View<Msg>, text: str, _t: bloodlineui.Theme, key: str = "") {
+    let owner = if key.is_empty() { v.last_id() } else { v.scope_id().child(key) }
+    hint_target(mut v, owner, text, "")
+}
+
+// First child of the full-window zero-gap root row. The zero-width column owns no layout
+// space. Its unclipped child paints in the overlay pass, outside any scroller or editor.
+priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.text.is_empty() || s.viewport.w != v.width() || s.viewport.h != v.height() { return }
+    if !s.keyboard && !v.hover_within(s.owner) { return }
+    let r = s.anchor
+    let w = s.viewport.w
+    let h = s.viewport.h
+    if r.w <= 0.0 || r.h <= 0.0 || r.x >= w || r.y >= h || r.x + r.w <= 0.0 || r.y + r.h <= 0.0 { return }
+    let font = ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+    let gap = 6.0f32
+    let room = std.f32.min(w - 2.0 * gap, 336.0)
+    if room < 38.0 { return }
+    let lines: Vec<str> = []
+    let width = v.measure_text(s.text, font).ceil() + 18.0
+    if width > room || s.text.contains("\n") {
+        let at = 0u64
+        let columns = std.f32.max(2.0, (room - 18.0) / reading_unit(s.text)).to_u64()
+        while at < s.text.len() && lines.len() < 4 {
+            lines.push(reading_line(s.text, columns, mut at))
+        }
+        if at < s.text.len() { lines[lines.len() - 1].push("…") }
+        width = room
+    } else { lines.push(s.text.clone()) }
+    let height = 8.0 + 18.0 * lines.len().to_f32()
+    if h < height + 2.0 * gap { return }
+    let x = std.f32.max(gap, std.f32.min(w - width - gap, r.x + (r.w - width) / 2.0))
+    let above = r.y - gap - height
+    let y = if above >= TITLE_INSET || r.y + r.h + height + 2.0 * gap > h { std.f32.max(gap, above) }
+        else { r.y + r.h + gap }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
+    v.col("hint-layer", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: layer }) { mut v =>
+        v.col("anchor", ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets { left: x, top: y }, style: layer }) { mut v =>
+            v.col("bubble", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: v.style(ui.Style {
+                overlay: true, blocks_input: false, transition: .Snap,
+                bg: .Some(bloodlineui.color(t.text)),
+                radius: 5.0, pad: ui.Insets.xy(8.0, 4.0),
+                shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.22
+            }) }) { mut v =>
+                let ink = v.style(ui.Style {
+                    overlay: true, blocks_input: false, transition: .Snap,
+                    color: .Some(bloodlineui.color(t.panel)), font, text_trim: .Cap, text_align: .Some(.Center)
+                })
+                for i in 0..lines.len() {
+                    v.text_box("description:$i", lines[i], .Fill, .Fixed { pt: 18.0 }, ink)
+                    v.decorative()
+                }
+            }
+        }
+    }
+}
+
+priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
+    t: bloodlineui.Theme, style: bloodlineui.Action, move action: Msg, hint: str = "") {
+    let owner = v.scope_id().child(key)
+    let filled = style.kind == .Primary || style.kind == .Danger
+    let quiet = style.kind == .Ghost && !style.selected
+    let base = if quiet { ui.Color.clear() }
+        else if style.disabled { bloodlineui.color(t.raised) }
+        else if style.kind == .Danger { bloodlineui.color(t.danger) }
+        else if filled { bloodlineui.color(t.accent) }
+        else if style.selected { bloodlineui.color(t.accent_soft) }
+        else { bloodlineui.color(t.raised) }
+    let ink = if style.disabled { t.muted }
+        else if style.kind == .Danger { if t.dark { t.page } else { 0xffffff } }
+        else if filled { t.on_accent }
+        else if style.selected { t.accent }
+        else { t.text }
+    let edge = if style.selected { bloodlineui.color(if style.disabled { t.muted } else if filled { ink } else { t.accent }) }
+        else { ui.Color.clear() }
+    let hover = if filled { base.mix_srgb(bloodlineui.color(t.text), 0.09) }
+        else if quiet { bloodlineui.color(t.raised) } else { base.mix_srgb(bloodlineui.color(t.accent), 0.06) }
+    let press = if filled { base.mix_srgb(bloodlineui.color(t.text), 0.18) }
+        else if style.selected { bloodlineui.color(t.accent_soft) } else { bloodlineui.color(t.border) }
+    let chrome = v.style(ui.Style {
+        bg: .Some(base), radius: bloodlineui.CONTROL_RADIUS, border: .Some(edge), border_w: 1.0,
+        hover_bg: .Some(if style.disabled { base } else { hover }),
+        pressed_bg: .Some(if style.disabled { base } else { press }),
+        pressed_border: .Some(if style.disabled { edge } else if filled { bloodlineui.color(ink) } else { bloodlineui.color(t.accent) }),
+        focus_for: if style.disabled { ui.Id.none() } else { owner }
+    })
+    let side = style.height
+    let size = std.f32.max(14.0, std.f32.min(24.0, (side / 2.0).round()))
+    let flags = if style.selected { ui.SELECTABLE | ui.SELECTED } else { 0u8 }
+    let button = ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, style: chrome }
+    // UI suppresses every input handler on a disabled button and its descendants.
+    // A nameless group carries the hint. Its only child owns the disabled AX button label.
+    let wrap: Option<ui.Group> = if style.disabled {
+        .Some(v.open_stack(key, ui.Box { w: button.w, h: button.h }))
+    } else { .None }
+    v.row(if style.disabled { "disabled" } else { key }, button) { mut v =>
+        icons.icon(mut v, "glyph", symbol, size, ink)
+    }
+    v.on_click(move action)
+    v.describe(flags | (if style.disabled { ui.DISABLED } else { 0u8 }), "")
+    v.describe_label(label)
+    match move wrap { .Some(g) => v.end(move g), .None => {} }
+    hint_target(mut v, owner, label, hint)
+}

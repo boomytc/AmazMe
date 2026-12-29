@@ -2,7 +2,7 @@ namespace desktop
 
 priv const CELL_GAP: f32 = 16.0
 priv const ROW_INSET: f32 = 12.0
-priv const DISCLOSURE: f32 = 10.0
+priv const DISCLOSURE: f32 = 14.0
 priv const BYTES: f32 = 88.0
 priv const DIGEST: f32 = 114.0
 priv const RESULT: f32 = 74.0
@@ -16,7 +16,7 @@ priv fn name_width(width: f32) -> f32 {
 priv fn path_label(mut v: ui.View<Msg>, path: str, strong: bool) -> str {
     let available = name_width(v.width())
     let font = ui.Font { size_pt: 14.0, face: if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
-    let single = std.text.replace(std.text.replace(std.text.replace(path, "\n", "↵"), "\r", "↵"), "\t", "⇥")
+    let single = visible_name(path)
     if v.measure_text(single, font) <= available { return single }
     let cells = std.f32.max(6.0, available / 7.8).to_u64()
     loop {
@@ -79,9 +79,7 @@ priv fn row(s: State, mut v: ui.View<Msg>, item: am.Entry, t: bloodlineui.Theme)
         pressed_bg: .Some(bloodlineui.color(t.raised)), radius: 6.0, focus_for: v.scope_id().child(id)
     })
     v.row(id, ui.Box { align: .Center, min_h: bloodlineui.ROW_HEIGHT, gap: CELL_GAP, pad: ui.Insets.xy(ROW_INSET, 0.0), style }) { mut v =>
-        v.text_box("expander", if opened { "⌄" } else { "›" }, .Fixed { pt: DISCLOSURE }, .Hug,
-            v.style(ui.Style { font: ui.Font { size_pt: 16.0 }, color: .Some(bloodlineui.color(t.muted)) }))
-        v.decorative()
+        icons.icon(mut v, "expander", if opened { .ChevronDown } else { .ChevronRight }, DISCLOSURE, t.muted)
         let name = path_label(mut v, item.path, opened)
         line(mut v, "name", name, if opened { t.accent } else { t.text }, 14.0, opened)
         if good { bloodlineui.number(mut v, "bytes", size_text(item.size), 13.0, t.muted, .Fixed { pt: BYTES }) }
@@ -101,10 +99,10 @@ priv fn row(s: State, mut v: ui.View<Msg>, item: am.Entry, t: bloodlineui.Theme)
                 bloodlineui.text(mut v, "hash", item.version, t, bloodlineui.Text { mono: true, fill: true, size: 12.0 })
             }
             v.row("actions", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-                bloodlineui.action(mut v, "copy-path", "复制相对路径", t, bloodlineui.Action { height: 30.0 },
+                icon_button(mut v, "copy-path", .Link, "复制相对路径", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
                     Msg.Copy { value: item.path.clone() })
                 if good {
-                    bloodlineui.action(mut v, "copy-version", "复制版本", t, bloodlineui.Action { height: 30.0 },
+                    icon_button(mut v, "copy-version", .Copy, "复制版本", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
                         Msg.Copy { value: item.version.clone() })
                     line(mut v, "length", "${item.size} 字节", t.muted, 13.0, false)
                 }
@@ -122,7 +120,7 @@ priv fn report(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, view: am.Ses
         bloodlineui.text(mut v, "phase", title, t, bloodlineui.Text { strong: true, ink: .Some(status_ink(view, t)) })
         v.describe_live_polite()
         line(mut v, "metric", "已核对 ${view.valid} 项   ·   例外 ${view.issues} 项", t.muted, 13.0, false)
-        bloodlineui.action_pair(mut v, "filter", ["仅看本页例外", "显示本页全部"], s.exceptions, t,
+        icon_button(mut v, "filter", .Filter, if s.exceptions { "显示本页全部" } else { "仅看本页例外" }, t,
             bloodlineui.Action { kind: .Ghost, selected: s.exceptions, height: 30.0, disabled: !s.exceptions && view.issues == 0 }, Msg.Filter)
     }
     if !view.note.is_empty() {

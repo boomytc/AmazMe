@@ -55,7 +55,7 @@ priv fn detach_action(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     for d in s.book.drafts {
         if d.key != key || d.parts.is_empty() { continue }
         let label = if d.parts.len() > 1 { "撤回末个片段（${d.parts.len()}）" } else { "撤回片段" }
-        bloodlineui.action(mut v, "detach", label, t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) },
+        icon_button(mut v, "detach", .Undo, label, t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) },
             Msg.Detach { key: key.clone(), generation: d.generation })
         v.describe_click_label("从草稿移除最近附上的文件快照")
         return
@@ -84,8 +84,8 @@ priv fn attach_action(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let .Some(f) = p.fragment else { return }
     let full = s.note.doc.len() + f.text.len() + 2 > PROMPT_BYTES
     let label = if full { "草稿过长" } else { "附至草稿" }
-    bloodlineui.action(mut v, "attach", label, t, bloodlineui.Action { height: 30.0, disabled: full },
-        browse(.Attach { key: draft_key(s.book), path: p.path.clone(), version: p.version.clone(), first: p.first, selected: p.highlight }))
+    icon_button(mut v, "attach", .Clip, label, t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: full },
+        browse(.Attach { key: draft_key(s.book), path: p.path.clone(), version: p.version.clone(), first: p.first, selected: p.highlight }), "第 ${f.first}–${f.last} 行快照")
     v.describe_click_label("将 ${p.path} 第 ${f.first} 到 ${f.last} 行快照附至草稿，不发送")
 }
 

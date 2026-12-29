@@ -73,7 +73,7 @@ priv fn file_command(mut s: State, epoch: u64, action: FileAction, mut cmds: ui.
         .Discard => if !composing(b.field) && !blocked(s) { b.confirm = true }
         .Keep => {
             b.confirm = false
-            cmds.focus(ui.key("file-edit").child("surface").child("document"))
+            cmds.focus(ui.key("root").child("file-edit").child("surface").child("document"))
         }
         .Confirm => if b.confirm && !blocked(s) {
             let target = b.source.target.clone()

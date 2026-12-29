@@ -62,11 +62,11 @@ priv fn author_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
     let disabled = !s.online || blocked(s) || s.conversation.stale || !transferable(c)
     v.scroll("authors:${c.id}", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
         if c.origin.is_empty() {
-            body_text(mut v, "help", "从干净的 Git 仓库创建独立工作树。每位作者在项目旁的独立目录工作，有自己的会话和审批。", t)
-            body_text(mut v, "effects", "创建前会展示目录和基准提交。新工作树不会自动启动模型、提交、合并或清理。", t)
+            body_text(mut v, "help", "需要干净的 Git 仓库。批准后在项目旁新建工作树和独立会话。", t)
             bloodlineui.action(mut v, "prepare", "预览新工作树", t,
                 bloodlineui.Action { height: 34.0, kind: .Primary, disabled: disabled || c.authors.len() >= 64 },
                 author_cmd(.Prepare { source: c.id.clone(), branch: c.branch.clone() }))
+            hint_for(mut v, "预览目录和基准提交。不会自动调用模型、提交、合并或清理目录。", t)
             if !c.authors.is_empty() {
                 bloodlineui.divider(mut v, "line", t, false)
                 section(mut v, "list", "独立作者   ·   ${c.authors.len()}", t)
@@ -74,10 +74,11 @@ priv fn author_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
                     v.row("author:$id", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 8.0),
                         style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 8.0 }) }) { mut v =>
                         v.col("identity", ui.Box { gap: 5.0 }) { mut v =>
-                            line(mut v, "name", author_name(s, id), t.text, 14.0, true)
-                            line(mut v, "id", id, t.muted, 13.0, false)
+                            let name = author_name(s, id)
+                            line(mut v, "name", name, t.text, 14.0, true)
+                            if name != id { line(mut v, "id", id, t.muted, 13.0, false) }
                         }
-                        bloodlineui.action(mut v, "open", "打开会话", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) },
+                        icon_button(mut v, "open", .Chat, "打开会话", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: blocked(s) },
                             Msg.Visit { session: id.clone(), folder: "" })
                         bloodlineui.action(mut v, "integrate", "整合文件", t, bloodlineui.Action { height: 30.0, disabled },
                             author_cmd(.Select { source: c.id.clone(), author: id.clone() }))
@@ -85,16 +86,16 @@ priv fn author_list(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
                 }
             }
         } else {
-            section(mut v, "author", "当前是独立作者会话", t)
+            section(mut v, "author", "独立作者", t)
             body_text(mut v, "path", c.folder, t)
             body_text(mut v, "base", "基准提交   ${c.base}", t)
             body_text(mut v, "source", "来源   ${author_name(s, c.origin)}", t)
-            body_text(mut v, "info", "在这个目录发送编码任务。完成后从 Git 变更中打开单个文件的差异，向来源会话提出整合申请。", t)
             v.row("links", ui.Box { gap: 8.0 }) { mut v =>
-                bloodlineui.action(mut v, "return", "打开来源会话", t, bloodlineui.Action { disabled: blocked(s) },
+                icon_button(mut v, "return", .Back, "打开来源会话", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) },
                     Msg.Visit { session: c.origin.clone(), folder: "" })
                 bloodlineui.action(mut v, "git", "查看 Git 变更", t, bloodlineui.Action { disabled: blocked(s) },
                     browse(.Open { tab: "git_status" }))
+                hint_for(mut v, "在文件差异页可向来源会话申请整合该文件", t)
             }
         }
     }
@@ -105,7 +106,7 @@ priv fn integration_form(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c:
         section(mut v, "title", "整合单个文件", t)
         body_text(mut v, "from", "作者   ${author_name(s, s.book.author)}", t)
         body_text(mut v, "to", "目标   ${c.folder}", t)
-        body_text(mut v, "scope", "输入作者工作树中的相对路径。只整合基准提交中已有的 UTF-8 文本文件。来源已有改动时会拒绝覆盖。", t)
-        body_text(mut v, "confirm", "⌘ 回车生成整合预览。核对差异并允许一次后才会写入。", t)
+        body_text(mut v, "scope", "仅支持基准提交中已有的 UTF-8 文本。目标已改动时拒绝覆盖。", t)
+        hint_for(mut v, "⌘ 回车生成整合预览，核对差异并允许一次后才写入", t)
     }
 }

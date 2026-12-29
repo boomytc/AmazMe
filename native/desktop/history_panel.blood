@@ -26,7 +26,7 @@ priv fn lookup_note(mut v: ui.View<Msg>, t: bloodlineui.Theme, value: str, retry
     v.col("lookup-note", ui.Box { align: .Center, justify: .Center, gap: bloodlineui.SPACE_MD, h: .Fill }) { mut v =>
         bloodlineui.text(mut v, "text", value, t, bloodlineui.Text { muted: true })
         v.describe_live_polite()
-        if retry { bloodlineui.action(mut v, "retry", "重试", t, bloodlineui.Action {}, lookup(.Retry)) }
+        if retry { icon_button(mut v, "retry", .Retry, "重试", t, bloodlineui.Action { kind: .Ghost }, lookup(.Retry)) }
     }
 }
 
@@ -46,7 +46,7 @@ priv fn lookup_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             }
         }
         let q = l.query.trim()
-        bloodlineui.action(mut v, "submit", "查找", t, bloodlineui.Action {
+        icon_button(mut v, "submit", .Search, "查找", t, bloodlineui.Action {
             kind: .Primary, disabled: q.is_empty() || q.len() > 256 || l.pending.is_some()
         }, lookup(.Submit))
     }
@@ -56,10 +56,8 @@ priv fn lookup_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 else { "第 ${l.previous.len() + 1} 页   ·   本页 ${l.matches.len()} 条" }
             line(mut v, "summary", summary, t.muted, bloodlineui.META_SIZE, false)
             v.describe_live_polite()
-            bloodlineui.action(mut v, "previous", "上一页", t,
-                bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: l.pending.is_some() || l.previous.is_empty() }, lookup(.Previous))
-            bloodlineui.action(mut v, "next", if l.matches.is_empty() && l.next > 0 { "继续查找" } else { "下一页" }, t,
-                bloodlineui.Action { height: 30.0, disabled: l.pending.is_some() || l.next == 0 }, lookup(.Next))
+            icon_button(mut v, "previous", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: l.pending.is_some() || l.previous.is_empty() }, lookup(.Previous))
+            icon_button(mut v, "next", .ChevronRight, if l.matches.is_empty() && l.next > 0 { "继续查找" } else { "下一页" }, t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: l.pending.is_some() || l.next == 0 }, lookup(.Next))
         }
     }
 }
@@ -85,18 +83,17 @@ priv fn lookup_original(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, h: 
     if count > 1 {
         v.row("source-pages", ui.Box { gap: bloodlineui.SPACE_XS, align: .Center }) { mut v =>
             line(mut v, "count", "原文第 ${page + 1} / $count 页", t.muted, bloodlineui.META_SIZE, false)
-            bloodlineui.action(mut v, "prev", "上一页", t, bloodlineui.Action { height: 30.0, disabled: page == 0 },
+            icon_button(mut v, "prev", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: page == 0 },
                 lookup(.Page { page: page.saturating_sub(1), ticket }))
-            bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: page + 1 >= count },
+            icon_button(mut v, "next", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: page + 1 >= count },
                 lookup(.Page { page: page + 1, ticket }))
         }
     }
     let note = quote_warning(s, citation(l, h))
     v.row("lookup-actions", ui.Box { gap: bloodlineui.SPACE_SM, align: .Center }) { mut v =>
-        line(mut v, "note", if note.is_empty() { "引用只追加到当前草稿，不发送。" } else { note.clone() }, t.muted, bloodlineui.META_SIZE, false)
-        bloodlineui.action(mut v, "copy", "复制原文", t, bloodlineui.Action {}, lookup(.Copy { ticket }))
-        bloodlineui.action(mut v, "quote", if count > 1 { "引用本页" } else { "引用到草稿" }, t,
-            bloodlineui.Action { disabled: !note.is_empty() }, lookup(.Quote { ticket, page }))
+        line(mut v, "note", note, t.muted, bloodlineui.META_SIZE, false)
+        icon_button(mut v, "copy", .Copy, "复制原文", t, bloodlineui.Action { kind: .Ghost }, lookup(.Copy { ticket }))
+        icon_button(mut v, "quote", .Quote, if count > 1 { "引用本页" } else { "引用到草稿" }, t, bloodlineui.Action { kind: .Ghost, disabled: !note.is_empty() }, lookup(.Quote { ticket, page }), "追加到草稿，不发送")
     }
 }
 
@@ -104,11 +101,11 @@ priv fn lookup_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let l = s.lookup
     v.row("lookup-head", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
         if l.source.is_some() {
-            bloodlineui.action(mut v, "back", "返回结果", t, bloodlineui.Action { height: 30.0 }, lookup(.Back))
+            icon_button(mut v, "back", .Back, "返回结果", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, lookup(.Back))
         }
         line(mut v, "title", if l.source.is_some() { "原文  ·  只读" } else { "查找正文" }, t.text, bloodlineui.SECTION_SIZE, true)
         v.describe_heading()
-        bloodlineui.action(mut v, "close", "关闭查找", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, lookup(.Close))
+        icon_button(mut v, "close", .Close, "关闭查找", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, lookup(.Close))
     }
     v.key(.Escape, ui.Mods {}, lookup(.Back))
     if l.source.is_none() { lookup_controls(s, mut v, t) }
@@ -121,9 +118,9 @@ priv fn lookup_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
     if l.source is .Some(hit) { lookup_original(s, mut v, t, hit); return }
     if l.matches.is_empty() {
+        if l.submitted.is_empty() && l.query.trim().len() <= 256 { v.spacer("blank", .Fill, .Fill); return }
         let title = if l.query.trim().len() > 256 { "搜索词最多 256 字节，请缩短后重试。" }
-            else if l.submitted.is_empty() { "查找所有会话中你和助手的消息。输入关键词，按回车查找。" }
-            else if l.next > 0 { "这批消息里没有匹配项。点击“继续查找”搜索更早的消息。" }
+            else if l.next > 0 { "此页无匹配项" }
             else if !l.previous.is_empty() { "没有更早的匹配消息。" } else { "未找到匹配消息。" }
         lookup_note(mut v, t, title, false)
         return

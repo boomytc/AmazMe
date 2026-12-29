@@ -4,7 +4,7 @@ priv fn panel_title(mut v: ui.View<Msg>, t: bloodlineui.Theme, title: str) {
     v.row("panel-title", ui.Box { gap: 10.0, align: .Center }) { mut v =>
         line(mut v, "label", title, t.text, 17.0, true)
         v.describe_heading()
-        bloodlineui.action(mut v, "close", "返回对话", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+        icon_button(mut v, "close", .Close, "返回对话", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
             chat(.Panel { name: "" }))
     }
 }
@@ -22,19 +22,19 @@ priv fn sample(mut v: ui.View<Msg>, key: str, body: str, t: bloodlineui.Theme) {
     v.col(key, ui.Box { gap: 6.0, pad: ui.Insets.all(12.0),
         style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.page)) }) }) { mut v =>
         bloodlineui.text(mut v, "body", body, t, bloodlineui.Text { fill: true, mono: true, size: 13.0 })
-        bloodlineui.action(mut v, "copy", "复制内容", t, bloodlineui.Action { height: 28.0 }, Msg.Copy { value: body.clone() })
+        icon_button(mut v, "copy", .Copy, "复制内容", t, bloodlineui.Action { height: 28.0 }, Msg.Copy { value: body.clone() })
     }
 }
 
 priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     panel_title(mut v, t, "模型与用量")
-    v.scroll("settings", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+    v.scroll("settings", ui.Box { h: .Fill, gap: bloodlineui.SPACE_SM }) { mut v =>
         v.row("model", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            dot(mut v, if s.conversation.configured { t.success } else { t.warning })
+            dot(mut v, if s.online && s.conversation.config_known && s.conversation.configured { t.success } else { t.warning })
             let state = if !s.online { "服务未连接" } else if !s.conversation.config_known { "正在查询" }
                 else if s.conversation.configured { "已配置" } else { "尚未配置" }
             line(mut v, "label", "${agent.MODEL}  ·  $state", t.text, 15.0, true)
-            bloodlineui.action(mut v, "refresh", "重新检测", t, bloodlineui.Action {}, Msg.Refresh)
+            icon_button(mut v, "refresh", .Refresh, "重新检测", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, Msg.Refresh)
         }
         credentials(s, mut v, t)
         bloodlineui.divider(mut v, "edge", t, false)
@@ -45,28 +45,34 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             bloodlineui.action(mut v, "command", "⌘ 回车", t, bloodlineui.Action { selected: s.book.command_enter },
                 navigation(.SendPreference { command: true }))
         }
-        section(mut v, "limits", "下次运行的上限", t)
+        section(mut v, "limits", "下次运行", t)
         v.row("budget", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             line(mut v, "label", "Token 预算", t.muted, 14.0, false)
             for tokens in [30000u64, agent.DEFAULT_BUDGET, 300000u64, 1000000u64] {
-                bloodlineui.action(mut v, "limit:$tokens", "${tokens / 1000}k", t,
-                    bloodlineui.Action { selected: s.book.budget == tokens }, chat(.Budget { tokens }))
+                // Reserve the widest preset in both rows so the choices line up.
+                bloodlineui.action_pair(mut v, "limit:$tokens", ["${tokens / 1000}k", "1000k"], false, t,
+                    bloodlineui.Action { selected: s.book.budget == tokens, height: 30.0 }, chat(.Budget { tokens }))
             }
         }
         v.row("rounds", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             line(mut v, "label", "最多轮次", t.muted, 14.0, false)
             for turns in [6u64, agent.DEFAULT_ROUNDS, 48u64, 96u64] {
-                bloodlineui.action(mut v, "turns:$turns", "$turns", t, bloodlineui.Action { selected: s.book.rounds == turns }, chat(.Rounds { turns }))
+                bloodlineui.action_pair(mut v, "turns:$turns", ["$turns", "1000k"], false, t,
+                    bloodlineui.Action { selected: s.book.rounds == turns, height: 30.0 }, chat(.Rounds { turns }))
             }
         }
         usage_panel(s, mut v, t)
         if s.conversation.view is .Some(c) {
             bloodlineui.divider(mut v, "usage-edge", t, false)
-            section(mut v, "used", "当前会话", t)
-            bloodlineui.action(mut v, "timeline", "查看用量时间线", t, bloodlineui.Action {}, chat(.Panel { name: "timeline" }))
-            if c.budget > 0 { body_text(mut v, "run", "当前运行   ${c.turn} / ${c.rounds} 轮    预算 ${c.budget} tokens", t) }
-            body_text(mut v, "usage", "输入 ${c.input}    输出 ${c.output}    已用 ${c.used}    预留 ${c.reserved}", t)
-            if !c.usage_known { body_text(mut v, "unknown", "尚有用量未确认，以上数字可能不完整。", t) }
+            v.row("session-usage", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                line(mut v, "used", "当前会话", t.text, bloodlineui.BODY_SIZE, true)
+                v.describe_heading()
+                icon_button(mut v, "timeline", .History, "查看用量时间线", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+                    chat(.Panel { name: "timeline" }))
+            }
+            if c.budget > 0 { body_text(mut v, "run", "本次运行   ${c.turn} / ${c.rounds} 轮    预算 ${token_number(c.budget)} tokens", t) }
+            body_text(mut v, "usage", "输入 ${token_number(c.input)}    输出 ${token_number(c.output)}    已用 ${token_number(c.used)}    预留 ${token_number(c.reserved)}", t)
+            if !c.usage_known { body_text(mut v, "unknown", "部分用量待确认。", t) }
         }
     }
 }
@@ -74,18 +80,21 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     let disabled = blocked(s) || c.readonly || agent.active(c) || c.phase == "unknown" || !s.online || c.archived
     panel_title(mut v, t, "会话管理")
-    v.scroll("details:${c.id}", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+    v.scroll("details:${c.id}", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         section(mut v, "current", chat_title(c), t)
         body_text(mut v, "directory", c.folder, t)
         if !c.detail.is_empty() { body_text(mut v, "state", c.detail, t) }
         if !c.context_note.is_empty() { body_text(mut v, "context", c.context_note, t) }
-        v.row("edit", ui.Box { gap: 8.0 }) { mut v =>
-            bloodlineui.action(mut v, "timeline", "时间线", t, bloodlineui.Action {}, chat(.Panel { name: "timeline" }))
-            bloodlineui.action(mut v, "rename", "重命名", t, bloodlineui.Action { disabled }, chat(.Intent { name: "rename" }))
-            bloodlineui.action(mut v, "changes", "变更历史", t, bloodlineui.Action { disabled: blocked(s) }, browse(.Open { tab: "changes" }))
+        v.row("edit", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            icon_button(mut v, "timeline", .History, "时间线", t, bloodlineui.Action {}, chat(.Panel { name: "timeline" }))
+            icon_button(mut v, "rename", .Edit, "重命名", t, bloodlineui.Action { disabled }, chat(.Intent { name: "rename" }))
+            icon_button(mut v, "changes", .Diff, "变更历史", t, bloodlineui.Action { disabled: blocked(s) }, browse(.Open { tab: "changes" }))
             bloodlineui.action(mut v, "compact", "压缩上下文", t, bloodlineui.Action { disabled }, chat(.Intent { name: "compact" }))
-            bloodlineui.action(mut v, "archive", if c.archived { "恢复会话" } else { "归档会话" }, t,
-                bloodlineui.Action { disabled: blocked(s) || agent.active(c) || c.phase == "unknown" || !s.online },
+            hint_for(mut v, "为后续对话填写摘要，原始历史仍保留", t)
+            v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+            icon_button(mut v, "archive", if c.archived { .Restore } else { .Archive },
+                if c.archived { "恢复会话" } else { "归档会话" }, t,
+                bloodlineui.Action { kind: .Ghost, disabled: blocked(s) || agent.active(c) || c.phase == "unknown" || !s.online },
                 command(c, if c.archived { "restore" } else { "archive" }))
         }
         bloodlineui.divider(mut v, "goal-edge", t, false)
@@ -100,12 +109,13 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
         v.row("goal-title", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
             line(mut v, "title", "目标与子任务", t.text, bloodlineui.BODY_SIZE, true)
             v.describe_heading()
-            bloodlineui.action(mut v, "reviews", "验收记录", t, bloodlineui.Action { disabled: blocked(s) }, evidence(.Open))
+            icon_button(mut v, "reviews", .ListCheck, "验收记录", t, bloodlineui.Action { disabled: blocked(s) }, evidence(.Open))
         }
         if !c.goal.is_empty() {
             body_text(mut v, "goal", c.goal, t)
             let state = if c.verified { "已通过独立复核" } else { "尚未通过验收" }
-            body_text(mut v, "verification", "$state   ·   退回 ${c.rejections} 次   ·   当前有 ${c.evidence.len()} 份可用回执", t)
+            let count = if c.rejections == 0 { "" } else { "   ·   退回 ${c.rejections} 次" }
+            body_text(mut v, "verification", "$state$count   ·   ${c.evidence.len()} 份可用回执", t)
         }
         v.row("subtasks", ui.Box { gap: 8.0 }) { mut v =>
             bloodlineui.action(mut v, "goal", if c.goal.is_empty() { "设定目标" } else { "修改目标" }, t,
@@ -113,24 +123,24 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
             if !c.goal.is_empty() { bloodlineui.action(mut v, "clear", "清除目标", t, bloodlineui.Action { disabled }, command(c, "goal")) }
             bloodlineui.action(mut v, "child", "新建子任务", t, bloodlineui.Action { disabled }, chat(.Intent { name: "child" }))
             if !c.readonly {
-                bloodlineui.action(mut v, "graph", "任务图", t, bloodlineui.Action { disabled: blocked(s) }, chat(.Panel { name: "graph" }))
+                icon_button(mut v, "graph", .Graph, "任务图", t, bloodlineui.Action { disabled: blocked(s) }, chat(.Panel { name: "graph" }))
             }
             if !c.parent.is_empty() {
-                bloodlineui.action(mut v, "parent", "返回父会话", t, bloodlineui.Action { disabled: blocked(s) },
+                icon_button(mut v, "parent", .Back, "返回父会话", t, bloodlineui.Action { disabled: blocked(s) },
                     Msg.Visit { session: c.parent.clone(), folder: c.folder.clone() })
             }
         }
         for id in c.children {
-            let label = "↳  子任务   $id"
+            let label = "子任务   $id"
             for child in s.conversation.sessions {
-                if child.id == id { label = "↳  ${chat_title(child)}  ·  ${chat_phase(child)}"; break }
+                if child.id == id { label = "${chat_title(child)}  ·  ${chat_phase(child)}"; break }
             }
             bloodlineui.action(mut v, "child:$id", ui.tokens.fit(label, 56, .Middle), t, bloodlineui.Action { full: true },
                 Msg.Visit { session: id.clone(), folder: c.folder.clone() })
         }
         bloodlineui.divider(mut v, "branches-edge", t, false)
         section(mut v, "branch-title", "对话分支", t)
-        body_text(mut v, "history", "从某条消息或当前末尾创建分支。项目文件会保持原状。", t)
+        hint_for(mut v, "可从消息或当前末尾创建分支，项目文件保持原状", t)
         branch_controls(mut v, t, c, s.conversation.branches.view_of(), disabled)
         if !c.drafts.is_empty() {
             section(mut v, "returned", "未发送的消息", t)
@@ -165,9 +175,9 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
         v.row("preview-pages", ui.Box { gap: 10.0, align: .Center }) { mut v =>
             let title = if file && !p.preview.is_empty() && index > 0 { "原始参数（差异见首段）" } else if file { "原始参数" } else { "操作预览" }
             line(mut v, "part", "$title   第 ${index + 1} / $pages_total 段", t.muted, 13.0, false)
-            bloodlineui.action(mut v, "before", "上一段", t, bloodlineui.Action { height: 28.0, disabled: index == 0 },
+            icon_button(mut v, "before", .ChevronLeft, "上一段", t, bloodlineui.Action { height: 28.0, disabled: index == 0 },
                 chat(.PreviewPage { index: index.saturating_sub(1) }))
-            bloodlineui.action(mut v, "after", "下一段", t, bloodlineui.Action { height: 28.0, disabled: index + 1 >= pages_total },
+            icon_button(mut v, "after", .ChevronRight, "下一段", t, bloodlineui.Action { height: 28.0, disabled: index + 1 >= pages_total },
                 chat(.PreviewPage { index: index + 1 }))
         }
     }

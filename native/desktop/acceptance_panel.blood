@@ -58,7 +58,7 @@ priv fn record_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, r: agent.Review, i
             evidence_status(mut v, t, r)
             line(mut v, "round", "${round_title(r)}   ·   ${r.branch}", t.text, bloodlineui.BODY_SIZE, true)
             if r.started != 0 { bloodlineui.text(mut v, "date", stamp(r.started, true), t, bloodlineui.Text { muted: true, size: bloodlineui.META_SIZE }) }
-            bloodlineui.text(mut v, "arrow", "›", t, bloodlineui.Text { muted: true })
+            icons.icon(mut v, "arrow", .ChevronRight, 16.0, t.muted)
         }
         let caption = if !r.detail.is_empty() { r.detail.clone() } else if !r.reason.is_empty() { r.reason.clone() }
             else { "运行 ${r.run}" }
@@ -72,14 +72,14 @@ priv fn record_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, r: agent.Review, i
 priv fn record_list(a: Acceptance, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("review-pages", ui.Box { gap: bloodlineui.SPACE_XS, align: .Center }) { mut v =>
         line(mut v, "label", "所有分支   ·   第 ${a.previous.len() + 1} 页", t.muted, bloodlineui.META_SIZE, false)
-        bloodlineui.action(mut v, "later", "上一页", t, bloodlineui.Action { height: 30.0, kind: .Ghost,
+        icon_button(mut v, "later", .ChevronLeft, "上一页", t, bloodlineui.Action { height: 30.0, kind: .Ghost,
             disabled: a.previous.is_empty() || a.pending.is_some() }, evidence(.Later))
-        bloodlineui.action(mut v, "earlier", "下一页", t, bloodlineui.Action { height: 30.0,
+        icon_button(mut v, "earlier", .ChevronRight, "下一页", t, bloodlineui.Action { height: 30.0, kind: .Ghost,
             disabled: a.next == 0 || a.pending.is_some() }, evidence(.Earlier))
     }
     if a.pending.is_some() { reading_note(mut v, t, "正在读取验收记录…"); return }
     if !a.error.is_empty() { reading_note(mut v, t, a.error); return }
-    if a.records.is_empty() { reading_note(mut v, t, "此会话暂无可查看的独立验收记录。"); return }
+    if a.records.is_empty() { reading_note(mut v, t, "暂无独立验收记录。"); return }
     v.scroll("reviews:${a.after}", ui.Box { h: .Fill, gap: bloodlineui.SPACE_XS }) { mut v =>
         for i in 0..a.records.len() { record_row(mut v, t, a.records[i], i, a.ticket) }
     }
@@ -102,6 +102,7 @@ priv fn evidence_tabs(a: Acceptance, r: agent.Review, mut v: ui.View<Msg>, t: bl
             evidence(.Show { page: .Files, ticket }))
         bloodlineui.action(mut v, "answer", "候选答复", t, bloodlineui.Action { selected: a.page is .Answer, disabled: pending },
             evidence(.Show { page: .Answer, ticket }))
+        hint_for(mut v, "查看提交复核时的候选答复", t)
     }
 }
 
@@ -109,10 +110,10 @@ priv fn acceptance_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let a = s.conversation.audit
     let back = if !a.parents.is_empty() { "返回上层" } else if a.selected == 0 { "返回管理" } else { "返回列表" }
     v.row("review-head", ui.Box { gap: bloodlineui.SPACE_SM, align: .Center }) { mut v =>
-        bloodlineui.action(mut v, "back", back, t, bloodlineui.Action { height: 30.0 }, evidence(.Back))
+        icon_button(mut v, "back", .Back, back, t, bloodlineui.Action { height: 30.0, kind: .Ghost }, evidence(.Back))
         line(mut v, "title", "目标验收记录", t.text, bloodlineui.SECTION_SIZE, true)
         v.describe_heading()
-        bloodlineui.action(mut v, "refresh", "刷新", t, bloodlineui.Action { height: 30.0, kind: .Ghost, disabled: a.pending.is_some() }, evidence(.Refresh))
+        icon_button(mut v, "refresh", .Refresh, "刷新", t, bloodlineui.Action { height: 30.0, kind: .Ghost, disabled: a.pending.is_some() }, evidence(.Refresh))
     }
     v.key(.Escape, ui.Mods {}, evidence(.Back))
     if a.selected == 0 { record_list(a, mut v, t); return }
@@ -129,7 +130,6 @@ priv fn acceptance_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         .File { index } => review_file(s, r, index, mut v, t)
         .Answer => {
             v.scroll("answer:${r.seq}", ui.Box { h: .Fill, gap: bloodlineui.SPACE_SM }) { mut v =>
-                section(mut v, "title", "提交复核时的候选答复", t)
                 body_text(mut v, "text", if r.answer.is_empty() { "未记录候选答复。" } else { r.answer.clone() }, t)
             }
         }

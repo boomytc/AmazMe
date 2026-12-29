@@ -74,7 +74,7 @@ priv fn change_buttons(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let .Some(change) = s.inspector.history.change else { return }
     let reason = restore_reason(s, change)
     let redo = change.reverses != 0
-    let hint = if !reason.is_empty() { reason.clone() } else { "申请后还需确认逆向差异。" }
+    let hint = reason.clone()
     v.row("restore", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
         line(mut v, "scope", hint, t.muted, 13.0, false)
         bloodlineui.action(mut v, "apply", if redo { "申请重做" } else { "申请撤销" }, t,
@@ -92,9 +92,9 @@ priv fn change_history(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("versions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         line(mut v, "scope", "本会话所有分支  ·  工具写入记录", t.muted, 13.0, false)
         if history.offset > 0 || history.more {
-            bloodlineui.action(mut v, "back", "上一页", t, bloodlineui.Action { height: 30.0, disabled: history.offset == 0 },
+            icon_button(mut v, "back", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: history.offset == 0 },
                 browse(.ChangePage { offset: history.offset.saturating_sub(agent.PAGE) }))
-            bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: !history.more },
+            icon_button(mut v, "next", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !history.more },
                 browse(.ChangePage { offset: history.offset + agent.PAGE }))
         }
     }
@@ -110,7 +110,10 @@ priv fn change_history(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     line(mut v, "path", change.path, t.text, 14.0, true)
                     line(mut v, "branch", "${change.branch}    ·    #${change.id}    ·    ${short(change.version, 12)}", t.muted, 13.0, false)
                 }
-                bloodlineui.text(mut v, "size", "${size_text(change.before_size)} → ${size_text(change.after_size)}", t, bloodlineui.Text { mono: true, muted: true, size: 13.0 })
+                let size = bloodlineui.Text { mono: true, muted: true, size: 13.0 }
+                bloodlineui.text(mut v, "before", size_text(change.before_size), t, size)
+                icons.icon(mut v, "to", .Forward, 15.0, t.muted)
+                bloodlineui.text(mut v, "after", size_text(change.after_size), t, size)
             }
             v.on_click(browse(.Change { id: change.id }))
             v.describe(ui.SELECTABLE, "$action  ${change.path}  ${change.branch}")

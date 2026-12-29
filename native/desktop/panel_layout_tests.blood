@@ -1,0 +1,60 @@
+namespace desktop
+
+test "compact settings keep both preset rows on the same four columns" {
+    for width in [600.0f32, 824.0f32, 1320.0f32] {
+        let s = chat_demo()
+        s.book.dark = width == 824.0
+        s.conversation.viewport = width
+        act(mut s, chat(.Panel { name: "settings" }))
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let body = ui.key("root").child("body")
+        let panel = body.child("settings")
+        let money = panel.child("budget")
+        let turns = panel.child("rounds")
+        let budgets = [30000u64, agent.DEFAULT_BUDGET, 300000u64, 1000000u64]
+        let limits = [6u64, agent.DEFAULT_ROUNDS, 48u64, 96u64]
+        for i in 0..4 {
+            let a = box(scene, money.child("limit:${budgets[i]}"))
+            let b = box(scene, turns.child("turns:${limits[i]}"))
+            assert aligned(a.x, b.x) && aligned(a.w, b.w)
+            assert a.x + a.w <= width - body_padding(width) + 1.0
+        }
+        let detect = box(scene, panel.child("model").child("refresh"))
+        let close = box(scene, body.child("panel-title").child("close"))
+        assert aligned(detect.x+detect.w, close.x+close.w) && close.y+close.h <= detect.y
+        click(mut scene, mut s, money.child("limit:30000"))
+        click(mut scene, mut s, turns.child("turns:6"))
+        assert s.book.budget == 30000 && s.book.rounds == 6
+        assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && !s.paste && !claim_key_read(mut s)
+    }
+}
+
+test "session toolbar keeps its actions aligned and preserves unsent drafts" {
+    for width in [600.0f32, 824.0f32, 1320.0f32] {
+        let c = agent.Session { id: "parent", folder: "/demo", title: "开发会话", phase: "done", seq: 8 }
+        let s = seeded_chat(move c)
+        s.conversation.viewport = width
+        s.book.dark = width == 824.0
+        act(mut s, .Typed { value: "保留的草稿" })
+        act(mut s, chat(.Panel { name: "details" }))
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let body = ui.key("root").child("body")
+        let panel = body.child("details:parent")
+        let row = panel.child("edit")
+        let first = box(scene, row.child("timeline"))
+        let compact = box(scene, row.child("compact"))
+        let last = box(scene, row.child("archive"))
+        assert first.x + first.w < compact.x && compact.x + compact.w < last.x
+        assert aligned(first.y+first.h/2.0, compact.y+compact.h/2.0) && aligned(first.y, last.y)
+        assert last.x + last.w <= width - body_padding(width) + 1.0
+        click(mut scene, mut s, row.child("timeline"))
+        assert s.conversation.panel == "timeline" && s.note.doc.text() == "保留的草稿"
+        assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && !s.paste
+    }
+}

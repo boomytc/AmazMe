@@ -128,7 +128,7 @@ test "editing fills the window at every breakpoint with separate controls and st
         let button = ui.key("root").child("body").child("file-meta").child("edit")
         click(mut scene, mut s, button)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let page = ui.key("file-edit")
+        let page = ui.key("root").child("file-edit")
         let field = page.child("surface").child("document")
         let bounds = box(scene, field)
         assert aligned(bounds.x, PAGE_PAD) && aligned(bounds.y, BUFFER_TOP)

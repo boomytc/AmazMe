@@ -94,14 +94,14 @@ priv fn document(source: str) -> Document {
                     let at = lists[lists.len()-1]-1
                     doc.lists[at].end = copied_end(source, range.end)
                     let check = match task {
-                        .Checked => "☑"
-                        .Unchecked => "☐"
+                        .Checked => "[x]"
+                        .Unchecked => "[ ]"
                         _ => ""
                     }
                     marker = if kind is .Ordered { start } {
                         interactive = true
                         if check.is_empty() { "$start." } else { "$start. $check" }
-                    } else if !check.is_empty() { check.clone() } else { "•" }
+                    } else if !check.is_empty() { check.clone() } else { "-" }
                     let n = ui.tokens.str_width_with(marker, .Unicode).to_f32()
                     doc.lists[at].gutter = std.f32.max(doc.lists[at].gutter, 9.0*n + 3.0)
                 }

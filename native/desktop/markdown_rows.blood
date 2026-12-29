@@ -172,7 +172,7 @@ priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32) {
     loop {
         let first = at == 0
         let copy = group.ordered && i == group.first && first
-        let available = width - 2.0 * MESSAGE_INSET - gutter - 10.0 - (if copy { 100.0f32 } else { 0.0f32 })
+        let available = width - 2.0 * MESSAGE_INSET - gutter - 10.0 - (if copy { 34.0f32 } else { 0.0f32 })
         let columns = std.f32.max(2.0, available/unit).to_u64()
         let text = reading_line(value, columns, mut at)
         segment(mut feed, Segment {
@@ -207,11 +207,11 @@ priv fn render_table_bar(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodli
         line(mut v, "count", row.label, t.muted, 13.0, false)
         let action = bloodlineui.Action { kind: .Ghost, height: 28.0 }
         if row.kind == "grid-title" {
-            bloodlineui.action(mut v, "tsv", "复制 TSV", t, action,
+            icon_button(mut v, "tsv", .Grid, "复制 TSV", t, action,
                 chat(.CopyTool { key: "md:tsv:${row.seq}:${row.key}" }))
             v.describe_click_label("复制表格为制表符分隔文本")
         }
-        bloodlineui.action(mut v, "copy", "复制表格", t, action,
+        icon_button(mut v, "copy", .Copy, "复制表格", t, action,
             chat(.CopyTool { key: "md:table:${row.seq}:${row.key}" }))
         v.describe_click_label("复制表格 Markdown 原文")
     }
@@ -221,13 +221,28 @@ priv fn render_marker(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineu
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: 6.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
     }) { mut v =>
-        v.text_box("marker", row.raw, .Fixed { pt: row.gutter }, .Hug, v.style(ui.Style {
-            font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }, text_align: .Some(.Right),
-            text_trim: .Cap, color: .Some(bloodlineui.color(t.accent))
-        }))
+        let tick = row.raw.ends_with("[x]")
+        let task = tick || row.raw.ends_with("[ ]")
+        if task || row.raw == "-" {
+            v.row("marker", ui.Box { w: .Fixed { pt: row.gutter }, align: .Center, gap: 3.0 }) { mut v =>
+                v.spacer("align", .Fill, .Hug)
+                if task && row.raw.len() > 4 {
+                    bloodlineui.text(mut v, "number", row.raw[0..row.raw.len()-4], t,
+                        bloodlineui.Text { size: 14.0, strong: true, ink: .Some(t.accent) })
+                }
+                let icon: icons.Symbol = if !task { .FilledDot } else if tick { .CheckCircle } else { .Square }
+                icons.icon(mut v, "status", icon, if task { 15.0 } else { 5.0 }, if tick { t.success } else { t.accent })
+            }
+            if task { v.describe(0, if tick { "已完成" } else { "未完成" }) } else { v.decorative() }
+        } else {
+            v.text_box("marker", row.raw, .Fixed { pt: row.gutter }, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }, text_align: .Some(.Right),
+                text_trim: .Cap, color: .Some(bloodlineui.color(t.accent))
+            }))
+        }
         line(mut v, "text", row.label, if row.kind == "list-quote" { t.muted } else { t.text }, 14.0, false)
         if !row.key.is_empty() {
-            bloodlineui.action(mut v, "copy", "复制列表", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+            icon_button(mut v, "copy", .Copy, "复制列表", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
                 chat(.CopyTool { key: "md:list:${row.seq}:${row.key}" }))
             v.describe_click_label("复制有序列表 Markdown 原文")
         }

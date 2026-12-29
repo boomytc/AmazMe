@@ -136,7 +136,7 @@ priv fn activity_details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, it
         body_text(mut v, "when", "${stamp(item.at, true)}    ·    事件 #${item.seq}", t)
         if !item.run.is_empty() { body_text(mut v, "run", "运行   ${item.run}", t) }
         if item.legacy { body_text(mut v, "legacy", "早期记录仅保留部分信息。", t) }
-        if !item.source.is_empty() { body_text(mut v, "source", "来源分支   ${item.source} → ${item.branch}", t) }
+        if !item.source.is_empty() { body_text(mut v, "source", "来源分支   ${item.source}", t) }
         if item.attempt != 0 {
             let elapsed = if item.ended >= item.started && item.started > 0 { "   ·   ${item.ended - item.started} ms" } else { "" }
             body_text(mut v, "attempt", "${work_name(item)}尝试 #${item.attempt}    ${item.state}$elapsed", t)
@@ -151,13 +151,13 @@ priv fn activity_details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, it
             body_text(mut v, "waiting", "关联成员 ${item.children.len()}   ·   仍在等待 ${item.waiting}", t)
             for member in item.children {
                 let name = "打开子会话  $member"
-                for c in s.conversation.sessions { if c.id == member { name = "↳  ${chat_title(c)}   ·   ${chat_phase(c)}"; break } }
+                for c in s.conversation.sessions { if c.id == member { name = "${chat_title(c)}   ·   ${chat_phase(c)}"; break } }
                 bloodlineui.action(mut v, "member:$member", ui.tokens.fit(name, 56, .Middle), t, bloodlineui.Action { full: true, disabled: blocked(s) },
                     Msg.Visit { session: member.clone(), folder: s.book.folder.clone() })
             }
         }
-        if item.tool == "edit" || item.tool == "write" || item.tool == "undo" || item.tool == "integrate" {
-            bloodlineui.action(mut v, "changes", "打开变更历史", t, bloodlineui.Action { height: 30.0 }, browse(.Open { tab: "changes" }))
+        if item.tool == "edit" || item.tool == "write" || item.tool == "undo" || item.tool == "integrate" || item.tool == "revise" {
+            icon_button(mut v, "changes", .History, "打开变更历史", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Open { tab: "changes" }))
         }
     }
 }
@@ -182,7 +182,7 @@ priv fn activity_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, item: 
         }
         v.text_box("phase", phase, .Fixed { pt: 94.0 }, .Hug,
             v.style(ui.Style { color: .Some(bloodlineui.color(ink)), text_align: .Some(.Right), font: ui.Font { size_pt: 13.0 } }))
-        bloodlineui.text(mut v, "arrow", if opened { "⌄" } else { "›" }, t, bloodlineui.Text { muted: true })
+        icons.icon(mut v, "arrow", if opened { .ChevronDown } else { .ChevronRight }, 15.0, t.muted)
     }
     v.on_click(chat(.Detail { seq: item.seq }))
     v.describe(if opened { ui.EXPANDED } else { 0u8 }, "$title  $phase")
@@ -195,13 +195,13 @@ priv fn timeline(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
     panel_title(mut v, t, "时间线")
     v.row("trace-links", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         line(mut v, "usage", "${c.branch}  ·  已用 ${c.used} tokens", t.muted, 13.0, false)
-        bloodlineui.action(mut v, "changes", "变更历史", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Open { tab: "changes" }))
-        bloodlineui.action(mut v, "handoff", "交接", t, bloodlineui.Action { height: 30.0, disabled }, chat(.Intent { name: "handoff" }))
+        icon_button(mut v, "changes", .History, "变更历史", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Open { tab: "changes" }))
+        icon_button(mut v, "handoff", .Forward, "交接", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled }, chat(.Intent { name: "handoff" }))
         if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
             bloodlineui.action(mut v, "pending", if c.phase == "approval" { "待确认" } else { "待核实" }, t,
                 bloodlineui.Action { height: 30.0 }, inspect_call(c, p))
         } else if agent.active(c) {
-            bloodlineui.action(mut v, "stop", "停止", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) }, command(c, "stop"))
+            icon_button(mut v, "stop", .Stop, "停止", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: blocked(s) }, command(c, "stop"))
         }
     }
     if !c.goal.is_empty() {
@@ -216,15 +216,15 @@ priv fn timeline(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
     }
     v.row("navigation", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
         line(mut v, "head", "UTC   ·   至 #${trail.cursor}", t.muted, 13.0, false)
-        bloodlineui.action(mut v, "first", "最早", t, bloodlineui.Action { height: 30.0, kind: .Ghost, disabled: trail.after == 0 },
+        icon_button(mut v, "first", .Rewind, "最早", t, bloodlineui.Action { height: 30.0, kind: .Ghost, disabled: trail.after == 0 },
             chat(.Events { step: "first" }))
-        bloodlineui.action(mut v, "prev", "上一页", t, bloodlineui.Action { height: 30.0, disabled: trail.previous.is_empty() },
+        icon_button(mut v, "prev", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: trail.previous.is_empty() },
             chat(.Events { step: "previous" }))
-        bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: !trail.more || trail.pending },
+        icon_button(mut v, "next", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !trail.more || trail.pending },
             chat(.Events { step: "next" }))
-        bloodlineui.action(mut v, "recent", "最近", t, bloodlineui.Action { height: 30.0, kind: .Ghost },
+        icon_button(mut v, "recent", .ArrowDown, "最近", t, bloodlineui.Action { height: 30.0, kind: .Ghost },
             chat(.Events { step: "recent" }))
-        bloodlineui.action(mut v, "refresh", "刷新", t, bloodlineui.Action { height: 30.0, kind: .Ghost },
+        icon_button(mut v, "refresh", .Refresh, "刷新", t, bloodlineui.Action { height: 30.0, kind: .Ghost },
             chat(.Events { step: "refresh" }))
     }
 }

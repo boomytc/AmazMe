@@ -141,9 +141,9 @@ priv fn delivery_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("artifact-actions", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 30.0 } }) { mut v =>
         let ink = if out.verified == "current" { t.success } else if out.verified.is_empty() { t.muted } else { t.warning }
         line(mut v, "status", artifact_status(out), ink, 13.0, true)
-        bloodlineui.action(mut v, "check", "核对磁盘", t, bloodlineui.Action { height: 30.0, disabled }, delivery(.Verify { id: c.id }))
+        icon_button(mut v, "check", .Shield, "核对磁盘", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled }, delivery(.Verify { id: c.id }))
         if out.versions == 0 {
-            bloodlineui.action(mut v, "versions", "全部版本", t, bloodlineui.Action { height: 30.0, disabled },
+            icon_button(mut v, "versions", .History, "全部版本", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled },
                 delivery(.Versions { id: c.id }))
             if s.conversation.view is .Some(current) && !current.archived && !current.readonly {
                 bloodlineui.action(mut v, "unlist", "解除登记", t, bloodlineui.Action { height: 30.0, kind: .Ghost,
@@ -157,9 +157,9 @@ priv fn delivery_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         v.on_click(Msg.Copy { value: c.version.clone() })
         v.describe(ui.SELECTABLE, "复制登记版本  ${c.version}")
         if !p.history.is_empty() || p.next != 0 {
-            bloodlineui.action(mut v, "prev", "上一页", t, bloodlineui.Action { height: 30.0, disabled: disabled || p.history.is_empty() },
+            icon_button(mut v, "prev", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: disabled || p.history.is_empty() },
                 browse(.Turn { forward: false }))
-            bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: disabled || p.next == 0 },
+            icon_button(mut v, "next", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: disabled || p.next == 0 },
                 browse(.Turn { forward: true }))
         }
     }
@@ -169,14 +169,14 @@ priv fn deliveries(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let out = s.inspector.outputs
     v.row("output-controls", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
         if out.versions != 0 {
-            bloodlineui.action(mut v, "heads", "全部成果", t, bloodlineui.Action { height: 30.0 }, delivery(.Versions { id: 0 }))
+            icon_button(mut v, "heads", .Grid, "全部成果", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, delivery(.Versions { id: 0 }))
         }
         let info = if out.versions == 0 { "原生文件工具的交付版本，按分支和路径分组。" } else { "该文件各次提交时的内容" }
         line(mut v, "caption", info, t.muted, 13.0, false)
         if out.offset > 0 || out.more {
-            bloodlineui.action(mut v, "prev", "上一页", t, bloodlineui.Action { height: 30.0, disabled: out.offset == 0 },
+            icon_button(mut v, "prev", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: out.offset == 0 },
                 delivery(.Page { offset: out.offset.saturating_sub(agent.PAGE) }))
-            bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { height: 30.0, disabled: !out.more },
+            icon_button(mut v, "next", .ChevronRight, "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !out.more },
                 delivery(.Page { offset: out.offset + agent.PAGE }))
         }
     }
@@ -195,7 +195,7 @@ priv fn deliveries(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     line(mut v, "source", "${c.branch}   ·   #${c.id}   ·   ${c.tool}   ·   ${stamp(c.at, true)}", t.muted, 13.0, false)
                 }
                 bloodlineui.text(mut v, "size", size_text(c.after_size), t, bloodlineui.Text { muted: true, mono: true, size: 13.0 })
-                bloodlineui.text(mut v, "arrow", "›", t, bloodlineui.Text { muted: true })
+                icons.icon(mut v, "arrow", .ChevronRight, 14.0, t.muted)
             }
             v.on_click(delivery(.Show { id: c.id }))
             v.describe(ui.SELECTABLE, "查看成果  ${c.path}  #${c.id}")

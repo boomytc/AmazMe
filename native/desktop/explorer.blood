@@ -48,14 +48,24 @@ priv fn inspection_note(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, emp
         bloodlineui.text(mut v, "message", message, t, bloodlineui.Text { fill: true, muted: true })
         v.describe_live_polite()
         if !loading && !failure.is_empty() {
-            bloodlineui.action(mut v, "retry", "重新加载", t, bloodlineui.Action {}, browse(.Refresh))
+            icon_button(mut v, "retry", .Retry, "重新加载", t, bloodlineui.Action { kind: .Ghost }, browse(.Refresh))
         }
     }
 }
 
 priv fn mode(mut v: ui.View<Msg>, i: Inspector, t: bloodlineui.Theme, tab: str, label: str) {
-    bloodlineui.action(mut v, tab, label, t, bloodlineui.Action { kind: .Ghost, height: 32.0, selected: i.tab == tab },
-        browse(.Select { tab: tab.clone() }))
+    let icon: icons.Symbol = match tab {
+        "list" => .Folder
+        "find" => .Search
+        "grep" => .SearchText
+        "git_status" => .Git
+        "changes" => .History
+        "artifacts" => .Box
+        _ => .Book
+    }
+    let hint = match tab { "find" => "⌘P", "grep" => "⌘⇧F", "git_status" => "⌘⇧G", "resources" => "⌘⇧K", _ => "" }
+    icon_button(mut v, tab, icon, label, t, bloodlineui.Action { kind: .Ghost, height: 32.0, selected: i.tab == tab },
+        browse(.Select { tab: tab.clone() }), hint)
 }
 
 priv fn explorer_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
@@ -74,7 +84,7 @@ priv fn explorer_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 bloodlineui.action(mut v, "pending", if c.phase == "approval" { "待确认" } else { "待核实" }, t,
                     bloodlineui.Action { height: 30.0 }, inspect_call(c, p))
             } else if agent.active(c) {
-                bloodlineui.action(mut v, "stop", "停止", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) }, command(c, "stop"))
+                icon_button(mut v, "stop", .Stop, "停止", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: blocked(s) }, command(c, "stop"))
             }
         }
     }
@@ -97,7 +107,7 @@ priv fn query_bar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     _ => .Pass
                 }
             }
-            bloodlineui.action(mut v, "submit", "搜索", t, bloodlineui.Action {
+            icon_button(mut v, "submit", .Search, "搜索", t, bloodlineui.Action {
                 kind: .Primary, height: 34.0, disabled: i.pattern.is_empty() }, browse(.Submit))
         }
     }
@@ -105,14 +115,14 @@ priv fn query_bar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if i.tab == "git_status" {
             line(mut v, "summary", i.summary, t.muted, 13.0, false)
             if s.conversation.view is .Some(c) && !c.readonly {
-                bloodlineui.action(mut v, "authors", "隔离开发", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) },
+                icon_button(mut v, "authors", .Team, "隔离开发", t, bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: blocked(s) },
                     author_cmd(.Open))
             }
-            bloodlineui.action(mut v, "diff", "全部未暂存差异", t, bloodlineui.Action { height: 30.0 }, browse(.Diff {}))
+            icon_button(mut v, "diff", .Diff, "全部未暂存差异", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Diff {}))
         } else {
             if directory {
-                bloodlineui.action(mut v, "root", "根目录", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Root))
-                bloodlineui.action(mut v, "up", "上一级", t, bloodlineui.Action { height: 30.0 }, browse(.Parent))
+                icon_button(mut v, "root", .Folder, "根目录", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Root))
+                icon_button(mut v, "up", .ArrowUp, "上一级", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Parent))
             }
             let path = if directory { i.directory.clone() } else { project(s.book.folder) }
             let hint = if i.pending.is_some() { "读取中…" }
@@ -124,25 +134,7 @@ priv fn query_bar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
 }
 
-priv fn file_icon(mut v: ui.View<Msg>, t: bloodlineui.Theme, folder: bool) {
-    v.canvas_static("type", ui.Size { w: 17.0, h: 16.0 }) { mut g =>
-        let st = ui.canvas.StrokeStyle { width: 1.35, ink: bloodlineui.color(if folder { t.accent } else { t.muted }) }
-        let x = if folder { 1.0f32 } else { 3.0f32 }
-        let r = if folder { 16.0f32 } else { 14.0f32 }
-        let y = if folder { 3.0f32 } else { 1.0f32 }
-        g.line(ui.canvas.Pt.new(x, 14.5), ui.canvas.Pt.new(x, y), st)
-        g.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(7.0, y), st)
-        g.line(ui.canvas.Pt.new(7.0, y), ui.canvas.Pt.new(9.0, y + 2.0), st)
-        g.line(ui.canvas.Pt.new(9.0, y + 2.0), ui.canvas.Pt.new(r, y + 2.0), st)
-        g.line(ui.canvas.Pt.new(r, y + 2.0), ui.canvas.Pt.new(r, 14.5), st)
-        g.line(ui.canvas.Pt.new(x, 14.5), ui.canvas.Pt.new(r, 14.5), st)
-        if !folder {
-            g.line(ui.canvas.Pt.new(6.0, 7.5), ui.canvas.Pt.new(11.0, 7.5), st)
-            g.line(ui.canvas.Pt.new(6.0, 10.0), ui.canvas.Pt.new(11.0, 10.0), st)
-        }
-    }
-    v.decorative()
-}
+
 
 priv fn git_state(status: str) -> str {
     if status == "??" { return "未跟踪" }
@@ -168,7 +160,7 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
     let tree = s.inspector.tab == "list"
     let inset = if tree { std.f32.min(128.0, node.depth.to_f32() * 18.0) } else { 8.0f32 }
     let title = if tree { project(e.path) } else if e.line > 0 { "${e.path}:${e.line}" } else { e.path.clone() }
-    let clean = std.text.replace(std.text.replace(title, "\n", "↵"), "\r", "↵")
+    let clean = visible_name(title)
     let columns = std.f32.max(10.0, (content_width(v.width()) - inset - (if git { 242.0f32 } else { 152.0f32 })) / 8.0).to_u64()
     let label = ui.tokens.fit(clean, columns, .Middle)
     let key = "entry:$n"
@@ -176,12 +168,12 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
     v.row(key, ui.Box { h: .Fixed { pt: height }, align: .Center, gap: 8.0, pad: ui.Insets { left: inset, right: 6.0 } }) { mut v =>
         if tree {
             if dir {
-                bloodlineui.action_pair(mut v, "disclose", ["›","⌄"], node.open, t,
+                icon_button(mut v, "disclose", if node.open { .ChevronDown } else { .ChevronRight },
+                    if node.open { "折叠目录" } else { "展开目录" }, t,
                     bloodlineui.Action { height: 28.0, kind: .Ghost, disabled: s.inspector.pending.is_some() },
                     browse(.Toggle { path: e.path.clone() }))
             } else {
-                let space = std.f32.max(bloodlineui.action_width(mut v, "›"), bloodlineui.action_width(mut v, "⌄"))
-                v.spacer("lead", .Fixed { pt: space }, .Hug)
+                v.spacer("lead", .Fixed { pt: 28.0 }, .Hug)
             }
         }
         if git {
@@ -192,7 +184,7 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
         let st = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
             radius: 6.0, focus_for: v.scope_id().child("open") })
         v.row("open", ui.Box { h: .Fill, gap: 9.0, align: .Center, style: st }) { mut v =>
-            file_icon(mut v, t, dir)
+            icons.icon(mut v, "type", if !dir { .FileText } else if node.open { .FolderOpen } else { .Folder }, 17.0, if dir { t.accent } else { t.muted })
             v.col("info", ui.Box { gap: 4.0 }) { mut v =>
                 line(mut v, "path", label, if dir { t.accent } else { t.text }, 14.0, dir)
                 if e.line > 0 { line(mut v, "match", std.text.trim(e.text), t.muted, 13.0, false) }
@@ -203,11 +195,11 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
         v.on_click(move action)
         v.describe(ui.SELECTABLE, title)
         if git && changed {
-            bloodlineui.action(mut v, "compare", "差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
+            icon_button(mut v, "compare", .Diff, "差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
                 browse(.Diff { path: e.path.clone() }))
         }
         if can_reference(s) {
-            bloodlineui.action(mut v, "insert", "插入", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
+            icon_button(mut v, "insert", .Link, "插入", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
                 browse(.Insert { path: e.path.clone(), line: e.line }))
         }
     }

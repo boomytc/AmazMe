@@ -53,7 +53,7 @@ priv fn chat_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             body_text(mut v, "miss", if s.due_list == 0 { "搜索中…" } else if s.navigation.attention { "暂无待处理会话" } else { "未找到匹配会话" }, t)
         } else if s.conversation.sessions.is_empty() {
             v.col("empty", ui.Box { pad: ui.Insets.xy(11.0, 8.0) }) { mut v =>
-                let hint = if !s.online { "等待连接本地服务" } else if s.conversation.archive { "没有归档会话" } else { "打开项目后可在此续接。" }
+                let hint = if !s.online { "等待连接本地服务" } else if s.conversation.archive { "没有归档会话" } else { "暂无会话" }
                 bloodlineui.text(mut v, "hint", hint, t, bloodlineui.Text { muted: true, fill: true, size: 13.0 })
             }
         }
@@ -65,33 +65,32 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let narrow = content_width(v.width()) < 700.0
     v.col("project", ui.Box { gap: bloodlineui.SPACE_XS }) { mut v =>
         let title = if s.conversation.view is .Some(c) { chat_title(c) }
-            else if s.book.folder.is_empty() { "智能对话" } else { project(s.book.folder) }
+            else if s.book.folder.is_empty() { "新对话" } else { project(s.book.folder) }
         line(mut v, "title", title, t.text, if narrow { bloodlineui.SECTION_SIZE } else { 20.0 }, true)
         v.describe_heading()
         if s.conversation.view is .Some(c) && !c.readonly { branch_identity(s, mut v, t, c) }
         else {
             let path = if s.conversation.view is .Some(c) && c.readonly {
                 if c.review { "独立复核  ·  只读" } else { "子任务  ·  只读" }
-            } else if s.book.folder.is_empty() { "选择本地项目开始" } else { s.book.folder.clone() }
-            line(mut v, "path", path, t.muted, bloodlineui.META_SIZE, false)
+            } else { s.book.folder.clone() }
+            if !path.is_empty() { line(mut v, "path", path, t.muted, bloodlineui.META_SIZE, false) }
         }
     }
     if inspecting(s) {
-        bloodlineui.action(mut v, "update-files", "刷新", t, bloodlineui.Action { kind: .Ghost }, browse(.Refresh))
+        icon_button(mut v, "update-files", .Refresh, "刷新", t, bloodlineui.Action { kind: .Ghost }, browse(.Refresh))
         let review = s.inspector.prior_panel == "review" && s.conversation.view is .Some(c) && c.pending is .Some(p) && current_review(s, c, p)
-        bloodlineui.action(mut v, "close-files", if review { "返回审批" } else if s.inspector.prior_panel == "timeline" { "返回时间线" } else { "返回对话" }, t, bloodlineui.Action {}, browse(.Close))
+        icon_button(mut v, "close-files", .Back, if review { "返回审批" } else if s.inspector.prior_panel == "timeline" { "返回时间线" } else { "返回对话" }, t, bloodlineui.Action { kind: .Ghost }, browse(.Close))
         return
     }
     if !s.book.folder.is_empty() {
-        bloodlineui.action(mut v, "files", "工作区", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, browse(.Open {}))
+        icon_button(mut v, "files", .FolderCode, "工作区", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, browse(.Open {}))
     }
     if s.conversation.view.is_some() {
-        bloodlineui.action(mut v, "details", if narrow { "管理" } else { "会话管理" }, t,
-            bloodlineui.Action { kind: .Ghost, selected: s.conversation.panel == "details" }, chat(.Panel { name: "details" }))
+        icon_button(mut v, "details", .Layers, "会话管理", t, bloodlineui.Action { kind: .Ghost, selected: s.conversation.panel == "details" }, chat(.Panel { name: "details" }))
     } else if !s.book.folder.is_empty() {
-        bloodlineui.action(mut v, "change", "更换目录", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, Msg.Pick)
+        icon_button(mut v, "change", .FolderOpen, "更换目录", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, Msg.Pick)
     }
-    bloodlineui.action(mut v, "switch", if narrow { "检查" } else { "本地检查" }, t, bloodlineui.Action { disabled: blocked(s) }, Msg.ChangeMode)
+    icon_button(mut v, "switch", .FolderCheck, "本地检查", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, Msg.ChangeMode)
 }
 
 priv fn prompt_hint(b: Book) -> str {
@@ -121,7 +120,7 @@ priv fn submit_label(intent: str) -> str {
         "compact" => "确认摘要"
         "resolve" => "记录核实结果"
         "child" => "创建子任务"
-        _ => "发送  ↑"
+        _ => "发送"
     }
 }
 
@@ -137,9 +136,9 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if s.conversation.view is .Some(c) && c.readonly {
         line(mut v, "readonly", if c.review { "独立复核 · 只读" } else { "子任务 · 只读" }, t.muted, 14.0, false)
         if !c.parent.is_empty() {
-            bloodlineui.action(mut v, "parent", "返回父会话", t, bloodlineui.Action {}, Msg.Visit { session: c.parent.clone(), folder: c.folder.clone() })
+            icon_button(mut v, "parent", .Back, "返回父会话", t, bloodlineui.Action { kind: .Ghost }, Msg.Visit { session: c.parent.clone(), folder: c.folder.clone() })
         }
-        if agent.active(c) { bloodlineui.action(mut v, "start", "停止", t, bloodlineui.Action { disabled: blocked(s) || !s.online }, command(c, "stop")) }
+        if agent.active(c) { icon_button(mut v, "start", .Stop, "停止", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) || !s.online }, command(c, "stop")) }
         return
     }
     let ordinary = s.book.intent == "send"
@@ -150,32 +149,35 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         return
     }
     if !ordinary {
-        bloodlineui.action(mut v, "cancel-intent", "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
+        icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Intent { name: "send" }))
     } else {
         bloodlineui.action(mut v, "model", agent.MODEL, t,
             bloodlineui.Action { kind: .Ghost, selected: s.conversation.panel == "settings" }, chat(.Panel { name: "settings" }))
+        hint_for(mut v, "模型设置与用量", t)
     }
     let in_ime = composing(s.note)
     if ordinary && !active && !in_ime && s.note.doc.len() == 0 {
-        bloodlineui.action(mut v, "skills", "技能", t, bloodlineui.Action { kind: .Ghost, disabled: pending }, browse(.Open { tab: "resources" }))
+        icon_button(mut v, "skills", .Book, "技能", t, bloodlineui.Action { kind: .Ghost, disabled: pending }, browse(.Open { tab: "resources" }), "⌘⇧K")
         if s.book.session.is_empty() {
-            bloodlineui.action(mut v, "plan", "任务计划", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
+            icon_button(mut v, "plan", .Graph, "任务计划", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
                 chat(.Intent { name: "plan" }))
         }
     }
-    let hint = if pending { "等待服务确认" } else if in_ime { "正在输入" }
-        else if s.book.intent == "handoff" { "⌘ 回车确认" } else if !ordinary { "草稿独立保存" }
-        else if !s.conversation.configured { "点按模型名查看配置方法" }
-        else if attached(s) > 0 { "已附文件快照" }
-        else if active { "" } else if s.book.command_enter { "⌘ 回车发送" } else { "Shift + 回车换行" }
-    line(mut v, "help", hint, t.muted, 13.0, false)
+    let hint = if pending { "等待确认" } else if in_ime { "正在输入" }
+        else if ordinary && s.conversation.config_known && !s.conversation.configured { "未配置" }
+        else { "" }
+    if hint.is_empty() { v.spacer("help", .Fill, .Hug) }
+    else {
+        line(mut v, "help", hint, if !pending && !in_ime { t.warning } else { t.muted }, 13.0, false)
+        v.describe_live_polite()
+    }
     if in_ime {
-        bloodlineui.action(mut v, "cancel", "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
+        icon_button(mut v, "cancel", .Close, "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
     } else if ordinary && !active && attached(s) > 0 {
         detach_action(s, mut v, t)
     } else if !active && ordinary && s.note.doc.len() > 0 && !(s.conversation.view is .Some(c) && (c.archived || c.phase == "unknown" || !c.goal.is_empty())) {
-        bloodlineui.action(mut v, "use-goal", "设为目标", t, bloodlineui.Action { kind: .Ghost, disabled: !writable(s) }, chat(.UseGoal))
+        icon_button(mut v, "use-goal", .Target, "设为目标", t, bloodlineui.Action { kind: .Ghost, disabled: !writable(s) }, chat(.UseGoal))
     } else if active && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0 && s.note.doc.len() > 0 && ordinary {
         bloodlineui.action(mut v, "steer", "插话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Queue { run: c.run.clone(), steer: true }))
@@ -187,8 +189,15 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     } else {
         let action = if active && s.conversation.view is .Some(c) { command(c, "stop") } else { Msg.Start }
         let disabled = if active { pending || in_ime || !s.online } else { !can_post(s) }
-        bloodlineui.action_pair(mut v, "start", [submit_label(s.book.intent), "停止"], active, t,
-            bloodlineui.Action { kind: if active { .Secondary } else { .Primary }, disabled }, move action)
+        if active || ordinary {
+            let shortcut = if active { "⌘." } else if s.book.command_enter { "⌘回车" } else { "回车发送，⇧回车换行" }
+            icon_button(mut v, "start", if active { .Stop } else { .Send }, if active { "停止" } else { "发送" }, t,
+                bloodlineui.Action { kind: if active { .Secondary } else { .Primary }, disabled }, move action, shortcut)
+        } else {
+            bloodlineui.action(mut v, "start", submit_label(s.book.intent), t,
+                bloodlineui.Action { kind: .Primary, disabled }, move action)
+            hint_for(mut v, "⌘回车确认", t)
+        }
     }
 }
 

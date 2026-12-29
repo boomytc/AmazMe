@@ -23,20 +23,22 @@ priv fn resume_button(c: agent.Session, generation: u64, note: bool) -> Msg {
 priv fn pause_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     let typed = !std.text.trim(s.note.doc.text()).is_empty()
     let disabled = !writable(s) || c.pause_id.is_empty()
-    let hint = if composing(s.note) { "请先完成输入" } else if blocked(s) { "等待服务确认" }
-        else if typed { "直接继续会保留草稿" } else { "可填写补充说明" }
-    line(mut v, "help", hint, t.muted, 13.0, false)
+    let hint = if composing(s.note) { "请先完成输入" } else if blocked(s) { "等待服务确认" } else { "" }
+    if hint.is_empty() { v.spacer("help", .Fill, .Fixed { pt: 1.0 }) }
+    else { line(mut v, "help", hint, t.muted, 13.0, false) }
     if composing(s.note) {
-        bloodlineui.action(mut v, "cancel", "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
+        icon_button(mut v, "cancel", .Close, "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
     } else {
         if typed {
             bloodlineui.action(mut v, "signal", "发送并继续", t,
                 bloodlineui.Action { disabled: disabled || s.note.doc.len() > PROMPT_BYTES },
                 resume_button(c, s.book.generation, true))
+            hint_for(mut v, "发送补充说明并继续，取消尚未执行的旧操作", t)
         }
         bloodlineui.action(mut v, "continue", "直接继续", t, bloodlineui.Action { kind: .Primary, disabled },
             resume_button(c, s.book.generation, false))
+        hint_for(mut v, "继续原步骤，保留草稿", t)
     }
-    bloodlineui.action(mut v, "start", "停止", t,
+    icon_button(mut v, "start", .Stop, "停止", t,
         bloodlineui.Action { disabled: !writable(s) }, command(c, "stop"))
 }
