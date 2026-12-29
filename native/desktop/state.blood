@@ -80,6 +80,7 @@ priv struct State {
     input_prediction: InputPredictionState = InputPredictionState {}
     reply_dock: ReplyDockState = ReplyDockState {}
     file_picker: FilePickerState = FilePickerState {}
+    rewind: RewindTimelineState = RewindTimelineState {}
     book: Book
     conversation: Conversation = Conversation {}
     navigation: Navigation = Navigation {}

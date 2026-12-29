@@ -1,0 +1,47 @@
+namespace agentdb
+
+test "v10 schema persists checkpoints, enforces cross-session reference boundaries and migrates cleanly from v9" {
+    provide { std.sys.MemFs } {
+        {
+            let store = open("/m10-rewind.db", 1000)?
+            defer close(move store)
+            assert integer(store.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            let _ = request(mut store, agent.Request { op: "create", id: "c1", session: "s1", folder: "/proj/a", title: "主会话" }, 1000, "r1")?
+            let _ = request(mut store, agent.Request { op: "create", id: "c2", session: "s2", folder: "/proj/a", title: "历史排查" }, 1005, "r1")?
+            let _ = request(mut store, agent.Request { op: "send", id: "m1", session: "s2", text: "定位到了 SQLite 锁竞争问题" }, 1010)?
+
+            // Checkpoint persistence.
+            let cp = agent.Checkpoint {
+                sid: "s1", turn: 1, branch: "main", start_tree: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                end_tree: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                files: [agent.TurnFileChange { path: "src/db.blood", added: 10, removed: 3 }]
+            }
+            let saved = request(mut store, agent.Request { op: "save_checkpoint", id: "cp1", session: "s1", text: std.json.encode(cp) }, 1020)?
+            assert saved.status == "ok" && saved.content == "refs/amazme-rewind/s1/1"
+            let cps = request(mut store, agent.Request { op: "checkpoints", session: "s1" }, 1025)?
+            assert cps.status == "ok" && cps.content.contains("src/db.blood")
+
+            // Unreferenced session read must be denied.
+            let unauth = request(mut store, agent.Request { op: "session_search", session: "s1", expected: "s2", text: "SQLite" }, 1030)?
+            assert unauth.status == "denied"
+
+            // Adding reference allows on-demand read/search/recent.
+            let ref_obj = agent.SessionRef { sid: "s1", target_sid: "s2", excerpts: ["定位到了 SQLite 锁竞争问题"] }
+            let added = request(mut store, agent.Request { op: "add_session_ref", id: "ref1", session: "s1", text: std.json.encode(ref_obj) }, 1040)?
+            assert added.status == "ok"
+            let found = request(mut store, agent.Request { op: "session_search", session: "s1", expected: "s2", text: "SQLite" }, 1050)?
+            assert found.status == "ok" && found.messages.len() == 1 && found.messages[0].text.contains("SQLite")
+            let recent = request(mut store, agent.Request { op: "session_recent", session: "s1", expected: "s2" }, 1055)?
+            assert recent.status == "ok" && recent.messages.len() == 1
+
+            // Simulate v9 downgrade and verify clean migration back to v10.
+            let _ = store.db.exec("DROP TABLE session_refs; DROP TABLE checkpoints; PRAGMA user_version=9;")?
+        }
+        {
+            let reopened = open("/m10-rewind.db", 2000)?
+            defer close(move reopened)
+            assert integer(reopened.db.query("PRAGMA user_version")?, 0, 0)? == SCHEMA_VERSION
+            assert request(mut reopened, agent.Request { op: "show", session: "s1" }, 2000)?.status == "ok"
+        }
+    }
+}

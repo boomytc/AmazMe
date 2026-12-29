@@ -1,0 +1,84 @@
+namespace project
+
+pub const TRASH_PREVIEW_TTL_MS: u64 = 120_000
+
+@derive(std.Json, Eq)
+pub struct TrashCandidate {
+    pub path: str = ""
+    pub controlled_root: str = ""
+    pub fingerprint: str = ""
+    pub volume_id: u64 = 0
+    pub target_volume_id: u64 = 0
+    pub size_bytes: u64 = 0
+    pub is_symlink: bool = false
+    pub hardlinks: u64 = 1
+    pub previewed_at: u64 = 0
+    pub current_fingerprint: str = ""
+    pub multiple_registrations: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct TrashVerdict {
+    pub ok: bool = true
+    pub reason: str = ""
+}
+
+/// Verify all safety guards before moving a temporary artifact to macOS Trash:
+/// - path strictly inside controlled temp directory (never workspace root or outside)
+/// - same volume as Trash destination
+/// - no symlink, no hardlink (>1)
+/// - composite content fingerprint unchanged since preview
+/// - preview within 2-minute TTL
+/// - no conflicting multiple artifact registrations
+pub fn verify_safe_trash(c: TrashCandidate, now_ms: u64) -> TrashVerdict {
+    if c.controlled_root.is_empty() || c.path.is_empty() || c.path == c.controlled_root {
+        return TrashVerdict { ok: false, reason: "仅允许清理受控临时目录内的具体文件。" }
+    }
+    let root = if c.controlled_root.ends_with("/") { c.controlled_root[0..c.controlled_root.len() - 1] } else { c.controlled_root }
+    if !c.path.starts_with("$root/") || c.path.contains("/../") || c.path.ends_with("/..") {
+        return TrashVerdict { ok: false, reason: "目标不在受控临时目录边界内，已拒绝移至废纸篓。" }
+    }
+    if c.is_symlink || c.hardlinks > 1 {
+        return TrashVerdict { ok: false, reason: "拒绝清理符号链接或硬链接文件。" }
+    }
+    if c.volume_id == 0 || c.volume_id != c.target_volume_id {
+        return TrashVerdict { ok: false, reason: "目标与废纸篓不在同一存储卷，已拒绝移动。" }
+    }
+    if c.previewed_at == 0 || now_ms.saturating_sub(c.previewed_at) > TRASH_PREVIEW_TTL_MS {
+        return TrashVerdict { ok: false, reason: "清理预览已超过 2 分钟有效期，请重新核验。" }
+    }
+    if c.fingerprint.is_empty() || c.fingerprint != c.current_fingerprint {
+        return TrashVerdict { ok: false, reason: "文件内容指纹已变化，疑似存在外部修改，已中止清理。" }
+    }
+    if c.multiple_registrations {
+        return TrashVerdict { ok: false, reason: "该文件存在多条产物登记冲突，已暂停自动清理。" }
+    }
+    TrashVerdict { ok: true }
+}
+
+test "safe trash verification enforces controlled temp root, volume match, fingerprint, TTL and conflict checks" {
+    let ok = TrashCandidate {
+        path: "/tmp/amazme-temp/out.log", controlled_root: "/tmp/amazme-temp"
+        fingerprint: "sha256:abc:128", current_fingerprint: "sha256:abc:128"
+        volume_id: 42, target_volume_id: 42, size_bytes: 128, previewed_at: 10_000
+    }
+    assert verify_safe_trash(ok, 50_000).ok
+    // Expired (> 120s)
+    assert !verify_safe_trash(ok, 140_000).ok
+    // Outside controlled temp dir
+    let out = ok.clone()
+    out.path = "/Users/demo/project/main.blood"
+    assert !verify_safe_trash(out, 50_000).ok
+    // Modified fingerprint
+    let modf = ok.clone()
+    modf.current_fingerprint = "sha256:xyz:128"
+    assert !verify_safe_trash(modf, 50_000).ok
+    // Cross-volume
+    let vol = ok.clone()
+    vol.target_volume_id = 99
+    assert !verify_safe_trash(vol, 50_000).ok
+    // Multi-registration conflict
+    let multi = ok.clone()
+    multi.multiple_registrations = true
+    assert !verify_safe_trash(multi, 50_000).ok
+}

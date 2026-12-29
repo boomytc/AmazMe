@@ -97,7 +97,7 @@ priv fn agent_info(path: str, dest: Option<Destination>, mut stats: Stats, quiet
     defer bsqlite.Database.close(move db)
     integrity(mut db)?
     stats.schema = number(db.query("PRAGMA user_version")?)?
-    if stats.schema < 1 || stats.schema > 9 { fail .Schema }
+    if stats.schema < 1 || stats.schema > 10 { fail .Schema }
     tables(mut db, ["sessions", "events", "commands", "branches", "messages", "history", "ready", "attempts"])?
     if stats.schema >= 2 { tables(mut db, ["intents", "changes", "snapshots"])? }
     if stats.schema >= 3 { tables(mut db, ["activity", "context_marks"])? }
@@ -107,6 +107,7 @@ priv fn agent_info(path: str, dest: Option<Destination>, mut stats: Stats, quiet
     if stats.schema >= 7 { tables(mut db, ["session_index"])? }
     if stats.schema >= 8 { tables(mut db, ["provider_prefs", "attachments", "usage_ledger"])? }
     if stats.schema >= 9 { tables(mut db, ["policy_grants", "policy_audit"])? }
+    if stats.schema >= 10 { tables(mut db, ["checkpoints", "session_refs"])? }
     stats.sessions = number(db.query("SELECT COUNT(*) FROM sessions")?)?
     if stats.schema >= 7 && number(db.query("SELECT COUNT(*) FROM session_index")?)? != stats.sessions {
         fail .Damaged

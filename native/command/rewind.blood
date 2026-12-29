@@ -1,0 +1,52 @@
+namespace command
+
+/// Zero-pollution Git checkpoint snapshot using a private temporary GIT_INDEX_FILE
+/// and `git write-tree` stored under `refs/amazme-rewind/<sid>/<turn>`.
+/// Never modifies the user's `.git/index`, working tree, commits, or stash.
+pub fn capture_rewind_tree(repo: str, tmp_index: str, ref_name: str) -> Option<str>
+    needs { std.sys.Process }
+{
+    if repo.is_empty() || tmp_index.is_empty() || !ref_name.starts_with("refs/amazme-rewind/") { return .None }
+    let env_vars: Vec<str> = [
+        "GIT_INDEX_FILE=$tmp_index"
+        "GIT_TERMINAL_PROMPT=0"
+        "GIT_CONFIG_NOSYSTEM=1"
+        "GIT_CONFIG_GLOBAL=/dev/null"
+    ]
+    let add = std.sys.command("/usr/bin/git")
+    add.cwd = repo.clone()
+    add.env = .Some(env_vars.clone())
+    add.args = ["add", "-A"]
+    let r1 = std.sys.Process.run_status(add) catch { std.sys.IoError { .. } => return .None }
+    if r1.timed_out || !(r1.status is .Code { code: 0 }) { return .None }
+
+    let wt = std.sys.command("/usr/bin/git")
+    wt.cwd = repo.clone()
+    wt.env = .Some(env_vars.clone())
+    wt.args = ["write-tree"]
+    let r2 = std.sys.Process.run_status(wt) catch { std.sys.IoError { .. } => return .None }
+    if r2.timed_out || !(r2.status is .Code { code: 0 }) { return .None }
+    let tree = r2.stdout.trim()
+    if tree.len() != 40 { return .None }
+
+    let upd = std.sys.command("/usr/bin/git")
+    upd.cwd = repo.clone()
+    upd.env = .Some(env_vars)
+    upd.args = ["update-ref", ref_name.clone(), tree.clone()]
+    let r3 = std.sys.Process.run_status(upd) catch { std.sys.IoError { .. } => return .None }
+    if r3.timed_out || !(r3.status is .Code { code: 0 }) { return .None }
+    .Some(tree.clone())
+}
+
+pub fn rewind_tree_diff(repo: str, from_tree: str, to_tree: str) -> Option<str>
+    needs { std.sys.Process }
+{
+    if from_tree.len() != 40 || to_tree.len() != 40 { return .None }
+    let cmd = std.sys.command("/usr/bin/git")
+    cmd.cwd = repo.clone()
+    cmd.env = .Some(["GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
+    cmd.args = ["diff-tree", "-p", "--no-renames", from_tree.clone(), to_tree.clone()]
+    let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
+    if r.timed_out || !(r.status is .Code { code: 0 }) { return .None }
+    .Some(r.stdout.clone())
+}

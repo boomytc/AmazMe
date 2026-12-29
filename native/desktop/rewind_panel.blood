@@ -1,0 +1,68 @@
+namespace desktop
+
+priv struct RewindTimelineState {
+    open: bool = false
+    esc_count: u64 = 0
+    last_esc_ms: u64 = 0
+    mode: str = "both"
+    checkpoints: Vec<agent.Checkpoint> = []
+    selected_turn: u64 = 0
+    expanded_diff: bool = false
+    session_refs: Vec<agent.SessionRef> = []
+    disclaimer: str = "注意：代码回退仅恢复工作区文件，不会撤销命令、网络或外部数据库副作用。"
+}
+
+/// Double-Escape within 450ms opens the conversation/code Rewind timeline.
+priv fn tap_rewind_escape(mut rw: RewindTimelineState, now_ms: u64) -> bool {
+    if rw.open {
+        rw.open = false
+        rw.esc_count = 0
+        return false
+    }
+    if rw.esc_count == 1 && now_ms.saturating_sub(rw.last_esc_ms) <= 450 {
+        rw.open = true
+        rw.esc_count = 0
+        return true
+    }
+    rw.esc_count = 1
+    rw.last_esc_ms = now_ms
+    false
+}
+
+priv fn select_rewind_mode(mut rw: RewindTimelineState, mode: str) -> bool {
+    if mode != "conversation_only" && mode != "code_only" && mode != "both" { return false }
+    rw.mode = mode.clone()
+    true
+}
+
+priv fn rewind_panel_view(rw: RewindTimelineState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !rw.open && rw.checkpoints.is_empty() && rw.session_refs.is_empty() { return }
+    v.col("rewind-panel", ui.Box {
+        gap: 8.0, pad: ui.Insets.all(10.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+    }) { mut v =>
+        if rw.open {
+            line(mut v, "title", "回退时间线 · 模式: ${rw.mode}", t.text, 14.0, true)
+            line(mut v, "disclaimer", rw.disclaimer, t.warning, 12.0, false)
+        }
+        for cp in rw.checkpoints {
+            let paths = agent.collapsed_paths(cp.files.view_of())
+            let more = if cp.files.len() > 3 { " 等 ${cp.files.len()} 个文件" } else { "" }
+            let joined = std.text.join(paths, ", ")
+            v.col("turn:${cp.turn}", ui.Box { gap: 4.0 }) { mut v =>
+                line(mut v, "summary", "第 ${cp.turn} 轮改动：$joined$more", t.text, 13.0, true)
+                if rw.expanded_diff && !cp.diff_preview.is_empty() {
+                    line(mut v, "diff", agent.clamp_diff_preview(cp.diff_preview), t.muted, 11.0, false)
+                }
+            }
+        }
+        if !rw.session_refs.is_empty() {
+            v.row("session-refs", ui.Box { gap: 6.0 }) { mut v =>
+                for sr in rw.session_refs {
+                    let lbl = if sr.target_title.is_empty() { sr.target_sid.clone() } else { sr.target_title.clone() }
+                    line(mut v, "ref:${sr.target_sid}", "@$lbl (${sr.excerpts.len()} 段摘录)", t.accent, 12.0, false)
+                }
+            }
+        }
+    }
+}

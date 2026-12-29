@@ -1,0 +1,138 @@
+namespace agent
+
+pub const REWIND_MAX_FILES: u64 = 300
+pub const REWIND_MAX_DIFF_BYTES: u64 = 262_144
+pub const REWIND_PREVIEW_TTL_MS: u64 = 120_000
+pub const REF_MAX_EXCERPTS: u64 = 12
+pub const REF_MAX_CHARS: u64 = 20_000
+
+@derive(std.Json, Eq)
+pub struct TurnFileChange {
+    pub path: str = ""
+    pub status: str = "M"
+    pub added: u64 = 0
+    pub removed: u64 = 0
+    pub binary: bool = false
+    pub hardlinks: u64 = 1
+    pub has_acl: bool = false
+    pub foreign_owner: bool = false
+    pub external_modified: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Checkpoint {
+    pub sid: str = ""
+    pub turn: u64 = 0
+    pub branch: str = "main"
+    pub start_tree: str = ""
+    pub end_tree: str = ""
+    pub ref_name: str = ""
+    pub backup_tree: str = ""
+    pub files: Vec<TurnFileChange> = []
+    pub diff_preview: str = ""
+    pub created: u64 = 0
+    pub previewed_at: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct SessionRef {
+    pub sid: str = ""
+    pub target_sid: str = ""
+    pub target_title: str = ""
+    pub excerpts: Vec<str> = []
+    pub created: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct RewindValidation {
+    pub ok: bool = true
+    pub reason: str = ""
+}
+
+/// Validate safety invariants before applying a per-turn workspace undo or code rewind:
+/// - preview not expired (2 min TTL)
+/// - file count <= 300
+/// - no external modification conflict, no hardlinks (>1), no extended ACLs, no foreign owner
+pub fn validate_code_restore(cp: Checkpoint, now_ms: u64) -> RewindValidation {
+    if cp.start_tree.is_empty() || cp.end_tree.is_empty() {
+        return RewindValidation { ok: false, reason: "检查点树对象缺失，无法恢复。" }
+    }
+    if cp.previewed_at == 0 || now_ms.saturating_sub(cp.previewed_at) > REWIND_PREVIEW_TTL_MS {
+        return RewindValidation { ok: false, reason: "恢复预览已超过 2 分钟有效期，请重新预览确认。" }
+    }
+    if cp.files.len() > REWIND_MAX_FILES {
+        return RewindValidation { ok: false, reason: "受影响文件数超过 300 个安全上限，已拒绝自动还原。" }
+    }
+    for f in cp.files {
+        if f.external_modified {
+            return RewindValidation { ok: false, reason: "文件 ${f.path} 存在外部修改冲突，已保留现场并拒绝覆盖。" }
+        }
+        if f.hardlinks > 1 {
+            return RewindValidation { ok: false, reason: "文件 ${f.path} 存在硬链接，出于安全拒绝覆盖。" }
+        }
+        if f.has_acl {
+            return RewindValidation { ok: false, reason: "文件 ${f.path} 存在扩展 ACL 权限，已拒绝覆盖。" }
+        }
+        if f.foreign_owner {
+            return RewindValidation { ok: false, reason: "文件 ${f.path} 归属非当前用户，已拒绝覆盖。" }
+        }
+    }
+    RewindValidation { ok: true }
+}
+
+pub fn validate_excerpts(excerpts: [str]) -> RewindValidation {
+    if excerpts.len > REF_MAX_EXCERPTS {
+        return RewindValidation { ok: false, reason: "手动摘录最多支持 12 段。" }
+    }
+    let total = 0u64
+    for ex in excerpts {
+        total += ex.len()
+        if total > REF_MAX_CHARS {
+            return RewindValidation { ok: false, reason: "手动摘录总长度不能超过 20,000 字符。" }
+        }
+    }
+    RewindValidation { ok: true }
+}
+
+pub fn collapsed_paths(files: [TurnFileChange]) -> Vec<str> {
+    let out = Vec.new<str>()
+    let limit = std.num.min(files.len, 3)
+    for i in 0..limit { out.push(files[i].path.clone()) }
+    move out
+}
+
+pub fn clamp_diff_preview(raw: str) -> str {
+    if raw.len() <= REWIND_MAX_DIFF_BYTES { return raw.clone() }
+    let cut = raw.floor_char_boundary(REWIND_MAX_DIFF_BYTES)
+    "${raw[0..cut]}\n[差异超过 256 KiB 已截断]"
+}
+
+test "rewind validation enforces preview expiry, 300-file cap, external edits, hardlinks, ACLs and excerpt limits" {
+    let ok_cp = Checkpoint {
+        sid: "s1", turn: 2, start_tree: "aaa", end_tree: "bbb", previewed_at: 10_000
+        files: [TurnFileChange { path: "src/a.blood", added: 5, removed: 2 }]
+    }
+    assert validate_code_restore(ok_cp, 50_000).ok
+    // Expired preview (> 120s)
+    assert !validate_code_restore(ok_cp, 140_000).ok
+    // External modification conflict
+    let ext = ok_cp.clone()
+    ext.files[0].external_modified = true
+    assert !validate_code_restore(ext, 50_000).ok
+    // Hardlink & ACL & foreign owner
+    let hl = ok_cp.clone()
+    hl.files[0].hardlinks = 2
+    assert !validate_code_restore(hl, 50_000).ok
+    let acl = ok_cp.clone()
+    acl.files[0].has_acl = true
+    assert !validate_code_restore(acl, 50_000).ok
+    let own = ok_cp.clone()
+    own.files[0].foreign_owner = true
+    assert !validate_code_restore(own, 50_000).ok
+
+    let ex_ok: Vec<str> = ["第一段摘要", "第二段摘要"]
+    assert validate_excerpts(ex_ok.view_of()).ok
+    let too_many = Vec.with_capacity<str>(13)
+    for i in 0..13 { too_many.push("段 $i") }
+    assert !validate_excerpts(too_many.view_of()).ok
+}

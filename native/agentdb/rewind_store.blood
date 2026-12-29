@@ -1,0 +1,147 @@
+namespace agentdb
+
+priv fn upgrade_rewind(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.transaction_immediate(|mut tx: bsqlite.Database| {
+        let _ = tx.exec("""
+            CREATE TABLE IF NOT EXISTS checkpoints(
+                sid TEXT NOT NULL REFERENCES sessions(sid),
+                turn INTEGER NOT NULL,
+                branch TEXT NOT NULL,
+                start_tree TEXT NOT NULL,
+                end_tree TEXT NOT NULL,
+                ref_name TEXT NOT NULL,
+                backup_tree TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                created INTEGER NOT NULL,
+                PRIMARY KEY(sid,turn)
+            );
+            CREATE TABLE IF NOT EXISTS session_refs(
+                sid TEXT NOT NULL REFERENCES sessions(sid),
+                target_sid TEXT NOT NULL REFERENCES sessions(sid),
+                excerpts TEXT NOT NULL,
+                created INTEGER NOT NULL,
+                PRIMARY KEY(sid,target_sid)
+            );
+            PRAGMA user_version=10;
+            """)?
+    })?
+}
+
+priv fn save_checkpoint(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let cp = std.json.decode<agent.Checkpoint>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if cp.turn == 0 || cp.start_tree.is_empty() || cp.end_tree.is_empty() { return refusal("invalid") }
+    let branch = if cp.branch.is_empty() { state.view.branch.clone() } else { cp.branch.clone() }
+    let ref_name = if cp.ref_name.is_empty() { "refs/amazme-rewind/${req.session}/${cp.turn}" } else { cp.ref_name.clone() }
+    let created = if cp.created != 0 { cp.created } else { now }
+    let _ = db.exec_params("INSERT OR REPLACE INTO checkpoints VALUES(?,?,?,?,?,?,?,?,?)", [
+        text(req.session), num(cp.turn), text(branch), text(cp.start_tree), text(cp.end_tree),
+        text(ref_name), text(cp.backup_tree), text(std.json.encode(cp)), num(created)
+    ])?
+    agent.Reply { status: "ok", content: ref_name }
+}
+
+priv fn list_checkpoints(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let rows = db.query_params("SELECT summary FROM checkpoints WHERE sid=? ORDER BY turn DESC LIMIT 64",
+        [text(req.session)])?
+    let out = Vec.new<agent.Checkpoint>()
+    for i in 0..rows.len() {
+        let raw = cell(rows, i, 0)?
+        let cp = std.json.decode<agent.Checkpoint>(raw) catch { std.json.Bad { .. } => fail .Corrupt }
+        out.push(move cp)
+    }
+    agent.Reply { status: "ok", content: std.json.encode(out) }
+}
+
+priv fn add_session_ref(mut db: bsqlite.Database, req: agent.Request, now: u64)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let r = std.json.decode<agent.SessionRef>(req.text) catch { std.json.Bad { .. } => return refusal("invalid") }
+    if r.target_sid.is_empty() || r.target_sid == req.session || !agentcore.identifier(r.target_sid) {
+        return refusal("invalid")
+    }
+    let target = load(mut db, r.target_sid)?
+    // Enforce ownership / visibility boundary: target must exist in this instance and not be readonly subagent leak.
+    if target.view.seq == 0 || target.view.readonly {
+        return agent.Reply { status: "denied", message: "目标会话不存在或不允许跨会话引用。" }
+    }
+    let check = agent.validate_excerpts(r.excerpts.view_of())
+    if !check.ok { return agent.Reply { status: "invalid", message: check.reason } }
+    let _ = db.exec_params("INSERT OR REPLACE INTO session_refs VALUES(?,?,?,?)", [
+        text(req.session), text(r.target_sid), text(std.json.encode(r.excerpts)), num(now)
+    ])?
+    agent.Reply { status: "ok", content: r.target_sid }
+}
+
+priv fn list_session_refs(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let rows = db.query_params("SELECT target_sid,excerpts,created FROM session_refs WHERE sid=? ORDER BY created DESC LIMIT 32",
+        [text(req.session)])?
+    let out = Vec.new<agent.SessionRef>()
+    for i in 0..rows.len() {
+        let tsid = cell(rows, i, 0)?
+        let raw_ex = cell(rows, i, 1)?
+        let excerpts = std.json.decode<Vec<str>>(raw_ex) catch { std.json.Bad { .. } => fail .Corrupt }
+        let target = load(mut db, tsid)?
+        out.push(agent.SessionRef {
+            sid: req.session.clone(), target_sid: tsid, target_title: target.view.title.clone()
+            excerpts: move excerpts, created: integer(rows, i, 2)?
+        })
+    }
+    agent.Reply { status: "ok", content: std.json.encode(out) }
+}
+
+/// On-demand read-only cross-session query (`session_search` / `session_recent` / `session_read`).
+/// Only returns committed `user` and `assistant` plain text — strictly excludes
+/// reasoning, tool logs, progress updates, and images. Enforces explicit ref grant.
+priv fn query_referenced_session(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    if state.view.seq == 0 { return refusal("missing") }
+    let target_sid = req.expected
+    if !agentcore.identifier(target_sid) { return refusal("invalid") }
+    // Verify the target session is explicitly referenced by the caller session.
+    let grant = db.query_params("SELECT 1 FROM session_refs WHERE sid=? AND target_sid=?",
+        [text(req.session), text(target_sid)])?
+    if grant.is_empty() {
+        return agent.Reply { status: "denied", message: "未授权读取未引用的会话。" }
+    }
+    let target = load(mut db, target_sid)?
+    if target.view.seq == 0 || target.view.readonly {
+        return agent.Reply { status: "denied", message: "目标会话不可访问。" }
+    }
+    let rows = db.query_params(
+        "SELECT m.body FROM history h JOIN messages m ON m.sid=h.sid AND m.seq=h.seq WHERE h.sid=? AND h.branch=? ORDER BY h.seq ASC LIMIT 200",
+        [text(target_sid), text(target.view.branch)])?
+    let out = Vec.new<agent.Message>()
+    let needle = req.text.trim()
+    for i in 0..rows.len() {
+        let raw = cell(rows, i, 0)?
+        let m = std.json.decode<agent.Message>(raw) catch { std.json.Bad { .. } => fail .Corrupt }
+        if m.role != "user" && m.role != "assistant" { continue }
+        if m.text.trim().is_empty() { continue }
+        if req.op == "session_search" && !needle.is_empty() && !m.text.contains(needle) { continue }
+        // Strip reasoning and tool calls unconditionally.
+        out.push(agent.Message { seq: m.seq, role: m.role.clone(), text: m.text.clone() })
+    }
+    let limit = 16u64
+    let page = Vec.new<agent.Message>()
+    if req.op == "session_recent" {
+        let start = if out.len() > limit { out.len() - limit } else { 0 }
+        for i in start..out.len() { page.push(out[i].clone()) }
+    } else {
+        let start = std.num.min(req.offset, out.len())
+        let end = std.num.min(start + limit, out.len())
+        for i in start..end { page.push(out[i].clone()) }
+    }
+    let more = req.op != "session_recent" && req.offset + page.len() < out.len()
+    agent.Reply { status: "ok", messages: move page, more, next: req.offset + limit }
+}

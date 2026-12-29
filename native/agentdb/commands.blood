@@ -162,6 +162,21 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
             revoke_policy(mut db, req, now)?
         })?
     }
+    if req.op == "checkpoints" { return list_checkpoints(mut store.db, req)? }
+    if req.op == "save_checkpoint" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            save_checkpoint(mut db, req, now)?
+        })?
+    }
+    if req.op == "session_refs" { return list_session_refs(mut store.db, req)? }
+    if req.op == "add_session_ref" {
+        return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+            add_session_ref(mut db, req, now)?
+        })?
+    }
+    if req.op == "session_search" || req.op == "session_recent" || req.op == "session_read" {
+        return query_referenced_session(mut store.db, req)?
+    }
     if req.op == "locate" { return locate(mut store.db, req)? }
     if req.op == "show" { return show(mut store.db, req)? }
     if req.op == "queue" {
