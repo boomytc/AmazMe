@@ -96,8 +96,50 @@ priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Res
     }
 }
 
+priv enum WatchSignal {
+    Connected { seq: u64 }
+    Changed { notice: wire.Notice }
+    Disconnected
+}
+
+priv fn watch_stopped(stop: std.sync.Channel<bool>) -> bool {
+    match stop.try_recv() {
+        .Ok(_) | .Err(.Closed) => true
+        .Err(.Empty) => false
+    }
+}
+
+priv fn watch_worker(stop: std.sync.Channel<bool>, signals: std.sync.Channel<WatchSignal>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock } {
+    let cursor = 0u64
+    while !watch_stopped(stop) {
+        let .Some(w) = client.watch(cursor) else {
+            for _ in 0..10 {
+                if watch_stopped(stop) { return }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            continue
+        }
+        cursor = w.seq
+        if signals.send(.Connected { seq: w.seq }) is .Err(_) { client.close_watcher(move w); return }
+        while !watch_stopped(stop) {
+            match client.poll_notice(mut w, 100) {
+                .Idle => continue
+                .Signal { notice } => {
+                    cursor = notice.seq
+                    if signals.send(.Changed { notice }) is .Err(_) { client.close_watcher(move w); return }
+                }
+                .Closed => break
+            }
+        }
+        client.close_watcher(move w)
+        if watch_stopped(stop) { return }
+        if signals.send(.Disconnected) is .Err(_) { return }
+    }
+}
+
 priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>,
-    writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<bool>) -> u8
+    signals: std.sync.Channel<WatchSignal>, writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<bool>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys } {
     let runner = ui.app.Runner.open<ui.app.Main, Msg>()
     defer runner.close()
@@ -126,6 +168,13 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         }
         let now = std.perf.now_ns()
         if expire_feedback(mut s, now) { runner.invalidate_all() }
+        while move signals.try_recv() is .Ok(ev) {
+            match move ev {
+                .Connected { seq } => watch_connected(mut s, seq)
+                .Changed { notice } => apply_notice(mut s, notice)
+                .Disconnected => watch_disconnected(mut s)
+            }
+        }
         if move responses.try_recv() is .Ok(message) {
             match move message {
                 .Terminal { target, pid } => {
@@ -176,16 +225,24 @@ priv fn live(mut s: State, file: str) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let requests = std.sync.Channel.new<Query>(1)
     let responses = std.sync.Channel.new<Response>(1)
+    let stop_watch = std.sync.Channel.new<bool>(1)
+    let signals = std.sync.Channel.new<WatchSignal>(8)
     let writes = std.sync.Channel.new<KeyWrite>(1)
     let saved = std.sync.Channel.new<bool>(1)
     defer writes.release()
     defer saved.release()
+    defer stop_watch.release()
+    defer signals.release()
     defer requests.release()
     defer responses.release()
     scope {
         let job = fork { worker(requests, responses) }
+        let watcher = fork { watch_worker(stop_watch, signals) }
         let keys = fork { key_worker(writes, saved) }
-        let result = pump(mut s, file, requests, responses, writes, saved)
+        let result = pump(mut s, file, requests, responses, signals, writes, saved)
+        stop_watch.close()
+        signals.close()
+        watcher.cancel()
         writes.close()
         saved.close()
         keys.cancel()

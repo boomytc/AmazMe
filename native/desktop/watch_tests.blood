@@ -1,0 +1,43 @@
+namespace desktop
+
+test "change notices invalidate matching session, list and attention while ignoring older seq" {
+    let s = new_state(Book { chat: true, session: "s1", folder: "/tmp/p" })
+    s.conversation.view = .Some(agent.Session { id: "s1", folder: "/tmp/p", seq: 5, phase: "idle" })
+    s.due_list = 999
+    s.due_view = 999
+
+    apply_notice(mut s, wire.Notice { seq: 1, kind: "agent", list: false, attention: false, session: "s1", session_seq: 5 })
+    assert s.watch_live && s.watch_seq == 1
+    assert s.due_list == 999 && s.due_view == 999
+
+    apply_notice(mut s, wire.Notice { seq: 2, kind: "agent", list: false, attention: true, session: "s2", session_seq: 9 })
+    assert s.due_list == 0 && s.due_view == 999
+
+    s.due_list = 999
+    apply_notice(mut s, wire.Notice { seq: 3, kind: "agent", list: false, attention: false, session: "s1", session_seq: 6 })
+    assert s.due_list == 999 && s.due_view == 0
+
+    s.due_list = 999
+    s.due_view = 999
+    apply_notice(mut s, wire.Notice { seq: 4, kind: "check", list: true, session: "s1", session_seq: 9 })
+    assert s.due_list == 999 && s.due_view == 999
+
+    apply_notice(mut s, wire.Notice { seq: 5, kind: "shutdown" })
+    assert !s.watch_live && s.due_list == 0 && s.due_view == 0
+}
+
+test "watch reconnect and disconnect preserve cursor catch-up fallback" {
+    let s = new_state(Book { chat: true, session: "s1", folder: "/tmp/p" })
+    s.due_list = 500
+    s.due_view = 500
+    watch_connected(mut s, 10)
+    assert s.watch_live && s.watch_seq == 10 && s.due_list == 0 && s.due_view == 0
+
+    s.due_list = 500
+    s.due_view = 500
+    watch_connected(mut s, 10)
+    assert s.due_list == 500 && s.due_view == 500
+
+    watch_disconnected(mut s)
+    assert !s.watch_live && s.due_list == 0 && s.due_view == 0
+}

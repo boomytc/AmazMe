@@ -517,6 +517,61 @@ def backpressure(lab):
     assert lab.ctl("show", session="large", offset=128) == last
 
 
+def watch_signals(lab):
+    # Open a watch stream, verify idle quietness, live push on agent and check mutations,
+    # cursor catch-up on reconnect, watcher cap isolation, and clean disconnect.
+    with lab.connect() as watcher:
+        watcher.sendall(lab.packet("watch"))
+        handshake = receive(watcher)
+        assert handshake["status"] == "ok"
+        base_seq = handshake["seq"]
+        watcher.settimeout(0.15)
+        try:
+            extra = watcher.recv(1)
+            raise AssertionError(f"unexpected idle traffic on watch socket: {extra!r}")
+        except socket.timeout:
+            pass
+        watcher.settimeout(4)
+
+        created = lab.agent("create", str(lab.folder), "--title", "监听测试")
+        assert created["status"] == "ok"
+        sid = created["view"]["id"]
+        notice = receive(watcher)
+        assert notice["seq"] > base_seq
+        assert notice["kind"] == "agent" and notice["list"] and notice["attention"]
+        assert notice["session"] == sid and notice["session_seq"] >= 1
+        after_create = notice["seq"]
+
+        pinned = lab.agent("pin", sid)
+        assert pinned["status"] == "ok"
+        notice2 = receive(watcher)
+        assert notice2["seq"] > after_create and notice2["session"] == sid
+        assert notice2["list"] and "seal" not in notice2
+
+    # Cursor catch-up when reconnecting with an older cursor.
+    with lab.connect() as catchup:
+        catchup.sendall(lab.packet("watch", after=after_create))
+        ack = receive(catchup)
+        assert ack["status"] == "ok" and ack["seq"] >= notice2["seq"]
+        missed = receive(catchup)
+        assert missed["seq"] == ack["seq"] and missed["list"] and missed["attention"]
+
+    # Fill MAX_WATCHERS (8) and verify 9th watch is rejected cleanly without blocking normal RPCs.
+    holders = []
+    try:
+        for _ in range(8):
+            conn = lab.connect()
+            conn.sendall(lab.packet("watch"))
+            assert receive(conn)["status"] == "ok"
+            holders.append(conn)
+        assert lab.ask("watch")["status"] == "busy"
+        assert lab.ask("status")["status"] == "ok"
+    finally:
+        for conn in holders:
+            conn.close()
+    until(lambda: lab.ask("status")["status"] == "ok", "status after watchers close")
+
+
 def main(bindir):
     if not __debug__:
         raise RuntimeError("QA requires Python assertions")
@@ -524,6 +579,8 @@ def main(bindir):
         before = files(lab)
         protocol(lab)
         print("ok • single instance, credentials, version, framing", flush=True)
+        watch_signals(lab)
+        print("ok • lightweight change notices, catch-up and watcher cap", flush=True)
         retry_and_disconnect(lab)
         print("ok • lost ACK, disconnected execution, catch-up and versions", flush=True)
         competing_clients(lab)

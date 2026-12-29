@@ -11,12 +11,11 @@ priv fn offline() -> am.Reply {
     am.Reply { status: "offline", message: "本地服务无法连接，请检查服务后重试。" }
 }
 
-priv fn exchange(fd: std.os.Fd, packet: std.bytes.Bytes) -> am.Reply
+priv fn exchange(fd: std.os.Fd, packet: std.bytes.Bytes, mut rx: std.bytes.Bytes) -> am.Reply
     needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Net.set_nonblocking(fd, true)?
     let start = std.sys.Clock.now()
     let sent = 0u64
-    let rx = std.bytes.Bytes.new()
     while std.sys.Clock.now() - start < 5_000_000_000 {
         if sent < packet.len() {
             let n = std.sys.Net.send_from(fd, packet, sent) catch {
@@ -82,11 +81,91 @@ pub fn call(req: am.Request) -> am.Reply
     if packet.len() > wire.MAX_REQUEST + 4 {
         return am.Reply { status: "invalid", message: "请求过大，请缩短备注。" }
     }
-    let result = exchange(fd, packet) catch { std.sys.IoError { .. } => return offline() }
+    let rx = std.bytes.Bytes.new()
+    let result = exchange(fd, packet, mut rx) catch { std.sys.IoError { .. } => return offline() }
     if req.op == "shutdown" && result.status == "ok" && !stopped(home) {
         return am.Reply { status: "busy", message: "已请求停机，尚未确认实例锁释放。请检查服务状态。" }
     }
     move result
+}
+
+pub enum WatchEvent { Idle, Signal { notice: wire.Notice }, Closed }
+
+pub struct Watcher {
+    fd: std.os.Fd
+    rx: std.bytes.Bytes
+    pub seq: u64
+}
+
+pub fn close_watcher(move w: Watcher) needs { std.sys.Net } {
+    let Watcher { fd, .. } = move w
+    std.sys.Net.close_quiet(move fd)
+}
+
+pub fn watch(after: u64 = 0, session: str = "") -> Option<Watcher>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock } {
+    let .Some(root) = wire.instance() else { return .None }
+    let home = root.home
+    let data = std.sys.Fs.read_regular_bounded_nofollow("$home/endpoint.json", 4096) catch { std.sys.IoError { .. } => return .None }
+    let ep = std.json.decode_bytes<wire.Endpoint>(data.view_of()) catch { std.json.Bad { .. } => return .None }
+    if ep.v != am.PROTOCOL || ep.token.len() != 64 || !wire.valid_socket(root, ep.socket) { return .None }
+    let fd = std.sys.Unix.connect(ep.socket) catch { std.sys.IoError { .. } => return .None }
+    let ok = true
+    let peer = std.sys.Unix.peer(fd) catch { std.sys.IoError { .. } => { ok = false; std.sys.Net.close_quiet(move fd); return .None } }
+    if std.os.current_euid() != .Some(peer.uid()) { ok = false }
+    if peer.pid() is .Some(pid) {
+        if pid <= 0 || pid.to_u32() != ep.pid { ok = false }
+    }
+    if !ok { std.sys.Net.close_quiet(move fd); return .None }
+    let packet = wire.encode(wire.Envelope {
+        v: am.PROTOCOL, token: ep.token.clone()
+        request: am.Request { op: "watch", after, session: session.clone() }
+    })
+    if packet.len() > wire.MAX_REQUEST + 4 { std.sys.Net.close_quiet(move fd); return .None }
+    let rx = std.bytes.Bytes.new()
+    let reply = exchange(fd, packet, mut rx) catch { std.sys.IoError { .. } => { std.sys.Net.close_quiet(move fd); return .None } }
+    if reply.status != "ok" { std.sys.Net.close_quiet(move fd); return .None }
+    .Some(Watcher { fd: move fd, rx: move rx, seq: reply.seq })
+}
+
+priv fn drain_notices(mut w: Watcher, mut merged: Option<wire.Notice>) -> bool {
+    loop {
+        match wire.take(mut w.rx, wire.MAX_REPLY) {
+            .Pending => return true
+            .Bad => return false
+            .Message { body } => {
+                let n = std.json.decode<wire.Notice>(body) catch { std.json.Bad { .. } => return false }
+                if n.seq > w.seq { w.seq = n.seq }
+                merged = match merged {
+                    .None => .Some(n)
+                    .Some(prev) => .Some(wire.coalesce_notice(prev, n))
+                }
+            }
+        }
+    }
+}
+
+pub fn poll_notice(mut w: Watcher, timeout_ms: i32 = 0) -> WatchEvent
+    needs { std.sys.Net, std.os.Libc } {
+    let merged: Option<wire.Notice> = .None
+    if !drain_notices(mut w, mut merged) { return .Closed }
+    if merged is .Some(notice) { return .Signal { notice: notice.clone() } }
+    if timeout_ms != 0 {
+        let ready = std.os.term_poll(w.fd.borrow().raw_fd(), std.os.POLLIN, timeout_ms)
+        if ready == 0 || ready == -std.os.EINTR { return .Idle }
+        if ready < 0 { return .Closed }
+    }
+    let closed = false
+    loop {
+        let n = std.sys.Net.recv_upto(w.fd, mut w.rx, 8192) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => break
+            std.sys.IoError { .. } => { closed = true; break }
+        }
+        if n == 0 { closed = true; break }
+        if !drain_notices(mut w, mut merged) { return .Closed }
+    }
+    if merged is .Some(notice) { return .Signal { notice: notice.clone() } }
+    if closed { .Closed } else { .Idle }
 }
 
 pub fn ask(req: agent.Request) -> agent.Reply

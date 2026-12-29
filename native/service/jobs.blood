@@ -43,14 +43,16 @@ priv fn spawn(s: am.Session, worker: str, home: str) -> Job
     Job { s: s.clone(), child: move child, last: std.sys.Clock.now() }
 }
 
-priv fn schedule(mut db: journal.Store, mut jobs: Vec<Job>, worker: str, home: str) -> bool
+priv fn schedule(mut db: journal.Store, mut jobs: Vec<Job>, worker: str, home: str, mut notices: Vec<wire.Notice>) -> bool
     needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { bsqlite.Error } {
     if jobs.len() >= SLOTS { return false }
     let pending = journal.ready(mut db, SLOTS - jobs.len())?
     for queued in pending {
         let s = journal.start(mut db, queued.id, queued.run, wall())?
+        notices.push(wire.Notice { kind: "check", list: true, session: s.id.clone(), session_seq: s.seq })
         let j = spawn(s, worker, home) catch { std.sys.IoError { .. } => {
             let _ = journal.finish(mut db, s, "无法启动本地检查进程", wall())?
+            notices.push(wire.Notice { kind: "check", list: true, session: s.id.clone() })
             continue
         } }
         jobs.push(move j)
@@ -69,7 +71,7 @@ priv fn cancel(mut jobs: Vec<Job>, session: str, run: str) needs { std.sys.Proce
     }
 }
 
-priv enum Step { Pending, Retired, End { failure: str } }
+priv enum Step { Pending, Recorded, Retired, End { failure: str } }
 
 priv fn invalid_worker() -> Step { .End { failure: "检查进程返回的条目无效" } }
 
@@ -109,7 +111,7 @@ priv fn step(mut db: journal.Store, mut j: Job) -> Step
             e => fail e
         }
         if !live { return .Retired }
-        return .Pending
+        return .Recorded
     }
     if !j.eof { return .Pending }
     if j.input.len() != 0 { return invalid_worker() }
@@ -121,15 +123,21 @@ priv fn step(mut db: journal.Store, mut j: Job) -> Step
     .End { failure: "检查进程意外退出，已有结果已保留" }
 }
 
-priv fn advance(mut db: journal.Store, mut jobs: Vec<Job>) -> bool
+priv fn advance(mut db: journal.Store, mut jobs: Vec<Job>, mut notices: Vec<wire.Notice>) -> bool
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { bsqlite.Error } {
     let i = 0u64
     let freed = false
     while i < jobs.len() {
         let r = step(mut db, mut jobs[i])?
         if r is .Pending { i += 1; continue }
+        if r is .Recorded {
+            notices.push(wire.Notice { kind: "check", list: true, session: jobs[i].s.id.clone() })
+            i += 1
+            continue
+        }
         if r is .End { failure } {
             let _ = journal.finish(mut db, jobs[i].s, failure, wall())?
+            notices.push(wire.Notice { kind: "check", list: true, session: jobs[i].s.id.clone() })
         }
         let j = jobs.swap_remove(i) catch { std.NotFound {} => fail .Usage }
         dispose(move j)

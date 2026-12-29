@@ -4,24 +4,49 @@ priv fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000
 
 priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, mut a: Assistant, worker: str, home: str)
     needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
-    fails { std.sys.IoError, bsqlite.Error } {
+    fails { std.sys.IoError, std.os.Errno, bsqlite.Error } {
     let jobs = Vec.new<Job>()
     defer stop_all(move jobs)
     let peers = Vec.new<Peer>()
     defer close_all(move peers)
     let control = Control {}
+    let notices = Vec.new<wire.Notice>()
     loop {
         if control.schedule {
-            control.schedule = schedule(mut db, mut jobs, worker, home)?
+            control.schedule = schedule(mut db, mut jobs, worker, home, mut notices)?
         }
-        let idle = !control.schedule && peers.is_empty() && jobs.is_empty() && !a.wake && a.steps.is_empty()
-        accept_clients(listener, mut peers, idle)?
-        pump(mut peers, ep, mut control, mut db, mut jobs, mut a)?
-        if control.shutdown { return }
+        if !a.notices.is_empty() {
+            for item in a.notices { notices.push(item.clone()) }
+            a.notices.clear()
+        }
+        if !notices.is_empty() { deliver_notices(mut control, mut peers, mut notices) }
+        let idle = !control.schedule && watchers_idle(peers.view_of()) && jobs.is_empty() && !a.wake && !a.check && a.steps.is_empty()
+        if idle && !peers.is_empty() {
+            wait_idle(listener, peers.view_of())?
+            accept_clients(listener, mut peers, false)?
+        } else {
+            accept_clients(listener, mut peers, idle)?
+        }
+        pump(mut peers, ep, mut control, mut db, mut jobs, mut a, mut notices)?
+        if control.shutdown {
+            notices.push(wire.Notice { kind: "shutdown" })
+            deliver_notices(mut control, mut peers, mut notices)
+            flush_watchers(mut peers)
+            return
+        }
         if a.wake || a.check { dispatch(mut a)? }
         poll_steps(mut a)?
-        if advance(mut db, mut jobs)? { control.schedule = true }
-        if !jobs.is_empty() || !peers.is_empty() || !a.steps.is_empty() { std.sys.Clock.sleep(std.time.millis(2)) }
+        if advance(mut db, mut jobs, mut notices)? { control.schedule = true }
+        if !a.notices.is_empty() {
+            for item in a.notices { notices.push(item.clone()) }
+            a.notices.clear()
+        }
+        if !notices.is_empty() { deliver_notices(mut control, mut peers, mut notices) }
+        if has_pending_notice(peers.view_of()) { flush_watchers(mut peers) }
+        let active_peers = !watchers_idle(peers.view_of())
+        if !jobs.is_empty() || active_peers || !a.steps.is_empty() {
+            if !has_pending_notice(peers.view_of()) { std.sys.Clock.sleep(std.time.millis(2)) }
+        }
     }
 }
 

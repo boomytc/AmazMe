@@ -110,6 +110,8 @@ priv struct State {
     feedback: Option<Flash> = .None
     // Dispatch at most one service call at a time. Never run a socket operation in draw/on.
     busy: bool = false
+    watch_live: bool = false
+    watch_seq: u64 = 0
     due_list: u64 = 0
     due_view: u64 = 0
     backoff: u64 = 0
@@ -292,7 +294,7 @@ priv fn received(mut s: State, req: am.Request, revision: u64, move reply: am.Re
     if !req.id.is_empty() { acknowledge(mut s, req, reply); return }
     if req.op == "list" {
         if req.offset != s.session_offset { return }
-        s.due_list = now + 2_500_000_000
+        s.due_list = now + (if s.watch_live { 15_000_000_000 } else { 2_500_000_000 })
         if reply.status == "ok" {
             s.sessions = move reply.sessions
             sync_sidebar(mut s)
@@ -323,7 +325,7 @@ priv fn received(mut s: State, req: am.Request, revision: u64, move reply: am.Re
         s.view = .None
         s.files.clear()
     }
-    s.due_view = now + (if running(s) { 300_000_000 } else { 2_000_000_000 })
+    s.due_view = now + (if running(s) { 300_000_000 } else if s.watch_live { 15_000_000_000 } else { 2_000_000_000 })
 }
 
 priv fn add_text(mut s: State, value: str) {

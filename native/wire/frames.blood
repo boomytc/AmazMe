@@ -20,6 +20,35 @@ pub struct Envelope {
     pub request: am.Request
 }
 
+/// Lightweight change-notification signal. Never carries approval seals,
+/// credentials or full payloads; clients retain cursor catch-up as fallback.
+@derive(std.Json, Eq)
+pub struct Notice {
+    pub seq: u64 = 0
+    pub kind: str = ""
+    pub list: bool = false
+    pub attention: bool = false
+    pub session: str = ""
+    pub session_seq: u64 = 0
+}
+
+pub fn coalesce_notice(base: Notice, next: Notice) -> Notice {
+    if base.seq == 0 { return next.clone() }
+    if next.seq == 0 { return base.clone() }
+    let same_session = !base.session.is_empty() && base.session == next.session
+    let same_kind = base.kind.is_empty() || next.kind.is_empty() || base.kind == next.kind
+    Notice {
+        seq: std.num.max(base.seq, next.seq)
+        kind: if next.kind == "shutdown" || base.kind == "shutdown" { "shutdown" }
+            else if same_kind { if next.kind.is_empty() { base.kind.clone() } else { next.kind.clone() } }
+            else { "" }
+        list: base.list || next.list || !same_kind
+        attention: base.attention || next.attention
+        session: if same_session { base.session.clone() } else { "" }
+        session_seq: if same_session { std.num.max(base.session_seq, next.session_seq) } else { 0 }
+    }
+}
+
 pub enum Frame { Pending, Bad, Message { body: str } }
 
 pub fn encode<T: std.Json>(value: T) -> std.bytes.Bytes {
@@ -70,4 +99,27 @@ test "zero, oversized and malformed UTF-8 frames cannot reach the command parser
     b.push_u32_be(1)
     b.push_byte(255)
     assert take(mut b, MAX_REQUEST) is .Bad
+}
+
+test "change notices round-trip and coalesce safely across sessions and kinds" {
+    let first = Notice { seq: 2, kind: "agent", list: true, attention: false, session: "s1", session_seq: 4 }
+    let second = Notice { seq: 5, kind: "agent", list: false, attention: true, session: "s1", session_seq: 7 }
+    let merged = coalesce_notice(first, second)
+    assert merged == Notice { seq: 5, kind: "agent", list: true, attention: true, session: "s1", session_seq: 7 }
+    let packet = encode(merged)
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(packet.view_of())
+    let .Message { body } = take(mut buf, MAX_REPLY) else { assert false; return }
+    assert std.json.decode<Notice>(body)? == merged
+
+    let other = Notice { seq: 6, kind: "agent", list: false, attention: false, session: "s2", session_seq: 3 }
+    let split = coalesce_notice(merged, other)
+    assert split.seq == 6 && split.session.is_empty() && split.session_seq == 0 && split.list && split.attention
+
+    let check = Notice { seq: 7, kind: "check", list: false, attention: false, session: "c1", session_seq: 1 }
+    let cross = coalesce_notice(other, check)
+    assert cross.kind.is_empty() && cross.list && cross.session.is_empty()
+
+    let stopping = coalesce_notice(cross, Notice { seq: 8, kind: "shutdown" })
+    assert stopping.kind == "shutdown" && stopping.seq == 8
 }

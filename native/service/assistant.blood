@@ -44,6 +44,7 @@ priv struct Attempt {
 priv struct Assistant {
     db: agentdb.Store
     steps: Vec<Attempt>
+    notices: Vec<wire.Notice> = Vec.new<wire.Notice>()
     home: str
     bin: str
     wake: bool = true
@@ -87,9 +88,14 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     // Only a committed command can have created or invalidated runnable
     // work. Pausing or taking back a queued input leaves any in-flight
     // attempt, pending approval and scheduling decision intact.
-    if agent.mutates(req.op) && req.op != "pause" && req.op != "withdraw" && req.op != "pin" && req.op != "unpin" && reply.status == "ok" {
-        a.check = true
-        a.wake = true
+    if agent.mutates(req.op) && reply.status == "ok" {
+        if req.op != "pause" && req.op != "withdraw" && req.op != "pin" && req.op != "unpin" {
+            a.check = true
+            a.wake = true
+        }
+        let sid = if reply.view is .Some(v) { v.id.clone() } else { req.session.clone() }
+        let sseq = if reply.view is .Some(v) { v.seq } else { 0 }
+        a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: move sid, session_seq: sseq })
     }
     // Private provider state may be needed when continuing a tool round,
     // but is never part of the public transcript.
@@ -157,6 +163,7 @@ priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Pr
     if a.steps.len() >= MAX_STEPS { return }
     let .Some(w) = agentdb.claim(mut a.db, wall())? else { return }
     a.wake = true
+    a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
     let input = std.bytes.Bytes.new()
     let error = if project.authorize(w.folder, a.home) != w.root { "项目目录已更换或无法访问，请重新选择项目。" }
         else { prepare(w, a.home, mut input) }
@@ -256,7 +263,9 @@ priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.
         if a.steps[i].preview.len() > a.steps[i].published &&
             (!(phase is .Wait) || now - a.steps[i].last >= 70_000_000) {
             let text = a.steps[i].preview.to_str() catch { std.Malformed { .. } => fail .Corrupt }
-            let _ = agentdb.partial(mut a.db, a.steps[i].work, text, wall())?
+            if agentdb.partial(mut a.db, a.steps[i].work, text, wall())? {
+                a.notices.push(wire.Notice { kind: "agent", session: a.steps[i].work.session.clone() })
+            }
             a.steps[i].published = a.steps[i].preview.len()
             a.steps[i].last = now
         }
@@ -271,6 +280,7 @@ priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.
         } else {
             let _ = agentdb.interrupt(mut a.db, w, wall())?
         }
+        a.notices.push(wire.Notice { kind: "agent", list: true, attention: true, session: w.session.clone() })
         a.wake = true
         a.check = true
     }

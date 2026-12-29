@@ -312,7 +312,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if revision != s.revision { return }
     if req.op == "list" {
         if req.offset != s.session_offset || req.expected != list_scope(s) { return }
-        s.due_list = now + 2_500_000_000
+        s.due_list = now + (if s.watch_live { 15_000_000_000 } else { 2_500_000_000 })
         if reply.status == "ok" {
             s.navigation.pending_known = true
             s.navigation.pending_count = reply.attention
@@ -330,7 +330,7 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         return
     }
     if req.session != s.book.session || req.offset != s.offset || req.at != s.conversation.history.at { return }
-    s.due_view = now + 2_000_000_000
+    s.due_view = now + (if s.watch_live { 15_000_000_000 } else { 2_000_000_000 })
     if reply.status == "ok" { install_chat(mut s, move reply, req.expected == "watch") }
     else if reply.status == "conflict" && reading_history(s) {
         history_conflict(mut s)
@@ -338,4 +338,49 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     }
     else if reply.status != "unchanged" { s.notice = problem(reply) }
     if running(s) && s.conversation.view is .Some(c) && !needs_attention(c) { s.due_view = now + 140_000_000 }
+}
+
+priv fn apply_notice(mut s: State, n: wire.Notice) {
+    s.watch_live = true
+    if n.seq > s.watch_seq { s.watch_seq = n.seq }
+    if n.kind == "shutdown" {
+        s.watch_live = false
+        s.due_list = 0
+        s.due_view = 0
+        return
+    }
+    if s.book.chat {
+        if !n.kind.is_empty() && n.kind != "agent" { return }
+        if n.list || n.attention { s.due_list = 0 }
+        if !s.book.session.is_empty() && (n.session.is_empty() || n.session == s.book.session) {
+            if n.session_seq == 0 || !(s.conversation.view is .Some(c) && c.seq >= n.session_seq) {
+                s.due_view = 0
+            }
+            if showing_trail(s) { s.conversation.trail.pending = true }
+        }
+        if showing_graph(s) { s.conversation.board.due = 0 }
+    } else {
+        if !n.kind.is_empty() && n.kind != "check" { return }
+        if n.list { s.due_list = 0 }
+        if !s.book.session.is_empty() && (n.session.is_empty() || n.session == s.book.session) {
+            if n.session_seq == 0 || !(s.view is .Some(v) && v.seq >= n.session_seq) {
+                s.due_view = 0
+            }
+        }
+    }
+}
+
+priv fn watch_connected(mut s: State, seq: u64) {
+    s.watch_live = true
+    if seq == 0 || seq != s.watch_seq {
+        s.due_list = 0
+        s.due_view = 0
+    }
+    s.watch_seq = seq
+}
+
+priv fn watch_disconnected(mut s: State) {
+    s.watch_live = false
+    s.due_list = 0
+    s.due_view = 0
 }
