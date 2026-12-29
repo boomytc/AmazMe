@@ -18,6 +18,8 @@ pub struct Envelope {
     pub v: u64
     pub token: str
     pub request: am.Request
+    pub principal: str = ""
+    pub scope: str = ""
 }
 
 /// Lightweight change-notification signal. Never carries approval seals,

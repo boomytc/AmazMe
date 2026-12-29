@@ -62,6 +62,11 @@ priv fn stopped(home: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
 
 pub fn call(req: am.Request) -> am.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock } {
+    call_as(req, "", "")
+}
+
+pub fn call_as(req: am.Request, principal: str, scope: str) -> am.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Clock } {
     let .Some(root) = wire.instance() else { return offline() }
     let home = root.home
     let data = std.sys.Fs.read_regular_bounded_nofollow("$home/endpoint.json", 4096) catch { std.sys.IoError { .. } => return offline() }
@@ -77,7 +82,10 @@ pub fn call(req: am.Request) -> am.Reply
     if peer.pid() is .Some(pid) {
         if pid <= 0 || pid.to_u32() != ep.pid { return offline() }
     }
-    let packet = wire.encode(wire.Envelope { v: am.PROTOCOL, token: ep.token.clone(), request: req.clone() })
+    let packet = wire.encode(wire.Envelope {
+        v: am.PROTOCOL, token: ep.token.clone(), request: req.clone()
+        principal: principal.clone(), scope: scope.clone()
+    })
     if packet.len() > wire.MAX_REQUEST + 4 {
         return am.Reply { status: "invalid", message: "请求过大，请缩短备注。" }
     }
@@ -100,6 +108,10 @@ pub struct Watcher {
 pub fn close_watcher(move w: Watcher) needs { std.sys.Net } {
     let Watcher { fd, .. } = move w
     std.sys.Net.close_quiet(move fd)
+}
+
+pub fn watcher_poll_fd(w: Watcher) -> std.os.PollFd {
+    std.os.PollFd.new(w.fd.borrow(), std.os.POLLIN)
 }
 
 pub fn watch(after: u64 = 0, session: str = "") -> Option<Watcher>

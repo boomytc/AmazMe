@@ -55,7 +55,10 @@ pub fn session_policy_grant(mut store: Store, sid: str) -> Option<policy.PolicyG
 
 pub fn record_policy_audit(mut store: Store, rec: policy.AuditRecord)
     needs { std.sys.Fs } fails { bsqlite.Error } {
+    if rec.sid.is_empty() { return }
     store.db.transaction_immediate(|mut db: bsqlite.Database| {
+        let found = db.query_params("SELECT 1 FROM sessions WHERE sid=?", [text(rec.sid)])?
+        if found.is_empty() { return }
         log_policy_audit(mut db, rec)?
     })?
 }

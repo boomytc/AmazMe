@@ -92,6 +92,15 @@ priv struct AdminPairReq { scope: str = "readonly", device_name: str = "" }
 @derive(std.Json)
 priv struct RevokeReq { device_id: str = "" }
 
+@derive(std.Json)
+priv struct DeviceView {
+    device_id: str = ""
+    device_name: str = ""
+    scope: str = "readonly"
+    revoked: bool = false
+    expires_at: u64 = 0
+}
+
 priv struct HttpRequest {
     method: str = ""
     path: str = ""
@@ -268,6 +277,17 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
             queue_response(mut c, if ok { "200 OK" } else { "404 Not Found" }, "application/json", "{\"revoked\":$ok}")
             return
         }
+        if req.method == "GET" && req.path == "/admin/devices" {
+            let list = Vec.with_capacity<DeviceView>(store.devices.len())
+            for d in store.devices {
+                list.push(DeviceView {
+                    device_id: d.device_id.clone(), device_name: d.device_name.clone()
+                    scope: d.scope.clone(), revoked: d.revoked, expires_at: d.expires_at
+                })
+            }
+            queue_response(mut c, "200 OK", "application/json", std.json.encode(list))
+            return
+        }
         queue_response(mut c, "404 Not Found", "application/json", "{\"error\":\"not_found\"}")
         return
     }
@@ -295,7 +315,7 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
     let tok = bearer_from(req)
     let origin = header_value(req, "origin")
     if req.method == "GET" && req.path == "/api/sessions" {
-        if authenticate(store, tok, t).is_none() {
+        let .Some(dev) = authenticate(store, tok, t) else {
             queue_response(mut c, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}")
             return
         }
@@ -303,7 +323,9 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
             queue_response(mut c, "403 Forbidden", "application/json", "{\"error\":\"403_origin\"}")
             return
         }
-        let reply = client.call(am.Request { op: "agent", flow: .Some(agent.Request { op: "list" }) })
+        let principal = "web:${dev.device_id}"
+        let scope = if dev.scope == "approve_and_send" { "approve" } else { "readonly" }
+        let reply = client.call_as(am.Request { op: "agent", flow: .Some(agent.Request { op: "list" }) }, principal, scope)
         queue_response(mut c, "200 OK", "application/json", std.json.encode(reply))
         return
     }
@@ -319,7 +341,9 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
         let after = parse_after(req.query)
         let cur = if event_seq > after { event_seq } else { after + 1 }
         if cur > event_seq { event_seq = cur }
-        let list_reply = client.call(am.Request { op: "agent", flow: .Some(agent.Request { op: "list" }) })
+        let principal = "web:${dev.device_id}"
+        let scope = if dev.scope == "approve_and_send" { "approve" } else { "readonly" }
+        let list_reply = client.call_as(am.Request { op: "agent", flow: .Some(agent.Request { op: "list" }) }, principal, scope)
         let body = "id: $cur\nevent: snapshot\ndata: ${std.json.encode(list_reply)}\n\nid: ${cur + 1}\nevent: auth\ndata: {\"device\":${std.json.encode(dev.device_id)},\"epoch\":${store.revocation_epoch}}\n\n"
         if query_once(req.query) {
             queue_response(mut c, "200 OK", "text/event-stream; charset=utf-8", body)
@@ -345,6 +369,10 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
                 return
             }
         }
+        let .Some(dev) = authenticate(store, tok, t) else {
+            queue_response(mut c, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}")
+            return
+        }
         if agent.mutates(flow.op) {
             let csrf = header_value(req, "x-amazme-csrf")
             let verdict = authorize_mutation(store, MutationAuth { token: tok.clone(), csrf, origin, op: flow.op.clone() }, t)
@@ -353,18 +381,14 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
                 queue_response(mut c, status, "application/json", "{\"error\":${std.json.encode(verdict)}}")
                 return
             }
-        } else {
-            if authenticate(store, tok, t).is_none() {
-                queue_response(mut c, "401 Unauthorized", "application/json", "{\"error\":\"unauthorized\"}")
-                return
-            }
-            if !allowed_origin(origin, store.allowed_lan_origin) {
-                queue_response(mut c, "403 Forbidden", "application/json", "{\"error\":\"403_origin\"}")
-                return
-            }
+        } else if !allowed_origin(origin, store.allowed_lan_origin) {
+            queue_response(mut c, "403 Forbidden", "application/json", "{\"error\":\"403_origin\"}")
+            return
         }
         let mutated = agent.mutates(flow.op)
-        let reply = client.call(am.Request { op: "agent", flow: .Some(move flow) })
+        let principal = "web:${dev.device_id}"
+        let scope = if dev.scope == "approve_and_send" { "approve" } else { "readonly" }
+        let reply = client.call_as(am.Request { op: "agent", flow: .Some(move flow) }, principal, scope)
         if mutated && reply.status == "ok" { event_seq += 1 }
         queue_response(mut c, "200 OK", "application/json", std.json.encode(reply))
         return
@@ -372,16 +396,31 @@ priv fn handle_request(mut c: Conn, req: HttpRequest, mut store: AuthStore, admi
     queue_response(mut c, "404 Not Found", "application/json", "{\"error\":\"not_found\"}")
 }
 
-priv fn wait_events(listener: std.os.Fd, conns: [Conn]) needs { std.os.Libc } {
+priv fn close_watchers(move watchers: Vec<client.Watcher>) needs { std.sys.Net } {
+    while !watchers.is_empty() {
+        let w = watchers.pop() catch { std.NotFound {} => continue }
+        client.close_watcher(move w)
+    }
+    match watchers.into_empty() {
+        .Ok(_) => ()
+        .Err(rest) => close_watchers(move rest)
+    }
+}
+
+priv fn wait_events(listener: std.os.Fd, conns: [Conn], watchers: [client.Watcher]) needs { std.os.Libc } {
     let batch = std.os.poll_batch(listener.borrow().raw_fd(), std.os.POLLIN)
     let count = 1u64
+    if !watchers.is_empty() && count < 16 {
+        batch.items[count] = client.watcher_poll_fd(watchers[0])
+        count += 1
+    }
     for c in conns {
         if count >= 16 { break }
         let mask = if c.tx.len() > c.sent { std.os.POLLIN | std.os.POLLOUT } else { std.os.POLLIN }
         batch.items[count] = std.os.PollFd.new(c.fd.borrow(), mask)
         count += 1
     }
-    let timeout = if conns.len == 0 { -1i32 } else { 50i32 }
+    let timeout = if conns.len == 0 && !watchers.is_empty() { 200i32 } else { 50i32 }
     let _ = std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(count), timeout) catch { std.os.Errno { .. } => 0i32 }
 }
 
@@ -456,6 +495,11 @@ priv fn serve(port: u16, admin_token: str, lan_origin: str) -> u8
     let store = AuthStore { allowed_lan_origin: lan_origin.clone() }
     let conns = Vec.new<Conn>()
     defer close_all(move conns)
+    let watchers = Vec.new<client.Watcher>()
+    defer close_watchers(move watchers)
+    let watch_seq = 0u64
+    let watch_had_connection = false
+    let last_watch_retry_ns = 0u64
     let event_seq = 1u64
     let shutdown = false
 
@@ -467,7 +511,42 @@ priv fn serve(port: u16, admin_token: str, lan_origin: str) -> u8
             }
             return 0
         }
-        wait_events(listener, conns.view_of())
+        let now_pre = std.sys.Clock.now()
+        // Maintain live non-blocking `watch` connection to core `service` with clean reconnect on restart.
+        if watchers.is_empty() && (last_watch_retry_ns == 0 || now_pre.saturating_sub(last_watch_retry_ns) >= 200_000_000) {
+            last_watch_retry_ns = now_pre
+            if client.watch(watch_seq, "") is .Some(w) {
+                watch_seq = w.seq
+                if watch_had_connection { event_seq += 1 }
+                watch_had_connection = true
+                watchers.push(move w)
+            }
+        }
+        wait_events(listener, conns.view_of(), watchers.view_of())
+        // Drain core `service` change notifications immediately so Mac/CLI mutations wake Web SSE!
+        if !watchers.is_empty() {
+            match client.poll_notice(mut watchers[0], 0) {
+                .Signal { notice } => {
+                    if notice.kind == "shutdown" {
+                        let dead = std.mem.take(mut watchers)
+                        close_watchers(move dead)
+                        watch_seq = 0
+                        last_watch_retry_ns = std.sys.Clock.now()
+                        event_seq += 1
+                    } else {
+                        if notice.seq > watch_seq { watch_seq = notice.seq }
+                        event_seq += 1
+                    }
+                }
+                .Closed => {
+                    let dead = std.mem.take(mut watchers)
+                    close_watchers(move dead)
+                    watch_seq = 0
+                    last_watch_retry_ns = std.sys.Clock.now()
+                }
+                .Idle => {}
+            }
+        }
         // Accept any pending loopback connections without blocking.
         for _ in 0..8 {
             if conns.len() >= MAX_CONNS { break }

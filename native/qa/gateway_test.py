@@ -14,10 +14,21 @@ from pathlib import Path
 import socket
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
-from service_test import Lab
+from service_test import Lab, frame, receive
+
+
+def raw_rpc(lab, request, principal="", scope=""):
+    ep = json.loads((lab.home / "endpoint.json").read_text())
+    env = {"v": ep["v"], "token": ep["token"], "request": request, "principal": principal, "scope": scope}
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(5)
+        s.connect(ep["socket"])
+        s.sendall(frame(json.dumps(env, ensure_ascii=False).encode("utf-8")))
+        return receive(s)
 
 
 def http_req(url, method="GET", body=None, headers=None):
@@ -156,6 +167,60 @@ def check(bindir):
                         chunk = sse_sock.recv(4096)
                         assert chunk, "SSE closed before update event"
                         upd_buf += chunk
+
+                    # 6b. Mac/CLI direct mutation on core service immediately wakes IDLE Web SSE via live `watch`!
+                    mac_cmd = {"op": "create", "id": "mac-c1", "session": "mac-s1", "folder": str(lab.folder), "title": "桌面端发起"}
+                    assert lab.ask("agent", flow=mac_cmd)["flow"]["status"] == "ok"
+                    mac_upd = b""
+                    while b"event: update\n" not in mac_upd:
+                        chunk = sse_sock.recv(4096)
+                        assert chunk, "SSE closed before Mac/CLI live watch update"
+                        mac_upd += chunk
+
+                    # 6c. Core service restart -> gateway cleanly reconnects watch & forwards subsequent Mac/CLI mutation!
+                    lab.crash()
+                    lab.start()
+                    time.sleep(0.45)
+                    # Drain any reconnect catch-up update, then trigger a fresh Mac/CLI mutation.
+                    sse_sock.settimeout(0.2)
+                    try:
+                        while sse_sock.recv(4096):
+                            pass
+                    except socket.timeout:
+                        pass
+                    sse_sock.settimeout(4)
+                    mac_ren = {"op": "rename", "id": "mac-r1", "session": "mac-s1", "title": "重启后桌面更新"}
+                    assert lab.ask("agent", flow=mac_ren)["flow"]["status"] == "ok"
+                    post_restart_upd = b""
+                    while b"event: update\n" not in post_restart_upd:
+                        chunk = sse_sock.recv(4096)
+                        assert chunk, "SSE closed before post-restart Mac/CLI update"
+                        post_restart_upd += chunk
+
+                    # 6d. Core service direct principal enforcement (zero bypass even if gateway were buggy!)
+                    for bad_req in (
+                        {"op": "shutdown"},
+                        {"op": "agent", "flow": {"op": "approve", "id": "direct-app", "session": "mac-s1", "call": "c1", "seal": "s1"}},
+                        {"op": "agent", "flow": {"op": "send", "id": "direct-send", "session": "mac-s1", "text": "bypass"}},
+                        {"op": "agent", "flow": {"op": "create", "id": "direct-cr", "session": "ro-bypass", "folder": str(lab.folder)}},
+                    ):
+                        res = raw_rpc(lab, bad_req, principal="web:ro-phone", scope="readonly")
+                        assert res["status"] == "denied", (bad_req, res)
+                    # Verify per-device audit principal recorded directly in core policy_audit!
+                    # Also perform a legitimate web rename on mac-s1 to confirm allowed web principal audit.
+                    st_ren, _, r_ren = http_req(
+                        f"{base}/api/agent", "POST",
+                        {"op": "rename", "id": "web-ren1", "session": "mac-s1", "title": "远程重命名"},
+                        hdrs
+                    )
+                    assert st_ren == 200 and json.loads(r_ren)["flow"]["status"] == "ok", r_ren
+                    audits = json.loads(lab.ask("agent", flow={"op": "policy_audit", "session": "mac-s1"})["flow"]["content"])
+                    assert any(a["action"] == "principal:web:ro-phone:op:approve" and a["decision"] == "deny" for a in audits), audits
+                    assert any(a["action"] == f"principal:web:{rw_dev['device_id']}:op:rename" and a["decision"] == "allow" for a in audits), audits
+
+                    # Admin devices endpoint lists paired devices without leaking secrets!
+                    st_devs, _, devs_body = http_req(f"{base}/admin/devices", headers={"Authorization": f"Bearer {admin}"})
+                    assert st_devs == 200 and rw_dev["device_id"] in devs_body and rw_dev["token"] not in devs_body, devs_body
 
                     # 7. Instant revocation immediately breaks the ACTIVE open SSE socket!
                     st_rev, _, _ = http_req(f"{base}/admin/revoke", "POST", {"device_id": rw_dev["device_id"]},
