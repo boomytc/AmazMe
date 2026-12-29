@@ -284,14 +284,12 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
             let title = if state.stale { "同步中" } else { chat_phase(c) }
             bloodlineui.text(mut v, "phase", title, t, bloodlineui.Text { ink: .Some(chat_ink(c, t)), strong: true })
             v.describe_live_polite()
-            let status = if !c.drafts.is_empty() { "${c.drafts.len()} 条待取回" }
-                else if (c.phase == "queued" || c.phase == "waiting" || !c.pause_id.is_empty()) && !c.detail.is_empty() { c.detail.clone() }
-                else if c.queued > 0 { "${c.queued} 条排队中" }
+            let status = if (c.phase == "queued" || c.phase == "waiting" || !c.pause_id.is_empty()) && !c.detail.is_empty() { c.detail.clone() }
                 else if !c.goal.is_empty() { "目标   ${c.goal}" }
                 else { "" }
             line(mut v, "status", status, t.muted, 13.0, false)
-            if !c.drafts.is_empty() { hint_for(mut v, "可在会话管理中取回未发送消息", t) }
-            else if c.phase == "idle" && !c.goal.is_empty() { hint_for(mut v, "目标已保存，发送消息后开始执行", t) }
+            if c.phase == "idle" && !c.goal.is_empty() { hint_for(mut v, "目标已保存，发送消息后开始执行", t) }
+            queue_button(s, mut v, t, c)
             if !state.tail || reading_history(s) {
                 icon_button(mut v, "latest", .ArrowDown, "回到最新", t, bloodlineui.Action { kind: .Ghost, height: 30.0, selected: state.history.unread }, chat(.Latest),
                     if state.history.unread { "有新消息" } else { "" })

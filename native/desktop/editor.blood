@@ -27,8 +27,12 @@ priv fn apply_edit(mut e: Editor, move change: ui.doc.Edit) {
     }
 }
 
+priv fn normalized_input(value: str) -> str {
+    std.text.replace(std.text.replace(value, "\r\n", "\n"), "\r", "\n")
+}
+
 priv fn insert(mut e: Editor, value: str) {
-    let plain = std.text.replace(std.text.replace(value, "\r\n", "\n"), "\r", "\n")
+    let plain = normalized_input(value)
     let selected = e.selected
     e.marked = ""
     apply_edit(mut e, .Replace { selection: selected, text: move plain })

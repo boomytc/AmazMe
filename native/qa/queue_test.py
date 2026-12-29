@@ -152,6 +152,58 @@ def check(fixture, clients):
     print("ok: queued duplicates, stale PTY index, ctl replay, crash recovery and one consumed steer")
 
 
+def window(fixture, clients):
+    """Optional, explicitly foreground-only check for the gated offline session."""
+    import json
+    from desktop_test import Workbench
+    from service_test import until
+
+    with PauseLab(fixture) as lab:
+        lab.wait("first")
+        shutil.copy2(Path(clients) / "desktop", lab.bin / "desktop")
+        ui = Workbench(lab)
+        draft = "保留当前输入"
+        queued = "稍后核对第二个文件"
+        merged = draft + "\n" + queued
+        lab.agent("followup", "s", "r", queued, "--id", "queued-for-window")
+        with ui.open("--session", "s"):
+            ui.visible("消息队列")
+            ui.act("type", draft)
+            until(lambda: ui.drafts() == [draft], "initial chat draft")
+            ui.act("press", "消息队列")
+            ui.visible(queued, "撤回", "本地草稿")
+            ui.evidence("message-queue")
+            ui.act("press", "撤回")
+            until(lambda: lab.view()["drafts"] == [queued], "return queued body without editing the composer")
+            ui.visible(queued, "加入草稿", "本地草稿")
+            assert ui.drafts() == [draft] and not lab.view()["queued"]
+        # Closing before insertion must leave the two independent copies:
+        # ordinary input in the local Book, withdrawn message in the service.
+        with ui.open("--session", "s"):
+            ui.visible("消息队列")
+            ui.act("press", "消息队列")
+            ui.visible("加入草稿", queued, "本地草稿")
+            ui.act("press", "加入草稿")
+            until(lambda: ui.drafts() == [merged] and not json.loads(ui.book.read_text()).get("outgoing"),
+                  "committed draft and acknowledged take")
+            ui.visible("队列为空", "本地草稿")
+            ui.act("cmd-return")
+            assert ui.drafts() == [merged]
+        with ui.open("--session", "s"):
+            until(lambda: ui.note() == merged, "returned draft survives reopening")
+            assert "消息队列" not in ui.labels()
+        view = lab.view()
+        assert view["phase"] == "executing" and not view["queued"] and not view["drafts"] and view["turn"] == 1
+        transcript = lab.agent("show", "s")["messages"]
+        assert all(queued not in m["text"] and draft not in m["text"] for m in transcript)
+        lab.agent("pause", "s", "r", "--id", "end-queue-test")
+        lab.release("first")
+        assert lab.agent("watch", "s")["view"]["phase"] == "paused"
+        lab.agent("stop", "s", "r")
+        assert not (lab.folder / "proposal.txt").exists()
+    print("ok: desktop queue withdrawal, independent drafts, acknowledged insertion, reopen and no send")
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("usage: queue_test.py CLIENT_DIRECTORY")

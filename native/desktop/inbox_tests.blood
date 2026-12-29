@@ -1,0 +1,256 @@
+namespace desktop
+
+priv fn queued_chat() -> agent.Session {
+    agent.Session { id: "s", run: "r", folder: "/demo", seq: 10, phase: "executing", rounds: 24,
+        budget: 120000, queued: 2, drafts: ["已退回"], draft_version: 1 }
+}
+
+priv fn queue_snapshot() -> agent.Reply {
+    agent.Reply { status: "ok", seq: 10, run: "r", branches: ["main"], entries: [
+        agent.Inspection { kind: "steer", path: "a", text: "同文" },
+        agent.Inspection { kind: "followup", path: "b", text: "同文" }
+    ] }
+}
+
+priv fn open_inbox(mut s: State) {
+    act(mut s, chat(.Panel { name: "queue" }))
+}
+
+priv fn inbox_take(s: State, index: u64 = 0) -> Msg {
+    let .Some(c) = s.conversation.view else { assert false; return .Tick }
+    inbox(.Take { revision: s.revision, version: agent.drafts_version(c), index, generation: s.book.generation })
+}
+
+priv fn submit_inbox(mut s: State, id: str) {
+    let .Some(req) = s.conversation.plan.clone() else { assert false; return }
+    s.conversation.plan = .None
+    submit_agent(mut s, move req, id, "", "")
+}
+
+test "a real queue button selects a stable item without sending the visible ordinary draft" {
+    for width in [600.0f32, 824.0f32, 1200.0f32] {
+        let c = queued_chat()
+        let s = seeded_chat(c.clone())
+        s.conversation.viewport = width
+        s.book.dark = width == 824.0
+        act(mut s, .Typed { value: "保留草稿" })
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let body = ui.key("root").child("body")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, body.child("status").child("inbox"))
+        assert showing_inbox(s) && !writable(s)
+        let .Some(q) = chat_request(s, 1) else { assert false; return }
+        assert q.op == "queue" && q.session == "s" && q.branch == "main" && q.expected == "r" && q.id.is_empty()
+        chat_received(mut s, q, s.revision, queue_snapshot(), 2)
+        assert s.conversation.inbox.rows.len() == 2
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let panel = body.child("inbox:s")
+        let item = panel.child("queued:b").child("item")
+        assert scene.rect_of(body.child("composer")).is_some()
+        assert scene.rect_of(panel).is_some()
+        assert scene.rect_of(item.child("apply")).is_some()
+        let button = box(scene, item.child("apply"))
+        assert button.x + button.w < width && button.y + button.h <= box(scene, body.child("composer")).y
+        act(mut s, .Start)
+        act(mut s, .Return { mods: ui.Mods { cmd: true }, stamp: 1 })
+        act(mut s, chat(.Queue { run: "r", steer: true }))
+        assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
+        click(mut scene, mut s, item.child("apply"))
+        let .Some(r) = s.conversation.plan else { assert false; return }
+        assert r.op == "withdraw" && r.call == "b" && r.title == "followup" && r.text.is_empty()
+        assert r.expected == "r" && r.branch == "main" && s.note.doc.text() == "保留草稿"
+        submit_inbox(mut s, "request")
+        assert s.dirty && chat_request(s, 3).is_none()
+        s.dirty = false
+        let .Some(sent) = chat_request(s, 4) else { assert false; return }
+        chat_received(mut s, sent, s.revision, agent.Reply { status: "conflict" }, 5)
+        assert s.note.doc.text() == "保留草稿" && s.conversation.stale && showing_inbox(s)
+        assert s.conversation.inbox.rows.is_empty() && s.book.outgoing.is_none()
+    }
+}
+
+test "late queue replies and stale lane names cannot cross a close, changed scope or replacement" {
+    let c = queued_chat()
+    let s = seeded_chat(c.clone())
+    open_inbox(mut s)
+    let .Some(req) = inbox_query(s, 0) else { assert false; return }
+    let ticket = s.revision
+    open_inbox(mut s)
+    open_inbox(mut s)
+    chat_received(mut s, req, ticket, queue_snapshot(), 1)
+    assert s.conversation.inbox.rows.is_empty()
+    let old = queue_snapshot()
+    old.seq = 8
+    chat_received(mut s, req, s.revision, move old, 2)
+    assert s.conversation.inbox.rows.is_empty()
+    let second = queue_snapshot()
+    let target = agent.withdraw(c, second.entries[1])
+    chat_received(mut s, req, s.revision, move second, 4)
+    let ticket2 = s.revision
+    let replacement = queue_snapshot()
+    replacement.entries[1].path = "new"
+    replacement.seq += 1
+    c.seq += 1
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    chat_received(mut s, req, ticket2, move replacement, 5)
+    act(mut s, inbox(.Withdraw { revision: ticket2, target: target.clone() }))
+    assert s.conversation.plan.is_none()
+    let old_take = inbox_take(s)
+    c.run = "different"
+    c.branch = "other"
+    c.seq += 1
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    chat_received(mut s, req, ticket2, agent.Reply { status: "offline" }, 6)
+    act(mut s, old_take)
+    assert s.online && s.conversation.inbox.rows.is_empty() && s.conversation.plan.is_none()
+}
+
+test "a rejected take rolls back its own exact tentative edit even after restart and offline replay" {
+    let c = queued_chat()
+    let s = seeded_chat(c.clone())
+    act(mut s, .Typed { value: "草稿" })
+    open_inbox(mut s)
+    act(mut s, inbox_take(s))
+    submit_inbox(mut s, "take-one")
+    assert chat_request(s, 0).is_none()
+    let restored = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    let .Some(req) = chat_request(restored, 1) else { assert false; return }
+    assert req.op == "take" && req.id == "take-one" && req.text == "已退回" && req.expected == c.run
+    assert req.branch == c.branch && req.seal == agent.drafts_version(c) && restored.note.doc.text() == "草稿\n已退回"
+    chat_received(mut restored, req, 1, agent.Reply { status: "offline" }, 1)
+    assert chat_request(restored, 4_000_000_000) == .Some(req.clone())
+    act(mut restored, .Start)
+    assert restored.conversation.plan.is_none()
+    chat_received(mut restored, req, 1, agent.Reply { status: "conflict" }, 2)
+    assert restored.book.outgoing.is_none() && restored.note.doc.text() == "草稿" && draft_for(restored.book) == "草稿"
+    assert restored.dirty && !can_post(restored)
+    chat_received(mut restored, req, 1, agent.Reply { status: "ok" }, 3)
+    assert restored.note.doc.text() == "草稿" && restored.conversation.plan.is_none()
+}
+
+test "a returned draft survives delayed input, rejection after editing and successful acknowledgement" {
+    for reply in ["ok", "conflict"] {
+        let c = queued_chat()
+        let s = seeded_chat(move c)
+        open_inbox(mut s)
+        let old = inbox_take(s)
+        act(mut s, .Typed { value: "先" })
+        act(mut s, old)
+        assert s.conversation.plan.is_none()
+        act(mut s, inbox_take(s))
+        act(mut s, .Typed { value: "补充" })
+        submit_inbox(mut s, "early")
+        assert s.note.doc.text() == "先补充" && s.book.outgoing.is_none()
+        act(mut s, inbox_take(s))
+        submit_inbox(mut s, "next")
+        s.dirty = false
+        let .Some(req) = chat_request(s, 1) else { assert false; return }
+        act(mut s, .Typed { value: "，改好" })
+        chat_received(mut s, req, s.revision, agent.Reply { status: reply.clone() }, 2)
+        assert s.note.doc.text() == "先补充\n已退回，改好" && draft_for(s.book) == s.note.doc.text()
+        assert !can_post(s) && s.conversation.plan.is_none() && s.book.outgoing.is_none()
+        if reply == "conflict" { assert s.notice.contains("保留") }
+    }
+}
+
+test "pause, uncertainty, read-only and offline state block actions, not ordinary draft editing" {
+    for mode in ["paused", "pending", "unknown", "readonly", "offline", "stale", "ime", "archived"] {
+        let c = queued_chat()
+        if mode == "paused" { c.phase = "paused" }
+        if mode == "pending" { c.pause_id = "ticket" }
+        if mode == "unknown" { c.phase = "unknown" }
+        c.readonly = mode == "readonly"
+        c.archived = mode == "archived"
+        let s = seeded_chat(c.clone())
+        open_inbox(mut s)
+        let page = queue_snapshot()
+        let target = agent.withdraw(c, page.entries[0])
+        inbox_received(mut s, move page, 1)
+        s.online = mode != "offline"
+        s.conversation.stale = mode == "stale"
+        if mode == "ime" { s.note.marked = "ni hao" }
+        act(mut s, inbox(.Withdraw { revision: s.revision, target }))
+        act(mut s, inbox_take(s))
+        assert !writable(s) && s.note.doc.len() == 0 && s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    }
+}
+
+test "a same-text replacement invalidates a draft target while a streaming sequence alone does not" {
+    let c = queued_chat()
+    let s = seeded_chat(c.clone())
+    open_inbox(mut s)
+    let first = inbox_take(s)
+    c.seq += 1
+    c.draft_version += 1
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    act(mut s, first)
+    assert s.conversation.plan.is_none()
+    let next = inbox_take(s)
+    c.seq += 1
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    act(mut s, next)
+    assert s.conversation.plan is .Some(r) && r == agent.take_draft(c, 0, "已退回")
+    submit_inbox(mut s, "")
+    assert s.book.outgoing.is_none() && s.note.doc.len() == 0
+}
+
+test "a cross-client branch switch can never roll back another branch's draft" {
+    let c = queued_chat()
+    let s = seeded_chat(c.clone())
+    act(mut s, .Typed { value: "旧分支" })
+    open_inbox(mut s)
+    act(mut s, inbox_take(s))
+    submit_inbox(mut s, "take-bound")
+    s.dirty = false
+    let .Some(req) = chat_request(s, 2) else { assert false; return }
+    c.branch = "other"
+    c.seq += 1
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    act(mut s, .Typed { value: "新分支" })
+    chat_received(mut s, req, 0, agent.Reply { status: "conflict" }, 4)
+    assert s.note.doc.text() == "新分支" && draft_for(s.book) == "新分支"
+    c.branch = "main"
+    c.seq += 1
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move c) })
+    assert s.note.doc.text() == "旧分支" && draft_for(s.book) == "旧分支" && s.book.outgoing.is_none()
+}
+
+test "large returned messages expand by UTF-8 page and a full local draft never consumes them" {
+    let c = queued_chat()
+    c.queued = 0
+    c.drafts = [std.text.repeat("文", 10000)]
+    let s = seeded_chat(c.clone())
+    act(mut s, .Typed { value: std.text.repeat("A", 5000) })
+    open_inbox(mut s)
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let row = ui.key("root").child("body").child("inbox:s").child("returned:0")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, row.child("item").child("expand"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, row.child("item").child("next"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(row.child("full:1")).is_some()
+    click(mut scene, mut s, row.child("item").child("apply"))
+    assert s.conversation.plan.is_none() && s.note.doc.len() == 5000 && s.notice.contains("超过")
+    assert s.book.outgoing.is_none() && !s.paste && s.copy.is_empty()
+}
+
+test "a rejected take restores the draft even when the original client used Windows line endings" {
+    let c = queued_chat()
+    c.drafts = ["甲\r\n乙\r"]
+    let s = seeded_chat(move c)
+    act(mut s, .Typed { value: "原稿" })
+    open_inbox(mut s)
+    act(mut s, inbox_take(s))
+    submit_inbox(mut s, "take-crlf")
+    s.dirty = false
+    let .Some(sent) = chat_request(s, 0) else { assert false; return }
+    assert sent.text == "甲\r\n乙\r" && s.note.doc.text() == "原稿\n甲\n乙\n"
+    chat_received(mut s, sent, s.revision, agent.Reply { status: "conflict" }, 2)
+    assert s.note.doc.text() == "原稿" && draft_for(s.book) == "原稿"
+}

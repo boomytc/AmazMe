@@ -141,6 +141,7 @@ priv fn submit_label(intent: str) -> str {
 }
 
 priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if showing_inbox(s) { inbox_controls(s, mut v, t); return }
     if completing(s) {
         completion_controls(s, mut v, t)
         return
@@ -222,6 +223,7 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if s.conversation.panel == "settings" { settings(s, mut v, t); return }
     if s.book.intent == "plan" && s.conversation.view.is_none() { task_editor(s, mut v, t); return }
     if s.conversation.view is .Some(c) {
+        if showing_inbox(s) { inbox_panel(s, mut v, t, c); return }
         if showing_trail(s) { timeline(s, mut v, t, c); return }
         if showing_graph(s) { graph_panel(s, mut v, t, c); return }
         if showing_evidence(s) { acceptance_panel(s, mut v, t); return }

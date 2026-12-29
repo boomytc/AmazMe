@@ -311,7 +311,8 @@ test "code copy uses the complete unwrapped block, history pages guard against s
 test "stopped queue item is locally durable with the matching take command" {
     let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "stopped", drafts: ["未发消息"] })
     act(mut s, .Typed { value: "自己的草稿" })
-    act(mut s, chat(.Recover { session: "s", index: 0, value: "未发消息" }))
+    open_inbox(mut s)
+    act(mut s, inbox_take(s))
     let .Some(plan) = s.conversation.plan.clone() else { assert false; return }
     s.conversation.plan = .None
     submit_agent(mut s, move plan, "take", "", "")

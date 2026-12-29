@@ -1,0 +1,284 @@
+namespace desktop
+
+// The UI holds one on-demand snapshot. Keep queued content out of the
+// desktop Book; only an explicit take adds the chosen body to a draft.
+priv struct Inbox {
+    rows: Vec<agent.Inspection> = []
+    seq: u64 = 0
+    due: u64 = 0
+    error: str = ""
+    expanded: str = ""
+    page: u64 = 0
+}
+
+priv enum InboxAction {
+    Refresh
+    Expand { revision: u64, key: str, page: u64 = 0 }
+    Withdraw { revision: u64, target: agent.Request }
+    Take { revision: u64, index: u64, version: str, generation: u64 }
+}
+
+priv fn inbox(move action: InboxAction) -> Msg { chat(.Inbox { action: move action }) }
+
+priv fn showing_inbox(s: State) -> bool { s.book.chat && s.conversation.panel == "queue" }
+
+priv fn reset_inbox(mut s: State) {
+    s.conversation.inbox = Inbox {}
+    s.revision += 1
+    s.due_view = 0
+}
+
+priv fn bound_inbox(s: State, c: agent.Session) -> bool {
+    s.book.chat && s.book.session == c.id && s.book.branch == c.branch && s.book.folder == c.folder &&
+        !s.conversation.stale && !s.nav && !inspecting(s) && s.book.intent == "send"
+}
+
+priv fn inbox_enabled(s: State, c: agent.Session) -> bool {
+    bound_inbox(s, c) && s.online && !blocked(s) && !s.save_error && !composing(s.note) &&
+        !s.conversation.search_focused && !c.archived && !c.readonly && c.phase != "unknown" &&
+        c.pause_id.is_empty() && !agent.is_paused(c)
+}
+
+priv fn inbox_query(s: State, now: u64) -> Option<agent.Request> {
+    if !showing_inbox(s) || !s.online || blocked(s) { return .None }
+    let .Some(c) = s.conversation.view else { return .None }
+    let box = s.conversation.inbox
+    if !bound_inbox(s, c) || c.queued == 0 || box.due > now || box.seq >= c.seq { return .None }
+    .Some(agent.Request { op: "queue", session: c.id.clone(), expected: c.run.clone(), branch: c.branch.clone() })
+}
+
+priv fn current_inbox(s: State, req: agent.Request, revision: u64) -> bool {
+    showing_inbox(s) && s.revision == revision && s.conversation.view is .Some(c) && bound_inbox(s, c) &&
+        req.session == c.id && req.branch == c.branch && req.expected == c.run
+}
+
+priv fn inbox_received(mut s: State, move reply: agent.Reply, now: u64) {
+    let .Some(c) = s.conversation.view else { return }
+    let due = now + 1_200_000_000
+    if reply.status == "ok" && (reply.seq < c.seq || reply.seq < s.conversation.inbox.seq) { return }
+    let valid = reply.status == "ok" && reply.run == c.run && reply.branches.len() == 1 &&
+        reply.branches[0] == c.branch && reply.entries.len() == c.queued && c.queued <= agent.QUEUE_LIMIT
+    let ids = Set.new<str>()
+    for item in reply.entries {
+        if !valid || !(item.kind == "steer" || item.kind == "followup") || item.path.is_empty() ||
+            item.text.len() > PROMPT_BYTES || !ids.insert(item.path.clone()) { valid = false; break }
+    }
+    if !valid {
+        s.conversation.inbox = Inbox { due, error: if reply.status == "ok" || reply.status == "conflict" {
+            "队列已变化，正在同步…" } else { problem(reply) } }
+        s.due_view = 0
+        return
+    }
+    if reply.seq > c.seq { s.due_view = 0 }
+    if s.conversation.inbox.rows != reply.entries {
+        s.conversation.inbox.expanded = ""
+        s.conversation.inbox.page = 0
+    }
+    s.conversation.inbox.seq = reply.seq
+    s.conversation.inbox.due = due
+    s.conversation.inbox.rows = move reply.entries
+    s.conversation.inbox.error = ""
+}
+
+priv fn inbox_action(mut s: State, action: InboxAction) {
+    if !showing_inbox(s) { return }
+    let .Some(c) = s.conversation.view else { return }
+    if !bound_inbox(s, c) || blocked(s) { return }
+    match action {
+        .Refresh => reset_inbox(mut s)
+        .Expand { revision, key, page } => {
+            if revision != s.revision { return }
+            let close = key == s.conversation.inbox.expanded && page == s.conversation.inbox.page
+            s.conversation.inbox.expanded = if close { "" } else { key.clone() }
+            s.conversation.inbox.page = page
+        }
+        .Withdraw { revision, target } => {
+            let box = s.conversation.inbox
+            if !inbox_enabled(s, c) || !agent.can_withdraw(c) || revision != s.revision ||
+                box.seq > c.seq || box.rows.len() != c.queued { return }
+            for item in box.rows {
+                if target == agent.withdraw(c, item) {
+                    s.conversation.plan = .Some(target.clone())
+                    return
+                }
+            }
+        }
+        .Take { revision, index, version, generation } => {
+            if revision != s.revision || version != agent.drafts_version(c) || generation != s.book.generation { return }
+            recover_input(mut s, index)
+        }
+    }
+}
+
+priv fn recover_input(mut s: State, index: u64) {
+    let .Some(c) = s.conversation.view else { return }
+    if !inbox_enabled(s, c) || index >= c.drafts.len() { return }
+    let value = c.drafts[index]
+    let n = s.note.doc.len()
+    if value.is_empty() || n + value.len() + (if n == 0 { 0u64 } else { 1u64 }) > PROMPT_BYTES {
+        s.notice = "加入后会超过输入上限，请先整理草稿。"
+        return
+    }
+    s.conversation.submitted_generation = s.book.generation
+    s.conversation.plan = .Some(agent.take_draft(c, index, value))
+}
+
+// Record both the tentative edit and its uniquely identified request in
+// one durable Book write. No local edit until request ID allocation succeeds.
+priv fn stage_recovery(mut s: State, move req: agent.Request) {
+    let .Some(c) = s.conversation.view else { return }
+    if !inbox_enabled(s, c) || s.book.generation != s.conversation.submitted_generation ||
+        c.id != req.session || c.branch != req.branch || c.run != req.expected || agent.drafts_version(c) != req.seal ||
+        req.at >= c.drafts.len() || c.drafts[req.at] != req.text || req.id.is_empty() {
+        s.notice = "消息或草稿已变化，请核对后重试。"
+        return
+    }
+    let original = s.note.doc.to_str()
+    let addition = if original.is_empty() { req.text.clone() } else { "\n${req.text}" }
+    if original.len() + addition.len() > PROMPT_BYTES { return }
+    let end = s.note.doc.len()
+    move_to(mut s.note, end, false)
+    add_text(mut s, addition)
+    remember(mut s)
+    s.book.outgoing = .Some(Outgoing { request: move req, generation: s.book.generation,
+        key: draft_key(s.book), previous: move original })
+    s.notice = ""
+}
+
+// A fresh show can switch the visible branch while an outgoing command
+// waits on disk. Roll back only the exact local revision that we staged,
+// even when that draft no longer owns the visible editor.
+priv fn rollback_recovery(mut s: State, p: Outgoing) -> bool {
+    if p.key.is_empty() { return false }
+    let visible = draft_key(s.book) == p.key
+    let body = normalized_input(p.request.text)
+    let staged = if p.previous.is_empty() { body } else { "${p.previous}\n$body" }
+    if visible && (composing(s.note) || s.note.doc.text() != staged) { return false }
+    let found = for d in mut s.book.drafts {
+        if d.key != p.key || d.generation != p.generation || d.note != staged { continue }
+        d.note = p.previous.clone()
+        d.generation = s.book.generation + 1
+        break true
+    } else { false }
+    if !found { return false }
+    if p.previous.is_empty() { s.book.drafts.retain(|d: Draft| -> bool { d.key != p.key }) }
+    if visible {
+        let focus = s.note.focused
+        s.note = editor(p.previous)
+        s.note.focused = focus
+    }
+    s.book.generation += 1
+    s.dirty = true
+    true
+}
+
+priv fn inbox_acknowledged(mut s: State, p: Outgoing, reply: agent.Reply) {
+    if reply.status != "ok" {
+        let changed = p.request.op == "take" && !rollback_recovery(mut s, p)
+        s.notice = if changed { "取回未确认，已保留更新后的草稿，请核对内容。" } else { problem(reply) }
+    } else { s.notice = "" }
+    if p.request.session != s.book.session { return }
+    reset_inbox(mut s)
+    s.conversation.stale = true
+}
+
+priv fn queue_button(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
+    let count = c.queued + c.drafts.len()
+    if count == 0 { return }
+    let disabled = blocked(s) || composing(s.note) || s.book.intent != "send"
+    let ink = if disabled { t.muted } else { t.accent }
+    let style = v.style(ui.Style { radius: bloodlineui.CONTROL_RADIUS, bg: .Some(bloodlineui.color(t.accent_soft)),
+        hover_bg: .Some(bloodlineui.color(t.raised)), pressed_bg: .Some(bloodlineui.color(t.border)),
+        focus_for: if disabled { ui.Id.none() } else { v.scope_id().child("inbox") } })
+    v.row("inbox", ui.Box { gap: 5.0, w: .Fixed { pt: 54.0 }, h: .Fixed { pt: 30.0 },
+        align: .Center, justify: .Center, style }) { mut v =>
+        icons.icon(mut v, "icon", .Stack, 16.0, ink)
+        bloodlineui.text(mut v, "count", "$count", t, bloodlineui.Text { size: 13.0, strong: true, ink: .Some(ink) })
+        v.decorative()
+    }
+    if !disabled { v.on_click(chat(.Panel { name: "queue" })) }
+    v.describe(if disabled { ui.DISABLED } else { 0u8 }, "")
+    v.describe_label("消息队列")
+    hint_for(mut v, "消息队列  ·  ${c.queued} 条排队中，${c.drafts.len()} 条待取回", t, "inbox")
+}
+
+priv fn inbox_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let text = if blocked(s) { "等待服务确认…" } else if s.conversation.stale { "正在同步…" } else { "本地草稿" }
+    line(mut v, "message", text, t.muted, 13.0, false)
+    if composing(s.note) {
+        icon_button(mut v, "cancel", .Close, "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
+    } else if s.conversation.view is .Some(c) && agent.active(c) {
+        icon_button(mut v, "start", .Stop, "停止", t,
+            bloodlineui.Action { disabled: blocked(s) || s.conversation.stale || !s.online }, command(c, "stop"), "⌘.")
+    }
+}
+
+priv fn inbox_item(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str, value: str,
+    take: bool, disabled: bool, move action: Msg) {
+    let box = s.conversation.inbox
+    let open = box.expanded == key
+    let pager = pages(value)
+    let page = if open { std.num.min(box.page, pager - 1) } else { 0u64 }
+    v.col(key, ui.Box { gap: 8.0, pad: ui.Insets.xy(10.0, 8.0),
+        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)), radius: 8.0 }) }) { mut v =>
+        v.row("item", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            bloodlineui.text(mut v, "kind", label, t, bloodlineui.Text {
+                strong: true, size: 13.0, ink: .Some(if take { t.muted } else { t.accent }) })
+            let summary = if open { "第 ${page+1} / $pager 页" } else { visible_name(short(value, 140)) }
+            line(mut v, "summary", summary, t.text, 14.0, false)
+            if open && pager > 1 {
+                icon_button(mut v, "previous", .ChevronLeft, "上一页", t, bloodlineui.Action { height: 28.0, disabled: page == 0 },
+                    inbox(.Expand { revision: s.revision, key: key.clone(), page: if page > 0 { page-1 } else { 0 } }))
+                icon_button(mut v, "next", .ChevronRight, "下一页", t, bloodlineui.Action { height: 28.0, disabled: page+1 == pager },
+                    inbox(.Expand { revision: s.revision, key: key.clone(), page: page+1 }))
+            }
+            icon_button(mut v, "expand", if open { .ChevronUp } else { .ChevronDown }, if open { "收起" } else { "查看全文" }, t,
+                bloodlineui.Action { height: 28.0, kind: .Ghost },
+                inbox(.Expand { revision: s.revision, key: key.clone(), page }))
+            bloodlineui.action(mut v, "apply", if take { "加入草稿" } else { "撤回" }, t, bloodlineui.Action { height: 30.0, disabled }, move action)
+            hint_for(mut v, if take { "追加到当前草稿，不发送" } else { "撤回到未发送列表，任务继续" }, t)
+        }
+        if open {
+            bloodlineui.text(mut v, "full:$page", page_text(value, page), t, bloodlineui.Text { fill: true })
+        }
+    }
+}
+
+priv fn inbox_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
+    let box = s.conversation.inbox
+    let enabled = inbox_enabled(s, c)
+    let ready = box.seq != 0 && box.seq <= c.seq && box.rows.len() == c.queued
+    v.row("panel-title", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        bloodlineui.heading(mut v, "label", "消息队列", t, 17.0)
+        v.describe_heading()
+        let status = if s.conversation.stale || (box.seq > c.seq) { "正在同步…" }
+            else if c.phase == "unknown" { "请先核实上次操作" }
+            else if !c.pause_id.is_empty() || agent.is_paused(c) { "暂停期间仅可查看" }
+            else if c.readonly || c.archived { "只读会话" }
+            else { "排队中 ${c.queued}    ·    未发送 ${c.drafts.len()}" }
+        line(mut v, "count", status, t.muted, 13.0, false)
+        v.describe_live_polite()
+        icon_button(mut v, "refresh", .Refresh, "刷新队列", t,
+            bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: !s.online || blocked(s) }, inbox(.Refresh))
+        icon_button(mut v, "close", .Close, "返回对话", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+            chat(.Panel { name: "" }))
+    }
+    v.scroll("inbox:${c.id}", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        if c.queued > 0 && !ready {
+            let status = if !s.online { "服务未连接" } else if box.error.is_empty() { "读取中…" } else { box.error.clone() }
+            body_text(mut v, "pending", status, t)
+        }
+        if ready {
+            for item in box.rows {
+                inbox_item(s, mut v, t, "queued:${item.path}", if item.kind == "steer" { "插话" } else { "排队" },
+                    item.text, false, !enabled || !agent.can_withdraw(c),
+                    inbox(.Withdraw { revision: s.revision, target: agent.withdraw(c, item) }))
+            }
+        }
+        for i in 0..c.drafts.len() {
+            inbox_item(s, mut v, t, "returned:$i", "未发送", c.drafts[i], true, !enabled,
+                inbox(.Take { revision: s.revision, version: agent.drafts_version(c), index: i, generation: s.book.generation }))
+        }
+        if c.queued == 0 && c.drafts.is_empty() { body_text(mut v, "empty", "队列为空", t) }
+    }
+}

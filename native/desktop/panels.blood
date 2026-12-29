@@ -144,14 +144,10 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
         section(mut v, "branch-title", "对话分支", t)
         hint_for(mut v, "可从消息或当前末尾创建分支，项目文件保持原状", t)
         branch_controls(mut v, t, c, s.conversation.branches.view_of(), disabled)
-        if !c.drafts.is_empty() {
-            section(mut v, "returned", "未发送的消息", t)
-            for i in 0..c.drafts.len() {
-                let value = c.drafts[i]
-                v.row("returned:$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    line(mut v, "draft", short(value, 100), t.text, 14.0, false)
-                    bloodlineui.action(mut v, "take", "加入草稿", t, bloodlineui.Action { disabled: blocked(s) }, chat(.Recover { session: c.id.clone(), index: i, value: value.clone() }))
-                }
+        if c.queued > 0 || !c.drafts.is_empty() {
+            v.row("returned", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                line(mut v, "title", "消息队列", t.text, 14.0, true)
+                queue_button(s, mut v, t, c)
             }
         }
     }
