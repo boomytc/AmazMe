@@ -11,6 +11,7 @@ priv struct Part {
     list_id: u64 = 0
     marker: str = ""
     table: Option<MarkdownGrid> = .None
+    spans: Vec<InlineSpan> = []
 }
 
 @derive(Copy)
@@ -33,15 +34,25 @@ priv struct Document {
 priv struct InlineLabel {
     value: str = ""
     target: str = ""
+    strong: u64 = 0
+    limit: u64 = 0
+    spans: Vec<InlineSpan> = []
 }
 
 priv fn collect_inline(mut out: InlineLabel, piece: md.Inline) {
+    let start = out.value.len()
+    let linked = !out.target.is_empty() || piece is .Autolink { safe: true, .. }
     match piece {
+        .Open { tag: .Strong } => out.strong += 1
+        .Close { tag: .Strong } => out.strong = out.strong.saturating_sub(1)
         .Text { text } | .Code { text } | .Html { text } | .Autolink { text, .. } => out.value.push(std.text.from_utf8_lossy(text))
         .Break { .. } => out.value.push("\n")
         .Link { dest, safe, .. } => if safe { out.target = std.text.from_utf8_lossy(dest) }
         .EndLink => if !out.target.is_empty() { out.value.push(" (${out.target})"); out.target = "" }
         _ => {}
+    }
+    if out.limit > 0 && out.value.len() > start && (out.strong > 0 || linked || piece is .Code { .. }) {
+        record_span(mut out, start, InlineInk { bold: out.strong > 0, mono: piece is .Code { .. }, linked })
     }
 }
 
@@ -78,6 +89,7 @@ priv fn document(source: str) -> Document {
     let lists = Vec.new<u64>()
     let quotes = 0u64
     let interactive = false
+    let span_budget = 2048u64
     md.parse_events(source, .Gfm) { batch, mut inlines =>
         for i in 0..batch.events.len {
             let block = batch.events[i]
@@ -113,11 +125,14 @@ priv fn document(source: str) -> Document {
                 .Quote { count } => quotes += count
                 .EndQuote { count } => quotes = quotes.saturating_sub(count)
                 .Para { text, .. } | .Heading { text, .. } => {
-                    let label = inline_text(text.slice(batch.text), mut inlines)
                     let list_id = if lists.is_empty() { 0u64 } else { lists[lists.len()-1] }
-                    let body = if marker.is_empty() { label.clone() } else { "$marker  $label" }
+                    let styled = list_id == 0 && quotes == 0 && block is .Para { .. }
+                    let label = InlineLabel { limit: if styled { std.num.min(span_budget, 256u64) } else { 0 } }
+                    inlines.parse(text.slice(batch.text)) { piece => collect_inline(mut label, piece) }
+                    span_budget -= label.spans.len()
+                    let body = if marker.is_empty() { label.value.clone() } else { "$marker  ${label.value}" }
                     doc.parts.push(Part {
-                        body, list_id, marker: marker.clone(), muted: quotes > 0, heading: block is .Heading { .. }
+                        body, list_id, marker: marker.clone(), muted: quotes > 0, heading: block is .Heading { .. }, spans: move label.spans
                     })
                     marker = ""
                 }

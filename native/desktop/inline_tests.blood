@@ -1,0 +1,138 @@
+namespace desktop
+
+test "inline parser uses decoded byte ranges, honors nested styles and never activates HTML or unsafe URLs" {
+    let raw = "前言 **重点** 与 \u{60}let x = 1\u{60}，见 [**手册**](https://example.test/guide) 及 <https://example.test>。"
+    let doc = document(raw)
+    assert doc.source == raw && doc.parts.len() == 1
+    let p = doc.parts[0]
+    assert p.body == "前言 重点 与 let x = 1，见 手册 (https://example.test/guide) 及 https://example.test。"
+    assert p.spans.len() == 5
+    let strong = p.spans[0]
+    assert strong.ink.bold && p.body[strong.start..strong.end] == "重点"
+    let code = p.spans[1]
+    assert code.ink.mono && p.body[code.start..code.end] == "let x = 1"
+    assert p.spans[2].ink.bold && p.spans[2].ink.linked && p.spans[3].ink.linked && p.spans[4].ink.linked
+    let unsafe = "原文 [不能执行](javascript:bad) 与 <b>HTML</b>。"
+    let inert = document(unsafe)
+    assert inert.source == unsafe && inert.parts[0].spans.is_empty() && inert.parts[0].body.contains("<b>HTML</b>")
+    let unclosed = "流式 **尚未结束，\u{60}code"
+    let live = document(unclosed)
+    assert live.parts[0].body == unclosed && live.parts[0].spans.is_empty()
+    let blocks = document("# **标题**\n\n> **引用**\n\n1. \u{60}文本\u{60}\n\n\u{60}\u{60}\u{60}txt\n**保留**\n\u{60}\u{60}\u{60}")
+    for block in blocks.parts { assert block.spans.is_empty() }
+    assert blocks.parts[blocks.parts.len()-1].body.contains("**保留**")
+}
+
+test "a code run survives soft wraps, newlines, mixed scripts, emoji, repeated spaces and punctuation" {
+    let token = std.text.repeat("foo  bar 中文👨‍👩‍👧‍👦   ABCDEFGHIJKLMNOPQRSTUVWXYZ", 48)
+    let doc = document("**开始**\n\u{60}$token\u{60}。")
+    for width in [291.0f32, 550.0f32, 742.0f32, 1040.0f32] {
+        let f = Transcript {}
+        append_markdown(mut f, doc, width, true, true)
+        let collected = ""
+        assert f.rows.len() > 8 && f.heights.len() == f.rows.len()
+        for i in 0..f.rows.len() {
+            let row = f.rows[i]
+            assert row.height == (if i == 0 { 28.0f32 } else { 23.0f32 })
+            assert row.kind == "body" && !row.label.starts_with("。") && row.runs.len() <= INLINE_MAX
+            let at = 0u64
+            for run in row.runs {
+                assert run.start == at && run.end > at && row.label.is_char_boundary(at) && row.label.is_char_boundary(run.end)
+                if run.ink.mono { collected.push(row.label[at..run.end]) }
+                at = run.end
+            }
+            assert at == row.label.len()
+        }
+        assert collected == token
+        assert f.total == 28.0 + (f.rows.len()-1).to_f32()*23.0
+    }
+}
+
+test "one line has one accessible name and unchanged hover actions which copy the exact Markdown" {
+    let raw = "普通 **加粗** 与 \u{60}run()\u{60}，见 [帮助](https://example.test)。"
+    for width in [600.0f32, 824.0f32, 1180.0f32] {
+        let s = reading(raw)
+        s.book.dark = width == 824.0
+        rebuild_feed(mut s, width)
+        let scene = ui.Scene.open<Msg>(1536, width, 560.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let id = ui.key("root").child("body").child("dialogue").child("row:1")
+        let text = id.child("text")
+        let row = s.conversation.feed.rows[1]
+        let label = box(scene, text)
+        let chip = box(scene, text.child("run:3"))
+        assert chip.h == 20.0 && chip.w > 2.0*INLINE_PAD
+        let .Some(ax) = scene.a11y.node(text) else { assert false; return }
+        assert ax.value_len == 0u32
+        let at = ax.label_at.to_u64()
+        assert scene.a11y.curr.name_bytes()[at..at+ax.label_len.to_u64()] == std.bytes.of_str(row.label)
+        assert scene.a11y.node(text.child("run:0")).is_none()
+        let right = box(scene, text.child("run:${row.runs.len()-1}"))
+        let fork = box(scene, id.child("fork"))
+        assert right.x + right.w <= fork.x && fork.x + fork.w <= width - body_padding(width)
+        assert s.copy.is_empty() && s.conversation.plan.is_none()
+        hover_control(mut scene, mut s, text)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert label == box(scene, text) && chip == box(scene, text.child("run:3"))
+        assert scene.rect_of(id.child("copy-message").child("glyph")).is_some()
+        click(mut scene, mut s, id.child("copy-message"))
+        assert s.copy == raw && !s.paste && s.conversation.plan.is_none() && s.book.outgoing.is_none()
+    }
+}
+
+test "dense inline markup falls back as text, retaining exact source and a bounded virtual window" {
+    let text = std.text.repeat("**加粗**\u{60}mono\u{60} ", 5000)
+    let doc = document(text)
+    assert doc.source == text && doc.parts.len() == 1 && doc.parts[0].spans.is_empty()
+    let rich = std.text.repeat("**检查** \u{60}data\u{60}，核对结果。\n\n", 400)
+    let s = reading(rich)
+    rebuild_feed(mut s, 600.0)
+    let n = s.conversation.feed.rows.len()
+    assert n > 400
+    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let list = ui.key("root").child("body").child("dialogue")
+    assert scene.rect_of(list.child("row:1")).is_none() && scene.a11y_count() < 180
+    act(mut s, chat(.Scroll { y: 0.0, bottom: false }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(list.child("row:1").child("text").child("run:0")).is_some()
+    assert scene.a11y_count() < 180 && s.conversation.feed.rows.len() == n
+}
+
+test "overfull styled rows fall back with plain letter widths and never split a combined glyph" {
+    let raw = std.text.repeat("\u{60}WWWWWWWWWW\u{60}x", 20)
+    let f = Transcript {}
+    append_markdown(mut f, document(raw), 940.0)
+    assert f.rows[0].runs.is_empty()
+    let all = ""
+    for row in f.rows {
+        if row.runs.is_empty() { assert row.label.len() <= 70 }
+        all.push(row.label)
+    }
+    assert all == std.text.repeat("WWWWWWWWWWx", 20)
+    let g = Transcript {}
+    plain_rows(mut g, "e\u{301}x", 500.0, "body", false,
+        [InlineSpan { start: 0, end: 1, ink: InlineInk { bold: true } }])
+    assert g.rows[0].label == "e\u{301}x" && g.rows[0].runs.is_empty()
+}
+
+test "inline rows retain trailing code spaces and discard any invalid byte ranges" {
+    let token = "end"
+    token.push(std.text.repeat(" ", 48))
+    let feed = Transcript {}
+    plain_rows(mut feed, token, 242.0, "body", false,
+        [InlineSpan { start: 0, end: token.len(), ink: InlineInk { mono: true } }])
+    let out = ""
+    for row in feed.rows { out.push(row.label) }
+    assert out == token
+    assert line_spans([InlineSpan { start: 0, end: 2 }], 3, "文本").is_empty()
+    assert line_spans([InlineSpan { start: 3, end: 4 }], 3, "文本").is_empty()
+    assert line_spans([InlineSpan { start: 4, end: 6 }], 3, "文本").is_empty()
+}

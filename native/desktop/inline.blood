@@ -1,0 +1,132 @@
+namespace desktop
+
+@derive(Copy, Eq)
+priv struct InlineInk {
+    bold: bool = false
+    mono: bool = false
+    linked: bool = false
+}
+
+// Offsets refer to the decoded paragraph in Part, and to the displayed
+// line in Segment. Neither set keeps references to the parser scratch space.
+@derive(Copy, Eq)
+priv struct InlineSpan {
+    start: u64
+    end: u64
+    ink: InlineInk = InlineInk {}
+}
+
+priv const INLINE_PAD: f32 = 4.0
+priv const INLINE_MAX: u64 = 12
+
+priv fn record_span(mut out: InlineLabel, start: u64, ink: InlineInk) {
+    let n = out.spans.len()
+    if n > 0 && out.spans[n-1].end == start && out.spans[n-1].ink == ink {
+        out.spans[n-1].end = out.value.len()
+    } else if n >= out.limit {
+        // Keep parsing the text. Token floods cost no more UI nodes than plain prose.
+        out.spans.clear()
+        out.limit = 0
+    } else {
+        out.spans.push(InlineSpan { start, end: out.value.len(), ink })
+    }
+}
+
+// The unstyled gaps stay implicit until after wrapping. Clip at the line's
+// byte boundaries, preserving style when the same run continues below.
+priv fn line_spans(marks: [InlineSpan], start: u64, line: str) -> Vec<InlineSpan> {
+    let size = line.len()
+    if size == 0 { return [] }
+    let runs = Vec.new<InlineSpan>()
+    let end = start + size
+    let next = 0u64
+    for mark in marks {
+        if mark.start >= end { break }
+        if mark.end <= start { continue }
+        let from = std.num.max(start, mark.start)-start
+        if from < next || !line.is_char_boundary(from) { return [] }
+        if from > next { runs.push(InlineSpan { start: next, end: from }) }
+        next = std.num.min(end, mark.end)-start
+        if next <= from || !line.is_char_boundary(next) { return [] }
+        runs.push(InlineSpan { start: from, end: next, ink: mark.ink })
+        if runs.len() > INLINE_MAX { return [] }
+    }
+    if !runs.is_empty() && next < size {
+        if runs.len() == INLINE_MAX { return [] }
+        runs.push(InlineSpan { start: next, end: size })
+    }
+    move runs
+}
+
+// Normal prose can consume spaces at a soft wrap. A code span must
+// retain its bytes. Prefer to move a short command intact to the next
+// row, but never rescan an unbounded path or move a whole line back.
+priv fn prose_line(text: str, columns: u64, mut at: u64, base: u64, marks: [InlineSpan], room: f32) -> str {
+    let start = at
+    let line = reading_line(text, columns, mut at)
+    if marks.len == 0 || line.is_empty() || start + line.len() >= text.len() { return move line }
+    let cut = base + start + line.len()
+    for mark in marks {
+        if mark.start >= cut { break }
+        if mark.end <= cut || !mark.ink.mono { continue }
+        if mark.start > base + start && mark.end <= base + text.len() && mark.end - mark.start <= 512 {
+            let token = text[mark.start-base..mark.end-base]
+            if ui.tokens.str_width_with(token, .Unicode).to_f32()*8.4 + 2.0*INLINE_PAD <= room * 0.75 {
+                at = mark.start-base
+                return text[start..at].clone()
+            }
+        }
+        at = cut-base
+        break
+    }
+    move line
+}
+
+priv fn span_font(ink: InlineInk) -> ui.Font {
+    ui.Font { size_pt: if ink.mono { 13.0 } else { 14.0 },
+        face: if ink.mono { ui.FACE_MONO } else if ink.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR } }
+}
+
+// Drawing may get more accurate font metrics than the pure feed builder.
+// Never let a run wrap inside its fixed-height virtual line.
+priv fn inline_line(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme) {
+    let room = content_width(v.width()) - 2.0 * MESSAGE_INSET - 2.0 -
+        (if row.message.is_some() { MESSAGE_ACTIONS } else { 0.0 })
+    let widths = Vec.new<f32>()
+    let used = 0.0f32
+    for run in row.runs {
+        let w = v.measure_text(row.label[run.start..run.end], span_font(run.ink)).ceil()
+        let width = w + (if run.ink.mono { 2.0 * INLINE_PAD } else { 0.0 })
+        widths.push(width)
+        used += width
+    }
+    if used > room {
+        let measured = v.measure_text(row.label, span_font(InlineInk {})).ceil()
+        let size = 14.0f32 * std.f32.min(1.0, room / std.f32.max(1.0, measured))
+        line(mut v, "text", row.label, t.text, size, false)
+        return
+    }
+    v.row("text", ui.Box { align: .Center, gap: 0.0 }) { mut v =>
+        for i in 0..row.runs.len() {
+            let run = row.runs[i]
+            let ink = run.ink
+            let style = v.style(ui.Style { font: span_font(ink), text_trim: .Cap,
+                color: .Some(bloodlineui.color(if ink.linked { t.accent } else { t.text })) })
+            let text = row.label[run.start..run.end]
+            if ink.mono {
+                let chip = v.style(ui.Style { radius: 4.0, bg: .Some(bloodlineui.color(t.raised)) })
+                v.row("run:$i", ui.Box { w: .Fixed { pt: widths[i] }, h: .Fixed { pt: 20.0 },
+                    pad: ui.Insets.xy(INLINE_PAD, 0.0), align: .Center, style: chip }) { mut v =>
+                    v.text_box("code", text, .Fill, .Hug, style)
+                    v.decorative()
+                }
+            } else {
+                v.text_box("run:$i", text, .Fixed { pt: widths[i] }, .Hug, style)
+            }
+            v.decorative()
+        }
+    }
+    // Present one coherent line to accessibility, with no link or URL action.
+    v.describe(0, "")
+    v.describe_label(row.label)
+}

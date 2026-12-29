@@ -8,6 +8,7 @@ priv struct Segment {
     glyph: icons.Symbol = .Code
     peer: str = ""
     cells: Vec<CellRun> = []
+    runs: Vec<InlineSpan> = []
     gutter: f32 = 0.0
     kind: str
     label: str = ""
@@ -34,7 +35,12 @@ priv fn gap(mut feed: Transcript, height: f32) { segment(mut feed, Segment { kin
 
 /// Estimate this line in points, then let the existing Unicode wrapper choose
 /// the word boundary. A single wide Latin capital must not shorten a paragraph.
-priv fn prose_columns(text: str, start: u64, room: f32) -> u64 {
+priv fn prose_columns(text: str, start: u64, room: f32, marks: [InlineSpan], base: u64, mut styled: bool) -> u64 {
+    let index = 0u64
+    let previous = InlineInk {}
+    let runs = 0u64
+    let plain_width = 0.0f32
+    let plain_limit = 0u64
     let used = 0.0f32
     let columns = 0u64
     let at = start
@@ -46,15 +52,43 @@ priv fn prose_columns(text: str, start: u64, room: f32) -> u64 {
             else if cells == 1 && end - at >= 3 { bloodlineui.BODY_SIZE } // A dash can occupy a full em.
             else if cells > 1 && end - at >= 4 { 10.4f32 } // Emoji glyphs can exceed a Han character.
             else { reading_unit(text[at..end]) }
-        used += unit * cells.to_f32()
+        let advance = unit * cells.to_f32()
+        if marks.len > 0 {
+            // A monospace W can be much narrower than its body-font
+            // counterpart. A fallback line must fit in the body face too.
+            plain_width += advance
+            if plain_width <= room { plain_limit = columns + cells }
+            while index < marks.len && marks[index].end <= base + at { index += 1 }
+            let ink = InlineInk {}
+            if index < marks.len {
+                let mark = marks[index]
+                if mark.start <= base + at { ink = mark.ink }
+                if (mark.start > base + at && mark.start < base + end) || mark.end < base + end {
+                    styled = false // No style boundary may split a grapheme.
+                }
+            }
+            if at == start || ink != previous { runs += 1 }
+            if runs > INLINE_MAX { styled = false }
+            if ink != previous {
+                used += 1.0
+                if ink.mono { used += 2.0 * INLINE_PAD }
+                previous = ink
+            }
+            if ink.mono {
+                advance = if text.byte(at) == '\t' { 32.0 } else if cells <= 1 { 8.4 }
+                    else if end-at >= 4 { 21.0 } else { 14.0 }
+            } else if ink.bold { advance *= 1.08 }
+        }
+        used += advance
         if used > room { break }
         columns += cells
         at = end
     }
-    std.num.max(1u64, columns)
+    std.num.max(1u64, if styled { columns } else { std.num.min(plain_limit, columns) })
 }
 
-priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, actions: bool = false) {
+priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, actions: bool = false, marks: [InlineSpan] = []) {
+    let next_mark = 0u64
     if value.is_empty() { return }
     let code = kind == "code"
     let title = kind == "heading"
@@ -70,6 +104,10 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, acti
         loop {
             // Preserve source indentation exactly. Prose uses the same
             // punctuation-aware line breaks as tables and list items.
+            let origin = start + at
+            while next_mark < marks.len && marks[next_mark].end <= origin { next_mark += 1 }
+            let tail = marks[next_mark..marks.len]
+            let styled = true
             let label = if code {
                 let from = at
                 let split = ui.tokens.wrap_break(text, at, text.len(), columns)
@@ -77,10 +115,13 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, acti
                 text[from..at].clone()
             } else {
                 let available = if first { room - MESSAGE_ACTIONS } else { room }
-                let limit = prose_columns(text, at, if title { available / 1.20 } else { available })
-                reading_line(text, limit, mut at)
+                let limit = prose_columns(text, at, if title { available / 1.20 } else { available }, tail, start, mut styled)
+                if styled && tail.len > 0 { prose_line(text, limit, mut at, start, tail, room) }
+                else { reading_line(text, limit, mut at) }
             }
-            segment(mut feed, Segment { kind: kind.clone(), label: move label, height: if first { 28.0 } else { height } })
+            let runs = if styled && tail.len > 0 { line_spans(tail, origin, label) } else { [] }
+            segment(mut feed, Segment { kind: kind.clone(), label: move label, runs: move runs,
+                height: if first { 28.0 } else { height } })
             first = false
             if at >= text.len() { break }
         }
@@ -103,7 +144,7 @@ priv fn append_markdown(mut feed: Transcript, doc: Document, width: f32, live: b
         else if part.code { code_rows(mut feed, part.body, part.language, width) }
         else {
             let kind = if part.heading { "heading" } else if part.muted { "quote" } else { "body" }
-            plain_rows(mut feed, part.body, width, kind, actions && i == 0)
+            plain_rows(mut feed, part.body, width, kind, actions && i == 0, part.spans.view_of())
         }
     }
 }
@@ -265,6 +306,8 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
                     chat(.ToolPage { key: row.key.clone(), index: row.seq + 1 }))
             }
             icon_button(mut v, "copy", .Copy, "复制全部", t, bloodlineui.Action { kind: .Ghost, height: 28.0 }, chat(.CopyTool { key: row.key.clone() }))
+        } else if !row.runs.is_empty() {
+            inline_line(mut v, row, t)
         } else {
             let ink = if row.kind == "warning" { t.warning } else if row.kind == "quote" { t.muted } else { t.text }
             let font = ui.Font { size_pt: if code { 13.0 } else if row.kind == "heading" { 16.0 } else { 14.0 },
