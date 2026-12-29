@@ -1,0 +1,14 @@
+Package {
+    name: "model"
+    version: "0.1.0"
+    entry: "model.main"
+    caps: [.Env, .Stdio, .Net, .Clock]
+    ffi: Ffi {
+        symbols: ["getppid", "am_https_open", "am_https_next", "am_https_close"]
+        macos: Link {
+            c_sources: ["https.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"]
+            libs: ["curl"]
+        }
+    }
+}

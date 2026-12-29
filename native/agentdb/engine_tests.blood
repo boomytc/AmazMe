@@ -1,0 +1,139 @@
+namespace agentdb
+
+priv fn start_session(mut d: Store, sid: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let setup = agent.Request { op: "create", session: sid.clone(), id: "open", folder: "/demo", title: "项目" }
+    if request(mut d, setup, 1, "1:123")?.status != "ok" { fail .Corrupt }
+}
+
+priv fn send(mut d: Store, sid: str, id: str, prompt: str) -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    request(mut d, agent.Request { op: "send", session: sid.clone(), id: id.clone(), text: prompt.clone() }, 2)?
+}
+
+priv fn take(mut d: Store, kind: str) -> agent.Work needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(w) = claim(mut d, 3)? else { fail .NotFound }
+    if w.kind != kind { fail .Mismatch }
+    move w
+}
+
+priv fn show_one(mut d: Store, id: str) -> agent.Session needs { std.sys.Fs } fails { bsqlite.Error } {
+    let r = request(mut d, agent.Request { op: "show", session: id.clone() }, 4)?
+    let .Some(s) = r.view else { fail .NotFound }
+    s.clone()
+}
+
+priv fn answer(value: str) -> agent.Result {
+    agent.Result { text: value.clone(), usage_known: true, input: 55, output: 9 }
+}
+
+priv fn tool_request(name: str, id: str) -> agent.Result {
+    agent.Result {
+        calls: [agent.Call { name: name.clone(), id: id.clone(), arguments: "{\"path\":\"report.md\"}" }]
+        usage_known: true, input: 22, output: 11
+    }
+}
+
+test "two clients share a durable run, cumulative preview, usage and receipt" {
+    provide { std.sys.MemFs } {
+        let d = open("/test.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let first = send(mut d, "s", "r", "查一下")?
+        assert first.status == "ok" && first.run == "r"
+        assert send(mut d, "s", "r", "重复但参数不同")?.status == "conflict"
+        let w = take(mut d, "model")?
+        assert w.model == "deepseek-flash" && w.messages.len() == 1 && w.messages[0].text == "查一下"
+        assert claim(mut d, 4)?.is_none()
+        assert send(mut d, "s", "r", "查一下")? == first
+        assert partial(mut d, w, "hello", 5)?
+        let preview = show_one(mut d, "s")?
+        assert preview.preview == "hello" && preview.reserved > 0
+        assert partial(mut d, w, "he", 6)?
+        assert show_one(mut d, "s")? == preview
+        assert partial(mut d, w, "hello world", 7)?
+        let update = show_one(mut d, "s")?
+        assert update.seq > preview.seq
+        assert complete(mut d, w, answer("hello world"), 8)?
+        assert !complete(mut d, w, answer("duplicate"), 9)?
+        assert !partial(mut d, w, "hello world!", 10)?
+        let done = show_one(mut d, "s")?
+        assert done.phase == "done" && done.used == 64 && done.preview.is_empty() && done.reserved == 0
+        assert done.input == 55 && done.output == 9
+        let history = request(mut d, agent.Request { op: "show", session: "s" }, 11)?
+        assert history.messages.len() == 2 && history.messages[1].text == "hello world"
+        assert request(mut d, agent.Request { op: "show", session: "s", after: done.seq }, 12)?.status == "unchanged"
+    }
+}
+
+test "approve only the prepared call once and never permit injected approvals" {
+    provide { std.sys.MemFs } {
+        let d = open("/test.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "write a report")?
+        let w = take(mut d, "model")?
+        assert complete(mut d, w, tool_request("write", "a"), 5)?
+        let prep = take(mut d, "prepare")?
+        assert complete(mut d, prep, agent.Result { seal: "new:abc", preview: "create report.md" }, 6)?
+        assert claim(mut d, 7)?.is_none()
+        let pending = show_one(mut d, "s")?
+        assert pending.phase == "approval" && pending.pending.is_some()
+        let approve = agent.Request { op: "approve", session: "s", id: "approve", expected: "r", call: "a", seal: "wrong" }
+        assert request(mut d, approve, 8)?.status == "conflict"
+        approve.seal = "new:abc"
+        let ack = request(mut d, approve, 9)?
+        assert ack.status == "ok"
+        let job = take(mut d, "tool")?
+        assert job.call is .Some(c) && c.seal == "new:abc"
+        assert request(mut d, approve, 10)? == ack
+        assert claim(mut d, 11)?.is_none()
+        assert complete(mut d, job, agent.Result { text: "saved" }, 12)?
+        let next = take(mut d, "model")?
+        assert next.messages.len() == 3 && next.messages[1].calls.len() == 1
+        assert next.messages[2].role == "tool" && next.messages[2].call_id == "a"
+        let forged = tool_request("edit", "b")
+        forged.calls[0].seal = "not from the user"
+        assert complete(mut d, next, forged, 13)?
+        assert show_one(mut d, "s")?.phase == "failed"
+        assert claim(mut d, 14)?.is_none()
+    }
+}
+
+test "fork shares only a valid prefix, switch preserves the original and compact is non-destructive" {
+    provide { std.sys.MemFs } {
+        let d = open("/test.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "a", "old question")?
+        let first = take(mut d, "model")?
+        let _ = complete(mut d, first, answer("original answer"), 4)?
+        let q = agent.Request { op: "show", session: "s" }
+        let history = request(mut d, q, 5)?
+        let command = agent.Request { op: "fork", session: "s", id: "fork", branch: "alternate",
+            at: history.messages[0].seq }
+        assert request(mut d, command, 6)?.status == "ok"
+        assert request(mut d, q, 7)?.messages == [history.messages[0].clone()]
+        let _ = send(mut d, "s", "b", "new direction")?
+        let w = take(mut d, "model")?
+        assert w.branch == "alternate" && w.messages.len() == 2 && w.messages[1].text == "new direction"
+        let original = request(mut d, agent.Request { op: "show", session: "s", branch: "main" }, 7)?
+        let other = current_agent_for_test(original)?
+        assert other.branch == "main" && other.readonly && other.pending.is_none() && other.run.is_empty()
+        assert original.messages == history.messages
+        let _ = complete(mut d, w, answer("second"), 8)?
+        let summary = agent.Request { op: "compact", id: "cp", session: "s", text: "my summary" }
+        assert request(mut d, summary, 9)?.status == "ok"
+        let _ = send(mut d, "s", "c", "continue")?
+        let brief = take(mut d, "model")?
+        assert brief.messages.len() == 2 && brief.messages[0].text.contains("my summary")
+        let _ = complete(mut d, brief, answer("done"), 10)?
+        assert request(mut d, q, 11)?.messages.len() == 6
+        let back = agent.Request { op: "switch", session: "s", id: "back", branch: "main" }
+        assert request(mut d, back, 12)?.status == "ok"
+        assert request(mut d, q, 13)?.messages == history.messages
+    }
+}
+
+priv fn current_agent_for_test(reply: agent.Reply) -> agent.Session fails { bsqlite.Error } {
+    let .Some(s) = reply.view else { fail .NotFound }
+    s.clone()
+}

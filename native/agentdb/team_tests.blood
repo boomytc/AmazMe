@@ -1,0 +1,242 @@
+namespace agentdb
+
+priv fn assignment(id: str) -> agent.Call {
+    agent.Call {
+        id: id.clone(), name: "delegate"
+        arguments: "{\"task\":\"Investigate $id\",\"title\":\"Task $id\",\"budget\":4000}"
+    }
+}
+
+priv fn parallel(mut d: Store) needs { std.sys.Fs } fails { bsqlite.Error } {
+    start_session(mut d, "team")?
+    let _ = send(mut d, "team", "r", "Compare them")?
+    let parent = take(mut d, "model")?
+    let calls = agent.Result {
+        calls: [assignment("first"), assignment("second")], usage_known: true, input: 10, output: 20
+    }
+    let _ = complete(mut d, parent, calls, 7)?
+}
+
+test "parallel read-only reports survive restart and resume the parent once in call order" {
+    provide { std.sys.MemFs } {
+        let b = agent.Work {}
+        {
+            let d = open("/team.db")?
+            defer close(move d)
+            parallel(mut d)?
+            let parent = show_one(mut d, "team")?
+            assert parent.children.len() == 2 && parent.phase == "waiting" && parent.reserved == 8000
+            let a = take(mut d, "model")?
+            b = take(mut d, "model")?
+            assert a.readonly && b.readonly && a.session != b.session
+            assert a.messages.len() == 1 && a.messages[0].text == "Investigate first"
+            assert a.max_output <= 4000 && b.max_output <= 4000
+            assert claim(mut d, 8)?.is_none()
+            assert complete(mut d, b, answer("finished second"), 9)?
+            assert !complete(mut d, b, answer("duplicate"), 10)?
+            assert show_one(mut d, "team")?.reserved == 4000
+            assert complete(mut d, a, tool_request("bash", "bad"), 11)?
+            let next = take(mut d, "model")?
+            assert next.session == a.session && next.messages[2].text.contains("Refused")
+            assert complete(mut d, next, tool_request("read", "read1"), 12)?
+            let read = take(mut d, "tool")?
+            assert read.readonly && read.session == a.session
+        }
+        let d = open("/team.db", 13)?
+        defer close(move d)
+        let retry = take(mut d, "tool")?
+        assert complete(mut d, retry, agent.Result { text: "contents" }, 14)?
+        assert !complete(mut d, b, answer("duplicate after restart"), 15)?
+        let a = take(mut d, "model")?
+        assert complete(mut d, a, answer("finished first"), 16)?
+        let state = show_one(mut d, "team")?
+        assert state.phase == "queued" && state.reserved == 0
+        assert state.used == 30 + 2 * 64 + 2 * 33
+        let final = take(mut d, "model")?
+        assert !final.readonly && final.messages.len() == 4
+        assert final.messages[2].call_id == "first" && final.messages[2].text == "finished first"
+        assert final.messages[3].call_id == "second" && final.messages[3].text == "finished second"
+        assert complete(mut d, final, answer("integrated"), 17)?
+        assert claim(mut d, 18)?.is_none()
+        assert show_one(mut d, "team")?.used == state.used + 64
+    }
+}
+
+test "parent cancellation atomically revokes a running child and a queued sibling" {
+    provide { std.sys.MemFs } {
+        let d = open("/team.db")?
+        defer close(move d)
+        parallel(mut d)?
+        let a = take(mut d, "model")?
+        let stop = agent.Request { op: "stop", session: "team", id: "stop", expected: "r" }
+        let done = request(mut d, stop, 8)?
+        assert done.status == "ok" && !active(mut d, a)?
+        assert !complete(mut d, a, answer("late"), 9)?
+        assert !complete(mut d, a, answer("late"), 10)?
+        assert request(mut d, stop, 11)? == done
+        let parent = show_one(mut d, "team")?
+        assert parent.phase == "stopped" && parent.used == 94 && parent.reserved == 0
+        for id in parent.children {
+            assert show_one(mut d, id)?.phase == "stopped"
+            assert send(mut d, id, "extra", "bypass")?.status == "denied"
+        }
+        assert claim(mut d, 12)?.is_none()
+    }
+}
+
+test "manual delegation, denial and a failed child all reach the requester without extra execution" {
+    provide { std.sys.MemFs } {
+        let d = open("/team.db")?
+        defer close(move d)
+        start_session(mut d, "manual")?
+        let cmd = agent.Request { op: "delegate", id: "d", session: "manual", text: "Review it" }
+        let ack = request(mut d, cmd, 2)?
+        assert ack.status == "ok" && request(mut d, cmd, 3)? == ack
+        let w = take(mut d, "model")?
+        assert w.readonly && w.messages[0].text == "Review it"
+        let failed = agent.Result { failed: true, detail: "provider unavailable", usage_known: true }
+        assert complete(mut d, w, failed, 5)?
+        let parent = take(mut d, "model")?
+        assert parent.session == "manual" && parent.messages[2].text.contains("provider unavailable")
+        assert complete(mut d, parent, answer("cannot complete"), 6)?
+        prepare_write(mut d, "denied")?
+        assert request(mut d, permission("denied", "deny"), 9)?.status == "ok"
+        let report = take(mut d, "model")?
+        assert report.messages[2].role == "tool" && report.messages[2].text.contains("denied")
+        assert complete(mut d, report, answer("no write"), 10)?
+        assert claim(mut d, 11)?.is_none()
+    }
+}
+
+test "a child that cannot be dispatched wakes the parent without another user request" {
+    provide { std.sys.MemFs } {
+        let d = open("/queue.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let req = agent.Request { op: "delegate", id: "d", session: "s", text: "Verify" }
+        assert request(mut d, req, 2)?.status == "ok"
+        let member = take(mut d, "model")?
+        let _ = complete(mut d, member, tool_request("grep", "search"), 4)?
+        let inspect = take(mut d, "tool")?
+        // Escaping doubles the size of this otherwise legal tool response.
+        let too_big = agent.Result { text: std.text.repeat("\n", 100000) }
+        assert complete(mut d, inspect, too_big, 5)?
+        let parent = take(mut d, "model")?
+        assert parent.session == "s" && parent.messages[2].text.contains("limited")
+        assert show_one(mut d, member.session)?.phase == "limited"
+    }
+}
+
+priv fn proposal(id: str, source: str) -> agent.Result {
+    let args = """
+        {"answer":"delivered","checks":[{"proof":"result","check":"read the file","sources":["$source"]}]}
+        """
+    agent.Result {
+        calls: [agent.Call { id: id.clone(), name: "finish_goal", arguments: args }]
+        input: 20, output: 30, usage_known: true
+    }
+}
+
+test "goals reject fake evidence, continue premature answers and repair independently rejected proposals" {
+    provide { std.sys.MemFs } {
+        let d = open("/goals.db")?
+        defer close(move d)
+        start_session(mut d, "goal")?
+        let set = agent.Request { op: "goal", id: "set", session: "goal", text: "Verify output" }
+        assert request(mut d, set, 2)?.status == "ok"
+        let _ = send(mut d, "goal", "r", "Read the file")?
+        let a = take(mut d, "model")?
+        assert complete(mut d, a, answer("premature"), 4)?
+        let b = take(mut d, "model")?
+        assert b.session == "goal" && b.messages[2].text.contains("finish_goal")
+        assert complete(mut d, b, proposal("fake", "fabricated"), 5)?
+        let c = take(mut d, "model")?
+        assert c.session == "goal" && c.messages[4].text.contains("Rejected")
+        assert complete(mut d, c, tool_request("read", "proof"), 6)?
+        let file = take(mut d, "tool")?
+        assert complete(mut d, file, agent.Result { text: "verified bytes", seal: CHECKED_VERSION }, 7)?
+        let candidate = take(mut d, "model")?
+        assert complete(mut d, candidate, proposal("offer", "proof"), 8)?
+        let review = take(mut d, "model")?
+        assert review.review && review.readonly && review.messages[0].text.contains("verified bytes")
+        assert complete(mut d, review, answer("{\"pass\":false,\"reason\":\"explain\"}"), 9)?
+        let repair = take(mut d, "model")?
+        assert repair.session == "goal" && repair.messages[repair.messages.len()-1].text.contains("explain")
+        assert complete(mut d, repair, proposal("repair", "proof"), 10)?
+        let verify = take(mut d, "model")?
+        assert verify.review && verify.session != review.session
+        assert complete(mut d, verify, answer("{\"pass\":true,\"reason\":\"checked\"}"), 12)?
+        let recheck = take(mut d, "tool")?
+        assert recheck.review && recheck.readonly && recheck.call is .Some(call) && call.name == "read"
+        assert complete(mut d, recheck, agent.Result { seal: CHECKED_VERSION }, 13)?
+        let done = show_one(mut d, "goal")?
+        assert done.phase == "done" && done.verified && done.rejections == 1
+        let transcript = request(mut d, agent.Request { op: "show", session: "goal" }, 13)?
+        let last = transcript.messages[transcript.messages.len()-1]
+        assert last.role == "assistant" && last.text == "delivered"
+        assert claim(mut d, 14)?.is_none()
+    }
+}
+
+priv const CHECKED_VERSION: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "a file first inspected by the reviewer also needs a matching version" {
+    provide { std.sys.MemFs } {
+        let d = open("/verify.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = request(mut d, agent.Request { op: "goal", session: "s", id: "set", text: "Explain" }, 2)?
+        let _ = send(mut d, "s", "r", "Explain this system")?
+        let w = take(mut d, "model")?
+        let args = "{\"answer\":\"done\",\"checks\":[{\"check\":\"explained\",\"proof\":\"answer\"}]}"
+        let c = agent.Call { name: "finish_goal", id: "submit", arguments: args }
+        let _ = complete(mut d, w, agent.Result { calls: [move c], usage_known: true }, 4)?
+        let reviewer = take(mut d, "model")?
+        let _ = complete(mut d, reviewer, tool_request("read", "inspect"), 5)?
+        let read = take(mut d, "tool")?
+        let _ = complete(mut d, read, agent.Result { seal: CHECKED_VERSION, text: "source" }, 6)?
+        let verdict = take(mut d, "model")?
+        let _ = complete(mut d, verdict, answer("{\"pass\":true,\"reason\":\"correct\"}"), 7)?
+        let probe = take(mut d, "tool")?
+        assert probe.session == "s" && probe.readonly && probe.review
+        let unrelated = probe.clone()
+        unrelated.call = read.call.clone()
+        assert !active(mut d, unrelated)? && active(mut d, probe)?
+        assert complete(mut d, probe, agent.Result { failed: true, detail: "file removed" }, 8)?
+        assert !show_one(mut d, "s")?.verified
+        assert take(mut d, "model")?.session == "s"
+    }
+}
+
+test "changed file after independent review invalidates proof even after reopening the verifier" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/version.db")?
+            defer close(move d)
+            start_session(mut d, "v")?
+            let _ = request(mut d, agent.Request { op: "goal", session: "v", id: "set", text: "Inspect" }, 2)?
+            let _ = send(mut d, "v", "task", "Inspect")?
+            let w = take(mut d, "model")?
+            let _ = complete(mut d, w, tool_request("read", "read1"), 4)?
+            let read = take(mut d, "tool")?
+            let _ = complete(mut d, read, agent.Result { text: "source", seal: CHECKED_VERSION }, 5)?
+            let submit = take(mut d, "model")?
+            let _ = complete(mut d, submit, proposal("finish", "read1"), 6)?
+            let review = take(mut d, "model")?
+            let _ = complete(mut d, review, answer("{\"pass\":true,\"reason\":\"checked\"}"), 7)?
+            assert !show_one(mut d, "v")?.verified
+            let probe_work = take(mut d, "tool")?
+            assert probe_work.review && probe_work.readonly
+        }
+        let d = open("/version.db", 8)?
+        defer close(move d)
+        let verify = take(mut d, "tool")?
+        assert verify.review && verify.readonly && verify.session == "v"
+        let changed = agent.Result { seal: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+        assert complete(mut d, verify, changed, 9)?
+        let result = show_one(mut d, "v")?
+        assert !result.verified && result.evidence.is_empty() && result.rejections == 1
+        let fix = take(mut d, "model")?
+        assert fix.messages[fix.messages.len()-1].text.contains("Read again")
+    }
+}

@@ -1,0 +1,276 @@
+namespace service
+
+// Only this service owns the database and provider credential. Each attempt
+// gets a process group, a private stdin pipe, and a bounded stdout decoder.
+priv const MAX_STEPS: u64 = 4
+priv const PREVIEW: u64 = 131_072
+priv const LINE: u64 = 8_388_608
+
+@derive(std.Json)
+priv struct Inference {
+    key: str
+    body: str
+}
+
+@derive(std.Json)
+priv struct StreamFrame {
+    kind: str
+    code: str = ""
+    status: u64 = 0
+    finish: str = ""
+    text: str = ""
+    reasoning: str = ""
+    calls: Vec<agent.Call> = []
+    usage: bool = false
+    prompt: u64 = 0
+    completion: u64 = 0
+}
+
+priv struct Attempt {
+    work: agent.Work
+    child: std.sys.IoChild
+    sending: std.bytes.Bytes
+    sent: u64 = 0
+    stream: std.bytes.Bytes = std.bytes.Bytes.new()
+    preview: std.bytes.Bytes = std.bytes.Bytes.new()
+    published: u64 = 0
+    time: u64
+    last: u64
+    result: Option<agent.Result> = .None
+    eof: bool = false
+}
+
+priv struct Assistant {
+    db: agentdb.Store
+    steps: Vec<Attempt>
+    home: str
+    bin: str
+    wake: bool = true
+    check: bool = false
+}
+
+priv fn dispose_step(move step: Attempt) needs { std.sys.Process } {
+    let Attempt { child, sending, .. } = move step
+    sending.zeroize()
+    child.abort()
+}
+
+priv fn dispose_steps(move steps: Vec<Attempt>) needs { std.sys.Process } {
+    while !steps.is_empty() {
+        let job = steps.pop() catch { std.NotFound {} => continue }
+        dispose_step(move job)
+    }
+    match steps.into_empty() {
+        .Ok(_) => ()
+        .Err(rest) => dispose_steps(move rest)
+    }
+}
+
+priv fn close_assistant(move a: Assistant) needs { std.sys.Fs, std.sys.Process } {
+    let Assistant { db, steps, .. } = move a
+    dispose_steps(move steps)
+    agentdb.close(move db)
+}
+
+priv fn command(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    if req.op == "config" || req.op == "status" {
+        let ready = vault.read().is_some()
+        return agent.Reply {
+            status: "ok", configured: ready
+            message: if ready { agent.MODEL } else { "请先运行 ./start.sh auth 配置 DeepSeek。" }
+        }
+    }
+    let root = if req.op == "create" { project.authorize(req.folder, a.home) } else { "" }
+    let reply = agentdb.request(mut a.db, req, wall(), root)?
+    if req.op != "list" && req.op != "show" && reply.status == "ok" {
+        a.check = true
+        a.wake = true
+    }
+    // Private provider state may be needed when continuing a tool round,
+    // but is never part of the public transcript.
+    for item in mut reply.messages { item.reasoning = "" }
+    reply
+}
+
+priv fn local_failure(text: str) -> agent.Result {
+    agent.Result { failed: true, detail: text.clone(), usage_known: true }
+}
+
+priv fn spawn_step(bin: str, home: str, w: agent.Work, move payload: std.bytes.Bytes) -> Attempt
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    errdefer std.bytes.Bytes.zeroize(mut payload)
+    let model = w.kind == "model"
+    let cmd = std.sys.command(if model { "$bin/model" } else { "$bin/executor" })
+    cmd.cwd = home.clone()
+    cmd.env = .Some([])
+    cmd.args = ["${std.sys.Process.pid()}"]
+    if !model { cmd.args.push(home.clone()) }
+    let options = std.sys.SpawnOptions.piped()
+    options.stderr = .Null
+    options.own_group = true
+    let child = std.sys.spawn_io(cmd, options)?
+    let now = std.sys.Clock.now()
+    Attempt { child: move child, sending: move payload, work: w.clone(), time: now, last: now }
+}
+
+priv fn prepare(w: agent.Work, mut packet: std.bytes.Bytes) -> str
+    needs { std.sys.Process, std.os.Libc } {
+    if w.kind == "model" {
+        let .Some(key) = vault.read() else { return "未配置 DeepSeek。运行 ./start.sh auth 后可重试。" }
+        let body = prompt.build(w, project.instructions(w))
+        if body.is_empty() || body.len() > 4_194_304 { return "当前对话无法构成有效请求，请压缩后重试。" }
+        packet.push_str(std.json.encode(Inference { key: key.clone(), body: move body }))
+    } else {
+        let request = w.clone()
+        if request.kind == "tool" && request.call is .Some(c) && !c.seal.is_empty() {
+            let at = std.text.find(c.seal, ":") catch { std.NotFound {} => return "审批标识已失效。" }
+            let call = c.clone()
+            call.seal = c.seal[at + 1..c.seal.len()].clone()
+            request.call = .Some(move call)
+        }
+        packet.push_str(std.json.encode(request))
+    }
+    packet.push_byte(10)
+    ""
+}
+
+// New work is claimed and persisted before the first byte goes to a child.
+// Do not retry on ambiguous delivery of a chargeable request or a write.
+priv fn dispatch(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.os.Libc }
+    fails { bsqlite.Error } {
+    if a.check {
+        let i = 0u64
+        while i < a.steps.len() {
+            if agentdb.active(mut a.db, a.steps[i].work)? { i += 1; continue }
+            let old = a.steps.swap_remove(i) catch { std.NotFound {} => fail .Usage }
+            dispose_step(move old)
+        }
+        a.check = false
+    }
+    a.wake = false
+    if a.steps.len() >= MAX_STEPS { return }
+    let .Some(w) = agentdb.claim(mut a.db, wall())? else { return }
+    a.wake = true
+    let input = std.bytes.Bytes.new()
+    let error = if project.authorize(w.folder, a.home) != w.root { "项目目录已更换或无法访问，请重新选择项目。" }
+        else { prepare(w, mut input) }
+    if !error.is_empty() {
+        let _ = agentdb.complete(mut a.db, w, local_failure(error), wall())?
+        return
+    }
+    let step = spawn_step(a.bin, a.home, w, move input) catch {
+        std.sys.IoError { .. } => {
+            let _ = agentdb.complete(mut a.db, w, local_failure("无法启动工作进程，请检查原生产物。"), wall())?
+            return
+        }
+    }
+    a.steps.push(move step)
+}
+
+priv fn describe(code: str, status: u64) -> str {
+    match code {
+        "auth" => "DeepSeek 拒绝了凭据，请重新运行 ./start.sh auth。"
+        "payment" => "DeepSeek 余额不足，请核对账户额度。"
+        "rate_limit" => "DeepSeek 请求过于频繁，请稍后重试。"
+        "timeout" => "模型响应超时。"
+        "tls" => "无法验证 DeepSeek 连接。"
+        "transport" => "无法连接 DeepSeek。"
+        "length" => "生成达到长度上限，请缩小任务后重试。"
+        "truncated" => "模型响应在完成前中断，已保留部分结果。"
+        _ => "DeepSeek 请求未完成 ($code, HTTP $status)。"
+    }
+}
+
+priv fn accept_line(mut job: Attempt, bytes: [u8]) -> bool {
+    if job.result.is_some() { return false }
+    if job.work.kind != "model" {
+        let result = std.json.decode_bytes<agent.Result>(bytes) catch { std.json.Bad { .. } => return false }
+        if job.work.kind == "prepare" && !result.failed && !result.seal.is_empty() {
+            // A second preview of identical bytes must still require a fresh approval.
+            result.seal = "${job.work.attempt}:${result.seal}"
+        }
+        job.result = .Some(move result)
+        return true
+    }
+    let e = std.json.decode_bytes<StreamFrame>(bytes) catch { std.json.Bad { .. } => return false }
+    if e.kind == "reasoning" { return true }
+    if e.kind == "text" {
+        if job.preview.len() + e.text.len() <= PREVIEW { job.preview.push_str(e.text) }
+        return true
+    }
+    if e.kind != "done" && e.kind != "error" { return false }
+    if e.prompt > 1_000_000_000 || e.completion > 1_000_000_000 { return false }
+    let failed = e.kind == "error"
+    job.result = .Some(agent.Result {
+        failed, text: e.text.clone(), reasoning: e.reasoning.clone(), calls: e.calls.clone()
+        input: e.prompt, output: e.completion, usage_known: e.usage
+        detail: if failed { describe(e.code, e.status) } else { "" }
+    })
+    true
+}
+
+@derive(Copy)
+priv enum Phase { Wait, Lost, Finished }
+
+priv fn transfer(mut a: Attempt) -> Phase needs { std.sys.Clock, std.sys.Process } {
+    if std.sys.Clock.now() - a.time > 300_000_000_000 { return .Lost }
+    if a.sending.len() > 0 {
+        let n = a.child.write_some(a.sending.view_range(a.sent, a.sending.len())) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => return .Wait
+            std.sys.IoError { .. } => return .Lost
+        }
+        if n == 0 { return .Lost }
+        a.sent += n
+        if a.sent < a.sending.len() { return .Wait }
+        a.sending.truncate_zeroize(0)
+        a.child.close_stdin()
+    }
+    if !a.eof {
+        let n = a.child.read_stdout_within(mut a.stream, 0) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return .Wait
+            std.sys.IoError { .. } => return .Lost
+        }
+        a.eof = n == 0
+        if a.stream.len() > LINE { return .Lost }
+        while std.bytes.find_byte_opt(a.stream.view_of(), 10) is .Some(end) {
+            let packet = a.stream.to_str_range(0, end) catch { std.Malformed { .. } => return .Lost }
+            a.stream.consume(end + 1)
+            if !accept_line(mut a, packet) { return .Lost }
+        }
+    }
+    if !a.eof { return .Wait }
+    if a.stream.len() != 0 || a.result.is_none() { return .Lost }
+    let code = a.child.try_wait() catch { std.sys.IoError { .. } => return .Lost }
+    if code.is_none() { return .Wait }
+    if code is .Some(.Code { code: 0 }) { .Finished } else { .Lost }
+}
+
+priv fn poll_steps(mut a: Assistant) needs { std.sys.Clock, std.sys.Fs, std.sys.Process }
+    fails { bsqlite.Error } {
+    let i = 0u64
+    while i < a.steps.len() {
+        let phase = transfer(mut a.steps[i])
+        let now = std.sys.Clock.now()
+        if a.steps[i].preview.len() > a.steps[i].published &&
+            (!(phase is .Wait) || now - a.steps[i].last >= 70_000_000) {
+            let text = a.steps[i].preview.to_str() catch { std.Malformed { .. } => fail .Corrupt }
+            let _ = agentdb.partial(mut a.db, a.steps[i].work, text, wall())?
+            a.steps[i].published = a.steps[i].preview.len()
+            a.steps[i].last = now
+        }
+        if phase is .Wait { i += 1; continue }
+        let job = a.steps.swap_remove(i) catch { std.NotFound {} => fail .Usage }
+        let w = job.work.clone()
+        let result = job.result.clone()
+        // Reap the group before releasing a cross-session write barrier.
+        dispose_step(move job)
+        if phase is .Finished && result is .Some(r) {
+            let _ = agentdb.complete(mut a.db, w, r, wall())?
+        } else {
+            let _ = agentdb.interrupt(mut a.db, w, wall())?
+        }
+        a.wake = true
+        a.check = true
+    }
+}

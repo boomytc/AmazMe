@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="slate" x1="0" y1="0" x2="0.8" y2="1">
+      <stop stop-color="#364760"/>
+      <stop offset=".65" stop-color="#1F2938"/>
+      <stop offset="1" stop-color="#131C29"/>
+    </linearGradient>
+    <linearGradient id="light" x1=".5" y1="0" x2=".5" y2="1">
+      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#DCEDFF"/>
+    </linearGradient>
+    <linearGradient id="bar">
+      <stop stop-color="#8CB4F8"/><stop offset="1" stop-color="#C6EAFF"/>
+    </linearGradient>
+    <path id="shape" d="M512 100 C730 100 800 100 866 167 C924 228 924 309 924 512 C924 726 924 797 861 861 C797 924 726 924 512 924 C298 924 227 924 163 861 C100 797 100 726 100 512 C100 298 100 227 163 163 C227 100 298 100 512 100Z"/>
+  </defs>
+  <use href="#shape" transform="translate(0 12)" fill="#0e172b" opacity=".16"/>
+  <use href="#shape" fill="url(#slate)" stroke="#455267" stroke-width="4"/>
+  <path d="M295 742 L510 309 L740 742" stroke="url(#light)" stroke-width="92" stroke-linecap="square" stroke-linejoin="round" fill="none"/>
+  <path d="M373 590 H654" stroke="url(#bar)" stroke-width="84" stroke-linecap="round"/>
+</svg>

@@ -1,0 +1,65 @@
+namespace agentdb
+
+priv fn refusal(status: str) -> agent.Reply {
+    let message = match status {
+        "missing" => "未找到会话或分支。"
+        "conflict" => "会话状态或命令参数已变化，请刷新后再试。"
+        _ => "请检查工作目录、命令或输入内容。"
+    }
+    agent.Reply { status: status.clone(), message }
+}
+
+priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let found = db.query_params("SELECT args,answer FROM commands WHERE sid=? AND id=?",
+        [text(req.session), text(req.id)])?
+    if !found.is_empty() {
+        if decode<agent.Request>(cell(found, 0, 0)?)? != req { return refusal("conflict") }
+        return decode<agent.Reply>(cell(found, 0, 1)?)?
+    }
+    // Only the scheduler can create an owned, budgeted child.
+    if !req.parent.is_empty() || (req.op == "create" && req.session.starts_with("member-")) {
+        return refusal("invalid")
+    }
+    let state = load(mut db, req.session)?
+    let before = state.view.seq
+    let parent = state.view.branch.clone()
+    let live = agentcore.in_flight(state)
+    let out = Vec.new<agent.Message>()
+    let decision = agentcore.decide(mut state, req, root, now, mut out)
+    if decision != "ok" { return refusal(decision) }
+    if req.op == "switch" && !exists(mut db, req.session, req.branch)? { return refusal("missing") }
+    if req.op == "fork" && !fork(mut db, req.session, parent, req.branch, req.at)? { return refusal("conflict") }
+    if req.op == "stop" {
+        if live { cancel_attempt(mut db, state)? }
+        if !state.waiting.is_empty() { cascade(mut db, mut state, now)? }
+    }
+    if req.op == "resolve" {
+        let n = db.exec_params("""
+            UPDATE attempts SET phase='resolved',ended=? WHERE sid=? AND attempt=? AND phase='unknown' AND writing=1
+            """, [num(now),text(req.session),num(state.attempt)])?
+        if n != 1 { fail .Corrupt }
+    }
+    expand(mut db, mut state, mut out)?
+    persist(mut db, before, state, req.op, out)?
+    if req.op == "stop" { deliver(mut db, state, out)? }
+    let reply = agent.Reply {
+        status: "ok", seq: state.view.seq, run: state.view.run.clone(), view: .Some(state.view.clone())
+    }
+    let _ = db.exec_params("INSERT INTO commands VALUES(?,?,?,?)",
+        [text(req.session),text(req.id),text(std.json.encode(req)),text(std.json.encode(reply))])?
+    move reply
+}
+
+pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "")
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    if req.at > std.i64.MAX.to_u64() || req.offset > 2_147_483_647 || req.after > std.i64.MAX.to_u64() {
+        return refusal("invalid")
+    }
+    if req.op == "list" { return list(mut store.db, req)? }
+    if !agentcore.identifier(req.session) { return refusal("invalid") }
+    if req.op == "show" { return show(mut store.db, req)? }
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+        submit(mut db, req, now, root)?
+    })?
+}

@@ -1,0 +1,67 @@
+#!/usr/bin/python3
+"""Start the signed app directly without the repository, compiler, Node or a running service."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from service_test import until, terminate
+
+
+def check(source, tmp):
+    bundle = tmp / "AmazMe.app"
+    shutil.copytree(source, bundle, symlinks=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", bundle], check=True)
+    code = bundle / "Contents" / "MacOS"
+    app = code / "AmazMe"
+    helper = tmp / "window"
+    subprocess.run(["/usr/bin/swiftc", Path(__file__).with_name("window.swift"), "-o", helper], check=True)
+    home = tmp / "private profile"
+    home.mkdir(mode=0o700)
+    env = {"HOME": str(tmp), "AMAZME_NATIVE_HOME": str(home), "PATH": "/usr/bin:/bin",
+           "TMPDIR": str(tmp), "LANG": "en_US.UTF-8"}
+    for k in ("__CF_USER_TEXT_ENCODING", "USER", "LOGNAME"):
+        if k in os.environ:
+            env[k] = os.environ[k]
+
+    def ctl(*args):
+        p = subprocess.run([code / "ctl", *args], env=env, cwd=tmp,
+                           stdout=subprocess.PIPE, timeout=15)
+        return json.loads(p.stdout)
+
+    endpoint = home / "endpoint.json"
+    pid = None
+    try:
+        for launch in range(2):
+            app_process = subprocess.Popen([app], stdin=subprocess.DEVNULL,
+                                           env=env, cwd=tmp, stdout=subprocess.DEVNULL)
+            try:
+                prefix = [helper, str(app_process.pid), app]
+                subprocess.run([*prefix, "wait"], check=True, stdout=subprocess.DEVNULL)
+                until(lambda: endpoint.is_file() and ctl("status")["status"] == "ok", "bundle service")
+                current = json.loads(endpoint.read_text())["pid"]
+                assert ctl("agent", "list")["sessions"] == []
+                if launch:
+                    assert pid == current
+                pid = current
+                time.sleep(0.6)
+                subprocess.run([*prefix, "activate"], check=True, stdout=subprocess.DEVNULL)
+                subprocess.run([*prefix, "close"], check=True)
+                assert app_process.wait(timeout=6) == 0
+                assert ctl("status")["status"] == "ok"
+            finally:
+                terminate(app_process)
+    finally:
+        if endpoint.exists():
+            assert ctl("shutdown")["status"] == "ok"
+            until(lambda: not endpoint.exists(), "endpoint cleanup")
+    print("ok • copied macOS bundle started its own service, closed twice and reconnected")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="am-bundle-", dir="/tmp") as folder:
+        check(Path(sys.argv[1]).resolve(strict=True), Path(folder).resolve())

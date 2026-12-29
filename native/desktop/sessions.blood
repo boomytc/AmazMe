@@ -1,0 +1,46 @@
+namespace desktop
+
+priv fn search_field(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.row("search", ui.Box { align: .Center, gap: 2.0 }) { mut v =>
+        v.field("query", "会话或目录", s.conversation.query,
+            ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+            chat(.Find { value: move value })
+        }
+        v.on_input { move event =>
+            match event.kind {
+                .Focus => .Send(chat(.SearchFocus))
+                .Blur => .Send(chat(.SearchBlur))
+                .Key { key: .Escape, .. } => .Send(chat(.SearchDone))
+                _ => .Pass
+            }
+        }
+        bloodlineui.action(mut v, "dismiss", "结束", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, chat(.SearchDone))
+    }
+}
+
+priv fn search_for(mut s: State, value: str) {
+    if s.conversation.query == value { return }
+    s.conversation.query = value.clone()
+    s.conversation.sessions.clear()
+    s.session_offset = 0
+    s.session_more = false
+    s.due_list = 0
+    s.revision += 1
+}
+
+priv fn filtered_sessions(mut s: State, reply: agent.Reply) {
+    let query = std.text.lower(std.text.trim(s.conversation.query))
+    for c in reply.sessions {
+        if !std.text.contains(std.text.lower(c.title), query) && !std.text.contains(std.text.lower(c.folder), query) &&
+            !std.text.contains(std.text.lower(c.branch), query) && !std.text.contains(std.text.lower(c.goal), query) { continue }
+        let found = for existing in s.conversation.sessions { if existing.id == c.id { break true } } else { false }
+        if !found && s.conversation.sessions.len() < am.PAGE { s.conversation.sessions.push(c.clone()) }
+    }
+    if reply.more && s.conversation.sessions.len() < am.PAGE {
+        s.session_offset += agent.PAGE
+        s.due_list = 0
+    } else {
+        s.session_more = reply.more
+        s.due_list = std.u64.MAX
+    }
+}

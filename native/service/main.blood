@@ -2,8 +2,8 @@ namespace service
 
 priv fn wall() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1_000_000).to_u64() }
 
-priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, worker: str, home: str)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix }
+priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, mut a: Assistant, worker: str, home: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Unix, std.os.Libc }
     fails { std.sys.IoError, bsqlite.Error } {
     let jobs = Vec.new<Job>()
     defer stop_all(move jobs)
@@ -14,12 +14,14 @@ priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, 
         if control.schedule {
             control.schedule = schedule(mut db, mut jobs, worker, home)?
         }
-        let idle = !control.schedule && peers.is_empty() && jobs.is_empty()
+        let idle = !control.schedule && peers.is_empty() && jobs.is_empty() && !a.wake && a.steps.is_empty()
         accept_clients(listener, mut peers, idle)?
-        pump(mut peers, ep, mut control, mut db, mut jobs)?
+        pump(mut peers, ep, mut control, mut db, mut jobs, mut a)?
         if control.shutdown { return }
+        if a.wake || a.check { dispatch(mut a)? }
+        poll_steps(mut a)?
         if advance(mut db, mut jobs)? { control.schedule = true }
-        if !jobs.is_empty() || !peers.is_empty() { std.sys.Clock.sleep(std.time.millis(2)) }
+        if !jobs.is_empty() || !peers.is_empty() || !a.steps.is_empty() { std.sys.Clock.sleep(std.time.millis(2)) }
     }
 }
 
@@ -78,6 +80,13 @@ priv fn serve(home: str, worker: str) -> u8
     let path = "$home/endpoint.json"
     let db = journal.open("$home/events.sqlite")?
     defer journal.close(move db)
+    let service_path = std.sys.Process.self_path()?
+    let bin = std.path.parent(service_path) catch { std.NotFound {} => return 2 }
+    let a = Assistant {
+        db: agentdb.open("$home/conversations.sqlite", wall())?
+        home: home.clone(), bin: move bin, steps: Vec.new<Attempt>()
+    }
+    defer close_assistant(move a)
     let listener = std.sys.Unix.listen_with_mode(socket, 48, 0o600)?
     defer clean(socket)
     defer std.sys.Net.close_quiet(move listener)
@@ -87,7 +96,7 @@ priv fn serve(home: str, worker: str) -> u8
     }
     publish(path, ep)?
     defer clean(path)
-    run_loop(listener, ep, mut db, worker, home)?
+    run_loop(listener, ep, mut db, mut a, worker, home)?
     0
 }
 

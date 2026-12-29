@@ -1,22 +1,37 @@
 # AmazMe
 
-AmazMe 是面向 Apple Silicon Mac 的原生编程工作台。应用、命令行、后台服务、任务调度、持久化与检查器都在 [Blood 工作区](native/workspace.blood) 中构建。界面采用 [BloodlineUI](https://github.com/boomytc/BloodlineUI/tree/a0a0a76957a969b543a4b62d9f5e464d1e0404cd/packages/kit)。
+面向 Apple Silicon Mac 的原生编程工作台。选择项目，描述任务，检查模型提出的文件修改和命令，再决定是否执行。窗口和命令行共享独立后台服务。关闭最后一个窗口，服务仍会继续处理任务，并在需要确认时等待你回来。
 
-## 快速开始
-
-准备 macOS 开发工具和 Blood 0.0.26。可用 `BLOOD` 指定可执行文件，或将编译器放入 PATH。第一次从 [package.lock](native/package.lock) 获取公开依赖。
+## 使用
 
 ```sh
 ./start.sh build
-./start.sh dev --folder "$PWD"
-./start.sh status
-./start.sh ctl list
-./start.sh stop
+./start.sh auth
+open native/build/AmazMe.app
 ```
 
-本地检查会列出文件的相对路径、大小、SHA-256 和例外。点一行可展开详情。关窗后，后台继续当前任务。重开工作台查看结果。要立即取消任务，用“停止检查”。`stop` 单独关闭实例服务，中断的只读任务下次启动会重试。
+首次构建需要 macOS 开发工具、[Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) 以及访问公开依赖的网络。可用 `BLOOD` 指定编译器。锁定的 [BloodlineUI](https://github.com/boomytc/BloodlineUI/tree/a0a0a76957a969b543a4b62d9f5e464d1e0404cd/packages/kit) 直接从公开源获取。有缓存时可用 `./start.sh build --offline`。应用在本地签名，可以独立于源码和编译器运行。
 
-默认实例是 `dev`，数据保存在 `~/Library/Application Support/AmazMe/native/v1/dev`。用 `AMAZME_NATIVE_INSTANCE` 设置另一实例名，或把 `AMAZME_NATIVE_HOME` 指向独立的空目录，权限为 0700。程序不连接旧服务，不读取旧库。
+`auth` 以隐藏输入读取密钥，写入本机专用钥匙串项目。已配置时跳过。编程助手使用 `deepseek-flash`，模型调用按供应商用量计费。任务、工作区指令、选取的历史和工具结果会发送给模型。只选择允许读取的项目。每个文件变更和 Bash 命令均需审批。命令可在项目内改动多个文件，只批准你理解的命令。
+
+| 需要做什么 | 操作 |
+| --- | --- |
+| 处理一个项目 | `./start.sh dev --folder "$PWD"`，输入任务后发送。Shift + 回车换行 |
+| 调整进行中的任务 | 在运行中插话或排队。停止针对当前运行，不会取消其他会话 |
+| 审核修改 | 打开“查看请求”，核对项目、工具、参数与内容，选择“允许一次”或“拒绝” |
+| 持续目标 | 在会话中设定目标再发送任务。助手提交带证据的结论，由独立的只读成员复核 |
+| 分开尝试两个方案 | 从会话创建分支。分支隔离对话历史，同一目录下的实际文件仍由双方共享 |
+| 只在本机核对目录 | `./start.sh dev --check --folder "$PWD"`，列出版本与例外，无模型调用 |
+| 无头运行 | `./start.sh agent help`，详见[命令行与审批](native/ctl/README.md) |
+| 管理后台 | `./start.sh start`、`./start.sh status`、`./start.sh stop` |
+
+默认实例位于 `~/Library/Application Support/AmazMe/native/v1/dev`。用 `AMAZME_NATIVE_INSTANCE` 选择实例，或用 `AMAZME_NATIVE_HOME` 指定权限为 0700 的独立空目录。旧版会话、插件和 Pi 服务不参与运行。
+
+## 运行与恢复
+
+- [服务](native/service)独占写连接，通过带本机凭证的 Unix socket 接受命令。两个客户端重提同一条命令可取回首次回执。草稿和未确认的请求号在桌面发出前保存。
+- [助手核心](native/agentcore)和[持久化层](native/agentdb)管理分支、排队、工具、审批、子任务和用量。服务重启会恢复可重试的读取。中断的模型调用需主动重试。无法判断写入结果时，工作区写操作等待人工核实。
+- [模型进程](native/model)使用系统 libcurl 的窄接口，协议、流式文本和工具解析由 Blood 实现。[本地工具](native/project)绑定目录和文件版本。[受限命令](native/command)默认禁止网络，限时限量。审批前的文件预览及命令描述不代表操作成功。
 
 ## 验收
 
@@ -24,9 +39,12 @@ AmazMe 是面向 Apple Silicon Mac 的原生编程工作台。应用、命令行
 ./start.sh check
 ./start.sh test --offline
 ./start.sh test --offline --window
+/usr/bin/python3 -B native/qa/bundle_test.py native/build/AmazMe.app
 ```
 
-无头验证使用独立临时目录，包含真实服务、命令行和扫描器。前台验收额外需要 macOS 辅助功能及按键投递权限。保持测试窗口前置，预先选中系统简体拼音可覆盖候选确认和取消。脚本不会更改输入法。测试驱动使用系统 Python 和 Swift，产品无需这些解释器。
+普通测试使用隔离临时目录。前台验收需要 macOS 辅助功能和按键投递权限，需保持窗口在前。选择系统简体拼音可以覆盖候选确认和取消。脚本不会更改输入法。测试驱动使用 Python 与 Swift。
+
+仅在明确接受真实模型费用时，运行 `/usr/bin/python3 -B native/qa/live_test.py native/build --live`。同样的参数也适用于 `live_goal.py` 和 `live_window.py`。三者分别验证真实读写和恢复、修复并运行测试与独立复核、原生桌面拒绝写入。
 
 [架构](docs/blood/architecture.md) · [运行时](docs/blood/runtime.md) · [工作台](docs/blood/workbench.md) · [验收计划](docs/blood/plan.md) · [早期实验](docs/blood/experiments.md)
 

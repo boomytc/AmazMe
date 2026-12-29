@@ -1,0 +1,12 @@
+Package {
+    name: "executor"
+    version: "0.1.0"
+    entry: "executor.main"
+    caps: [.Env, .Fs, .Stdio, .Clock, .Random, .Process]
+    ffi: Ffi { symbols: ["getppid"] }
+    deps: [
+        Dep { name: "agent" }
+        Dep { name: "project", caps: [.Env, .Fs, .Random], allow_ffi: true }
+        Dep { name: "command", caps: [.Fs, .Process, .Clock], allow_ffi: true }
+    ]
+}

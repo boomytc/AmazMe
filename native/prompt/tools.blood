@@ -1,0 +1,111 @@
+namespace prompt
+
+priv struct Param {
+    key: str
+    kind: str = "string"
+    optional: bool = false
+}
+
+priv fn check_items(mut out: std.json.Writer) {
+    out.key("items")
+    out.begin_object()
+    out.field_str("type", "object")
+    out.field_bool("additionalProperties", false)
+    out.key("properties")
+    out.begin_object()
+    out.field_object("check") { mut field => field.field_str("type", "string") }
+    out.key("proof")
+    out.begin_object()
+    out.field_str("type", "string")
+    out.key("enum")
+    out.begin_array()
+    out.str("result")
+    out.str("answer")
+    out.end_array()
+    out.end_object()
+    out.key("sources")
+    out.begin_object()
+    out.field_str("type", "array")
+    out.field_object("items") { mut field => field.field_str("type", "string") }
+    out.end_object()
+    out.end_object()
+    out.key("required")
+    out.begin_array()
+    out.str("check")
+    out.str("proof")
+    out.str("sources")
+    out.end_array()
+    out.end_object()
+}
+
+priv fn tool(mut out: std.json.Writer, name: str, purpose: str, fields: [Param]) {
+    out.begin_object()
+    out.field_str("type", "function")
+    out.key("function")
+    out.begin_object()
+    out.field_str("name", name)
+    out.field_str("description", purpose)
+    out.key("parameters")
+    out.begin_object()
+    out.field_str("type", "object")
+    out.field_bool("additionalProperties", false)
+    out.key("properties")
+    out.begin_object()
+    for field in fields {
+        out.key(field.key)
+        out.begin_object()
+        out.field_str("type", field.kind)
+        if field.key == "checks" { check_items(mut out) }
+        out.end_object()
+    }
+    out.end_object()
+    out.key("required")
+    out.begin_array()
+    for field in fields { if !field.optional { out.str(field.key) } }
+    out.end_array()
+    out.end_object()
+    out.end_object()
+    out.end_object()
+}
+
+priv fn tools(mut out: std.json.Writer, work: agent.Work) {
+    let path = Param { key: "path" }
+    let folder = Param { key: "path", optional: true }
+    let pattern = Param { key: "pattern" }
+    out.key("tools")
+    out.begin_array()
+    tool(mut out, "list", "List a project directory. Omit path for the root.", [folder.clone()])
+    tool(mut out, "read", "Read a UTF-8 text file up to 1 MiB. Offset is a 1-based starting line. Limit defaults to 240 lines, maximum 800.", [
+        path.clone(), Param { key: "offset", kind: "integer", optional: true },
+        Param { key: "limit", kind: "integer", optional: true }
+    ])
+    tool(mut out, "find", "Find paths by substring or wildcard (* and ?) in a directory.", [pattern.clone(), folder.clone()])
+    tool(mut out, "grep", "Search text files under a directory for a literal, case-sensitive substring.", [pattern.clone(), folder.clone()])
+    tool(mut out, "git_status", "Check status at the selected repository root. Private paths and submodules are excluded.", [])
+    tool(mut out, "git_diff", "Review unstaged changes at the repository root, optionally for one literal path. Private paths and submodules are excluded.", [folder.clone()])
+    if work.readonly || work.review {
+        out.end_array()
+        return
+    }
+    tool(mut out, "write", "Propose writing the supplied file content. Requires approval.", [
+        path.clone(), Param { key: "content" }
+    ])
+    tool(mut out, "edit", "Replace exact text after reading the file. Set all only for an intentional global replacement. Requires approval.", [
+        path.clone(), Param { key: "old_text" }, Param { key: "new_text" },
+        Param { key: "all", kind: "boolean", optional: true }
+    ])
+    tool(mut out, "bash", "Run a trusted project command after approval. No network, credentials or .git access. Project writes only. Timeout 1–120 seconds, default 30. Limit output to 64 KiB.", [
+        Param { key: "command" }, Param { key: "timeout", kind: "integer", optional: true }
+    ])
+    tool(mut out, "delegate", "Assign an independent read-only investigation. Issue consecutive delegate calls in one turn to run up to four helpers concurrently. Wait for their receipts.", [
+        Param { key: "task" }, Param { key: "title", optional: true },
+        Param { key: "budget", kind: "integer", optional: true },
+        Param { key: "rounds", kind: "integer", optional: true }
+    ])
+    if !work.goal.is_empty() {
+        tool(mut out, "finish_goal", "Submit alone after verification. Include each check with result proof from current tool_call_id values or answer proof for text-only delivery.", [
+            Param { key: "answer" }, Param { key: "checks", kind: "array" }
+        ])
+    }
+    out.end_array()
+}

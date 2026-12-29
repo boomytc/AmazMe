@@ -4,6 +4,9 @@ Package {
     entry: "ctl.main"
     caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Process]
     deps: [
+        Dep { name: "boot", caps: [.Env, .Fs, .Net, .Clock, .Random, .Process] }
+        Dep { name: "agent" }
+        Dep { name: "vault", caps: [.Process] }
         Dep { name: "am" }
         Dep { name: "client", caps: [.Env, .Fs, .Net, .Clock, .Random] }
     ]

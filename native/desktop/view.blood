@@ -70,14 +70,14 @@ priv fn mark(mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
 }
 
-priv fn pager(mut v: ui.View<Msg>, offset: u64, more: bool, sessions: bool, t: bloodlineui.Theme) {
+priv fn pager(mut v: ui.View<Msg>, offset: u64, more: bool, sessions: bool, t: bloodlineui.Theme, page: u64 = am.PAGE) {
     if offset == 0 && !more { return }
-    let back = offset.saturating_sub(am.PAGE)
-    let next = offset + am.PAGE
+    let back = offset.saturating_sub(page)
+    let next = offset + page
     v.row("pager", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
         bloodlineui.action(mut v, "previous", "上一页", t, bloodlineui.Action { kind: .Ghost, disabled: offset == 0 },
             if sessions { .Sessions { offset: back } } else { .Page { offset: back } })
-        let label = "第 ${offset / am.PAGE + 1} 页"
+        let label = "第 ${offset / page + 1} 页"
         v.text_box("page", label, .Fill, .Hug, v.style(ui.Style { text_align: .Some(.Center), color: .Some(bloodlineui.color(t.muted)), font: ui.Font { size_pt: 13.0 } }))
         bloodlineui.action(mut v, "next", "下一页", t, bloodlineui.Action { kind: .Ghost, disabled: !more },
             if sessions { .Sessions { offset: next } } else { .Page { offset: next } })
@@ -86,6 +86,8 @@ priv fn pager(mut v: ui.View<Msg>, offset: u64, more: bool, sessions: bool, t: b
 
 priv const HEADER_HEIGHT: f32 = 44.0
 priv const TITLE_INSET: f32 = 36.0
+priv const MESSAGE_INSET: f32 = 18.0
+priv const COMPOSER_HEIGHT: f32 = 130.0
 priv const SIDEBAR_WIDTH: f32 = 238.0
 priv const BREAKPOINT: f32 = 824.0
 
@@ -97,52 +99,78 @@ priv fn body_origin(width: f32) -> f32 {
 
 priv fn content_width(width: f32) -> f32 { width - body_origin(width) - body_padding(width) }
 
+priv struct SidebarRow { id: str, folder: str, title: str, subtitle: str, ink: u32 }
+
+priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: SidebarRow) {
+    let id = row.id
+    let active = id == s.book.session
+    let st = v.style(ui.Style {
+        bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.page }))
+        hover_bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.raised }))
+        pressed_bg: .Some(bloodlineui.color(t.border)), radius: 8.0, focus_for: v.scope_id().child(id)
+    })
+    v.col(id, ui.Box { style: st, gap: 6.0, pad: ui.Insets.xy(11.0, 10.0) }) { mut v =>
+        line(mut v, "title", row.title, if active { t.accent } else { t.text }, 14.0, true)
+        v.row("state", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            dot(mut v, row.ink)
+            line(mut v, "phase", row.subtitle, t.muted, 13.0, false)
+        }
+    }
+    if !blocked(s) { v.on_click(Msg.Visit { session: id.clone(), folder: row.folder.clone() }) }
+    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "${row.title}，${row.subtitle}")
+}
+
+priv fn check_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.scroll("list-${s.session_offset}", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+        if s.sessions.is_empty() {
+            v.col("empty", ui.Box { pad: ui.Insets.xy(7.0, 3.0) }) { mut v =>
+                bloodlineui.text(mut v, "message", if s.online { "检查过的项目会显示在这里。" } else { "等待连接本地服务" },
+                    t, bloodlineui.Text { size: 13.0, muted: true, fill: true })
+            }
+        }
+        for row in s.sessions {
+            let title = project(row.folder)
+            let caption = if row.note.is_empty() { "${phase(row)}  ·  ${row.valid + row.issues} 项" }
+                else { "${phase(row)}  ·  ${short(row.note, std.num.min(70u64, line_end(row.note, 0)))}" }
+            session_row(s, mut v, t, SidebarRow { id: row.id.clone(), folder: row.folder.clone(), title: move title, subtitle: move caption, ink: status_ink(row, t) })
+        }
+    }
+}
+
 priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
     v.col("nav", ui.Box { w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: if v.height() < 640.0 { 10.0 } else { 16.0 },
         pad: ui.Insets { left: 16.0, right: 16.0, top: TITLE_INSET, bottom: 20.0 }, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)) }) }) { mut v =>
         v.row("top", ui.Box { align: .Center, min_h: HEADER_HEIGHT }) { mut v =>
             mark(mut v, t)
-            if compact { bloodlineui.action(mut v, "back", "返回检查", t, bloodlineui.Action {}, Msg.Sidebar) }
+            if compact { bloodlineui.action(mut v, "back", if s.book.chat { "返回对话" } else { "返回检查" }, t, bloodlineui.Action {}, Msg.Sidebar) }
         }
         bloodlineui.action(mut v, "pick", "＋  打开项目", t,
-            bloodlineui.Action { full: true, disabled: s.book.pending.is_some() }, Msg.Pick)
+            bloodlineui.Action { full: true, disabled: blocked(s) }, Msg.Pick)
         v.row("sessions", ui.Box { align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
-            line(mut v, "title", "最近会话", t.muted, 13.0, true)
+            line(mut v, "title", if s.book.chat && s.conversation.archive { "归档" } else { "最近会话" }, t.muted, 13.0, true)
+            if s.book.chat {
+                bloodlineui.action(mut v, "find", "搜索", t, bloodlineui.Action { kind: .Ghost, height: 30.0,
+                    selected: s.conversation.searching }, chat(.Search))
+            }
             if !s.book.folder.is_empty() {
                 bloodlineui.action(mut v, "new", "新会话", t, bloodlineui.Action { kind: .Ghost, height: 30.0,
-                    disabled: s.book.pending.is_some() || s.book.session.is_empty() }, Msg.New)
+                    disabled: blocked(s) || s.book.session.is_empty() }, Msg.New)
             }
         }
-        v.scroll("list-${s.session_offset}", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
-            if s.sessions.is_empty() {
-                v.col("empty", ui.Box { pad: ui.Insets.xy(7.0, 3.0) }) { mut v =>
-                    bloodlineui.text(mut v, "message", if s.online { "检查过的项目会显示在这里。" } else { "等待连接本地服务" },
-                        t, bloodlineui.Text { size: 13.0, muted: true, fill: true })
-                }
-            }
-            for row in s.sessions {
-                let active = row.id == s.book.session
-                let title = project(row.folder)
-                let caption = if row.note.is_empty() { "${phase(row)}  ·  ${row.valid + row.issues} 项" }
-                    else { "${phase(row)}  ·  ${short(row.note, std.num.min(70u64, line_end(row.note, 0)))}" }
-                let key = row.id
-                let st = v.style(ui.Style {
-                    bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.page }))
-                    hover_bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.raised }))
-                    pressed_bg: .Some(bloodlineui.color(t.border)), radius: 8.0, focus_for: v.scope_id().child(key)
-                })
-                v.col(key, ui.Box { style: st, gap: 6.0, pad: ui.Insets.xy(11.0, 10.0) }) { mut v =>
-                    line(mut v, "folder", title, if active { t.accent } else { t.text }, 14.0, true)
-                    v.row("state", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                        dot(mut v, status_ink(row, t))
-                        line(mut v, "note", caption, t.muted, 13.0, false)
-                    }
-                }
-                if s.book.pending.is_none() { v.on_click(Msg.Visit { session: row.id.clone(), folder: row.folder.clone() }) }
-                v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "$title，$caption")
+        if s.book.chat {
+            if s.conversation.searching { search_field(s, mut v, t) }
+            chat_sessions(s, mut v, t)
+        }
+        else { check_sessions(s, mut v, t) }
+        if !s.book.chat || s.conversation.query.is_empty() {
+            pager(mut v, s.session_offset, s.session_more, true, t, if s.book.chat { agent.PAGE } else { am.PAGE })
+        }
+        if s.book.chat {
+            v.row("manage", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                bloodlineui.action_pair(mut v, "archive", ["归档会话", "最近会话"], s.conversation.archive, t, bloodlineui.Action { kind: .Ghost }, chat(.Archive))
+                bloodlineui.action(mut v, "prefs", "设置", t, bloodlineui.Action { kind: .Ghost }, chat(.Panel { name: "settings" }))
             }
         }
-        pager(mut v, s.session_offset, s.session_more, true, t)
         bloodlineui.divider(mut v, "edge", t, false)
         v.row("device", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
             dot(mut v, if s.online { t.success } else { t.warning })
@@ -153,20 +181,24 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
 }
 
 priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
-    v.row("header", ui.Box { align: .Center, min_h: HEADER_HEIGHT, gap: 12.0 }) { mut v =>
+    v.row("header", ui.Box { align: .Center, h: .Fixed { pt: HEADER_HEIGHT }, gap: 12.0 }) { mut v =>
         if compact { bloodlineui.action(mut v, "nav", "会话", t, bloodlineui.Action {}, Msg.Sidebar) }
-        v.col("project", ui.Box { gap: 5.0 }) { mut v =>
-            line(mut v, "title", project(s.book.folder), t.text, 20.0, true)
-            v.describe_heading()
-            line(mut v, "path", if s.book.folder.is_empty() { "只读 · 本地目录" } else { s.book.folder.clone() }, t.muted, 13.0, false)
-        }
-        if !s.book.folder.is_empty() {
-            bloodlineui.action(mut v, "change", "更换目录", t, bloodlineui.Action { kind: .Ghost, disabled: s.book.pending.is_some() }, Msg.Pick)
-            bloodlineui.action(mut v, "update", "刷新", t, bloodlineui.Action {}, Msg.Refresh)
+        if s.book.chat { chat_header(s, mut v, t) }
+        else {
+            v.col("project", ui.Box { gap: 5.0 }) { mut v =>
+                line(mut v, "title", project(s.book.folder), t.text, 20.0, true)
+                v.describe_heading()
+                line(mut v, "path", if s.book.folder.is_empty() { "只读 · 本地目录" } else { s.book.folder.clone() }, t.muted, 13.0, false)
+            }
+            if !s.book.folder.is_empty() {
+                bloodlineui.action(mut v, "change", "更换目录", t, bloodlineui.Action { kind: .Ghost, disabled: s.book.pending.is_some() }, Msg.Pick)
+                bloodlineui.action(mut v, "update", "刷新", t, bloodlineui.Action {}, Msg.Refresh)
+            }
+            bloodlineui.action(mut v, "switch", "智能对话", t, bloodlineui.Action { disabled: blocked(s) }, Msg.ChangeMode)
         }
     }
     if !s.connection.is_empty() || !s.notice.is_empty() || s.save_error {
-        let message = if s.save_error { "草稿暂未保存，检查已暂停提交。请检查磁盘空间。" }
+        let message = if s.save_error { "草稿暂未保存，请检查磁盘空间。" }
             else if !s.connection.is_empty() { s.connection.clone() } else { s.notice.clone() }
         v.row("error", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
             line(mut v, "reason", message, t.warning, 14.0, true)
@@ -209,28 +241,35 @@ priv fn welcome(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.book.chat && s.conversation.view is .Some(c) && c.readonly {
+        v.row("readonly", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 36.0 } }) { mut v => chat_controls(s, mut v, t) }
+        return
+    }
     let active = running(s)
     let busy = s.book.pending.is_some()
-    v.col("composer", ui.Box { pad: ui.Insets.xy(14.0, 12.0), gap: 6.0, style: v.style(ui.Style {
+    v.col("composer", ui.Box { h: .Fixed { pt: COMPOSER_HEIGHT }, pad: ui.Insets.xy(14.0, 12.0), gap: 6.0, style: v.style(ui.Style {
         bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(if s.note.focused { t.accent } else { t.border })), radius: 13.0
     }) }) { mut v =>
         let width = draft_width(v.width())
-        draw_note(s.note, mut v, t, width)
+        draw_note(s.note, mut v, t, width, if s.book.chat { "对话输入" } else { "检查备注" }, if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" })
         v.row("commands", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { left: 4.0 } }) { mut v =>
-            let hint = if busy {
-                if s.book.pending is .Some(p) && p.command.op == "stop" { "正在确认停止请求" } else { "正在确认检查请求" }
-            } else if composing(s.note) { "请先完成输入" }
-            else if active { "可继续编辑下一次的备注" }
-            else { "Shift + 回车换行" }
-            line(mut v, "help", hint, t.muted, 13.0, false)
-            if composing(s.note) {
-                bloodlineui.action(mut v, "cancel", "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
+            if s.book.chat { chat_controls(s, mut v, t) }
+            else {
+                let hint = if busy {
+                    if s.book.pending is .Some(p) && p.command.op == "stop" { "正在确认停止请求" } else { "正在确认检查请求" }
+                } else if composing(s.note) { "请先完成输入" }
+                else if active { "可继续编辑下一次的备注" }
+                else { "Shift + 回车换行" }
+                line(mut v, "help", hint, t.muted, 13.0, false)
+                if composing(s.note) {
+                    bloodlineui.action(mut v, "cancel", "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
+                }
+                let label = if s.view is .Some(vw) && vw.phase != "idle" { "重新检查" } else { "开始检查" }
+                let action = if active && s.view is .Some(vw) { Msg.Stop { session: vw.id.clone(), run: vw.run.clone() } } else { Msg.Start }
+                let disabled = if active { busy || composing(s.note) } else { !can_start(s) }
+                bloodlineui.action_pair(mut v, "start", [label, "停止检查"], active, t,
+                    bloodlineui.Action { kind: if active { .Secondary } else { .Primary }, disabled }, move action)
             }
-            let label = if s.view is .Some(vw) && vw.phase != "idle" { "重新检查" } else { "开始检查" }
-            let action = if active && s.view is .Some(vw) { Msg.Stop { session: vw.id.clone(), run: vw.run.clone() } } else { Msg.Start }
-            let disabled = if active { busy || composing(s.note) } else { !can_start(s) }
-            bloodlineui.action_pair(mut v, "start", [label, "停止检查"], active, t,
-                bloodlineui.Action { kind: if active { .Secondary } else { .Primary }, disabled }, move action)
         }
     }
 }
@@ -245,7 +284,8 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         if !compact || !s.nav {
             v.col("body", ui.Box { h: .Fill, gap: if v.height() < 640.0 { 10.0 } else { 16.0 }, pad: ui.Insets { left: pad, right: pad, top: TITLE_INSET, bottom: 20.0 } }) { mut v =>
                 toolbar(s, mut v, t, compact)
-                if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
+                if s.book.chat { conversation(s, mut v, t) }
+                else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
                 else { welcome(s, mut v, t) }
                 if !s.book.folder.is_empty() { composer(s, mut v, t) }
             }
@@ -255,8 +295,15 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'o' }, cmd, .Pick)
     v.key(.Char { ch: 'n' }, cmd, .New)
     v.key(.Char { ch: 'r' }, cmd, .Refresh)
-    if can_start(s) { v.key(.Enter, cmd, .Start) }
-    if s.view is .Some(view) && am.active(view) && !composing(s.note) {
+    if s.book.chat {
+        if can_post(s) { v.key(.Enter, cmd, .Start) }
+        v.key(.Char { ch: 'f' }, cmd, chat(.Search))
+        v.key(.Char { ch: ',' }, cmd, chat(.Panel { name: "settings" }))
+        if s.conversation.view is .Some(c) && agent.active(c) && !composing(s.note) {
+            v.key(.Char { ch: '.' }, cmd, command(c, "stop"))
+        }
+    } else if can_start(s) { v.key(.Enter, cmd, .Start) }
+    if !s.book.chat && s.view is .Some(view) && am.active(view) && !composing(s.note) {
         v.key(.Char { ch: '.' }, cmd, .Stop { session: view.id.clone(), run: view.run.clone() })
     }
 }

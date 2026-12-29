@@ -1,0 +1,8 @@
+Package {
+    name: "command"
+    version: "0.1.0"
+    caps: [.Fs, .Process, .Clock]
+    test_caps: [.Env]
+    ffi: Ffi { symbols: ["fchdir", "getppid", "getpgrp", "kill"] }
+    deps: [Dep { name: "agent", caps: [] }]
+}

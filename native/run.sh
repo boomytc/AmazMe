@@ -7,12 +7,14 @@ root="$(cd "$here/.." && pwd -P)"
 bin="$here/build"
 offline="${BLOOD_OFFLINE:-0}"
 stage=""
+products=(scan executor model service ctl desktop)
 
 fail() { printf 'AmazMe: %s\n' "$*" >&2; exit 2; }
 usage() {
     cat <<'USAGE'
-./start.sh dev [--folder /path | --session ID] [--dark]
+./start.sh dev [--check] [--folder /path | --session ID] [--dark]
 ./start.sh start | status | stop
+./start.sh agent help | auth
 ./start.sh ctl help
 ./start.sh check | build | test [--offline] [--window]
 AMAZME_NATIVE_INSTANCE selects a local profile (default dev).
@@ -59,11 +61,11 @@ build_all() {
     mkdir -p "$bin"
     stage="$(mktemp -d "$bin/.build.XXXXXXXX")"
     trap '[[ -z "$stage" ]] || rm -R -- "$stage"' EXIT
-    for target in scan service ctl desktop; do
+    for target in "${products[@]}"; do
         "$blood" build "$target.main" --offline --frozen -o "$stage/$target"
     done
     # A failed compilation leaves the running generation untouched.
-    for target in scan service ctl desktop; do mv -f "$stage/$target" "$bin/$target"; done
+    for target in "${products[@]}"; do mv -f "$stage/$target" "$bin/$target"; done
     rmdir "$stage"
     stage=""
     touch "$bin/.built"
@@ -72,8 +74,8 @@ build_all() {
 fresh() {
     local target changed
     [[ -f "$bin/.built" ]] || return 1
-    for target in scan service ctl desktop; do [[ -x "$bin/$target" ]] || return 1; done
-    changed="$(find "$here" -type f \( -name '*.blood' -o -name package.lock \) -newer "$bin/.built" -print -quit)"
+    for target in "${products[@]}"; do [[ -x "$bin/$target" ]] || return 1; done
+    changed="$(find "$here" -path "$bin" -prune -o -type f \( -name '*.blood' -o -name package.lock -o -name '*.c' -o -name '*.h' \) -newer "$bin/.built" -print -quit)"
     [[ -z "$changed" ]]
 }
 
@@ -86,7 +88,7 @@ instance() {
         "$HOME/.config/pi/"*|"$HOME/Library/Application Support/Pi/"*|"$HOME/Library/Caches/Pi/"*|"$HOME/Library/Logs/Pi/"*)
             fail 'refusing a Pi directory' ;;
     esac
-    if [[ "$action" == start || "$action" == dev ]]; then
+    if [[ "$action" == start || "$action" == dev || "$action" == agent ]]; then
         mkdir -p "$data"
     elif [[ ! -d "$data" ]]; then
         echo 'AmazMe: native service is offline' >&2
@@ -96,7 +98,7 @@ instance() {
     [[ "$data" != / && -O "$data" && "$(stat -f '%Lp' "$data")" == 700 ]] || fail 'profile must belong to you and have mode 0700'
     marker="$data/.amazme-native-v1"
     if [[ ! -f "$marker" || -L "$marker" ]]; then
-        [[ "$action" == start || "$action" == dev ]] || fail 'unrecognized instance'
+        [[ "$action" == start || "$action" == dev || "$action" == agent ]] || fail 'unrecognized instance'
         [[ -z "$(find "$data" -mindepth 1 -maxdepth 1 -print -quit)" || ( -f "$marker" && ! -L "$marker" ) ]] || fail 'choose an empty private directory for a new instance'
         (set -C; : > "$marker") 2>/dev/null || [[ -f "$marker" && ! -L "$marker" ]] || fail 'cannot initialize profile'
     fi
@@ -123,26 +125,41 @@ case "$action" in
         else
             if [[ "$action" == test ]]; then "$blood" test --guard --frozen; fi
             build_all
+            if [[ "$action" == build ]]; then "$here/mac/bundle.sh" "$bin"; fi
             if [[ "$action" == test ]]; then
                 /usr/bin/python3 -B qa/service_test.py "$bin"
                 if [[ "$window" == 1 ]]; then /usr/bin/python3 -B qa/desktop_test.py "$bin"; fi
             fi
         fi
         ;;
-    start|dev|status|stop|ctl)
-        if [[ "$action" != dev && "$action" != ctl && $# -gt 0 ]]; then fail 'unexpected argument'; fi
-        if [[ "$action" == dev || "$action" == start ]]; then
+    auth)
+        [[ $# == 0 ]] || fail 'do not pass keys as arguments'
+        if ! fresh; then (prepare; build_all) >&2; fi
+        if [[ -t 0 ]]; then
+            IFS= read -r -s -p 'DeepSeek API key: ' secret
+            printf '\n' >&2
+            printf '%s' "$secret" | "$bin/ctl" auth
+            unset secret
+        else
+            exec "$bin/ctl" auth
+        fi
+        ;;
+    start|dev|status|stop|ctl|agent)
+        if [[ "$action" != dev && "$action" != ctl && "$action" != agent && $# -gt 0 ]]; then fail 'unexpected argument'; fi
+        if [[ "$action" == dev || "$action" == start || "$action" == agent ]]; then
             if ! fresh; then (prepare; build_all) >&2; fi
         fi
         [[ -x "$bin/ctl" ]] || fail 'run ./start.sh build first'
         if [[ "$action" == ctl && "${1:-help}" == help ]]; then exec "$bin/ctl" help; fi
+        if [[ "$action" == agent && "${1:-help}" == help ]]; then exec "$bin/ctl" agent help; fi
         instance
         case "$action" in
             start) exec "$bin/ctl" start ;;
-            dev)
+            agent)
                 "$bin/ctl" start >&2
-                exec "$bin/desktop" "$@"
+                exec "$bin/ctl" agent "$@"
                 ;;
+            dev) exec "$bin/desktop" "$@" ;;
             status) exec "$bin/ctl" status ;;
             stop) exec "$bin/ctl" shutdown ;;
             ctl) exec "$bin/ctl" "$@" ;;

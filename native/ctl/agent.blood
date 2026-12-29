@@ -1,0 +1,213 @@
+namespace ctl
+
+priv const AGENT_HELP: str = """
+    AmazMe · 编程助手
+      ctl agent status
+      ctl agent create /absolute/folder [--session SID] [--title TEXT] [--goal TEXT]
+      ctl agent list [--archived] [--offset N]
+      ctl agent show SID [--branch NAME] [--offset N] [--after SEQ]
+      ctl agent watch SID [--after SEQ]
+      ctl agent send SID TEXT [--branch NAME] [--budget TOKENS] [--rounds N]
+      ctl agent delegate SID TASK [--title NAME] [--budget TOKENS] [--rounds N]
+      ctl agent steer|followup SID RUN TEXT
+      ctl agent stop SID RUN
+      ctl agent retry SID RUN [--budget TOKENS] [--rounds N]
+      ctl agent approve|deny SID RUN CALL --seal SEAL [--reason TEXT]
+      ctl agent resolve SID RUN CALL --seal SEAL --reason TEXT
+      ctl agent goal|compact|rename SID TEXT
+      ctl agent fork SID NAME [--at MESSAGE_SEQ]
+      ctl agent switch SID NAME
+      ctl agent archive|restore SID
+      ctl agent take SID INDEX TEXT
+      ctl agent request 'JSON'
+    写命令可以加 --id KEY。正文、--reason 或 JSON 参数为 - 时从标准输入读取。
+    watch 输出每次变化的完整 JSON 视图，进入待批准、待核查或终态时返回。
+    """
+
+priv fn writes(op: str) -> bool {
+    match op {
+        "create" | "send" | "delegate" | "steer" | "followup" | "stop" | "retry" |
+        "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
+        "fork" | "switch" | "archive" | "restore" | "take" => true
+        _ => false
+    }
+}
+
+priv fn natural(value: str) -> Option<u64> {
+    let n = std.num.parse_u64(value) catch { std.Overflow {} | std.Malformed { .. } => return .None }
+    .Some(n)
+}
+
+priv fn options(mut r: agent.Request, flags: [str]) -> bool {
+    let seen = Set.new<str>()
+    let i = 0u64
+    while i < flags.len {
+        let key = flags[i]
+        if !seen.insert(key.clone()) { return false }
+        i += 1
+        if key == "--archived" && r.op == "list" {
+            r.expected = "archived"
+            continue
+        }
+        if i == flags.len || flags[i].is_empty() { return false }
+        let value = flags[i]
+        let starts = r.op == "send" || r.op == "retry" || r.op == "delegate"
+        match key {
+            "--session" if r.op == "create" => r.session = value.clone()
+            "--id" if writes(r.op) => r.id = value.clone()
+            "--title" if r.op == "create" || r.op == "delegate" => r.title = value.clone()
+            "--goal" if r.op == "create" => r.goal = value.clone()
+            "--branch" if r.op == "show" || r.op == "send" => r.branch = value.clone()
+            "--seal" if r.op == "approve" || r.op == "deny" || r.op == "resolve" => r.seal = value.clone()
+            "--reason" if r.op == "deny" || r.op == "resolve" => r.text = value.clone()
+            "--budget" if starts => {
+                let .Some(n) = natural(value) else { return false }
+                if n == 0 || n > 2_000_000 { return false }
+                r.budget = n
+            }
+            "--rounds" if starts => {
+                let .Some(n) = natural(value) else { return false }
+                if n == 0 || n > 128 { return false }
+                r.rounds = n
+            }
+            "--offset" if r.op == "list" || r.op == "show" => {
+                let .Some(n) = natural(value) else { return false }
+                r.offset = n
+            }
+            "--after" if r.op == "watch" || r.op == "show" => {
+                let .Some(n) = natural(value) else { return false }
+                r.after = n
+            }
+            "--at" if r.op == "fork" => {
+                let .Some(n) = natural(value) else { return false }
+                r.at = n
+            }
+            _ => return false
+        }
+        i += 1
+    }
+    if (r.op == "approve" || r.op == "deny" || r.op == "resolve") && r.seal.is_empty() { return false }
+    r.op != "resolve" || !r.text.trim().is_empty()
+}
+
+priv fn parse_agent(args: [str]) -> Option<agent.Request> {
+    if args.len == 0 { return .None }
+    let r = agent.Request { op: args[0].clone() }
+    let n = match r.op {
+        "status" | "list" => 1u64
+        "create" | "show" | "watch" | "archive" | "restore" => 2u64
+        "send" | "goal" | "compact" | "delegate" | "rename" | "fork" | "switch" | "stop" | "retry" => 3u64
+        "steer" | "followup" | "approve" | "deny" | "resolve" | "take" => 4u64
+        _ => return .None
+    }
+    if args.len < n { return .None }
+    if r.op == "create" {
+        if !args[1].starts_with("/") { return .None }
+        r.folder = args[1].clone()
+    } else if n >= 2 {
+        if args[1].is_empty() { return .None }
+        r.session = args[1].clone()
+    }
+    if n >= 3 {
+        if args[2].is_empty() && r.op != "goal" { return .None }
+        match r.op {
+            "fork" | "switch" => r.branch = args[2].clone()
+            "rename" => r.title = args[2].clone()
+            "stop" | "retry" | "steer" | "followup" | "approve" | "deny" | "resolve" => r.expected = args[2].clone()
+            "take" => {
+                let .Some(index) = natural(args[2]) else { return .None }
+                r.at = index
+            }
+            _ => r.text = args[2].clone()
+        }
+    }
+    if n == 4 {
+        if args[3].is_empty() { return .None }
+        match r.op {
+            "take" | "steer" | "followup" => r.text = args[3].clone()
+            _ => r.call = args[3].clone()
+        }
+    }
+    if !options(mut r, args[n..args.len]) { return .None }
+    .Some(move r)
+}
+
+priv fn read_input(limit: u64) -> Option<str> needs { std.sys.Stdio } {
+    let bytes = std.sys.Stdio.read_all_bytes(limit + 1) catch { std.sys.IoError { .. } => return .None }
+    if bytes.len() > limit { return .None }
+    let value = bytes.to_str() catch { std.Malformed { .. } => return .None }
+    .Some(move value)
+}
+
+priv fn agent_request(args: [str]) -> Option<agent.Request> needs { std.sys.Stdio } {
+    if args.len == 2 && args[0] == "request" {
+        let raw = if args[1] == "-" {
+            let .Some(body) = read_input(65536) else { return .None }
+            move body
+        } else { args[1].clone() }
+        let req = std.json.decode<agent.Request>(raw) catch { std.json.Bad { .. } => return .None }
+        if writes(req.op) && (req.id.is_empty() || req.session.is_empty()) { return .None }
+        return .Some(move req)
+    }
+    let .Some(r) = parse_agent(args) else { return .None }
+    if r.text == "-" {
+        let .Some(value) = read_input(32768) else { return .None }
+        r.text = move value
+    }
+    if r.text.len() > 32768 { return .None }
+    .Some(move r)
+}
+
+priv fn print_agent(r: agent.Reply) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out_no_sigpipe("${std.json.encode(r)}\n") catch { std.sys.IoError { .. } => return 1 }
+    if r.status == "ok" || r.status == "unchanged" { return 0 }
+    if r.status == "offline" { return 3 }
+    1
+}
+
+priv fn assistant(args: [str]) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio } {
+    if args.len == 1 && (args[0] == "help" || args[0] == "--help") {
+        std.sys.Stdio.eprintln(AGENT_HELP)
+        return 0
+    }
+    let .Some(req) = agent_request(args) else {
+        std.sys.Stdio.eprintln("命令、参数或 UTF-8 输入无效。正文最多 32768 字节。")
+        std.sys.Stdio.eprintln(AGENT_HELP)
+        return 2
+    }
+    if writes(req.op) {
+        if req.op == "create" && req.session.is_empty() { req.session = client.new_id() }
+        if req.id.is_empty() { req.id = client.new_id() }
+        if req.session.is_empty() || req.id.is_empty() { return 1 }
+    }
+    let watch = req.op == "watch"
+    // One unconditional read establishes whether an initial cursor is already
+    // terminal. Later unchanged polls never fetch the full page twice.
+    let cursor = req.after
+    let first = true
+    if watch { req.op = "show"; req.after = 0 }
+    loop {
+        let r = client.ask(req)
+        if !watch {
+            if r.status == "offline" && writes(req.op) {
+                std.sys.Stdio.eprintln("回执未确认，请保持同一命令号和参数重试。session=${req.session} id=${req.id}")
+            }
+            return print_agent(r)
+        }
+        if r.status != "unchanged" {
+            if r.status != "ok" { return print_agent(r) }
+            let .Some(s) = r.view else { return 1 }
+            let stop = !agent.active(s) || s.phase == "approval"
+            if first && cursor > r.seq { return print_agent(agent.Reply { status: "conflict", seq: r.seq }) }
+            if !first || r.seq != cursor || stop {
+                let code = print_agent(r)
+                if code != 0 { return code }
+            }
+            if stop { return 0 }
+            req.after = r.seq
+        }
+        first = false
+        std.sys.Clock.sleep(std.time.millis(160))
+    }
+}

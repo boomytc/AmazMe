@@ -1,0 +1,46 @@
+namespace ctl
+
+test "agent commands preserve explicit targets, ids and budgets" {
+    let .Some(create) = parse_agent(["create", "/demo", "--title", "项目", "--session", "s", "--id", "p"]) else {
+        assert false
+        return
+    }
+    assert create.session == "s" && create.folder == "/demo" && create.id == "p" && create.title == "项目"
+    let .Some(send) = parse_agent(["send", "s", "长文本", "--budget", "10000", "--rounds", "4", "--branch", "A"]) else {
+        assert false
+        return
+    }
+    assert send.branch == "A" && send.budget == 10000 && send.rounds == 4
+    assert parse_agent(["send", "s", "x", "--budget", "0"]).is_none()
+    assert parse_agent(["send", "s", "x", "--rounds", "129"]).is_none()
+    assert parse_agent(["send", "s", "x", "--id", "first", "--id", "second"]).is_none()
+    assert parse_agent(["list", "--archived", "--offset", "32"]) is .Some(r) && r.expected == "archived"
+    assert parse_agent(["show", "s", "--after", "9", "--offset", "32"]) is .Some(q) && q.after == 9
+    assert parse_agent(["fork", "s", "draft", "--at", "7"]) is .Some(f) && f.at == 7
+    assert parse_agent(["stop", "s"]).is_none()
+    assert parse_agent(["stop", "s", "run-A"]) is .Some(a) && a.expected == "run-A"
+    assert parse_agent(["retry", "s", "run-A", "--budget", "24000"]) is .Some(b) && b.budget == 24000
+}
+
+test "approvals and reconciliation require the precise reviewed call, seal and decision" {
+    assert parse_agent(["approve", "s", "r", "call"]).is_none()
+    assert parse_agent(["deny", "s", "r", "call", "--seal", ""]).is_none()
+    assert parse_agent(["resolve", "s", "r", "call", "--seal", "v"]).is_none()
+    assert parse_agent(["approve", "s", "r", "call", "--seal", "v", "--reason", "unrelated"]).is_none()
+    let args = ["resolve", "s", "r", "call", "--seal", "v", "--reason", "checked"]
+    let .Some(r) = parse_agent(args) else { assert false; return }
+    assert r.text == "checked" && r.seal == "v" && r.call == "call" && r.expected == "r"
+}
+
+test "stdin is exact UTF-8, raw mutations need stable ids, diagnostics contain no raw input" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("第一行\nsecond line\n")
+        assert agent_request(["send", "s", "-"]) is .Some(s) && s.text == "第一行\nsecond line\n"
+        std.sys.Stdio.Capture.feed_text("{\"op\":\"show\",\"session\":\"s\"}")
+        assert agent_request(["request", "-"]) is .Some(r) && r.op == "show"
+        assert agent_request(["request", "{\"op\":\"send\",\"session\":\"s\"}"]).is_none()
+        std.sys.Stdio.Capture.feed([255])
+        assert agent_request(["compact", "s", "-"]).is_none()
+        assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+    }
+}

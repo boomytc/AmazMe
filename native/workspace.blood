@@ -1,4 +1,4 @@
 Workspace {
     toolchain: "0.0.26"
-    members: ["am", "amcore", "journal", "wire", "client", "ctl", "service", "scan", "desktop"]
+    members: ["command", "executor", "project", "agent", "agentcore", "agentdb", "vault", "prompt", "model", "am", "amcore", "journal", "wire", "client", "boot", "ctl", "service", "scan", "desktop"]
 }

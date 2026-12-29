@@ -1,0 +1,270 @@
+namespace desktop
+
+/// Each row has a known height. Scrolling realizes only the visible window,
+/// while copy actions retain the original, unwrapped message or code.
+priv struct Segment {
+    kind: str
+    label: str = ""
+    key: str = ""
+    raw: str = ""
+    seq: u64 = 0
+    pages: u64 = 0
+    height: f32 = 22.0
+}
+
+priv struct Transcript {
+    rows: Vec<Segment> = []
+    heights: Vec<i64> = []
+    total: f32 = 0.0
+}
+
+priv fn segment(mut feed: Transcript, move row: Segment) {
+    feed.total += row.height
+    feed.heights.push((row.height * 64.0).to_i64())
+    feed.rows.push(move row)
+}
+
+priv fn gap(mut feed: Transcript, height: f32) { segment(mut feed, Segment { kind: "gap", height }) }
+
+priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str) {
+    if value.is_empty() { return }
+    let code = kind == "code"
+    let title = kind == "heading"
+    let height = if code { 20.0f32 } else if title { 28.0f32 } else { 23.0f32 }
+    let per = if code { 8.1f32 } else if title { 10.5f32 } else { 8.9f32 }
+    let columns = std.f32.max(10.0, (width - 2.0 * MESSAGE_INSET - 2.0) / per).to_u64()
+    let start = 0u64
+    while start < value.len() {
+        let end = line_end(value, start)
+        loop {
+            let split = ui.tokens.wrap_break(value, start, end, columns)
+            let next = if split.next <= start || split.next >= end { end } else { split.next }
+            segment(mut feed, Segment { kind: kind.clone(), label: value[start..next].clone(), height })
+            if next >= end { break }
+            start = next
+        }
+        start = end + 1
+    }
+}
+
+priv fn code_rows(mut feed: Transcript, text: str, name: str, width: f32) {
+    segment(mut feed, Segment { kind: "source", label: if name.is_empty() { "代码" } else { name.clone() }, raw: text.clone(), height: 34.0 })
+    plain_rows(mut feed, std.text.replace(text, "\t", "    "), width, "code")
+    gap(mut feed, 6.0)
+}
+
+priv fn append_markdown(mut feed: Transcript, doc: Document, width: f32) {
+    let first = true
+    for part in doc.parts {
+        if !first { gap(mut feed, 6.0) }
+        if part.code { code_rows(mut feed, part.body, part.language, width) }
+        else {
+            let kind = if part.heading { "heading" } else if part.muted { "quote" } else { "body" }
+            plain_rows(mut feed, part.body, width, kind)
+        }
+        first = false
+    }
+}
+
+priv fn tool_name(items: [agent.Message], id: str) -> str {
+    for item in items {
+        for call in item.calls { if call.id == id { return call.name.clone() } }
+    }
+    "工具"
+}
+
+priv const RESULT_PAGE_BYTES: u64 = 4096
+
+priv fn pages(text: str) -> u64 { std.num.max(1u64, (text.len() + RESULT_PAGE_BYTES - 1) / RESULT_PAGE_BYTES) }
+
+priv fn page_text(text: str, at: u64) -> str {
+    if at >= pages(text) { return "" }
+    let offset = at * RESULT_PAGE_BYTES
+    let start = std.text.floor_char_boundary(text, offset)
+    let end = std.text.floor_char_boundary(text, std.num.min(text.len(), offset + RESULT_PAGE_BYTES))
+    text[start..end].clone()
+}
+
+/// Resolve a copy only when requested. Collapsed receipts never duplicate
+/// their payload into each frame, and expanding parses at most one page.
+priv fn copy_tool(mut s: State, key: str) {
+    for m in s.conversation.messages {
+        if key == "result:${m.seq}" { s.copy = m.text.clone(); return }
+        for p in m.calls {
+            if key == "call:${m.seq}:${p.id}" { s.copy = p.arguments.clone(); return }
+        }
+    }
+}
+
+priv fn receipt(mut feed: Transcript, key: str, label: str, text: str, width: f32, state: Conversation) {
+    segment(mut feed, Segment { kind: "tool", label: label.clone(), key: key.clone(), height: 34.0 })
+    if state.expanded != key { return }
+    let count = pages(text)
+    let index = std.num.min(state.tool_page, count - 1)
+    segment(mut feed, Segment { kind: "payload", label: "${text.len()} 字节", key: key.clone(), seq: index, pages: count, height: 36.0 })
+    let body = std.text.replace(page_text(text, index), "\t", "    ")
+    plain_rows(mut feed, body, width, "code")
+    gap(mut feed, 6.0)
+}
+
+priv fn rebuild_feed(mut s: State, width: f32) {
+    let feed = Transcript {}
+    let chat = s.conversation
+    let available = content_width(width)
+    for i in 0..chat.messages.len() {
+        let m = chat.messages[i]
+        if m.role == "tool" {
+            let name = tool_name(chat.messages.view_of(), m.call_id)
+            let sample = short(m.text, std.num.min(90u64, line_end(m.text, 0)))
+            receipt(mut feed, "result:${m.seq}", "回执   $name     $sample", m.text, available, chat)
+        } else {
+            let user = m.role == "user"
+            let who = if user { "你" } else if m.role == "assistant" { "AmazMe" } else if m.role == "interrupted" { "未完成的回复" }
+                else if m.role == "guidance" { "复核意见" } else { "上下文" }
+            if !m.text.is_empty() {
+                segment(mut feed, Segment { kind: if user { "user" } else { "author" }, seq: if m.calls.is_empty() { m.seq } else { 0 },
+                    label: who.clone(), raw: m.text.clone(), height: 34.0 })
+                if m.role == "assistant" && i < chat.documents.len() { append_markdown(mut feed, chat.documents[i], available) }
+                else { plain_rows(mut feed, m.text, available, if user { "request" } else { "body" }) }
+                gap(mut feed, 8.0)
+            }
+            for p in m.calls {
+                receipt(mut feed, "call:${m.seq}:${p.id}", "调用   ${p.name}", p.arguments, available, chat)
+            }
+        }
+        gap(mut feed, 4.0)
+    }
+    if s.offset == 0 && chat.view is .Some(c) {
+        if !chat.preview.source.is_empty() && agent.active(c) {
+            segment(mut feed, Segment { kind: "author", label: "AmazMe   ·   正在回复", height: 34.0 })
+            append_markdown(mut feed, chat.preview, available)
+        }
+        if !c.detail.is_empty() && (c.phase == "failed" || c.phase == "limited" || c.phase == "unknown" || c.phase == "interrupted" || c.phase == "stopped") {
+            gap(mut feed, 8.0)
+            plain_rows(mut feed, c.detail, available, "warning")
+        }
+    }
+    s.conversation.feed = move feed
+    s.conversation.viewport = width
+}
+
+priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32) {
+    let key = "row:$index"
+    if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
+    let code = row.kind == "code" || row.kind == "source" || row.kind == "payload"
+    let user = row.kind == "request" || row.kind == "user"
+    let background = if user { t.accent_soft } else if code { t.page } else { t.panel }
+    v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 6.0, align: .Center,
+        pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style: v.style(ui.Style { bg: .Some(bloodlineui.color(background)) }) }) { mut v =>
+        if row.kind == "author" || row.kind == "user" || row.kind == "source" {
+            line(mut v, "role", row.label, if user { t.accent } else if code { t.muted } else { t.text }, 14.0, true)
+            if branchable && row.seq > 0 {
+                bloodlineui.action(mut v, "fork", "从这里分支", t, bloodlineui.Action { kind: .Ghost, height: 28.0 },
+                    chat(.Intent { name: "fork", at: row.seq }))
+            }
+            if !row.raw.is_empty() {
+                bloodlineui.action(mut v, "copy", if code { "复制代码" } else { "复制" }, t, bloodlineui.Action { kind: .Ghost, height: 28.0 },
+                    Msg.Copy { value: row.raw.clone() })
+            }
+        } else if row.kind == "payload" {
+            line(mut v, "bytes", row.label, t.muted, 13.0, false)
+            if row.pages > 1 {
+                bloodlineui.action(mut v, "previous", "上一段", t, bloodlineui.Action { height: 28.0, disabled: row.seq == 0 },
+                    chat(.ToolPage { key: row.key.clone(), index: row.seq.saturating_sub(1) }))
+                bloodlineui.text(mut v, "index", "${row.seq + 1} / ${row.pages}", t, bloodlineui.Text { size: 13.0 })
+                bloodlineui.action(mut v, "next", "下一段", t, bloodlineui.Action { height: 28.0, disabled: row.seq + 1 >= row.pages },
+                    chat(.ToolPage { key: row.key.clone(), index: row.seq + 1 }))
+            }
+            bloodlineui.action(mut v, "copy", "复制全部", t, bloodlineui.Action { height: 28.0 }, chat(.CopyTool { key: row.key.clone() }))
+        } else if row.kind == "tool" {
+            let prefix = if expanded == row.key { "▾" } else { "›" }
+            line(mut v, "title", "$prefix    ${row.label}", t.muted, 14.0, false)
+        } else {
+            let ink = if row.kind == "warning" { t.warning } else if row.kind == "quote" { t.muted } else { t.text }
+            let font = ui.Font { size_pt: if code { 13.0 } else if row.kind == "heading" { 16.0 } else { 14.0 },
+                face: if code { ui.FACE_MONO } else if row.kind == "heading" { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+            v.text_box("text", row.label, .Fill, .Hug, v.style(ui.Style { font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
+        }
+    }
+    if row.kind == "tool" {
+        v.on_click(chat(.Expand { id: row.key.clone(), y: offset }))
+        v.describe(if expanded == row.key { ui.EXPANDED } else { 0u8 }, row.label)
+    }
+}
+
+/// The fixed-height bars match the header, separator, state bar and composer.
+/// Constrain the rendered list by its measured slot. Do not scroll the editor.
+priv fn transcript_height(s: State, height: f32) -> f32 {
+    let gap = if height < 640.0 { 10.0f32 } else { 16.0f32 }
+    let error = if s.connection.is_empty() && s.notice.is_empty() && !s.save_error { 0.0f32 } else { 36.0 + gap }
+    let composer = if s.conversation.view is .Some(c) && c.readonly { 36.0f32 } else { COMPOSER_HEIGHT }
+    std.f32.max(60.0, height - TITLE_INSET - HEADER_HEIGHT - 20.0 - 1.0 - composer - 30.0 - gap * 4.0 - error)
+}
+
+priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
+    let state = s.conversation
+    let feed = state.feed
+    let height = transcript_height(s, v.height())
+    let last = std.f32.max(0.0, feed.total - height)
+    let offset = if state.tail { last } else { std.f32.min(state.scroll, last) }
+    v.row("status", ui.Box { h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center }) { mut v =>
+        dot(mut v, chat_ink(c, t))
+        let title = if state.stale { "同步中" } else { chat_phase(c) }
+        bloodlineui.text(mut v, "phase", title, t, bloodlineui.Text { ink: .Some(chat_ink(c, t)), strong: true })
+        v.describe_live_polite()
+        let status = if !c.drafts.is_empty() { "有 ${c.drafts.len()} 条未发送消息，可在会话管理中取回" }
+            else if c.phase == "waiting" && !c.detail.is_empty() { c.detail.clone() }
+            else if c.queued > 0 { "${c.queued} 条排队中" }
+            else if !c.goal.is_empty() { "目标   ${c.goal}" }
+            else if c.used > 0 { "${c.used} tokens  ·  第 ${c.turn} 轮" }
+            else { "" }
+        line(mut v, "status", status, t.muted, 13.0, false)
+        if !c.children.is_empty() && s.offset == 0 && state.tail {
+            bloodlineui.action(mut v, "tasks", "子任务 ${c.children.len()}", t, bloodlineui.Action { height: 30.0, kind: .Ghost }, chat(.Panel { name: "details" }))
+        }
+        if !state.tail || s.offset > 0 {
+            bloodlineui.action(mut v, "latest", "回到最新", t, bloodlineui.Action { height: 30.0 }, chat(.Latest))
+        }
+        if s.more {
+            bloodlineui.action(mut v, "older", "上一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+                chat(.History { offset: s.offset + state.messages.len() }))
+        }
+        if s.offset > 0 {
+            bloodlineui.action(mut v, "newer", "下一页", t, bloodlineui.Action { kind: .Ghost, height: 30.0 },
+                chat(.History { offset: s.offset.saturating_sub(agent.PAGE) }))
+        }
+        if c.pending is .Some(p) && (c.phase == "approval" || c.phase == "unknown") {
+            bloodlineui.action(mut v, "review", if c.phase == "unknown" { "核实结果" } else { "查看请求" }, t,
+                bloodlineui.Action { kind: .Primary, height: 30.0 }, inspect_call(c, p))
+        } else if !c.readonly && (c.phase == "failed" || c.phase == "interrupted" || c.phase == "limited" || c.phase == "stopped") {
+            bloodlineui.action(mut v, "retry", "重新运行", t,
+                bloodlineui.Action { height: 30.0, disabled: blocked(s) || !s.online || !state.configured },
+                chat(.Command { request: agent.Request { op: "retry", session: c.id.clone(), expected: c.run.clone(),
+                    budget: s.book.budget, rounds: s.book.rounds } }))
+        }
+    }
+    if feed.rows.is_empty() {
+        let prompt = if c.phase == "idle" && !c.goal.is_empty() { "目标已保存。发送消息后开始执行。" } else if c.phase == "idle" { "从下方输入第一条消息。" } else { "等待响应…" }
+        v.col("blank", ui.Box { h: .Fill, justify: .Center, align: .Center }) { mut v =>
+            bloodlineui.text(mut v, "hint", prompt, t, bloodlineui.Text { muted: true })
+        }
+        return
+    }
+    let count = feed.rows.len()
+    let list = ui.VList.from(count, 0, feed.heights, Vec.filled(count, false), height, 40.0)
+    let _ = list.scroll_to((offset * 64.0).to_i64())
+    let at = list.shown()
+    let fork = !blocked(s) && !agent.active(c) && !c.archived && !c.readonly && c.phase != "unknown"
+    v.list("dialogue", ui.Box { h: .Fill }, at) { mut v =>
+        for i in at.first..at.end { render_row(mut v, t, feed.rows[i], i, state.expanded, fork, offset) }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Wheel { dy, .. } => {
+                let y = std.f32.min(last, std.f32.max(0.0, offset + dy))
+                .Send(chat(.Scroll { y, bottom: y >= last - 1.0 }))
+            }
+            _ => .Pass
+        }
+    }
+}

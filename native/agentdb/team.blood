@@ -1,0 +1,83 @@
+namespace agentdb
+
+// Children are ordinary queued sessions. Birth, budget allocation and the
+// parent's wait slots become visible together; no supervisor has to resubmit.
+priv fn expand(mut db: bsqlite.Database, mut s: agentcore.State, mut out: Vec<agent.Message>)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if s.view.phase != "queued" || (s.next != "delegate" && s.next != "review") { return }
+    if s.view.readonly || !s.waiting.is_empty() { fail .Corrupt }
+    let row = db.query_params("SELECT rowid FROM sessions WHERE sid=?", [text(s.view.id)])?
+    let prefix = "member-${integer(row, 0, 0)?}-${s.view.seq}"
+    let members = agentcore.spawn(mut s, prefix, mut out)
+    for member in members {
+        persist(mut db, 0, member.state, "delegated", member.messages)?
+    }
+}
+
+priv fn deliver(mut db: bsqlite.Database, child: agentcore.State, messages: Vec<agent.Message>)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !child.view.readonly || agent.active(child.view) { return }
+    let parent = load(mut db, child.view.parent)?
+    let before = parent.view.seq
+    let result = ""
+    for m in messages {
+        if m.role == "assistant" && m.calls.is_empty() { result = m.text.clone() }
+    }
+    let out = Vec.new<agent.Message>()
+    if agentcore.deliver(mut parent, child, result, child.view.updated, mut out) {
+        expand(mut db, mut parent, mut out)?
+        persist(mut db, before, parent, "report", out)?
+    }
+}
+
+priv fn cancel_attempt(mut db: bsqlite.Database, s: agentcore.State)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let phase = if s.view.phase == "unknown" { "unknown" } else { "cancelled" }
+    let n = db.exec_params("""
+        UPDATE attempts SET phase=?,ended=? WHERE sid=? AND attempt=? AND phase='running'
+        """, [text(phase),num(s.view.updated),text(s.view.id),num(s.attempt)])?
+    if n != 1 { fail .Corrupt }
+}
+
+// The parent is already ending. Charge its outstanding allocations but never
+// route cancellation as a new tool result that could wake it.
+priv fn cascade(mut db: bsqlite.Database, mut parent: agentcore.State, now: u64)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let slots = std.mem.take(mut parent.waiting)
+    for item in slots {
+        if item.returned { continue }
+        let s = load(mut db, item.id)?
+        if !s.view.readonly || s.view.parent != parent.view.id || s.owner_run != parent.view.run { fail .Corrupt }
+        let before = s.view.seq
+        let live = agentcore.in_flight(s)
+        let out = Vec.new<agent.Message>()
+        let command = agent.Request {
+            op: "stop", id: "owner-stop", session: item.id.clone(), expected: s.view.run.clone()
+        }
+        if agentcore.decide(mut s, command, "", now, mut out) != "ok" { fail .Corrupt }
+        if live { cancel_attempt(mut db, s)? }
+        agentcore.account_child(mut parent, item, s.view)
+        persist(mut db, before, s, "parent-stop", out)?
+    }
+}
+
+// If the child had already reported an unknown reservation, a later bill can
+// correct the parent's ledger without delivering a second answer.
+priv fn late_bill(mut db: bsqlite.Database, child: agentcore.State, reserve: u64, result: agent.Result)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    if !child.view.readonly || agent.active(child.view) { return }
+    let parent = load(mut db, child.view.parent)?
+    let before = parent.view.seq
+    agentcore.account(mut parent, child.owner_run, reserve, result)
+    if child.view.usage_known {
+        for i in 0..parent.unbilled_children.len() {
+            if parent.unbilled_children[i] == child.view.id {
+                let _ = parent.unbilled_children.remove(i) catch { NotFound {} => fail .Corrupt }
+                break
+            }
+        }
+        reconcile(mut db, mut parent)?
+    }
+    agentcore.tick(mut parent, child.view.updated)
+    persist(mut db, before, parent, "member-usage", [])?
+}

@@ -19,6 +19,15 @@ priv struct Pending {
 priv struct Book {
     session: str = ""
     folder: str = ""
+    chat: bool = false
+    alternate_session: str = ""
+    alternate_folder: str = ""
+    branch: str = "main"
+    intent: str = "send"
+    fork_at: u64 = 0
+    budget: u64 = agent.DEFAULT_BUDGET
+    rounds: u64 = agent.DEFAULT_ROUNDS
+    outgoing: Option<Outgoing> = .None
     dark: bool = false
     drafts: Vec<Draft> = []
     pending: Option<Pending> = .None
@@ -26,6 +35,7 @@ priv struct Book {
 }
 
 priv enum Msg {
+    ChangeMode, Chat { cmd: ChatCmd }
     Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, New,
     Visit { session: str, folder: str }
     Page { offset: u64 }, Sessions { offset: u64 }, Filter, Inspect { path: str }, Copy { value: str }
@@ -38,6 +48,7 @@ priv enum Msg {
 
 priv struct State {
     book: Book
+    conversation: Conversation = Conversation {}
     note: Editor
     width: f32 = 1120.0
     height: f32 = 760.0
@@ -73,6 +84,10 @@ priv struct State {
 }
 
 priv fn draft_key(b: Book) -> str {
+    if b.chat {
+        if b.session.is_empty() { return "new:${b.intent}:${b.folder}" }
+        return "chat:${b.session}:${b.intent}:${b.fork_at}:${b.branch}"
+    }
     if b.session.is_empty() { "draft:${b.folder}" } else { b.session.clone() }
 }
 
@@ -110,6 +125,7 @@ priv fn navigate(mut s: State, session: str, folder: str) {
     if session == s.book.session && folder == s.book.folder { return }
     s.book.session = session.clone()
     s.book.folder = folder.clone()
+    if s.book.chat { reset_conversation(mut s) }
     s.note = editor(draft_for(s.book))
     s.focus_on_open = true
     s.view = .None
@@ -121,6 +137,7 @@ priv fn navigate(mut s: State, session: str, folder: str) {
 }
 
 priv fn running(s: State) -> bool {
+    if s.book.chat { return s.conversation.view is .Some(c) && agent.active(c) }
     s.view is .Some(item) && am.active(item)
 }
 
@@ -271,9 +288,10 @@ priv fn received(mut s: State, req: am.Request, revision: u64, move reply: am.Re
 
 priv fn add_text(mut s: State, value: str) {
     let kept = s.note.doc.len() - (s.note.selected.end() - s.note.selected.start())
-    if kept + value.len() > am.MAX_NOTE_BYTES {
+    let limit = if s.book.chat { PROMPT_BYTES } else { am.MAX_NOTE_BYTES }
+    if kept + value.len() > limit {
         s.note.marked = ""
-        s.notice = "备注最多 8,192 字节，本次输入未加入。"
+        s.notice = if s.book.chat { "输入过长，请分段发送。" } else { "备注最多 8,192 字节，本次输入未加入。" }
         return
     }
     insert(mut s.note, value)
@@ -290,41 +308,58 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
             s.copy = value[selection.start()..selection.end()].clone()
             s.cut = ui.edit_key(key, mods) is .Cut
         }
-        _ => edit_key(mut s.note, key, mods)
+        _ => edit_key(mut s.note, key, mods, draft_width(s.conversation.viewport))
     }
 }
 
 priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let rev = s.note.doc.rev()
+    let planned = s.conversation.plan.is_some()
     match msg {
+        .ChangeMode => if !blocked(s) && !composing(s.note) { change_mode(mut s) }
+        .Chat { cmd } => {
+            chat_action(mut s, cmd)
+            if cmd is .Search && s.conversation.focus_search { cmds.focus(ui.key("root").child("nav").child("search").child("query")) }
+        }
         .Tick => {
-            if s.focus_on_open && !s.book.folder.is_empty() && !s.nav {
+            if s.conversation.focus_search && s.book.chat && s.conversation.searching {
+                cmds.focus(ui.key("root").child("nav").child("search").child("query"))
+                s.conversation.focus_search = false
+            } else if s.focus_on_open && !s.book.folder.is_empty() && !s.nav {
                 s.focus_on_open = false
                 s.note.focused = true
                 cmds.focus(ui.key("root").child("body").child("composer").child("note"))
             }
         }
-        .Focus => { s.note.focused = true; s.focus_on_open = false }
+        .Focus => { s.note.focused = true; s.focus_on_open = false; s.conversation.search_focused = false }
         .Blur | .CancelMark => {
             if composing(s.note) { s.cancel_ime = true }
             s.note.drag = false
             s.note.marked = ""
             if msg is .Blur { s.note.focused = false } else { s.focus_on_open = true }
         }
-        .Pick => if !composing(s.note) && s.book.pending.is_none() { s.picking = true }
-        .New => if !composing(s.note) && s.book.pending.is_none() {
+        .Pick => if !composing(s.note) && !blocked(s) { s.picking = true }
+        .New => if !composing(s.note) && !blocked(s) {
+            if s.book.chat {
+                chat_action(mut s, .SearchDone)
+                s.conversation.archive = false
+                s.conversation.panel = ""
+                s.session_offset = 0
+                s.due_list = 0
+            }
             let folder = s.book.folder.clone()
             navigate(mut s, "", folder)
+            if !s.book.folder.is_empty() { cmds.focus(ui.key("root").child("body").child("composer").child("note")) }
         }
-        .Visit { session, folder } => if !composing(s.note) && s.book.pending.is_none() { navigate(mut s, session, folder) }
+        .Visit { session, folder } => if !composing(s.note) && !blocked(s) { navigate(mut s, session, folder) }
         .Theme => { s.book.dark = !s.book.dark; s.dirty = true }
         .Sidebar => s.nav = !s.nav
-        .Refresh => { s.due_list = 0; s.due_view = 0; s.backoff = 0; s.notice = ""; s.dirty = true }
-        .Start => if can_start(s) { s.start = true }
+        .Refresh => { s.conversation.due_config = 0; s.due_list = 0; s.due_view = 0; s.backoff = 0; s.notice = ""; s.dirty = true }
+        .Start => start_input(mut s)
         .Stop { session, run } => if s.view is .Some(item) && am.active(item) && item.run == run &&
             s.book.session == session && s.book.pending.is_none() && !composing(s.note) { s.stopping = run.clone() }
         .Page { offset } => { s.offset = offset; clear_page(mut s) }
-        .Sessions { offset } => { s.session_offset = offset; s.due_list = 0; s.sessions.clear() }
+        .Sessions { offset } => { s.session_offset = offset; s.due_list = 0; s.sessions.clear(); s.conversation.sessions.clear() }
         .Filter => { s.exceptions = !s.exceptions; s.selected = "" }
         .Inspect { path } => s.selected = if s.selected == path { "" } else { path.clone() }
         .Copy { value } => s.copy = value.clone()
@@ -338,9 +373,12 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Return { mods, stamp } => {
             if composing(s.note) || (s.note.preedit_end > 0 && stamp < s.note.preedit_end + 90_000_000) { return }
             if mods.shift { add_text(mut s, "\n") }
-            else if can_start(s) { s.start = true }
+            else { start_input(mut s) }
         }
         .Edit { key, mods } => editing(mut s, key, mods)
+    }
+    if !planned && s.conversation.plan is .Some(req) && (req.op == "send" || req.op == "steer" || req.op == "followup") {
+        cmds.focus(ui.key("root").child("body").child("composer").child("note"))
     }
     if s.note.doc.rev() != rev && (msg is .Typed { .. } | .Edit { .. } | .Return { .. }) { remember(mut s) }
 }

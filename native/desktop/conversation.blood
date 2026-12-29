@@ -1,0 +1,344 @@
+namespace desktop
+
+priv const PROMPT_BYTES: u64 = 32768
+
+/// A command and the precise draft that it owns survive closing the window.
+/// No credential or ephemeral model text is written to this store.
+@derive(std.Json)
+priv struct Outgoing {
+    request: agent.Request
+    then_send: Option<agent.Request> = .None
+    key: str = ""
+    generation: u64
+    previous: str = ""
+}
+
+priv enum ChatCmd {
+    Panel { name: str }
+    Intent { name: str, at: u64 = 0 }
+    Queue { run: str, steer: bool }
+    Command { request: agent.Request }
+    Review { session: str, run: str, call: str, seal: str }
+    UseGoal, Archive, Search, SearchDone, SearchFocus, SearchBlur
+    Find { value: str }
+    PreviewPage { index: u64 }
+    History { offset: u64 }
+    Budget { tokens: u64 }
+    Rounds { turns: u64 }
+    Recover { session: str, index: u64, value: str }
+    Expand { id: str, y: f32 }
+    ToolPage { key: str, index: u64 }
+    CopyTool { key: str }
+    Scroll { y: f32, bottom: bool }
+    Latest
+}
+
+priv struct Conversation {
+    view: Option<agent.Session> = .None
+    sessions: Vec<agent.Session> = []
+    messages: Vec<agent.Message> = []
+    branches: Vec<str> = []
+    documents: Vec<Document> = []
+    preview: Document = Document {}
+    feed: Transcript = Transcript {}
+    viewport: f32 = 1120.0
+    due_config: u64 = 0
+    config_known: bool = false
+    configured: bool = false
+    config_text: str = ""
+    archive: bool = false
+    searching: bool = false
+    query: str = ""
+    search_focused: bool = false
+    focus_search: bool = false
+    preview_page: u64 = 0
+    submitted_generation: u64 = 0
+    panel: str = ""
+    expanded: str = ""
+    tool_page: u64 = 0
+    reviewing: str = ""
+    reviewed_run: str = ""
+    reviewed_call: str = ""
+    plan: Option<agent.Request> = .None
+    scroll: f32 = 0.0
+    tail: bool = true
+    stale: bool = false
+}
+
+priv fn blocked(s: State) -> bool {
+    s.start || !s.stopping.is_empty() || s.book.pending.is_some() ||
+        s.book.outgoing.is_some() || s.conversation.plan.is_some()
+}
+
+priv fn reset_conversation(mut s: State) {
+    s.conversation.view = .None
+    s.conversation.messages.clear()
+    s.conversation.documents.clear()
+    s.conversation.branches.clear()
+    s.conversation.preview = Document {}
+    s.conversation.feed = Transcript {}
+    s.conversation.tail = true
+    s.conversation.scroll = 0.0
+    s.conversation.stale = false
+    s.conversation.panel = ""
+    s.conversation.expanded = ""
+    s.conversation.reviewing = ""
+    s.book.branch = "main"
+    s.book.intent = "send"
+    s.book.fork_at = 0
+}
+
+priv fn change_mode(mut s: State) {
+    let session = s.book.session.clone()
+    let folder = s.book.folder.clone()
+    let same = !s.book.alternate_session.is_empty() || s.book.alternate_folder == folder
+    if same && !s.book.alternate_folder.is_empty() { s.book.folder = s.book.alternate_folder.clone() }
+    s.book.session = if same { s.book.alternate_session.clone() } else { "" }
+    s.book.alternate_folder = move folder
+    s.book.alternate_session = move session
+    s.book.chat = !s.book.chat
+    s.offset = 0
+    s.session_offset = 0
+    s.session_more = false
+    s.nav = false
+    s.sessions.clear()
+    s.conversation.sessions.clear()
+    s.conversation.archive = false
+    s.conversation.searching = false
+    s.conversation.query = ""
+    s.conversation.search_focused = false
+    s.conversation.due_config = 0
+    reset_conversation(mut s)
+    s.view = .None
+    clear_page(mut s)
+    s.note = editor(draft_for(s.book))
+    s.focus_on_open = true
+    s.due_list = 0
+    s.notice = ""
+    s.dirty = true
+}
+
+priv fn set_intent(mut s: State, name: str, at: u64) {
+    s.conversation.panel = ""
+    if s.book.intent != name || s.book.fork_at != at {
+        s.book.intent = name.clone()
+        s.book.fork_at = at
+        s.note = editor(draft_for(s.book))
+        s.dirty = true
+    }
+    s.focus_on_open = true
+    s.notice = ""
+}
+
+priv fn current_review(s: State, c: agent.Session, call: agent.Call) -> bool {
+    c.id == s.book.session && c.run == s.conversation.reviewed_run && call.id == s.conversation.reviewed_call &&
+        !call.seal.is_empty() && call.seal == s.conversation.reviewing
+}
+
+priv fn writable(s: State) -> bool {
+    if !s.book.chat || s.conversation.search_focused || !s.online || blocked(s) || composing(s.note) || s.book.folder.is_empty() { return false }
+    if s.book.session.is_empty() { return true }
+    s.conversation.view is .Some(c) && !c.archived && !c.readonly && !s.conversation.stale && c.id == s.book.session && c.branch == s.book.branch
+}
+
+priv fn can_post(s: State) -> bool {
+    if !writable(s) || std.text.trim(s.note.doc.text()).is_empty() { return false }
+    if s.book.intent == "resolve" {
+        return s.conversation.view is .Some(c) && c.phase == "unknown" && c.pending is .Some(p) && current_review(s, c, p)
+    }
+    if s.conversation.view is .Some(c) && (agent.active(c) || c.phase == "unknown") { return false }
+    if s.book.intent == "send" || s.book.intent == "child" { return s.conversation.configured }
+    !s.book.session.is_empty()
+}
+
+priv fn start_input(mut s: State) {
+    if !s.book.chat {
+        if can_start(s) { s.start = true }
+        return
+    }
+    if !can_post(s) { return }
+    let text = s.note.doc.to_str()
+    let session = s.book.session.clone()
+    if s.book.intent == "rename" && text.len() > 512 { s.notice = "会话名称最多 512 字节。"; return }
+    if s.book.intent == "goal" && text.len() > 8192 { s.notice = "目标最多 8,192 字节。"; return }
+    let req = match s.book.intent {
+        "rename" => agent.Request { op: "rename", session: session.clone(), title: std.text.trim(text) }
+        "fork" => agent.Request { op: "fork", session: session.clone(), branch: std.text.trim(text), at: s.book.fork_at }
+        "resolve" => {
+            let .Some(c) = s.conversation.view else { return }
+            let .Some(p) = c.pending else { return }
+            agent.Request { op: "resolve", session: session.clone(), expected: c.run.clone(), call: p.id.clone(), seal: p.seal.clone(), text: text.clone() }
+        }
+        "goal" | "compact" => agent.Request { op: s.book.intent.clone(), session: session.clone(), text: text.clone() }
+        "child" => agent.Request { op: "delegate", session: session.clone(), text: text.clone(), budget: s.book.budget, rounds: s.book.rounds }
+        "send" => agent.Request { op: "send", session: session.clone(), text: text.clone(),
+            branch: s.book.branch.clone(),
+            budget: s.book.budget, rounds: s.book.rounds }
+        _ => return
+    }
+    s.conversation.submitted_generation = s.book.generation
+    s.conversation.plan = .Some(move req)
+}
+
+/// Every destructive or billable action carries the identity shown on its button.
+/// Matching only the verb could authorize a newer request after reconnect.
+priv fn matches_view(c: agent.Session, req: agent.Request, reviewed: str) -> bool {
+    if req.session != c.id || req.op.is_empty() || !req.id.is_empty() { return false }
+    if c.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" { return false }
+    if c.archived { return req.op == "restore" }
+    match req.op {
+        "stop" => agent.active(c) && req.expected == c.run
+        "retry" => !agent.active(c) && c.phase != "unknown" && req.expected == c.run
+        "approve" | "deny" => c.phase == "approval" && c.run == req.expected &&
+            c.pending is .Some(p) && p.id == req.call && !p.seal.is_empty() && p.seal == req.seal &&
+            (req.op == "deny" || reviewed == p.seal)
+        "goal" => !c.goal.is_empty() && req.text.is_empty() && !agent.active(c) && c.phase != "unknown"
+        "archive" | "switch" => !agent.active(c) && c.phase != "unknown"
+        _ => false
+    }
+}
+
+priv fn chat_action(mut s: State, cmd: ChatCmd) {
+    if !s.book.chat { return }
+    match cmd {
+        .UseGoal => if writable(s) && !running(s) && s.book.intent == "send" &&
+            !std.text.trim(s.note.doc.text()).is_empty() && !(s.conversation.view is .Some(c) && (c.phase == "unknown" || !c.goal.is_empty())) {
+            if s.note.doc.len() > 8192 { s.notice = "目标最多 8,192 字节。"; return }
+            s.conversation.submitted_generation = s.book.generation
+            s.conversation.plan = .Some(agent.Request { op: "goal", session: s.book.session.clone(), text: s.note.doc.to_str() })
+        }
+        .Search => if !composing(s.note) {
+            s.nav = s.conversation.viewport < BREAKPOINT
+            s.conversation.searching = true
+            s.conversation.focus_search = true
+            s.focus_on_open = false
+        }
+        .SearchDone => {
+            s.conversation.searching = false
+            s.conversation.search_focused = false
+            s.conversation.focus_search = false
+            search_for(mut s, "")
+            s.focus_on_open = true
+        }
+        .SearchFocus => { s.conversation.search_focused = true; s.conversation.focus_search = false }
+        .SearchBlur => s.conversation.search_focused = false
+        .Find { value } => search_for(mut s, value)
+        .PreviewPage { index } => s.conversation.preview_page = index
+        .Panel { name } => {
+            s.nav = false
+            s.conversation.panel = if s.conversation.panel == name { "" } else { name.clone() }
+            if s.conversation.panel == "settings" { s.conversation.due_config = 0 }
+            if s.conversation.panel.is_empty() { s.focus_on_open = true }
+        }
+        .CopyTool { key } => copy_tool(mut s, key)
+        .ToolPage { key, index } => if s.conversation.expanded == key {
+            s.conversation.tool_page = index
+            let width = s.conversation.viewport
+            rebuild_feed(mut s, width)
+        }
+        .Expand { id, y } => {
+            s.conversation.tool_page = 0
+            s.conversation.scroll = y
+            s.conversation.tail = false
+            s.conversation.expanded = if s.conversation.expanded == id { "" } else { id.clone() }
+            let width = s.conversation.viewport
+            rebuild_feed(mut s, width)
+        }
+        .Scroll { y, bottom } => { s.conversation.scroll = y; s.conversation.tail = bottom }
+        .Latest => { s.conversation.tail = true; if s.offset != 0 { s.offset = 0; s.conversation.stale = true; clear_page(mut s) } }
+        .Budget { tokens } => { s.book.budget = tokens; s.dirty = true }
+        .Rounds { turns } => { s.book.rounds = turns; s.dirty = true }
+        .Archive => {
+            s.conversation.archive = !s.conversation.archive
+            s.conversation.sessions.clear()
+            s.session_offset = 0
+            s.session_more = false
+            s.due_list = 0
+            s.revision += 1
+        }
+        .History { offset } => {
+            s.offset = offset
+            s.conversation.tail = offset == 0
+            s.conversation.scroll = 0.0
+            s.conversation.stale = true
+            clear_page(mut s)
+        }
+        .Intent { name, at } => if !blocked(s) && !composing(s.note) {
+            set_intent(mut s, name, at)
+        }
+        .Review { session, run, call, seal } => {
+            if s.conversation.view is .Some(c) && c.id == session && c.run == run &&
+                c.pending is .Some(p) && p.id == call && p.seal == seal && !seal.is_empty() {
+                s.conversation.reviewing = seal.clone()
+                s.conversation.preview_page = 0
+                s.conversation.reviewed_run = run.clone()
+                s.conversation.reviewed_call = call.clone()
+                s.conversation.panel = "review"
+            }
+        }
+        .Recover { session, index, value } => if writable(s) {
+            let .Some(c) = s.conversation.view else { return }
+            if c.id != session || index >= c.drafts.len() || c.drafts[index] != value { return }
+            set_intent(mut s, "send", 0)
+            let existing = s.note.doc.to_str()
+            let next = if existing.is_empty() { value.clone() } else { "$existing\n$value" }
+            if next.len() > PROMPT_BYTES { s.notice = "请先保存当前草稿，取回后会超过输入上限。"; return }
+            move_to(mut s.note, 0, false)
+            let end = s.note.doc.len()
+            move_to(mut s.note, end, true)
+            add_text(mut s, next)
+            remember(mut s)
+            // take is durable together with the recovered draft, before delivery.
+            s.conversation.plan = .Some(agent.Request { op: "take", session: session.clone(), at: index, text: value.clone() })
+        }
+        .Queue { run, steer } => {
+            if !writable(s) || s.book.intent != "send" || std.text.trim(s.note.doc.text()).is_empty() { return }
+            if s.conversation.view is .Some(c) && c.run == run && agent.active(c) {
+                s.conversation.submitted_generation = s.book.generation
+                s.conversation.plan = .Some(agent.Request { op: if steer { "steer" } else { "followup" },
+                    session: c.id.clone(), expected: c.run.clone(), text: s.note.doc.to_str() })
+            }
+        }
+        .Command { request } => {
+            if !s.online || blocked(s) || composing(s.note) || s.conversation.stale { return }
+            if s.conversation.view is .Some(c) && matches_view(c, request, s.conversation.reviewing) {
+                if request.op == "approve" && !(c.pending is .Some(p) && current_review(s, c, p)) { return }
+                s.conversation.plan = .Some(request.clone())
+            }
+        }
+    }
+}
+
+priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id: str, create_id: str) {
+    let new_session = (req.op == "send" || req.op == "goal") && s.book.session.is_empty()
+    if id.is_empty() || (new_session && (session_id.is_empty() || create_id.is_empty())) {
+        s.notice = "未能生成请求号，请重试。"
+        return
+    }
+    req.id = id.clone()
+    let owns = match req.op {
+        "send" | "steer" | "followup" | "compact" | "rename" | "fork" | "resolve" | "delegate" => true
+        "goal" => !req.text.is_empty()
+        _ => false
+    }
+    let key = if owns { draft_key(s.book) } else { "" }
+    let generation = if owns { s.conversation.submitted_generation } else { s.book.generation }
+    if new_session {
+        let first_line = std.text.trim(req.text)
+        let title = short(first_line[0..line_end(first_line, 0)].clone(), 120)
+        let create = agent.Request { op: "create", session: session_id.clone(), id: create_id.clone(), title: move title,
+            model: agent.MODEL, folder: s.book.folder.clone() }
+        req.session = session_id.clone()
+        s.book.session = session_id.clone()
+        reset_conversation(mut s)
+        let next_key = draft_key(s.book)
+        for d in mut s.book.drafts { if d.key == key { d.key = next_key.clone() } }
+        s.book.outgoing = .Some(Outgoing { request: move create, then_send: .Some(move req),
+            generation, key: next_key.clone(), previous: key.clone() })
+        s.revision += 1
+    } else {
+        s.book.outgoing = .Some(Outgoing { request: move req, generation, key: key.clone() })
+    }
+    s.notice = ""
+    s.dirty = true
+}

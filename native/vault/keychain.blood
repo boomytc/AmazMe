@@ -1,0 +1,58 @@
+namespace vault
+
+// The secret belongs to this product and provider. No user-controlled
+// lookup names, shell, command-line secret or credential in the event log.
+priv const SERVICE: str = "app.amazingboom.amazme.native.deepseek"
+priv const ACCOUNT: str = "deepseek-flash"
+
+priv fn command() -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/security")
+    cmd.env = .Some([])
+    cmd.timeout_ns = 8_000_000_000
+    cmd
+}
+
+pub fn valid(key: str) -> bool {
+    if key.len() < 10 || key.len() > 1024 { return false }
+    for b in std.bytes.of_str(key) {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { continue }
+        if b != '-' && b != '_' && b != '.' && b != '~' && b != '+' && b != '/' && b != '=' { return false }
+    }
+    true
+}
+
+pub fn read() -> Option<str> needs { std.sys.Process } {
+    let cmd = command()
+    cmd.args = ["find-generic-password", "-s", SERVICE, "-a", ACCOUNT, "-w"]
+    let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
+    if r.timed_out || !(r.status is .Code { code: 0 }) { return .None }
+    let key = r.stdout.trim()
+    if !valid(key) { return .None }
+    .Some(key.clone())
+}
+
+// security's interactive mode accepts the command through a private pipe.
+// It may return success when the Keychain operation failed, so read it back.
+pub fn save(key: str) -> bool needs { std.sys.Process } {
+    if !valid(key) { return false }
+    let cmd = command()
+    cmd.args = ["-i"]
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) catch { std.sys.IoError { .. } => return false }
+    let buffer = std.bytes.Bytes.new()
+    defer std.bytes.Bytes.zeroize(mut buffer)
+    buffer.push_str("add-generic-password -U -s $SERVICE -a $ACCOUNT -l \"AmazMe DeepSeek\" -w \"")
+    buffer.push_str(key)
+    buffer.push_str("\"\n")
+    child.write_all(buffer.view_of()) catch { std.sys.IoError { .. } => { child.abort(); return false } }
+    let code = child.close_exit() catch { std.sys.IoError { .. } => return false }
+    if !(code is .Code { code: 0 }) { return false }
+    let .Some(saved) = read() else { return false }
+    saved == key
+}
+
+test "the Keychain command channel cannot be extended by the supplied value" {
+    assert !valid("")
+    assert !valid("value with spaces")
+    assert !valid("1234567890\"\nexit")
+    assert valid("header_safe-value_1")
+}

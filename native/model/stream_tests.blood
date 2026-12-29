@@ -1,0 +1,123 @@
+namespace model
+
+priv fn fragments(mut s: Stream, wire: str, step: u64) needs { std.sys.Stdio } fails { Failure, std.sys.IoError } {
+    let bytes: [u8] = wire
+    let at = 0u64
+    while at < bytes.len {
+        let end = std.num.min(at + step, bytes.len)
+        feed(mut s, bytes[at..end])?
+        at = end
+    }
+}
+
+test "one byte through coalesced SSE: UTF-8, CRLF, comments, usage in the final choice and done" {
+    let wire = "﻿: keep alive\r\n\r\n"
+    wire.push("data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":null,\"reasoning_content\":\"判断\"},\"finish_reason\":null}],\"usage\":null}\r\n\r\n")
+    wire.push("data:{\"choices\":[{\"delta\":{\"content\":\"你好🤗\"}}]}\r\r")
+    wire.push("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\ndata: \"usage\":{\"prompt_tokens\":12,\"completion_tokens\":7,\"prompt_cache_hit_tokens\":4}}\n\n")
+    wire.push("data: [DONE]\n\n")
+    provide { std.sys.Stdio.Capture } {
+        for step in [1u64, 2, 16, 512, 8192] {
+            let s = Stream {}
+            fragments(mut s, wire, step)?
+            assert s.done && s.frame.finish == "stop" && s.frame.usage
+            assert s.frame.prompt == 12 && s.frame.completion == 7 && s.frame.cached == 4
+            assert s.frame.text == "你好🤗" && s.frame.reasoning == "判断"
+            let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+            assert std.json.decode<Preview>(lines[0])?.kind == "reasoning"
+            assert std.json.decode<Preview>(lines[1])?.text == "你好🤗"
+            std.sys.Stdio.Capture.clear_stdout()
+        }
+    }
+}
+
+test "tool arguments are accumulated by index, never previewed and released only after DONE" {
+    provide { std.sys.Stdio.Capture } {
+        let s = Stream {}
+        let arg = std.json.encode("{\"path\":")
+        let rest = std.json.encode("\"中文\"}")
+        let wire = """
+            data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c0","type":"function","function":{"name":"re","arguments":$arg}},{"index":1,"id":"c1","type":"function","function":{"name":"list","arguments":"{"}}]}}]}
+
+            data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"}"}},{"index":0,"function":{"name":"ad","arguments":$rest}}]},"finish_reason":"tool_calls"}]}
+
+            data: {"choices":[],"usage":{"prompt_tokens":21,"completion_tokens":17,"prompt_tokens_details":{"cached_tokens":10}}}
+
+
+            """
+        fragments(mut s, wire, 3)?
+        assert !s.done && std.sys.Stdio.Capture.stdout_bytes().is_empty()
+        feed(mut s, "data: [DONE]\n\n")?
+        assert s.done && s.frame.calls.len() == 2 && s.frame.cached == 10
+        assert s.frame.calls[0] == Call { id: "c0", name: "read", arguments: "{\"path\":\"中文\"}" }
+        assert s.frame.calls[1] == Call { id: "c1", name: "list", arguments: "{}" }
+    }
+}
+
+test "usage can be unknown; an interrupted, malformed or rejected response releases no text or tool calls" {
+    provide { std.sys.Stdio.Null } {
+        let s = Stream {}
+        feed(mut s, "data: {\"choices\":[{\"delta\":{\"content\":\"abc\"},\"finish_reason\":\"stop\"}]}\n\n")?
+        assert !s.done
+        let failed = failure_frame(s.frame, .Truncated)
+        assert !failed.usage && failed.text.is_empty() && failed.calls.is_empty() && !failed.code.is_empty()
+        feed(mut s, "data: [DONE]\n\n")?
+        assert s.done && !s.frame.usage
+        for value in [
+            "{\"error\":{\"message\":\"sensitive-sample\"}}", "{broken:1}",
+            "{\"choices\":[],\"usage\":{\"completion_tokens\":1,\"prompt_tokens\":2,\"prompt_cache_hit_tokens\":4}}",
+            "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":99}]}}]}",
+            "{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}",
+            "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}",
+            "{\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}"
+        ] {
+            let state = Stream {}
+            let rejected = try { feed(mut state, "data: $value\n\ndata: [DONE]\n\n")?; false } catch {
+                std.sys.IoError { .. } => false
+                cause => {
+                    let frame = failure_frame(state.frame, cause)
+                    assert !std.json.encode(frame).contains("sensitive-sample")
+                    frame.kind == "error" && frame.calls.is_empty() && frame.text.is_empty()
+                }
+            }
+            assert rejected && !state.done
+        }
+    }
+}
+
+test "only the configured streaming model can be sent and provider errors cannot disclose credentials" {
+    let tail = "\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"user\",\"content\":\"test\"}]}"
+    let good = "{\"model\":\"deepseek-flash\",$tail"
+    validate_body(good)?
+    assert bearer_token("sk-example_only") && !bearer_token("x\r\ny") && !bearer_token("a b")
+    for bad in ["{}", good.replace("flash", "other"), good.replace("true", "false"),
+                "{\"model\":\"deepseek-flash\",\"model\":\"other\",$tail", "$good{}"] {
+        let refused = try { validate_body(bad)?; false } catch { std.json.Bad { .. } => true, Failure.Input | Failure.Protocol => true, _ => ? }
+        assert refused
+    }
+    let secret = "sensitive-sample"
+    let raw = ResultFrame { text: secret.clone(), reasoning: secret.clone(), finish: secret.clone(),
+        calls: [Call { name: "read", id: "test", arguments: secret.clone() }], usage: true, prompt: 9, completion: 3, status: 401 }
+    let f = failure_frame(raw, .Http)
+    assert f.usage && f.prompt == 9 && f.completion == 3 && f.code == "auth"
+    assert !std.json.encode(f).contains(secret)
+}
+
+test "results over the durable field cap and ambiguous argument keys cannot be executed" {
+    provide { std.sys.Stdio.Null } {
+        let stream = Stream {}
+        preview(mut stream, std.text.repeat("x", MAX_FIELD), false)?
+        preview(mut stream, std.text.repeat("r", MAX_FIELD), true)?
+        let over = try { preview(mut stream, "x", false)?; false } catch {
+            Failure.Limit => true
+            _ => ?
+        }
+        assert over
+        let bad = ResultFrame {
+            finish: "tool_calls",
+            calls: [Call { id: "c", name: "edit", arguments: "{\"path\":\"one\",\"path\":\"other\"}" }]
+        }
+        let refused = try { finish(bad)?; false } catch { Failure.ToolCalls => true, _ => ? }
+        assert refused
+    }
+}

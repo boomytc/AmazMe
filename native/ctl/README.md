@@ -1,0 +1,102 @@
+# 编程助手命令行
+
+从仓库根目录启动服务。下面的 `amazme_agent` 是当前终端里的 Bash 或 Zsh 函数，调用同一个本机实例。命令输出为每行一条 JSON，帮助和诊断走标准错误。
+
+```sh
+./start.sh start
+amazme_agent() { ./start.sh ctl agent "$@"; }
+amazme_agent help
+amazme_agent status
+```
+
+`configured` 表示是否有模型凭据。需要配置时，运行 `./start.sh auth` 并在隐藏输入提示后粘贴 DeepSeek 密钥。避免把密钥直接写进命令、会话、脚本或终端历史。下面的 `send`、`retry`、`delegate` 和批准后续执行会调用真实的 `deepseek-flash`，按供应商用量计费。获得的工具结果会作为上下文发送给模型。请先选择允许读取的项目。
+
+## 第一次任务
+
+```sh
+amazme_agent create "$PWD" --session demo --title '导出检查' --id open1
+amazme_agent send demo '只读检查当前目录，找出导出入口，并给出文件依据。' --id first --budget 24000 --rounds 8
+amazme_agent watch demo
+```
+
+`create` 需要已存在的绝对目录。首次提交会绑定目录身份，重命名或替换目录后应重新选择。省略会话和请求 ID 时，普通命令自动生成。指定 ID 时使用 1 至 96 位英数字、下划线或短横线，避开内部成员前缀 `member-`。
+
+`send` 的确认只代表服务已经接收。查看 `view.phase` 和 `messages` 判断结果。`watch` 在生成期间输出带累积 `view.preview` 的更新快照，到达待批准、待核实或终态时返回。用消息 `seq` 对齐历史，预览只显示一次，最终消息取代预览。关闭观察或窗口不会停止运行。用 `watch demo --after 12` 从已见位置继续看，数字换成上次收到的 `seq`。
+
+正文为单独的 `-` 时，从标准输入读取 UTF-8，保留换行，最多 32,768 字节。总请求仍受帧长度限制。使用 `send ... --branch NAME` 可拒绝误送到已切换的分支。
+
+```sh
+printf '%s\n' '对照当前实现。' '列出仍未验证的边界。' | amazme_agent send demo - --id second
+amazme_agent show demo
+amazme_agent list
+```
+
+请求 ID 在会话内唯一。连接断开且未收到确认时，用**相同 ID 和相同参数**重试原命令。重复操作返回原回执，参数不同则冲突。如果无法确认，先查看会话。新的 `retry` 会启动新的计费运行。
+
+## 操作权限与中断
+
+如果 `view.phase` 为 `approval`，先看 `view.pending` 中的工具、参数、目标和预览。核对后从这次回复读取 `view.run`、`view.pending.id` 和 `view.pending.seal`。以下大写参数均需换成实际值。批准和拒绝是二选一的操作。
+
+```sh
+amazme_agent show demo
+amazme_agent approve demo RUN CALL --seal SEAL --id approve1
+amazme_agent deny demo RUN CALL --seal SEAL --reason '请只读取项目' --id deny1
+```
+
+普通读取可自动推进。写入、编辑和命令执行需经过预览与单次批准。执行时若预览已超过 30 分钟，服务会保留任务并重新生成预览，请重新查看和确认。拒绝会把结果交还模型。不要批准不熟悉的命令。任意 shell 命令可能影响整个当前系统用户可访问的资源。
+
+| 目的 | 命令 |
+| --- | --- |
+| 立即提出补充要求，在下一次可用的模型边界送达 | `amazme_agent steer demo RUN '补充要求'` |
+| 当前答复后继续 | `amazme_agent followup demo RUN '后续任务'` |
+| 停止指定运行和未完成的子任务 | `amazme_agent stop demo RUN` |
+| 确认已取回一份退还草稿 | `amazme_agent take demo 0 '草稿原文'` |
+| 显式重试已停止、失败、中断或额度受限的运行 | `amazme_agent retry demo RUN --id retry1 --budget 36000` |
+| 已核实不确定的写入或命令 | `amazme_agent resolve demo RUN CALL --seal SEAL --reason '真实核查结论'` |
+
+停止之后，未送达的输入保留在 `view.drafts`，索引从 0 开始。先另存原文再用 `take` 确认取回。出现 `unknown` 时，先核对文件、进程、外部系统和残留影响，确保旧执行器已经不能继续修改目标，再提交核查结论。核查命令只记账，不重做、不撤销操作。未核实的写入会阻止冲突写入。
+
+## 分支、历史、摘要和归档
+
+```sh
+amazme_agent show demo --offset 0
+amazme_agent fork demo alternative --at 7
+amazme_agent switch demo main
+amazme_agent show demo --branch alternative
+amazme_agent compact demo '截至当前的已核实进展、未决事项和限制'
+amazme_agent rename demo '导出逻辑复核'
+amazme_agent archive demo
+amazme_agent list --archived
+amazme_agent restore demo
+```
+
+`fork` 默认从末尾分叉并切到新分支。`--at` 指定当前分支可见的消息 `seq`，不能截断一组工具调用。分支共享历史前缀和工作目录，文件不随对话分叉。`compact` 使用本人提供的摘要作为后续模型上下文起点，旧消息保留。归档前需结束活跃运行。
+
+`show` 返回最近一页，页内从旧到新，`more` 表示还有更早消息。翻页时把已取条数作为 `--offset`，同时传首次取得的 `--after SEQ`，会话变化导致冲突时重取第一页。`list` 也支持 `--offset`。
+
+## 目标与子任务
+
+```sh
+amazme_agent goal demo '必须说明导出条件，并给出本轮真实工具证据。'
+amazme_agent send demo '检查导出逻辑' --id verify1 --budget 60000 --rounds 12
+amazme_agent watch demo
+```
+
+目标持续生效，空闲时用 `amazme_agent goal demo ''` 清除。模型提交答复和验收项，执行项引用本轮的有效回执，独立只读助手复核。引用的 `read`、`write`、`edit` 文件以及复核助手读取的文件会在通过前再次检查内容指纹。目录、搜索和命令等其他结果依据已有回执复核，不会自动重跑命令。检查 `view.verified`、`view.evidence` 和 `view.rejections`。验收未通过或额度不足时，先查明剩余工作，再决定是否重试。
+
+```sh
+amazme_agent delegate demo '独立核查边界条件，只报告依据和限制。' --title '只读检查' --id read1
+amazme_agent show demo
+amazme_agent show CHILD_SESSION
+```
+
+在父会话的 `view.children` 查看成员 ID。`waiting` 代表正在等待子任务或复核。只读成员不能写文件、执行 shell 或再次委派。父任务预算包含成员和复核额度。`used`、`reserved` 属于本轮，`input`、`output` 为累计用量。未知账单保留预留，实际用量可能超过估算。默认每轮任务 120,000 token、24 次主模型请求，可用 `--budget` 和 `--rounds` 指定上限。
+
+## 程序调用
+
+```sh
+amazme_agent request '{"op":"show","session":"demo"}'
+printf '%s' '{"op":"show","session":"demo","after":12}' | amazme_agent request -
+```
+
+原始请求使用 [agent.Request](../agent/contract.blood)，写命令必须显式提供 `session` 与 `id`。不要传入模型凭据。退出码 0 表示读取或提交成功，1 表示服务拒绝或输出失败，2 表示本地输入错误，3 表示服务离线或确认超时。任务本身的完成状态请检查 `view.phase`。结束当前实例用 `./start.sh stop`。

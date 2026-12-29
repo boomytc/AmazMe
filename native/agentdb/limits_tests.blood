@@ -1,0 +1,101 @@
+namespace agentdb
+
+test "a short budget and a round bound inhibit automatic requests, not receipts" {
+    provide { std.sys.MemFs } {
+        let d = open("/caps.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        for id in ["tokens", "rounds"] {
+            let cmd = agent.Request {
+                op: "send", session: "s", id: id.clone(), text: "inspect"
+                budget: if id == "tokens" { 20 } else { 20000 }
+                rounds: if id == "rounds" { 1 } else { 8 }
+            }
+            assert request(mut d, cmd, 2)?.status == "ok"
+            let w = take(mut d, "model")?
+            assert w.max_output <= cmd.budget && show_one(mut d, "s")?.reserved <= cmd.budget
+            assert complete(mut d, w, tool_request("read", "one"), 4)?
+            let tool = take(mut d, "tool")?
+            assert complete(mut d, tool, agent.Result { text: "checked" }, 5)?
+            let s = show_one(mut d, "s")?
+            assert s.phase == "limited" && s.used == 33 && s.turn == 1
+            assert claim(mut d, 6)?.is_none()
+        }
+    }
+}
+
+test "a changed request revokes the old grant, a delayed grant requires a new preview" {
+    provide { std.sys.MemFs } {
+        let d = open("/caps.db")?
+        defer close(move d)
+        prepare_write(mut d, "s")?
+        let old = permission("s", "approve")
+        let approved = request(mut d, old, 7)?
+        let .Some(work) = claim(mut d, 1_900_000)? else { assert false; return }
+        assert work.kind == "prepare"
+        assert work.call is .Some(c) && c.seal.is_empty()
+        let fresh = agent.Result { seal: "changed", preview: "rechecked" }
+        assert complete(mut d, work, fresh, 1_900_010)?
+        assert request(mut d, old, 1_900_012)? == approved
+        assert claim(mut d, 1_900_013)?.is_none()
+        let wrong = old.clone()
+        wrong.id = "again"
+        assert request(mut d, wrong, 1_900_014)?.status == "conflict"
+        let correct = agent.Request { op: "steer", expected: "r", id: "edit", session: "s", text: "No writes" }
+        assert request(mut d, correct, 1_900_016)?.status == "ok"
+        wrong.seal = "changed"
+        assert request(mut d, wrong, 1_900_017)?.status == "conflict"
+        let next = take(mut d, "model")?
+        assert next.messages[2].role == "tool" && next.messages[3].text == "No writes"
+    }
+}
+
+test "a late review cannot accept a superseded instruction" {
+    provide { std.sys.MemFs } {
+        let d = open("/caps.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = request(mut d, agent.Request { op: "goal", id: "goal", session: "s", text: "Inspect" }, 3)?
+        let _ = send(mut d, "s", "r", "inspect")?
+        let a = take(mut d, "model")?
+        let _ = complete(mut d, a, tool_request("read", "proof"), 4)?
+        let b = take(mut d, "tool")?
+        let _ = complete(mut d, b, agent.Result { text: "original", seal: CHECKED_VERSION }, 5)?
+        let c = take(mut d, "model")?
+        let _ = complete(mut d, c, proposal("finish", "proof"), 6)?
+        let reviewer = take(mut d, "model")?
+        let correction = agent.Request { op: "steer", session: "s", id: "fix", text: "Check another file", expected: "r" }
+        assert request(mut d, correction, 8)?.status == "ok"
+        let _ = complete(mut d, reviewer, answer("{\"pass\":true,\"reason\":\"ok\"}"), 9)?
+        let s = show_one(mut d, "s")?
+        assert !s.verified && s.evidence.is_empty() && s.rejections == 1
+        let next = take(mut d, "model")?
+        assert next.messages[next.messages.len()-1].text == "Check another file"
+    }
+}
+
+test "archive and restore preserve paginated history and never activate a task" {
+    provide { std.sys.MemFs } {
+        let d = open("/caps.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        for i in 0..18 {
+            let _ = send(mut d, "s", "r$i", "prompt$i")?
+            let w = take(mut d, "model")?
+            let _ = complete(mut d, w, answer("answer$i"), 4)?
+        }
+        let latest = request(mut d, agent.Request { op: "show", session: "s" }, 5)?
+        assert latest.more && latest.messages.len() == 32 && latest.messages[0].text == "prompt2"
+        let old = agent.Request { op: "show", session: "s", offset: 32, after: latest.seq }
+        let earlier = request(mut d, old, 6)?
+        assert !earlier.more && earlier.messages.len() == 4 && earlier.messages[3].text == "answer1"
+        let archive = agent.Request { op: "archive", session: "s", id: "a" }
+        assert request(mut d, archive, 7)?.status == "ok"
+        assert request(mut d, agent.Request { op: "list" }, 8)?.sessions.is_empty()
+        assert request(mut d, agent.Request { op: "list", expected: "archived" }, 9)?.sessions.len() == 1
+        assert send(mut d, "s", "now", "ignore")?.status == "conflict"
+        assert request(mut d, agent.Request { op: "restore", id: "x", session: "s" }, 10)?.status == "ok"
+        assert request(mut d, old, 11)?.status == "conflict"
+        assert claim(mut d, 12)?.is_none()
+    }
+}

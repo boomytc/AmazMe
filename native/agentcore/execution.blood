@@ -1,0 +1,201 @@
+namespace agentcore
+
+pub const CONTEXT_BYTES: u64 = 196_608
+pub const PREVIEW_BYTES: u64 = 131_072
+
+/// One dispatch per session. The global per-session watermark also serves as
+/// the attempt ID, so a replayed worker cannot accidentally advance a retry.
+pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out: Vec<agent.Message>)
+    -> Option<agent.Work> {
+    if s.view.phase != "queued" { return .None }
+    tick(mut s, now)
+    // If an approval sat in a blocked queue, obtain a new preview rather than
+    // losing work or spending a stale grant. The executor rechecks every seal.
+    if writing(s) && now > s.prepared_at && now - s.prepared_at > 1_800_000 {
+        let index = s.cursor
+        s.calls[index].seal = ""
+        s.calls[index].preview = ""
+        s.view.pending = .None
+        s.next = "prepare"
+        s.view.detail = "审批预览已超过 30 分钟，正在重新检查。"
+    }
+    s.attempt = s.view.seq
+    let w = agent.Work {
+        session: s.view.id.clone(), run: s.view.run.clone(), branch: s.view.branch.clone()
+        folder: s.view.folder.clone(), root: s.view.root.clone(), attempt: s.attempt
+        kind: s.next.clone(), model: s.view.model.clone(), goal: s.view.goal.clone()
+        readonly: s.view.readonly, review: s.view.review
+    }
+    if s.next == "model" {
+        if messages.is_empty() {
+            end(mut s, mut out, "limited", "上下文超过安全范围。请先提供摘要，再继续。")
+            return .None
+        }
+        let room = remaining(s.view)
+        if room == 0 || s.view.turn >= s.view.rounds {
+            end(mut s, mut out, "limited", "已达到本次任务的轮次或用量上限。")
+            return .None
+        }
+        w.max_output = std.num.min(room, 8192)
+        // Providers count tokens differently. Reserve against the serialized
+        // request plus the output cap and reconcile with authoritative usage.
+        let estimate = std.json.encode(messages).len() + w.goal.len() + w.max_output + 1024
+        s.view.reserved += std.num.min(room, estimate)
+        s.view.turn += 1
+        s.view.phase = "generating"
+        w.messages = move messages
+    } else if s.next == "verify" {
+        w.kind = "tool"
+        w.review = true
+        w.readonly = true
+        w.call = .Some(verification_read(s))
+        s.view.phase = "executing"
+        s.view.detail = "正在复查文件版本。"
+    } else {
+        if s.cursor >= s.calls.len() {
+            end(mut s, mut out, "failed", "工具调用没有对应记录。")
+            return .None
+        }
+        let c = s.calls[s.cursor]
+        let allowed = match access(c.name) {
+            "read" => s.next == "tool"
+            "write" => !s.view.readonly && (s.next == "prepare" || (s.next == "tool" && !c.seal.is_empty() &&
+                s.view.pending == .Some(c.clone())))
+            _ => false
+        }
+        if !allowed {
+            end(mut s, mut out, "failed", "工具派发条件已经失效。")
+            return .None
+        }
+        w.call = .Some(c.clone())
+        s.view.phase = if s.next == "prepare" { "preparing" } else { "executing" }
+    }
+    .Some(move w)
+}
+
+pub fn partial(mut s: State, w: agent.Work, text: str, now: u64) -> bool {
+    if !owns(s, w) || w.kind != "model" || text.len() > PREVIEW_BYTES { return false }
+    if text.starts_with(s.view.preview) && text.len() > s.view.preview.len() {
+        s.view.preview = text.clone()
+        tick(mut s, now)
+    }
+    true
+}
+
+/// Called once per attempt by the transaction that consumes the reservation.
+/// A late response can reconcile usage, never the text or a replacement run.
+pub fn account(mut s: State, run: str, reserved: u64, r: agent.Result) {
+    if !r.usage_known {
+        s.view.usage_known = false
+        return
+    }
+    s.view.input += r.input
+    s.view.output += r.output
+    if s.view.run == run {
+        s.view.reserved -= std.num.min(reserved, s.view.reserved)
+        s.view.used += r.input + r.output
+    }
+}
+
+priv fn valid_calls(s: State, calls: Vec<agent.Call>) -> bool {
+    if calls.len() > 32 { return false }
+    let ids = Set.new<str>()
+    let size = 0u64
+    for c in calls {
+        size += c.arguments.len()
+        // Never accept an approval, preview or seal suggested by a model.
+        if c.id.is_empty() || c.id.len() > 256 || c.name.is_empty() || c.name.len() > 128 ||
+            !c.preview.is_empty() || !c.seal.is_empty() || size > PREVIEW_BYTES ||
+            s.seen.contains(c.id) || !ids.insert(c.id.clone()) { return false }
+    }
+    true
+}
+
+priv fn model_answer(mut s: State, r: agent.Result, mut out: Vec<agent.Message>) {
+    if r.failed {
+        let err = if r.detail.is_empty() { "模型请求失败。" } else { r.detail.clone() }
+        end(mut s, mut out, "failed", err)
+        return
+    }
+    if !valid_calls(s, r.calls) || (r.text.trim().is_empty() && r.calls.is_empty()) ||
+        r.text.len() > PREVIEW_BYTES || r.reasoning.len() > PREVIEW_BYTES {
+        end(mut s, mut out, "failed", "模型答复为空、超限，或工具调用无效。")
+        return
+    }
+    s.view.preview = ""
+    let missing_proof = !s.view.readonly && !s.view.goal.is_empty() && r.calls.is_empty()
+    emit(mut s, mut out, agent.Message {
+        role: if missing_proof { "proposal" } else { "assistant" }
+        text: r.text.clone(), reasoning: r.reasoning.clone(), calls: r.calls.clone()
+    })
+    for c in r.calls { s.seen.push(c.id.clone()) }
+    s.calls = r.calls.clone()
+    s.cursor = 0
+    if missing_proof {
+        emit(mut s, mut out, agent.Message {
+            role: "guidance", text: "Goal remains open. Collect current evidence and submit finish_goal with answer and checks."
+        })
+    }
+    advance(mut s, mut out, r.calls.is_empty() && !missing_proof)
+}
+
+pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out: Vec<agent.Message>) -> bool {
+    if !owns(s, w) { return false }
+    tick(mut s, now)
+    s.interruptions = 0
+    if s.next == "model" {
+        model_answer(mut s, r, mut out)
+    } else if s.next == "verify" {
+        verify_result(mut s, r, mut out)
+    } else if s.next == "prepare" && !s.steer.is_empty() {
+        while s.cursor < s.calls.len() {
+            report_tool(mut s, mut out, "Cancelled before execution: the user changed the request.")
+        }
+        advance(mut s, mut out, false)
+    } else if s.next == "prepare" && !r.failed && !r.seal.is_empty() && r.seal.len() <= 512 &&
+        !r.preview.is_empty() && r.preview.len() <= PREVIEW_BYTES {
+        let index = s.cursor
+        s.calls[index].seal = r.seal.clone()
+        s.calls[index].preview = r.preview.clone()
+        s.prepared_at = now
+        s.view.pending = .Some(s.calls[index].clone())
+        s.view.phase = "approval"
+        s.view.detail = "等待确认操作。"
+    } else {
+        let result = if r.failed {
+            let reason = if r.detail.is_empty() { r.text.clone() } else { r.detail.clone() }
+            "Tool failed: $reason"
+        } else if s.next == "prepare" {
+            "Tool refused: missing or invalid approval preview."
+        } else if r.text.len() > PREVIEW_BYTES {
+            "Tool output too large. Request a narrower range."
+        } else { r.text.clone() }
+        if writing(s) { invalidate(mut s) }
+        if s.next == "tool" && !r.failed && r.text.len() <= PREVIEW_BYTES {
+            remember_result(mut s, result, r.seal)
+        }
+        report_tool(mut s, mut out, result)
+        advance(mut s, mut out, false)
+    }
+    true
+}
+
+/// Losing an executor is not a negative tool result. Only read-only work can
+/// be repeated automatically. Never issue another paid call during recovery.
+pub fn interrupt(mut s: State, now: u64, mut out: Vec<agent.Message>) {
+    if !in_flight(s) { return }
+    tick(mut s, now)
+    if writing(s) {
+        uncertain(mut s)
+    } else if s.next == "model" {
+        s.view.usage_known = false
+        end(mut s, mut out, "interrupted", "模型连接中断，用量待确认。请手动重试。")
+    } else if s.interruptions >= 2 {
+        end(mut s, mut out, "failed", "同一只读操作已中断三次。请检查后手动重试。")
+    } else {
+        s.interruptions += 1
+        let kind = s.next.clone()
+        queue(mut s, kind)
+        s.view.detail = "重新调度未完成的只读操作。"
+    }
+}

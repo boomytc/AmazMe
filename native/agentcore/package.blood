@@ -1,0 +1,6 @@
+Package {
+    name: "agentcore"
+    version: "0.1.0"
+    caps: []
+    deps: [Dep { name: "agent" }]
+}

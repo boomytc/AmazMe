@@ -1,0 +1,137 @@
+namespace agent
+
+pub const MODEL: str = "deepseek-flash"
+pub const PAGE: u64 = 32
+pub const DEFAULT_BUDGET: u64 = 120_000
+pub const DEFAULT_ROUNDS: u64 = 24
+
+@derive(std.Json, Eq)
+pub struct Request {
+    pub op: str = ""
+    pub id: str = ""
+    pub session: str = ""
+    pub folder: str = ""
+    pub title: str = ""
+    pub branch: str = ""
+    pub text: str = ""
+    pub expected: str = ""
+    pub call: str = ""
+    pub seal: str = ""
+    pub model: str = ""
+    pub parent: str = ""
+    pub goal: str = ""
+    pub at: u64 = 0
+    pub after: u64 = 0
+    pub offset: u64 = 0
+    pub budget: u64 = 0
+    pub rounds: u64 = 0
+}
+
+@derive(std.Json, Eq)
+pub struct Call {
+    pub id: str = ""
+    pub name: str = ""
+    pub arguments: str = ""
+    pub seal: str = ""
+    pub preview: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Message {
+    pub seq: u64 = 0
+    pub role: str = ""
+    pub text: str = ""
+    pub run: str = ""
+    pub call_id: str = ""
+    pub calls: Vec<Call> = []
+    pub reasoning: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct Session {
+    pub id: str = ""
+    pub folder: str = ""
+    pub root: str = ""
+    pub title: str = ""
+    pub branch: str = "main"
+    pub seq: u64 = 0
+    pub phase: str = "idle"
+    pub run: str = ""
+    pub turn: u64 = 0
+    pub budget: u64 = 0
+    pub used: u64 = 0
+    pub reserved: u64 = 0
+    pub preview: str = ""
+    pub detail: str = ""
+    pub pending: Option<Call> = .None
+    pub updated: u64 = 0
+    pub model: str = MODEL
+    pub parent: str = ""
+    pub goal: str = ""
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub usage_known: bool = true
+    pub archived: bool = false
+    pub readonly: bool = false
+    pub review: bool = false
+    pub rejections: u64 = 0
+    pub verified: bool = false
+    pub evidence: Vec<str> = []
+    pub children: Vec<str> = []
+    pub rounds: u64 = 0
+    pub queued: u64 = 0
+    pub drafts: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct Reply {
+    pub status: str = ""
+    pub message: str = ""
+    pub seq: u64 = 0
+    pub run: str = ""
+    pub view: Option<Session> = .None
+    pub sessions: Vec<Session> = []
+    pub messages: Vec<Message> = []
+    pub branches: Vec<str> = []
+    pub more: bool = false
+    pub configured: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Work {
+    pub session: str = ""
+    pub branch: str = ""
+    pub run: str = ""
+    pub attempt: u64 = 0
+    pub kind: str = ""
+    pub folder: str = ""
+    pub root: str = ""
+    pub messages: Vec<Message> = []
+    pub call: Option<Call> = .None
+    pub model: str = MODEL
+    pub goal: str = ""
+    pub max_output: u64 = 0
+    pub readonly: bool = false
+    pub review: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Result {
+    pub text: str = ""
+    pub calls: Vec<Call> = []
+    pub failed: bool = false
+    pub input: u64 = 0
+    pub output: u64 = 0
+    pub usage_known: bool = false
+    pub seal: str = ""
+    pub preview: str = ""
+    pub reasoning: str = ""
+    pub detail: str = ""
+}
+
+pub fn active(s: Session) -> bool {
+    match s.phase {
+        "queued" | "generating" | "preparing" | "approval" | "executing" | "waiting" => true
+        _ => false
+    }
+}

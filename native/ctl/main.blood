@@ -2,7 +2,7 @@ namespace ctl
 
 priv const HELP: str = """
     AmazMe · 本地检查
-      ctl start | status | shutdown
+      ctl start | status | shutdown | auth
       ctl create /absolute/folder [--session SID] [--id KEY]
       ctl check SID [--note TEXT] [--id KEY]
       ctl stop SID RUN [--id KEY]
@@ -116,7 +116,9 @@ pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Unix.Live, std.sys.Net.Live,
         std.sys.Clock.Live, std.sys.Random.Live, std.sys.SystemStdio, std.sys.SystemProcess } {
         let args = std.os.args()
-        if args.len() == 1 && args[0] == "start" { return output(start()) }
+        if !args.is_empty() && args[0] == "agent" { return assistant(args.view_of()[1..args.len()]) }
+        if args.len() == 1 && args[0] == "auth" { return authorize() }
+        if args.len() == 1 && args[0] == "start" { return output(boot.start()) }
         execute(args.view_of())
     }
 }
@@ -128,4 +130,16 @@ test "destructive commands require a target and reads keep their cursors" {
     assert parse(["events", "x", "--after", "-1"]).is_none()
     let .Some(q) = parse(["show", "s", "--offset", "128", "--after", "4", "--run", "A"]) else { assert false; return }
     assert q.expected == "A" && q.after == 4 && q.offset == 128
+}
+
+priv fn authorize() -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let input = std.sys.Stdio.read_all_bytes(1100) catch { std.sys.IoError { .. } => return 2 }
+    defer std.bytes.Bytes.zeroize(mut input)
+    let token = input.to_str() catch { std.Malformed { .. } => return 2 }
+    if !vault.save(token.trim()) {
+        std.sys.Stdio.eprintln("未能保存 DeepSeek 凭据，请检查输入和钥匙串权限。")
+        return 1
+    }
+    std.sys.Stdio.write_out("已保存到 AmazMe 的 DeepSeek 钥匙串项目。\n") catch { std.sys.IoError { .. } => return 1 }
+    0
 }

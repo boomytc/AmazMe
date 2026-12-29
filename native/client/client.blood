@@ -47,7 +47,7 @@ priv fn exchange(fd: std.os.Fd, packet: std.bytes.Bytes) -> am.Reply
 
 pub fn call(req: am.Request) -> am.Reply
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
-    let .Some(home) = std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME") else { return offline() }
+    let .Some(home) = profile() else { return offline() }
     let data = std.sys.Fs.read_regular_bounded_nofollow("$home/endpoint.json", 4096) catch { std.sys.IoError { .. } => return offline() }
     let ep = std.json.decode_bytes<wire.Endpoint>(data.view_of()) catch { std.json.Bad { .. } => return offline() }
     if ep.v != am.PROTOCOL {
@@ -66,4 +66,27 @@ pub fn call(req: am.Request) -> am.Reply
         return am.Reply { status: "invalid", message: "请求过大，请缩短备注。" }
     }
     exchange(fd, packet) catch { std.sys.IoError { .. } => offline() }
+}
+
+pub fn ask(req: agent.Request) -> agent.Reply
+    needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
+    let r = call(am.Request { op: "agent", flow: .Some(req.clone()) })
+    if r.flow is .Some(answer) { return answer.clone() }
+    agent.Reply { status: r.status.clone(), message: r.message.clone() }
+}
+
+/// Finder starts the application without a shell or development variables.
+pub fn profile() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME") is .Some(custom) {
+        if !custom.starts_with("/") || custom == "/" { return .None }
+        return .Some(custom.clone())
+    }
+    let .Some(base) = std.sys.Env.var_non_empty("HOME") else { return .None }
+    if !base.starts_with("/") { return .None }
+    let key = std.sys.Env.var_non_empty("AMAZME_NATIVE_INSTANCE") ?? "dev"
+    if key.is_empty() || key.len() > 48 { return .None }
+    for b in std.bytes.of_str(key) {
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return .None }
+    }
+    .Some("$base/Library/Application Support/AmazMe/native/v1/$key")
 }

@@ -1,0 +1,64 @@
+namespace agentcore
+
+@derive(std.Json, Eq)
+pub struct FileVersion {
+    pub path: str
+    pub version: str
+}
+
+@derive(std.Json)
+priv struct ReadVersion {
+    path: str
+    limit: u64 = 1
+}
+
+priv fn include_files(mut target: Vec<FileVersion>, files: Vec<FileVersion>) {
+    for f in files {
+        if !target.contains(f) { target.push(f.clone()) }
+    }
+}
+
+priv fn fingerprint(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for c in std.bytes.of_str(value) {
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn remember_result(mut s: State, result: str, seal: str) {
+    let c = s.calls[s.cursor]
+    let versions = Vec.new<FileVersion>()
+    if c.name == "read" || c.name == "write" || c.name == "edit" {
+        // The executor supplies the digest. Never extract it from model text,
+        // another file's contents, or an approval token.
+        if !fingerprint(seal) { return }
+        let path = try { std.json.Cursor.new(c.arguments).field("path")?.as_str()? } catch { std.json.Bad { .. } => return }
+        if path.is_empty() || path.len() > 4096 { return }
+        versions.push(FileVersion { path, version: seal.clone() })
+    }
+    remember(mut s, result, versions)
+}
+
+priv fn verification_read(s: State) -> agent.Call {
+    let proof = s.verify_files[s.verify_index]
+    let args = ReadVersion { path: proof.path.clone() }
+    agent.Call { id: "verify-${s.attempt}", name: "read", arguments: std.json.encode(args) }
+}
+
+priv fn verify_result(mut s: State, r: agent.Result, mut out: Vec<agent.Message>) {
+    let proof = s.verify_files[s.verify_index]
+    if r.failed || r.seal != proof.version || !s.steer.is_empty() || !s.follow.is_empty() {
+        let message = "The evidence changed or could not be confirmed: ${proof.path}. Read again and resubmit."
+        invalidate(mut s)
+        settle_review(mut s, false, true, message, mut out)
+        return
+    }
+    s.verify_index += 1
+    if s.verify_index == s.verify_files.len() {
+        let reason = s.review_note.clone()
+        settle_review(mut s, true, true, reason, mut out)
+    } else {
+        queue(mut s, "verify")
+    }
+}

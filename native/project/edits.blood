@@ -1,0 +1,154 @@
+namespace project
+
+// A proposal is derived from the held directory, the bytes read through it
+// and the exact command. Neither the model nor the UI supplies the old hash.
+@derive(std.Json)
+priv struct Approval {
+    session: str
+    run: str
+    root: str
+    parent: str
+    call: str
+    operation: str
+    arguments: str
+    target: str
+    old: str
+    revised: str
+    mode: u16
+}
+
+priv fn remove_temp(dir: std.os.DirFd, name: str) needs { std.os.Libc } {
+    dir.unlink_at(name, 0) catch { std.os.Errno { .. } => return }
+}
+
+priv fn equal(old: Option<Snapshot>, current: Option<Snapshot>) -> bool {
+    if old is .Some(a) {
+        return current is .Some(b) && a.identity == b.identity && a.version == b.version && a.mode == b.mode
+    }
+    current.is_none()
+}
+
+// The temporary name is created exclusively under the pinned parent.
+// Hard-link publication of a new file fails if the name appeared meanwhile.
+priv fn publish(w: agent.Work, folder: str, dir: std.os.DirFd, name: str, old: Option<Snapshot>, content: str, mode: u16)
+    needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
+    let bytes = std.sys.Random.bytes(16)?
+    let temp = ".amazme-${std.enc.hex_str(bytes.view_of())}.tmp"
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.O_CLOEXEC | std.os.o_nofollow()
+    let file = dir.open_at_bytes(temp, flags, 0o600)?
+    defer std.os.close_quiet(move file)
+    defer remove_temp(dir, temp)
+    std.os.write_all(file, content)?
+    std.os.fchmod(file.borrow().raw_fd(), (mode & 0o777).to_u32())?
+    std.os.sync_ordered(file)?
+    let check = open_parent(w, folder)?
+    defer std.os.DirFd.close_quiet(move check)
+    if identity(stat(dir)?) != identity(stat(check)?) || !equal(old, load(dir, name)?) { fail denied() }
+    if std.sys.stat_meta(file.fstat()?) != meta(dir, temp)? { fail denied() }
+    if old.is_none() { dir.link_at_bytes(temp, dir, name, 0)? }
+    else { dir.rename_at_bytes(temp, dir, name)? }
+}
+
+priv fn replace_exact(source: str, old: str, updated: str, all: bool) -> Option<str> {
+    if old.is_empty() || old == updated { return .None }
+    let pos = std.text.find(source, old) catch { std.NotFound {} => return .None }
+    let end = pos + old.len()
+    if !all && source[end..source.len()].contains(old) { return .None }
+    // Bound expansion before allocating the replacement.
+    if updated.len() > old.len() {
+        let budget = (MAX_FILE - source.len()) / (updated.len() - old.len())
+        if budget == 0 { return .None }
+        if all {
+            let n = 1u64
+            let start = end
+            while start < source.len() {
+                let next = std.text.find_from(source, old, start) catch { std.NotFound {} => break }
+                n += 1
+                if n > budget { return .None }
+                start = next + old.len()
+            }
+        }
+    }
+    .Some(std.text.replace(source, old, updated))
+}
+
+priv fn prepare_or_apply(w: agent.Work, c: agent.Call, args: Args, dir: std.os.DirFd, parent: str, name: str, input: Option<Snapshot>)
+    -> agent.Result needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
+    if w.readonly || w.review { return problem("只读任务不能修改工作区。") }
+    let old = ""
+    let before = "new"
+    let target = ""
+    let mode = 0o644u16
+    if input is .Some(file) {
+        if file.mode & 0o222 == 0 { return problem("文件没有写入权限。") }
+        old = file.content.clone()
+        before = file.version.clone()
+        target = file.identity.clone()
+        mode = file.mode & 0o777
+    }
+    let content = ""
+    let preview = ""
+    if c.name == "write" {
+        let .Some(body) = args.content else { return problem("write requires content.") }
+        content = body.clone()
+        preview = if input.is_none() { "新建文件  ${args.path}\n\n$body" }
+            else { "替换文件  ${args.path}\n\n原文\n${short(old, 12_288)}\n\n新内容\n$body" }
+    } else {
+        if input.is_none() { return problem("edit requires an existing file.") }
+        let .Some(from) = args.old_text else { return problem("edit requires old_text.") }
+        let .Some(to) = args.new_text else { return problem("edit requires new_text.") }
+        let .Some(value) = replace_exact(old, from, to, args.all) else {
+            return problem("原文不唯一、未找到、内容相同或结果过大。请重新读取文件并提供唯一的原文。")
+        }
+        content = move value
+        let scope = if args.all { "替换全部匹配" } else { "替换一处" }
+        preview = "$scope  ${args.path}\n\n− $from\n\n+ $to"
+    }
+    if content.len() > MAX_FILE || content.contains("\0") || (input.is_some() && content == old) {
+        return problem("内容不能为二进制、超出 1 MiB 或与原文件相同。")
+    }
+    let revised = digest(content)
+    let seal = digest(std.json.encode(Approval {
+        session: w.session.clone(), run: w.run.clone(), root: w.root.clone(), parent: identity(stat(dir)?)
+        call: c.id.clone(), operation: c.name.clone(), arguments: c.arguments.clone()
+        target: move target, old: before.clone(), revised: revised.clone(), mode
+    }))
+    if w.kind == "prepare" {
+        if preview.len() > 120_000 { return problem("修改过长，请拆成更小的编辑。") }
+        return agent.Result { seal: move seal, preview: move preview }
+    }
+    if w.kind != "tool" || c.seal != seal || c.preview != preview {
+        return problem("文件、目录或授权已变化。本次未修改，请重新读取并提交审批。")
+    }
+    publish(w, parent, dir, name, input, content, mode)?
+    agent.Result { seal: revised.clone(), text: "Saved ${args.path} (${content.len()} bytes). SHA-256 $revised. Previous $before." }
+}
+
+priv fn file_tool(w: agent.Work, c: agent.Call, args: Args) -> agent.Result
+    needs { std.os.Libc, std.sys.Random } fails { std.os.Errno } {
+    let path = args.path
+    if !valid(path) { return problem("需要项目内的相对路径，不能访问私有文件。") }
+    let name = std.path.file_name(path) catch { std.NotFound {} => return problem("文件名无效。") }
+    let p = std.path.parent(path) ?? "."
+    let parent = if p.is_empty() { "." } else { p.clone() }
+    let dir = open_parent(w, parent)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let input = load(dir, name)?
+    if c.name != "read" { return prepare_or_apply(w, c, args, dir, parent, name, input)? }
+    let .Some(value) = input else { return problem("File not found: $path") }
+    let limit = if args.limit == 0 { 240u64 } else { std.num.min(args.limit, 800) }
+    let number = 0u64
+    let out = std.bytes.Bytes.new()
+    let first = std.num.max(1u64, args.offset)
+    let count = 0u64
+    for line in value.content.lines() {
+        number += 1
+        if number < first { continue }
+        if count >= limit || out.len() >= MAX_TEXT { out.push_str("\n[More lines. Use offset=$number.]"); break }
+        out.push_str(short(line, MAX_TEXT - out.len()))
+        out.push_byte(10)
+        count += 1
+    }
+    let body = out.to_str() catch { std.Malformed { .. } => fail denied() }
+    agent.Result { seal: value.version.clone(), text: "$path  sha256:${value.version}  from line $first\n$body" }
+}

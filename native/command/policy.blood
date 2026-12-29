@@ -1,0 +1,171 @@
+namespace command
+
+// All names supplied by the workspace go through -D, never into SBPL source.
+// Sandbox profiles are a private OS interface. No unsandboxed fallback.
+priv const COMMON: str = """
+    (version 1)
+    (deny default)
+    (allow file-read-metadata (vnode-type DIRECTORY))
+    (allow file-read* (literal "/") (literal "/dev/null") (literal "/dev/random")
+        (literal "/dev/urandom") (literal "/private/etc/localtime")
+        (subpath "/usr/share") (subpath (param "ROOT")))
+    (allow file-read* file-map-executable
+        (subpath "/bin") (subpath "/usr/bin") (subpath "/usr/lib")
+        (subpath "/System/Library")
+        (subpath "/Library/Developer/CommandLineTools"))
+    (allow file-write-data (literal "/dev/null"))
+    """
+
+priv const GIT: str = "/Library/Developer/CommandLineTools/usr/bin/git"
+
+priv const READ: str = """
+    (allow process-exec (literal (param "GITBIN")))
+    """
+
+priv const SHELL: str = """
+    (allow process-fork)
+    (allow sysctl-read (sysctl-name "hw.pagesize_compat") (sysctl-name "hw.pagesize")
+        (sysctl-name "hw.ncpu"))
+    (allow process-exec (subpath "/bin") (subpath "/usr/bin")
+        (subpath "/Library/Developer/CommandLineTools/usr/bin") (subpath (param "ROOT")))
+    (allow file-map-executable (subpath (param "ROOT")))
+    (allow file-write* (subpath (param "ROOT")))
+    (deny file-write* (literal (param "ROOT")))
+    (deny file-read* file-write* (regex #"/[.]git(/|$)"))
+    """
+
+priv const PRIVATE: str = """
+    (deny file-link)
+    (deny file-read* file-write*
+        (regex #"/[.](env([.][^/]*)?|ssh|gnupg|aws|amazme|dsh|codex|blood|credentials[.]yaml|netrc|npmrc|pypirc)(/|$)")
+        (regex #"/(id_rsa|id_ed25519|auth[.]json|credentials[.]json)(/|$)")
+        (regex #"[.](pem|key|p12|pfx|keychain|keychain-db)$")
+        (regex #"/Library/Keychains(/|$)"))
+    """
+
+priv const SHELL_LAUNCH: str = """
+    ulimit -c 0 && ulimit -n 256 && ulimit -t 120 && ulimit -f 131072 || exit 125
+    exec /bin/bash --noprofile --norc -c "$1" bash
+    """
+
+priv const OUTPUT_LIMIT: u64 = 65_536
+
+priv struct Spec {
+    script: str = ""
+    path: str = ""
+    seconds: u64 = 15
+}
+
+priv fn valid_text(value: str, script: bool) -> bool {
+    if value.is_empty() || value.len() > 4096 { return false }
+    for b in std.bytes.of_str(value) {
+        if b < 32 && !(script && (b == '\n' || b == '\t')) || b == 127 { return false }
+    }
+    // Keep the on-screen order identical to the command sent to bash.
+    let bytes: [u8] = value
+    for i in 0..bytes.len {
+        if i+2 >= bytes.len || bytes[i] != 0xe2 { continue }
+        if bytes[i+1] == 0x80 && bytes[i+2] >= 0xaa && bytes[i+2] <= 0xae { return false }
+        if bytes[i+1] == 0x81 && bytes[i+2] >= 0xa6 && bytes[i+2] <= 0xa9 { return false }
+    }
+    true
+}
+
+priv fn parse(c: agent.Call) -> Option<Spec> fails { std.json.Bad } {
+    if c.arguments.is_empty() || c.arguments.len() > 32768 { return .None }
+    let doc = std.json.Cursor.new(c.arguments)
+    if !(doc.kind()? is .Object) { return .None }
+    let fields = doc
+    let seen = Set.new<str>()
+    while fields.next_field()? is .Some(k) {
+        let key = k.key_str()?
+        let allowed = match c.name {
+            "git_diff" => key == "path"
+            "bash" => key == "command" || key == "timeout"
+            _ => false
+        }
+        if !allowed || !seen.insert(move key) { return .None }
+    }
+    if !fields.at_end() { return .None }
+    let spec = Spec {}
+    match c.name {
+        "bash" => {
+            spec.script = doc.field("command")?.as_str()?
+            if !valid_text(spec.script, true) || spec.script.trim().is_empty() { return .None }
+            spec.seconds = if doc.get_field("timeout")? is .Some(t) { t.as_u64()? } else { 30 }
+            if spec.seconds == 0 || spec.seconds > 120 { return .None }
+        }
+        "git_status" => {}
+        "git_diff" => if doc.get_field("path")? is .Some(p) {
+            spec.path = p.as_str()?
+            if !valid_text(spec.path, false) || spec.path.starts_with("/") { return .None }
+            for part in spec.path.split("/") {
+                if part == ".." || part.is_empty() { return .None }
+            }
+        }
+        _ => return .None
+    }
+    .Some(move spec)
+}
+
+priv fn plan(c: agent.Call, spec: Spec, root: str) -> std.sys.Command {
+    let cmd = std.sys.command("/usr/bin/sandbox-exec")
+    cmd.timeout_ns = spec.seconds * 1_000_000_000
+    let env: Vec<str> = [
+        "LC_ALL=C", "HOME=/var/empty", "PATH=/Library/Developer/CommandLineTools/usr/bin:/bin:/usr/bin",
+        "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ATTR_NOSYSTEM=1",
+        "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_LAZY_FETCH=1"
+    ]
+    let mode = if c.name == "bash" { SHELL } else { READ }
+    cmd.args = ["-D", "ROOT=$root", "-D", "GITBIN=$GIT", "-p", "$COMMON\n$mode\n$PRIVATE"]
+    if c.name == "bash" {
+        env.push("TMPDIR=.")
+        env.push("DEVELOPER_DIR=/Library/Developer/CommandLineTools")
+        env.push("SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")
+        for s in ["/bin/bash", "--noprofile", "--norc", "-c", SHELL_LAUNCH, "bash", spec.script.clone()] {
+            cmd.args.push(s.clone())
+        }
+    } else {
+        // Pin discovery here. Disable optional execution paths independently
+        // of Seatbelt, which denies fork, network and all workspace writes.
+        env.push("GIT_DIR=.git")
+        env.push("GIT_WORK_TREE=.")
+        for s in [GIT, "--no-pager", "--no-optional-locks",
+            "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+            "-c", "core.attributesFile=/dev/null", "-c", "core.excludesFile=/dev/null",
+            "-c", "core.quotePath=false", "-c", "color.ui=false", "-c", "core.pager=cat"] {
+            cmd.args.push(s.clone())
+        }
+        if c.name == "git_status" {
+            for s in ["status", "--porcelain=v1", "--ignore-submodules=all", "--untracked-files=normal", "--"] {
+                cmd.args.push(s.clone())
+            }
+        } else {
+            for s in ["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-color", "--"] {
+                cmd.args.push(s.clone())
+            }
+            if !spec.path.is_empty() { cmd.args.push(":(top,literal)${spec.path}") }
+        }
+        // A deleted sensitive file no longer has a path for Seatbelt to deny.
+        // Also exclude its stored blob from Git's own history-based output.
+        for pattern in [".env", ".env.*", ".*/**", ".credentials.yaml", ".netrc", ".npmrc", ".pypirc",
+            "id_rsa", "id_ed25519", "auth.json", "credentials.json", "*.pem", "*.key", "*.p12",
+            "*.pfx", "*.keychain", "*.keychain-db", "Library/Keychains/**"] {
+            cmd.args.push(":(top,exclude,glob,icase)**/$pattern")
+        }
+    }
+    cmd.env = .Some(move env)
+    move cmd
+}
+
+priv fn seal(w: agent.Work, c: agent.Call, cmd: std.sys.Command) -> str {
+    // Bind the exact effective policy, argv, environment and the raw call,
+    // including whitespace differences that could otherwise be overlooked.
+    let fields: Vec<str> = [
+        "amazme-command-v1", w.folder.clone(), w.root.clone(), w.session.clone(),
+        w.branch.clone(), w.run.clone(), c.id.clone(), c.name.clone(), c.arguments.clone(),
+        cmd.program.clone(), std.json.encode(cmd.args), std.json.encode(cmd.env),
+        std.json.encode(cmd.timeout_ns), std.json.encode(OUTPUT_LIMIT)
+    ]
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(fields)))
+}

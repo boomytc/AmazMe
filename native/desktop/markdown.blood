@@ -1,0 +1,63 @@
+namespace desktop
+
+/// Native, inert Markdown blocks. A model response is data. No HTML renderer,
+/// network image loader or automatic link activation is involved.
+priv struct Part {
+    body: str
+    language: str = ""
+    code: bool = false
+    heading: bool = false
+    muted: bool = false
+}
+
+priv struct Document {
+    source: str = ""
+    parts: Vec<Part> = []
+}
+
+priv fn inline_text(bytes: [u8], mut parser: md.Inlines) -> str {
+    let value = ""
+    let target = ""
+    parser.parse(bytes) { piece =>
+        match piece {
+            .Text { text } | .Code { text } | .Html { text } | .Autolink { text, .. } => value.push(std.text.from_utf8_lossy(text))
+            .Break { .. } => value.push("\n")
+            .Link { dest, safe, .. } => if safe { target = std.text.from_utf8_lossy(dest) }
+            .EndLink => if !target.is_empty() { value.push(" ($target)"); target = "" }
+            _ => {}
+        }
+    }
+    value
+}
+
+priv fn document(source: str) -> Document {
+    let doc = Document { source: source.clone() }
+    let prefix = ""
+    let quote = false
+    md.parse_events(source, .Gfm) { batch, mut inlines =>
+        for block in batch.events {
+            match block {
+                .Heading { text, .. } => doc.parts.push(Part { body: inline_text(text.slice(batch.text), mut inlines), heading: true })
+                .Item { task, .. } => prefix = match task {
+                    .Checked => "☑  "
+                    .Unchecked => "☐  "
+                    _ => "•  "
+                }
+                .Quote { .. } => quote = true
+                .EndQuote { .. } => quote = false
+                .Para { text, .. } => {
+                    let body = inline_text(text.slice(batch.text), mut inlines)
+                    doc.parts.push(Part { body: "$prefix$body", muted: quote })
+                    prefix = ""
+                }
+                .Code { text, info } => doc.parts.push(Part { body: std.text.from_utf8_lossy(text.slice(batch.text)),
+                    language: std.text.from_utf8_lossy(info.slice(batch.text)), code: true })
+                .Raw { text } | .Table { text, .. } => doc.parts.push(Part { body: std.text.from_utf8_lossy(text.slice(batch.text)), code: true })
+                .Rule => doc.parts.push(Part { body: "────────", muted: true })
+                _ => {}
+            }
+        }
+    }
+    if doc.parts.is_empty() && !source.is_empty() { doc.parts.push(Part { body: source.clone() }) }
+    doc
+}

@@ -121,7 +121,7 @@ def main(bindir):
         workbench = Workbench(lab)
         baseline = files(lab)
         service = lab.proc.pid
-        with workbench.open("--folder", lab.folder):
+        with workbench.open("--check", "--folder", lab.folder):
             workbench.visible("开始检查")
             workbench.evidence("ready")
             note = workbench.compose()
@@ -150,7 +150,7 @@ def main(bindir):
         assert changes[-1]["kind"] == "finished"
         print("ok • closed last window at seq 4, original service completed run without a desktop", flush=True)
 
-        with workbench.open():
+        with workbench.open("--check"):
             workbench.visible("有例外", "重新检查", "符号链接", "不可读")
             labels = workbench.labels()
             for row in final["items"]:

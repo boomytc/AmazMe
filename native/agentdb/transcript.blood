@@ -1,0 +1,142 @@
+namespace agentdb
+
+priv fn exists(mut db: bsqlite.Database, id: str, branch: str) -> bool
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    !db.query_params("SELECT 1 FROM branches WHERE sid=? AND name=?", [text(id),text(branch)])?.is_empty()
+}
+
+priv fn fork(mut db: bsqlite.Database, sid: str, parent: str, branch: str, at: u64)
+    -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    if exists(mut db, sid, branch)? { return false }
+    let cut = at
+    if at == 0 {
+        let last = db.query_params("SELECT seq FROM history WHERE sid=? AND branch=? ORDER BY seq DESC LIMIT 1",
+            [text(sid),text(parent)])?
+        if !last.is_empty() { cut = integer(last, 0, 0)? }
+    } else {
+        // A branch may not expose half a tool group (the provider rejects
+        // assistant tool_calls without a matching reply for every call).
+        let row = db.query_params("""
+            SELECT m.body FROM history h JOIN messages m ON m.sid=h.sid AND m.seq=h.seq
+            WHERE h.sid=? AND h.branch=? AND h.seq>=? ORDER BY h.seq LIMIT 2
+            """, [text(sid),text(parent),num(at)])?
+        if row.is_empty() { return false }
+        let head = decode<agent.Message>(cell(row, 0, 0)?)?
+        if head.seq != at || !head.calls.is_empty() { return false }
+        if row.len() == 2 && decode<agent.Message>(cell(row, 1, 0)?)?.role == "tool" { return false }
+    }
+    let _ = db.exec_params("INSERT INTO branches VALUES(?,?,?,?)", [text(sid),text(branch),text(parent),num(cut)])?
+    let _ = db.exec_params("""
+        INSERT INTO history(sid,branch,seq)
+        SELECT sid,?,seq FROM history WHERE sid=? AND branch=? AND seq<=?
+        """, [text(branch),text(sid),text(parent),num(cut)])?
+    true
+}
+
+priv fn list(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("""
+        SELECT state FROM sessions WHERE archived=? ORDER BY updated DESC,sid LIMIT ? OFFSET ?
+        """, [bsqlite.OwnedVal.bool(req.expected == "archived"),num(agent.PAGE + 1),num(req.offset)])?
+    let r = agent.Reply { status: "ok", more: rows.len() > agent.PAGE }
+    for i in 0..std.num.min(agent.PAGE, rows.len()) {
+        let s = decode<agentcore.State>(cell(rows, i, 0)?)?
+        let v = s.view.clone()
+        v.pending = .None
+        v.preview = ""
+        v.drafts.clear()
+        r.sessions.push(move v)
+    }
+    move r
+}
+
+priv fn history(mut db: bsqlite.Database, id: str, branch: str, offset: u64)
+    -> bsqlite.RowSet needs { std.sys.Fs } fails { bsqlite.Error } {
+    db.query_params("""
+        SELECT m.body FROM history h JOIN messages m ON h.sid=m.sid AND h.seq=m.seq
+        WHERE h.sid=? AND h.branch=? ORDER BY h.seq DESC LIMIT ? OFFSET ?
+        """, [text(id),text(branch),num(agent.PAGE + 1),num(offset)])?
+}
+
+priv fn show(mut db: bsqlite.Database, req: agent.Request)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    let state = load(mut db, req.session)?
+    let v = state.view
+    if v.seq == 0 { return agent.Reply { status: "missing" } }
+    let branch = if req.branch.is_empty() { v.branch.clone() } else { req.branch.clone() }
+    if branch != v.branch && !exists(mut db, req.session, branch)? { return agent.Reply { status: "missing" } }
+    if req.after > v.seq || (req.offset > 0 && req.after != 0 && req.after != v.seq) {
+        return agent.Reply { status: "conflict", seq: v.seq, message: "历史已更新，请重新读取。" }
+    }
+    if req.after == v.seq && req.offset == 0 && branch == v.branch {
+        return agent.Reply { status: "unchanged", seq: v.seq, run: v.run.clone() }
+    }
+    // A historical view must never include controls (especially approval
+    // seals), previews, or verified evidence from the current branch.
+    let visible = if branch == v.branch { v.clone() } else {
+        agent.Session {
+            id: v.id.clone(), title: v.title.clone(), folder: v.folder.clone(), root: v.root.clone()
+            branch: branch.clone(), seq: v.seq, archived: v.archived, model: v.model.clone()
+            updated: v.updated, readonly: true, detail: "正在查看其他分支。"
+        }
+    }
+    let reply = agent.Reply { status: "ok", seq: v.seq, run: visible.run.clone(), view: .Some(move visible) }
+    let names = db.query_params("SELECT name FROM branches WHERE sid=? ORDER BY rowid", [text(v.id)])?
+    for i in 0..names.len() { reply.branches.push(cell(names, i, 0)?) }
+    let rows = history(mut db, v.id, branch, req.offset)?
+    // Keep whole messages within the transport budget, even on a page of
+    // large tool outputs. Offset counts actual rows returned, not page slots.
+    let n = 0u64
+    let size = std.json.encode(reply).len()
+    while n < std.num.min(rows.len(), agent.PAGE) {
+        size += cell(rows, n, 0)?.len() + 1
+        if n > 0 && size > 7_000_000 { break }
+        n += 1
+    }
+    reply.more = rows.len() > n
+    for i in 0..n {
+        let message = decode<agent.Message>(cell(rows, n - 1 - i, 0)?)?
+        message.reasoning = ""
+        reply.messages.push(move message)
+    }
+    move reply
+}
+
+// Read backwards to the last user-confirmed summary. If the context budget
+// is reached, keep whole groups beginning at a user instruction. Never send
+// a partial answer or a suffix starting with a dangling tool result.
+priv fn context(mut db: bsqlite.Database, v: agent.Session)
+    -> Vec<agent.Message> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let reverse = Vec.new<agent.Message>()
+    let bytes = 0u64
+    let offset = 0u64
+    let done = false
+    let keep = 0u64
+    while !done {
+        let rows = history(mut db, v.id, v.branch, offset)?
+        let n = std.num.min(agent.PAGE, rows.len())
+        done = rows.len() <= agent.PAGE
+        offset += n
+        for i in 0..n {
+            let raw = cell(rows, i, 0)?
+            let m = decode<agent.Message>(raw)?
+            if m.role == "interrupted" { continue }
+            if m.role == "dispatch" || m.role == "proposal" { m.role = "assistant" }
+            if m.role == "guidance" { m.role = "user" }
+            if bytes + raw.len() > agentcore.CONTEXT_BYTES { done = true; break }
+            bytes += raw.len()
+            let summary = m.role == "summary"
+            if summary {
+                m.role = "user"
+                m.text = "Earlier conversation summary supplied by the user:\n${m.text}"
+                done = true
+            }
+            if m.role == "user" { keep = reverse.len() + 1 }
+            reverse.push(move m)
+            if summary { break }
+        }
+    }
+    let messages = Vec.new<agent.Message>()
+    for i in 0..keep { messages.push(reverse[keep - i - 1].clone()) }
+    move messages
+}

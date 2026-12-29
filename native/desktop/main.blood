@@ -5,6 +5,7 @@ priv struct Options {
     session: str = ""
     snap: str = ""
     dark: bool = false
+    check: bool = false
     width: u64 = 1120
     height: u64 = 760
 }
@@ -15,6 +16,7 @@ priv fn options(args: [str]) -> Option<Options> {
     while i < args.len() {
         let key = args[i]
         i += 1
+        if key == "--check" { opts.check = true; continue }
         if key == "--dark" { opts.dark = true; continue }
         if i == args.len() || args[i].is_empty() { return .None }
         match key {
@@ -53,7 +55,7 @@ priv fn save_book(file: str, mut s: State) needs { std.sys.Fs } {
     let encoded = std.json.encode(s.book)
     if encoded.len() > 16_777_216 { s.save_error = true; return }
     let bytes = std.bytes.of_str(encoded)
-    if s.book.pending.is_some() {
+    if s.book.pending.is_some() || s.book.outgoing.is_some() {
         std.sys.Fs.write_durable(file, bytes, .Ordered) catch { std.sys.IoError { .. } => { s.save_error = true; return } }
     } else {
         std.sys.Fs.write_atomic(file, bytes) catch { std.sys.IoError { .. } => { s.save_error = true; return } }
@@ -85,6 +87,12 @@ priv fn take_actions(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>)
         s.cut = false
         runner.invalidate_all()
     }
+    if s.conversation.plan is .Some(request) {
+        let command = request.clone()
+        s.conversation.plan = .None
+        submit_agent(mut s, move command, client.new_id(), client.new_id(), client.new_id())
+        runner.invalidate_all()
+    }
     if s.start {
         s.start = false
         let id = if s.book.session.is_empty() { client.new_id() } else { s.book.session.clone() }
@@ -104,15 +112,24 @@ priv fn take_actions(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>)
     }
 }
 
-priv struct Query { request: am.Request, revision: u64 }
-priv struct Response { query: Query, reply: am.Reply }
+priv enum Query {
+    Check { request: am.Request, revision: u64 }
+    Dialog { request: agent.Request, revision: u64 }
+}
+priv enum Response {
+    Check { request: am.Request, revision: u64, reply: am.Reply }
+    Dialog { request: agent.Request, revision: u64, reply: agent.Reply }
+}
 
 priv fn worker(queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>)
     needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
     loop {
         let q = queries.recv() catch { std.sync.ChannelClosed {} => return }
-        let reply = client.call(q.request)
-        if responses.send(Response { query: move q, reply: move reply }) is .Err(_) { return }
+        let result = match q {
+            .Check { request, revision } => Response.Check { request: request.clone(), revision, reply: client.call(request) }
+            .Dialog { request, revision } => Response.Dialog { request: request.clone(), revision, reply: client.ask(request) }
+        }
+        if responses.send(move result) is .Err(_) { return }
     }
 }
 
@@ -126,7 +143,9 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         shown = true
         take_actions(mut s, mut runner)
         if runner.window(ui.app.MAIN) is .Some(info) {
+            if info.w != s.conversation.viewport { rebuild_feed(mut s, info.w); runner.invalidate_all() }
             let _ = runner.with_window(ui.app.MAIN) { mut w =>
+                if s.conversation.search_focused { previous_cursor = ui.ImeCursor.inactive() }
                 if s.cancel_ime && w.set_ime_cursor(ui.ImeCursor.inactive()) {
                     s.cancel_ime = false
                     previous_cursor = ui.ImeCursor.inactive()
@@ -137,14 +156,24 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
         }
         let now = std.perf.now_ns()
         if move responses.try_recv() is .Ok(message) {
-            received(mut s, message.query.request, message.query.revision, move message.reply, now)
+            match move message {
+                .Check { request, revision, reply } => {
+                    s.busy = false
+                    if !s.book.chat { received(mut s, request, revision, move reply, now) }
+                }
+                .Dialog { request, revision, reply } => chat_received(mut s, request, revision, move reply, now)
+            }
             runner.invalidate_all()
         }
         let failed = s.save_error
         save_book(file, mut s)
         if s.save_error != failed { runner.invalidate_all() }
-        if next_request(s, now) is .Some(req) {
-            s.busy = queries.try_send(Query { request: req.clone(), revision: s.revision }) is .Ok(_)
+        if s.book.chat {
+            if chat_request(s, now) is .Some(req) {
+                s.busy = queries.try_send(.Dialog { request: req.clone(), revision: s.revision }) is .Ok(_)
+            }
+        } else if next_request(s, now) is .Some(req) {
+            s.busy = queries.try_send(.Check { request: req.clone(), revision: s.revision }) is .Ok(_)
         }
     }
     save_book(file, mut s)
@@ -170,12 +199,23 @@ priv fn live(mut s: State, file: str) -> u8
 /// Snapshot is read-only. It never restores or submits a pending command.
 priv fn snapshot(mut s: State, file: str) -> u8
     needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock } {
-    let list = am.Request { op: "list" }
-    received(mut s, list, 0, client.call(list), 0)
-    if !s.book.session.is_empty() {
-        let show = am.Request { op: "show", session: s.book.session.clone() }
-        let rev = s.revision
-        received(mut s, show, rev, client.call(show), 0)
+    let rev = s.revision
+    if s.book.chat {
+        let config = agent.Request { op: "config" }
+        chat_received(mut s, config, rev, client.ask(config), 0)
+        let list = agent.Request { op: "list" }
+        chat_received(mut s, list, rev, client.ask(list), 0)
+        if !s.book.session.is_empty() {
+            let show = agent.Request { op: "show", session: s.book.session.clone() }
+            chat_received(mut s, show, rev, client.ask(show), 0)
+        }
+    } else {
+        let list = am.Request { op: "list" }
+        received(mut s, list, rev, client.call(list), 0)
+        if !s.book.session.is_empty() {
+            let show = am.Request { op: "show", session: s.book.session.clone() }
+            received(mut s, show, rev, client.call(show), 0)
+        }
     }
     let w = ui.Window.open(s.width, s.height, "AmazMe", if s.book.dark { .Dark } else { .Light }, .Headless { scale: .Scale1x })
     if !w.is_open() { return 3 }
@@ -192,22 +232,33 @@ priv fn launch(opts: Options, file: str) -> u8
     let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
     let s = new_state(move book)
     s.width = opts.width.to_f32()
+    s.conversation.viewport = s.width
     s.height = opts.height.to_f32()
     if opts.dark { s.book.dark = true }
-    if !opts.session.is_empty() { navigate(mut s, opts.session, "") }
-    if !opts.folder.is_empty() { navigate(mut s, "", opts.folder) }
+    if !blocked(s) || !opts.snap.is_empty() {
+        if s.book.chat == opts.check { change_mode(mut s) }
+        if !opts.session.is_empty() && opts.session != s.book.session { navigate(mut s, opts.session, "") }
+        if !opts.folder.is_empty() { navigate(mut s, "", opts.folder) }
+    }
     if !opts.snap.is_empty() { return snapshot(mut s, opts.snap) }
     live(mut s, file)
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemFs, std.sys.Clock.Live,
+    provide { std.sys.Env.Snapshot, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemFs, std.sys.Clock.Live,
         std.sys.Unix.Live, std.sys.Net.Live, std.sys.Random.Live, std.tasks.PoolTasks, ui.WindowHost, ui.desktop.DesktopSys, ui.desktop.Host.Live } {
         let .Some(opts) = options(std.os.args().view_of()) else {
-            std.sys.Stdio.eprintln("用法：desktop [--folder 目录绝对路径 | --session 会话号] [--snap 文件] [--dark] [--width 宽] [--height 高]")
+            std.sys.Stdio.eprintln("用法：desktop [--check] [--folder 目录绝对路径 | --session 会话号] [--snap 文件] [--dark] [--width 宽] [--height 高]")
             return 2
         }
-        let .Some(root) = std.sys.Env.var_non_empty("AMAZME_NATIVE_HOME") else { std.sys.Stdio.eprintln("请从 AmazMe 启动工作台。"); return 2 }
+        let .Some(root) = client.profile() else { std.sys.Stdio.eprintln("请从 AmazMe 启动工作台。"); return 2 }
+        if opts.snap.is_empty() {
+            let started = boot.start()
+            if started.status != "ok" {
+                std.sys.Stdio.eprintln(started.message)
+                if started.status != "offline" { return 2 }
+            }
+        }
         let dir = std.path.join(root, "desktop")
         let file = std.path.join(dir, "drafts.json")
         if !opts.snap.is_empty() { return launch(opts, file) }

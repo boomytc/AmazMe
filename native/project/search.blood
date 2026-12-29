@@ -1,0 +1,134 @@
+namespace project
+
+priv struct Search {
+    op: str
+    pattern: str
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    scanned: u64 = 0
+    left: u64 = 16_777_216
+    found: u64 = 0
+    skipped: u64 = 0
+    limited: bool = false
+}
+
+priv fn wildcard(value: [u8], query: [u8]) -> bool {
+    let i = 0u64
+    let j = 0u64
+    let star = 0u64
+    let retry = 0u64
+    while i < value.len() {
+        if j < query.len() && query[j] == '*' {
+            j += 1
+            star = j
+            retry = i
+        } else if j < query.len() && (query[j] == '?' || query[j] == value[i]) {
+            j += 1
+            i += 1
+        } else if star != 0 {
+            retry += 1
+            i = retry
+            j = star
+        } else { return false }
+    }
+    while j < query.len() && query[j] == '*' { j += 1 }
+    j == query.len()
+}
+
+priv fn matches(path: str, name: str, pattern: str) -> bool {
+    if !pattern.contains("*") && !pattern.contains("?") { return path.contains(pattern) }
+    if pattern.starts_with("**/") && wildcard(path, pattern[3..pattern.len()]) { return true }
+    wildcard(name, pattern) || wildcard(path, pattern)
+}
+
+priv fn emit(mut s: Search, line: str) {
+    s.out.push_str(short(line, 2048))
+    s.out.push_byte(10)
+    s.found += 1
+    if s.out.len() >= MAX_TEXT || s.found >= 300 { s.limited = true }
+}
+
+priv fn scan_content(dir: std.os.DirFd, name: str, path: str, st: std.sys.Stat, mut s: Search)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    if st.len > MAX_FILE { s.skipped += 1; return }
+    if st.len > s.left { s.limited = true; return }
+    s.left -= st.len
+    let .Some(file) = load(dir, name)? else { return }
+    let n = 0u64
+    for line in file.content.lines() {
+        n += 1
+        if line.contains(s.pattern) { emit(mut s, "$path:$n: ${short(line, 600)}") }
+        if s.limited { break }
+    }
+}
+
+priv fn visit(dir: std.os.DirFd, name: str, path: str, depth: u64, mut s: Search)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let st = meta(dir, name)?
+    if st.kind is .Symlink || (!(st.kind is .Dir) && (!(st.kind is .File) || st.nlink != 1)) { s.skipped += 1; return }
+    if s.op == "list" || (s.op == "find" && matches(path, name, s.pattern)) {
+        let suffix = if st.kind is .Dir { "/" } else { "" }
+        emit(mut s, "$path$suffix")
+    }
+    if s.limited || s.op == "list" { return }
+    if st.kind is .Dir {
+        if name == "node_modules" || name == "target" || name == ".cache" || name == "dist" || name == "build" ||
+            depth >= 32 || st.mode & 0o444 == 0 || st.mode & 0o111 == 0 { s.skipped += 1; return }
+        let child = dir.open_dir_at_nofollow(name)?
+        defer std.os.DirFd.close_quiet(move child)
+        if stat(child)? != st { fail denied() }
+        traverse(child, path, depth + 1, mut s)?
+    } else if s.op == "grep" {
+        scan_content(dir, name, path, st, mut s)?
+    }
+}
+
+priv fn traverse(dir: std.os.DirFd, prefix: str, depth: u64, mut s: Search)
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let names = Vec.new<str>()
+    let cursor = std.os.DirCursor.new()
+    let buf = std.bytes.Bytes.new()
+    while cursor.next(dir, mut buf, 65_536)? is .Some(d) {
+        if s.scanned == 20_000 { s.limited = true; return }
+        s.scanned += 1
+        let name = std.text.from_utf8_slice(buf.view_range(d.name_off, d.name_off + d.name_len)) catch {
+            std.Malformed { .. } => { s.skipped += 1; continue }
+        }
+        if private_name(name) { s.skipped += 1; continue }
+        names.push(move name)
+    }
+    names.sort_by { a, b => std.bytes.cmp(a, b) }
+    for name in names {
+        let path = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+        if path.len() > 4096 { s.skipped += 1; continue }
+        visit(dir, name, path, depth, mut s) catch { std.os.Errno { .. } => s.skipped += 1 }
+        if s.limited { return }
+    }
+}
+
+priv fn search(w: agent.Work, c: agent.Call, args: Args) -> agent.Result needs { std.os.Libc } fails { std.os.Errno } {
+    if c.name != "list" && (args.pattern.is_empty() || args.pattern.len() > 256) { return problem("Provide a search pattern up to 256 bytes.") }
+    let path = if args.path.is_empty() { "." } else { args.path.clone() }
+    let dir = open_parent(w, path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let s = Search { op: c.name.clone(), pattern: args.pattern.clone() }
+    traverse(dir, if path == "." { "" } else { path.clone() }, 0, mut s)?
+    let body = s.out.to_str() catch { std.Malformed { .. } => fail denied() }
+    let notice = if s.limited { " Partial results; narrow your search." } else { "" }
+    agent.Result { text: "$body\n${s.found} matches, ${s.skipped} skipped.$notice" }
+}
+
+pub fn invoke(w: agent.Work) -> agent.Result needs { std.os.Libc, std.sys.Random } {
+    let .Some(c) = w.call else { return problem("Missing tool call.") }
+    let args = std.json.decode<Args>(c.arguments) catch { std.json.Bad { .. } => return problem("Invalid tool arguments.") }
+    let result = try {
+        match c.name {
+            "read" | "write" | "edit" => file_tool(w, c, args)?
+            "list" | "find" | "grep" => search(w, c, args)?
+            _ => return problem("Unknown project tool.")
+        }
+    }
+    match move result {
+        .Ok(out) => move out
+        .Err(e) => problem("无法访问指定文件或目录 (${e.name()})。只支持项目内无链接的 UTF-8 普通文件，最大 1 MiB。")
+    }
+}

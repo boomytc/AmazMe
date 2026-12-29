@@ -8,6 +8,7 @@ pub const MAX_NOTE_BYTES: u64 = 8192
 @derive(std.Json, Eq)
 pub struct Request {
     pub op: str
+    pub flow: Option<agent.Request> = .None
     pub id: str = ""
     pub session: str = ""
     pub folder: str = ""
@@ -57,6 +58,7 @@ pub struct Event {
 @derive(std.Json, Eq)
 pub struct Reply {
     pub status: str
+    pub flow: Option<agent.Reply> = .None
     pub message: str = ""
     pub seq: u64 = 0
     pub run: str = ""

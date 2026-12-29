@@ -2,8 +2,11 @@ Package {
     name: "desktop"
     version: "0.1.0"
     entry: "desktop.main"
-    caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Scheduler]
+    caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Scheduler, .Process]
     deps: [
+        Dep { name: "boot", caps: [.Env, .Fs, .Net, .Clock, .Random, .Process] }
+        Dep { name: "agent" }
+        Dep { name: "md", source: .Blood }
         Dep { name: "am" }
         Dep { name: "client", caps: [.Env, .Fs, .Net, .Clock, .Random] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }

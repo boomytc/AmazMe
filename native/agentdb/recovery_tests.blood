@@ -1,0 +1,146 @@
+namespace agentdb
+
+priv fn prepare_write(mut d: Store, id: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    start_session(mut d, id)?
+    let _ = send(mut d, id, "r", "write")?
+    let w = take(mut d, "model")?
+    let _ = complete(mut d, w, tool_request("write", "w1"), 5)?
+    let prep = take(mut d, "prepare")?
+    let _ = complete(mut d, prep, agent.Result { seal: "file-version-1", preview: "create report" }, 6)?
+}
+
+priv fn permission(sid: str, op: str) -> agent.Request {
+    agent.Request {
+        session: sid.clone(), op: op.clone(), id: op.clone(), expected: "r", call: "w1", seal: "file-version-1"
+    }
+}
+
+test "lost writer quarantines an overlapping workspace until explicit reconciliation" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/test.db")?
+            defer close(move d)
+            prepare_write(mut d, "A")?
+            let _ = request(mut d, permission("A", "approve"), 7)?
+            let _ = take(mut d, "tool")?
+        }
+        {
+            let d = open("/test.db", 20)?
+            defer close(move d)
+            assert show_one(mut d, "A")?.phase == "unknown"
+            assert claim(mut d, 21)?.is_none()
+            assert send(mut d, "A", "new", "more")?.status == "conflict"
+            prepare_write(mut d, "B")?
+            assert request(mut d, permission("B", "approve"), 22)?.status == "ok"
+            assert claim(mut d, 23)?.is_none()
+            start_session(mut d, "C")?
+            let _ = send(mut d, "C", "q", "ask")?
+            let w = take(mut d, "model")?
+            assert w.session == "C"
+            assert complete(mut d, w, answer("independent"), 24)?
+        }
+        let d = open("/test.db", 25)?
+        defer close(move d)
+        assert claim(mut d, 26)?.is_none()
+        let resolve = permission("A", "resolve")
+        assert request(mut d, resolve, 27)?.status == "invalid"
+        resolve.text = "Verified no process remains; file absent."
+        assert request(mut d, resolve, 28)?.status == "ok"
+        let tool = take(mut d, "tool")?
+        assert tool.session == "B"
+        let stop = agent.Request { op: "stop", session: "B", expected: "r", id: "halt" }
+        assert request(mut d, stop, 29)?.status == "ok"
+        assert !active(mut d, tool)?
+        assert !complete(mut d, tool, agent.Result { text: "late result" }, 30)?
+        assert show_one(mut d, "B")?.phase == "unknown"
+        assert claim(mut d, 31)?.is_none()
+    }
+}
+
+test "interrupted model keeps the partial but needs an explicit retry, late usage reconciles once" {
+    provide { std.sys.MemFs } {
+        let old = agent.Work {}
+        {
+            let d = open("/test.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let _ = send(mut d, "s", "r", "question")?
+            old = take(mut d, "model")?
+            assert partial(mut d, old, "partial", 5)?
+        }
+        let d = open("/test.db", 6)?
+        defer close(move d)
+        assert claim(mut d, 7)?.is_none()
+        let s = show_one(mut d, "s")?
+        assert s.phase == "interrupted" && !s.usage_known && s.reserved > 0
+        let q = agent.Request { session: "s", op: "show" }
+        let list = request(mut d, q, 7)?
+        assert list.messages[1].role == "interrupted" && list.messages[1].text == "partial"
+        let retry = agent.Request { op: "retry", session: "s", id: "r2", expected: "r" }
+        assert request(mut d, retry, 8)?.status == "ok"
+        let w = take(mut d, "model")?
+        assert w.messages.len() == 1 && w.messages[0].text == "question" && w.run == "r2"
+        assert !complete(mut d, old, answer("late"), 10)?
+        assert !complete(mut d, old, answer("duplicate bill"), 11)?
+        assert show_one(mut d, "s")?.used == 0 && active(mut d, w)?
+        assert complete(mut d, w, answer("replacement"), 12)?
+        let settled = show_one(mut d, "s")?
+        assert settled.used == 64 && settled.input == 110 && settled.output == 18 && settled.usage_known
+        assert request(mut d, q, 13)?.messages.len() == 3
+    }
+}
+
+test "read-only retry is bounded and never accepts another attempt's result" {
+    provide { std.sys.MemFs } {
+        let original = agent.Work {}
+        {
+            let d = open("/test.db")?
+            defer close(move d)
+            start_session(mut d, "s")?
+            let _ = send(mut d, "s", "r", "read")?
+            let model = take(mut d, "model")?
+            let _ = complete(mut d, model, tool_request("read", "a"), 4)?
+            original = take(mut d, "tool")?
+        }
+        let d = open("/test.db")?
+        defer close(move d)
+        let second = take(mut d, "tool")?
+        assert original.attempt != second.attempt && original.call == second.call
+        assert !complete(mut d, original, agent.Result { text: "stale" }, 6)?
+        assert active(mut d, second)?
+        assert interrupt(mut d, second, 7)?
+        assert !interrupt(mut d, second, 8)?
+        let third = take(mut d, "tool")?
+        assert interrupt(mut d, third, 9)?
+        assert claim(mut d, 10)?.is_none() && show_one(mut d, "s")?.phase == "failed"
+    }
+}
+
+test "stop returns pending inputs to the original session exactly once" {
+    provide { std.sys.MemFs } {
+        let d = open("/test.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r", "old")?
+        let w = take(mut d, "model")?
+        let a = agent.Request { op: "steer", session: "s", id: "a", expected: "r", text: "fix it" }
+        let b = agent.Request { op: "followup", session: "s", id: "b", expected: "r", text: "check it" }
+        let _ = request(mut d, b, 4)?
+        let _ = request(mut d, a, 5)?
+        let _ = request(mut d, a, 6)?
+        assert show_one(mut d, "s")?.queued == 2
+        let stop = agent.Request { op: "stop", session: "s", id: "stop", expected: "r" }
+        let stopped = request(mut d, stop, 7)?
+        let v = show_one(mut d, "s")?
+        assert v.drafts == ["fix it", "check it"] && v.queued == 0
+        let _ = send(mut d, "s", "new", "unrelated")?
+        assert request(mut d, stop, 8)? == stopped
+        let old = agent.Request { op: "stop", session: "s", id: "late", expected: "r" }
+        assert request(mut d, old, 8)?.status == "conflict"
+        let take_back = agent.Request { op: "take", session: "s", id: "draft", at: 0, text: "fix it" }
+        assert request(mut d, take_back, 8)?.status == "ok"
+        assert show_one(mut d, "s")?.drafts == ["check it"]
+        assert !complete(mut d, w, answer("old answer"), 9)?
+        assert take(mut d, "model")?.run == "new"
+    }
+}

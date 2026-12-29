@@ -1,0 +1,88 @@
+namespace project
+
+priv fn req(folder: str, root: str, op: str, args: Args) -> agent.Work {
+    agent.Work {
+        session: "s", run: "r", folder: folder.clone(), root: root.clone()
+        kind: if op == "write" || op == "edit" { "prepare" } else { "tool" }
+        call: .Some(agent.Call { id: "c", name: op.clone(), arguments: std.json.encode(args) })
+    }
+}
+
+priv fn confirm(w: agent.Work, r: agent.Result) -> agent.Work {
+    let next = w.clone()
+    next.kind = "tool"
+    if w.call is .Some(c) {
+        let approved = c.clone()
+        approved.seal = r.seal.clone()
+        approved.preview = r.preview.clone()
+        next.call = .Some(move approved)
+    }
+    next
+}
+
+test "a prepared file is untouched; the confirmed content binds once to its path and runtime" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc } {
+        std.test.with_temp_dir("file-edits") { dir =>
+            let data = "$dir/private"
+            let base = "$dir/project"
+            std.sys.Fs.make_dir_all(data)?
+            std.sys.Fs.make_dir_all(base)?
+            let root = authorize(base, data)
+            assert root != "invalid"
+            assert authorize(dir, data) == "invalid" && authorize(data, data) == "invalid"
+            let path = "$base/说明.md"
+            let w = req(base, root, "write", Args { path: "说明.md", content: .Some("一\n二\n") })
+            let preview = invoke(w)
+            assert !preview.failed && !preview.seal.is_empty() && preview.preview.contains("说明.md")
+            assert !std.sys.Fs.exists(path)?
+            let ok = confirm(w, preview)
+            assert !invoke(ok).failed
+            assert invoke(ok).failed
+            assert std.sys.Fs.read_text(path)? == "一\n二\n"
+            let e = req(base, root, "edit", Args { path: "说明.md", old_text: .Some("二"), new_text: .Some("三") })
+            let approval = confirm(e, invoke(e))
+            let other = approval.clone()
+            other.run = "second"
+            assert invoke(other).failed
+            other.run = "r"
+            other.readonly = true
+            assert invoke(other).failed
+            std.sys.write_text(path, "用户已改动\n二")?
+            assert invoke(approval).failed
+            assert std.sys.Fs.read_text(path)? == "用户已改动\n二"
+            assert !invoke(confirm(e, invoke(e))).failed
+            assert std.sys.Fs.read_text(path)? == "用户已改动\n三"
+        }?
+    }
+}
+
+test "file tools do not follow links, read private state or duplicate ambiguous edits" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live, std.os.Libc } {
+        std.test.with_temp_dir("file-tools") { dir =>
+            let base = "$dir/project"
+            std.sys.Fs.make_dir_all("$base/src")?
+            std.sys.Fs.make_dir_all("$dir/data")?
+            let root = authorize(base, "$dir/data")
+            std.sys.write_text("$base/.env", "secret")?
+            std.sys.write_text("$base/src/test.txt", "a\nabc\n")?
+            std.sys.write_text("$dir/outside", "secret")?
+            let f = directory(base)?
+            defer std.os.DirFd.close_quiet(move f)
+            std.os.symlinkat("$dir/outside", f, "alias")?
+            std.os.symlinkat("$dir", f, "jump")?
+            for path in [".env", "alias", "jump/outside", "../outside", "/etc/passwd"] {
+                assert invoke(req(base, root, "read", Args { path: path.clone() })).failed
+                assert invoke(req(base, root, "write", Args { path: path.clone(), content: .Some("no") })).failed
+            }
+            assert std.sys.Fs.read_text("$dir/outside")? == "secret"
+            let r = invoke(req(base, root, "read", Args { path: "src/test.txt", offset: 2 }))
+            assert !r.failed && r.text.contains("abc")
+            assert invoke(req(base, root, "find", Args { pattern: "**/*.txt" })).text.contains("src/test.txt")
+            assert invoke(req(base, root, "grep", Args { pattern: "ab" })).text.contains("src/test.txt:2")
+            assert !invoke(req(base, root, "list", Args {})).text.contains(".env")
+            assert replace_exact("aaa", "a", "Y", false).is_none()
+            assert replace_exact("aaa", "a", "Y", true) == .Some("YYY")
+            assert invoke(req(base, "changed", "list", Args {})).failed
+        }?
+    }
+}

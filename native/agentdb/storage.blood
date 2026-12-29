@@ -1,0 +1,129 @@
+namespace agentdb
+
+pub linear struct Store {
+    db: bsqlite.Database
+}
+
+priv fn text(value: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(value) }
+
+priv fn num(value: u64) -> bsqlite.OwnedVal { .Int(value.to_i64()) }
+
+priv fn cell(rows: bsqlite.RowSet, row: u64, col: u64) -> str fails { bsqlite.Error } {
+    let .Some(v) = rows.cell(row, col) else { fail .Corrupt }
+    let .Some(s) = v.as_str() else { fail .Corrupt }
+    s
+}
+
+priv fn integer(rows: bsqlite.RowSet, row: u64, col: u64) -> u64 fails { bsqlite.Error } {
+    let .Some(v) = rows.cell(row, col) else { fail .Corrupt }
+    let .Some(n) = v.as_i64() else { fail .Corrupt }
+    if n < 0 { fail .Corrupt }
+    n.to_u64()
+}
+
+priv fn decode<T: std.Json>(raw: str) -> T fails { bsqlite.Error } {
+    std.json.decode<T>(raw) catch { _ => fail .Corrupt }
+}
+
+priv fn init(mut db: bsqlite.Database) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let version = integer(db.query("PRAGMA user_version")?, 0, 0)?
+    if version > 1 { fail .Unsupported }
+    let _ = db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA fullfsync=ON")?
+    if cell(db.query("PRAGMA journal_mode")?, 0, 0)? != "wal" ||
+        integer(db.query("PRAGMA synchronous")?, 0, 0)? != 2 ||
+        integer(db.query("PRAGMA foreign_keys")?, 0, 0)? != 1 ||
+        integer(db.query("PRAGMA fullfsync")?, 0, 0)? != 1 { fail .Unsupported }
+    if version == 1 { return }
+    // Messages are immutable. Forks add only references to the visible prefix.
+    // The state document, audit position, command receipt, queue and attempt
+    // ledger advance in one transaction, never around an I/O call.
+    let _ = db.exec("""
+        BEGIN IMMEDIATE;
+        CREATE TABLE sessions(
+            sid TEXT PRIMARY KEY NOT NULL, seq INTEGER NOT NULL, updated INTEGER NOT NULL,
+            archived INTEGER NOT NULL, state TEXT NOT NULL
+        );
+        CREATE TABLE events(
+            sid TEXT NOT NULL REFERENCES sessions(sid), seq INTEGER NOT NULL, run TEXT NOT NULL,
+            kind TEXT NOT NULL, phase TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY(sid,seq)
+        );
+        CREATE TABLE commands(
+            sid TEXT NOT NULL REFERENCES sessions(sid), id TEXT NOT NULL, args TEXT NOT NULL,
+            answer TEXT NOT NULL, PRIMARY KEY(sid,id)
+        );
+        CREATE TABLE branches(
+            sid TEXT NOT NULL REFERENCES sessions(sid), name TEXT NOT NULL, parent TEXT NOT NULL,
+            cut INTEGER NOT NULL, PRIMARY KEY(sid,name)
+        );
+        CREATE TABLE messages(
+            sid TEXT NOT NULL REFERENCES sessions(sid), seq INTEGER NOT NULL, body TEXT NOT NULL,
+            PRIMARY KEY(sid,seq)
+        );
+        CREATE TABLE history(
+            sid TEXT NOT NULL, branch TEXT NOT NULL, seq INTEGER NOT NULL,
+            PRIMARY KEY(sid,branch,seq),
+            FOREIGN KEY(sid,branch) REFERENCES branches(sid,name),
+            FOREIGN KEY(sid,seq) REFERENCES messages(sid,seq)
+        );
+        CREATE TABLE ready(sid TEXT PRIMARY KEY NOT NULL REFERENCES sessions(sid));
+        CREATE TABLE attempts(
+            sid TEXT NOT NULL REFERENCES sessions(sid), attempt INTEGER NOT NULL, run TEXT NOT NULL,
+            branch TEXT NOT NULL, kind TEXT NOT NULL, writing INTEGER NOT NULL, resource TEXT NOT NULL,
+            folder TEXT NOT NULL, phase TEXT NOT NULL, reserved INTEGER NOT NULL, billed INTEGER NOT NULL DEFAULT 0,
+            input INTEGER NOT NULL DEFAULT 0, output INTEGER NOT NULL DEFAULT 0,
+            started INTEGER NOT NULL, ended INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(sid,attempt)
+        );
+        CREATE INDEX unfinished ON attempts(writing,phase);
+        PRAGMA user_version=1;
+        COMMIT;
+        """)?
+}
+
+pub fn open(path: str, now: u64 = 0) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move db)
+    init(mut db)?
+    recover(mut db, now)?
+    Store { db: move db }
+}
+
+pub fn close(move store: Store) needs { std.sys.Fs } {
+    let Store { db } = move store
+    bsqlite.Database.close(move db)
+}
+
+priv fn load(mut db: bsqlite.Database, sid: str) -> agentcore.State needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT seq,state FROM sessions WHERE sid=?", [text(sid)])?
+    if rows.is_empty() { return agentcore.State {} }
+    let state = decode<agentcore.State>(cell(rows, 0, 1)?)?
+    if state.view.id != sid || state.view.seq != integer(rows, 0, 0)? || state.view.seq == 0 ||
+        state.cursor > state.calls.len() || (state.next == "verify" && state.verify_index >= state.verify_files.len()) { fail .Corrupt }
+    move state
+}
+
+priv fn persist(mut db: bsqlite.Database, before: u64, state: agentcore.State, kind: str, out: Vec<agent.Message>)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let v = state.view
+    if v.seq <= before { fail .Corrupt }
+    if before == 0 {
+        let _ = db.exec_params("INSERT INTO sessions VALUES(?,?,?,?,?)",
+            [text(v.id),num(v.seq),num(v.updated),bsqlite.OwnedVal.bool(v.archived),text(std.json.encode(state))])?
+        let _ = db.exec_params("INSERT INTO branches VALUES(?,'main','',0)", [text(v.id)])?
+    } else {
+        let n = db.exec_params("UPDATE sessions SET seq=?,updated=?,archived=?,state=? WHERE sid=? AND seq=?",
+            [num(v.seq),num(v.updated),bsqlite.OwnedVal.bool(v.archived),text(std.json.encode(state)),text(v.id),num(before)])?
+        if n != 1 { fail .Corrupt }
+    }
+    for message in out {
+        let _ = db.exec_params("INSERT INTO messages VALUES(?,?,?)",
+            [text(v.id),num(message.seq),text(std.json.encode(message))])?
+        let _ = db.exec_params("INSERT INTO history VALUES(?,?,?)", [text(v.id),text(v.branch),num(message.seq)])?
+    }
+    let _ = db.exec_params("INSERT INTO events VALUES(?,?,?,?,?,?)",
+        [text(v.id),num(v.seq),text(v.run),text(kind),text(v.phase),num(v.updated)])?
+    if v.phase == "queued" {
+        let _ = db.exec_params("INSERT OR IGNORE INTO ready VALUES(?)", [text(v.id)])?
+    } else {
+        let _ = db.exec_params("DELETE FROM ready WHERE sid=?", [text(v.id)])?
+    }
+}

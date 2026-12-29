@@ -1,0 +1,391 @@
+namespace desktop
+
+priv fn chat_demo() -> State {
+    let s = new_state(Book { folder: "/demo", chat: true })
+    s.online = true
+    s.conversation.config_known = true
+    s.conversation.configured = true
+    s.conversation.due_config = 600
+    s
+}
+
+test "the previous check-only profile still decodes, and dual-mode drafts remain separate" {
+    let raw = "{\"session\":\"report\",\"folder\":\"/demo\",\"dark\":true,\"generation\":0,\"drafts\":[],\"pending\":null}"
+    let s = new_state(std.json.decode<Book>(raw)?)
+    act(mut s, .Typed { value: "检查草稿" })
+    act(mut s, .ChangeMode)
+    assert s.book.chat && s.book.session.is_empty() && s.note.doc.len() == 0
+    act(mut s, .Typed { value: "对话草稿" })
+    act(mut s, .ChangeMode)
+    assert !s.book.chat && s.book.session == "report" && s.note.doc.text() == "检查草稿"
+    act(mut s, .ChangeMode)
+    assert s.note.doc.text() == "对话草稿"
+}
+
+test "message command survives a lost reply without consuming a newer version of the draft" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "请分析代码" })
+    act(mut s, .Start)
+    let .Some(plan) = s.conversation.plan.clone() else { assert false; return }
+    s.conversation.plan = .None
+    submit_agent(mut s, move plan, "send", "session", "create")
+    assert chat_request(s, 0).is_none()
+    s.dirty = false
+    let .Some(create) = chat_request(s, 0) else { assert false; return }
+    assert create.op == "create" && create.id == "create" && create.folder == "/demo"
+    chat_received(mut s, create, 1, agent.Reply { status: "ok" }, 1)
+    let saved = std.json.encode(s.book)
+    let restored = new_state(std.json.decode<Book>(saved)?)
+    let .Some(send) = chat_request(restored, 0) else { assert false; return }
+    assert send.op == "send" && send.text == "请分析代码" && send.id == "send"
+    chat_received(mut restored, send, 0, agent.Reply { status: "offline" }, 1)
+    assert chat_request(restored, 30).is_none()
+    assert chat_request(restored, 5_000_000_000) == .Some(send.clone())
+    act(mut restored, .Typed { value: "并验证" })
+    chat_received(mut restored, send, 0, agent.Reply { status: "ok" }, 5_000_000_100)
+    assert restored.note.doc.text() == "请分析代码并验证"
+    assert draft_for(restored.book) == restored.note.doc.text()
+}
+
+test "Markdown headings, lists, code and raw HTML become native inert blocks" {
+    let parsed = document("# 变更\n\n- [x] **完成**\n\n\u{60}\u{60}\u{60}blood\nlet x = 1\n\u{60}\u{60}\u{60}\n\n<script>ignored()</script>")
+    assert parsed.parts.len() == 4
+    assert parsed.parts[0].heading && parsed.parts[0].body == "变更"
+    assert parsed.parts[1].body.starts_with("☑  完成")
+    assert parsed.parts[2].code && parsed.parts[2].language == "blood"
+    assert parsed.parts[2].body.starts_with("let x = 1")
+    assert parsed.parts[3].code
+}
+
+priv fn seeded_chat(move view: agent.Session) -> State {
+    let s = chat_demo()
+    s.book.session = view.id.clone()
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move view) })
+    s
+}
+
+test "an approval remains separate from focus and disappears as soon as its bound seal changes" {
+    let call = agent.Call { id: "id", name: "write", arguments: "{}", preview: "新增说明文档", seal: "v1" }
+    let c = agent.Session { id: "work", folder: "/demo", run: "run", seq: 3, phase: "approval", pending: .Some(call.clone()) }
+    let s = seeded_chat(c.clone())
+    let scene = ui.Scene.open<Msg>(1024, 640.0, 550.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let approve = body.child("decision").child("approve")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(approve).is_none()
+    act(mut s, decision(c, call, "approve"))
+    assert s.conversation.plan.is_none()
+    click(mut scene, mut s, body.child("status").child("review"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.panel == "review" && scene.rect_of(approve).is_some()
+    scene.input(mut s, .Focus { id: approve })
+    assert s.conversation.plan.is_none()
+    let changed = agent.Call { seal: "v2", ..call.clone() }
+    let next = agent.Session { seq: 4, pending: .Some(changed.clone()), ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(next.clone()) })
+    act(mut s, decision(c, call, "approve"))
+    assert s.conversation.panel.is_empty() && s.conversation.plan.is_none()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("status").child("review"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, approve)
+    assert s.conversation.plan is .Some(cmd) && cmd.call == "id" && cmd.seal == "v2" && cmd.expected == "run"
+    act(mut s, decision(next, changed, "deny"))
+    assert s.conversation.plan is .Some(cmd) && cmd.op == "approve"
+}
+
+test "virtual transcript follows only while at the bottom and returns to live Markdown on request" {
+    let s = chat_demo()
+    s.book.session = "s"
+    let text = ""
+    for i in 0..180 { text.push("第 $i 行 你好\n") }
+    let c = agent.Session { id: "s", folder: "/demo", run: "r", seq: 5, phase: "generating", preview: text.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(c.clone()) })
+    let scene = ui.Scene.open<Msg>(1024, 640.0, 580.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let list = body.child("dialogue")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let rect = box(scene, list)
+    assert aligned(rect.h, transcript_height(s, 580.0))
+    assert scene.rect_of(list.child("row:1")).is_none()
+    let last = list.child("row:${s.conversation.feed.rows.len() - 1}")
+    assert scene.rect_of(last).is_some()
+    scene.input(mut s, .Wheel { x: rect.x + 80.0, y: rect.y + 50.0, dy: -280.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !s.conversation.tail
+    let old = s.conversation.scroll
+    let updated = agent.Session { seq: 6, preview: "$text\n**已补充**", ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move updated) })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert !s.conversation.tail && aligned(old, s.conversation.scroll)
+    click(mut scene, mut s, body.child("status").child("latest"))
+    assert s.conversation.tail
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(list.child("row:${s.conversation.feed.rows.len() - 1}")).is_some()
+}
+
+test "branches keep original drafts, readonly children can stop but cannot request another run" {
+    let c = agent.Session { id: "s", folder: "/demo", phase: "done", branch: "main", seq: 1 }
+    let s = seeded_chat(c.clone())
+    act(mut s, .Typed { value: "主分支草稿" })
+    let next = agent.Session { seq: 2, branch: "fix", ..c.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move next) })
+    assert s.note.doc.len() == 0
+    act(mut s, .Typed { value: "修复分支草稿" })
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(agent.Session { seq: 3, ..c.clone() }) })
+    assert s.note.doc.text() == "主分支草稿"
+    act(mut s, chat(.Intent { name: "child" }))
+    act(mut s, .Typed { value: "复核关键改动" })
+    act(mut s, .Start)
+    assert s.conversation.plan is .Some(req) && req.op == "delegate" && req.text == "复核关键改动"
+    let child = agent.Session { id: "readonly", folder: "/demo", phase: "generating", run: "x", parent: "s", readonly: true }
+    let sub = seeded_chat(child.clone())
+    act(mut sub, chat(.Queue { run: "x", steer: true }))
+    act(mut sub, command(child, "retry"))
+    assert sub.conversation.plan.is_none()
+    act(mut sub, command(child, "stop"))
+    assert sub.conversation.plan is .Some(req) && req.op == "stop"
+}
+
+test "IME editing is provisional in a configured chat and Return sends the final text" {
+    let s = chat_demo()
+    let scene = ui.Scene.open<Msg>(512, 640.0, 570.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let note = ui.key("root").child("body").child("composer").child("note")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, note)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Preedit { text: "ni hao", cursor_end: 6 })
+    scene.input(mut s, .Key { key: .Enter })
+    assert s.conversation.plan.is_none() && draft_for(s.book).is_empty()
+    scene.input(mut s, .Commit { text: "你好", composed: true })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { shift: true } })
+    scene.input(mut s, .Commit { text: "看一下这个项目" })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    assert s.conversation.plan is .Some(req) && req.op == "send" && req.text == "你好\n看一下这个项目"
+}
+
+test "typing in the very same event batch as click or Cmd Return cannot be cleared by its receipt" {
+    for use_button in [true, false] {
+        let s = seeded_chat(agent.Session { id: "s", folder: "/demo" })
+        let scene = ui.Scene.open<Msg>(1024, 824.0, 580.0)
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let box = ui.key("root").child("body").child("composer")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, box.child("note"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        scene.input(mut s, .Commit { text: "第一份" })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        if use_button { click(mut scene, mut s, box.child("commands").child("start")) }
+        else { scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }) }
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let .Some(req) = s.conversation.plan.clone() else { assert false; return }
+        assert req.text == "第一份"
+        scene.input(mut s, .Commit { text: "后续" })
+        assert s.note.doc.text() == "第一份后续"
+        s.conversation.plan = .None
+        submit_agent(mut s, move req, "request", "", "")
+        s.dirty = false
+        let .Some(command) = chat_request(s, 1) else { assert false; return }
+        chat_received(mut s, command, 0, agent.Reply { status: "ok" }, 1)
+        assert s.note.doc.text() == "第一份后续" && draft_for(s.book) == s.note.doc.text()
+    }
+}
+
+test "session search follows agent page boundaries, ignores stale matches and preserves the draft" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "暂存" })
+    let scene = ui.Scene.open<Msg>(1024, 1040.0, 700.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd: true } })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let field = ui.key("root").child("nav").child("search").child("query")
+    click(mut scene, mut s, field)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Commit { text: "导出CSV", composed: true })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.query == "导出CSV" && s.note.doc.text() == "暂存"
+    let .Some(list) = chat_request(s, 1) else { assert false; return }
+    let rev = s.revision
+    chat_received(mut s, list, rev, agent.Reply { status: "ok", sessions: [agent.Session { id: "1", title: "无关" }], more: true }, 1)
+    let .Some(second) = chat_request(s, 2) else { assert false; return }
+    assert second.offset == agent.PAGE
+    chat_received(mut s, second, rev, agent.Reply { status: "ok", sessions: [agent.Session { id: "2", title: "导出csv" }] }, 2)
+    assert s.conversation.sessions.len() == 1 && s.conversation.sessions[0].id == "2"
+    act(mut s, chat(.Find { value: "别的项目" }))
+    chat_received(mut s, list, rev, agent.Reply { status: "ok", sessions: [agent.Session { id: "x", title: "别的项目" }] }, 3)
+    assert s.conversation.sessions.is_empty()
+}
+
+test "a megabyte tool receipt only lays out a UTF-8 page and copies the complete result on demand" {
+    let s = chat_demo()
+    s.book.session = "s"
+    let payload = ""
+    for _ in 0..50000 { payload.push("原始回执\t项目报告 🔎\n") }
+    let view = agent.Session { id: "s", folder: "/demo", phase: "done", seq: 8 }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move view),
+        messages: [agent.Message { seq: 7, role: "tool", call_id: "id", text: payload.clone() }] })
+    assert payload.len() > 1000000 && s.conversation.feed.rows.len() == 2
+    let scene = ui.Scene.open<Msg>(1024, 640.0, 580.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body").child("dialogue")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("row:0"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.expanded == "result:7" && s.conversation.feed.rows.len() < 300
+    click(mut scene, mut s, body.child("row:1").child("next"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.tool_page == 1 && s.conversation.feed.rows.len() < 300
+    click(mut scene, mut s, body.child("row:1").child("copy"))
+    assert s.copy == payload
+    let joined = ""
+    for i in 0..pages(payload) { joined.push(page_text(payload, i)) }
+    assert joined == payload
+}
+
+test "code copy uses the complete unwrapped block, history pages guard against shifting watermarks" {
+    let s = chat_demo()
+    s.book.session = "s"
+    let body = "let filename = \"中文文件名\"\nlet value = 42\n"
+    let md = "\u{60}\u{60}\u{60}blood\n${body}\u{60}\u{60}\u{60}"
+    let c = agent.Session { id: "s", folder: "/demo", seq: 36, phase: "done" }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move c),
+        messages: [agent.Message { seq: 35, role: "assistant", text: md.clone() }], more: true })
+    let scene = ui.Scene.open<Msg>(1024, 640.0, 580.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root").child("body")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, root.child("dialogue").child("row:1").child("copy"))
+    assert s.copy == body
+    click(mut scene, mut s, root.child("status").child("older"))
+    let .Some(old) = chat_request(s, 1) else { assert false; return }
+    assert old.offset == 1 && old.after == 36
+    let rev = s.revision
+    chat_received(mut s, old, rev, agent.Reply { status: "conflict", seq: 37 }, 1)
+    let .Some(latest) = chat_request(s, 2) else { assert false; return }
+    assert latest.offset == 0 && latest.after == 0
+}
+
+test "stopped queue item is locally durable with the matching take command" {
+    let s = seeded_chat(agent.Session { id: "s", folder: "/demo", phase: "stopped", drafts: ["未发消息"] })
+    act(mut s, .Typed { value: "自己的草稿" })
+    act(mut s, chat(.Recover { session: "s", index: 0, value: "未发消息" }))
+    let .Some(plan) = s.conversation.plan.clone() else { assert false; return }
+    s.conversation.plan = .None
+    submit_agent(mut s, move plan, "take", "", "")
+    assert chat_request(s, 1).is_none()
+    let stored = std.json.encode(s.book)
+    let restored = new_state(std.json.decode<Book>(stored)?)
+    let .Some(next) = chat_request(restored, 1) else { assert false; return }
+    assert next.op == "take" && next.text == "未发消息" && next.at == 0
+    assert restored.note.doc.text() == "自己的草稿\n未发消息"
+}
+
+test "a long change request at minimum size scrolls separately and never treats Enter as approval" {
+    let change = ""
+    for i in 0..260 { change.push("+ 新增路径-$i.blood\n") }
+    let p = agent.Call { id: "w", name: "edit", arguments: "{}", preview: change.clone(), seal: "locked" }
+    let c = agent.Session { id: "s", folder: "/demo", phase: "approval", run: "r", pending: .Some(p.clone()) }
+    let s = seeded_chat(c.clone())
+    act(mut s, inspect_call(c, p))
+    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let preview = body.child("review:w:locked:0")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Enter })
+    scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
+    assert s.conversation.plan.is_none()
+    let decision = box(scene, body.child("decision").child("approve"))
+    let frame = box(scene, preview)
+    assert frame.h >= 60.0 && frame.y + frame.h <= decision.y && decision.x + decision.w <= 600.0
+    scene.input(mut s, .Wheel { x: frame.x + 30.0, y: frame.y + 34.0, dy: 90.0 })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.scroll_of(preview) > 0.0
+    click(mut scene, mut s, body.child("preview-pages").child("after"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.preview_page == 1 && s.conversation.plan.is_none()
+    assert scene.rect_of(body.child("review:w:locked:1")).is_some()
+    click(mut scene, mut s, body.child("decision").child("deny"))
+    assert s.conversation.plan is .Some(req) && req.op == "deny" && req.expected == c.run
+}
+
+test "create a goal before a paid run, and use Cmd N to keep the original conversation draft" {
+    let s = chat_demo()
+    act(mut s, .Typed { value: "实现筛选并通过测试" })
+    act(mut s, chat(.UseGoal))
+    let .Some(plan) = s.conversation.plan.clone() else { assert false; return }
+    assert plan.op == "goal"
+    s.conversation.plan = .None
+    submit_agent(mut s, move plan, "goal", "s", "create")
+    s.dirty = false
+    let .Some(create) = chat_request(s, 0) else { assert false; return }
+    assert create.op == "create" && create.title == "实现筛选并通过测试"
+    chat_received(mut s, create, 1, agent.Reply { status: "ok" }, 1)
+    s.dirty = false
+    let .Some(goal) = chat_request(s, 1) else { assert false; return }
+    assert goal.op == "goal" && goal.text == create.title
+    chat_received(mut s, goal, 1, agent.Reply { status: "ok" }, 2)
+    let c = agent.Session { id: "s", folder: "/demo", goal: goal.text.clone() }
+    install_chat(mut s, agent.Reply { status: "ok", view: .Some(move c) })
+    assert s.book.outgoing.is_none() && !running(s) && s.note.doc.len() == 0
+    act(mut s, .Typed { value: "未发的下一条消息" })
+    let scene = ui.Scene.open<Msg>(1024, 1080.0, 600.0)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Char { ch: 'n' }, mods: ui.Mods { cmd: true } })
+    assert s.book.session.is_empty() && s.note.doc.len() == 0
+    navigate(mut s, "s", "/demo")
+    assert s.note.doc.text() == "未发的下一条消息"
+}
+
+test "the edit decoration cannot hide a mismatched authoritative preview" {
+    let args = EditDescription { path: "src/main.blood", old_text: "foo\n移除", new_text: "bar\n加入" }
+    let preview = "替换一处  src/main.blood\n\n− foo\n移除\n\n+ bar\n加入"
+    let p = agent.Call { name: "edit", arguments: std.json.encode(args), preview: preview.clone() }
+    assert verified_edit(p) is .Some(edit) && edit.path == "src/main.blood" && edit.new_text == args.new_text
+    p.preview.push("\n还要执行其他动作")
+    assert verified_edit(p).is_none()
+    p.preview = move preview
+    p.name = "bash"
+    assert verified_edit(p).is_none()
+}
+
+test "up and down walk visual draft rows and preserve whole graphemes across a soft wrap" {
+    let s = chat_demo()
+    s.conversation.viewport = 824.0
+    let input = ""
+    for _ in 0..23 { input.push("编程👩‍💻工作台") }
+    act(mut s, .Typed { value: input.clone() })
+    let width = draft_width(s.conversation.viewport)
+    let rows = note_lines(input, width)
+    assert rows.len() > 3
+    let sel = s.note.selected
+    act(mut s, .Edit { key: .Up, mods: ui.Mods {} })
+    let previous = s.note.selected.caret
+    assert previous > 0 && previous < sel.caret
+    assert line_for(rows.view_of(), previous) == rows.len() - 2
+    assert ui.doc.boundary(input, previous, .Before) == previous
+    act(mut s, .Edit { key: .Down, mods: ui.Mods {} })
+    assert line_for(rows.view_of(), s.note.selected.caret) == rows.len() - 1
+    act(mut s, .Edit { key: .Up, mods: ui.Mods { cmd: true } })
+    assert s.note.selected.caret == 0
+    act(mut s, .Edit { key: .Down, mods: ui.Mods { cmd: true, shift: true } })
+    assert s.note.selected.anchor == 0 && s.note.selected.caret == s.note.doc.len()
+}

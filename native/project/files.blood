@@ -1,0 +1,173 @@
+namespace project
+
+priv const MAX_FILE: u64 = 1_048_576
+priv const MAX_TEXT: u64 = 24_576
+
+@derive(std.Json)
+priv struct Args {
+    path: str = ""
+    offset: u64 = 0
+    limit: u64 = 0
+    pattern: str = ""
+    content: Option<str> = .None
+    old_text: Option<str> = .None
+    new_text: Option<str> = .None
+    all: bool = false
+}
+
+priv struct Snapshot {
+    content: str
+    version: str
+    mode: u16
+    identity: str
+}
+
+priv fn problem(message: str) -> agent.Result {
+    agent.Result { failed: true, detail: message.clone() }
+}
+
+priv fn short(s: str, n: u64) -> str {
+    if s.len() <= n { return s.clone() }
+    let end = std.text.floor_char_boundary(s, n)
+    "${s[0..end]}…"
+}
+
+priv fn digest(s: str) -> str {
+    let h = std.crypto.Sha256.new()
+    h.update(s)
+    std.enc.hex_32(h.finish())
+}
+
+priv fn identity(st: std.sys.Stat) -> str { "${st.dev}:${st.inode}" }
+
+priv fn stat(dir: std.os.DirFd) -> std.sys.Stat needs { std.os.Libc } fails { std.os.Errno } {
+    std.sys.stat_meta(dir.borrow().fstat()?)
+}
+
+priv fn meta(dir: std.os.DirFd, name: str) -> std.sys.Stat needs { std.os.Libc } fails { std.os.Errno } {
+    std.sys.stat_meta(dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+}
+
+priv fn denied() -> std.os.Errno { std.os.Errno { code: std.os.EACCES } }
+
+pub fn physical(path: str) -> str {
+    if std.os.target() is .MacOs && (path == "/tmp" || path == "/var" || path.starts_with("/tmp/") || path.starts_with("/var/")) {
+        return "/private$path"
+    }
+    path.clone()
+}
+
+priv fn directory(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if !path.starts_with("/") || path.len() > 4096 || path.contains("\0") { fail denied() }
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    for name in physical(path).split("/") {
+        if name.is_empty() || name == "." { continue }
+        if name == ".." { fail denied() }
+        let next = dir.open_dir_at_nofollow(name)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+    }
+    move dir
+}
+
+priv fn within(path: str, base: str) -> bool {
+    path == base || path.starts_with("$base/")
+}
+
+// Reject either direction of overlap with private state. Check the ancestry
+// by directory identity too, including case-insensitive filesystem aliases.
+priv fn covers(path: str, root: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    defer std.os.DirFd.close_quiet(move dir)
+    for name in physical(path).split("/") {
+        if name.is_empty() || name == "." { continue }
+        if name == ".." { fail denied() }
+        let next = dir.open_dir_at_nofollow(name)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+        if identity(stat(dir)?) == root { return true }
+    }
+    false
+}
+
+pub fn authorize(folder: str, home: str) -> str needs { std.os.Libc } {
+    let path = physical(folder)
+    let state = physical(home)
+    if path == "/" || state == "/" || within(path, state) || within(state, path) { return "invalid" }
+    let id = try {
+        let dir = directory(path)?
+        defer std.os.DirFd.close_quiet(move dir)
+        let info = stat(dir)?
+        let data = directory(state)?
+        defer std.os.DirFd.close_quiet(move data)
+        if info.file_id().is_none() || info.mode & 0o444 == 0 || info.mode & 0o111 == 0 ||
+            identity(info) == identity(std.sys.stat_meta(std.os.lstat("/")?)) ||
+            covers(state, identity(info))? || covers(path, identity(stat(data)?))? { return "invalid" }
+        identity(info)
+    }
+    match move id { .Ok(v) => move v, .Err(_) => "invalid" }
+}
+
+priv fn private_name(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    match n {
+        ".git" | ".ssh" | ".gnupg" | ".aws" | ".amazme" | ".dsh" | ".codex" |
+        ".credentials.yaml" | ".netrc" | ".npmrc" | ".pypirc" | "id_rsa" | "id_ed25519" |
+        "auth.json" | "credentials.json" | ".env" | ".blood" => true
+        _ => n.starts_with(".env.") || n.ends_with(".pem") || n.ends_with(".key") ||
+            n.ends_with(".p12") || n.ends_with(".pfx")
+    }
+}
+
+priv fn valid(path: str) -> bool {
+    if path.is_empty() || path.len() > 4096 || path.starts_with("/") || path.contains("\0") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == ".." || private_name(part) { return false }
+    }
+    true
+}
+
+priv fn open_parent(w: agent.Work, path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    if !valid(path) { fail denied() }
+    let dir = directory(w.folder)?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    if identity(stat(dir)?) != w.root { fail denied() }
+    for part in path.split("/") {
+        if part == "." { continue }
+        let next = dir.open_dir_at_nofollow(part)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+        let info = stat(dir)?
+        if info.mode & 0o111 == 0 || info.mode & 0o444 == 0 { fail denied() }
+    }
+    move dir
+}
+
+priv fn load(dir: std.os.DirFd, leaf: str) -> Option<Snapshot> needs { std.os.Libc } fails { std.os.Errno } {
+    let st = meta(dir, leaf) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return .None
+        e => fail e
+    }
+    if !(st.kind is .File) || st.nlink != 1 || st.len > MAX_FILE || st.mode & 0o444 == 0 { fail denied() }
+    let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK
+    let file = dir.open_at_bytes(leaf, flags, 0)?
+    defer std.os.close_quiet(move file)
+    if std.sys.stat_meta(file.fstat()?) != st { fail denied() }
+    let data = std.bytes.Bytes.new()
+    while data.len() <= st.len {
+        if data.read_from_fd_upto(file, st.len - data.len() + 1)? == 0 { break }
+    }
+    if data.len() != st.len || std.sys.stat_meta(file.fstat()?) != st || meta(dir, leaf)? != st { fail denied() }
+    let text = data.to_str() catch { std.Malformed { .. } => fail denied() }
+    if text.contains("\0") { fail denied() }
+    .Some(Snapshot { version: digest(text), content: move text, mode: st.mode, identity: identity(st) })
+}
+
+pub fn instructions(w: agent.Work) -> str needs { std.os.Libc } {
+    let root = open_parent(w, ".") catch { std.os.Errno { .. } => return "" }
+    defer std.os.DirFd.close_quiet(move root)
+    let data = load(root, "AGENTS.md") catch { std.os.Errno { .. } => return "" }
+    if data is .Some(file) { return short(file.content, 8192) }
+    ""
+}

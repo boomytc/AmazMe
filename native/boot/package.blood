@@ -1,0 +1,9 @@
+Package {
+    name: "boot"
+    version: "0.1.0"
+    caps: [.Env, .Fs, .Net, .Clock, .Random, .Process]
+    deps: [
+        Dep { name: "am" }
+        Dep { name: "client", caps: [.Env, .Fs, .Net, .Clock, .Random] }
+    ]
+}

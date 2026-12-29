@@ -1,0 +1,176 @@
+namespace desktop
+
+priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
+    if s.busy || now < s.backoff { return .None }
+    if s.book.outgoing is .Some(p) {
+        if s.dirty || s.save_error { return .None }
+        return .Some(p.request.clone())
+    }
+    if s.conversation.due_config <= now { return .Some(agent.Request { op: "config" }) }
+    if !s.book.session.is_empty() && s.due_view <= now {
+        let after = if s.conversation.view is .Some(c) && (!s.conversation.stale || s.offset > 0) { c.seq } else { 0 }
+        return .Some(agent.Request { op: "show", session: s.book.session.clone(), after, offset: s.offset })
+    }
+    if s.due_list <= now {
+        return .Some(agent.Request { op: "list", expected: if s.conversation.archive { "archived" } else { "" }, offset: s.session_offset })
+    }
+    .None
+}
+
+priv fn problem(reply: agent.Reply) -> str {
+    if !reply.message.is_empty() { return reply.message.clone() }
+    match reply.status {
+        "missing" => "会话已不存在，请选择其他会话。"
+        "conflict" => "当前任务已经变化，请核对后再试。"
+        "invalid" => "请求参数无效，请核对输入。"
+        "denied" => "操作未获得授权。"
+        "version" => "协议版本不匹配，请重新启动本机服务。"
+        _ => "服务暂时不可用。"
+    }
+}
+
+priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
+    let .Some(p) = s.book.outgoing.clone() else { return }
+    if req != p.request { return }
+    s.book.outgoing = .None
+    s.dirty = true
+    s.due_list = 0
+    s.due_view = 0
+    if reply.status != "ok" {
+        if req.op == "create" {
+            for d in mut s.book.drafts { if d.key == p.key { d.key = p.previous.clone() } }
+            if s.book.session == req.session {
+                s.book.session = ""
+            }
+        }
+        s.notice = problem(reply)
+        return
+    }
+    if p.then_send is .Some(next) {
+        s.book.outgoing = .Some(Outgoing { request: next.clone(), generation: p.generation, key: p.key.clone() })
+        return
+    }
+    if !p.key.is_empty() {
+        s.book.drafts.retain(|d: Draft| -> bool { d.key != p.key || d.generation > p.generation })
+        if p.key == draft_key(s.book) && draft_for(s.book).is_empty() && !composing(s.note) {
+            let focus = s.note.focused
+            s.note = editor("")
+            s.note.focused = focus
+            set_intent(mut s, "send", 0)
+        }
+    }
+    if req.session != s.book.session { return }
+    s.conversation.panel = ""
+    s.conversation.reviewing = ""
+    s.conversation.stale = true
+    s.conversation.tail = true
+    s.offset = 0
+    s.revision += 1
+    if req.op == "archive" || req.op == "restore" {
+        let folder = s.book.folder.clone()
+        navigate(mut s, "", folder)
+    }
+}
+
+priv fn sync_conversation_row(mut s: State) {
+    let .Some(c) = s.conversation.view else { return }
+    for row in mut s.conversation.sessions {
+        if row.id != c.id { continue }
+        if row.seq > c.seq { s.due_view = 0 }
+        row = c.clone()
+        return
+    }
+}
+
+priv fn install_chat(mut s: State, move reply: agent.Reply) {
+    let .Some(current) = reply.view else { return }
+    if current.id != s.book.session { return }
+    if s.conversation.view is .Some(previous) && previous.seq > current.seq { return }
+    if current.branch != s.book.branch {
+        if composing(s.note) { s.cancel_ime = true }
+        s.book.branch = current.branch.clone()
+        s.note = editor(draft_for(s.book))
+        s.focus_on_open = true
+        s.conversation.tail = true
+        s.conversation.expanded = ""
+        s.dirty = true
+    }
+    if current.folder != s.book.folder { s.book.folder = current.folder.clone(); s.dirty = true }
+    if !(current.pending is .Some(call) && current_review(s, current, call)) {
+        s.conversation.reviewing = ""
+        if s.conversation.panel == "review" { s.conversation.panel = "" }
+    }
+    if s.offset > 0 && reply.messages.is_empty() {
+        s.offset = 0
+        s.conversation.stale = true
+        s.due_view = 0
+        return
+    }
+    let previous = s.conversation.documents
+    let docs: Vec<Document> = []
+    for i in 0..reply.messages.len() {
+        let m = reply.messages[i]
+        if m.role != "assistant" || m.text.is_empty() { docs.push(Document {}) }
+        else if i < previous.len() && previous[i].source == m.text { docs.push(previous[i].clone()) }
+        else { docs.push(document(m.text)) }
+    }
+    if current.preview != s.conversation.preview.source { s.conversation.preview = document(current.preview) }
+    s.conversation.documents = move docs
+    s.conversation.messages = move reply.messages
+    s.conversation.branches = move reply.branches
+    s.more = reply.more
+    s.conversation.view = move reply.view
+    let width = s.conversation.viewport
+    rebuild_feed(mut s, width)
+    s.conversation.stale = false
+    sync_conversation_row(mut s)
+}
+
+priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move reply: agent.Reply, now: u64) {
+    s.busy = false
+    if !s.book.chat { return }
+    if reply.status == "offline" || reply.status == "version" || reply.status == "error" {
+        s.online = false
+        s.connection = problem(reply)
+        s.backoff = now + 2_500_000_000
+        return
+    }
+    s.online = true
+    s.connection = ""
+    s.backoff = 0
+    if !req.id.is_empty() { acknowledge_chat(mut s, req, reply); return }
+    if req.op == "config" {
+        s.conversation.config_known = true
+        s.conversation.configured = reply.configured
+        s.conversation.config_text = reply.message.clone()
+        s.conversation.due_config = now + (if reply.configured { 60_000_000_000 } else { 5_000_000_000 })
+        return
+    }
+    if revision != s.revision { return }
+    if req.op == "list" {
+        if req.offset != s.session_offset || (req.expected == "archived") != s.conversation.archive { return }
+        s.due_list = now + 2_500_000_000
+        if reply.status == "ok" {
+            if !s.conversation.query.is_empty() { filtered_sessions(mut s, reply) }
+            else {
+                s.conversation.sessions = move reply.sessions
+                s.session_more = reply.more
+            }
+            sync_conversation_row(mut s)
+        } else { s.notice = problem(reply) }
+        return
+    }
+    if req.session != s.book.session || req.offset != s.offset { return }
+    s.due_view = now + 2_000_000_000
+    if reply.status == "ok" { install_chat(mut s, move reply) }
+    else if reply.status == "conflict" && req.offset > 0 {
+        s.offset = 0
+        s.conversation.tail = true
+        s.conversation.stale = true
+        s.due_view = 0
+        s.notice = "历史已经更新，已返回最新消息。"
+        return
+    }
+    else if reply.status != "unchanged" { s.notice = problem(reply) }
+    if running(s) { s.due_view = now + 140_000_000 }
+}

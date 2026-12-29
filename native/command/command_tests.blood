@@ -1,0 +1,190 @@
+namespace command
+
+priv fn work(folder: str, name: str, args: str, seal: str = "") -> agent.Work needs { std.sys.Fs } fails { std.sys.IoError } {
+    agent.Work {
+        folder: folder.clone(), root: identity(std.sys.Fs.lstat(folder)?),
+        session: "session", run: "run", branch: "branch",
+        kind: if name == "bash" && seal.is_empty() { "prepare" } else { "tool" },
+        call: .Some(agent.Call { id: "id", name: name.clone(), arguments: args.clone(), seal: seal.clone() })
+    }
+}
+
+priv fn approved(folder: str, script: str, limit: u64 = 5) -> agent.Work
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc, Cwd } fails { std.sys.IoError }
+{
+    let args = "{\"command\":${std.json.encode(script)},\"timeout\":$limit}"
+    let prep = work(folder, "bash", args)?
+    let answer = run_call(prep)
+    assert !answer.failed && answer.seal.len() == 64 && answer.preview.contains(script)
+    let request = work(folder, "bash", args, answer.seal)?
+    let .Some(call) = request.call else { return request.clone() }
+    let confirmed = call.clone()
+    confirmed.preview = answer.preview.clone()
+    request.call = .Some(move confirmed)
+    move request
+}
+
+test "only well-formed exact tool arguments are accepted" {
+    assert parse(agent.Call { name: "git_status", arguments: "{}" })?.is_some()
+    let bad: Vec<agent.Call> = [
+        agent.Call { name: "bash", arguments: "{\"command\":\"ok\",\"command\":\"other\"}" },
+        agent.Call { name: "bash", arguments: "{\"command\":\"ok\",\"timeout\":121}" },
+        agent.Call { name: "bash", arguments: "{\"command\":\"ok\",\"timeout\":0}" },
+        agent.Call { name: "bash", arguments: "{\"command\":\"ok\\u0000hidden\"}" },
+        agent.Call { name: "bash", arguments: "{\"command\":\"ok\\u202ehidden\"}" },
+        agent.Call { name: "git_status", arguments: "{\"args\":\"--evil\"}" },
+        agent.Call { name: "git_status", arguments: "{}{}" },
+        agent.Call { name: "git_diff", arguments: "{\"path\":\"x/../y\"}" },
+        agent.Call { name: "git_diff", arguments: "{\"path\":\"/out\"}" },
+        agent.Call { name: "other", arguments: "{}" }
+    ]
+    for c in bad {
+        let spec = parse(c) catch { std.json.Bad { .. } => .None }
+        assert spec.is_none()
+    }
+}
+
+test "approval is inert, bound to the exact request and root, and invalid in a read-only run" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, Cwd } {
+        std.test.with_temp_dir("command-seal") { base =>
+            let dir = "$base/work"
+            std.sys.Fs.make_dir_all(dir)?
+            let w = approved(dir, "echo yes > marker")?
+            assert !std.sys.Fs.exists("$dir/marker")?
+            let altered = w.clone()
+            altered.run = "other"
+            assert run_call(altered).failed
+            altered = w.clone()
+            altered.session = "other"
+            assert run_call(altered).failed
+            altered = w.clone()
+            altered.readonly = true
+            assert run_call(altered).failed
+            altered = w.clone()
+            altered.review = true
+            assert run_call(altered).failed
+            altered = w.clone()
+            let .Some(original) = w.call else { assert false; return }
+            let c = original.clone()
+            c.id = "other"
+            altered.call = .Some(c.clone())
+            assert run_call(altered).failed
+            c = original.clone()
+            c.arguments.push(" ")
+            altered.call = .Some(c.clone())
+            assert run_call(altered).failed
+            c = original.clone()
+            c.seal = ""
+            altered.call = .Some(c.clone())
+            assert run_call(altered).failed
+            c = original.clone()
+            c.preview = "echo harmless"
+            altered.call = .Some(c.clone())
+            assert run_call(altered).failed
+            assert !std.sys.Fs.exists("$dir/marker")?
+            std.sys.Fs.rename(dir, "$base/old")?
+            std.sys.Fs.make_dir_all(dir)?
+            assert run_call(w).failed
+            assert !std.sys.Fs.exists("$dir/marker")? && !std.sys.Fs.exists("$base/old/marker")?
+        }?
+    }
+}
+
+test "sandbox limits writes to the grant, denies outside reads and filters private files" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, Cwd } {
+        std.test.with_temp_dir("command-isolation") { base =>
+            let dir = "$base/项目 with spaces"
+            std.sys.Fs.make_dir_all("$dir/.git")?
+            std.sys.write_text("$base/outside", "PRIVATE_OUTSIDE")?
+            std.sys.write_text("$dir/.env", "PRIVATE_LOCAL")?
+            std.os.symlink("../outside", "$dir/link")?
+            let start = std.sys.Fs.resolve(".")?
+            let success = run_call(approved(dir, "printf hello > file && cat file")?)
+            assert !success.failed && success.text == "hello"
+            assert std.sys.Fs.read_text("$dir/file")? == "hello"
+            assert std.sys.Fs.resolve(".")? == start
+            for script in ["cat link", "cat ../outside", "cat .env", "echo bad > link", "echo bad > ../outside",
+                "echo bad > .git/config", "ln ../outside hardlink", "cat < /dev/null && exit 5"] {
+                let r = run_call(approved(dir, script)?)
+                assert r.failed && !r.detail.contains("PRIVATE_")
+            }
+            assert std.sys.Fs.read_text("$base/outside")? == "PRIVATE_OUTSIDE"
+            assert !std.sys.Fs.exists("$dir/hardlink")? && !std.sys.Fs.exists("$dir/.git/config")?
+            std.os.link("$base/outside", "$dir/oldlink")?
+            let hard = run_call(approved(dir, "echo bad > oldlink")?)
+            assert hard.failed && std.sys.Fs.read_text("$base/outside")? == "PRIVATE_OUTSIDE"
+        }?
+    }
+}
+
+test "sandbox time and merged output limits are hard failures" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, Cwd } {
+        std.test.with_temp_dir("command-limits") { dir =>
+            let slow = run_call(approved(dir, "exec /bin/sleep 5", 1)?)
+            assert slow.failed && slow.detail.contains("超时")
+            let noisy = run_call(approved(dir, "exec /usr/bin/yes >&2")?)
+            assert noisy.failed && noisy.detail.contains("64 KiB")
+            let binary = run_call(approved(dir, "printf '\\000'")?)
+            assert binary.failed
+            let closed = run_call(approved(dir, "exec >&- 2>&-; exec /bin/sleep 5", 1)?)
+            assert closed.failed && closed.detail.contains("超时")
+        }?
+    }
+}
+
+priv fn run_call(w: agent.Work) -> agent.Result
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc, Cwd }
+{
+    invoke(w, Cwd.parent())
+}
+
+test "read tools operate on this checkout only and repository filters cannot execute" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.os.Libc, Cwd } {
+        std.test.with_temp_dir("command-git") { base =>
+            let dir = "$base/repo 名"
+            std.sys.Fs.make_dir_all("$dir/sub")?
+            std.sys.write_text("$dir/file", "old\n")?
+            std.sys.write_text("$dir/other", "before\n")?
+            std.sys.write_text("$dir/.env", "PRIVATE_FIXTURE\n")?
+            let fixture = std.sys.command(GIT)
+            fixture.cwd = dir.clone()
+            fixture.env = .Some(["HOME=/var/empty", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1"])
+            fixture.args = ["init", "-q", "-b", "main"]
+            let _ = std.sys.Process.run(fixture)?
+            fixture.args = ["add", "file", "other", ".env"]
+            let _ = std.sys.Process.run(fixture)?
+            std.sys.Fs.remove("$dir/.env")?
+            std.sys.write_text("$dir/file", "new\n")?
+            std.sys.write_text("$dir/other", "after\n")?
+            let state = work(dir, "git_status", "{}")?
+            state.readonly = true
+            let status = run_call(state)
+            assert !status.failed && status.text.contains("AM file") && status.text.contains("AM other")
+            assert run_call(work("$dir/sub", "git_status", "{}")?).failed
+            let diff = work(dir, "git_diff", "{\"path\":\"file\"}")?
+            let result = run_call(diff)
+            assert !result.failed && result.text.contains("-old") && result.text.contains("+new")
+            assert !result.text.contains("+after") && !result.text.contains("other")
+            let all = run_call(work(dir, "git_diff", "{}")?)
+            assert !all.failed && all.text.contains("+new") && !all.text.contains("PRIVATE_FIXTURE")
+            let literal = run_call(work(dir, "git_diff", "{\"path\":\":(glob)*\"}")?)
+            assert !literal.text.contains("+new")
+            let config = """
+                [core]
+                    fsmonitor = /bin/false
+                [filter "trap"]
+                    clean = /bin/true
+                    required = true
+                [diff "danger"]
+                    command = /bin/true
+                    textconv = /bin/true
+                """
+            std.sys.write_text("$dir/.git/config", config)?
+            std.sys.write_text("$dir/.gitattributes", "file diff=danger\n")?
+            assert run_call(diff).text.contains("+new")
+            std.sys.write_text("$dir/.gitattributes", "file filter=trap\n")?
+            assert run_call(diff).failed
+            assert invoke(state, Cwd.parent()+1).failed
+        }?
+    }
+}

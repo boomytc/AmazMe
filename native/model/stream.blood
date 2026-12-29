@@ -1,0 +1,229 @@
+namespace model
+
+// Only a complete response can release tool calls. Text and reasoning deltas
+// are previews. Never echo an HTTP body, provider error or malformed frame.
+@derive(std.Json, Eq)
+priv struct Call {
+    id: str = ""
+    name: str = ""
+    arguments: str = ""
+}
+
+@derive(std.Json)
+priv struct Preview { kind: str, text: str }
+
+@derive(std.Json)
+priv struct ResultFrame {
+    kind: str = "done"
+    code: str = ""
+    status: u64 = 0
+    finish: str = ""
+    text: str = ""
+    reasoning: str = ""
+    calls: Vec<Call> = []
+    usage: bool = false
+    prompt: u64 = 0
+    completion: u64 = 0
+    cached: u64 = 0
+}
+
+@derive(Copy)
+priv enum Failure {
+    Input, Protocol, Limit, Provider, ToolCalls, Truncated, Length, Filtered, Aborted, Overloaded,
+    Http, Transport, Timeout, Tls, Detached
+}
+
+priv fn error_code(failure: Failure, status: u64) -> str {
+    match failure {
+        .Input => "input"
+        .Protocol => "protocol"
+        .Limit => "limit"
+        .Provider => "provider"
+        .ToolCalls => "tool_calls"
+        .Truncated => "truncated"
+        .Length => "length"
+        .Filtered => "content_filter"
+        .Aborted => "aborted"
+        .Overloaded => "insufficient_system_resource"
+        .Transport => "transport"
+        .Timeout => "timeout"
+        .Tls => "tls"
+        .Detached => "detached"
+        .Http => match status {
+            401 | 403 => "auth"
+            402 => "payment"
+            429 => "rate_limit"
+            _ => "http"
+        }
+    }
+}
+
+priv fn failure_frame(frame: ResultFrame, cause: Failure) -> ResultFrame {
+    ResultFrame {
+        kind: "error", status: frame.status, code: error_code(cause, frame.status),
+        usage: frame.usage, prompt: frame.prompt, completion: frame.completion, cached: frame.cached
+    }
+}
+
+// Match the durable consumer's per-field and aggregate argument budgets.
+priv const MAX_FIELD: u64 = 131_072
+priv const MAX_EVENT: u64 = 1_048_576
+priv const MAX_STREAM: u64 = 32 * 1024 * 1024
+priv const MAX_CALLS: u64 = 32
+
+priv struct Stream {
+    frame: ResultFrame = ResultFrame {}
+    wire_bytes: u64 = 0
+    arguments: u64 = 0
+    first: bool = true
+    after_cr: bool = false
+    line: std.bytes.Bytes = std.bytes.Bytes.new()
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+    done: bool = false
+}
+
+priv fn document(bytes: [u8]) -> std.json.Cursor from { bytes } fails { std.json.Bad, Failure } {
+    let cursor = std.json.Cursor.new(bytes)
+    if !(cursor.kind()? is .Object) { fail .Protocol }
+    cursor.skip_value()?
+    if !cursor.at_end() { fail .Protocol }
+    std.json.Cursor.new(bytes)
+}
+
+priv fn preview(mut s: Stream, value: str, reasoning: bool)
+    needs { std.sys.Stdio } fails { Failure, std.sys.IoError }
+{
+    let used = if reasoning { s.frame.reasoning.len() } else { s.frame.text.len() }
+    if value.len() > MAX_FIELD - used { fail .Limit }
+    if reasoning { s.frame.reasoning.push(value) } else { s.frame.text.push(value) }
+    let at = 0u64
+    while at < value.len() {
+        let end = value.floor_char_boundary(std.num.min(at + 4096, value.len()))
+        let delta = Preview { kind: if reasoning { "reasoning" } else { "text" }, text: value[at..end].clone() }
+        std.sys.Stdio.write_out("${std.json.encode(delta)}\n")?
+        at = end
+    }
+}
+
+priv fn part(mut s: Stream, fragment: std.json.Cursor) fails { std.json.Bad, Failure } {
+    let index = fragment.field("index")?.as_u64()?
+    if index >= MAX_CALLS { fail .Limit }
+    if fragment.opt_str("type")? is .Some(kind) && kind != "function" { fail .ToolCalls }
+    if s.frame.calls.len() <= index {
+        s.frame.calls.reserve(index + 1 - s.frame.calls.len())
+        while s.frame.calls.len() <= index { s.frame.calls.push(Call {}) }
+    }
+    if fragment.opt_str("id")? is .Some(id) && !id.is_empty() {
+        if !s.frame.calls[index].id.is_empty() && s.frame.calls[index].id != id { fail .ToolCalls }
+        if id.len() > 256 { fail .Limit }
+        s.frame.calls[index].id = id.clone()
+    }
+    let fn_data = fragment.field("function")?
+    if fn_data.opt_str("name")? is .Some(name) {
+        if s.frame.calls[index].name.len() + name.len() > 128 { fail .Limit }
+        s.frame.calls[index].name.push(name)
+    }
+    if fn_data.opt_str("arguments")? is .Some(args) {
+        if args.len() > MAX_FIELD - s.arguments { fail .Limit }
+        s.arguments += args.len()
+        s.frame.calls[index].arguments.push(args)
+    }
+}
+
+priv fn account(mut frame: ResultFrame, usage: std.json.Cursor) fails { std.json.Bad, Failure } {
+    let .Some(input) = usage.opt_u64("prompt_tokens")? else { return }
+    let .Some(output) = usage.opt_u64("completion_tokens")? else { return }
+    let cached = if usage.opt_u64("prompt_cache_hit_tokens")? is .Some(n) { n }
+        else if usage.opt_field("prompt_tokens_details")? is .Some(detail) { detail.opt_u64("cached_tokens")? ?? 0 }
+        else { 0u64 }
+    if cached > input || input > 1_000_000_000 || output > 1_000_000_000 { fail .Protocol }
+    if frame.usage && (frame.prompt != input || frame.completion != output || frame.cached != cached) { fail .Protocol }
+    frame.usage = true
+    frame.prompt = input
+    frame.completion = output
+    frame.cached = cached
+}
+
+priv fn finish(frame: ResultFrame) fails { Failure } {
+    match frame.finish {
+        "stop" => if !frame.calls.is_empty() || frame.text.trim().is_empty() { fail .Protocol }
+        "tool_calls" => {
+            if frame.calls.is_empty() { fail .ToolCalls }
+            let ids = Set.new<str>()
+            for call in frame.calls {
+                if call.id.is_empty() || call.name.is_empty() || !ids.insert(call.id.clone()) { fail .ToolCalls }
+                let args = document(call.arguments) catch { _ => fail .ToolCalls }
+                validate_object(args) catch { _ => fail .ToolCalls }
+            }
+        }
+        "length" => fail .Length
+        "content_filter" => fail .Filtered
+        "insufficient_system_resource" => fail .Overloaded
+        "aborted" => fail .Aborted
+        "" => fail .Truncated
+        _ => fail .Protocol
+    }
+}
+
+priv fn accept(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio }
+    fails { std.json.Bad, std.sys.IoError, Failure }
+{
+    if std.bytes.cmp(bytes, "[DONE]") is .Equal {
+        finish(s.frame)?
+        s.done = true
+        return
+    }
+    let chunk = document(bytes)?
+    if chunk.opt_field("error")?.is_some() { fail .Provider }
+    if chunk.opt_field("usage")? is .Some(usage) { account(mut s.frame, usage)? }
+    let choices = chunk.field("choices")?
+    let .Some(choice) = choices.next_elem()? else { return }
+    if choices.next_elem()?.is_some() || (choice.opt_u64("index")? ?? 0) != 0 || !s.frame.finish.is_empty() {
+        fail .Protocol
+    }
+    if choice.opt_field("delta")? is .Some(delta) {
+        if delta.opt_field("server_tool_calls")?.is_some() { fail .Protocol }
+        if delta.opt_str("reasoning_content")? is .Some(content) { preview(mut s, content, true)? }
+        if delta.opt_str("content")? is .Some(content) { preview(mut s, content, false)? }
+        if delta.opt_field("tool_calls")? is .Some(calls) {
+            let parts = calls
+            while parts.next_elem()? is .Some(fragment) { part(mut s, fragment)? }
+        }
+    }
+    if choice.opt_str("finish_reason")? is .Some(reason) { s.frame.finish = reason.clone() }
+}
+
+// Chat Completions uses SSE data events. Keep bytes intact across network
+// reads, including partial UTF-8, CRLF and the optional initial BOM.
+priv fn line_end(mut s: Stream) needs { std.sys.Stdio } fails { std.sys.IoError, Failure } {
+    let line = s.line.view_of()
+    let start = if s.first && line.len >= 3 && line[0] == 239 && line[1] == 187 && line[2] == 191 { 3u64 } else { 0u64 }
+    s.first = false
+    if line.len == start {
+        if !s.data.is_empty() {
+            let event = std.mem.take(mut s.data)
+            accept(mut s, event.view_of()) catch { std.json.Bad { .. } => fail .Protocol, _ => ? }
+        }
+    } else if line.len >= start + 5 && std.bytes.cmp(line[start..start+5], "data:") is .Equal {
+        let from = if line.len > start + 5 && line[start+5] == 32 { start + 6 } else { start + 5 }
+        if !s.data.is_empty() { s.data.push_byte('\n') }
+        if s.data.len() + line.len - from > MAX_EVENT { fail .Limit }
+        s.data.push_bytes(line[from..line.len])
+    }
+    s.line.clear()
+}
+
+priv fn feed(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError, Failure } {
+    if bytes.len > MAX_STREAM - s.wire_bytes { fail .Limit }
+    s.wire_bytes += bytes.len
+    for byte in bytes {
+        if s.done { return }
+        if s.after_cr && byte == '\n' { s.after_cr = false; continue }
+        s.after_cr = byte == '\r'
+        if byte == '\n' || s.after_cr { line_end(mut s)? }
+        else {
+            if s.line.len() == MAX_EVENT { fail .Limit }
+            s.line.push_byte(byte)
+        }
+    }
+}

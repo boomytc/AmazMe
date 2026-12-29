@@ -1,0 +1,187 @@
+namespace desktop
+
+priv fn chat(move cmd: ChatCmd) -> Msg { .Chat { cmd: move cmd } }
+
+priv fn command(c: agent.Session, op: str) -> Msg {
+    chat(.Command { request: agent.Request { op: op.clone(), session: c.id.clone(),
+        expected: if op == "stop" || op == "retry" { c.run.clone() } else { "" } } })
+}
+
+priv fn chat_phase(c: agent.Session) -> str {
+    if c.archived { return "已归档" }
+    match c.phase {
+        "idle" => "新会话"
+        "queued" => "排队中"
+        "generating" => "正在回复"
+        "preparing" => "准备工具"
+        "approval" => "等待确认"
+        "executing" => "执行工具"
+        "waiting" => "等待子任务"
+        "done" => if c.verified { "目标已复核" } else { "已完成" }
+        "stopped" => "已停止"
+        "failed" => "执行失败"
+        "interrupted" => "运行中断"
+        "unknown" => "待核实"
+        "limited" => "已达上限"
+        _ => "状态未知"
+    }
+}
+
+priv fn chat_ink(c: agent.Session, t: bloodlineui.Theme) -> u32 {
+    match c.phase {
+        "approval" | "unknown" | "limited" | "interrupted" => t.warning
+        "failed" => t.danger
+        "done" => t.success
+        _ => if agent.active(c) { t.accent } else { t.muted }
+    }
+}
+
+priv fn chat_title(c: agent.Session) -> str {
+    if c.title.is_empty() { project(c.folder) }
+    else { short(c.title, std.num.min(140u64, line_end(c.title, 0))) }
+}
+
+priv fn chat_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.scroll("chats-${s.session_offset}-${s.conversation.archive}", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+        if s.session_more && !s.conversation.query.is_empty() { body_text(mut v, "limit", "显示前 128 条，请缩小搜索范围。", t) }
+        if s.conversation.sessions.is_empty() && !s.conversation.query.is_empty() {
+            body_text(mut v, "miss", if s.due_list == 0 { "搜索中…" } else { "未找到匹配会话" }, t)
+        } else if s.conversation.sessions.is_empty() {
+            v.col("empty", ui.Box { pad: ui.Insets.xy(11.0, 8.0) }) { mut v =>
+                let hint = if !s.online { "等待连接本地服务" } else if s.conversation.archive { "没有归档会话" } else { "发送消息后，会话会保留在这里。" }
+                bloodlineui.text(mut v, "hint", hint, t, bloodlineui.Text { muted: true, fill: true, size: 13.0 })
+            }
+        }
+        for c in s.conversation.sessions {
+            let title = if c.parent.is_empty() { chat_title(c) } else { "↳  ${chat_title(c)}" }
+            let subtitle = "${chat_phase(c)}  ·  ${project(c.folder)}"
+            session_row(s, mut v, t, SidebarRow { id: c.id.clone(), folder: c.folder.clone(), title: move title, subtitle: move subtitle, ink: chat_ink(c, t) })
+        }
+    }
+}
+
+priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.col("project", ui.Box { gap: 5.0 }) { mut v =>
+        let title = if s.conversation.view is .Some(c) { chat_title(c) }
+            else if s.book.folder.is_empty() { "智能对话" } else { project(s.book.folder) }
+        let path = if s.conversation.view is .Some(c) && c.readonly {
+                if c.review { "独立复核  ·  只读" } else { "子任务  ·  只读" }
+            } else if s.book.folder.is_empty() { "选择本地项目开始" }
+            else if s.conversation.view is .Some(c) { "${c.branch}  ·  ${c.folder}" } else { s.book.folder.clone() }
+        line(mut v, "title", title, t.text, 20.0, true)
+        v.describe_heading()
+        line(mut v, "path", path, t.muted, 13.0, false)
+    }
+    if s.conversation.view.is_some() {
+        bloodlineui.action(mut v, "details", "会话管理", t,
+            bloodlineui.Action { kind: .Ghost, selected: s.conversation.panel == "details" }, chat(.Panel { name: "details" }))
+    } else {
+        bloodlineui.action(mut v, "change", "更换目录", t, bloodlineui.Action { kind: .Ghost, disabled: blocked(s) }, Msg.Pick)
+    }
+    bloodlineui.action(mut v, "switch", "本地检查", t, bloodlineui.Action { disabled: blocked(s) }, Msg.ChangeMode)
+}
+
+priv fn prompt_hint(b: Book) -> str {
+    match b.intent {
+        "rename" => "输入新的会话名称"
+        "fork" => "新分支名可用英文字母、数字、下划线和短横线"
+        "goal" => "输入目标与验收条件"
+        "compact" => "输入已核对的上下文摘要"
+        "resolve" => "记录你实际核实的结果，不会自动重复执行"
+        "child" => "说明子任务和交付要求"
+        _ => "描述任务，或询问项目中的代码…"
+    }
+}
+
+priv fn submit_label(intent: str) -> str {
+    match intent {
+        "rename" => "重命名"
+        "fork" => "创建分支"
+        "goal" => "设定目标"
+        "compact" => "确认摘要"
+        "resolve" => "记录核实结果"
+        "child" => "创建子任务"
+        _ => "发送  ↑"
+    }
+}
+
+priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.conversation.view is .Some(c) && c.readonly {
+        line(mut v, "readonly", if c.review { "独立复核 · 只读" } else { "子任务 · 只读" }, t.muted, 14.0, false)
+        if !c.parent.is_empty() {
+            bloodlineui.action(mut v, "parent", "返回父会话", t, bloodlineui.Action {}, Msg.Visit { session: c.parent.clone(), folder: c.folder.clone() })
+        }
+        if agent.active(c) { bloodlineui.action(mut v, "start", "停止", t, bloodlineui.Action { disabled: blocked(s) || !s.online }, command(c, "stop")) }
+        return
+    }
+    let ordinary = s.book.intent == "send"
+    let active = running(s)
+    let pending = blocked(s)
+    if !ordinary {
+        bloodlineui.action(mut v, "cancel-intent", "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
+            chat(.Intent { name: "send" }))
+    } else {
+        bloodlineui.action(mut v, "model", agent.MODEL, t,
+            bloodlineui.Action { kind: .Ghost, selected: s.conversation.panel == "settings" }, chat(.Panel { name: "settings" }))
+    }
+    let in_ime = composing(s.note)
+    let hint = if pending { "等待服务确认" } else if in_ime { "正在输入" } else if !ordinary { prompt_hint(s.book) }
+        else if !s.conversation.configured { "请运行 ./start.sh auth" }
+        else if active { "" } else { "Shift + 回车换行" }
+    line(mut v, "help", hint, t.muted, 13.0, false)
+    if in_ime {
+        bloodlineui.action(mut v, "cancel", "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
+    } else if !active && ordinary && s.note.doc.len() > 0 && !(s.conversation.view is .Some(c) && (c.archived || c.phase == "unknown" || !c.goal.is_empty())) {
+        bloodlineui.action(mut v, "use-goal", "设为目标", t, bloodlineui.Action { kind: .Ghost, disabled: !writable(s) }, chat(.UseGoal))
+    } else if active && s.conversation.view is .Some(c) && s.note.doc.len() > 0 && ordinary {
+        bloodlineui.action(mut v, "steer", "插话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
+            chat(.Queue { run: c.run.clone(), steer: true }))
+        bloodlineui.action(mut v, "queue", "排队", t, bloodlineui.Action { disabled: pending },
+            chat(.Queue { run: c.run.clone(), steer: false }))
+    }
+    if s.conversation.view is .Some(c) && c.archived {
+        bloodlineui.action(mut v, "restore", "恢复会话", t, bloodlineui.Action { disabled: pending || !s.online }, command(c, "restore"))
+    } else {
+        let action = if active && s.conversation.view is .Some(c) { command(c, "stop") } else { Msg.Start }
+        let disabled = if active { pending || in_ime || !s.online } else { !can_post(s) }
+        bloodlineui.action_pair(mut v, "start", [submit_label(s.book.intent), "停止"], active, t,
+            bloodlineui.Action { kind: if active { .Secondary } else { .Primary }, disabled }, move action)
+    }
+}
+
+priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let selected = !s.book.folder.is_empty()
+    let loading = !s.book.session.is_empty()
+    let setup = s.conversation.config_known && !s.conversation.configured
+    let title = if loading { "正在恢复对话" } else if selected { "今天想做什么？" } else { "从一个项目开始" }
+    let hint = if loading { "连接后会恢复已提交的消息和任务。" }
+        else if !selected { "选择一个本地目录，和 AmazMe 一起阅读、修改和验证代码。" }
+        else if setup { "在项目目录运行 ./start.sh auth 配置 deepseek-flash。" }
+        else { "可以从解释一段代码、定位错误或实现一个功能开始。" }
+    v.col("welcome", ui.Box { h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
+        bloodlineui.text(mut v, "title", title, t, bloodlineui.Text { size: 23.0, strong: true })
+        v.describe_heading()
+        bloodlineui.text(mut v, "hint", hint, t, bloodlineui.Text { muted: true })
+        if !loading {
+            if !selected {
+                bloodlineui.action(mut v, "choose", "选择项目…", t, bloodlineui.Action { kind: .Primary }, Msg.Pick)
+                bloodlineui.text(mut v, "shortcut", "⌘ O", t, bloodlineui.Text { muted: true, size: 13.0 })
+                if setup { bloodlineui.text(mut v, "setup", "尚未配置模型，请在 AmazMe 目录运行 ./start.sh auth", t, bloodlineui.Text { muted: true, size: 13.0 }) }
+            } else if setup {
+                bloodlineui.action(mut v, "settings", "配置模型", t, bloodlineui.Action { kind: .Primary }, chat(.Panel { name: "settings" }))
+            }
+        }
+    }
+}
+
+priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.conversation.panel == "settings" { settings(s, mut v, t); return }
+    if s.conversation.view is .Some(c) {
+        if s.conversation.panel == "details" { details(s, mut v, t, c); return }
+        if s.conversation.panel == "review" && c.pending is .Some(p) && current_review(s, c, p) {
+            review(s, mut v, t, c, p)
+            return
+        }
+        dialogue(s, mut v, t, c)
+    } else { greeting(s, mut v, t) }
+}

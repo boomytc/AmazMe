@@ -1,0 +1,139 @@
+namespace model
+
+// One request on a private pipe. Do not accept a URL, headers or credentials
+// in process arguments. A worker never retries a possibly billable request.
+priv const ENDPOINT: str = "https://api.deepseek.com/chat/completions"
+priv const MODEL: str = "deepseek-flash"
+priv const MAX_BODY: u64 = 4 * 1024 * 1024
+priv const MAX_INPUT: u64 = MAX_BODY * 2
+priv const CONNECT_MS: i32 = 12_000
+priv const TOTAL_MS: i32 = 240_000
+priv const IDLE_S: i32 = 60
+
+priv extern service Transport {
+    fn parent() -> i32 = "getppid"
+    fn open(url: [u8], auth: [u8], body: [u8], connect_ms: i32, total_ms: i32, idle_s: i32) -> u64 = "am_https_open"
+    fn next(handle: u64, mut data: [u8], mut status: i32) -> i32 = "am_https_next"
+    fn close(handle: u64) = "am_https_close"
+}
+
+priv fn check_owner(owner: i32) needs { Transport } fails { Failure } {
+    if Transport.parent() != owner { fail .Detached }
+}
+
+priv fn validate_object(doc: std.json.Cursor) fails { std.json.Bad, Failure } {
+    // Cursor.field takes the first occurrence. Never authorize one model or
+    // streaming policy and forward a second value for the same key.
+    let fields = doc
+    let seen = Set.new<str>()
+    while fields.next_field()? is .Some(field) {
+        if seen.len() >= 64 || field.key_raw.len > 128 || !seen.insert(field.key_str()?) { fail .Input }
+    }
+}
+
+priv fn validate_body(body: str) fails { std.json.Bad, Failure } {
+    if body.is_empty() || body.len() > MAX_BODY { fail .Input }
+    let doc = document(body)?
+    validate_object(doc)?
+    if doc.field("model")?.as_str()? != MODEL || !doc.field("stream")?.as_bool()? { fail .Input }
+    let options = doc.field("stream_options")?
+    validate_object(options)?
+    if !options.field("include_usage")?.as_bool()? { fail .Input }
+    let messages = doc.field("messages")?
+    if messages.next_elem()?.is_none() { fail .Input }
+}
+
+priv fn bearer_token(key: [u8]) -> bool {
+    if key.len == 0 || key.len > 4096 { return false }
+    for b in key {
+        if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { continue }
+        if b != '-' && b != '_' && b != '.' && b != '~' && b != '+' && b != '/' && b != '=' { return false }
+    }
+    true
+}
+
+priv fn begin(request: [u8]) -> u64 needs { Transport } fails { std.json.Bad, Failure } {
+    let envelope = document(request)?
+    validate_object(envelope)?
+    let token = envelope.field("key")?.as_str_raw()?
+    if !bearer_token(token) { fail .Input }
+    let body = envelope.field("body")?.as_str()?
+    defer std.text.zeroize(mut body)
+    validate_body(body)?
+    let auth = std.bytes.Bytes.with_capacity(token.len + 32)
+    defer std.bytes.Bytes.zeroize(mut auth)
+    auth.push_str("Authorization: Bearer ")
+    auth.push_bytes(token)
+    Transport.open(ENDPOINT, auth.view_of(), body, CONNECT_MS, TOTAL_MS, IDLE_S)
+}
+
+priv fn start(owner: i32) -> u64 needs { std.sys.Stdio, std.os.Libc, Transport } fails { Failure } {
+    let line = std.bytes.Bytes.with_capacity(MAX_INPUT)
+    defer std.bytes.Bytes.zeroize(mut line)
+    let started = std.perf.now_ns()
+    loop {
+        check_owner(owner)?
+        if std.perf.now_ns() - started > 15_000_000_000 { fail .Timeout }
+        let ready = std.os.term_poll(0, std.os.POLLIN, 100)
+        if ready == 0 || ready == -std.os.EINTR { continue }
+        if ready < 0 || line.len() == MAX_INPUT { fail .Input }
+        let at = line.len()
+        let n = std.sys.Stdio.read_in_max(mut line, std.num.min(MAX_INPUT - at, 65536)) catch { _ => fail .Input }
+        if n == 0 || std.bytes.find_byte(line.view_of(), at, line.len(), '\n') < line.len() { break }
+    }
+    let handle = begin(line.view_of()) catch { _ => fail .Input }
+    if handle == 0 { fail .Transport }
+    handle
+}
+
+priv fn pump(mut s: Stream, owner: i32) needs { std.sys.Stdio, std.os.Libc, Transport }
+    fails { std.sys.IoError, Failure }
+{
+    let handle = start(owner)?
+    defer Transport.close(handle)
+    let buffer = Vec.filled<u8>(65536, 0)
+    let status = 0i32
+    while !s.done {
+        check_owner(owner)?
+        let n = Transport.next(handle, mut buffer.items.slice_mut(0, buffer.len()), mut status)
+        if status >= 200 {
+            s.frame.status = status.to_u64()
+            if status != 200 { fail .Http }
+        }
+        match n {
+            -1 => continue
+            -3 => fail .Timeout
+            -4 => fail .Tls
+            -5 => fail .Protocol
+            0 => fail .Truncated
+            _ => {
+                if n < 0 || status != 200 || n.to_u64() > buffer.len() { fail .Transport }
+                feed(mut s, buffer.view_of()[0..n.to_u64()])?
+            }
+        }
+    }
+    check_owner(owner)?
+}
+
+priv fn run(owner: i32) -> u8 needs { std.sys.Stdio, std.os.Libc, Transport } fails { std.sys.IoError } {
+    let s = Stream {}
+    pump(mut s, owner) catch {
+        std.sys.IoError { .. } => return 4
+        cause => {
+            if cause is .Detached { return 5 }
+            s.frame = failure_frame(s.frame, cause)
+        }
+    }
+    std.sys.Stdio.write_out("${std.json.encode(s.frame)}\n")?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() > 1 { return 2 }
+    provide { std.os.Libc, Transport } {
+        let pid = if args.is_empty() { Transport.parent().to_u64() } else { std.num.parse_u64(args[0]) ?? 0 }
+        if pid == 0 || pid > 2147483647 { return 2 }
+        run(pid.to_i32()) catch { std.sys.IoError { .. } => 4 }
+    }
+}

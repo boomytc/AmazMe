@@ -1,0 +1,7 @@
+Package {
+    name: "project"
+    version: "0.1.0"
+    caps: [.Fs, .Env, .Random]
+    ffi: Ffi {}
+    deps: [Dep { name: "agent" }]
+}

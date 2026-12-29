@@ -1,0 +1,194 @@
+namespace command
+
+// invoke runs in a dedicated one-request executor. Pin the cwd by descriptor
+// before spawning. Never chdir on the service process or on a shared thread.
+pub extern service Cwd {
+    fn enter(fd: i32) -> i32 = "fchdir"
+    fn parent() -> i32 = "getppid"
+    fn group() -> i32 = "getpgrp"
+    fn signal(pid: i32, sig: i32) -> i32 = "kill"
+}
+
+priv fn error(detail: str) -> agent.Result {
+    agent.Result { failed: true, detail: detail.clone() }
+}
+
+priv fn identity(st: std.sys.Stat) -> str { "${st.dev}:${st.inode}" }
+
+priv fn physical(path: str) -> str {
+    if path.starts_with("/var/") || path.starts_with("/tmp/") { return "/private$path" }
+    path.clone()
+}
+
+priv fn root_dir(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let count = 0u64
+    for part in physical(path).split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." { fail std.os.Errno { code: std.os.EACCES } }
+        let next = dir.open_dir_at_nofollow(part)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = move next
+        count += 1
+    }
+    if count < 2 { fail std.os.Errno { code: std.os.EACCES } }
+    move dir
+}
+
+@derive(Copy)
+priv struct Inspection {
+    start: std.time.Timer
+    dev: u64
+    left: u64 = 200_000
+}
+
+// A path-only sandbox cannot distinguish an existing hard link to a file
+// outside the grant. Reject ambiguous trees instead of treating links as copies.
+priv fn safe_tree(dir: std.os.DirFd, depth: u64, mut scan: Inspection) -> bool
+    needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno }
+{
+    if depth > 64 { return false }
+    let cursor = std.os.DirCursor.new()
+    let bytes = std.bytes.Bytes.new()
+    while cursor.next(dir, mut bytes, 16384)? is .Some(entry) {
+        if scan.left == 0 || scan.start.elapsed_ms() > 4000 { return false }
+        scan.left -= 1
+        let name = bytes.view_of()[entry.name_off..entry.name_off+entry.name_len]
+        let stat = std.sys.stat_meta(dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?)
+        if stat.dev != scan.dev || stat.kind is .Other { return false }
+        if stat.kind is .File && stat.nlink != 1 { return false }
+        if stat.kind is .Dir {
+            let child = dir.open_dir_at_nofollow_bytes(name)?
+            defer std.os.DirFd.close_quiet(move child)
+            if std.sys.stat_meta(child.borrow().fstat()?).file_id() != stat.file_id() { return false }
+            if !safe_tree(child, depth+1, mut scan)? { return false }
+        }
+    }
+    true
+}
+
+priv fn process_error(e: std.sys.IoError) -> agent.Result {
+    if e.kind is .TimedOut { return error("命令超时，已停止。操作可能已部分生效，请先检查工程。") }
+    error("受限命令未能完成。请核对系统沙盒、工具和工程状态。")
+}
+
+priv fn execute(cmd: std.sys.Command, root: str, owner: i32, shell: bool) -> agent.Result
+    needs { std.sys.Process, std.sys.Clock, Cwd }
+{
+    // Stay in the executor's group. The service aborts that group on every
+    // terminal path, including success, to remove background descendants.
+    if owner != Cwd.parent() { return error("服务已断开，拒绝执行。") }
+    let timer = std.time.Timer.start()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Capture, stderr: if shell { .MergeStdout } else { .Null },
+        own_group: false, reset_sigpipe: true
+    }) catch { e => return process_error(e) }
+    let output = std.bytes.Bytes.new()
+    let eof = false
+    loop {
+        if Cwd.parent() != owner {
+            std.sys.IoChild.abort(move child)
+            // Only this one-shot executor's own private group may be signalled.
+            let me = std.sys.Process.pid().to_i32()
+            if me > 1 && Cwd.group() == me { let _ = Cwd.signal(-me, 9) }
+            return error("服务中断，操作结果未知。")
+        }
+        if timer.elapsed_ns() >= cmd.timeout_ns {
+            std.sys.IoChild.abort(move child)
+            return error("命令超时，已停止。操作可能已部分生效，请先检查工程。")
+        }
+        if eof {
+            let status = child.wait_within(100_000_000) catch {
+                e => {
+                    std.sys.IoChild.abort(move child)
+                    return process_error(e)
+                }
+            }
+            if status.is_some() { break }
+            continue
+        }
+        let n = child.read_stdout_within(mut output, 100_000_000) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue
+            e => {
+                std.sys.IoChild.abort(move child)
+                return process_error(e)
+            }
+        }
+        if output.len() > OUTPUT_LIMIT {
+            std.sys.IoChild.abort(move child)
+            return error("命令输出超过 64 KiB，已停止。请缩小范围并检查是否有部分更改。")
+        }
+        if n == 0 { eof = true }
+    }
+    let status = std.sys.IoChild.wait(move child) catch { e => return process_error(e) }
+    let text = output.to_str() catch { std.Malformed { .. } => return error("命令返回非 UTF-8 数据，请改用文本输出。") }
+    if text.contains("\0") { return error("命令输出含二进制数据，请改用文本输出。") }
+    // Keep the local project path out of ordinary tool responses.
+    let result = text.replace(root, ".")
+    match status {
+        .Code(0) => agent.Result { text: if result.is_empty() { "Exit 0 (no output)" } else { result.clone() } }
+        .Code(code) => if shell { error("Exit $code\n$result") } else { error("受限 Git 检查失败（退出码 $code），请检查仓库配置与过滤器。") }
+        .Signal(n) => error("命令收到信号 $n，结果未确认。\n$result")
+        .Unknown => error("无法确认命令退出状态。")
+    }
+}
+
+priv fn checked(w: agent.Work, c: agent.Call, spec: Spec, owner: i32) -> agent.Result
+    needs { Cwd, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Clock } fails { std.os.Errno, std.sys.IoError }
+{
+    let dir = root_dir(w.folder)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let st = std.sys.stat_meta(dir.borrow().fstat()?)
+    let root = std.sys.Fs.resolve(w.folder)?
+    if st.file_id().is_none() || w.root != identity(st) || w.root != identity(std.sys.Fs.lstat(root)?) ||
+        st.mode & 0o444 == 0 || st.mode & 0o111 == 0 || !valid_text(root, false) {
+        return error("工程目录身份已改变或不可访问。")
+    }
+    let cmd = plan(c, spec, root)
+    if c.name == "bash" {
+        let expected = seal(w, c, cmd)
+        let preview = "受限 Bash · ${spec.seconds} 秒 · 仅可在选定工程内写入，禁止网络。请只批准可信命令。\n工程 $root\n${spec.script}"
+        if w.kind == "prepare" {
+            if !c.seal.is_empty() || !c.preview.is_empty() { return error("不能重复准备已批准的命令。") }
+            return agent.Result { preview: move preview, seal: expected.clone() }
+        }
+        if c.seal != expected || c.preview != preview { return error("命令、工程或授权策略与审批时不符，拒绝执行。") }
+    } else {
+        let git = dir.open_dir_at_nofollow(".git") catch {
+            std.os.Errno { .. } => return error("当前目录没有可用的 .git 目录。请直接选择仓库根目录。")
+        }
+        std.os.DirFd.close_quiet(move git)
+    }
+    let scan = Inspection { start: std.time.Timer.start(), dev: st.dev }
+    if !safe_tree(dir, 0, mut scan)? {
+        return error("工程含多重硬链接、特殊文件、跨挂载目录或超出安全检查限额，拒绝执行。")
+    }
+    let old = std.os.DirFd.open_dir(".")?
+    defer std.os.DirFd.close_quiet(move old)
+    if Cwd.enter(dir.raw_fd()) != 0 { return error("无法进入已授权工程。") }
+    defer { let _ = Cwd.enter(old.raw_fd()) }
+    if std.sys.Fs.resolve(".")? != root || w.root != identity(std.sys.Fs.lstat(root)?) {
+        return error("工程目录在执行前已被替换。")
+    }
+    execute(cmd, root, owner, c.name == "bash")
+}
+
+pub fn invoke(w: agent.Work, owner: i32) -> agent.Result
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc, Cwd }
+{
+    let .Some(c) = w.call else { return error("缺少命令调用。") }
+    if owner <= 1 || owner != Cwd.parent() ||
+        !(std.os.target() is .MacOs) || !w.folder.starts_with("/") || !valid_text(w.folder, false) ||
+        w.session.is_empty() || w.run.is_empty() || c.id.is_empty() ||
+        (c.name != "bash" && !c.seal.is_empty()) ||
+        (w.kind != "tool" && !(w.kind == "prepare" && c.name == "bash")) ||
+        ((w.readonly || w.review) && c.name == "bash") {
+        return error("该工作区或调用没有执行此命令的权限。")
+    }
+    let parsed = parse(c) catch { std.json.Bad { .. } => .None }
+    let .Some(spec) = move parsed else { return error("命令参数无效。请使用相对路径，命令最长 4096 字节，超时 1 至 120 秒。") }
+    checked(w, c, spec, owner) catch {
+        std.os.Errno { .. } | std.sys.IoError { .. } => error("工程已被替换、不可访问或无法完成安全检查。")
+    }
+}

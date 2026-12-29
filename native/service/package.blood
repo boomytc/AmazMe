@@ -5,6 +5,11 @@ Package {
     caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Process]
     ffi: Ffi {}
     deps: [
+        Dep { name: "project", caps: [.Env, .Fs, .Random], allow_ffi: true }
+        Dep { name: "agent" }
+        Dep { name: "prompt" }
+        Dep { name: "agentdb", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "vault", caps: [.Process] }
         Dep { name: "am" }
         Dep { name: "wire" }
         Dep { name: "journal", caps: [.Clock, .Fs, .Stdio] }
