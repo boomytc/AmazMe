@@ -124,7 +124,7 @@ priv fn usage_detail(mut db: bsqlite.Database, req: agent.Request)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?
     if state.view.seq == 0 { return refusal("missing") }
-    let detail = agent.UsageDetail {}
+    let detail = agent.UsageDetail { context_window: 0 }
     let marks = db.query_params("SELECT seq FROM context_marks WHERE sid=? AND role='user' ORDER BY seq DESC LIMIT 1", [text(req.session)])?
     let latest_human = if !marks.is_empty() { integer(marks, 0, 0)? } else { 0u64 }
     let rows = db.query_params("""

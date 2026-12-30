@@ -1,0 +1,40 @@
+namespace providers
+
+test "builtin extension registry has unique ids, valid extension points and toggleable lifecycle" {
+    let items = builtin_extensions()
+    assert items.len() >= 10
+    let seen = Set.new<str>()
+    for item in items {
+        assert !item.id.is_empty() && !item.name.is_empty() && !item.extension_points.is_empty()
+        assert seen.insert(item.id.clone())
+        for ep in item.extension_points { assert valid_extension_point(ep) }
+    }
+    let prefs = ExtensionPrefs {}
+    assert is_extension_enabled(prefs, "amazme.input-prediction")
+    assert !toggle_extension_enabled(mut prefs, "amazme.input-prediction")
+    assert !is_extension_enabled(prefs, "amazme.input-prediction")
+    // Core non-toggleable modules stay enabled even if listed in disabled_ids.
+    prefs.disabled_ids.push("amazme.filesystem")
+    let applied = apply_extension_prefs(items, prefs)
+    for e in applied {
+        if e.id == "amazme.filesystem" { assert e.enabled }
+        if e.id == "amazme.input-prediction" { assert !e.enabled }
+    }
+}
+
+test "parse_plugin_manifest validates valid and malformed local plugin.json manifests" {
+    let good = parse_plugin_manifest(
+        "{\"id\":\"acme.lint-pack\",\"name\":\"Lint Pack\",\"version\":\"2.1.0\",\"category\":\"tools\",\"summary\":\"自定义静态检查\",\"extension_points\":[\"tools\",\"command\",\"unknown_ep\"]}",
+        "lint-pack",
+        "/tmp/plugins/lint-pack/plugin.json"
+    )
+    assert good.healthy && good.enabled && good.source == "plugin"
+    assert good.id == "acme.lint-pack" && good.name == "Lint Pack" && good.version == "2.1.0"
+    assert good.extension_points.len() == 2 && good.extension_points[0] == "tools" && good.extension_points[1] == "command"
+
+    let bad_json = parse_plugin_manifest("{not-json", "broken", "/tmp/plugins/broken/plugin.json")
+    assert !bad_json.healthy && !bad_json.enabled && !bad_json.error.is_empty() && bad_json.id == "plugin.broken"
+
+    let missing_id = parse_plugin_manifest("{\"version\":\"1.0.0\"}", "empty", "/tmp/plugins/empty/plugin.json")
+    assert !missing_id.healthy && !missing_id.enabled && !missing_id.error.is_empty()
+}

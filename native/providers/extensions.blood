@@ -1,0 +1,193 @@
+namespace providers
+
+/// Structured manifest for an AmazMe modular plugin, built-in module, MCP server, or workspace skill.
+/// Designed so Blood-native modules and external local `plugin.json` packages share one typed lifecycle contract.
+@derive(std.Json, Eq)
+pub struct ExtensionManifest {
+    pub id: str = ""
+    pub name: str = ""
+    pub version: str = "1.0.0"
+    pub source: str = "builtin"
+    pub category: str = "core"
+    pub summary: str = ""
+    pub entry: str = ""
+    pub extension_points: Vec<str> = []
+    pub toggleable: bool = true
+    pub enabled: bool = true
+    pub healthy: bool = true
+    pub error: str = ""
+    pub origin_path: str = ""
+}
+
+@derive(std.Json, Eq)
+pub struct ExtensionPrefs {
+    pub disabled_ids: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+pub struct ExtensionRegistrySnapshot {
+    pub mcp_config_path: str = ""
+    pub mcp_config_exists: bool = false
+    pub plugins_dir: str = ""
+    pub plugins_dir_exists: bool = false
+    pub entries: Vec<ExtensionManifest> = []
+}
+
+@derive(std.Json)
+priv struct RawPluginManifest {
+    id: str = ""
+    name: str = ""
+    version: str = ""
+    category: str = ""
+    summary: str = ""
+    description: str = ""
+    entry: str = ""
+    extension_points: Vec<str> = []
+}
+
+pub fn extension_key(m: ExtensionManifest) -> str {
+    if !m.id.is_empty() { return m.id.clone() }
+    "${m.source}.${m.name}"
+}
+
+pub fn is_extension_enabled(prefs: ExtensionPrefs, id: str) -> bool {
+    if id.is_empty() { return true }
+    for d in prefs.disabled_ids {
+        if d == id { return false }
+    }
+    true
+}
+
+pub fn toggle_extension_enabled(mut prefs: ExtensionPrefs, id: str) -> bool {
+    if id.is_empty() { return true }
+    let currently_disabled = !is_extension_enabled(prefs, id)
+    if currently_disabled {
+        prefs.disabled_ids.retain(|x: str| -> bool { x != id })
+        true
+    } else {
+        prefs.disabled_ids.push(id.clone())
+        false
+    }
+}
+
+pub fn apply_extension_prefs(entries: Vec<ExtensionManifest>, prefs: ExtensionPrefs) -> Vec<ExtensionManifest> {
+    let out = Vec.with_capacity<ExtensionManifest>(entries.len())
+    for e in entries {
+        let item = e.clone()
+        if item.toggleable {
+            item.enabled = is_extension_enabled(prefs, extension_key(item))
+        } else {
+            item.enabled = true
+        }
+        out.push(move item)
+    }
+    move out
+}
+
+pub fn valid_extension_point(ep: str) -> bool {
+    match ep {
+        "tools" | "composer" | "popover" | "panel" | "sidebar" | "provider" | "command" | "mcp" | "skill" | "gateway" => true
+        _ => false
+    }
+}
+
+/// Parse and validate an external local `plugin.json` manifest into a structured `ExtensionManifest`.
+/// Malformed JSON or missing identifiers produce an explicit unhealthy entry rather than silent failure.
+pub fn parse_plugin_manifest(raw: str, folder_name: str, origin_path: str) -> ExtensionManifest {
+    let fallback_id = if folder_name.is_empty() { "plugin.unknown" } else { "plugin.$folder_name" }
+    let fallback_name = if folder_name.is_empty() { "未知插件" } else { folder_name.clone() }
+    let parsed = std.json.decode<RawPluginManifest>(raw) catch {
+        std.json.Bad { .. } => {
+            return ExtensionManifest {
+                id: fallback_id, name: fallback_name, source: "plugin", category: "external"
+                summary: "plugin.json 格式无效，无法加载", toggleable: true, enabled: false
+                healthy: false, error: "JSON 解析失败", origin_path: origin_path.clone()
+            }
+        }
+    }
+    let id = parsed.id.trim()
+    let name = parsed.name.trim()
+    if id.is_empty() && name.is_empty() {
+        return ExtensionManifest {
+            id: fallback_id, name: fallback_name, source: "plugin", category: "external"
+            summary: "plugin.json 缺少 id 或 name 字段", toggleable: true, enabled: false
+            healthy: false, error: "缺少必填标识字段", origin_path: origin_path.clone()
+        }
+    }
+    let eff_id = if id.is_empty() { fallback_id } else { id }
+    let eff_name = if name.is_empty() { eff_id.clone() } else { name }
+    let ver = parsed.version.trim()
+    let cat = parsed.category.trim()
+    let sum = if !parsed.summary.trim().is_empty() { parsed.summary.trim() } else { parsed.description.trim() }
+    let eps = Vec.new<str>()
+    for ep in parsed.extension_points {
+        let clean = ep.trim()
+        if valid_extension_point(clean) { eps.push(clean) }
+    }
+    if eps.is_empty() { eps.push("tools") }
+    ExtensionManifest {
+        id: eff_id, name: eff_name
+        version: if ver.is_empty() { "0.1.0" } else { ver }
+        source: "plugin"
+        category: if cat.is_empty() { "external" } else { cat }
+        summary: if sum.is_empty() { "本地自定义插件 · plugin.json" } else { sum }
+        entry: parsed.entry.trim()
+        extension_points: move eps
+        toggleable: true, enabled: true, healthy: true
+        origin_path: origin_path.clone()
+    }
+}
+
+/// Built-in Blood-native modular extension registry covering core tools and toggleable workbench modules.
+pub fn builtin_extensions() -> Vec<ExtensionManifest> {
+    [
+        ExtensionManifest {
+            id: "amazme.filesystem", name: "文件系统工具", version: "1.0.0", source: "builtin", category: "tools"
+            summary: "受限工作区文件读写、检索与精准补丁编辑", extension_points: ["tools"], toggleable: false
+        }
+        ExtensionManifest {
+            id: "amazme.git", name: "Git 与回退引擎", version: "1.0.0", source: "builtin", category: "sessions"
+            summary: "Git 状态差异、隔离工作树与零污染轮次检查点", extension_points: ["tools", "sidebar", "popover"], toggleable: false
+        }
+        ExtensionManifest {
+            id: "amazme.model-manager", name: "多供应商模型管理", version: "1.0.0", source: "builtin", category: "models"
+            summary: "多协议推理路由、思考强度档位、收藏与钥匙串凭据隔离", extension_points: ["provider", "popover", "panel"], toggleable: false
+        }
+        ExtensionManifest {
+            id: "amazme.context-monitor", name: "上下文与用量监测", version: "1.0.0", source: "builtin", category: "models"
+            summary: "上下文窗口占比、缓存命中、费用与官方账户余额监测", extension_points: ["composer", "popover"], toggleable: true
+        }
+        ExtensionManifest {
+            id: "amazme.input-prediction", name: "空框输入预测", version: "1.0.0", source: "builtin", category: "composer"
+            summary: "回复完成后在空输入框提示下一步建议，按 Tab 采纳", extension_points: ["composer"], toggleable: true
+        }
+        ExtensionManifest {
+            id: "amazme.reply-dock", name: "快捷答复坞", version: "1.0.0", source: "builtin", category: "composer"
+            summary: "提问与审批挂起时的快速选择与表单直达浮层", extension_points: ["composer", "popover"], toggleable: true
+        }
+        ExtensionManifest {
+            id: "amazme.voice-input", name: "离线语音输入", version: "1.0.0", source: "builtin", category: "composer"
+            summary: "本机 16 kHz 语音转写与中文 ITN 规范化", extension_points: ["composer", "tools"], toggleable: true
+        }
+        ExtensionManifest {
+            id: "amazme.background-runner", name: "后台终端运行器", version: "1.0.0", source: "builtin", category: "tools"
+            summary: "受控后台命令进程托管、实时日志流与一键终止", extension_points: ["tools", "popover", "sidebar"], toggleable: true
+        }
+        ExtensionManifest {
+            id: "amazme.swarm", name: "多智能体协作", version: "1.0.0", source: "builtin", category: "sessions"
+            summary: "并行作者隔离工作树、交叉复核与协作公告板", extension_points: ["tools", "popover", "sidebar"], toggleable: true
+        }
+        ExtensionManifest {
+            id: "amazme.computer-use", name: "桌面辅助控制", version: "1.0.0", source: "builtin", category: "system"
+            summary: "macOS 辅助功能树检查、截图 OCR 与受审批交互桥接", extension_points: ["tools"], toggleable: true
+        }
+        ExtensionManifest {
+            id: "amazme.theme-studio", name: "主题工作室", version: "1.0.0", source: "builtin", category: "interface"
+            summary: "强调色、圆角密度与字体三轴正交实时主题引擎", extension_points: ["panel"], toggleable: true
+        }
+        ExtensionManifest {
+            id: "amazme.remote-gateway", name: "Web 漫游网关", version: "1.0.0", source: "builtin", category: "system"
+            summary: "默认关闭的本机回环远程控制与 120s 一次性扫码配对", extension_points: ["gateway", "panel"], toggleable: true
+        }
+    ]
+}

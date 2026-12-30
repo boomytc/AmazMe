@@ -21,12 +21,12 @@ test "thinking level adaptation steps up first then down and ranks xhigh between
 test "new session model selection honors exact priority" {
     let prefs = ModelPrefs {
         global_default: "deepseek:deepseek-flash"
-        local_memory: "openai:gpt-5"
-        project_defaults: [KeyPair { key: "/proj/a", value: "anthropic:claude-sonnet-4-5" }]
+        local_memory: "openai:gpt-6-sol"
+        project_defaults: [KeyPair { key: "/proj/a", value: "anthropic:claude-sonnet-5-6" }]
     }
-    assert resolve_new_session_model("gemini:gemini-2.5-pro", "/proj/a", prefs) == "gemini:gemini-2.5-pro"
-    assert resolve_new_session_model("", "/proj/a", prefs) == "anthropic:claude-sonnet-4-5"
-    assert resolve_new_session_model("", "/proj/other", prefs) == "openai:gpt-5"
+    assert resolve_new_session_model("gemini:gemini-3.5-flash", "/proj/a", prefs) == "gemini:gemini-3.5-flash"
+    assert resolve_new_session_model("", "/proj/a", prefs) == "anthropic:claude-sonnet-5-6"
+    assert resolve_new_session_model("", "/proj/other", prefs) == "openai:gpt-6-sol"
     prefs.local_memory = ""
     assert resolve_new_session_model("", "/proj/other", prefs) == "deepseek:deepseek-flash"
 }
@@ -41,7 +41,7 @@ test "catalog search handles 180+ models, overrides, allowlists and favorites" {
     }
     assert models.len() >= 180
     let prefs = ModelPrefs {}
-    assert toggle_favorite(mut prefs, "acct-1", "openai:gpt-5")
+    assert toggle_favorite(mut prefs, "acct-1", "openai:gpt-6-sol")
     prefs.providers.push(ProviderConfig {
         id: "custom", name: "Custom", protocol: "openai"
         enabled_models: ["custom-model-42", "custom-model-99"]
@@ -58,7 +58,7 @@ test "catalog search handles 180+ models, overrides, allowlists and favorites" {
     assert filtered[1].id == "custom-model-99" && filtered[1].context_window == 32_000 && filtered[1].max_output == 4_096
 
     let all = filter_catalog(models.view_of(), "", "", prefs, "acct-1")
-    assert all[0].id == "gpt-5"
+    assert all[0].id == "gpt-6-sol"
 }
 
 test "cross-provider transfer requires explicit authorization" {
@@ -72,26 +72,26 @@ test "all four native protocols encode requests and enforce ZDR, vision and fast
     let img = ImagePart { hash: "abc123", mime: "image/png", base64_data: "iVBORw0KGgo=" }
     let msg = TurnInput { role: "user", text: "看图分析", images: [img] }
 
-    // DeepSeek rejects vision and ZDR (no silent downgrade).
-    let ds = find_builtin("deepseek", "deepseek-flash")
-    assert !encode_request(RequestOptions { model: ds.clone(), messages: [msg.clone()] }).ok
-    assert !encode_request(RequestOptions { model: ds.clone(), messages: [TurnInput { role: "user", text: "hi" }], zdr_required: true }).ok
+    // DeepSeek V4 Pro rejects vision and ZDR (no silent downgrade); Flash supports vision but rejects ZDR.
+    let ds_pro = find_builtin("deepseek", "deepseek-v4-pro")
+    assert !encode_request(RequestOptions { model: ds_pro.clone(), messages: [msg.clone()] }).ok
+    assert !encode_request(RequestOptions { model: ds_pro.clone(), messages: [TurnInput { role: "user", text: "hi" }], zdr_required: true }).ok
 
     // OpenAI Responses attaches priority tier only when eligible and not already set.
-    let gpt5 = find_builtin("openai", "gpt-5")
-    let r1 = encode_request(RequestOptions { model: gpt5.clone(), messages: [msg.clone()], thinking: "high", fast_mode: true, zdr_required: true })
+    let gpt = find_builtin("openai", "gpt-5.4")
+    let r1 = encode_request(RequestOptions { model: gpt.clone(), messages: [msg.clone()], thinking: "high", fast_mode: true, zdr_required: true })
     assert r1.ok && r1.protocol == "openai_responses" && r1.body.contains("\"service_tier\":\"priority\"") && r1.body.contains("\"effort\":\"high\"")
     assert r1.headers.len() == 1 && r1.headers[0].key == "x-cmd-zdr" && r1.headers[0].value == "1"
-    let r2 = encode_request(RequestOptions { model: gpt5.clone(), messages: [msg.clone()], fast_mode: true, existing_service_tier: "flex" })
+    let r2 = encode_request(RequestOptions { model: gpt.clone(), messages: [msg.clone()], fast_mode: true, existing_service_tier: "flex" })
     assert r2.ok && r2.body.contains("\"service_tier\":\"flex\"") && !r2.body.contains("\"priority\"")
 
     // Anthropic Messages encodes thinking + image source block + version header.
-    let claude = find_builtin("anthropic", "claude-sonnet-4-5")
+    let claude = find_builtin("anthropic", "claude-sonnet-5-6")
     let ra = encode_request(RequestOptions { model: claude.clone(), system: "sys", messages: [msg.clone()], thinking: "medium" })
     assert ra.ok && ra.protocol == "anthropic" && ra.body.contains("\"budget_tokens\":8192") && ra.body.contains("\"media_type\":\"image/png\"")
 
     // Gemini encodes inlineData, systemInstruction, and thinkingConfig when reasoning is enabled.
-    let gem = find_builtin("gemini", "gemini-2.5-pro")
+    let gem = find_builtin("gemini", "gemini-3.5-flash")
     let rg = encode_request(RequestOptions { model: gem.clone(), system: "sys", messages: [msg], thinking: "high" })
     assert rg.ok && rg.protocol == "gemini" && rg.body.contains("\"inlineData\"") && rg.body.contains("\"systemInstruction\"")
     assert rg.body.contains("\"thinkingConfig\"") && rg.body.contains("\"thinkingBudget\":16384")
@@ -192,17 +192,17 @@ test "all four protocols serialize tools arrays and tool call/result history acc
     assert ds.ok && ds.body.contains("\"tools\":[") && ds.body.contains("\"type\":\"function\"") && ds.body.contains("\"name\":\"bg_start\"")
 
     // OpenAI Responses
-    let oai = encode_request(RequestOptions { model: find_builtin("openai", "gpt-5"), messages: history.clone(), tools: tools.clone() })
+    let oai = encode_request(RequestOptions { model: find_builtin("openai", "gpt-5.4"), messages: history.clone(), tools: tools.clone() })
     assert oai.ok && oai.body.contains("\"tools\":[") && oai.body.contains("\"type\":\"function_call\"") && oai.body.contains("\"type\":\"function_call_output\"")
     assert oai.body.contains("\"call_id\":\"c1\"") && oai.body.contains("\"output\":\"hello world\"")
 
     // Anthropic Messages
-    let ant = encode_request(RequestOptions { model: find_builtin("anthropic", "claude-sonnet-4-5"), messages: history.clone(), tools: tools.clone() })
+    let ant = encode_request(RequestOptions { model: find_builtin("anthropic", "claude-sonnet-5-6"), messages: history.clone(), tools: tools.clone() })
     assert ant.ok && ant.body.contains("\"input_schema\"") && ant.body.contains("\"type\":\"tool_use\"")
     assert ant.body.contains("\"type\":\"tool_result\"") && ant.body.contains("\"tool_use_id\":\"c1\"")
 
     // Google Gemini
-    let gem = encode_request(RequestOptions { model: find_builtin("gemini", "gemini-2.5-pro"), messages: history, tools })
+    let gem = encode_request(RequestOptions { model: find_builtin("gemini", "gemini-3.5-flash"), messages: history, tools })
     assert gem.ok && gem.body.contains("\"functionDeclarations\"") && gem.body.contains("\"functionCall\"")
     assert gem.body.contains("\"functionResponse\"") && gem.body.contains("\"name\":\"read\"")
 }
@@ -217,7 +217,7 @@ test "anthropic and gemini merge consecutive tool results and responses correlat
         TurnInput { role: "tool", call_id: "c1", text: "AAA" }
         TurnInput { role: "tool", call_id: "c2", text: "BBB" }
     ]
-    let ant = encode_request(RequestOptions { model: find_builtin("anthropic", "claude-sonnet-4-5"), messages: multi.clone() })
+    let ant = encode_request(RequestOptions { model: find_builtin("anthropic", "claude-sonnet-5-6"), messages: multi.clone() })
     assert ant.ok
     // Must be exactly 3 messages (user, assistant, user with 2 tool_result blocks), never two consecutive user messages!
     let ac = std.json.Cursor.new(ant.body)
@@ -232,7 +232,7 @@ test "anthropic and gemini merge consecutive tool results and responses correlat
     }
     assert acount == 3 && ant.body.contains("\"tool_use_id\":\"c1\"") && ant.body.contains("\"tool_use_id\":\"c2\"")
 
-    let gem = encode_request(RequestOptions { model: find_builtin("gemini", "gemini-2.5-pro"), messages: multi })
+    let gem = encode_request(RequestOptions { model: find_builtin("gemini", "gemini-3.5-flash"), messages: multi })
     assert gem.ok
     let gc = std.json.Cursor.new(gem.body)
     let gmsgs = gc.field("contents")?
@@ -254,7 +254,7 @@ data: {"type":"response.completed","response":{"usage":{"input_tokens":10,"outpu
     assert dec.calls[0].id == "call_9" && dec.calls[0].name == "read"
 }
 
-test "anthropic and gemini coalesce consecutive user turns and deepseek-reasoner preserves reasoning_content" {
+test "anthropic and gemini coalesce consecutive user turns and deepseek-v4-pro preserves reasoning_content" {
     let turns: Vec<TurnInput> = [
         TurnInput { role: "user", text: "[AmazMe notice]" }
         TurnInput { role: "user", text: "Earlier summary:\nfoo" }
@@ -263,7 +263,7 @@ test "anthropic and gemini coalesce consecutive user turns and deepseek-reasoner
         TurnInput { role: "user", text: "next" }
     ]
     // Anthropic merges the 3 consecutive user turns into 1 user turn -> total 3 alternating messages!
-    let ant = encode_request(RequestOptions { model: find_builtin("anthropic", "claude-sonnet-4-5"), system: "AmazMe system", messages: turns.clone() })
+    let ant = encode_request(RequestOptions { model: find_builtin("anthropic", "claude-sonnet-5-6"), system: "AmazMe system", messages: turns.clone() })
     assert ant.ok
     let amsgs = std.json.Cursor.new(ant.body).field("messages")?
     let ac = 0u64
@@ -276,15 +276,15 @@ test "anthropic and gemini coalesce consecutive user turns and deepseek-reasoner
     }
     assert ac == 3
     // Gemini merges the 3 consecutive user turns into 1 user content -> total 3 alternating turns!
-    let gem = encode_request(RequestOptions { model: find_builtin("gemini", "gemini-2.5-pro"), system: "AmazMe system", messages: turns.clone() })
+    let gem = encode_request(RequestOptions { model: find_builtin("gemini", "gemini-3.5-flash"), system: "AmazMe system", messages: turns.clone() })
     assert gem.ok
     let gmsgs = std.json.Cursor.new(gem.body).field("contents")?
     let gc = 0u64
     while gmsgs.next_elem()? is .Some(_) { gc += 1 }
     assert gc == 3
-    // DeepSeek Reasoner encodes thinking + reasoning_content + system prompt cleanly.
-    let dsr = encode_request(RequestOptions { model: find_builtin("deepseek", "deepseek-reasoner"), system: "AmazMe system", messages: turns, thinking: "high" })
-    assert dsr.ok && dsr.body.contains("\"model\":\"deepseek-reasoner\"") && dsr.body.contains("\"reasoning_content\":\"step1\"")
+    // DeepSeek V4 Pro encodes thinking + reasoning_content + system prompt cleanly.
+    let dsr = encode_request(RequestOptions { model: find_builtin("deepseek", "deepseek-v4-pro"), system: "AmazMe system", messages: turns, thinking: "high" })
+    assert dsr.ok && dsr.body.contains("\"model\":\"deepseek-v4-pro\"") && dsr.body.contains("\"reasoning_content\":\"step1\"")
 }
 
 test "19 builtin providers, micros pricing unit fix, fuzzy search, effective_catalog and thinking_format encoding" {
@@ -314,6 +314,12 @@ test "19 builtin providers, micros pricing unit fix, fuzzy search, effective_cat
     let legacy_cfg = std.json.decode<ProviderConfig>("{\"id\":\"openai\",\"protocol\":\"openai_responses\"}")?
     assert legacy_cfg.enabled && legacy_cfg.disabled_models.is_empty() && legacy_cfg.custom_models.is_empty()
 
+    // Outdated/deprecated legacy models must not appear in builtin_catalog().
+    let deprecated = ["deepseek-chat", "deepseek-reasoner", "gpt-5", "gpt-4.1", "o4-mini", "claude-opus-4-1", "claude-sonnet-4-5", "claude-haiku-4-5", "gemini-2.5-pro", "gemini-2.5-flash"]
+    for spec in builtin_catalog() {
+        for dep in deprecated { assert spec.id != dep }
+    }
+
     // effective_catalog merges custom_models, overrides, disabled_models, and provider enabled toggle.
     let prefs = ModelPrefs {
         providers: [
@@ -321,7 +327,7 @@ test "19 builtin providers, micros pricing unit fix, fuzzy search, effective_cat
                 id: "groq", enabled: false
             }
             ProviderConfig {
-                id: "deepseek", disabled_models: ["deepseek-chat"]
+                id: "deepseek", disabled_models: ["deepseek-v4-pro"]
                 overrides: [ModelOverride { model_id: "deepseek-flash", context_window: 500_000, max_output: 64_000 }]
             }
             ProviderConfig {
@@ -332,16 +338,16 @@ test "19 builtin providers, micros pricing unit fix, fuzzy search, effective_cat
     }
     let eff = effective_catalog(prefs)
     let has_groq = false
-    let has_ds_chat = false
+    let has_ds_pro = false
     let has_custom = false
     let ds_flash_ctx = 0u64
     for m in eff {
         if m.provider == "groq" { has_groq = true }
-        if m.provider == "deepseek" && m.id == "deepseek-chat" { has_ds_chat = true }
+        if m.provider == "deepseek" && m.id == "deepseek-v4-pro" { has_ds_pro = true }
         if m.provider == "deepseek" && m.id == "deepseek-flash" { ds_flash_ctx = m.context_window }
         if m.provider == "custom_openai" && m.id == "my-coder" { has_custom = true }
     }
-    assert !has_groq && !has_ds_chat && has_custom && ds_flash_ctx == 500_000
+    assert !has_groq && !has_ds_pro && has_custom && ds_flash_ctx == 500_000
 
     // Per-provider thinking_format encoding (zai, qwen, openrouter reasoning_effort) & default base URLs.
     let u_turn: Vec<TurnInput> = [TurnInput { role: "user", text: "hi" }]

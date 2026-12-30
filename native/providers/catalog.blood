@@ -405,10 +405,10 @@ pub fn provider_probe_endpoint(provider: str, protocol: str, base_url: str = "")
 /// Built-in flagship model presets (all prices in micros USD per 1M tokens: $1.00/M = 1_000_000).
 pub fn builtin_catalog() -> Vec<ModelSpec> {
     [
-        // 1. DeepSeek
+        // 1. DeepSeek (aligned with Pi live catalog: V4.1 Flash + V4 Pro only)
         ModelSpec {
             id: "deepseek-flash", name: "DeepSeek V4.1 Flash", provider: "deepseek", protocol: "deepseek"
-            context_window: 128_000, max_output: 65_536, supports_vision: false, supports_reasoning: true
+            context_window: 1_000_000, max_output: 384_000, supports_vision: true, supports_reasoning: true
             thinking_levels: ["off", "low", "high", "max"], input_price_micros: 300_000, output_price_micros: 1_200_000
             cache_read_micros: 6_000, zdr_supported: false, is_default: true
         }
@@ -418,54 +418,12 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             thinking_levels: ["off", "high", "max"], input_price_micros: 1_320_000, output_price_micros: 3_960_000
             cache_read_micros: 44_000, zdr_supported: false
         }
-        ModelSpec {
-            id: "deepseek-chat", name: "DeepSeek Chat (V3)", provider: "deepseek", protocol: "deepseek"
-            context_window: 128_000, max_output: 8_192, supports_vision: false, supports_reasoning: false
-            thinking_levels: ["off"], input_price_micros: 270_000, output_price_micros: 1_100_000
-            cache_read_micros: 70_000
-        }
-        ModelSpec {
-            id: "deepseek-reasoner", name: "DeepSeek Reasoner (R1)", provider: "deepseek", protocol: "deepseek"
-            context_window: 128_000, max_output: 65_536, supports_vision: false, supports_reasoning: true
-            thinking_levels: ["medium", "high"], input_price_micros: 550_000, output_price_micros: 2_190_000
-            cache_read_micros: 140_000
-        }
-        // 2. OpenAI
-        ModelSpec {
-            id: "gpt-5.4", name: "GPT-5.4", provider: "openai", protocol: "openai_responses"
-            context_window: 272_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "low", "medium", "high", "xhigh"], input_price_micros: 2_500_000, output_price_micros: 15_000_000
-            cache_read_micros: 250_000, fast_eligible: true, zdr_supported: true, is_default: true
-        }
-        ModelSpec {
-            id: "gpt-5", name: "GPT-5", provider: "openai", protocol: "openai_responses"
-            context_window: 400_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["minimal", "low", "medium", "high"], input_price_micros: 1_250_000, output_price_micros: 10_000_000
-            cache_read_micros: 125_000, fast_eligible: true, zdr_supported: true
-        }
-        ModelSpec {
-            id: "gpt-5.4-mini", name: "GPT-5.4 Mini", provider: "openai", protocol: "openai_responses"
-            context_window: 400_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "low", "medium", "high", "xhigh"], input_price_micros: 750_000, output_price_micros: 4_500_000
-            cache_read_micros: 75_000, fast_eligible: true, zdr_supported: true
-        }
-        ModelSpec {
-            id: "gpt-5.3-codex", name: "GPT-5.3 Codex", provider: "openai", protocol: "openai_responses"
-            context_window: 400_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "low", "medium", "high", "xhigh"], input_price_micros: 1_750_000, output_price_micros: 14_000_000
-            cache_read_micros: 175_000, fast_eligible: true, zdr_supported: true
-        }
-        ModelSpec {
-            id: "gpt-5.5", name: "GPT-5.5", provider: "openai", protocol: "openai_responses"
-            context_window: 272_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "low", "medium", "high", "xhigh"], input_price_micros: 5_000_000, output_price_micros: 30_000_000
-            cache_read_micros: 500_000, fast_eligible: true, zdr_supported: true
-        }
+        // 2. OpenAI (active GPT-5.3+ / GPT-6 lineup)
         ModelSpec {
             id: "gpt-6-sol", name: "GPT-6 Sol", provider: "openai", protocol: "openai_responses"
             context_window: 272_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
             thinking_levels: ["off", "low", "medium", "high", "xhigh", "max"], input_price_micros: 2_000_000, output_price_micros: 10_000_000
-            cache_read_micros: 200_000, cache_write_micros: 2_500_000, fast_eligible: true, zdr_supported: true
+            cache_read_micros: 200_000, cache_write_micros: 2_500_000, fast_eligible: true, zdr_supported: true, is_default: true
         }
         ModelSpec {
             id: "gpt-6-luna", name: "GPT-6 Luna", provider: "openai", protocol: "openai_responses"
@@ -480,18 +438,30 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             cache_read_micros: 400_000, cache_write_micros: 10_000_000, fast_eligible: true, zdr_supported: true
         }
         ModelSpec {
-            id: "gpt-4.1", name: "GPT-4.1", provider: "openai", protocol: "openai_responses"
-            context_window: 1_047_576, max_output: 32_768, supports_vision: true, supports_reasoning: false
-            thinking_levels: ["off"], input_price_micros: 2_000_000, output_price_micros: 8_000_000
+            id: "gpt-5.5", name: "GPT-5.5", provider: "openai", protocol: "openai_responses"
+            context_window: 272_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
+            thinking_levels: ["off", "low", "medium", "high", "xhigh"], input_price_micros: 5_000_000, output_price_micros: 30_000_000
             cache_read_micros: 500_000, fast_eligible: true, zdr_supported: true
         }
         ModelSpec {
-            id: "o4-mini", name: "o4-mini", provider: "openai", protocol: "openai_responses"
-            context_window: 200_000, max_output: 100_000, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["low", "medium", "high"], input_price_micros: 1_100_000, output_price_micros: 4_400_000
-            cache_read_micros: 275_000, fast_eligible: true, zdr_supported: true
+            id: "gpt-5.4", name: "GPT-5.4", provider: "openai", protocol: "openai_responses"
+            context_window: 272_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
+            thinking_levels: ["off", "low", "medium", "high", "xhigh"], input_price_micros: 2_500_000, output_price_micros: 15_000_000
+            cache_read_micros: 250_000, fast_eligible: true, zdr_supported: true
         }
-        // 3. Anthropic
+        ModelSpec {
+            id: "gpt-5.4-mini", name: "GPT-5.4 Mini", provider: "openai", protocol: "openai_responses"
+            context_window: 400_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
+            thinking_levels: ["off", "low", "medium", "high", "xhigh"], input_price_micros: 750_000, output_price_micros: 4_500_000
+            cache_read_micros: 75_000, fast_eligible: true, zdr_supported: true
+        }
+        ModelSpec {
+            id: "gpt-5.3-codex", name: "GPT-5.3 Codex", provider: "openai", protocol: "openai_responses"
+            context_window: 400_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
+            thinking_levels: ["off", "low", "medium", "high", "xhigh"], input_price_micros: 1_750_000, output_price_micros: 14_000_000
+            cache_read_micros: 175_000, fast_eligible: true, zdr_supported: true
+        }
+        // 3. Anthropic (active Claude 4.6 / 5.5 / 5.6 lineup)
         ModelSpec {
             id: "claude-sonnet-5-6", name: "Claude Sonnet 5.6", provider: "anthropic", protocol: "anthropic"
             context_window: 1_000_000, max_output: 128_000, supports_vision: true, supports_reasoning: true
@@ -522,25 +492,7 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             thinking_levels: ["off", "low", "medium", "high", "max"], input_price_micros: 5_000_000, output_price_micros: 25_000_000
             cache_read_micros: 500_000, cache_write_micros: 6_250_000, zdr_supported: true
         }
-        ModelSpec {
-            id: "claude-haiku-4-5", name: "Claude Haiku 4.5", provider: "anthropic", protocol: "anthropic"
-            context_window: 200_000, max_output: 64_000, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "low", "medium", "high"], input_price_micros: 1_000_000, output_price_micros: 5_000_000
-            cache_read_micros: 100_000, cache_write_micros: 1_250_000, zdr_supported: true
-        }
-        ModelSpec {
-            id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", provider: "anthropic", protocol: "anthropic"
-            context_window: 200_000, max_output: 64_000, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "low", "medium", "high", "max"], input_price_micros: 3_000_000, output_price_micros: 15_000_000
-            cache_read_micros: 300_000, cache_write_micros: 3_750_000, zdr_supported: true
-        }
-        ModelSpec {
-            id: "claude-opus-4-1", name: "Claude Opus 4.1", provider: "anthropic", protocol: "anthropic"
-            context_window: 200_000, max_output: 32_000, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "low", "medium", "high", "max"], input_price_micros: 15_000_000, output_price_micros: 75_000_000
-            cache_read_micros: 1_500_000, cache_write_micros: 18_750_000, zdr_supported: true
-        }
-        // 4. Google Gemini
+        // 4. Google Gemini (active Gemini 3.5 / 4 lineup)
         ModelSpec {
             id: "gemini-3.5-flash", name: "Gemini 3.5 Flash", provider: "gemini", protocol: "gemini"
             context_window: 1_048_576, max_output: 65_536, supports_vision: true, supports_reasoning: true
@@ -564,18 +516,6 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             context_window: 1_048_576, max_output: 65_536, supports_vision: true, supports_reasoning: true
             thinking_levels: ["low", "medium", "high", "xhigh"], input_price_micros: 1_500_000, output_price_micros: 7_500_000
             cache_read_micros: 75_000, zdr_supported: true
-        }
-        ModelSpec {
-            id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", provider: "gemini", protocol: "gemini"
-            context_window: 1_048_576, max_output: 65_536, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "low", "medium", "high"], input_price_micros: 1_500_000, output_price_micros: 7_500_000
-            cache_read_micros: 150_000, zdr_supported: true
-        }
-        ModelSpec {
-            id: "gemini-2.5-flash", name: "Gemini 2.5 Flash", provider: "gemini", protocol: "gemini"
-            context_window: 1_048_576, max_output: 65_536, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "low", "medium", "high"], input_price_micros: 300_000, output_price_micros: 2_500_000
-            cache_read_micros: 30_000, zdr_supported: true
         }
         // 5. xAI
         ModelSpec {
@@ -635,12 +575,6 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             cache_read_micros: 190_000
         }
         ModelSpec {
-            id: "kimi-k2.6", name: "Kimi K2.6", provider: "moonshot-cn", protocol: "openai_compat"
-            context_window: 262_144, max_output: 262_144, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "high"], input_price_micros: 950_000, output_price_micros: 4_000_000
-            cache_read_micros: 160_000
-        }
-        ModelSpec {
             id: "k3.1-pro", name: "Kimi K3.1 Pro (Coding)", provider: "kimi-coding", protocol: "openai_compat"
             context_window: 1_048_576, max_output: 1_048_576, supports_vision: true, supports_reasoning: true
             thinking_levels: ["low", "high", "max"], input_price_micros: 2_000_000, output_price_micros: 10_000_000
@@ -677,12 +611,6 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             thinking_levels: ["off", "high"], input_price_micros: 300_000, output_price_micros: 1_200_000
             cache_read_micros: 60_000
         }
-        ModelSpec {
-            id: "MiniMax-M2.7", name: "MiniMax M2.7", provider: "minimax-cn", protocol: "anthropic"
-            context_window: 204_800, max_output: 131_072, supports_vision: false, supports_reasoning: true
-            thinking_levels: ["off", "high"], input_price_micros: 300_000, output_price_micros: 1_200_000
-            cache_read_micros: 60_000, cache_write_micros: 375_000
-        }
         // 9. Qwen / DashScope (CN)
         ModelSpec {
             id: "qwen4-max", name: "Qwen4 Max", provider: "qwen-cn", protocol: "openai_compat"
@@ -701,12 +629,6 @@ pub fn builtin_catalog() -> Vec<ModelSpec> {
             context_window: 1_000_000, max_output: 131_072, supports_vision: true, supports_reasoning: true
             thinking_levels: ["low", "medium", "xhigh"], input_price_micros: 160_000, output_price_micros: 470_000
             cache_read_micros: 16_000
-        }
-        ModelSpec {
-            id: "qwen3.7-plus", name: "Qwen3.7 Plus", provider: "qwen-cn", protocol: "openai_compat"
-            context_window: 1_000_000, max_output: 65_536, supports_vision: true, supports_reasoning: true
-            thinking_levels: ["off", "high"], input_price_micros: 400_000, output_price_micros: 1_600_000
-            cache_read_micros: 80_000, cache_write_micros: 500_000
         }
         // 10. SiliconFlow
         ModelSpec {
