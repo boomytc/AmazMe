@@ -7,14 +7,14 @@ priv const BYTES: f32 = 88.0
 priv const DIGEST: f32 = 114.0
 priv const RESULT: f32 = 74.0
 
-priv fn name_width(width: f32) -> f32 {
-    content_width(width) - 2.0 * ROW_INSET - 4.0 * CELL_GAP - DISCLOSURE - BYTES - DIGEST - RESULT
+priv fn name_width(column_width: f32) -> f32 {
+    column_width - 2.0 * ROW_INSET - 4.0 * CELL_GAP - DISCLOSURE - BYTES - DIGEST - RESULT
 }
 
 /// Keep both project-relative context and the filename visible. Use actual
 /// platform font widths before eliding, then fit at grapheme boundaries.
-priv fn path_label(mut v: ui.View<Msg>, path: str, strong: bool) -> str {
-    let available = name_width(v.width())
+priv fn path_label(s: State, mut v: ui.View<Msg>, path: str, strong: bool) -> str {
+    let available = name_width(content_width_for(s, v.width()))
     let font = ui.Font { size_pt: 14.0, face: if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
     let single = visible_name(path)
     if v.measure_text(single, font) <= available { return single }
@@ -80,7 +80,7 @@ priv fn row(s: State, mut v: ui.View<Msg>, item: am.Entry, t: bloodlineui.Theme)
     })
     v.row(id, ui.Box { align: .Center, min_h: bloodlineui.ROW_HEIGHT, gap: CELL_GAP, pad: ui.Insets.xy(ROW_INSET, 0.0), style }) { mut v =>
         icons.icon(mut v, "expander", if opened { .ChevronDown } else { .ChevronRight }, DISCLOSURE, t.muted)
-        let name = path_label(mut v, item.path, opened)
+        let name = path_label(s, mut v, item.path, opened)
         line(mut v, "name", name, if opened { t.accent } else { t.text }, 14.0, opened)
         if good { bloodlineui.number(mut v, "bytes", size_text(item.size), 13.0, t.muted, .Fixed { pt: BYTES }) }
         else { v.spacer("blank", .Fixed { pt: BYTES }, .Hug) }

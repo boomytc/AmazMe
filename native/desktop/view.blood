@@ -382,7 +382,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     let show_side = if in_set { !compact || s.nav } else { sidebar_shown(s, vw) }
     let show_right = right_pane_shown(s, vw)
     let side_span = if in_set { if compact { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 } } else { sidebar_span(s, vw) }
-    let main_w = std.f32.max(0.0, vw - side_span - right_pane_span(s, vw))
+    let main_w = std.f32.max(0.0, vw - side_span - right_pane_span(show_right))
     let pad = if in_set {
         if compact { 14.0 } else { centered_padding(vw, main_w, 24.0) }
     } else { body_padding_for(s, vw) }

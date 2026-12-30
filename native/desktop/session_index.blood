@@ -151,9 +151,8 @@ priv fn qa_tick_hint(turn: QaTurn) -> str {
 }
 
 priv fn show_qa_index(s: State, width: f32) -> bool {
-    s.book.chat && width >= INDEX_BREAKPOINT && s.conversation.view.is_some() &&
-        s.conversation.panel.is_empty() && !inspecting(s) && !finding_text(s) &&
-        s.buffer.is_none() && !s.safety.closing && !connection_alert(s) && s.confirm.is_none()
+    conversation_page(s) && width >= INDEX_BREAKPOINT && s.conversation.view.is_some() &&
+        !s.safety.closing && !connection_alert(s) && s.confirm.is_none()
 }
 
 /// Non-displacing overlay rail inside the left margin of wide windows.
@@ -169,8 +168,8 @@ priv fn qa_index_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let active = active_qa_index(turns.view_of(), offset)
     let active_turn = turns[active]
     let top = TITLE_INSET + HEADER_HEIGHT + 18.0
-    let left = SIDEBAR_WIDTH + 1.0
     let rail_w = 20.0f32
+    let left = std.f32.max(sidebar_span(s, v.width()), body_origin_for(s, v.width()) - rail_w - 4.0)
     let rail_h = std.f32.max(48.0, height - 16.0)
     let layer = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
     v.col("qa-index-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: layer }) { mut v =>

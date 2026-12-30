@@ -10,7 +10,7 @@ priv struct Catalog {
     more: bool = false
     doc: Document = Document {}
     feed: Transcript = Transcript {}
-    width: f32 = 0.0
+    column_width: f32 = 0.0
     position: f32 = 0.0
 }
 
@@ -51,11 +51,11 @@ priv fn show_resource(mut s: State, name: str) {
     s.revision += 1
 }
 
-priv fn format_resource(mut catalog: Catalog, width: f32) {
+priv fn format_resource(mut catalog: Catalog, column_width: f32) {
     let feed = Transcript {}
-    append_markdown(mut feed, catalog.doc, content_width(width))
+    append_markdown(mut feed, catalog.doc, column_width)
     catalog.feed = move feed
-    catalog.width = width
+    catalog.column_width = column_width
 }
 
 priv fn catalog_entries(reply: agent.Reply) -> Vec<agent.Inspection> {
@@ -78,7 +78,8 @@ priv fn resource_response(mut s: State, req: agent.Request, move reply: agent.Re
         catalog_query(mut s, filter)
     } else if req.text == s.inspector.resources.selected {
         s.inspector.resources.doc = document(reply.message)
-        format_resource(mut s.inspector.resources, s.conversation.viewport)
+        let column = content_width_for(s, s.conversation.viewport)
+        format_resource(mut s.inspector.resources, column)
     }
 }
 
@@ -174,7 +175,7 @@ priv fn resource_preview(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         let _ = list.scroll_to((offset * 64.0).to_i64())
         let at = list.shown()
         v.list("resource-body", ui.Box { h: .Fill }, at) { mut v =>
-            for n in at.first..at.end { render_row(mut v, t, feed.rows[n], n, "", false, offset) }
+            for n in at.first..at.end { render_row(mut v, t, feed.rows[n], n, "", false, offset, catalog.column_width) }
         }
         v.on_input { move event =>
             match event.kind {

@@ -196,7 +196,7 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
     let inset = if tree { std.f32.min(128.0, node.depth.to_f32() * 18.0) } else { 8.0f32 }
     let title = if tree { project(e.path) } else if e.line > 0 { "${e.path}:${e.line}" } else { e.path.clone() }
     let clean = visible_name(title)
-    let columns = std.f32.max(10.0, (content_width(v.width()) - inset - (if git { 206.0f32 } else { 152.0f32 })) / 8.0).to_u64()
+    let columns = std.f32.max(10.0, (content_width_for(s, v.width()) - inset - (if git { 206.0f32 } else { 152.0f32 })) / 8.0).to_u64()
     let label = ui.tokens.fit(clean, columns, .Middle)
     let key = "entry:$n"
     let layers = if git { git_layers(e.status) } else { GitLayers {} }

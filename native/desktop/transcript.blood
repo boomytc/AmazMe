@@ -504,15 +504,16 @@ priv fn collect_message_tools(s: State, chat: Conversation, i: u64, rows: u64, t
 }
 
 priv fn rebuild_feed(mut s: State, width: f32) {
-    if !s.inspector.resources.selected.is_empty() && s.inspector.resources.width != width {
-        format_resource(mut s.inspector.resources, width)
+    let column = content_width_for(s, width)
+    if !s.inspector.resources.selected.is_empty() && s.inspector.resources.column_width != column {
+        format_resource(mut s.inspector.resources, column)
     }
-    if viewing(s.inspector) && s.inspector.preview.width != width { layout_preview(mut s.inspector.preview, width) }
+    if viewing(s.inspector) && s.inspector.preview.column_width != column { layout_preview(mut s.inspector.preview, column) }
     let mark = reading_mark(s.conversation)
     let reports = task_outputs(mut s)
     let feed = Transcript {}
     let chat = s.conversation
-    let available = content_width(width)
+    let available = transcript_width_for(s, width)
     let used = Vec.filled(chat.messages.len(), false)
     let rows = progress_size(s)
     let run = if rows > 0 && chat.view is .Some(c) { c.run.clone() } else { "" }
@@ -803,19 +804,18 @@ priv fn render_streaming_row(mut v: ui.View<Msg>, key: str, row: Segment, t: blo
 }
 
 priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32,
-    hint: HintState = HintState {}, pick: ReplyPick = ReplyPick {}, col_w: f32 = 0.0) {
+    card_w: f32, hint: HintState = HintState {}, pick: ReplyPick = ReplyPick {}) {
     let key = "row:$index"
-    let card_w = if col_w > 0.0 { col_w } else { content_width(v.width()) }
     if row.decor == "code-head" { render_code_head(mut v, key, row, t, card_w); return }
-    if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, offset); return }
+    if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, offset, card_w); return }
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
     if row.kind == "turn-footer" { turn_footer_row(mut v, key, row, t, branchable, false); return }
     if row.kind == "user-footer" { turn_footer_row(mut v, key, row, t, branchable, true); return }
     if row.kind == "thinking-head" { render_thinking_head(mut v, key, row, t, expanded, offset); return }
     if row.kind == "thinking-body" { render_thinking_body(mut v, key, row, t); return }
     if row.kind == "streaming" { render_streaming_row(mut v, key, row, t); return }
-    if row.kind == "tool-group" { tool_group_row(mut v, key, row, t, expanded, offset); return }
-    if row.kind == "tool" { tool_row(mut v, key, row, t, expanded == row.key, offset); return }
+    if row.kind == "tool-group" { tool_group_row(mut v, key, row, t, expanded, offset, card_w); return }
+    if row.kind == "tool" { tool_row(mut v, key, row, t, expanded == row.key, offset, card_w); return }
     if !row.cells.is_empty() { render_cells(mut v, key, row, t, hint, card_w); return }
     if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t, hint); return }
     if row.kind == "grid-raw" { render_raw_table(mut v, key, row, t); return }
@@ -898,7 +898,7 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
             v.describe_label("复制全部")
             hint_target(mut v, copy_id, "复制全部", row.label)
         } else if !row.runs.is_empty() {
-            inline_line(mut v, row, t, band)
+            inline_line(mut v, row, t, band, card_w)
         } else if code {
             let font = text_face(row)
             if band.right > band.left {
@@ -958,7 +958,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
         for i in at.first..at.end {
             let row = feed.rows[i]
             if row.kind == "steps" { progress_block(s, mut v, t, row, i, offset) }
-            else { render_row(mut v, t, row, i, state.expanded, fork, offset, s.hint, s.pick, col_w) }
+            else { render_row(mut v, t, row, i, state.expanded, fork, offset, col_w, s.hint, s.pick) }
         }
     }
     v.on_input { move ev =>

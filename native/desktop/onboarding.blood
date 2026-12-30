@@ -7,10 +7,8 @@ priv fn project_picker(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 
 // The main area and the sidebar share one decision about who owns ⌘O.
 priv fn chat_welcome(s: State) -> bool {
-    if !s.book.chat || !s.conversation.panel.is_empty() || finding_text(s) || completing(s) || s.book.intent == "plan" { return false }
-    if s.conversation.view is .Some(c) {
-        return s.book.intent != "answer" && s.book.intent != "handoff" && s.book.intent != "integrate" && is_empty_session(s, c)
-    }
+    if !conversation_page(s) || completing(s) { return false }
+    if s.conversation.view is .Some(c) { return is_empty_session(s, c) }
     s.book.session.is_empty()
 }
 

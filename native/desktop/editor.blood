@@ -171,7 +171,6 @@ priv fn note_hit(value: str, lines: [LineRange], top: u64, x: f32, y: f32) -> u6
     offset
 }
 
-priv fn draft_width(width: f32) -> f32 { content_width(width) - 2.0 * MESSAGE_INSET }
 priv fn draft_width_for(s: State, width: f32) -> f32 { content_width_for(s, width) - 2.0 * MESSAGE_INSET }
 
 priv fn editor_display(e: Editor) -> str {

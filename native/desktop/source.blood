@@ -25,7 +25,7 @@ priv struct Preview {
     raw: str = ""
     fragment: Option<agent.Excerpt> = .None
     rows: Vec<CodeLine> = []
-    width: f32 = 0.0
+    column_width: f32 = 0.0
     offset: f32 = 0.0
 }
 
@@ -72,9 +72,9 @@ priv fn hunk_start(token: str) -> u64 {
 
 /// Split a unified diff into visual rows without changing the bytes used by Copy.
 /// A removed line uses the old line number. An inserted line uses the new one.
-priv fn layout_preview(mut p: Preview, width: f32) {
-    let cols = std.f32.max(12.0, (content_width(width) - 88.0) / 8.2).to_u64()
-    p.width = width
+priv fn layout_preview(mut p: Preview, column_width: f32) {
+    let cols = std.f32.max(12.0, (column_width - 88.0) / 8.2).to_u64()
+    p.column_width = column_width
     p.rows.clear()
     let old_line = 0u64
     let new_line = 0u64
@@ -128,7 +128,7 @@ priv fn layout_preview(mut p: Preview, width: f32) {
     }
 }
 
-priv fn receive_preview(mut p: Preview, move reply: agent.Reply, width: f32) {
+priv fn receive_preview(mut p: Preview, move reply: agent.Reply, column_width: f32) {
     if p.op == "git_diff" && !p.path.is_empty() && reply.message.contains("\ndeleted file mode ") { p.deleted = true }
     p.changed = p.op == "read" && !p.version.is_empty() && p.version != reply.run
     if p.changed { p.history.clear(); p.highlight = 0 }
@@ -138,7 +138,7 @@ priv fn receive_preview(mut p: Preview, move reply: agent.Reply, width: f32) {
     p.raw = move reply.message
     prepare_excerpt(mut p)
     p.offset = 0.0
-    layout_preview(mut p, width)
+    layout_preview(mut p, column_width)
 }
 
 priv fn source_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: CodeLine, index: u64, select: bool, gutter: bool) {
@@ -183,7 +183,7 @@ priv fn source_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("file-title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         icon_button(mut v, "back", .Back, "返回列表", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Back))
         let title = if !p.path.is_empty() { p.path.clone() } else if p.staged { "已暂存的变更" } else { "未暂存的变更" }
-        let columns = std.f32.max(12.0, (content_width(v.width()) - 285.0) / 8.0).to_u64()
+        let columns = std.f32.max(12.0, (content_width_for(s, v.width()) - 285.0) / 8.0).to_u64()
         line(mut v, "label", ui.tokens.fit(title, columns, .Middle), t.text, 14.0, true)
         if !p.path.is_empty() {
             v.on_click(Msg.Copy { value: p.path.clone() })
@@ -261,9 +261,9 @@ priv fn patch_tone(line: str) -> str {
 
 /// Format the service's bounded, sealed diff verbatim. The UI never infers
 /// a proposed change from tool arguments or a second read of the local file.
-priv fn authoritative_diff(mut v: ui.View<Msg>, value: str, t: bloodlineui.Theme) {
+priv fn authoritative_diff(s: State, mut v: ui.View<Msg>, value: str, t: bloodlineui.Theme) {
     let patch = Preview { op: "preview", raw: value.clone() }
-    layout_preview(mut patch, v.width())
+    layout_preview(mut patch, content_width_for(s, v.width()))
     v.row("diff-commands", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         line(mut v, "title", "变更预览", t.text, 14.0, true)
         icon_button(mut v, "copy", .Copy, "复制差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },

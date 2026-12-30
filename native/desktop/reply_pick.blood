@@ -16,6 +16,7 @@ priv struct ReplyPick {
     session: str = ""
     branch: str = ""
     width: f32 = 0.0
+    column_width: f32 = 0.0
     anchor: ReplyStop = ReplyStop {}
     tip: ReplyStop = ReplyStop {}
     drag: bool = false
@@ -55,8 +56,8 @@ priv fn pick_input(mut v: ui.View<Msg>, index: u64, pick: ReplyPick) {
 }
 
 priv fn pick_available(s: State) -> bool {
-    s.book.chat && !s.book.session.is_empty() && s.buffer.is_none() && !s.safety.closing && !connection_alert(s) &&
-        s.conversation.panel.is_empty() && !s.conversation.search_focused && !composing(s.note) &&
+    conversation_page(s) && !s.book.session.is_empty() && !s.safety.closing && !connection_alert(s) &&
+        !s.conversation.search_focused && !composing(s.note) &&
         s.conversation.view is .Some(c) && c.id == s.book.session && c.branch == s.book.branch
 }
 
@@ -68,7 +69,8 @@ priv fn pick_action(mut s: State, index: u64, action: PickAction) {
         if !selectable_text(r) { return }
         s.focus_on_open = false
         s.pick = ReplyPick { origin: r.origin, session: s.book.session.clone(), branch: s.book.branch.clone(),
-            width: s.conversation.viewport, drag: true, anchor: ReplyStop { row: index, block: r.block, start: r.source_at, x } }
+            width: s.conversation.viewport, column_width: content_width_for(s, s.conversation.viewport),
+            drag: true, anchor: ReplyStop { row: index, block: r.block, start: r.source_at, x } }
         return
     }
     if s.pick.origin == 0 || s.pick.anchor.row != index { return }
@@ -105,7 +107,8 @@ priv fn pick_stop(win: ui.Window, scene: ui.Scene<Msg>, row: Segment, index: u64
         // inline_line falls back to a single fitted label under font pressure.
         if scene.rect_of(id.child("run:0")).is_none() {
             let w = win.measure_text(row.label, 14.0, ui.FACE_REGULAR, "").ceil()
-            font.size_pt = inline_fit(inline_room(scene.vp().w, row), w)
+            let .Some(container) = scene.rect_of(pick_row_id(index)) else { return .None }
+            font.size_pt = inline_fit(inline_room(container.w, row), w)
         } else {
             for i in 0..row.runs.len() {
                 let run = row.runs[i]
@@ -219,7 +222,8 @@ priv fn resolve_pick(mut s: State, scene: ui.Scene<Msg>, win: ui.Window, focused
     if s.pick.origin == 0 { return false }
     let owner = pick_row_id(s.pick.anchor.row).child("text")
     if !focused || !pick_available(s) || s.note.focused || s.book.session != s.pick.session || s.book.branch != s.pick.branch ||
-        s.conversation.viewport != s.pick.width || scene.focused() != owner || scene.rect_of(owner).is_none() ||
+        s.conversation.viewport != s.pick.width || content_width_for(s, s.pick.width) != s.pick.column_width ||
+        scene.focused() != owner || scene.rect_of(owner).is_none() ||
         !same_stop(s.conversation.feed, s.pick.origin, s.pick.anchor) {
         s.pick = ReplyPick {}
         return true

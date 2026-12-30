@@ -182,7 +182,7 @@ test "native window chrome, shared row columns and composer keep their alignment
             assert aligned(expected.x, box(scene, first.child(key)).x)
             assert aligned(expected.x, box(scene, second.child(key)).x)
         }
-        assert aligned(box(scene, first.child("name")).w, name_width(width))
+        assert aligned(box(scene, first.child("name")).w, name_width(content_width(width)))
         let size = box(scene, headings.child("size"))
         let bytes = box(scene, first.child("bytes"))
         assert aligned(size.x + size.w, bytes.x + bytes.w)

@@ -35,17 +35,32 @@ priv fn sidebar_span(s: State, width: f32) -> f32 {
     if width < BREAKPOINT || s.book.sidebar_collapsed { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 }
 }
 
+priv fn conversation_page(s: State) -> bool {
+    if !s.book.chat || !s.conversation.panel.is_empty() || s.buffer.is_some() { return false }
+    match s.book.intent {
+        "answer" | "handoff" | "integrate" | "plan" => false
+        _ => true
+    }
+}
+
 priv fn right_pane_available(s: State, width: f32) -> bool {
-    s.book.chat && width >= RIGHT_BREAKPOINT && s.conversation.panel.is_empty() &&
-        !finding_text(s) && s.buffer.is_none()
+    width >= RIGHT_BREAKPOINT && conversation_page(s)
+}
+
+priv fn right_pane_requested(s: State, width: f32) -> bool {
+    s.book.chat && width >= RIGHT_BREAKPOINT && !s.book.right_pane.is_empty()
 }
 
 priv fn right_pane_shown(s: State, width: f32) -> bool {
-    !s.book.right_pane.is_empty() && right_pane_available(s, width)
+    right_pane_requested(s, width) && conversation_page(s)
 }
 
-priv fn right_pane_span(s: State, width: f32) -> f32 {
-    if right_pane_shown(s, width) { RIGHT_SIDEBAR_WIDTH + 1.0 } else { 0.0f32 }
+priv fn right_pane_span(shown: bool) -> f32 {
+    if shown { RIGHT_SIDEBAR_WIDTH + 1.0 } else { 0.0f32 }
+}
+
+priv fn canvas_width(s: State, width: f32, show_right: bool) -> f32 {
+    width - sidebar_span(s, width) - right_pane_span(show_right)
 }
 
 priv fn reading_cap(width: f32) -> f32 {
@@ -62,29 +77,31 @@ priv fn centered_padding(width: f32, canvas: f32, min_pad: f32) -> f32 {
     }
 }
 
-priv fn body_padding(width: f32) -> f32 {
-    if width < BREAKPOINT { return 14.0 }
-    centered_padding(width, width - SIDEBAR_WIDTH - 1.0, 20.0)
+priv fn column_padding(width: f32, canvas: f32) -> f32 {
+    if width < BREAKPOINT { 14.0 } else { centered_padding(width, canvas, 20.0) }
 }
 
 priv fn body_padding_for(s: State, width: f32) -> f32 {
-    if width < BREAKPOINT { return 14.0 }
-    let avail = width - sidebar_span(s, width) - right_pane_span(s, width)
-    centered_padding(width, avail, 20.0)
-}
-
-priv fn body_origin(width: f32) -> f32 {
-    body_padding(width) + (if width < BREAKPOINT { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 })
+    column_padding(width, canvas_width(s, width, right_pane_shown(s, width)))
 }
 
 priv fn body_origin_for(s: State, width: f32) -> f32 {
     body_padding_for(s, width) + sidebar_span(s, width)
 }
 
-priv fn content_width(width: f32) -> f32 { width - body_origin(width) - body_padding(width) }
+priv fn column_width_for(s: State, width: f32, show_right: bool) -> f32 {
+    let canvas = canvas_width(s, width, show_right)
+    canvas - 2.0 * column_padding(width, canvas)
+}
 
 priv fn content_width_for(s: State, width: f32) -> f32 {
-    width - sidebar_span(s, width) - right_pane_span(s, width) - 2.0 * body_padding_for(s, width)
+    column_width_for(s, width, right_pane_shown(s, width))
+}
+
+// The conversation can receive new messages behind a full-width inspector.
+// Wrap them for the layout that will be shown when the inspector closes.
+priv fn transcript_width_for(s: State, width: f32) -> f32 {
+    column_width_for(s, width, right_pane_requested(s, width))
 }
 
 priv fn body_room(s: State, height: f32) -> f32 {

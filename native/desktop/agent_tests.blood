@@ -392,7 +392,7 @@ test "up and down walk visual draft rows and preserve whole graphemes across a s
     let input = ""
     for _ in 0..23 { input.push("编程👩‍💻工作台") }
     act(mut s, .Typed { value: input.clone() })
-    let width = draft_width(s.conversation.viewport)
+    let width = draft_width_for(s, s.conversation.viewport)
     let rows = note_lines(input, width)
     assert rows.len() > 3
     let sel = s.note.selected

@@ -95,9 +95,9 @@ priv fn turn_footer_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlin
 }
 
 priv fn request_row(mut v: ui.View<Msg>, key: str, row: Segment, bubble: Bubble, t: bloodlineui.Theme,
-    offset: f32) {
+    offset: f32, column_width: f32) {
     let font = ui.Font { size_pt: 14.0 }
-    let limit = bubble_limit(content_width(v.width()))
+    let limit = bubble_limit(column_width)
     let n = bubble.lines.len()
     let w = if n > REQUEST_PREVIEW { limit } else { 48.0f32 }
     if n <= REQUEST_PREVIEW {

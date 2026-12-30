@@ -1595,7 +1595,7 @@ priv fn review(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Ses
         // File paging advances only the raw arguments. A new scroll pane
         // should not repeat the entire diff above each subsequent page.
         if file {
-            if index == 0 && !p.preview.is_empty() { authoritative_diff(mut v, p.preview, t) }
+            if index == 0 && !p.preview.is_empty() { authoritative_diff(s, mut v, p.preview, t) }
         } else if !p.preview.is_empty() && index < pages(p.preview) {
             section(mut v, "preview-title", "操作预览", t)
             sample(mut v, "preview", page_text(p.preview, index), t)

@@ -202,7 +202,7 @@ priv fn tool_status_pill(mut v: ui.View<Msg>, t: bloodlineui.Theme, status: u64,
     }
 }
 
-priv fn tool_group_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, expanded: str, offset: f32) {
+priv fn tool_group_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, expanded: str, offset: f32, column_width: f32) {
     let prefix = "${row.key}|"
     let open = expanded == row.key || expanded.starts_with(prefix)
     let status = row.pages
@@ -224,7 +224,7 @@ priv fn tool_group_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodline
         v.row("toggle", ui.Box { w: .Hug, h: .Fill, gap: 7.0, align: .Center,
             pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style }) { mut v =>
             icons.icon(mut v, "icon", icon_sym, 14.0, icon_ink)
-            let label = nav_label(mut v, row.label, content_width(v.width()) - 2.0 * MESSAGE_INSET - 128.0, ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM })
+            let label = nav_label(mut v, row.label, column_width - 2.0 * MESSAGE_INSET - 128.0, ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM })
             v.text_box("title", label, .Hug, .Hug, v.style(ui.Style {
                 font: ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM }
                 color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
@@ -243,7 +243,7 @@ priv fn tool_group_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodline
 
 // A direct child of a virtual list is an AXRow. The interactive content
 // lives one level inside so it has its own keyboard and AXPress target.
-priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, open: bool, offset: f32) {
+priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, open: bool, offset: f32, column_width: f32) {
     let status = row.pages
     let is_child = row.decor == "tool-child"
     let outer_pad = if is_child { ui.Insets { left: 16.0, right: 0.0, top: 2.0, bottom: 2.0 } }
@@ -262,7 +262,7 @@ priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.The
         let reserve = 132.0 + (if is_child { 16.0 } else { 0.0 }) + (if meta.is_empty() { 0.0 } else { 64.0 })
         v.row("toggle", ui.Box { align: .Center, h: .Fill, gap: 7.0, pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style }) { mut v =>
             icons.icon(mut v, "tool", row.glyph, 14.0, icon_ink)
-            let label = nav_label(mut v, row.label, content_width(v.width()) - 2.0 * MESSAGE_INSET - reserve, ui.Font { size_pt: 12.5, face: ui.FACE_MONO })
+            let label = nav_label(mut v, row.label, column_width - 2.0 * MESSAGE_INSET - reserve, ui.Font { size_pt: 12.5, face: ui.FACE_MONO })
             v.text_box("title", label, .Fill, .Hug, v.style(ui.Style {
                 font: ui.Font { size_pt: 12.5, face: ui.FACE_MONO }
                 color: .Some(bloodlineui.color(t.text)), text_trim: .Cap

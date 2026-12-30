@@ -87,8 +87,8 @@ priv fn span_font(ink: InlineInk) -> ui.Font {
         face: if ink.mono { ui.FACE_MONO } else if ink.bold { ui.FACE_BOLD } else { ui.FACE_REGULAR } }
 }
 
-priv fn inline_room(width: f32, row: Segment) -> f32 {
-    content_width(width) - 2.0 * MESSAGE_INSET - 2.0 - (if row.message.is_some() { MESSAGE_ACTIONS } else { 0.0 })
+priv fn inline_room(column_width: f32, row: Segment) -> f32 {
+    column_width - 2.0 * MESSAGE_INSET - 2.0 - (if row.message.is_some() { MESSAGE_ACTIONS } else { 0.0 })
 }
 
 priv fn inline_fit(room: f32, measured: f32) -> f32 {
@@ -97,8 +97,8 @@ priv fn inline_fit(room: f32, measured: f32) -> f32 {
 
 // Drawing may get more accurate font metrics than the pure feed builder.
 // Never let a run wrap inside its fixed-height virtual line.
-priv fn inline_line(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme, band: PickBand) {
-    let room = inline_room(v.width(), row)
+priv fn inline_line(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme, band: PickBand, column_width: f32) {
+    let room = inline_room(column_width, row)
     let widths = Vec.new<f32>()
     let used = 0.0f32
     for run in row.runs {

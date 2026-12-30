@@ -385,7 +385,7 @@ priv fn editing(mut s: State, key: ui.KeyIn, mods: ui.Mods) {
         .Paste => request_clip(mut s.note, .Paste)
         .Copy => request_clip(mut s.note, .Copy)
         .Cut => request_clip(mut s.note, .Cut)
-        _ => edit_key(mut s.note, key, mods, draft_width(s.conversation.viewport))
+        _ => edit_key(mut s.note, key, mods, draft_width_for(s, s.conversation.viewport))
     }
 }
 

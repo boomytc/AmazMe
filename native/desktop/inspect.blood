@@ -335,7 +335,8 @@ priv fn inspected(mut s: State, req: agent.Request, revision: u64, move reply: a
     if req.op == "resources" || req.op == "expand" { resource_response(mut s, req, move reply); return }
     if req.op == "changes" || req.op == "preview" { history_received(mut s, req, move reply); return }
     if req.call == "read" || req.call == "git_diff" {
-        receive_preview(mut s.inspector.preview, move reply, s.conversation.viewport)
+        let column = content_width_for(s, s.conversation.viewport)
+        receive_preview(mut s.inspector.preview, move reply, column)
         return
     }
     if s.inspector.expanded.is_empty() { s.inspector.partial = reply.more }
