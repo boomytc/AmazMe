@@ -66,8 +66,10 @@ build_all() {
     for target in "${products[@]}"; do
         "$blood" build "$target.main" --offline --frozen -o "$stage/$target"
     done
+    /usr/bin/swiftc -O -target arm64-apple-macosx14.0 "$here/mac/voice_bridge.swift" -o "$stage/amazme-voice"
+    /usr/bin/swiftc -O -target arm64-apple-macosx14.0 "$here/mac/desktop_bridge.swift" -o "$stage/amazme-ax"
     # A failed compilation leaves the running generation untouched.
-    for target in "${products[@]}"; do mv -f "$stage/$target" "$bin/$target"; done
+    for target in "${products[@]}" amazme-voice amazme-ax; do mv -f "$stage/$target" "$bin/$target"; done
     rmdir "$stage"
     stage=""
     touch "$bin/.built"
@@ -76,8 +78,8 @@ build_all() {
 fresh() {
     local target changed
     [[ -f "$bin/.built" ]] || return 1
-    for target in "${products[@]}"; do [[ -x "$bin/$target" ]] || return 1; done
-    changed="$(find "$here" -path "$bin" -prune -o -type f \( -name '*.blood' -o -name package.lock -o -name '*.c' -o -name '*.h' \) -newer "$bin/.built" -print -quit)"
+    for target in "${products[@]}" amazme-voice amazme-ax; do [[ -x "$bin/$target" ]] || return 1; done
+    changed="$(find "$here" -path "$bin" -prune -o -type f \( -name '*.blood' -o -name package.lock -o -name '*.c' -o -name '*.h' -o -name '*.swift' \) -newer "$bin/.built" -print -quit)"
     [[ -z "$changed" ]]
 }
 
@@ -115,6 +117,8 @@ case "$action" in
                 /usr/bin/python3 -B qa/runner_test.py "$bin"
                 /usr/bin/python3 -B qa/swarm_test.py "$bin"
                 /usr/bin/python3 -B qa/m13_automation_test.py "$bin"
+                /usr/bin/python3 -B qa/voice_bridge_test.py "$bin"
+                /usr/bin/python3 -B qa/ax_bridge_test.py "$bin"
                 /usr/bin/python3 -B qa/gateway_test.py "$bin"
                 /usr/bin/python3 -B qa/m15_e2e_test.py "$bin"
                 /usr/bin/python3 -B qa/fault_recovery_test.py "$bin"

@@ -364,8 +364,101 @@ priv fn run_bg_tool(mut a: Assistant, w: agent.Work) -> Option<agent.Result>
     }
 }
 
+@derive(std.Json)
+priv struct ComputerUseReq {
+    action: str = "probe"
+    pid: u64 = 0
+    page: u64 = 1
+    page_size: u64 = 80
+    image: str = ""
+    x: i64 = 0
+    y: i64 = 0
+    dry_run: bool = false
+    guide_only: bool = false
+    ocr_text_only: bool = true
+    no_images_directive: bool = false
+    tree_truncated: bool = false
+    focus_stable_ms: u64 = 0
+    mouse_button_down: bool = false
+    background_bind_click: bool = false
+    driver: str = "ax"
+}
+
+priv fn run_ax_bridge(bin: str, move args: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("$bin/amazme-ax")
+    cmd.args = move args
+    cmd.timeout_ns = 15_000_000_000
+    let r = std.sys.Process.run_status(cmd) catch { std.sys.IoError { .. } => return .None }
+    if r.timed_out || !(r.status is .Code { code: 0 }) { return .None }
+    .Some(r.stdout.trim().clone())
+}
+
+priv fn handle_computer_use(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let cu = std.json.decode<ComputerUseReq>(if req.text.is_empty() { "{}" } else { req.text }) catch {
+        std.json.Bad { .. } => return agent.Reply { status: "invalid", message: "无效的 computer_use 参数。" }
+    }
+    if cu.action == "probe" {
+        let .Some(out) = run_ax_bridge(a.bin, ["probe"]) else {
+            return agent.Reply { status: "failed", message: "无法运行 amazme-ax 桥接程序。" }
+        }
+        return agent.Reply { status: "ok", content: out }
+    }
+    let shield = policy.AutomationShield {}
+    let now_ms = wall()
+    if !req.session.is_empty() {
+        let auto_reply = agentdb.request(mut a.db, agent.Request { op: "automation_get", session: req.session.clone() }, now_ms)?
+        if auto_reply.status == "ok" && !auto_reply.content.is_empty() {
+            let rec = std.json.decode<agent.AutomationRecord>(auto_reply.content) catch { std.json.Bad { .. } => agent.AutomationRecord {} }
+            let mode = if rec.shield.is_empty() { "confirm_each" } else { rec.shield.clone() }
+            let _ = policy.set_shield_mode(mut shield, mode, now_ms, 600_000)
+            if rec.last_action == "human_takeover" || rec.phase == "human_takeover" || rec.shield == "human_takeover" {
+                policy.trigger_human_takeover(mut shield, 1)
+            }
+        }
+    }
+    let guard = policy.ComputerUseGuard {
+        dry_run: cu.dry_run, guide_only: cu.guide_only, ocr_text_only: cu.ocr_text_only
+        no_images_directive: cu.no_images_directive, tree_truncated: cu.tree_truncated
+        focus_stable_ms: cu.focus_stable_ms, mouse_button_down: cu.mouse_button_down
+        background_bind_click: cu.background_bind_click
+    }
+    let check = policy.evaluate_computer_use(shield, guard, cu.action, 1, now_ms)
+    if check.decision == "deny" || check.decision == "defer" || check.decision == "require_approval" {
+        return agent.Reply { status: check.decision, message: check.reason }
+    }
+    let args = Vec.new<str>()
+    match cu.action {
+        "focus_status" => { args = ["focus-status", "--pid", "${cu.pid}"] }
+        "inspect" | "ax_tree" | "guide" => {
+            args = ["ax-tree", "--pid", "${cu.pid}", "--page", "${cu.page}", "--page-size", "${cu.page_size}"]
+        }
+        "ocr" => {
+            if cu.image.is_empty() || !cu.image.starts_with("/") {
+                return agent.Reply { status: "invalid", message: "ocr 需要绝对图片路径。" }
+            }
+            args = ["ocr", "--image", cu.image.clone()]
+        }
+        "click" => {
+            args = ["click", "--pid", "${cu.pid}", "--x", "${cu.x}", "--y", "${cu.y}"]
+            if cu.dry_run { args.push("--dry-run") }
+            if cu.background_bind_click { args.push("--background-bind") }
+            if cu.driver == "cua" { args.push("--driver"); args.push("cua") }
+        }
+        _ => return agent.Reply { status: "invalid", message: "不支持的 computer_use 动作：${cu.action}" }
+    }
+    let .Some(out) = run_ax_bridge(a.bin, move args) else {
+        return agent.Reply { status: "failed", message: "amazme-ax 执行失败或超时。" }
+    }
+    agent.Reply { status: "ok", content: out }
+}
+
 priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None) -> agent.Reply
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    if req.op == "computer_use" {
+        return handle_computer_use(mut a, req)?
+    }
     if req.op == "config" || req.op == "status" {
         let prov = if req.model.is_empty() { "deepseek" } else { req.model.clone() }
         let ready = if prov == "local" { true } else { vault.read_provider(prov).is_some() }

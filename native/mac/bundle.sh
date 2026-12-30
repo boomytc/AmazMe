@@ -43,7 +43,7 @@ else
 fi
 
 cp "$bin/desktop" "$code/AmazMe"
-for name in ctl console service scan executor runner gateway model maintenance terminal; do
+for name in ctl console service scan executor runner gateway model maintenance terminal amazme-voice amazme-ax; do
     cp "$bin/$name" "$code/$name"
     codesign "${sign_opts[@]}" --identifier "app.amazingboom.amazme.blood.dev.$name" "$code/$name"
     codesign --verify --strict "$code/$name"
