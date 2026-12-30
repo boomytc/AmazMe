@@ -1,6 +1,17 @@
 namespace desktop
 
 priv enum ControlAction {
+    // M8–M14 Settings Tabs, Media Attachments & Input Prediction
+    SelectSettingsTab { tab: str }
+    PickImage
+    RemoveMedia { hash: str }
+    OpenLightbox { index: u64 }
+    CloseLightbox
+    ZoomLightbox { delta: i64 }
+    StepLightbox { delta: i64 }
+    AcceptPrediction
+    DismissPrediction
+    TogglePrediction
     // M8 Model · Thinking Popover & Context/Quota Monitor
     ToggleModelPicker
     SelectModel { provider: str, model_id: str }
@@ -58,6 +69,7 @@ priv enum ControlAction {
 }
 
 priv struct ControlState {
+    settings_tab: str = "general"
     policy_grant: policy.PolicyGrant = policy.PolicyGrant { mode: "ask_each" }
     policy_audits: Vec<policy.AuditRecord> = []
     schedules: Vec<agent.ScheduleJob> = []
@@ -96,7 +108,7 @@ priv fn next_control_rpc(s: State) -> Option<agent.Request> {
 
 priv fn is_control_rpc_op(op: str) -> bool {
     match op {
-        "set_model" | "set_prefs" | "prefs" | "usage_detail" |
+        "set_model" | "set_prefs" | "prefs" | "usage_detail" | "attach_image" |
         "policy" | "policy_audit" | "set_policy" | "revoke_policy" |
         "checkpoints" | "rewind" | "session_refs" |
         "bg_jobs" | "bg_read" | "bg_write" | "bg_stop" |
@@ -182,6 +194,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         }
         "set_prefs" => {
             s.controls.status_line = "模型偏好已同步"
+        }
+        "attach_image" => {
+            s.controls.status_line = "已附带媒体文件 (${s.media_preview.items.len()})"
         }
         "usage_detail" => {
             if reply.usage_detail is .Some(ud) {
@@ -360,6 +375,45 @@ priv fn queue_set_model_rpc(mut s: State) {
 
 priv fn control_action(mut s: State, action: ControlAction) {
     match action {
+        .SelectSettingsTab { tab } => {
+            s.controls.settings_tab = tab.clone()
+            if tab == "remote" { s.gateway.open = true }
+        }
+        .PickImage => {
+            if begin_file_pick(mut s.file_picker, "single_file") {
+                s.media_preview.picking_image = true
+            }
+        }
+        .RemoveMedia { hash } => remove_media_item(mut s.media_preview, hash)
+        .OpenLightbox { index } => open_lightbox(mut s.media_preview, index)
+        .CloseLightbox => s.media_preview.lightbox_index = .None
+        .ZoomLightbox { delta } => step_lightbox_zoom(mut s.media_preview, delta)
+        .StepLightbox { delta } => {
+            if s.media_preview.lightbox_index is .Some(cur) && !s.media_preview.items.is_empty() {
+                let n = s.media_preview.items.len().to_i64()
+                let next = (cur.to_i64() + delta + n) % n
+                s.media_preview.lightbox_index = .Some(next.to_u64())
+                s.media_preview.zoom_pct = 100
+            }
+        }
+        .AcceptPrediction => {
+            let guard = providers.PredictGuard {
+                composer_empty: s.note.doc.len() == 0, stable_ms: 350, reply_age_ms: 1000
+                has_assistant_reply: true, ime_composing: composing(s.note), menu_open: completing(s)
+            }
+            if accept_prediction(mut s.input_prediction, guard) is .Some(text) {
+                add_text(mut s, text)
+                remember(mut s)
+            }
+        }
+        .DismissPrediction => {
+            let seq = if s.conversation.view is .Some(c) { c.seq } else { 0u64 }
+            dismiss_prediction(mut s.input_prediction, seq)
+        }
+        .TogglePrediction => {
+            s.input_prediction.enabled = !s.input_prediction.enabled
+            if !s.input_prediction.enabled { s.input_prediction.suggestion = "" }
+        }
         .ToggleModelPicker => {
             s.model_picker.open = !s.model_picker.open
             if s.model_picker.open {
@@ -786,6 +840,8 @@ priv fn workbench_popovers(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
     if !s.controls.status_line.is_empty() {
         line(mut v, "control-status", s.controls.status_line, t.accent, 12.0, false)
     }
+    media_preview_strip(s.media_preview, mut v, t)
+    prediction_bar_view(s, mut v, t)
     if s.model_picker.open { model_picker_view(s.model_picker, mut v, t) }
     if s.context_monitor.open { context_monitor_view(s.context_monitor, mut v, t) }
     if s.reply_dock.open && !s.reply_dock.items.is_empty() { reply_dock_view(s.reply_dock, mut v, t) }

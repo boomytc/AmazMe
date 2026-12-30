@@ -39,7 +39,7 @@ test "declarative views, orthogonal theme studio, extension manager and offline 
     assert finalize_voice_text(mut s.voice, "完成 百分之二十五 /usr/bin/blood", true) == "conflict_preserved"
     assert s.voice.manual_edit_conflict && s.voice.pending_candidate == "完成 25% /usr/bin/blood"
 
-    // Render all M13 views offscreen via BloodlineUI Scene!
+    // Render all M13 views offscreen via BloodlineUI Scene across General & Policy tabs!
     act(mut s, chat(.Panel { name: "settings" }))
     let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
     defer scene.close()
@@ -47,8 +47,11 @@ test "declarative views, orthogonal theme studio, extension manager and offline 
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let body = ui.key("root").child("body").child("settings")
-    assert scene.rect_of(body.child("decl-view")).is_some()
     assert scene.rect_of(body.child("theme-studio")).is_some()
+    act(mut s, control(.SelectSettingsTab { tab: "policy" }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(body.child("decl-view")).is_some()
     assert scene.rect_of(body.child("ext-manager")).is_some()
 
     let (restored_draft, restored_scroll) = close_extension_manager(mut s.ext_manager)

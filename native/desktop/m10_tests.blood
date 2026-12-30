@@ -23,6 +23,7 @@ test "double-Esc opens rewind timeline and renders per-turn code review card and
     s.rewind.session_refs.push(agent.SessionRef { sid: "rw-1", target_sid: "old-1", target_title: "旧排查", excerpts: ["摘要1"] })
 
     act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "policy" }))
     let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
     defer scene.close()
     scene.prefer(.Instant)

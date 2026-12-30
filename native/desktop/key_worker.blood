@@ -2,18 +2,21 @@ namespace desktop
 
 /// Dedicated one-way secret channel, separate from service/model requests.
 /// Only this worker can write credentials. Only the success bit comes back.
-priv struct KeyWrite { value: str }
+priv struct KeyWrite {
+    provider: str = "deepseek"
+    value: str
+}
 
-priv fn queue_key(move value: Option<str>, writes: std.sync.Channel<KeyWrite>) -> KeyStage {
+priv fn queue_key(move value: Option<str>, writes: std.sync.Channel<KeyWrite>, provider: str = "deepseek") -> KeyStage {
     let .Some(text) = move value else { return .Invalid }
-    if text.len() > 4096 || !vault.valid(text.trim()) { return .Invalid }
-    if writes.try_send(KeyWrite { value: move text }) is .Ok(_) { .Saving } else { .Failed }
+    if text.len() > 4096 || !vault.valid(text.trim()) || !vault.valid_provider(provider) { return .Invalid }
+    if writes.try_send(KeyWrite { provider: provider.clone(), value: move text }) is .Ok(_) { .Saving } else { .Failed }
 }
 
 priv fn key_worker(writes: std.sync.Channel<KeyWrite>, results: std.sync.Channel<bool>) needs { std.sys.Process } {
     loop {
         let item = writes.recv() catch { std.sync.ChannelClosed {} => return }
-        let ok = vault.save(item.value.trim())
+        let ok = vault.save_provider(item.provider, item.value.trim())
         if results.send(ok) is .Err(_) { return }
     }
 }
@@ -25,8 +28,9 @@ priv fn key_pump(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>, writ
         runner.invalidate_all()
     }
     if !claim_key_read(mut s) { return }
+    let prov = key_provider_slug(s.setup.provider)
     let _ = runner.with_window(ui.app.MAIN) { mut w =>
-        s.setup.stage = queue_key(w.clipboard_read(), writes)
+        s.setup.stage = queue_key(w.clipboard_read(), writes, prov)
     }
     runner.invalidate_all()
 }

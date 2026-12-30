@@ -4,10 +4,66 @@ priv struct MediaPreviewState {
     items: Vec<agent.ImageAttachment> = []
     lightbox_index: Option<u64> = .None
     zoom_pct: u64 = 100
+    picking_image: bool = false
 }
 
 priv fn is_video_mime(mime: str) -> bool {
     mime == "video/mp4" || mime == "video/quicktime" || mime == "video/webm"
+}
+
+priv fn read_u16_be(b: [u8], at: u64) -> u64 {
+    if at + 1 >= b.len { return 0 }
+    (b[at].to_u64() << 8) | b[at + 1].to_u64()
+}
+
+priv fn read_u16_le(b: [u8], at: u64) -> u64 {
+    if at + 1 >= b.len { return 0 }
+    b[at].to_u64() | (b[at + 1].to_u64() << 8)
+}
+
+priv fn read_u32_be(b: [u8], at: u64) -> u64 {
+    if at + 3 >= b.len { return 0 }
+    (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64()
+}
+
+/// Pure Blood header parser for PNG, JPEG, GIF, and WebP images.
+/// Returns (mime, width, height) or ("", 0, 0) if unrecognized.
+priv fn parse_image_header(bytes: [u8]) -> (str, u64, u64) {
+    // PNG: 89 50 4E 47 0D 0A 1A 0A, IHDR width@16, height@20
+    if bytes.len >= 24 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 {
+        return ("image/png", read_u32_be(bytes, 16), read_u32_be(bytes, 20))
+    }
+    // GIF: GIF87a / GIF89a, width@6 (LE), height@8 (LE)
+    if bytes.len >= 10 && bytes[0] == 0x47 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x38 {
+        return ("image/gif", read_u16_le(bytes, 6), read_u16_le(bytes, 8))
+    }
+    // WebP: RIFF....WEBP
+    if bytes.len >= 30 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[2] == 0x46 && bytes[3] == 0x46 &&
+        bytes[8] == 0x57 && bytes[9] == 0x45 && bytes[10] == 0x42 && bytes[11] == 0x50 {
+        if bytes[12] == 0x56 && bytes[13] == 0x50 && bytes[14] == 0x38 && bytes[15] == 0x58 {
+            let w = (bytes[24].to_u64() | (bytes[25].to_u64() << 8) | (bytes[26].to_u64() << 16)) + 1
+            let h = (bytes[27].to_u64() | (bytes[28].to_u64() << 8) | (bytes[29].to_u64() << 16)) + 1
+            return ("image/webp", w, h)
+        }
+        return ("image/webp", 0, 0)
+    }
+    // JPEG: FF D8 ... scan SOF0/SOF2 markers (FF C0 / FF C2)
+    if bytes.len >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let i = 2u64
+        while i + 9 < bytes.len {
+            if bytes[i] != 0xFF { break }
+            let marker = bytes[i + 1]
+            if marker == 0xC0 || marker == 0xC2 {
+                return ("image/jpeg", read_u16_be(bytes, i + 7), read_u16_be(bytes, i + 5))
+            }
+            if marker == 0xD9 || marker == 0xDA { break }
+            let seg = read_u16_be(bytes, i + 2)
+            if seg < 2 { break }
+            i += 2 + seg
+        }
+        return ("image/jpeg", 0, 0)
+    }
+    ("", 0, 0)
 }
 
 priv fn add_media_item(mut media: MediaPreviewState, item: agent.ImageAttachment) -> bool {
@@ -44,28 +100,64 @@ priv fn step_lightbox_zoom(mut media: MediaPreviewState, delta: i64) {
     media.zoom_pct = clamped
 }
 
+priv fn media_size_label(bytes: u64) -> str {
+    if bytes >= 1_048_576 { "${bytes / 1_048_576}.${((bytes % 1_048_576) * 10) / 1_048_576} MB" }
+    else if bytes >= 1024 { "${bytes / 1024} KB" }
+    else { "$bytes B" }
+}
+
 priv fn media_preview_strip(media: MediaPreviewState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     // Zero footprint when there is no attached media.
     if media.items.is_empty() { return }
     v.row("media-strip", ui.Box { gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 4.0) }) { mut v =>
         for i in 0..media.items.len() {
             let item = media.items[i]
+            let is_vid = is_video_mime(item.mime)
+            let badge = if is_vid { "VID" } else { "IMG" }
+            let badge_bg = if is_vid { t.warning } else { t.accent }
+            let label = if item.name.is_empty() { "图片 ${i + 1}" } else { short(item.name, 20) }
+            let dims = if item.width > 0 && item.height > 0 { " ${item.width}×${item.height}" } else { "" }
             v.row("thumb:${item.hash}", ui.Box {
-                gap: 6.0, pad: ui.Insets.xy(8.0, 4.0)
-                style: v.style(ui.Style { radius: 6.0, bg: .Some(bloodlineui.color(t.panel)) })
+                gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0)
+                style: v.style(ui.Style {
+                    radius: 8.0, bg: .Some(bloodlineui.color(t.panel))
+                    border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+                })
             }) { mut v =>
-                let label = if item.name.is_empty() { "图片 ${i + 1}" } else { item.name.clone() }
-                line(mut v, "name", "$label (${item.width}x${item.height})", t.text, 12.0, false)
+                v.row("badge", ui.Box {
+                    pad: ui.Insets.xy(5.0, 2.0)
+                    style: v.style(ui.Style { radius: 4.0, bg: .Some(bloodlineui.color(badge_bg)) })
+                }) { mut v =>
+                    line(mut v, "tag", badge, 0xffffff, 10.0, true)
+                }
+                bloodlineui.action(mut v, "open", "$label$dims", t,
+                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.OpenLightbox { index: i }))
+                bloodlineui.action(mut v, "rm", "×", t,
+                    bloodlineui.Action { kind: .Ghost, height: 22.0 }, control(.RemoveMedia { hash: item.hash.clone() }))
             }
         }
     }
     if media.lightbox_index is .Some(idx) && idx < media.items.len() {
         let cur = media.items[idx]
         v.col("media-lightbox", ui.Box {
-            gap: 6.0, pad: ui.Insets.all(12.0)
-            style: v.style(ui.Style { radius: 10.0, bg: .Some(bloodlineui.color(t.page)) })
+            gap: 8.0, pad: ui.Insets.all(12.0)
+            style: v.style(ui.Style {
+                radius: 10.0, bg: .Some(bloodlineui.color(t.page))
+                border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+            })
         }) { mut v =>
-            line(mut v, "title", "${cur.name} · ${idx + 1}/${media.items.len()} · ${media.zoom_pct}%", t.text, 14.0, true)
+            v.row("header", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                line(mut v, "title", "${cur.name} · ${idx + 1}/${media.items.len()} · ${media.zoom_pct}%", t.text, 14.0, true)
+                bloodlineui.action(mut v, "zoom-out", "−", t, bloodlineui.Action { height: 26.0 }, control(.ZoomLightbox { delta: -25 }))
+                bloodlineui.action(mut v, "zoom-in", "+", t, bloodlineui.Action { height: 26.0 }, control(.ZoomLightbox { delta: 25 }))
+                if media.items.len() > 1 {
+                    bloodlineui.action(mut v, "prev", "上一张", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.StepLightbox { delta: -1 }))
+                    bloodlineui.action(mut v, "next", "下一张", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.StepLightbox { delta: 1 }))
+                }
+                bloodlineui.action(mut v, "close", "关闭", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.CloseLightbox))
+            }
+            let dim_text = if cur.width > 0 && cur.height > 0 { "${cur.width} × ${cur.height} px" } else { "尺寸未知" }
+            line(mut v, "meta", "${cur.mime} · $dim_text · ${media_size_label(cur.bytes)} · sha256:${short(cur.hash, 12)}", t.muted, 12.0, false)
         }
     }
 }

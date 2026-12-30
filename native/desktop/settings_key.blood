@@ -5,12 +5,36 @@ namespace desktop
 @derive(Copy)
 priv enum KeyStage { Idle, Confirm, Requested, Saving, Saved, Invalid, Failed }
 
+@derive(Copy, Eq)
+priv enum KeyProvider { DeepSeek, OpenAI, Anthropic, Gemini, Custom }
+
+priv fn key_provider_slug(p: KeyProvider) -> str {
+    match p {
+        .DeepSeek => "deepseek"
+        .OpenAI => "openai"
+        .Anthropic => "anthropic"
+        .Gemini => "gemini"
+        .Custom => "custom"
+    }
+}
+
+priv fn key_provider_label(p: KeyProvider) -> str {
+    match p {
+        .DeepSeek => "DeepSeek"
+        .OpenAI => "OpenAI"
+        .Anthropic => "Anthropic"
+        .Gemini => "Gemini"
+        .Custom => "自定义兼容"
+    }
+}
+
 @derive(Copy)
-priv enum KeyAction { Begin, Cancel { ticket: u64 }, Commit { ticket: u64 } }
+priv enum KeyAction { Begin, Cancel { ticket: u64 }, Commit { ticket: u64 }, Provider { provider: KeyProvider } }
 
 @derive(Copy)
 priv struct KeySetup {
     stage: KeyStage = .Idle
+    provider: KeyProvider = .DeepSeek
     ticket: u64 = 0
     recheck: bool = false
 }
@@ -49,6 +73,10 @@ priv fn settings_gate(mut s: State, msg: Msg) -> bool {
 priv fn key_action(mut s: State, action: KeyAction) {
     if !in_settings(s) || s.nav { reset_consent(mut s); return }
     match action {
+        .Provider { provider } => if !(s.setup.stage is .Saving | .Requested) {
+            s.setup.provider = provider
+            s.setup.stage = .Idle
+        }
         .Begin => if !(s.setup.stage is .Saving | .Requested | .Confirm) {
             s.setup.ticket += 1
             s.setup.stage = .Confirm
@@ -72,7 +100,7 @@ priv fn claim_key_read(mut s: State) -> bool {
 priv fn key_result(mut s: State, success: bool) {
     if !(s.setup.stage is .Saving) { return }
     s.setup.stage = if success { .Saved } else { .Failed }
-    if success { s.conversation.configured = true; s.conversation.config_known = true }
+    if success && s.setup.provider == .DeepSeek { s.conversation.configured = true; s.conversation.config_known = true }
     s.setup.recheck = true
 }
 
@@ -87,11 +115,21 @@ priv fn credentials(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let ticket = s.setup.ticket
     let confirming = s.setup.stage is .Confirm
     let saving = s.setup.stage is .Requested | .Saving
+    let pname = key_provider_label(s.setup.provider)
+    v.row("provider-keys", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        line(mut v, "label", "凭据供应商", t.muted, 13.0, false)
+        for p in [KeyProvider.DeepSeek, KeyProvider.OpenAI, KeyProvider.Anthropic, KeyProvider.Gemini, KeyProvider.Custom] {
+            let slug = key_provider_slug(p)
+            bloodlineui.action(mut v, "prov:$slug", key_provider_label(p), t,
+                bloodlineui.Action { height: 26.0, selected: s.setup.provider == p, disabled: saving },
+                Msg.Keychain { action: .Provider { provider: p } })
+        }
+    }
     let copy = match s.setup.stage {
-        .Confirm => "确认后将剪贴板中的密钥存入钥匙串，覆盖已有密钥。"
-        .Requested | .Saving => "正在写入并核对钥匙串…"
-        .Saved => "密钥已保存，连接未验证。请清理剪贴板。"
-        .Invalid => "未保存。请复制单行 DeepSeek API Key。"
+        .Confirm => "确认后将剪贴板中的 $pname 密钥存入 macOS 钥匙串，覆盖已有密钥。"
+        .Requested | .Saving => "正在写入并核对 $pname 钥匙串条目…"
+        .Saved => "$pname 密钥已保存，连接未验证。请清理剪贴板。"
+        .Invalid => "未保存。请复制单行 $pname API Key。"
         .Failed => "保存未确认，请检查钥匙串权限。"
         .Idle => ""
     }
@@ -107,12 +145,13 @@ priv fn credentials(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.spacer("hint", .Fill, .Fixed { pt: 1.0 })
             bloodlineui.action(mut v, "confirm", "确认保存", t, bloodlineui.Action { kind: .Primary },
                 Msg.Keychain { action: .Commit { ticket } })
-            v.describe_click_label("读取当前剪贴板，保存并替换 DeepSeek 密钥")
+            v.describe_click_label("读取当前剪贴板，保存并替换 $pname 密钥")
             v.key(.Escape, ui.Mods {}, Msg.Keychain { action: .Cancel { ticket } })
         } else {
-            let label = if saving { "正在保存…" } else if s.conversation.configured || s.setup.stage is .Saved { "从剪贴板更换…" } else { "从剪贴板设置…" }
+            let is_ds = s.setup.provider == .DeepSeek
+            let label = if saving { "正在保存…" } else if (is_ds && s.conversation.configured) || s.setup.stage is .Saved { "从剪贴板更换…" } else { "从剪贴板设置…" }
             icons.icon(mut v, "key", .Key, 16.0, t.muted)
-            bloodlineui.text(mut v, "hint", "DeepSeek API Key", t, bloodlineui.Text { muted: true })
+            bloodlineui.text(mut v, "hint", "$pname API Key", t, bloodlineui.Text { muted: true })
             bloodlineui.action(mut v, "begin", label, t, bloodlineui.Action { disabled: saving }, Msg.Keychain { action: .Begin })
             hint_for(mut v, "确认后读取剪贴板并保存至 macOS 钥匙串。不会显示密钥或改动剪贴板。", t)
         }

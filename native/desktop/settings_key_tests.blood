@@ -19,6 +19,7 @@ test "settings remove the composer and disarm stale text, IME, paste and send ev
     s.copy = "copy"
     let original = std.json.encode(s.book)
     act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "models" }))
     assert in_settings(s) && !can_post(s) && !s.note.focused && !composing(s.note)
     assert s.note.clip.is_none() && s.copy.is_empty() && !s.conversation.searching
     let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
@@ -48,6 +49,7 @@ test "only the separate confirmation button grants one current clipboard read" {
         s.book.dark = width == 824.0
         s.conversation.configured = width > 600.0
         act(mut s, chat(.Panel { name: "settings" }))
+        act(mut s, control(.SelectSettingsTab { tab: "models" }))
         let scene = ui.Scene.open<Msg>(1024, width, 520.0)
         let sh = ui.FakeShell {}
         scene.prefer(.Instant)

@@ -11,6 +11,7 @@ test "web gateway settings panel defaults OFF, displays Tailscale guide and supp
     assert revoke_paired_device(mut s.gateway, "web-1") && s.gateway.devices[0].revoked
 
     act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "remote" }))
     let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
     defer scene.close()
     scene.prefer(.Instant)

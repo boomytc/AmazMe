@@ -271,6 +271,7 @@ priv fn install_chat(mut s: State, move reply: agent.Reply, watch: bool = false,
     rebuild_feed(mut s, width)
     s.conversation.stale = false
     sync_conversation_row(mut s)
+    refresh_input_prediction(mut s)
     resume_request(mut s)
 }
 

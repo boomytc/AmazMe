@@ -477,9 +477,11 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Copy { value } => s.copy = value.clone()
         .Typed { value } => {
             s.conversation.prompt_cursor = .None
+            s.input_prediction.suggestion = ""
             add_text(mut s, value)
         }
         .Compose { text, stamp } => {
+            s.input_prediction.suggestion = ""
             if composing(s.note) && text.is_empty() { s.note.preedit_end = stamp }
             s.note.marked = text.clone()
         }
@@ -496,6 +498,17 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Edit { key, mods } => {
             if slash_key(mut s, key, mods, mut cmds) { return }
+            if !composing(s.note) && s.book.chat && s.book.intent == "send" && s.note.doc.len() == 0 &&
+                !s.input_prediction.suggestion.is_empty() && !mods.cmd && !mods.ctrl && !mods.opt {
+                if key is .Tab | .Right {
+                    control_action(mut s, .AcceptPrediction)
+                    return
+                }
+                if key is .Escape {
+                    control_action(mut s, .DismissPrediction)
+                    return
+                }
+            }
             if key is .Escape && !composing(s.note) && s.book.chat && !inspecting(s) && !finding_text(s) &&
                 !in_settings(s) && s.buffer.is_none() && !connection_alert(s) && !s.safety.closing && s.confirm.is_none() {
                 control_action(mut s, .RewindEscape)

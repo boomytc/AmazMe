@@ -11,6 +11,7 @@ test "assistant background terminal panel renders isolated jobs and supports tak
     assert !takeover_bg_job(mut s.bg_terminals, "missing")
 
     act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "policy" }))
     let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
     defer scene.close()
     scene.prefer(.Instant)

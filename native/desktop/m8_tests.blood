@@ -30,6 +30,7 @@ test "model picker handles 180+ catalog search, favorites, thinking adaptation, 
     s.context_monitor.open = true
     let _ = add_media_item(mut s.media_preview, agent.ImageAttachment { hash: "h-ui", mime: "image/png", name: "demo.png", bytes: 512, width: 320, height: 240 })
     act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "models" }))
     let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
     defer scene.close()
     scene.prefer(.Instant)
@@ -82,4 +83,11 @@ test "input prediction respects IME, menu, non-empty composer and dismiss state"
     assert accept_prediction(mut pred, ok_guard) == .Some("运行回归测试并核对结果")
     dismiss_prediction(mut pred, 6)
     assert !offer_prediction(mut pred, ok_guard, 6, "不会重复弹出")
+
+    // Pure Blood PNG/GIF header dimension parser & fenced amazme-view extraction.
+    let png: Vec<u8> = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x02, 0x80, 0, 0, 0x01, 0xE0]
+    let (mime, w, h) = parse_image_header(png.view_of())
+    assert mime == "image/png" && w == 640 && h == 480
+    let fenced = "结论如下：\n```amazme-view\n{\"kind\":\"kanban\",\"title\":\"任务板\",\"items\":[{\"label\":\"API\",\"status\":\"done\"}]}\n```\n完成。"
+    assert extract_declarative_spec(fenced) is .Some(sp) && sp.kind == "kanban" && sp.items.len() == 1
 }

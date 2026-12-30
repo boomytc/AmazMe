@@ -215,6 +215,13 @@ test "policy, runner bg terminals, swarm, scheduler, theme studio, declarative v
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let settings_key = ui.key("root").child("body").child("settings")
+    let tabs_key = ui.key("root").child("body").child("settings-tabs")
+
+    // Switch to Policy tab via real tab click
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, tabs_key.child("tab:policy"))
+    assert s.controls.settings_tab == "policy"
+    scene.invalidate()
 
     // 1. Policy mode switcher + Revoke
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -269,13 +276,16 @@ test "policy, runner bg terminals, swarm, scheduler, theme studio, declarative v
     let rsc2 = drain_rpc(mut s)
     assert rsc2.len() == 1 && rsc2[0].op == "automation_set" && s.controls.automation.shield == "task_auth"
 
-    // 5. Theme Studio + Declarative View + Gateway toggle/pair/revoke
+    // 5. Declarative View (Policy tab) + Theme Studio (General tab) + Gateway (Remote tab)
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("workbench-toggles-2").child("t-theme"))
-    click(mut scene, mut s, settings_key.child("workbench-toggles-2").child("t-decl"))
-    click(mut scene, mut s, settings_key.child("workbench-toggles-2").child("t-gw"))
-    assert s.theme_studio.open && s.declarative.kind == "acceptance_report" && s.gateway.open
+    click(mut scene, mut s, settings_key.child("workbench-toggles").child("t-decl"))
+    assert s.declarative.kind == "acceptance_report"
+    click(mut scene, mut s, tabs_key.child("tab:general"))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, settings_key.child("prediction-pref").child("t-theme"))
+    assert s.theme_studio.open
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, settings_key.child("theme-studio").child("palette-row").child("pal:ocean"))
@@ -283,6 +293,10 @@ test "policy, runner bg terminals, swarm, scheduler, theme studio, declarative v
     click(mut scene, mut s, settings_key.child("theme-studio").child("shape-font-row").child("restore"))
     assert s.theme_studio.palette == "native" && theme_for(s).accent == palette(s.book.dark).accent
 
+    click(mut scene, mut s, tabs_key.child("tab:remote"))
+    assert s.gateway.open
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     // Real async GatewayOp lifecycle (Start -> Pair -> Devices -> Revoke -> Stop)
     click(mut scene, mut s, settings_key.child("gateway-panel").child("ops").child("toggle"))
     assert s.gateway.pending_ops.len() == 1 && s.gateway.pending_ops[0] is .Start

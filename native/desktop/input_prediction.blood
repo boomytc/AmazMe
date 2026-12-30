@@ -1,6 +1,7 @@
 namespace desktop
 
 priv struct InputPredictionState {
+    enabled: bool = true
     suggestion: str = ""
     dismissed_seq: u64 = 0
     accepted_text: str = ""
@@ -8,7 +9,7 @@ priv struct InputPredictionState {
 }
 
 priv fn offer_prediction(mut pred: InputPredictionState, guard: providers.PredictGuard, seq: u64, text: str) -> bool {
-    if pred.dismissed_seq == seq || !providers.can_predict(guard) { return false }
+    if !pred.enabled || pred.dismissed_seq == seq || !providers.can_predict(guard) { return false }
     let clean = text.trim()
     if clean.is_empty() { return false }
     pred.suggestion = clean.clone()
@@ -31,4 +32,71 @@ priv fn dismiss_prediction(mut pred: InputPredictionState, seq: u64) {
     pred.suggestion = ""
     pred.dismissed_seq = seq
     pred.status = "dismissed"
+}
+
+/// Pure offline next-turn follow-up synthesis from the last assistant final text only
+/// (never touches drafts, tool logs, reasoning, or images).
+priv fn synthesize_followup(last_reply: str) -> str {
+    let clean = last_reply.trim()
+    if clean.is_empty() { return "" }
+    if clean.contains("失败") || clean.contains("error") || clean.contains("报错") {
+        return "请定位根因并给出最小修复方案"
+    }
+    if clean.contains("修改") || clean.contains("已完成") || clean.contains("更新") {
+        return "请运行相关测试并核对修改差异"
+    }
+    if clean.contains("方案") || clean.contains("建议") || clean.contains("计划") {
+        return "按推荐方案开始实施并验证"
+    }
+    "继续下一步并列出可核验结果"
+}
+
+priv fn refresh_input_prediction(mut s: State) {
+    if !s.input_prediction.enabled || !s.book.chat || s.book.intent != "send" {
+        s.input_prediction.suggestion = ""
+        return
+    }
+    let .Some(c) = s.conversation.view else {
+        s.input_prediction.suggestion = ""
+        return
+    }
+    if c.phase != "done" || c.readonly || c.archived || s.conversation.messages.is_empty() {
+        s.input_prediction.suggestion = ""
+        return
+    }
+    let last_text = ""
+    let i = s.conversation.messages.len()
+    while i > 0 {
+        i -= 1
+        let m = s.conversation.messages[i]
+        if m.role == "assistant" && !m.text.trim().is_empty() {
+            last_text = m.text.clone()
+            break
+        }
+    }
+    let guard = providers.PredictGuard {
+        composer_empty: s.note.doc.len() == 0, stable_ms: 350, reply_age_ms: 1000
+        has_assistant_reply: true, ime_composing: composing(s.note), menu_open: completing(s)
+    }
+    let candidate = synthesize_followup(last_text)
+    if !candidate.is_empty() {
+        let _ = offer_prediction(mut s.input_prediction, guard, c.seq, candidate)
+    }
+}
+
+priv fn prediction_bar_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    // Zero footprint when composer is non-empty, IME active, or no prediction is ready.
+    if s.input_prediction.suggestion.is_empty() || s.note.doc.len() > 0 || composing(s.note) || completing(s) {
+        return
+    }
+    v.row("prediction-bar", ui.Box {
+        gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 4.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.page)) })
+    }) { mut v =>
+        line(mut v, "ghost", "预测建议：${s.input_prediction.suggestion}", t.muted, 12.0, false)
+        bloodlineui.action(mut v, "accept", "Tab 采纳", t,
+            bloodlineui.Action { kind: .Ghost, height: 22.0 }, control(.AcceptPrediction))
+        bloodlineui.action(mut v, "dismiss", "忽略", t,
+            bloodlineui.Action { kind: .Ghost, height: 22.0 }, control(.DismissPrediction))
+    }
 }

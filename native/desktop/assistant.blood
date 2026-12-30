@@ -181,6 +181,10 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
     }
     let in_ime = composing(s.note)
+    if ordinary && !active && !in_ime {
+        icon_button(mut v, "attach-image", .Clip, "附带图片", t,
+            bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.PickImage))
+    }
     if ordinary && !active && !in_ime && s.note.doc.len() == 0 {
         icon_button(mut v, "skills", .Book, "技能", t, bloodlineui.Action { kind: .Ghost, disabled: pending }, browse(.Open { tab: "resources" }), "⌘⇧K")
         if s.book.session.is_empty() {

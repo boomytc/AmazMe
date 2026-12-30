@@ -55,6 +55,18 @@ priv fn load_book(file: str) -> Option<Book> needs { std.sys.Fs } {
     .Some(move book)
 }
 
+priv fn save_attachment_bytes(file: str, hash: str, bytes: [u8]) -> bool needs { std.sys.Fs } {
+    let dir = std.path.parent(file) catch { std.NotFound {} => return false }
+    let att_dir = "$dir/attachments"
+    std.sys.Fs.make_dir_all(att_dir) catch { std.sys.IoError { .. } => return false }
+    let dest = "$att_dir/$hash"
+    if std.sys.Fs.exists(dest) ?? false { return true }
+    let staged = std.sys.AtomicFile.create(dest, 0o600) catch { std.sys.IoError { .. } => return false }
+    staged.write_all(bytes) catch { std.sys.IoError { .. } => { staged.abort(); return false } }
+    staged.commit() catch { std.sys.IoError { .. } => return false }
+    true
+}
+
 priv fn take_actions(file: str, mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>)
     needs { ui.desktop.Host, ui.WindowHost, std.sys.Random, std.sys.Fs } {
     if s.picking {
@@ -64,6 +76,40 @@ priv fn take_actions(file: str, mut s: State, mut runner: ui.app.Runner<ui.app.M
             prompt: .Some("选择目录"), can_choose_files: false, can_choose_directories: true
         }) catch { ui.desktop.Error.Unsupported | ui.desktop.Error.Failed { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => { s.notice = "无法打开系统目录选择器。"; .None } }
         if paths is .Some(items) && !items.is_empty() { select_folder(mut s, items[0]) }
+        runner.invalidate_all()
+    }
+    if s.media_preview.picking_image {
+        s.media_preview.picking_image = false
+        let paths = ui.desktop.open_files(ui.desktop.OpenFileOptions {
+            title: .Some("选择图片附件"), prompt: .Some("附带"), can_choose_files: true, can_choose_directories: false
+        }) catch { ui.desktop.Error.Unsupported | ui.desktop.Error.Failed { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => { s.notice = "无法打开图片选择器。"; .None } }
+        finish_file_pick(mut s.file_picker, paths)
+        if paths is .Some(items) && !items.is_empty() {
+            let src = items[0]
+            let data = std.sys.Fs.read_regular_bounded_nofollow(src, 20_971_520) catch {
+                std.sys.IoError { .. } => { s.notice = "读取图片失败或超过 20 MiB 上限。"; std.bytes.Bytes.new() }
+            }
+            if data.len() > 0 {
+                let (mime, w, h) = parse_image_header(data.view_of())
+                if mime.is_empty() {
+                    s.notice = "仅支持 PNG / JPEG / GIF / WebP 图片。"
+                } else {
+                    let hash = std.enc.hex_32(std.crypto.sha256(data.view_of()))
+                    let name = std.path.file_name(src) ?? "image"
+                    if !save_attachment_bytes(file, hash, data.view_of()) {
+                        s.notice = "无法写入本地附件缓存目录。"
+                    } else {
+                        let att = agent.ImageAttachment { hash: hash.clone(), mime, name, bytes: data.len(), width: w, height: h }
+                        if add_media_item(mut s.media_preview, att) && !s.book.session.is_empty() {
+                            enqueue_control_rpc(mut s, agent.Request {
+                                op: "attach_image", id: next_control_id(mut s, "img")
+                                session: s.book.session.clone(), text: std.json.encode(att)
+                            })
+                        }
+                    }
+                }
+            }
+        }
         runner.invalidate_all()
     }
     compose_clipboard(mut s, mut runner)

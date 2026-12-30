@@ -16,31 +16,132 @@ priv struct DeclarativeSpec {
     notes: Vec<str> = []
 }
 
-/// Scriptless BloodlineUI declarative view renderer supporting chart, form, kanban,
-/// flow, and acceptance_report — with graceful fallback for unknown view kinds.
+/// Extract a fenced ```amazme-view JSON block from an assistant reply if present.
+priv fn extract_declarative_spec(markdown: str) -> Option<DeclarativeSpec> {
+    let fence = "```amazme-view"
+    let start = markdown.find(fence) catch { std.NotFound {} => return .None }
+    let after_fence = start + fence.len()
+    let nl = markdown[after_fence..markdown.len()].find("\n") catch { std.NotFound {} => return .None }
+    let body_start = after_fence + nl + 1
+    let close = markdown[body_start..markdown.len()].find("\n```") catch { std.NotFound {} => return .None }
+    let raw = markdown[body_start..body_start + close].trim()
+    if raw.is_empty() || raw.len() > 32_768 { return .None }
+    let spec = std.json.decode<DeclarativeSpec>(raw) catch { std.json.Bad { .. } => return .None }
+    if spec.kind.is_empty() && spec.title.is_empty() { return .None }
+    .Some(move spec)
+}
+
+priv fn status_badge_color(status: str, t: bloodlineui.Theme) -> u32 {
+    match status {
+        "pass" | "done" => t.success
+        "fail" | "blocked" => t.danger
+        "doing" | "running" | "warn" => t.warning
+        _ => t.accent
+    }
+}
+
+/// Scriptless BloodlineUI native declarative view renderer supporting chart,
+/// acceptance_report, kanban, flow, and form — with graceful fallback.
 priv fn declarative_view(spec: DeclarativeSpec, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if spec.kind.is_empty() && spec.title.is_empty() { return }
     v.col("decl-view", ui.Box {
-        gap: 6.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+        gap: 8.0, pad: ui.Insets.all(12.0)
+        style: v.style(ui.Style {
+            radius: 10.0, bg: .Some(bloodlineui.color(t.panel))
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        })
     }) { mut v =>
         let heading = if spec.title.is_empty() { "声明式视图 (${spec.kind})" } else { spec.title.clone() }
-        line(mut v, "heading", heading, t.text, 14.0, true)
-        v.describe_heading()
+        v.row("header", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            line(mut v, "heading", heading, t.text, 14.0, true)
+            v.describe_heading()
+            v.row("kind-pill", ui.Box {
+                pad: ui.Insets.xy(6.0, 2.0)
+                style: v.style(ui.Style { radius: 4.0, bg: .Some(bloodlineui.color(t.accent_soft)) })
+            }) { mut v =>
+                line(mut v, "k", spec.kind, t.accent, 11.0, true)
+            }
+        }
         match spec.kind {
             "chart" | "acceptance_report" => {
                 for i in 0..spec.items.len() {
                     let it = spec.items[i]
                     let denom = if it.max_value == 0 { 100u64 } else { it.max_value }
                     let pct = std.num.min(it.value.saturating_mul(100) / denom, 100)
-                    let ink = if it.status == "fail" { t.danger } else if it.status == "pass" { t.success } else { t.accent }
-                    line(mut v, "row:$i", "${it.label}: ${it.value}/${denom} (${pct}%) ${it.status}", ink, 12.0, false)
+                    let ink = status_badge_color(it.status, t)
+                    let bar_w = std.f32.max(4.0, (pct.to_f32() * 1.8))
+                    v.col("row:$i", ui.Box { gap: 3.0 }) { mut v =>
+                        v.row("meta", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            line(mut v, "lbl", it.label, t.text, 12.0, false)
+                            line(mut v, "val", "${it.value}/${denom} (${pct}%) ${it.status}", ink, 11.0, true)
+                        }
+                        v.row("track", ui.Box {
+                            w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 7.0 }
+                            style: v.style(ui.Style { radius: 4.0, bg: .Some(bloodlineui.color(t.page)) })
+                        }) { mut v =>
+                            v.row("fill", ui.Box {
+                                w: .Fixed { pt: bar_w }, h: .Fixed { pt: 7.0 }
+                                style: v.style(ui.Style { radius: 4.0, bg: .Some(bloodlineui.color(ink)) })
+                            }) { mut _v => {} }
+                        }
+                    }
                 }
             }
-            "kanban" | "flow" | "form" => {
+            "kanban" => {
+                v.row("board", ui.Box { gap: 8.0 }) { mut v =>
+                    for lane in ["todo", "doing", "done"] {
+                        let lane_label = if lane == "todo" { "待办" } else if lane == "doing" { "进行中" } else { "已完成" }
+                        v.col("lane:$lane", ui.Box {
+                            gap: 6.0, pad: ui.Insets.all(8.0)
+                            style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.page)) })
+                        }) { mut v =>
+                            line(mut v, "title", lane_label, t.muted, 12.0, true)
+                            for i in 0..spec.items.len() {
+                                let it = spec.items[i]
+                                let bucket = if it.status == "done" || it.status == "pass" { "done" }
+                                    else if it.status == "doing" || it.status == "running" { "doing" }
+                                    else { "todo" }
+                                if bucket != lane { continue }
+                                v.col("card:$i", ui.Box {
+                                    pad: ui.Insets.xy(8.0, 6.0)
+                                    style: v.style(ui.Style {
+                                        radius: 6.0, bg: .Some(bloodlineui.color(t.panel))
+                                        border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+                                    })
+                                }) { mut v =>
+                                    line(mut v, "lbl", it.label, t.text, 12.0, false)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "flow" => {
+                v.row("steps", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    for i in 0..spec.items.len() {
+                        if i > 0 { line(mut v, "arrow:$i", "→", t.muted, 14.0, true) }
+                        let it = spec.items[i]
+                        let ink = status_badge_color(it.status, t)
+                        v.row("card:$i", ui.Box {
+                            gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 5.0)
+                            style: v.style(ui.Style {
+                                radius: 6.0, bg: .Some(bloodlineui.color(t.page))
+                                border_w: 1.0, border: .Some(bloodlineui.color(ink))
+                            })
+                        }) { mut v =>
+                            dot(mut v, ink)
+                            line(mut v, "lbl", it.label, t.text, 12.0, false)
+                        }
+                    }
+                }
+            }
+            "form" => {
                 for i in 0..spec.items.len() {
                     let it = spec.items[i]
-                    line(mut v, "card:$i", "[${it.status}] ${it.label}", t.text, 12.0, false)
+                    v.row("card:$i", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                        line(mut v, "lbl", it.label, t.text, 12.0, true)
+                        line(mut v, "val", "[${it.status}] ${it.value}", t.accent, 12.0, false)
+                    }
                 }
             }
             _ => {

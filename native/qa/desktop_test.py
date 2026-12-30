@@ -419,6 +419,7 @@ def navigation(bindir):
             ui.act("press", "返回对话")
             ui.act("press", "设置")
             ui.visible("发送快捷键")
+            ui.act("press", "模型与供应商")
             drafts = ui.drafts()
             begin = until(lambda: next((t for t in ui.labels() if t in
                           ("从剪贴板设置…", "从剪贴板更换…")), None), "key setup entry")
@@ -430,6 +431,7 @@ def navigation(bindir):
             ui.act("press", "取消")
             ui.visible(begin)
             assert ui.drafts() == drafts
+            ui.act("press", "通用")
             ui.visible("本机实例用量", "0 tokens", "30 天", "刷新用量")
             ui.act("press", "30 天")
             ui.visible("0 tokens")
@@ -665,11 +667,11 @@ def interactive_controls(bindir):
             until(lambda: json.loads(lab.ask("agent", flow=dict(op="policy", session="m8m14"))["flow"]["content"])["revoked"] is True,
                   "service persisted policy revocation via desktop click")
 
-            # 5. Open Settings -> Web 漫游网关 -> launch REAL gateway child process, issue real pairing code,
+            # 5. Open Settings -> 远程漫游与维护 -> launch REAL gateway child process, issue real pairing code,
             # redeem via HTTP /api/pair, refresh paired devices, revoke via UI click, and verify shutdown!
             ui.act("press", "设置")
-            ui.visible("Web 漫游网关")
-            ui.act("press", "Web 漫游网关")
+            ui.visible("远程漫游与维护")
+            ui.act("press", "远程漫游与维护")
             ui.visible("开启本地网关 (127.0.0.1)")
             ui.act("press", "开启本地网关 (127.0.0.1)")
             def gw_port():

@@ -13,6 +13,7 @@ test "swarm panel renders collapsible card, heterogeneous members, repair counts
     s.swarm_panel.posts.push(agent.SwarmPost { id: 1, swarm_id: "sw1", sender: "rev-1", channel: "@author-1", kind: "changes", body: "请补充边界测试" })
 
     act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "policy" }))
     let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
     defer scene.close()
     scene.prefer(.Instant)
