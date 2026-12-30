@@ -124,6 +124,7 @@ def acceptance(clients):
         queue_test.check(fixture, clients)
         queue_test.window(fixture, clients)
         pause_test.window(fixture, clients)
+        pause_test.question_window(fixture, clients)
         plan_test.window(fixture, clients)
         history_search_test.check(fixture, clients, True)
         review_test.check(fixture, clients)

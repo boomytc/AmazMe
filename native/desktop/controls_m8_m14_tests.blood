@@ -262,12 +262,11 @@ test "double-Esc opens floating rewind timeline and triggers checkpoints/rewind 
     assert s.feedback is .Some(flash) && flash.action == .FilesRestored
 }
 
-test "floating quick reply dock submits short answers preserving draft and routes approvals to native form" {
+test "inline choices submit the question call while approval has a single native review route" {
     let q = agent.Question { at: 4, call: "q-dock", text: "选择构建方式？", options: ["离线", "增量"] }
     let s = seeded_chat(agent.Session { id: "dk-1", folder: "/demo", phase: "question", run: "run-1", question: .Some(q) })
     sync_controls_with_session(mut s, s.conversation.view ?? agent.Session {})
     act(mut s, .Typed { value: "保留用户输入草稿" })
-    s.reply_dock.open = true
 
     let scene = ui.Scene.open<Msg>(2048, 1120.0, 760.0)
     defer scene.close()
@@ -275,23 +274,28 @@ test "floating quick reply dock submits short answers preserving draft and route
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
 
-    let dock = popover_anchor().child("reply-dock")
-    click(mut scene, mut s, dock.child("quick-options").child("opt:1"))
+    let body = ui.key("root").child("body")
+    let dock = body.child("reply-dock")
+    assert scene.rect_of(body.child("composer").child("commands").child("reply-dock-btn")).is_none()
+    assert scene.rect_of(body.child("status").child("reply")).is_some()
+    assert aligned(box(scene, body.child("dialogue")).h, transcript_height(s, 760.0, 1120.0))
+    click(mut scene, mut s, dock.child("opt:1"))
     assert s.note.doc.text() == "保留用户输入草稿"
     assert s.conversation.plan is .Some(req) && req.op == "answer" && req.text == "增量"
-    assert !s.reply_dock.open
+    assert s.conversation.plan is .Some(choice) && choice.call == "q-dock" && choice.expected == "run-1"
 
     // Approval item NEVER auto-approves; opens native review panel!
     let p = agent.Call { id: "w1", name: "write", seal: "seal-99", preview: "+line" }
     let s2 = seeded_chat(agent.Session { id: "dk-2", folder: "/demo", phase: "approval", run: "run-2", pending: .Some(p) })
     sync_controls_with_session(mut s2, s2.conversation.view ?? agent.Session {})
-    s2.reply_dock.open = true
     let scene2 = ui.Scene.open<Msg>(2048, 1120.0, 760.0)
     defer scene2.close()
     scene2.prefer(.Instant)
     let sh2 = ui.FakeShell {}
     let _ = scene2.step_outline(s2, mut sh2, ui.OutlineText {})
-    click(mut scene2, mut s2, dock.child("form-hint"))
+    assert scene2.rect_of(dock).is_none()
+    assert scene2.rect_of(body.child("composer").child("commands").child("reply-dock-btn")).is_none()
+    click(mut scene2, mut s2, body.child("status").child("review"))
     assert s2.conversation.panel == "review" && s2.conversation.plan.is_none()
 }
 

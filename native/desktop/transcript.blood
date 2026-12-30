@@ -488,6 +488,10 @@ priv fn collect_message_tools(s: State, chat: Conversation, i: u64, rows: u64, t
             if waiting { continue }
             waiting = true
             if p.name == "update_plan" { continue }
+            // The current prompt is printed in full below. It is waiting for
+            // input, so there is no executing tool to disclose here.
+            if p.name == "ask_user" && chat.view is .Some(v) && v.phase == "question" &&
+                v.question is .Some(q) && q.call == p.id { continue }
         }
         if rows > 0 && !tasks && m.run == run && p.name == "update_plan" &&
             receipt is .Some(j) && chat.messages[j].text == agent.STEPS_RECORDED {
@@ -924,7 +928,7 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
 priv fn transcript_slot(s: State, height: f32, width: f32) -> f32 {
     let gap = body_gap(height)
     let bar = if s.conversation.view is .Some(c) && needs_status(s, c) { STATUS_HEIGHT + gap } else { 0.0f32 }
-    std.f32.max(60.0, body_room(s, height) - composer_height(s, width) - gap - bar)
+    std.f32.max(60.0, body_room(s, height) - composer_height(s, width) - gap - bar - inline_strip_height(s, width, height))
 }
 
 priv fn transcript_height(s: State, height: f32, width: f32) -> f32 {

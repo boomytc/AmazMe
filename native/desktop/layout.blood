@@ -293,7 +293,7 @@ priv fn glass_rim_edge(t: bloodlineui.Theme) -> ui.Color {
     if t.dark { ui.Color.from_rgb(0xffffff, 0.22) } else { ui.Color.from_rgb(t.text, 0.14) }
 }
 
-/// Unified Apple Liquid Glass surface for floating composer popovers (Context Monitor, Policy, Reply Dock).
+/// Unified Apple Liquid Glass surface for floating composer popovers (Context Monitor, Policy).
 priv fn glass_popover_style(s: State, t: bloodlineui.Theme, radius: f32, enter_dy: f32 = 6.0) -> ui.Style {
     let calm = reduced_motion(s)
     ui.Style {

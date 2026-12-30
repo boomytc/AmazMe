@@ -231,8 +231,7 @@ priv fn start_input(mut s: State) {
         "answer" => {
             let .Some(c) = s.conversation.view else { return }
             let .Some(q) = c.question else { return }
-            agent.Request { op: "answer", session: session.clone(), expected: c.run.clone(),
-                call: q.call.clone(), branch: c.branch.clone(), text: text.clone() }
+            answer_request(c, q, text)
         }
         "handoff" => agent.Request { op: "handoff", session: session.clone(), branch: branch_name(s.book), text: text.clone() }
         "rename" => agent.Request { op: "rename", session: session.clone(), title: std.text.trim(text) }
@@ -463,7 +462,8 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
     let owns = match req.op {
         "resume" => !req.text.is_empty()
         "integrate" => req.session == s.book.session && s.book.intent == "integrate"
-        "send" | "steer" | "followup" | "compact" | "rename" | "fork" | "resolve" | "delegate" | "handoff" | "answer" | "plan" => true
+        "answer" => s.book.intent == "answer"
+        "send" | "steer" | "followup" | "compact" | "rename" | "fork" | "resolve" | "delegate" | "handoff" | "plan" => true
         "goal" => !req.text.is_empty()
         _ => false
     }

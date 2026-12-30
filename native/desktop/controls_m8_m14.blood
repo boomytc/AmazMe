@@ -94,10 +94,8 @@ priv enum ControlAction {
     RefreshContext
     CompactContext
     // M9 Quick Reply Dock & Policy / Autonomy Switcher
-    ToggleReplyDock
-    DockSelectOption { index: u64 }
-    DockOpenForm
-    DockClose
+    SendQuickReply { at: u64, request: agent.Request }
+    DismissQuickReplies { at: u64 }
     TogglePolicyPopover
     SetPolicyMode { mode: str }
     RevokePolicy
@@ -291,7 +289,6 @@ priv fn close_composer_popovers(mut s: State) {
     s.context_monitor.quota.visible = false
     s.controls.policy_open = false
     s.controls.running_tasks_open = false
-    s.reply_dock.open = false
     s.rewind.open = false
     s.rewind.selected_turn = 0
     s.rewind.esc_count = 0
@@ -380,9 +377,6 @@ priv fn sync_extension_runtime(mut s: State) {
     }
     if !ext_enabled(s, "amazme.voice-input") && s.voice.phase != .Idle {
         let _ = cancel_voice_on_escape(mut s.voice)
-    }
-    if !ext_enabled(s, "amazme.reply-dock") && s.reply_dock.open {
-        collapse_reply_dock(mut s.reply_dock)
     }
     if !ext_enabled(s, "amazme.background-runner") && !s.bg_terminals.selected.is_empty() {
         s.bg_terminals.selected = ""
@@ -545,7 +539,7 @@ priv fn reset_controls_for_session(mut s: State) {
     if s.confirm is .Some(target) && target.kind == "rewind" { s.confirm = .None }
     s.bg_terminals = BgTerminalPanel {}
     s.swarm_panel = SwarmPanelState {}
-    s.reply_dock = ReplyDockState {}
+    s.dismissed_question = .None
 }
 
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
@@ -882,20 +876,7 @@ priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
         s.model_picker.fast_mode = c.fast_mode
         s.model_picker.zdr_required = c.zdr || s.model_picker.prefs.zdr_default
     }
-    let items = Vec.new<DockItem>()
-    if c.phase == "question" && c.question is .Some(q) {
-        items.push(DockItem {
-            id: q.call.clone(), session: c.id.clone(), kind: "question"
-            prompt: q.text.clone(), options: q.options.clone()
-        })
-    }
-    if c.phase == "approval" && c.pending is .Some(p) {
-        items.push(DockItem {
-            id: p.id.clone(), session: c.id.clone(), kind: "approval"
-            prompt: "待审批操作：${p.name}", options: ["打开审批表单"], seal: p.seal.clone()
-        })
-    }
-    sync_reply_dock(mut s.reply_dock, c.id, items.view_of())
+    if s.dismissed_question != c.question { s.dismissed_question = .None }
     s.context_monitor.metrics.session_input = c.input
     s.context_monitor.metrics.session_output = c.output
     // Keep live context fill ring synchronized even before opening the detail popover.
@@ -1554,54 +1535,12 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 set_intent(mut s, "compact", 0)
             }
         }
-        .ToggleReplyDock => {
-            let opening = !s.reply_dock.open
-            close_composer_popovers(mut s)
-            if opening && ext_enabled(s, "amazme.reply-dock") {
-                s.reply_dock.open = true
+        .SendQuickReply { at, request } => send_quick_reply(mut s, at, request)
+        .DismissQuickReplies { at } => {
+            if s.conversation.view is .Some(c) && c.question is .Some(q) && q.at == at {
+                s.dismissed_question = .Some(q.clone())
             }
         }
-        .DockSelectOption { index } => {
-            let outcome = activate_dock_item(mut s.reply_dock, index)
-            if outcome == "answered" {
-                if s.conversation.view is .Some(c) && c.question is .Some(q) && !s.reply_dock.submitted_answer.is_empty() {
-                    let ans = s.reply_dock.submitted_answer.clone()
-                    let req = agent.Request {
-                        op: "answer", id: next_control_id(mut s, "ans"), session: c.id.clone()
-                        branch: c.branch.clone(), expected: c.run.clone(), at: q.at, text: move ans
-                    }
-                    // Submit directly via conversation.plan/outgoing without mutating composer draft!
-                    s.conversation.plan = .Some(move req)
-                    collapse_reply_dock(mut s.reply_dock)
-                }
-            } else if outcome == "form" {
-                if s.conversation.view is .Some(c) {
-                    if c.phase == "approval" && c.pending is .Some(p) {
-                        s.conversation.reviewed_run = c.run.clone()
-                        s.conversation.reviewed_call = p.id.clone()
-                        s.conversation.reviewing = p.seal.clone()
-                        s.conversation.panel = "review"
-                    } else if c.phase == "question" && c.question is .Some(q) {
-                        set_intent(mut s, "answer", q.at)
-                    }
-                }
-                collapse_reply_dock(mut s.reply_dock)
-            }
-        }
-        .DockOpenForm => {
-            if s.conversation.view is .Some(c) {
-                if c.phase == "approval" && c.pending is .Some(p) {
-                    s.conversation.reviewed_run = c.run.clone()
-                    s.conversation.reviewed_call = p.id.clone()
-                    s.conversation.reviewing = p.seal.clone()
-                    s.conversation.panel = "review"
-                } else if c.phase == "question" && c.question is .Some(q) {
-                    set_intent(mut s, "answer", q.at)
-                }
-            }
-            collapse_reply_dock(mut s.reply_dock)
-        }
-        .DockClose => collapse_reply_dock(mut s.reply_dock)
         .TogglePolicyPopover => {
             let opening = !s.controls.policy_open
             close_composer_popovers(mut s)
@@ -1664,7 +1603,6 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.context_monitor.open { toggle_context_monitor(mut s.context_monitor); s.focus_on_open = true; return }
             if s.controls.policy_open { s.controls.policy_open = false; s.focus_on_open = true; return }
             if s.controls.running_tasks_open { s.controls.running_tasks_open = false; s.focus_on_open = true; return }
-            if s.reply_dock.open { collapse_reply_dock(mut s.reply_dock); s.focus_on_open = true; return }
             if s.rewind.open {
                 let _ = tap_rewind_escape(mut s.rewind, 0)
                 s.focus_on_open = !s.rewind.open
@@ -1672,6 +1610,11 @@ priv fn control_action(mut s: State, action: ControlAction) {
             }
             if !s.bg_terminals.selected.is_empty() { s.bg_terminals.selected = ""; s.focus_on_open = true; return }
             if !s.swarm_panel.selected.is_empty() { close_swarm(mut s.swarm_panel); s.focus_on_open = true; return }
+            if show_quick_replies(s, s.conversation.viewport) && s.conversation.view is .Some(c) {
+                s.dismissed_question = c.question.clone()
+                s.rewind.esc_count = 0
+                return
+            }
             if !s.book.session.is_empty() && s.confirm.is_none() && tap_rewind_escape(mut s.rewind, std.perf.now_ns() / 1_000_000) {
                 open_rewind(mut s, 0)
             }
@@ -2029,9 +1972,22 @@ priv fn activity_visible(s: State, width: f32) -> bool {
     s.book.right_pane == "activity" && right_pane_shown(s, width)
 }
 
+// Keep the virtual transcript and overlays aligned with the visible strips.
+priv fn inline_strip_height(s: State, width: f32, height: f32) -> f32 {
+    let gap = body_gap(height)
+    let total = 0.0f32
+    if s.voice.phase != .Idle { total += 40.0 + gap }
+    else if s.voice.manual_edit_conflict && !s.voice.pending_candidate.is_empty() { total += 34.0 + gap }
+    if completing(s) { return total }
+    if running_tasks_count(s) > 0 && !activity_visible(s, width) { total += 24.0 + gap }
+    if show_quick_replies(s, width) { total += REPLY_HEIGHT + gap }
+    if !s.media_preview.items.is_empty() { total += 40.0 + gap }
+    if showing_prediction(s) { total += 34.0 + gap }
+    total
+}
+
 priv fn composer_popover_bottom(s: State, width: f32, height: f32) -> f32 {
-    let trigger = running_tasks_count(s) > 0 && !activity_visible(s, width)
-    return BODY_BOTTOM + composer_height(s, width) + (if trigger { 24.0 + body_gap(height) } else { 0.0f32 }) + 8.0
+    BODY_BOTTOM + composer_height(s, width) + inline_strip_height(s, width, height) + 8.0
 }
 
 priv fn task_list_height(s: State, width: f32, height: f32, content: f32, chrome: f32) -> f32 {
@@ -2096,6 +2052,7 @@ priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
 
 priv fn composer_inline_strips(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     running_tasks_trigger_view(s, mut v, t)
+    reply_dock_view(s, mut v, t)
     media_preview_strip(s.media_preview, mut v, t)
     voice_bar_view(s, s.voice, mut v, t)
     prediction_bar_view(s, mut v, t)
@@ -2106,7 +2063,6 @@ priv fn has_open_popover(s: State) -> bool {
         s.buffer.is_some() || s.confirm.is_some() || connection_alert(s) || s.safety.closing { return false }
     s.model_picker.open || s.context_monitor.open || s.controls.policy_open ||
         (s.controls.running_tasks_open && running_tasks_count(s) > 0) ||
-        (s.reply_dock.open && !s.reply_dock.items.is_empty()) ||
         s.rewind.open || !s.bg_terminals.selected.is_empty() || !s.swarm_panel.selected.is_empty()
 }
 
@@ -2118,12 +2074,11 @@ priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let vh = v.height()
     let col_left = body_origin_for(s, vw)
     let col_right = col_left + content_width_for(s, vw)
-    let right_aligned = s.context_monitor.open || (s.reply_dock.open && !s.reply_dock.items.is_empty())
+    let right_aligned = s.context_monitor.open
     let card_w = if s.model_picker.open { model_picker_card_width(vw) }
         else if s.context_monitor.open { context_monitor_card_width(vw) }
         else if s.controls.policy_open { std.f32.min(340.0, std.f32.max(280.0, vw - 24.0)) }
         else if s.controls.running_tasks_open { std.f32.min(356.0, std.f32.max(296.0, vw - 24.0)) }
-        else if s.reply_dock.open { std.f32.min(368.0, std.f32.max(280.0, vw - 24.0)) }
         else { std.f32.min(440.0, std.f32.max(300.0, vw - 24.0)) }
     let raw_x = if s.model_picker.open { col_left + MESSAGE_INSET - bloodlineui.CONTROL_INSET }
         else if right_aligned { col_right - card_w }
@@ -2154,7 +2109,6 @@ priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 else if s.context_monitor.open { context_monitor_view(s, mut v, t) }
                 else if s.controls.policy_open { policy_panel_view(s, mut v, t, true) }
                 else if s.controls.running_tasks_open && running_tasks_count(s) > 0 { running_tasks_popover_view(s, mut v, t) }
-                else if s.reply_dock.open && !s.reply_dock.items.is_empty() { reply_dock_view(s, mut v, t) }
                 else if s.rewind.open { rewind_panel_view(s, mut v, t) }
                 else if !s.bg_terminals.selected.is_empty() { bg_terminal_view(s, s.bg_terminals, mut v, t) }
                 else if !s.swarm_panel.selected.is_empty() { swarm_panel_view(s, s.swarm_panel, mut v, t) }

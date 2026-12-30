@@ -1,95 +1,55 @@
 namespace desktop
 
-@derive(std.Json, Eq)
-priv struct DockItem {
-    id: str = ""
-    session: str = ""
-    kind: str = "question"
-    prompt: str = ""
-    options: Vec<str> = []
-    seal: str = ""
-}
+priv const REPLY_HEIGHT: f32 = 30.0
 
-priv struct ReplyDockState {
-    open: bool = false
-    session: str = ""
-    items: Vec<DockItem> = []
-    selected: u64 = 0
-    opened_form_id: str = ""
-    submitted_answer: str = ""
-}
-
-priv fn dock_short_option(item: DockItem) -> bool {
-    if item.kind != "question" || item.options.is_empty() || item.options.len() > 4 { return false }
-    for opt in item.options {
-        if opt.len() > 36 || opt.contains("\n") { return false }
+// The live question owns the choices. Approvals always use inspect_call and
+// cannot be represented by an answer button.
+priv fn show_quick_replies(s: State, width: f32) -> bool {
+    if s.book.intent != "send" || !s.conversation.panel.is_empty() || composing(s.note) ||
+        !ext_enabled(s, "amazme.reply-dock") || reading_history(s) || !s.conversation.tail { return false }
+    let .Some(c) = s.conversation.view else { return false }
+    if c.id != s.book.session || c.branch != s.book.branch || c.phase != "question" || c.readonly || c.archived { return false }
+    let .Some(q) = c.question else { return false }
+    if q.call.is_empty() || q.options.is_empty() || q.options.len() > 4 ||
+        s.dismissed_question is .Some(hidden) && hidden == q { return false }
+    let need = 118.0f32
+    for option in q.options {
+        if option.len() > 36 || option.trim().is_empty() || option.contains("\n") || option.contains("\r") { return false }
+        need += 30.0 + ui.tokens.str_width_with(option, .Unicode).to_f32() * 11.0
     }
-    true
+    need <= content_width_for(s, width)
 }
 
-/// Bind the dock strictly to the active session. Switching sessions clears stale items.
-priv fn sync_reply_dock(mut dock: ReplyDockState, session: str, items: [DockItem]) {
-    if dock.session != session {
-        dock.session = session.clone()
-        dock.selected = 0
-        dock.opened_form_id = ""
-        dock.open = false
-    }
-    dock.items.clear()
-    for it in items {
-        if it.session == session { dock.items.push(it.clone()) }
-    }
-    if dock.selected >= dock.items.len() { dock.selected = 0 }
+priv fn answer_request(c: agent.Session, q: agent.Question, text: str) -> agent.Request {
+    agent.Request { op: "answer", session: c.id.clone(), expected: c.run.clone(), branch: c.branch.clone(),
+        call: q.call.clone(), text: text.clone() }
 }
 
-/// Clicking an option in the quick reply dock:
-/// - Short question options submit directly without ever mutating the composer draft.
-/// - Long options and ALL authorization items open the native confirmation form (never auto-approve).
-priv fn activate_dock_item(mut dock: ReplyDockState, option_index: u64) -> str {
-    if dock.selected >= dock.items.len() { return "none" }
-    let item = dock.items[dock.selected].clone()
-    if item.kind == "approval" || !dock_short_option(item) {
-        dock.opened_form_id = item.id.clone()
-        return "form"
-    }
-    if option_index >= item.options.len() { return "none" }
-    dock.submitted_answer = item.options[option_index].clone()
-    "answered"
-}
-
-priv fn collapse_reply_dock(mut dock: ReplyDockState) {
-    dock.open = false
-    dock.opened_form_id = ""
+priv fn send_quick_reply(mut s: State, at: u64, request: agent.Request) {
+    if !writable(s) || !show_quick_replies(s, s.conversation.viewport) { return }
+    let .Some(c) = s.conversation.view else { return }
+    let .Some(q) = c.question else { return }
+    if q.at != at || !q.options.contains(request.text) || request != answer_request(c, q, request.text) { return }
+    s.conversation.plan = .Some(request.clone())
 }
 
 priv fn reply_dock_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let dock = s.reply_dock
-    if !dock.open || dock.items.is_empty() { return }
-    let idx = std.num.min(dock.selected, dock.items.len() - 1)
-    let cur = dock.items[idx]
-    let card_w = std.f32.min(368.0, std.f32.max(280.0, v.width() - 24.0))
-    v.col("reply-dock", ui.Box {
-        w: .Fixed { pt: card_w }, gap: 8.0, pad: ui.Insets.all(14.0)
-        style: v.style(glass_popover_style(s, t, popover_radius(s)))
-    }) { mut v =>
-        v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
-        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            let tag = if cur.kind == "approval" { "待审批 (${idx + 1}/${dock.items.len()})" } else { "待答复 (${idx + 1}/${dock.items.len()})" }
-            line(mut v, "tag", tag, t.text, 14.0, true)
-            icon_button(mut v, "close", .Close, "关闭", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.DockClose))
+    if !show_quick_replies(s, v.width()) { return }
+    let .Some(c) = s.conversation.view else { return }
+    let .Some(q) = c.question else { return }
+    v.row("reply-dock", ui.Box { h: .Fixed { pt: REPLY_HEIGHT }, gap: 6.0, align: .Center }) { mut v =>
+        bloodlineui.text(mut v, "hint", "直接回复", t, bloodlineui.Text { size: 12.0, muted: true })
+        for i in 0..q.options.len() {
+            let option = q.options[i]
+            let request = answer_request(c, q, option)
+            bloodlineui.action(mut v, "opt:$i", option, t,
+                bloodlineui.Action { height: 28.0, disabled: !writable(s) },
+                control(.SendQuickReply { at: q.at, request: move request }))
+            v.describe_click_label("直接发送此回答")
+            hint_for(mut v, "立即回复，保留当前草稿", t, "opt:$i")
         }
-        line(mut v, "prompt", cur.prompt, t.text, 13.0, false)
-        if dock_short_option(cur) {
-            v.row("quick-options", ui.Box { gap: 6.0 }) { mut v =>
-                for i in 0..cur.options.len() {
-                    bloodlineui.action(mut v, "opt:$i", cur.options[i], t,
-                        bloodlineui.Action { height: 28.0 }, control(.DockSelectOption { index: i }))
-                }
-            }
-        } else {
-            bloodlineui.action(mut v, "form-hint", if cur.kind == "approval" { "打开原生审批表单确认" } else { "打开完整答复表单" }, t,
-                bloodlineui.Action { kind: .Primary, height: 28.0 }, control(.DockOpenForm))
-        }
+        v.spacer("space", .Fill, .Hug)
+        icon_button(mut v, "dismiss", .Close, "收起快捷答复", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+            control(.DismissQuickReplies { at: q.at }), "Esc")
     }
 }

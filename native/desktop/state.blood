@@ -85,7 +85,7 @@ priv struct State {
     context_monitor: ContextMonitorState = ContextMonitorState {}
     media_preview: MediaPreviewState = MediaPreviewState {}
     input_prediction: InputPredictionState = InputPredictionState {}
-    reply_dock: ReplyDockState = ReplyDockState {}
+    dismissed_question: Option<agent.Question> = .None
     file_picker: FilePickerState = FilePickerState {}
     rewind: RewindTimelineState = RewindTimelineState {}
     bg_terminals: BgTerminalPanel = BgTerminalPanel {}

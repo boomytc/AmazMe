@@ -162,8 +162,8 @@ pub fn builtin_extensions() -> Vec<ExtensionManifest> {
             summary: "回复完成后在空输入框提示下一步建议，按 Tab 采纳", extension_points: ["composer"], toggleable: true
         }
         ExtensionManifest {
-            id: "amazme.reply-dock", name: "快捷答复坞", version: "1.0.0", source: "builtin", category: "composer"
-            summary: "提问与审批挂起时的快速选择与表单直达浮层", extension_points: ["composer", "popover"], toggleable: true
+            id: "amazme.reply-dock", name: "快捷答复", version: "1.0.0", source: "builtin", category: "composer"
+            summary: "在输入框上方直接发送简短选项，保留当前草稿", extension_points: ["composer"], toggleable: true
         }
         ExtensionManifest {
             id: "amazme.voice-input", name: "离线语音输入", version: "1.0.0", source: "builtin", category: "composer"

@@ -44,13 +44,14 @@ class PauseLab(Lab):
     """An isolated session s / run r with two reads and a write proposal."""
 
     fixture = "pause"
+    seed_args = ()
 
     def start(self):
         if self.proc is None:
             if not (self.source / (".offline-" + self.fixture)).is_file():
                 raise ValueError("Expected a private offline fixture")
             (self.home / ".amazme-native-v1").touch(mode=0o600, exist_ok=False)
-            subprocess.run([self.source / (self.fixture + "seed"), self.home, self.folder], check=True, cwd=self.root,
+            subprocess.run([self.source / (self.fixture + "seed"), self.home, self.folder, *self.seed_args], check=True, cwd=self.root,
                            env=self.env, timeout=10)
             exe = self.bin / "executor"
             exe.rename(self.bin / "executor-real")
@@ -66,6 +67,36 @@ class PauseLab(Lab):
 
     def view(self):
         return self.agent("show", "s")["view"]
+
+
+class QuestionLab(PauseLab):
+    seed_args = ("question",)
+
+
+def question_window(dest, clients):
+    from desktop_test import Workbench
+
+    with QuestionLab(dest) as lab:
+        shutil.copy2(Path(clients) / "desktop", lab.bin / "desktop")
+        ui = Workbench(lab)
+        draft = "保留下一条消息"
+        with ui.open("--session", "s", isolated=True):
+            ui.visible("回答问题", "直接回复", "CSV", "JSON")
+            assert "待处理 (1)" not in ui.labels() and "提问" not in ui.labels()
+            ui.act("type", draft)
+            until(lambda: ui.drafts() == [draft], "ordinary draft persisted")
+            ui.act("press", "回答问题")
+            ui.visible("发送回答")
+            assert "直接回复" not in ui.labels()
+            ui.act("press", "返回对话")
+            ui.visible("直接回复")
+            ui.act("press", "JSON")
+            until(lambda: lab.view()["phase"] != "question", "service accepted the selected answer")
+            messages = lab.agent("show", "s")["messages"]
+            assert [m["text"] for m in messages if m["role"] == "user"][-1] == "JSON"
+            until(lambda: "直接回复" not in ui.labels(), "question no longer pending")
+            assert ui.drafts() == [draft]
+    print("ok • one-tap quick reply sent against the live question without consuming the draft")
 
 
 def check(dest):
@@ -155,6 +186,7 @@ def window(dest, clients):
                                       capture_output=True, text=True, timeout=15)
             assert complete.returncode == 4, (complete.returncode, complete.stdout[-300:])
             ui.visible("等待确认", "查看请求")
+            assert ui.labels().count("查看请求") == 1 and "待处理 (1)" not in ui.labels()
             assert lab.view()["pending"]["id"] == "proposal"
             assert ui.drafts() == [draft] and not (lab.folder / "proposal.txt").exists()
             lab.agent("stop", "s", "r")

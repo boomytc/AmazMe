@@ -84,11 +84,12 @@ priv fn refresh_input_prediction(mut s: State) {
     }
 }
 
+priv fn showing_prediction(s: State) -> bool {
+    !s.input_prediction.suggestion.is_empty() && s.note.doc.len() == 0 && !composing(s.note) && !completing(s)
+}
+
 priv fn prediction_bar_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    // Zero footprint when composer is non-empty, IME active, or no prediction is ready.
-    if s.input_prediction.suggestion.is_empty() || s.note.doc.len() > 0 || composing(s.note) || completing(s) {
-        return
-    }
+    if !showing_prediction(s) { return }
     v.row("prediction-bar", ui.Box {
         gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 5.0)
         style: v.style(ui.Style {
