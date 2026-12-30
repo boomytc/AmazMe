@@ -10,13 +10,11 @@ priv fn starter_card(s: State, mut v: ui.View<Msg>, key: str, glyph: icons.Symbo
 {
     let st = v.style(ui.Style {
         radius, squircle: true, corners: .Squircle
-        glass: .Surface
-        glass_rim: .Some(glass_rim_for(t, true, false))
-        bg: .Some(ui.Color.from_rgb(if t.dark { 0x1e1e24 } else { 0xffffff }, if t.dark { 0.78 } else { 0.88 }))
+        bg: .Some(bloodlineui.color(t.page))
         hover_bg: .Some(if disabled { ui.Color.from_rgb(t.page, 0.72) } else { glass_hover_bg(t) })
         pressed_bg: .Some(glass_pressed_bg(t))
-        border_w: 0.75, border: .Some(glass_hairline(t))
-        hover_border: .Some(if disabled { glass_hairline(t) } else { glass_accent_border(t) })
+        border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        hover_border: .Some(if disabled { bloodlineui.color(t.border) } else { glass_accent_border(t) })
         focus_for: v.scope_id().child(key)
     })
     v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: st }) { mut v =>
@@ -59,9 +57,7 @@ priv fn recent_workspaces_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.The
     if folders.len == 0 { return }
     let card_st = v.style(ui.Style {
         radius: rad, squircle: true, corners: .Squircle
-        glass: .Surface
-        glass_rim: .Some(glass_rim_for(t, true, false))
-        bg: .Some(ui.Color.from_rgb(if t.dark { 0x1e1e24 } else { 0xffffff }, if t.dark { 0.78 } else { 0.88 }))
+        bg: .Some(bloodlineui.color(t.page))
         border_w: 0.75, border: .Some(glass_hairline(t))
     })
     let row_r = row_radius(s)

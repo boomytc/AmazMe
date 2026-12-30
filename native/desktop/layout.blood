@@ -222,19 +222,19 @@ priv fn composer_radius(s: State) -> f32 {
 /// Unified Apple Liquid Glass translucent fills for rows & pills inside glass/vibrant surfaces.
 priv fn glass_pill_bg(t: bloodlineui.Theme, active: bool) -> ui.Color {
     if !active { return ui.Color.clear() }
-    ui.Color.from_rgb(t.text, if t.dark { 0.11 } else { 0.07 })
+    ui.Color.from_rgb(t.text, if t.dark { 0.032 } else { 0.07 })
 }
 
 priv fn glass_hover_bg(t: bloodlineui.Theme) -> ui.Color {
-    ui.Color.from_rgb(t.text, if t.dark { 0.08 } else { 0.05 })
+    ui.Color.from_rgb(t.text, if t.dark { 0.018 } else { 0.05 })
 }
 
 priv fn glass_pressed_bg(t: bloodlineui.Theme) -> ui.Color {
-    ui.Color.from_rgb(t.text, if t.dark { 0.14 } else { 0.09 })
+    ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.09 })
 }
 
 priv fn glass_accent_fill(t: bloodlineui.Theme) -> ui.Color {
-    ui.Color.from_rgb(t.accent, if t.dark { 0.20 } else { 0.12 })
+    ui.Color.from_rgb(t.accent, if t.dark { 0.09 } else { 0.12 })
 }
 
 priv fn glass_accent_border(t: bloodlineui.Theme) -> ui.Color {
@@ -376,7 +376,7 @@ priv fn glass_segmented_track_style(s: State, t: bloodlineui.Theme, overlay: boo
     ui.Style {
         overlay
         radius: row_radius(s) + 2.0, squircle: true, corners: .Squircle
-        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.07 } else { 0.05 }))
+        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.018 } else { 0.05 }))
     }
 }
 
@@ -435,9 +435,9 @@ priv fn glass_inner_card_style(s: State, t: bloodlineui.Theme, overlay: bool = f
     ui.Style {
         overlay
         radius: inner_card_radius(s), squircle: true, corners: .Squircle
-        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.05 } else { 0.035 }))
+        bg: .Some(bloodlineui.color(t.page))
         border_w: 0.75
-        border: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.09 } else { 0.07 }))
+        border: .Some(bloodlineui.color(t.border))
     }
 }
 

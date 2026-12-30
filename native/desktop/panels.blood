@@ -55,12 +55,12 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 priv fn quick_launch_tile(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, sym: icons.Symbol,
     label: str, disabled: bool, move msg: Msg)
 {
-    // Borderless recessed tile inside parent section card (eliminates nested card-in-card borders).
+    let surface = ui.Color.from_rgb(t.text, if t.dark { 0.01 } else { 0.035 })
     let st = v.style(ui.Style {
         radius: row_radius(s), squircle: true, corners: .Squircle
-        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.035 }))
-        hover_bg: .Some(if disabled { ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.035 }) } else { glass_hover_bg(t) })
-        pressed_bg: .Some(if disabled { ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.035 }) } else { glass_pressed_bg(t) })
+        bg: .Some(surface)
+        hover_bg: .Some(if disabled { surface } else { glass_hover_bg(t) })
+        pressed_bg: .Some(if disabled { surface } else { glass_pressed_bg(t) })
     })
     v.row(key, ui.Box {
         w: .Fill, h: .Fixed { pt: 36.0 }, gap: 7.0, align: .Center, justify: .Center
@@ -565,7 +565,7 @@ priv fn settings_nav_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
 }
 
 priv fn settings_group_label(mut v: ui.View<Msg>, key: str, label: str, t: bloodlineui.Theme) {
-    v.row(key, ui.Box { pad: ui.Insets { left: 4.0, top: 8.0, bottom: 2.0 } }) { mut v =>
+    v.row(key, ui.Box { pad: ui.Insets { left: 16.0, top: 8.0, bottom: 2.0 } }) { mut v =>
         line(mut v, "lbl", label, t.muted, 12.0, true)
     }
 }

@@ -91,7 +91,7 @@ priv fn theme_mode_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key
     let line_hex = if preview_dark { 0x3a3a44 } else { 0xd4d4dc }
     let card_st = v.style(ui.Style {
         radius: card_radius(s), squircle: true, corners: .Squircle
-        bg: .Some(if selected { glass_accent_fill(t) } else { ui.Color.from_rgb(t.text, if t.dark { 0.04 } else { 0.025 }) })
+        bg: .Some(if selected { glass_accent_fill(t) } else { bloodlineui.color(t.page) })
         hover_bg: .Some(if selected { glass_accent_fill(t) } else { glass_hover_bg(t) })
         border_w: if selected { 1.25 } else { 0.75 }
         border: .Some(if selected { glass_accent_border(t) } else { glass_hairline(t) })
@@ -190,14 +190,7 @@ priv fn theme_studio_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, e
             }))
             for sh in ["compact", "standard", "relaxed"] {
                 let active = ts.shape == sh
-                let item_st = if active { glass_segmented_item_style(s, t, true, false) } else {
-                    ui.Style {
-                        radius: std.f32.max(4.0, row_radius(s) - 2.0), squircle: true, corners: .Squircle
-                        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.06 } else { 0.045 }))
-                        hover_bg: .Some(glass_hover_bg(t))
-                        pressed_bg: .Some(glass_pressed_bg(t))
-                    }
-                }
+                let item_st = glass_segmented_item_style(s, t, active)
                 v.row("shape:$sh", ui.Box {
                     w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
                     style: v.style(item_st)
@@ -216,14 +209,7 @@ priv fn theme_studio_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, e
             }))
             for fn_name in ["system", "mono", "humanist"] {
                 let active = ts.font == fn_name
-                let item_st = if active { glass_segmented_item_style(s, t, true, false) } else {
-                    ui.Style {
-                        radius: std.f32.max(4.0, row_radius(s) - 2.0), squircle: true, corners: .Squircle
-                        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.06 } else { 0.045 }))
-                        hover_bg: .Some(glass_hover_bg(t))
-                        pressed_bg: .Some(glass_pressed_bg(t))
-                    }
-                }
+                let item_st = glass_segmented_item_style(s, t, active)
                 v.row("font:$fn_name", ui.Box {
                     w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
                     style: v.style(item_st)
