@@ -90,17 +90,18 @@ priv fn prediction_bar_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
         return
     }
     v.row("prediction-bar", ui.Box {
-        gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 5.0)
+        gap: 6.0, align: .Center, pad: ui.Insets.xy(12.0, 5.0)
         style: v.style(ui.Style {
-            radius: 10.0, bg: .Some(bloodlineui.color(t.page))
-            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+            radius: row_radius(s), squircle: true, corners: .Squircle
+            bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.03 }))
+            border_w: 0.75, border: .Some(glass_hairline(t))
         })
     }) { mut v =>
         icons.icon(mut v, "cue", .Prompt, 14.0, t.accent)
         line(mut v, "ghost", s.input_prediction.suggestion, t.muted, 12.5, false)
-        bloodlineui.action(mut v, "accept", "Tab 采纳", t,
-            bloodlineui.Action { height: 22.0 }, control(.AcceptPrediction))
-        bloodlineui.action(mut v, "dismiss", "Esc 忽略", t,
-            bloodlineui.Action { kind: .Ghost, height: 22.0 }, control(.DismissPrediction))
+        bloodlineui.action(mut v, "accept", "Tab 采纳", bloodlineui.Theme { text: t.accent, ..t },
+            bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.AcceptPrediction))
+        bloodlineui.action(mut v, "dismiss", "Esc 忽略", bloodlineui.Theme { text: t.muted, ..t },
+            bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.DismissPrediction))
     }
 }

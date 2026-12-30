@@ -336,18 +336,28 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
             }
             if !blocked(s) {
                 v.on_click(navigation(.Project { folder: folder.clone() }))
-                v.on_right_click(context_menu_msg(.Open { target: proj_menu.clone(), x: 0.0, y: 0.0 }))
             }
             v.describe_label("项目，$name")
             v.describe(ui.SELECTABLE | (if current { ui.SELECTED } else { 0u8 }) |
                 (if blocked(s) { ui.DISABLED } else { 0u8 }), visible_name(folder))
             let hint = if waiting { "待处理  ·  ${visible_name(folder)}" } else { visible_name(folder) }
-            hint_for(mut v, hint, t, "open")
+            hint_with_context_menu(mut v, v.scope_id().child("open"), hint, proj_menu.clone(), !blocked(s))
             let inset_btn = bloodlineui.Action { height: 24.0, kind: .Ghost, disabled: blocked(s) }
             icon_button(mut v, "new-in-project", .PlusSmall, "在 $name 中新建对话", t,
                 inset_btn, navigation(.NewInProject { folder: folder.clone() }))
-            icon_button(mut v, "more", .More, "项目操作，$name", t,
-                inset_btn, context_menu_msg(.Open { target: proj_menu.clone(), x: 0.0, y: 0.0 }))
+            let more_id = v.scope_id().child("more")
+            v.row("more", ui.Box {
+                w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center
+                style: v.style(ui.Style {
+                    radius: 6.0, squircle: true, corners: .Squircle, bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(glass_hover_bg(t))
+                    pressed_bg: .Some(glass_pressed_bg(t))
+                })
+            }) { mut v =>
+                icons.icon(mut v, "glyph", .More, 14.0, t.muted)
+            }
+            context_menu_trigger_input(mut v, more_id, "项目操作，$name", proj_menu, blocked(s))
+            v.describe_label("项目操作，$name")
             let toggle = navigation(.Fold { folder: folder.clone() })
             let label = if expanded { "折叠 $name" } else { "展开 $name" }
             icon_button(mut v, "toggle", if expanded { .ChevronDown } else { .ChevronRight }, label, t,

@@ -554,5 +554,11 @@
       </g>
       <text y="39">CopyMessage</text>
     </g>
+    <g transform="translate(300 1026)">
+      <g transform="translate(-19.2 -19.2) scale(1.6)">
+        <path id="Mic" stroke-width="1.8" d="M9 6A3 3 0 0 1 15 6V11A3 3 0 0 1 9 11ZM5.5 11A6.5 6.5 0 0 0 18.5 11M12 17.5V21M8.5 21H15.5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <text y="39">Mic</text>
+    </g>
   </g>
 </svg>

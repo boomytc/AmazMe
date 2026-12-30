@@ -47,6 +47,48 @@ priv fn context_menu_msg(move action: ContextMenuAction) -> Msg {
     .ContextMenu { action: move action }
 }
 
+/// Unified tooltip + real-pointer right-click / Ctrl+click handler for sidebar rows & project headers.
+priv fn hint_with_context_menu(mut v: ui.View<Msg>, owner: ui.Id, text: str, target: ContextMenuTarget, allow_menu: bool) {
+    let viewport = v.vp()
+    let mask = ui.InputMask.focus_change().with(.Move).with(.Leave).with(.Cancel).with(.Down)
+    v.on_input_masked(mask) { move ev =>
+        match ev.kind {
+            .Move | .Focus if !text.is_empty() => .Send(.Hint { event: .Show { hint: HintState {
+                owner, anchor: ev.rect, text: text.clone(), keyboard: ev.kind is .Focus, viewport
+            } } })
+            .Leave | .Blur | .Cancel if !text.is_empty() => .Send(.Hint { event: .Hide { owner } })
+            .Down { button: .Right, .. } if allow_menu => .Send(context_menu_msg(.Open {
+                target: target.clone(), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y
+            }))
+            .Down { button: .Left, .. } if allow_menu && ev.mods.ctrl => .Send(context_menu_msg(.Open {
+                target: target.clone(), x: ev.rect.x + ev.x, y: ev.rect.y + ev.y
+            }))
+            _ => .Pass
+        }
+    }
+}
+
+/// Attaches tooltip + real-rect anchored context menu trigger to a '⋯' button.
+priv fn context_menu_trigger_input(mut v: ui.View<Msg>, owner: ui.Id, label: str, target: ContextMenuTarget, disabled: bool) {
+    let viewport = v.vp()
+    let mask = ui.InputMask.focus_change().with(.Move).with(.Leave).with(.Cancel).with(.Down).with(.Key)
+    v.on_input_masked(mask) { move ev =>
+        match ev.kind {
+            .Move | .Focus if !label.is_empty() => .Send(.Hint { event: .Show { hint: HintState {
+                owner, anchor: ev.rect, text: label.clone(), keyboard: ev.kind is .Focus, viewport
+            } } })
+            .Leave | .Blur | .Cancel if !label.is_empty() => .Send(.Hint { event: .Hide { owner } })
+            .Down { button: .Left, .. } | .Down { button: .Right, .. } if !disabled => .Send(context_menu_msg(.Open {
+                target: target.clone(), x: ev.rect.x, y: ev.rect.y + ev.rect.h + 4.0
+            }))
+            .Key { key: .Enter | .Space, .. } if !disabled => .Send(context_menu_msg(.Open {
+                target: target.clone(), x: ev.rect.x, y: ev.rect.y + ev.rect.h + 4.0
+            }))
+            _ => .Pass
+        }
+    }
+}
+
 priv fn context_menu_items(target: ContextMenuTarget) -> Vec<ContextMenuItem> {
     let items = Vec.new<ContextMenuItem>()
     match target {
@@ -219,8 +261,9 @@ priv fn context_menu_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
     let dividers = 0u64
     for it in items { if it.divider_before { dividers += 1 } }
     let menu_h = 12.0 + items.len().to_f32() * 30.0 + dividers.to_f32() * 9.0
-    let x = std.f32.max(8.0, std.f32.min(vw - menu_w - 8.0, s.context_menu.x))
-    let y = std.f32.max(8.0, std.f32.min(vh - menu_h - 8.0, s.context_menu.y))
+    let min_y = NAV_BAR_HEIGHT + 4.0
+    let x = std.f32.max(8.0, std.f32.min(std.f32.max(8.0, vw - menu_w - 8.0), s.context_menu.x))
+    let y = std.f32.max(min_y, std.f32.min(std.f32.max(min_y, vh - menu_h - 8.0), s.context_menu.y))
     let host_st = v.style(ui.Style { overlay: true, transition: .Snap })
     let scrim_st = v.style(ui.Style {
         overlay: true, blocks_input: true, transition: .Snap, bg: .Some(ui.Color.clear())

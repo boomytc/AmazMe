@@ -164,7 +164,7 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
             v.decorative()
         }
         if s.book.chat && hovered {
-            let mt = menu_target.clone()
+            let more_id = v.scope_id().child("more")
             v.row("more", ui.Box {
                 w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center
                 style: v.style(ui.Style {
@@ -175,22 +175,19 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
             }) { mut v =>
                 icons.icon(mut v, "glyph", .More, 13.0, t.muted)
             }
-            v.on_click(context_menu_msg(.Open { target: move mt, x: 0.0, y: 0.0 }))
+            context_menu_trigger_input(mut v, more_id, "更多操作，${row.title}", menu_target.clone(), blocked(s))
             v.describe_label("更多操作，${row.title}")
         }
     }
     if !blocked(s) {
         if row.pending { v.on_click(navigation(.Pending { session: id.clone(), folder: row.folder.clone(), run: row.run.clone(), phase: row.phase.clone() })) }
         else { v.on_click(Msg.Visit { session: id.clone(), folder: row.folder.clone() }) }
-        if s.book.chat {
-            v.on_right_click(context_menu_msg(.Open { target: move menu_target, x: 0.0, y: 0.0 }))
-        }
     }
     let category = if s.book.chat { "会话" } else { "检查" }
     let subtitle = if row.draft { "${row.subtitle}  ·  有草稿" } else { row.subtitle.clone() }
     v.describe_label("$category，${row.title}")
     v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }) | (if blocked(s) { ui.DISABLED } else { 0u8 }), subtitle)
-    hint_for(mut v, "$subtitle  ·  ${row.title}", t, id)
+    hint_with_context_menu(mut v, row_id, "$subtitle  ·  ${row.title}", menu_target, s.book.chat && !blocked(s))
 }
 
 priv fn check_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
@@ -285,8 +282,11 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
             v.spacer("traffic-clearance", .Fixed { pt: TRAFFIC_LIGHT_INSET }, .Hug)
             icon_button(mut v, "nav", .Sidebar, "会话", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Sidebar)
         } else if s.book.sidebar_collapsed {
-            v.spacer("traffic-clearance", .Fixed { pt: TRAFFIC_LIGHT_INSET }, .Hug)
-            icon_button(mut v, "expand-nav", .Sidebar, "展开侧栏", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.ToggleSidebar, "⌘\\")
+            let pad = body_padding_for(s, v.width())
+            let pin_clear = std.f32.max(0.0, TRAFFIC_LIGHT_INSET + 14.0 + NAV_CONTROL + 10.0 - pad)
+            if pin_clear > 0.0 {
+                v.spacer("collapsed-clearance", .Fixed { pt: pin_clear }, .Hug)
+            }
         }
         problem_button(s, mut v, t)
         if s.book.chat { chat_header(s, mut v, t) }
@@ -376,6 +376,23 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     let pad = body_padding_for(s, vw)
     let main_w = std.f32.max(0.0, vw - sidebar_span(s, vw) - right_pane_span(s, vw))
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
+        // When sidebar is collapsed on desktop, pin expand-nav top-left beside macOS traffic lights (x=82, y=9)
+        if !compact && s.book.sidebar_collapsed && s.buffer.is_none() {
+            v.col("collapsed-nav-pin", ui.Box {
+                w: .Fixed { pt: 0.0 }, h: .Fill
+                style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
+            }) { mut v =>
+                v.row("slot", ui.Box {
+                    w: .Fixed { pt: TRAFFIC_LIGHT_INSET + 14.0 + NAV_CONTROL }, h: .Fixed { pt: NAV_BAR_HEIGHT }
+                    align: .Center
+                    pad: ui.Insets { left: TRAFFIC_LIGHT_INSET + 14.0, top: HEADER_TOP, bottom: HEADER_TOP }
+                    style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
+                }) { mut v =>
+                    icon_button(mut v, "expand-nav", .Sidebar, "展开侧栏", t,
+                        bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.ToggleSidebar, "⌘\\")
+                }
+            }
+        }
         qa_index_overlay(s, mut v, t)
         popover_overlay(s, mut v, t)
         context_menu_overlay(s, mut v, t)

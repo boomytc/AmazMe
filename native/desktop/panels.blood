@@ -210,6 +210,9 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     line(mut v, "label", "空框输入预测", t.text, bloodlineui.BODY_SIZE, true)
                     bloodlineui.action(mut v, "toggle", if s.input_prediction.enabled { "已开启" } else { "已关闭" }, t,
                         bloodlineui.Action { height: NAV_CONTROL, selected: s.input_prediction.enabled }, control(.TogglePrediction))
+                }
+                v.row("theme-pref", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
+                    line(mut v, "label", "外观与主题", t.text, bloodlineui.BODY_SIZE, true)
                     bloodlineui.action(mut v, "t-theme", "主题工作室", t,
                         bloodlineui.Action { height: NAV_CONTROL, selected: s.theme_studio.open }, control(.ToggleThemeStudio))
                 }

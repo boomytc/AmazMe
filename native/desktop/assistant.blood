@@ -214,7 +214,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             bloodlineui.action(mut v, "voice-btn", "● 录音中", bloodlineui.Theme { text: t.danger, ..t },
                 bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending }, control(.ToggleVoice))
         } else if !compact_bar {
-            icon_button(mut v, "voice-btn", .Bolt, "离线语音输入", t,
+            icon_button(mut v, "voice-btn", .Mic, "离线语音输入", t,
                 bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.ToggleVoice), "⌥⇧V")
         }
     }

@@ -182,7 +182,7 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
         v.row("ring-bar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             line(mut v, "title", "上下文", t.text, 14.0, true)
             v.row("badge", ui.Box {
-                h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0)
+                w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0)
                 style: v.style(ui.Style {
                     overlay: true, radius: 11.0
                     bg: .Some(bloodlineui.color(if warn { t.raised } else { t.accent_soft }))
@@ -282,11 +282,12 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                         overlay: true, font: tabular_font(18.0, true)
                         color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
                     }))
+                    let has_cost = m.session_cost_micros > 0
                     ratio_stack_bar(mut v, "cost-stack", sw, [
-                        ("cr", if sess_cr_cost > 0 { sess_cr_cost } else { m.session_cache_read }, cache_read_ink),
-                        ("cw", if sess_cw_cost > 0 { sess_cw_cost } else { m.session_cache_write }, cache_write_ink),
-                        ("in", if sess_in_cost > 0 { sess_in_cost } else { sess_uncached }, uncached_ink),
-                        ("out", if sess_out_cost > 0 { sess_out_cost } else { m.session_output }, output_ink)
+                        ("cr", if has_cost { if sess_cr_cost > 0 { sess_cr_cost } else { m.session_cache_read } } else { 0u64 }, cache_read_ink),
+                        ("cw", if has_cost { if sess_cw_cost > 0 { sess_cw_cost } else { m.session_cache_write } } else { 0u64 }, cache_write_ink),
+                        ("in", if has_cost { if sess_in_cost > 0 { sess_in_cost } else { sess_uncached } } else { 0u64 }, uncached_ink),
+                        ("out", if has_cost { if sess_out_cost > 0 { sess_out_cost } else { m.session_output } } else { 0u64 }, output_ink)
                     ], t)
                 }
             }

@@ -124,10 +124,13 @@ test "floating 2-layer model picker and SVG-ring context monitor never shrink di
     assert scene.rect_of(mp).is_some()
     assert scene.rect_of(body.child("model-picker")).is_none()
 
-    // Click Model Name > drill-down -> enters Layer 2 catalog!
+    // Click Model Name > drill-down -> enters Layer 2 catalog (no truncated provider chips, crisp footer divider)!
     click(mut scene, mut s, mp.child("header").child("open-catalog"))
     assert s.model_picker.layer == "catalog"
     scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(mp.child("providers")).is_none()
+    assert scene.rect_of(mp.child("foot-edge")).is_some()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert aligned(box(scene, body.child("dialogue")).h, base_dialogue.h)
     // Click OpenAI GPT-5 unified row inside Layer 2 catalog -> triggers set_model + set_prefs RPCs and returns cleanly to Layer 1!
@@ -288,7 +291,7 @@ test "slim 3-tab settings wires policy, theme studio 3 axes, gateway lifecycle a
     assert scene.rect_of(tabs_key.child("tab:remote")).is_none()
 
     // 1. General tab: Theme Studio 3 axes (Palette x Shape x Font)
-    click(mut scene, mut s, settings_key.child("prediction-pref").child("t-theme"))
+    click(mut scene, mut s, settings_key.child("theme-pref").child("t-theme"))
     assert s.theme_studio.open
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -486,14 +489,31 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
     act(mut s, control(.RewindEscape))
     assert !s.model_picker.open
 
-    // 4. Floating Context Monitor switches 3 scopes and toggles compact composer mode.
+    // 4. Floating Context Monitor: compact % badge, green-dominant cache bar, neutral empty cost bar when cost=0, 3 scopes & compact toggle.
     click(mut scene, mut s, cmds.child("ctx-ring"))
     assert s.context_monitor.open && !s.model_picker.open
+    s.controls.pending_rpc.clear()
+    control_rpc_received(mut s, agent.Request { op: "usage_detail", session: "ux-1" }, agent.Reply {
+        status: "ok", usage_detail: .Some(agent.UsageDetail {
+            context_tokens: 2_200, context_window: 128_000
+            turn_input: 2_043, turn_output: 165, turn_cache_read: 1_920
+            session_input: 2_043, session_output: 165, session_cache_read: 1_920
+            session_cost_micros: 0
+        })
+    })
+    assert s.context_monitor.metrics.session_cache_read == 1_920
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, popover_anchor().child("context-monitor").child("scopes").child("sc:turn"))
+    let cm = popover_anchor().child("context-monitor")
+    let badge_box = box(scene, cm.child("ring-bar").child("badge"))
+    assert badge_box.w > 0.0 && badge_box.w < 48.0
+    let cache_stack = cm.child("kpi-cards").child("cache-card").child("stack")
+    assert box(scene, cache_stack.child("cr")).w > box(scene, cache_stack.child("in")).w
+    let cost_stack = cm.child("kpi-cards").child("cost-card").child("cost-stack")
+    assert scene.rect_of(cost_stack.child("cr")).is_none() && scene.rect_of(cost_stack.child("out")).is_none()
+    click(mut scene, mut s, cm.child("scopes").child("sc:turn"))
     assert s.context_monitor.scope == "turn"
-    click(mut scene, mut s, popover_anchor().child("context-monitor").child("ring-bar").child("compact-toggle"))
+    click(mut scene, mut s, cm.child("ring-bar").child("compact-toggle"))
     assert s.context_monitor.compact_composer
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})

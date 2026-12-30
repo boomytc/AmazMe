@@ -202,7 +202,8 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
                     }
                 }
             }
-            v.row("foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            bloodlineui.divider(mut v, "foot-edge", t, false)
+            v.row("foot", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
                 bloodlineui.action(mut v, "zdr-badge", if picker.zdr_required { "零留存已开" } else { "零留存 ZDR" }, t,
                     bloodlineui.Action { kind: .Ghost, height: 24.0, selected: picker.zdr_required }, control(.ToggleZdr))
                 v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
@@ -237,16 +238,6 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
                 bloodlineui.action(mut v, "edit-fav", if picker.edit_favorites { "完成" } else { "编辑" }, t,
                     bloodlineui.Action { kind: .Ghost, height: 26.0, selected: picker.edit_favorites },
                     control(.ToggleModelEditFavorites))
-            }
-            v.row("providers", ui.Box { gap: 3.0, align: .Center }) { mut v =>
-                bloodlineui.action(mut v, "pf:all", "全部", t,
-                    bloodlineui.Action { kind: .Ghost, height: 24.0, selected: picker.provider_filter.is_empty() },
-                    control(.FilterProvider { provider: "" }))
-                for p in ["deepseek", "openai", "anthropic", "gemini", "local"] {
-                    bloodlineui.action(mut v, "pf:$p", provider_display_name(p), t,
-                        bloodlineui.Action { kind: .Ghost, height: 24.0, selected: picker.provider_filter == p },
-                        control(.FilterProvider { provider: p.clone() }))
-                }
             }
             let items = filtered_models(picker)
             v.scroll("results", ui.Box { h: .Fixed { pt: 256.0 }, gap: 2.0 }) { mut v =>
@@ -320,7 +311,8 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
                     v.on_click(move click_msg)
                 }
             }
-            v.row("foot", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            bloodlineui.divider(mut v, "foot-edge", t, false)
+            v.row("foot", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
                 let tip = if picker.edit_favorites { "编辑常用 · 点击切换星标，Esc 完成" }
                     else { "$scope_label · ↑↓ 选择 · Enter 确认 · Esc 返回" }
                 line(mut v, "tip", tip, t.muted, 11.0, false)

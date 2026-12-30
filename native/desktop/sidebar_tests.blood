@@ -141,10 +141,13 @@ test "sidebar collapse toggle and right-click context menus operate on non-activ
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(ui.key("root").child("nav")).is_none()
-    assert scene.rect_of(ui.key("root").child("body").child("header").child("expand-nav")).is_some()
+    let expand_btn = ui.key("root").child("collapsed-nav-pin").child("slot").child("expand-nav")
+    assert scene.rect_of(expand_btn).is_some()
+    let exp_box = box(scene, expand_btn)
+    assert aligned(exp_box.x, TRAFFIC_LIGHT_INSET + 14.0) && aligned(exp_box.y, HEADER_TOP)
     let collapsed_comp = box(scene, ui.key("root").child("body").child("composer"))
     assert collapsed_comp.w >= 760.0 && collapsed_comp.w <= 800.0
-    click(mut scene, mut s, ui.key("root").child("body").child("header").child("expand-nav"))
+    click(mut scene, mut s, expand_btn)
     assert !s.book.sidebar_collapsed
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -160,6 +163,9 @@ test "sidebar collapse toggle and right-click context menus operate on non-activ
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let menu = ui.key("root").child("context-menu-host").child("backdrop").child("anchor").child("menu")
+    let menu_box = box(scene, menu)
+    // Context menu anchors below the 48pt nav bar (never at (8,8) over macOS traffic lights)
+    assert menu_box.y >= NAV_BAR_HEIGHT + 4.0 && menu_box.x >= 8.0
     assert scene.rect_of(menu.child("item:pin")).is_some()
     assert scene.rect_of(menu.child("item:delete")).is_some()
     click(mut scene, mut s, menu.child("item:pin"))
@@ -205,8 +211,27 @@ test "sidebar collapse toggle and right-click context menus operate on non-activ
     assert s.context_menu.open
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let proj_menu_box = box(scene, menu)
+    assert proj_menu_box.y >= NAV_BAR_HEIGHT + 4.0 && proj_menu_box.x >= 100.0
     click(mut scene, mut s, menu.child("item:reveal"))
     assert s.reveal_path == "/demo/AmazMe" && !s.context_menu.open
+
+    // 6. Explicit pointer coords anchor at exact pointer, and (0,0)/(8,8) clamps below 48pt nav bar (y >= 52pt)!
+    let test_target = ContextMenuTarget.Session {
+        id: "s-active", folder: "/demo/AmazMe", title: "当前会话", branch: "main"
+        pinned: false, archived: false, busy: false, readonly: false
+    }
+    act(mut s, context_menu_msg(.Open { target: test_target.clone(), x: 130.0, y: 128.0 }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let rc_box = box(scene, menu)
+    assert aligned(rc_box.x, 130.0) && aligned(rc_box.y, 128.0)
+    act(mut s, context_menu_msg(.Open { target: test_target, x: 8.0, y: 8.0 }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let clamped_box = box(scene, menu)
+    assert clamped_box.y >= NAV_BAR_HEIGHT + 4.0
+    act(mut s, context_menu_msg(.Close))
 }
 
 test "five-tier shell aligns left, main and right 48pt nav bars on one y=48 hairline and toggles right sidebar cleanly" {
