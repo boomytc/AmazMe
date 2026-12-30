@@ -47,6 +47,7 @@ priv struct Inspector {
 priv enum Browse {
     Terminal { target: ManualTerminal }
     Open { tab: str = "list" }
+    GitEntry { session: str, path: str, status: str }
     Close, Back, Refresh, Submit, Parent, Root, CopyContents
     Select { tab: str }
     Query { value: str }
@@ -207,9 +208,33 @@ priv fn reference(mut s: State, path: str, line: u64) {
 }
 
 priv fn inspect_action(mut s: State, action: Browse, mut cmds: ui.Cmds<Msg>) {
-    if !s.book.chat || (!inspecting(s) && !(action is .Open { .. })) { return }
+    if !s.book.chat || (!inspecting(s) && !(action is .Open { .. } | .GitEntry { .. })) { return }
     match action {
         .Open { tab } => open_inspector(mut s, tab)
+        .GitEntry { session, path, status } => {
+            if session.is_empty() || session != s.book.session || path.is_empty() { return }
+            if !inspecting(s) {
+                if blocked(s) || composing(s.note) || s.book.right_pane != "changes" || !s.conversation.panel.is_empty() { return }
+                let present = for item in s.controls.right_git_entries {
+                    if item.path == path && item.status == status { break true }
+                } else { false }
+                if !present { return }
+                open_inspector(mut s, "git_status")
+                if !inspecting(s) { return }
+                // Preserve the list behind the preview for Back and the stage switch.
+                s.inspector.summary = s.controls.right_git_summary.clone()
+                merge_entries(mut s.inspector, s.controls.right_git_entries.view_of())
+            }
+            let layers = git_layers(status)
+            if path.ends_with("/") {
+                visit_directory(mut s, path[0..path.len()-1].clone())
+            } else {
+                s.inspector.preview = if layers.staged || layers.working {
+                    Preview { op: "git_diff", path: path.clone(), staged: !layers.working, deleted: layers.deleted }
+                } else { Preview { op: "read", path: path.clone() } }
+                load_preview(mut s)
+            }
+        }
         .Terminal { target } => if can_open_terminal(s, target) && s.inspector.terminal.is_none() {
             s.inspector.terminal = .Some(target.clone())
         }

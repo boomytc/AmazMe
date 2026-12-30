@@ -85,7 +85,9 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
     let icon = bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }
     if inspecting(s) {
-        icon_button(mut v, "update-files", .Refresh, "刷新", t, icon, browse(.Refresh))
+        if s.inspector.failure.is_empty() {
+            icon_button(mut v, "update-files", .Refresh, "刷新", t, icon, browse(.Refresh))
+        }
         let review = s.inspector.prior_panel == "review" && s.conversation.view is .Some(c) && c.pending is .Some(p) && current_review(s, c, p)
         icon_button(mut v, "close-files", .Back, if review { "返回审批" } else if s.inspector.prior_panel == "timeline" { "返回时间线" } else { "返回对话" }, t, icon, browse(.Close))
         return

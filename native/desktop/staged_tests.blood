@@ -44,7 +44,7 @@ test "staged deletions open their patch and cannot read a missing file or offer 
     let row = body.child("entries").child("entry:0")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert s.inspector.summary == "已暂存 3  ·  未暂存 1  ·  未跟踪 1"
-    assert scene.rect_of(row.child("cached")).is_some() && scene.rect_of(row.child("compare")).is_none()
+    assert scene.rect_of(row.child("cached")).is_none() && scene.rect_of(row.child("compare")).is_none()
     click(mut scene, mut s, row.child("open"))
     let .Some(query) = chat_request(s, 0) else { assert false; return }
     let arg = std.json.decode<DiffArgs>(query.text)?
@@ -69,11 +69,11 @@ test "staged and working previews switch without mixing delayed replies and reje
         let body = ui.key("root").child("body")
         let row = body.child("entries").child("entry:1")
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        assert box(scene, row.child("cached")).x < box(scene, row.child("compare")).x
+        assert scene.rect_of(row.child("cached")).is_some() && scene.rect_of(row.child("compare")).is_none()
         let deleted = body.child("entries").child("entry:0")
         let added = body.child("entries").child("entry:2")
-        assert aligned(box(scene, deleted.child("cached")).x, box(scene, row.child("cached")).x)
-        assert aligned(box(scene, added.child("cached")).x, box(scene, row.child("cached")).x)
+        assert aligned(box(scene, deleted.child("cached-space")).x, box(scene, row.child("cached")).x)
+        assert aligned(box(scene, added.child("cached-space")).x, box(scene, row.child("cached")).x)
         assert box(scene, row.child("insert")).x + 28.0 <= width
         click(mut scene, mut s, row.child("open"))
         let .Some(disk) = chat_request(s, 0) else { assert false; return }
@@ -108,4 +108,49 @@ test "staged and working previews switch without mixing delayed replies and reje
         assert s.inspector.preview.staged && s.inspector.preview.path.is_empty()
         assert chat_request(s, 0) is .Some(req) && req.text == "{\"staged\":true}"
     }
+}
+
+test "changes sidebar and explorer share Git targets and return to the same file list" {
+    let s = seeded_chat(agent.Session { id: "git", folder: "/demo", phase: "done", seq: 2 })
+    s.conversation.viewport = 1200.0
+    s.book.right_pane = "changes"
+    let req = agent.Request { op: "inspect", call: "git_status", session: "git" }
+    let entries: Vec<agent.Inspection> = [
+        agent.Inspection { path: "mixed", status: "MM" }
+        agent.Inspection { path: "removed", status: "D " }
+        agent.Inspection { path: "new.txt", status: "??" }
+        agent.Inspection { path: "conflict", status: "UU" }
+    ]
+    let scene = ui.Scene.open<Msg>(4096, 1200.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root")
+    let card = root.child("right-pane").child("right-body:changes").child("git-changes-card")
+    right_git_received(mut s, req, agent.Reply { status: "failed", message: "无法读取仓库" })
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(card.child("failure")).is_some() && scene.rect_of(card.child("empty")).is_none()
+    right_git_received(mut s, req, agent.Reply { status: "ok", entries: entries.clone() })
+    assert s.controls.right_git_error.is_empty()
+    for i in 0..entries.len() {
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, card.child("gf:$i"))
+        let preview = s.inspector.preview.clone()
+        assert preview.path == entries[i].path && preview.staged == (i == 1) && preview.deleted == (i == 1)
+        assert preview.op == (if i == 2 { "read" } else { "git_diff" })
+        act(mut s, browse(.Back))
+        assert s.inspector.tree.len() == entries.len() && !viewing(s.inspector)
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let row = root.child("body").child("entries").child("entry:$i")
+        assert scene.rect_of(row.child("cached")).is_some() == (i == 0)
+        assert scene.rect_of(row.child("compare")).is_none()
+        click(mut scene, mut s, row.child("open"))
+        assert s.inspector.preview.op == preview.op && s.inspector.preview.staged == preview.staged
+        assert s.inspector.preview.path == preview.path && s.inspector.preview.deleted == preview.deleted
+        act(mut s, browse(.Close))
+    }
+    act(mut s, browse(.GitEntry { session: "other", path: "mixed", status: "MM" }))
+    assert !inspecting(s)
 }

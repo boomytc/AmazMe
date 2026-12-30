@@ -159,9 +159,6 @@ priv fn activity_details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, it
                     Msg.Visit { session: member.clone(), folder: s.book.folder.clone() })
             }
         }
-        if item.tool == "edit" || item.tool == "write" || item.tool == "undo" || item.tool == "integrate" || item.tool == "revise" {
-            icon_button(mut v, "changes", .History, "打开变更历史", t, bloodlineui.Action { kind: .Ghost, height: 30.0 }, browse(.Open { tab: "changes" }))
-        }
     }
 }
 

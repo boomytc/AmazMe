@@ -57,7 +57,6 @@ priv enum ControlAction {
     ToggleExtension { id: str }
     // Right Sidebar Inline Git
     RefreshRightGit
-    OpenFileDiff { path: str, staged: bool }
     PickImage
     RemoveMedia { hash: str }
     OpenLightbox { index: u64 }
@@ -245,7 +244,7 @@ priv struct ControlState {
     // Right Sidebar inline Git status
     right_git_entries: Vec<agent.Inspection> = []
     right_git_summary: str = ""
-    right_git_session: str = ""
+    right_git_error: str = ""
     right_git_pending: bool = false
 }
 
@@ -490,13 +489,15 @@ priv fn set_right_pane(mut s: State, tab: str) {
 priv fn right_git_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
     if req.session != s.book.session { return }
     s.controls.right_git_pending = false
-    s.controls.right_git_session = req.session.clone()
+    s.controls.right_git_error = ""
     if reply.status != "ok" {
         s.controls.right_git_entries.clear()
         s.controls.right_git_summary = ""
+        s.controls.right_git_error = problem(reply)
         return
     }
-    s.controls.right_git_summary = git_summary(reply.entries.view_of())
+    s.controls.right_git_summary = if reply.entries.is_empty() { "" } else { git_summary(reply.entries.view_of()) }
+    if reply.more { s.controls.right_git_summary.push("  ·  部分结果") }
     s.controls.right_git_entries = move reply.entries
 }
 
@@ -539,7 +540,7 @@ priv fn reset_controls_for_session(mut s: State) {
     s.controls.status_line = ""
     s.controls.right_git_entries.clear()
     s.controls.right_git_summary = ""
-    s.controls.right_git_session = ""
+    s.controls.right_git_error = ""
     s.controls.right_git_pending = false
     s.model_picker.switching_lock = false
     s.context_monitor.metrics = providers.ContextMetrics {
@@ -1300,13 +1301,6 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .RefreshRightGit => {
             if !s.book.session.is_empty() {
                 s.controls.right_git_pending = true
-            }
-        }
-        .OpenFileDiff { path, staged } => {
-            if !s.book.session.is_empty() && !path.is_empty() {
-                open_inspector(mut s, "git_status")
-                s.inspector.preview = Preview { op: "git_diff", path: path.clone(), staged, deleted: false }
-                load_preview(mut s)
             }
         }
         .PickImage => {

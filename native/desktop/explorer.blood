@@ -182,6 +182,12 @@ priv fn git_state(status: str, layers: GitLayers) -> str {
     "$area$kind"
 }
 
+priv fn git_entry_label(path: str, layers: GitLayers) -> str {
+    let action = if path.ends_with("/") { "打开目录" } else if layers.working { "查看未暂存差异" }
+        else if layers.staged { "查看已暂存差异" } else { "查看文件" }
+    "$action，${visible_name(path)}"
+}
+
 priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: TreeEntry, n: u64, height: f32) {
     let e = node.item
     let git = s.inspector.tab == "git_status"
@@ -190,7 +196,7 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
     let inset = if tree { std.f32.min(128.0, node.depth.to_f32() * 18.0) } else { 8.0f32 }
     let title = if tree { project(e.path) } else if e.line > 0 { "${e.path}:${e.line}" } else { e.path.clone() }
     let clean = visible_name(title)
-    let columns = std.f32.max(10.0, (content_width(v.width()) - inset - (if git { 242.0f32 } else { 152.0f32 })) / 8.0).to_u64()
+    let columns = std.f32.max(10.0, (content_width(v.width()) - inset - (if git { 206.0f32 } else { 152.0f32 })) / 8.0).to_u64()
     let label = ui.tokens.fit(clean, columns, .Middle)
     let key = "entry:$n"
     let layers = if git { git_layers(e.status) } else { GitLayers {} }
@@ -207,7 +213,7 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
         }
         if git {
             let status = git_state(e.status, layers)
-            let ink = if e.status.contains("D") { t.danger } else if e.status.contains("A") || e.status == "??" { t.success } else { t.warning }
+            let ink = git_status_ink(e.status, t)
             v.text_box("status", status, .Fixed { pt: 80.0 }, .Hug, v.style(ui.Style { font: ui.Font { size_pt: 13.0 }, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
         }
         let st = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
@@ -219,22 +225,17 @@ priv fn explorer_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, node: 
                 if e.line > 0 { line(mut v, "match", std.text.trim(e.text), t.muted, 13.0, false) }
             }
         }
-        let action = if dir { browse(.Directory { path: if e.path.ends_with("/") { e.path[0..e.path.len()-1].clone() } else { e.path.clone() } }) }
-            else if layers.working || layers.staged {
-                browse(.Diff { path: e.path.clone(), staged: !layers.working, deleted: layers.deleted })
-            } else { browse(.Read { path: e.path.clone(), line: e.line }) }
+        let action = if git { browse(.GitEntry { session: s.book.session.clone(), path: e.path.clone(), status: e.status.clone() }) }
+            else if dir { browse(.Directory { path: if e.path.ends_with("/") { e.path[0..e.path.len()-1].clone() } else { e.path.clone() } }) }
+            else { browse(.Read { path: e.path.clone(), line: e.line }) }
         v.on_click(move action)
+        if git { v.describe_label(git_entry_label(e.path, layers)) }
         v.describe(ui.SELECTABLE, title)
-        // Keep each Git action in its own column as the pointer moves
-        // between files. A removed file never acquires a path action.
-        if layers.staged {
+        // The path opens the working copy first. Offer a second target only for mixed changes.
+        if !dir && layers.staged && layers.working {
             icon_button(mut v, "cached", .Stack, "已暂存差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
                 browse(.Diff { path: e.path.clone(), staged: true, deleted: layers.deleted }))
         } else if git { v.spacer("cached-space", .Fixed { pt: 28.0 }, .Hug) }
-        if layers.working {
-            icon_button(mut v, "compare", .Diff, "差异", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
-                browse(.Diff { path: e.path.clone(), deleted: layers.deleted }), "未暂存")
-        } else if git { v.spacer("compare-space", .Fixed { pt: 28.0 }, .Hug) }
         if can_reference(s) && !layers.deleted {
             icon_button(mut v, "insert", .Link, "插入", t, bloodlineui.Action { height: 28.0, kind: .Ghost },
                 browse(.Insert { path: e.path.clone(), line: e.line }))
