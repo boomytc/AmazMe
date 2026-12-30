@@ -115,7 +115,7 @@ def window(dest, clients):
         ui = Workbench(lab)
         draft = "保留下一条消息"
         with ui.open("--session", "s"):
-            ui.visible("执行工具", "暂停")
+            ui.visible("调用工具", "暂停")
             ui.act("type", draft)
             until(lambda: ui.drafts() == [draft], "hold draft")
             ui.act("press", "暂停")
@@ -133,7 +133,7 @@ def window(dest, clients):
             assert ui.drafts() == [draft]
             ui.act("press", "直接继续")
             lab.wait("second")
-            ui.visible("执行工具", "暂停")
+            ui.visible("调用工具", "暂停")
             assert ui.drafts() == [draft]
             proc = subprocess.Popen(command, cwd=lab.root, env=lab.env, stdin=subprocess.PIPE,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

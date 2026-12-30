@@ -1,7 +1,12 @@
 namespace desktop
 
+priv fn live_activity(c: agent.Session) -> bool {
+    agent.active(c) && !agent.is_paused(c) && c.pause_id.is_empty() &&
+        c.phase != "approval" && c.phase != "question"
+}
+
 priv fn phase_label(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
-    let running_live = !s.conversation.stale && agent.active(c) && !needs_attention(c)
+    let running_live = !s.conversation.stale && live_activity(c)
     let thinking = running_live && !c.reasoning_preview.is_empty() && c.preview.is_empty()
     let calling = running_live && c.phase == "executing"
     let streaming = running_live && c.phase == "generating" && !c.preview.is_empty()

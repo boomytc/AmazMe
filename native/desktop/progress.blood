@@ -13,11 +13,6 @@ priv struct TrackerTimer {
     active: bool = false
 }
 
-priv fn tracker_running(c: agent.Session) -> bool {
-    agent.active(c) && !agent.is_paused(c) && c.pause_id.is_empty() &&
-        c.phase != "approval" && c.phase != "question"
-}
-
 priv fn sync_tracker_timer(mut s: State, now_ns: u64) -> bool {
     if now_ns == 0 { return false }
     let before_sec = s.conversation.tracker.active_ms / 1000
@@ -30,7 +25,7 @@ priv fn sync_tracker_timer(mut s: State, now_ns: u64) -> bool {
         s.conversation.tracker = TrackerTimer {}
         return false
     }
-    let active = tracker_running(c)
+    let active = live_activity(c)
     if s.conversation.tracker.session != c.id || s.conversation.tracker.run != c.run {
         s.conversation.tracker = TrackerTimer {
             session: c.id.clone(), run: c.run.clone()
@@ -79,7 +74,7 @@ priv fn tracker_elapsed_label(s: State, c: agent.Session) -> str {
     if s.conversation.tracker.session != c.id || s.conversation.tracker.run != c.run { return "" }
     let dur = format_elapsed(s.conversation.tracker.active_ms)
     if dur.is_empty() { return "" }
-    if agent.is_paused(c) || !c.pause_id.is_empty() { "已暂停 · $dur" } else { move dur }
+    if agent.is_paused(c) || !c.pause_id.is_empty() { "${chat_phase(c)} · $dur" } else { move dur }
 }
 
 // A user-defined graph is authoritative for its own run. An assistant report

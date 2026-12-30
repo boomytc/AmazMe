@@ -126,14 +126,17 @@ test "task tracker tracks active elapsed time, freezes on pause and respects use
     assert s.conversation.tracker.active_ms == 5000 && tracker_elapsed_label(s, c) == "5s"
 
     // Pause freezes active elapsed time; time spent paused does NOT accumulate.
-    let paused = agent.Session { phase: "paused", pause_id: "p1", seq: 6, ..c.clone() }
-    install_chat(mut s, agent.Reply { view: .Some(paused.clone()) }, false, 7_000_000_000)
+    let pending = agent.Session { pause_id: "p1", seq: 6, ..c.clone() }
+    install_chat(mut s, agent.Reply { view: .Some(pending.clone()) }, false, 7_000_000_000)
+    assert !live_activity(pending) && tracker_elapsed_label(s, pending) == "正在暂停 · 6s"
+    let paused = agent.Session { phase: "paused", seq: 7, ..pending.clone() }
+    install_chat(mut s, agent.Reply { view: .Some(paused.clone()) }, false, 8_000_000_000)
     assert s.conversation.tracker.active_ms == 6000 && s.conversation.tracker.resumed_ns == 0
     assert !sync_tracker_timer(mut s, 27_000_000_000)
     assert s.conversation.tracker.active_ms == 6000 && tracker_elapsed_label(s, paused) == "已暂停 · 6s"
 
     // Resuming continues from the frozen 6s baseline.
-    let resumed = agent.Session { phase: "executing", pause_id: "", seq: 7, ..c.clone() }
+    let resumed = agent.Session { phase: "executing", pause_id: "", seq: 8, ..c.clone() }
     install_chat(mut s, agent.Reply { view: .Some(resumed.clone()) }, false, 30_000_000_000)
     assert sync_tracker_timer(mut s, 34_000_000_000)
     assert s.conversation.tracker.active_ms == 10000 && tracker_elapsed_label(s, resumed) == "10s"
