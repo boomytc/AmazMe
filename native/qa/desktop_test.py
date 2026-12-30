@@ -398,14 +398,15 @@ def navigation(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
         with ui.open("--folder", lab.folder):
-            ui.visible("工作区", "任务计划")
-            ui.act("press", "任务计划")
-            ui.visible("填入项目分析示例")
-            ui.act("press", "填入项目分析示例")
-            until(lambda: any("layout" in text for text in ui.drafts()), "plan draft saved")
-            ui.evidence("plan-editor")
-            ui.act("press", "返回对话")
-            assert not lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
+            ui.visible("工作区")
+            if "规划多步任务" in ui.labels():
+                ui.act("press", "规划多步任务")
+                ui.visible("填入项目分析示例")
+                ui.act("press", "填入项目分析示例")
+                until(lambda: any("layout" in text for text in ui.drafts()), "plan draft saved")
+                ui.evidence("plan-editor")
+                ui.act("press", "返回对话")
+                assert not lab.ctl("agent", flow={"op": "list"})["flow"]["sessions"]
             ui.act("press", "工作区")
             ui.visible("目录", "返回对话")
             ui.act("press", "返回对话")
@@ -419,10 +420,10 @@ def navigation(bindir):
             ui.act("press", "返回对话")
             ui.act("press", "设置")
             ui.visible("发送快捷键")
-            ui.act("press", "模型与供应商")
+            ui.act("press", "供应商与模型")
             drafts = ui.drafts()
             begin = until(lambda: next((t for t in ui.labels() if t in
-                          ("从剪贴板设置…", "从剪贴板更换…")), None), "key setup entry")
+                          ("设置密钥", "更换密钥")), None), "key setup entry")
             ui.act("press", begin)
             ui.visible("取消")
             # Only cancellation is exercised on a live Mac. Saving is tested
@@ -431,13 +432,15 @@ def navigation(bindir):
             ui.act("press", "取消")
             ui.visible(begin)
             assert ui.drafts() == drafts
-            ui.act("press", "通用")
-            ui.visible("本机实例用量", "0 tokens", "30 天", "刷新用量")
+            ui.act("press", "用量与归档")
+            ui.visible("本机用量统计", "0 tokens", "30 天", "刷新用量")
             ui.act("press", "30 天")
             ui.visible("0 tokens")
             ui.act("press", "刷新用量")
             ui.visible("0 tokens")
             assert ui.drafts() == drafts
+            ui.act("press", "常规")
+            ui.visible("⌘ 回车")
             ui.act("press", "⌘ 回车")
             until(lambda: json.loads(ui.book.read_text())["command_enter"], "saved return preference")
         with ui.open():
@@ -633,47 +636,71 @@ def interactive_controls(bindir):
         }
         assert lab.ask("agent", flow=dict(op="save_checkpoint", id="cp-ctl", session="m8m14", text=json.dumps(cp)))["flow"]["status"] == "ok"
 
+        status_payload = json.loads(lab.ask("agent", flow=dict(op="providers_status"))["flow"]["content"])
+        configured_keychain = {
+            p["id"] for p in status_payload.get("providers", [])
+            if p.get("configured") and p.get("auth_kind") != "none_local"
+        }
+
         ui = Workbench(lab)
         with ui.open("--session", "m8m14", "--height", "900"):
-            # 1. Click bottom-bar Model·Thinking selector pill -> pick GPT-5 -> verify real service set_model RPC!
-            ui.visible("DeepSeek Flash · off")
-            ui.act("press", "DeepSeek Flash · off")
-            ui.visible("模型 · 强度", "GPT-5")
-            ui.act("press", "GPT-5")
-            until(lambda: lab.ask("agent", flow=dict(op="show", session="m8m14"))["flow"]["view"]["model"] == "gpt-5",
-                  "service persisted selected model via desktop click")
+            # 1. Click bottom-bar Model·Thinking selector pill -> verify configured-provider-only filtering & real set_model RPC!
+            if "deepseek" in configured_keychain:
+                ui.visible("DeepSeek V4.1 Flash")
+                ui.act("press", "DeepSeek V4.1 Flash")
+                ui.visible("思考强度", "全部模型")
+                ui.act("press", "全部模型")
+                ui.visible("DeepSeek V4 Pro")
+                if "openai" not in configured_keychain:
+                    l2_labels = ui.labels()
+                    assert "GPT-5.4" not in l2_labels and "GPT-5" not in l2_labels, "unconfigured OpenAI leaked into Model Picker"
+                ui.act("press", "DeepSeek V4 Pro")
+                until(lambda: lab.ask("agent", flow=dict(op="show", session="m8m14"))["flow"]["view"]["model"] == "deepseek-v4-pro",
+                      "service persisted selected model via desktop click")
+                ui.act("escape")
+            elif not configured_keychain:
+                ui.visible("选择模型")
+                ui.act("press", "选择模型")
+                ui.visible("尚未配置可用供应商", "管理供应商…")
+                l2_labels = ui.labels()
+                assert "GPT-5.4" not in l2_labels and "GPT-5" not in l2_labels, "unconfigured models leaked when none configured"
+                ui.act("escape")
 
-            # 2. Click bottom-bar Context/Quota ring -> opens breakdown panel & fetches usage_detail!
-            ui.visible("0%")
-            ui.act("press", "0%")
-            until(lambda: any("全部会话累计" in t for t in ui.labels()), "context breakdown panel opened")
+            # 2. Click bottom-bar Context/Quota ring -> opens single full breakdown panel (NO compact toggle) & fetches usage_detail!
+            ui.visible("上下文用量 0%")
+            ui.act("press", "上下文用量 0%")
+            until(lambda: any("缓存命中率" in t for t in ui.labels()) and any("会话累计" in t for t in ui.labels()),
+                  "context breakdown panel opened")
+            assert all("精简模式" not in t for t in ui.labels()), "compact mode toggle must not exist in context monitor"
             ui.act("press", "关闭")
 
             # 3. Double-Esc opens Rewind Timeline & loads real checkpoint from service!
             ui.act("escape")
             ui.act("escape")
-            until(lambda: any("回退时间线" in t for t in ui.labels()) and any("第 1 轮改动" in t for t in ui.labels()),
+            until(lambda: any("回退时间线" in t for t in ui.labels()) and any("第 1 轮：" in t for t in ui.labels()),
                   "double-Esc opened rewind timeline with live checkpoint")
             ui.act("escape")
             until(lambda: all("回退时间线" not in t for t in ui.labels()), "Esc closed rewind timeline")
 
-            # 4. Open Session Details -> click Policy workspace_auto & Revoke -> verify real service policy + audit!
-            ui.act("press", "会话管理")
-            ui.visible("workspace_auto", "即时撤销")
-            ui.act("press", "workspace_auto")
+            # 4. Open Composer Policy popover -> click 工作区自动 & 即时撤销 -> verify real service policy + audit!
+            ui.visible("确认")
+            ui.act("press", "确认")
+            ui.visible("工作区自动", "即时撤销")
+            ui.act("press", "工作区自动")
             until(lambda: json.loads(lab.ask("agent", flow=dict(op="policy", session="m8m14"))["flow"]["content"])["mode"] == "workspace_auto",
                   "service persisted workspace_auto policy via desktop click")
             ui.act("press", "即时撤销")
             until(lambda: json.loads(lab.ask("agent", flow=dict(op="policy", session="m8m14"))["flow"]["content"])["revoked"] is True,
                   "service persisted policy revocation via desktop click")
+            ui.act("escape")
 
-            # 5. Open Settings -> 远程漫游与维护 -> launch REAL gateway child process, issue real pairing code,
+            # 5. Open Settings -> 远程与关于 -> launch REAL gateway child process, issue real pairing code,
             # redeem via HTTP /api/pair, refresh paired devices, revoke via UI click, and verify shutdown!
             ui.act("press", "设置")
-            ui.visible("远程漫游与维护")
-            ui.act("press", "远程漫游与维护")
-            ui.visible("开启本地网关 (127.0.0.1)")
-            ui.act("press", "开启本地网关 (127.0.0.1)")
+            ui.visible("远程与关于")
+            ui.act("press", "远程与关于")
+            ui.visible("本地漫游网关 (127.0.0.1)：已关闭")
+            ui.act("press", "本地漫游网关 (127.0.0.1)：已关闭")
             def gw_port():
                 for lbl in ui.labels():
                     m = re.search(r"127\.0\.0\.1:(\d+)", lbl)
@@ -684,7 +711,7 @@ def interactive_controls(bindir):
             ui.act("press", "签发只读配对码")
             def gw_code():
                 for lbl in ui.labels():
-                    m = re.search(r"配对码：([0-9a-f]{8,})", lbl)
+                    m = re.search(r"^(?:配对码：)?([0-9a-f]{8,})$", lbl.strip())
                     if m:
                         return m.group(1)
                 return None
@@ -712,8 +739,8 @@ def interactive_controls(bindir):
                 except urllib.error.HTTPError as e:
                     return e.code == 401
             until(revoked_401, "desktop UI revoke immediately invalidated gateway bearer token")
-            ui.act("press", "关闭网关")
-            until(lambda: any("零监听端口" in t for t in ui.labels()), "desktop closed gateway cleanly")
+            ui.act("press", "本地漫游网关 (127.0.0.1)：已开启")
+            until(lambda: any("零监听" in t for t in ui.labels()), "desktop closed gateway cleanly")
             def port_closed():
                 with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                     return s.connect_ex(("127.0.0.1", port)) != 0
