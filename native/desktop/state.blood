@@ -497,6 +497,10 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else { start_input(mut s) }
         }
         .Edit { key, mods } => {
+            if key is .Escape && s.voice.recording {
+                let _ = cancel_voice_on_escape(mut s.voice)
+                return
+            }
             if slash_key(mut s, key, mods, mut cmds) { return }
             if !composing(s.note) && s.book.chat && s.book.intent == "send" && s.note.doc.len() == 0 &&
                 !s.input_prediction.suggestion.is_empty() && !mods.cmd && !mods.ctrl && !mods.opt {

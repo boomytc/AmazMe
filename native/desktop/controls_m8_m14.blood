@@ -12,6 +12,12 @@ priv enum ControlAction {
     AcceptPrediction
     DismissPrediction
     TogglePrediction
+    // M13 Offline Voice Input Controls
+    ToggleVoice
+    CancelVoice
+    VoiceInsert
+    VoiceCopy
+    VoiceDiscard
     // M8 Model · Thinking Popover & Context/Quota Monitor
     ToggleModelPicker
     SelectModel { provider: str, model_id: str }
@@ -413,6 +419,33 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .TogglePrediction => {
             s.input_prediction.enabled = !s.input_prediction.enabled
             if !s.input_prediction.enabled { s.input_prediction.suggestion = "" }
+        }
+        .ToggleVoice => {
+            if composing(s.note) { return }
+            if !s.voice.recording { s.voice.start_rev = s.note.doc.rev() }
+            let _ = toggle_voice_recording(mut s.voice)
+        }
+        .CancelVoice => {
+            let _ = cancel_voice_on_escape(mut s.voice)
+        }
+        .VoiceInsert => {
+            if !s.voice.pending_candidate.is_empty() {
+                let text = s.voice.pending_candidate.clone()
+                add_text(mut s, text)
+                remember(mut s)
+                s.voice.pending_candidate = ""
+                s.voice.manual_edit_conflict = false
+            }
+        }
+        .VoiceCopy => {
+            if !s.voice.pending_candidate.is_empty() {
+                s.copy = s.voice.pending_candidate.clone()
+            }
+        }
+        .VoiceDiscard => {
+            s.voice.pending_candidate = ""
+            s.voice.manual_edit_conflict = false
+            s.voice.status_hint = ""
         }
         .ToggleModelPicker => {
             s.model_picker.open = !s.model_picker.open
@@ -841,6 +874,7 @@ priv fn workbench_popovers(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
         line(mut v, "control-status", s.controls.status_line, t.accent, 12.0, false)
     }
     media_preview_strip(s.media_preview, mut v, t)
+    voice_bar_view(s.voice, mut v, t)
     prediction_bar_view(s, mut v, t)
     if s.model_picker.open { model_picker_view(s.model_picker, mut v, t) }
     if s.context_monitor.open { context_monitor_view(s.context_monitor, mut v, t) }

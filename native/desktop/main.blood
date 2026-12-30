@@ -283,8 +283,84 @@ priv fn watch_worker(stop: std.sync.Channel<bool>, signals: std.sync.Channel<Wat
     }
 }
 
+@derive(std.Json)
+priv struct VoiceWireFrame {
+    kind: str = ""
+    ok: bool = false
+    rms: f64 = 0.0
+    elapsed_s: u64 = 0
+    engine: str = ""
+    text: str = ""
+    error: str = ""
+}
+
+priv fn voice_binary() -> Option<str> needs { std.sys.Process, std.sys.Fs } {
+    let self_exe = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return .None }
+    let dir = std.path.parent(self_exe) catch { std.NotFound {} => return .None }
+    let candidate = "$dir/amazme-voice"
+    if std.sys.Fs.exists(candidate) ?? false { return .Some(move candidate) }
+    .None
+}
+
+priv fn voice_worker(cmds: std.sync.Channel<VoiceCmd>, events: std.sync.Channel<VoiceEvent>)
+    needs { std.sys.Process, std.sys.Fs } {
+    loop {
+        let cmd = cmds.recv() catch { std.sync.ChannelClosed {} => return }
+        if !(cmd is .Start) { continue }
+        let .Some(exe) = voice_binary() else {
+            let _ = events.send(.Final { ok: false, engine: "none", text: "", error: "未找到 amazme-voice 原生采音桥。" })
+            continue
+        }
+        let spec = std.sys.command(exe)
+        spec.args = ["record", "--max-seconds", "300"]
+        let opts = std.sys.SpawnOptions.piped()
+        opts.stderr = .Null
+        opts.own_group = true
+        let child = std.sys.spawn_io(spec, opts) catch {
+            std.sys.IoError { .. } => {
+                let _ = events.send(.Final { ok: false, engine: "none", text: "", error: "无法启动 amazme-voice 采音进程。" })
+                continue
+            }
+        }
+        defer child.abort()
+        let buf = std.bytes.Bytes.new()
+        let stopped = false
+        loop {
+            match cmds.try_recv() {
+                .Ok(.Stop) => if !stopped {
+                    stopped = true
+                    let _ = child.write_some(std.bytes.of_str("stop\n")) catch { std.sys.IoError { .. } => 0u64 }
+                    child.close_stdin()
+                }
+                .Ok(.Cancel) => break
+                .Ok(.Start) => {}
+                .Err(.Closed) => return
+                .Err(.Empty) => {}
+            }
+            let n = child.read_stdout_within(mut buf, 60_000_000) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue
+                std.sys.IoError { .. } => break
+            }
+            if n == 0 { break }
+            while std.bytes.find_byte_opt(buf.view_of(), 10) is .Some(end) {
+                let raw = buf.to_str_range(0, end) catch { std.Malformed { .. } => { buf.consume(end + 1); continue } }
+                buf.consume(end + 1)
+                if decode_opt<VoiceWireFrame>(raw) is .Some(f) {
+                    if f.kind == "level" {
+                        let rms_milli = std.num.min(1000u64, (f.rms * 1000.0).to_u64())
+                        let _ = events.try_send(.Level { rms_milli, elapsed_s: f.elapsed_s })
+                    } else if f.kind == "final" {
+                        let _ = events.send(.Final { ok: f.ok, engine: f.engine, text: f.text, error: f.error })
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>,
-    signals: std.sync.Channel<WatchSignal>, writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<bool>) -> u8
+    signals: std.sync.Channel<WatchSignal>, writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<bool>,
+    voice_cmds: std.sync.Channel<VoiceCmd>, voice_events: std.sync.Channel<VoiceEvent>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys } {
     let runner = ui.app.Runner.open<ui.app.Main, Msg>()
     defer runner.close()
@@ -322,6 +398,34 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                 .Changed { notice } => apply_notice(mut s, notice)
                 .Disconnected => watch_disconnected(mut s)
             }
+        }
+        while move voice_events.try_recv() is .Ok(ve) {
+            match move ve {
+                .Level { rms_milli, elapsed_s } => voice_push_level(mut s.voice, rms_milli, elapsed_s)
+                .Final { ok, engine, text, error } => {
+                    s.voice.recording = false
+                    s.voice.engine = engine.clone()
+                    if !ok {
+                        s.voice.status_hint = if error.is_empty() { "离线语音识别失败。" } else { error.clone() }
+                        s.controls.status_line = s.voice.status_hint.clone()
+                    } else if !text.trim().is_empty() {
+                        let edited = s.note.doc.rev() != s.voice.start_rev
+                        let outcome = finalize_voice_text(mut s.voice, text, edited)
+                        if outcome == "ready" && !s.voice.pending_candidate.is_empty() {
+                            let clean = s.voice.pending_candidate.clone()
+                            add_text(mut s, clean)
+                            remember(mut s)
+                            s.voice.pending_candidate = ""
+                            s.controls.status_line = "离线语音已填入草稿 ($engine)"
+                        }
+                    }
+                }
+            }
+            runner.invalidate_all()
+        }
+        if s.voice.pending_cmd is .Some(vcmd) {
+            s.voice.pending_cmd = .None
+            let _ = voice_cmds.try_send(vcmd)
         }
         if move responses.try_recv() is .Ok(message) {
             match move message {
@@ -382,6 +486,10 @@ priv fn live(mut s: State, file: str) -> u8
     let signals = std.sync.Channel.new<WatchSignal>(8)
     let writes = std.sync.Channel.new<KeyWrite>(1)
     let saved = std.sync.Channel.new<bool>(1)
+    let voice_cmds = std.sync.Channel.new<VoiceCmd>(4)
+    let voice_events = std.sync.Channel.new<VoiceEvent>(16)
+    defer voice_cmds.release()
+    defer voice_events.release()
     defer writes.release()
     defer saved.release()
     defer stop_watch.release()
@@ -392,7 +500,8 @@ priv fn live(mut s: State, file: str) -> u8
         let job = fork { worker(requests, responses) }
         let watcher = fork { watch_worker(stop_watch, signals) }
         let keys = fork { key_worker(writes, saved) }
-        let result = pump(mut s, file, requests, responses, signals, writes, saved)
+        let voice_task = fork { voice_worker(voice_cmds, voice_events) }
+        let result = pump(mut s, file, requests, responses, signals, writes, saved, voice_cmds, voice_events)
         if s.gateway.enabled && s.gateway.port != 0 && !s.gateway.admin_token.is_empty() {
             let _ = boot.gateway_admin(boot.AdminReq {
                 port: s.gateway.port, admin_token: s.gateway.admin_token.clone()
@@ -401,6 +510,9 @@ priv fn live(mut s: State, file: str) -> u8
             s.gateway.enabled = false
         }
         reap_children(mut s.children)
+        voice_cmds.close()
+        voice_events.close()
+        voice_task.cancel()
         stop_watch.close()
         signals.close()
         watcher.cancel()

@@ -31,13 +31,20 @@ test "declarative views, orthogonal theme studio, extension manager and offline 
     assert filter_extensions(s.ext_manager).len() == 1 && filter_extensions(s.ext_manager)[0].name == "broken-mcp"
     s.ext_manager.only_errors = false
 
-    // 4. Offline voice input: Escape cancels recording ONLY, 5-min cap & 30s countdown, ITN + conflict recovery!
+    // 4. Offline voice input: Escape cancels recording ONLY, 5-min cap & 30s countdown, dot-matrix levels, ITN + conflict recovery!
     assert toggle_voice_recording(mut s.voice)
-    assert voice_tick(mut s.voice, 280) == "countdown:20"
+    voice_push_level(mut s.voice, 120, 3)
+    assert s.voice.levels.len() == 1 && s.voice.elapsed_s == 3
+    assert voice_tick(mut s.voice, 277) == "countdown:20"
     assert cancel_voice_on_escape(mut s.voice) && !s.voice.recording
     assert toggle_voice_recording(mut s.voice)
     assert finalize_voice_text(mut s.voice, "完成 百分之二十五 /usr/bin/blood", true) == "conflict_preserved"
     assert s.voice.manual_edit_conflict && s.voice.pending_candidate == "完成 25% /usr/bin/blood"
+    // Conflict recovery UI actions preserve/insert/discard cleanly.
+    act(mut s, control(.VoiceCopy))
+    assert s.copy == "完成 25% /usr/bin/blood"
+    act(mut s, control(.VoiceDiscard))
+    assert s.voice.pending_candidate.is_empty() && !s.voice.manual_edit_conflict
 
     // Render all M13 views offscreen via BloodlineUI Scene across General & Policy tabs!
     act(mut s, chat(.Panel { name: "settings" }))

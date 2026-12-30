@@ -3,6 +3,14 @@ namespace desktop
 pub const VOICE_MAX_SECONDS: u64 = 300
 pub const VOICE_COUNTDOWN_SECONDS: u64 = 30
 
+@derive(Copy, Eq)
+priv enum VoiceCmd { Start, Stop, Cancel }
+
+priv enum VoiceEvent {
+    Level { rms_milli: u64, elapsed_s: u64 }
+    Final { ok: bool, engine: str, text: str, error: str }
+}
+
 /// Offline local voice input state (16kHz PCM + controlled external ASR child + pure Blood ITN).
 /// Strictly uses AmazMe-owned config/env, never reads Pi paths.
 /// Pressing Escape cancels ONLY recording and never aborts an active session run.
@@ -11,6 +19,10 @@ priv struct VoiceInputState {
     elapsed_s: u64 = 0
     proofread_enabled: bool = false
     asr_available: bool = true
+    engine: str = ""
+    start_rev: u64 = 0
+    levels: Vec<u64> = []
+    pending_cmd: Option<VoiceCmd> = .None
     pending_candidate: str = ""
     manual_edit_conflict: bool = false
     status_hint: str = ""
@@ -18,13 +30,20 @@ priv struct VoiceInputState {
 
 priv fn toggle_voice_recording(mut voice: VoiceInputState) -> bool {
     if !voice.asr_available {
-        voice.status_hint = "未检测到本机离线语音识别引擎，请按 AmazMe 配置说明安装 Qwen3-ASR。"
+        voice.status_hint = "未检测到本机离线语音识别引擎，请配置 AMAZME_VOICE_BIN 或启用系统离线语音。"
         return false
     }
     voice.recording = !voice.recording
     if voice.recording {
         voice.elapsed_s = 0
+        voice.levels.clear()
+        voice.pending_candidate = ""
+        voice.manual_edit_conflict = false
         voice.status_hint = "正在录音 (16 kHz)…"
+        voice.pending_cmd = .Some(.Start)
+    } else {
+        voice.status_hint = "正在离线识别…"
+        voice.pending_cmd = .Some(.Stop)
     }
     voice.recording
 }
@@ -34,8 +53,24 @@ priv fn cancel_voice_on_escape(mut voice: VoiceInputState) -> bool {
     if !voice.recording { return false }
     voice.recording = false
     voice.elapsed_s = 0
+    voice.levels.clear()
+    voice.pending_cmd = .Some(.Cancel)
     voice.status_hint = "已取消语音录音，运行中任务不受影响。"
     true
+}
+
+priv fn voice_push_level(mut voice: VoiceInputState, rms_milli: u64, elapsed_s: u64) {
+    if !voice.recording { return }
+    voice.elapsed_s = elapsed_s
+    let bars = std.num.min(8u64, (rms_milli / 25) + 1)
+    if voice.levels.len() >= 16 {
+        let _ = voice.levels.remove(0) ?? 0u64
+    }
+    voice.levels.push(bars)
+    if elapsed_s >= VOICE_MAX_SECONDS {
+        voice.recording = false
+        voice.status_hint = "已达 5 分钟录音上限，自动结束识别。"
+    }
 }
 
 priv fn voice_tick(mut voice: VoiceInputState, secs: u64) -> str {
@@ -65,4 +100,46 @@ priv fn finalize_voice_text(mut voice: VoiceInputState, raw_asr: str, user_typed
     voice.pending_candidate = normalized.clone()
     voice.manual_edit_conflict = false
     "ready"
+}
+
+priv fn voice_bar_view(voice: VoiceInputState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if voice.recording {
+        v.row("voice-bar", ui.Box {
+            gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 6.0)
+            style: v.style(ui.Style {
+                radius: 8.0, bg: .Some(bloodlineui.color(t.page))
+                border_w: 1.0, border: .Some(bloodlineui.color(t.accent))
+            })
+        }) { mut v =>
+            bloodlineui.action(mut v, "cancel", "取消", t,
+                bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.CancelVoice))
+            v.row("wave", ui.Box { gap: 3.0, align: .Center, h: .Fixed { pt: 18.0 } }) { mut v =>
+                for i in 0..16u64 {
+                    let lvl = if i < voice.levels.len() { voice.levels[i] } else { 1u64 }
+                    let h = (lvl * 2 + 2).to_f32()
+                    v.row("b:$i", ui.Box {
+                        w: .Fixed { pt: 3.0 }, h: .Fixed { pt: h }
+                        style: v.style(ui.Style { radius: 1.5, bg: .Some(bloodlineui.color(t.accent)) })
+                    }) { mut _v => {} }
+                }
+            }
+            let rem = VOICE_MAX_SECONDS.saturating_sub(voice.elapsed_s)
+            let timer = if rem <= VOICE_COUNTDOWN_SECONDS { "剩余 ${rem}s" } else { "${voice.elapsed_s}s / 300s" }
+            line(mut v, "timer", timer, if rem <= VOICE_COUNTDOWN_SECONDS { t.warning } else { t.muted }, 12.0, false)
+            bloodlineui.action(mut v, "finish", "完成", t,
+                bloodlineui.Action { kind: .Primary, height: 24.0 }, control(.ToggleVoice))
+        }
+        return
+    }
+    if voice.manual_edit_conflict && !voice.pending_candidate.is_empty() {
+        v.row("voice-conflict", ui.Box {
+            gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 5.0)
+            style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.page)) })
+        }) { mut v =>
+            line(mut v, "text", "语音稿：${short(voice.pending_candidate, 48)}", t.text, 12.0, false)
+            bloodlineui.action(mut v, "insert", "插入草稿", t, bloodlineui.Action { height: 24.0 }, control(.VoiceInsert))
+            bloodlineui.action(mut v, "copy", "复制", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.VoiceCopy))
+            bloodlineui.action(mut v, "discard", "丢弃", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.VoiceDiscard))
+        }
+    }
 }

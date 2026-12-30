@@ -184,6 +184,9 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if ordinary && !active && !in_ime {
         icon_button(mut v, "attach-image", .Clip, "附带图片", t,
             bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.PickImage))
+        bloodlineui.action(mut v, "voice-btn", if s.voice.recording { "录音中" } else { "语音" }, t,
+            bloodlineui.Action { kind: .Ghost, selected: s.voice.recording, disabled: pending }, control(.ToggleVoice))
+        hint_for(mut v, "离线语音输入  ⌥⇧V（Esc 仅取消录音）", t)
     }
     if ordinary && !active && !in_ime && s.note.doc.len() == 0 {
         icon_button(mut v, "skills", .Book, "技能", t, bloodlineui.Action { kind: .Ghost, disabled: pending }, browse(.Open { tab: "resources" }), "⌘⇧K")
