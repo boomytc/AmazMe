@@ -45,6 +45,9 @@ def window(lab, clients):
         assert ui.drafts() == ["保留新任务"]
         # A call and its receipt occupy one row. Inspecting each side does
         # not repeat a read, submit work, or use the system clipboard.
+        group = "已读取 1 个文件 · 调用 1 次工具"
+        ui.visible(group)
+        ui.act("press", group)
         read = caption("读取    report.md")
         ui.act("press", read)
         ui.visible("参数", "回执", "复制全部")

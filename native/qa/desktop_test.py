@@ -41,7 +41,11 @@ class Workbench:
         return row
 
     def labels(self):
-        return [row.get("title") or row.get("value") or "" for row in self.info().get("ax", [])]
+        # Highlighted lines expose one AXGroup description for the whole
+        # line. Keep control descriptions (hints) out of visible text checks.
+        return [row.get("title") or row.get("value") or
+                (row.get("description", "") if row["role"] == "AXGroup" else "")
+                for row in self.info().get("ax", [])]
 
     def visible(self, *texts):
         def found():
