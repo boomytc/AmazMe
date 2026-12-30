@@ -72,7 +72,7 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
         let title = if s.conversation.view is .Some(c) {
             if !c.readonly && (c.title.is_empty() || c.title == project(c.folder)) { "" } else { visible_name(chat_title(c)) }
-        } else if s.book.folder.is_empty() { "新对话" } else { visible_name(project(s.book.folder)) }
+        } else if s.book.folder.is_empty() || chat_welcome(s) { "新对话" } else { visible_name(project(s.book.folder)) }
         if !title.is_empty() {
             v.text_box("title", title, .Fill, .Hug, v.style(ui.Style {
                 font: theme_font(s, 14.0, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
@@ -155,7 +155,8 @@ priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label
     let font = ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM }
     let secondary = ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR }
     let room = content_width_for(s, v.width())
-    let model_room = std.f32.min(320.0, std.f32.max(96.0, room - (if room < 480.0 { 245.0f32 } else { 350.0f32 })))
+    let controls = if room < 480.0 { 245.0f32 } else if room < 560.0 { 325.0f32 } else { 350.0f32 }
+    let model_room = std.f32.clamp(room - controls, 96.0, 320.0)
     let suffix = if detail.is_empty() { "" } else { "· $detail" }
     let reserve = if suffix.is_empty() { 0.0f32 } else { v.measure_text(suffix, secondary) + 4.0 }
     let name = if key == "model" { nav_label(mut v, label, model_room - reserve, font) } else { label.clone() }
@@ -320,6 +321,7 @@ priv fn is_empty_session(s: State, c: agent.Session) -> bool {
 }
 
 priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if chat_welcome(s) { greeting(s, mut v, t); return }
     if inspecting(s) { workspace(s, mut v, t); return }
     if s.conversation.panel == "settings" { settings(s, mut v, t); return }
     if s.book.intent == "plan" && s.conversation.view.is_none() { task_editor(s, mut v, t); return }
@@ -339,9 +341,8 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if s.book.intent == "answer" { question_form(s, mut v, t, c); return }
         if s.book.intent == "plan" { task_editor(s, mut v, t); return }
         if s.book.intent == "integrate" { integration_form(s, mut v, t, c); return }
-        if is_empty_session(s, c) {
-            if completing(s) { v.spacer("above-slash", .Fill, .Fill) }
-            else { greeting(s, mut v, t) }
+        if completing(s) && is_empty_session(s, c) {
+            v.spacer("above-slash", .Fill, .Fill)
             return
         }
         dialogue(s, mut v, t, c)

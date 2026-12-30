@@ -5,31 +5,55 @@ priv fn project_picker(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) }, Msg.Pick, "⌘O")
 }
 
+// The main area and the sidebar share one decision about who owns ⌘O.
+priv fn chat_welcome(s: State) -> bool {
+    if !s.book.chat || !s.conversation.panel.is_empty() || finding_text(s) || completing(s) || s.book.intent == "plan" { return false }
+    if s.conversation.view is .Some(c) {
+        return s.book.intent != "answer" && s.book.intent != "handoff" && s.book.intent != "integrate" && is_empty_session(s, c)
+    }
+    s.book.session.is_empty()
+}
+
+priv fn main_workspace_picker(s: State) -> bool {
+    if s.book.chat { return chat_welcome(s) }
+    s.book.folder.is_empty() && ((s.book.session.is_empty() && s.view.is_none()) || s.view is .Some(c) && c.phase == "idle")
+}
+
 priv fn starter_card(s: State, mut v: ui.View<Msg>, key: str, glyph: icons.Symbol, title: str, subtitle: str,
     t: bloodlineui.Theme, radius: f32, disabled: bool, msg: Msg)
 {
+    let spacious = v.height() >= 620.0 && content_width_for(s, v.width()) >= 510.0
     let st = v.style(ui.Style {
         radius, squircle: true, corners: .Squircle
-        bg: .Some(bloodlineui.color(t.page))
-        hover_bg: .Some(if disabled { ui.Color.from_rgb(t.page, 0.72) } else { glass_hover_bg(t) })
+        bg: .Some(bloodlineui.color(t.panel).mix_srgb(bloodlineui.color(t.page), if t.dark { 0.76 } else { 0.55 }))
+        hover_bg: .Some(if disabled { bloodlineui.color(t.page) } else { glass_hover_bg(t) })
         pressed_bg: .Some(glass_pressed_bg(t))
-        border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        border_w: 0.75, border: .Some(bloodlineui.color(t.border))
         hover_border: .Some(if disabled { bloodlineui.color(t.border) } else { glass_accent_border(t) })
         focus_for: v.scope_id().child(key)
     })
-    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: st }) { mut v =>
-        icons.icon(mut v, "icon", glyph, 15.0, if disabled { t.muted } else { t.accent })
-        v.text_box("title", title, .Fill, .Hug, v.style(ui.Style {
-            font: theme_font(s, 13.5, true)
-            color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
-        }))
-        icons.icon(mut v, "go", .ChevronRight, 12.5, t.muted)
+    v.row(key, ui.Box {
+        w: .Fill, h: .Fixed { pt: if spacious { 66.0 } else { 44.0 } }, gap: 11.0, align: .Center
+        pad: ui.Insets.xy(16.0, 0.0), style: st
+    }) { mut v =>
+        icons.icon(mut v, "icon", glyph, 17.0, if disabled { t.muted } else { t.accent })
+        v.col("text", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            v.text_box("title", title, .Fill, .Hug, v.style(ui.Style {
+                font: theme_font(s, 14.0, true)
+                color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
+            }))
+            if spacious {
+                v.text_box("summary", subtitle, .Fill, .Hug, v.style(ui.Style {
+                    font: theme_font(s, 12.0), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                }))
+            }
+        }
         v.decorative()
     }
     if !disabled { v.on_click(msg.clone()) }
     v.describe_label(title)
     v.describe(if disabled { ui.DISABLED } else { 0u8 }, subtitle)
-    hint_for(mut v, subtitle, t, key)
+    if !spacious { hint_for(mut v, subtitle, t, key) }
 }
 
 priv fn starter_msg(s: State, text: str) -> Msg {
@@ -37,19 +61,24 @@ priv fn starter_msg(s: State, text: str) -> Msg {
     else { .Typed { value: text.clone() } }
 }
 
-priv fn push_recent_folder(mut out: Vec<str>, folder: str) {
-    if folder.is_empty() || out.len() >= 5 { return }
-    for existing in out { if existing == folder { return } }
+priv fn push_recent_folder(mut out: Vec<str>, folder: str, visible: Set<str>) {
+    if folder.is_empty() || out.len() >= 5 || visible.contains(folder) || out.contains(folder) { return }
     out.push(folder.clone())
 }
 
-priv fn recent_workspaces(s: State) -> Vec<str> {
+priv fn recent_workspaces(s: State, nav_visible: bool) -> Vec<str> {
+    let visible = Set.new<str>()
+    if nav_visible && !filtering(s) {
+        for c in s.conversation.sessions {
+            if !shown_pinned(s, c.id) { visible.insert(c.folder.clone()) }
+        }
+    }
     let out = Vec.new<str>()
-    for c in s.conversation.pinned { push_recent_folder(mut out, c.folder) }
-    for c in s.conversation.sessions { push_recent_folder(mut out, c.folder) }
-    for c in s.conversation.archived_sessions { push_recent_folder(mut out, c.folder) }
-    push_recent_folder(mut out, s.book.selection.folder)
-    push_recent_folder(mut out, s.book.alternate_folder)
+    for c in s.conversation.pinned { push_recent_folder(mut out, c.folder, visible) }
+    for c in s.conversation.sessions { push_recent_folder(mut out, c.folder, visible) }
+    for c in s.conversation.archived_sessions { push_recent_folder(mut out, c.folder, visible) }
+    push_recent_folder(mut out, s.book.selection.folder, visible)
+    push_recent_folder(mut out, s.book.alternate_folder, visible)
     move out
 }
 
@@ -110,67 +139,43 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let setup = (s.conversation.config_known || s.controls.providers_status_loaded) && !any_provider_ready(s)
     let rad = card_radius(s)
     let card_w = content_width_for(s, v.width())
-    let title = if loading { "正在恢复对话" } else if !selected { "选择一个项目开始" }
-        else if setup { "配置模型后开始" } else { "今天想做什么？" }
-    let subtitle = if loading { "正在同步会话状态…" } else { "" }
-    let recent = if !selected && !loading { recent_workspaces(s) } else { [] }
-    v.col("welcome", ui.Box { h: .Fill, gap: 16.0, align: .Center, justify: .Center }) { mut v =>
-        if !loading {
-            v.row("emblem", ui.Box {
-                w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center
-                style: v.style(ui.Style {
-                    radius: 15.0, squircle: true, corners: .Squircle
-                    glass: .Surface
-                    glass_rim: .Some(glass_rim_for(t, false, false))
-                    bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.82 } else { 0.90 }))
-                    border_w: 0.75, border: .Some(glass_rim_edge(t))
-                })
-            }) { mut v =>
-                icons.icon(mut v, "project",
-                    if setup && selected { .Key } else if selected { .FolderOpen } else { .FolderCode },
-                    24.0, if setup && selected { t.warning } else { t.text })
-            }
-        }
-        v.col("intro", ui.Box { w: .Fixed { pt: card_w }, gap: 8.0, align: .Center }) { mut v =>
-            if selected && !loading {
-                let folder = visible_name(project(s.book.folder))
-                let label_font = ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD }
-                let label_room = card_w - 24.0 - 7.0 - 12.0
-                let folder_label = nav_label(mut v, folder, label_room, label_font)
-                v.row("workspace-pill", ui.Box {
-                    w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0)
-                    style: v.style(ui.Style {
-                        radius: 14.0, corners: .Capsule
-                        glass: .Pill
-                        glass_rim: .Some(glass_rim_for(t, true, false))
-                        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.78 } else { 0.88 }))
-                        hover_bg: .Some(glass_hover_bg(t))
-                        pressed_bg: .Some(glass_pressed_bg(t))
-                        border_w: 0.75, border: .Some(glass_rim_edge(t))
-                        hover_border: .Some(glass_accent_border(t))
-                        focus_for: v.scope_id().child("workspace-pill")
-                    })
-                }) { mut v =>
-                    bloodlineui.text(mut v, "proj", folder_label, t,
-                        bloodlineui.Text { size: 12.0, strong: true })
-                    icons.icon(mut v, "caret", .ChevronDown, 12.0, t.muted)
-                    v.decorative()
-                }
-                if !blocked(s) { v.on_click(Msg.Pick) }
-                v.describe_label("切换工作区，当前 $folder")
-                v.describe(if blocked(s) { ui.DISABLED } else { 0u8 }, s.book.folder)
-                hint_for(mut v, "切换工作区  ⌘O", t, "workspace-pill")
-            }
+    let title = if loading { "正在恢复对话…" } else if !selected { "选择一个项目开始" }
+        else if setup { "配置模型后开始对话" } else { "今天想做什么？" }
+    let nav_visible = sidebar_shown(s, v.width())
+    let recent = if !selected && !loading { recent_workspaces(s, nav_visible) } else { [] }
+    let compact = v.height() < 620.0
+    v.col("welcome", ui.Box { h: .Fill, gap: if compact { 16.0 } else { 24.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.col("intro", ui.Box { w: .Fixed { pt: card_w }, gap: 10.0, align: .Center }) { mut v =>
             v.text_box("title", title, .Hug, .Hug, v.style(ui.Style {
-                font: theme_font(s, 22.0, true)
+                font: theme_font(s, if compact { 22.0 } else { 26.0 }, true)
                 color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
             }))
             v.describe_heading()
-            if !subtitle.is_empty() {
-                v.text_box("subtitle", subtitle, .Fill, .Hug, v.style(ui.Style {
-                    font: theme_font(s, 13.0, false), color: .Some(bloodlineui.color(t.muted))
-                    text_align: .Some(.Center), text_trim: .Cap
-                }))
+            if selected && !loading {
+                let folder = visible_name(project_title_for(s, s.book.folder))
+                let font = theme_font(s, 14.0, false)
+                let folder_label = nav_label(mut v, folder, card_w - 72.0, font)
+                let disabled = blocked(s) || composing(s.note)
+                v.row("workspace-pill", ui.Box {
+                    w: .Hug, h: .Fixed { pt: 34.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0)
+                    style: v.style(ui.Style {
+                        radius: row_radius(s), squircle: true, corners: .Squircle
+                        bg: .Some(ui.Color.clear())
+                        hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
+                        focus_for: v.scope_id().child("workspace-pill")
+                    })
+                }) { mut v =>
+                    icons.icon(mut v, "folder", .FolderOpen, 16.0, t.muted)
+                    v.text_box("proj", folder_label, .Hug, .Hug, v.style(ui.Style {
+                        font, color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
+                    }))
+                    icons.icon(mut v, "caret", .ChevronDown, 13.0, t.muted)
+                    v.decorative()
+                }
+                if !disabled { v.on_click(Msg.Pick) }
+                v.describe_label("切换工作区，当前 $folder")
+                v.describe(if disabled { ui.DISABLED } else { 0u8 }, s.book.folder)
+                hint_for(mut v, "切换工作区  ⌘O\n${visible_name(s.book.folder)}", t, "workspace-pill")
             }
         }
         if !loading {
@@ -180,7 +185,7 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     hint_for(mut v, "打开项目  ⌘O", t)
                     if setup {
                         bloodlineui.action(mut v, "settings", "配置模型密钥", t, bloodlineui.Action {}, control(.OpenModelSettings))
-                    } else {
+                    } else if !nav_visible {
                         bloodlineui.action(mut v, "settings", "偏好设置", t, bloodlineui.Action {}, chat(.Panel { name: "settings" }))
                     }
                 }
@@ -206,22 +211,21 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 }
             } else if setup {
                 v.row("actions", ui.Box { align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
-                    bloodlineui.action(mut v, "browse", "浏览项目文件", t, bloodlineui.Action {}, browse(.Open {}))
-                    bloodlineui.action(mut v, "settings", "前往配置模型密钥", t, bloodlineui.Action { kind: .Primary }, control(.OpenModelSettings))
+                    bloodlineui.action(mut v, "settings", "配置模型密钥", t, bloodlineui.Action { kind: .Primary }, control(.OpenModelSettings))
                 }
             } else {
                 let cant_draft = blocked(s) || s.note.doc.len() > 0 || composing(s.note)
-                v.col("actions", ui.Box { w: .Fixed { pt: card_w }, gap: 8.0 }) { mut v =>
-                    v.row("row-1", ui.Box { gap: 8.0 }) { mut v =>
-                        starter_card(s, mut v, "draft", .FolderCode, "梳理项目架构", "只读分析目录结构、入口与验证方式",
+                v.col("actions", ui.Box { w: .Fixed { pt: card_w }, gap: 10.0 }) { mut v =>
+                    v.row("row-1", ui.Box { gap: 10.0 }) { mut v =>
+                        starter_card(s, mut v, "draft", .FolderCode, "梳理项目架构", "了解目录结构、入口和测试方式",
                             t, rad, cant_draft, starter_msg(s, "请梳理这个项目的目录结构、主要入口和测试方式，并标出相关文件。先只读分析。"))
-                        starter_card(s, mut v, "changes", .Diff, "审阅 Git 变更", "打开工作区差异视图核对本地改动",
+                        starter_card(s, mut v, "changes", .Diff, "审阅 Git 变更", "查看工作区中尚未提交的修改",
                             t, rad, blocked(s), browse(.Open { tab: "git_status" }))
                     }
-                    v.row("row-2", ui.Box { gap: 8.0 }) { mut v =>
-                        starter_card(s, mut v, "debug", .Search, "定位并修复问题", "追踪报错根因并提出最小可验证修复",
+                    v.row("row-2", ui.Box { gap: 10.0 }) { mut v =>
+                        starter_card(s, mut v, "debug", .Search, "定位并修复问题", "复现报错，找出原因并验证修复",
                             t, rad, cant_draft, starter_msg(s, "请帮我排查当前项目中的问题：先复现并定位根因，再给出最小修复与验证方案。"))
-                        starter_card(s, mut v, "plan-card", .Graph, "规划多步任务", "拆解有依赖关系的只读与实现步骤",
+                        starter_card(s, mut v, "plan-card", .Graph, "规划多步任务", "拆分步骤，安排依赖和执行顺序",
                             t, rad, blocked(s), chat(.Intent { name: "plan" }))
                     }
                 }

@@ -477,8 +477,6 @@ priv fn archived_dock(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 icon_button(mut v, "next", .ChevronRight, "下一页归档", t,
                     bloodlineui.Action { kind: .Ghost, height: 24.0 }, chat(.ArchivedPage { offset: next }))
             }
-            icon_button(mut v, "close", .Close, "收起归档区", t,
-                bloodlineui.Action { kind: .Ghost, height: 24.0 }, chat(.Archive))
         }
         v.scroll("archived-list", ui.Box { h: .Fixed { pt: scroll_h }, gap: 2.0 }) { mut v =>
             if s.conversation.archived_sessions.is_empty() {

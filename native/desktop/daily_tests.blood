@@ -101,7 +101,8 @@ test "the first project offers local tools without a model and the example only 
     navigate(mut s, "", "/demo")
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert scene.rect_of(actions.child("browse")).is_some() && scene.rect_of(actions.child("settings")).is_some()
+    assert scene.rect_of(actions.child("browse")).is_none() && scene.rect_of(actions.child("settings")).is_some()
+    assert scene.rect_of(body.child("header").child("files")).is_some()
     s.conversation.configured = true
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})

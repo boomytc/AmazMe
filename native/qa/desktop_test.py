@@ -85,7 +85,7 @@ class Workbench:
                 self.act("activate")
                 until(lambda: json.loads(self.act("info"))["active"], "AmazMe frontmost", 3)
                 compact = "--width" in args and int(args[args.index("--width") + 1]) < 824
-                self.visible("会话" if compact else "打开项目")
+                self.visible("会话" if compact else "收起侧栏")
                 assert json.loads(subprocess.check_output([self.lab.bin / "ctl", "status"], env=self.lab.env,
                                                          timeout=12))["status"] == "ok"
                 yield
@@ -146,7 +146,9 @@ def titlebar(bindir):
     with Lab(bindir) as lab:
         ui = Workbench(lab)
         with ui.open("--folder", lab.folder, "--width", "1120", isolated=True):
-            ui.check_titlebar("收起侧栏", "打开项目", "工作区", "展开右侧边栏")
+            ui.check_titlebar("收起侧栏", "搜索", "工作区", "展开右侧边栏")
+            ui.visible("切换工作区，当前 project")
+            assert "打开项目" not in ui.labels()
             ui.act("press", "展开右侧边栏")
             ui.visible("概览", "变更")
             ui.check_titlebar("收起侧栏", "工作区", "概览", "变更", "活动", "收起右侧边栏")

@@ -224,7 +224,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.ToggleSidebar, "⌘\\")
             }
             v.spacer("space", .Fill, .Hug)
-            project_picker(s, mut v, t)
+            if compact || !main_workspace_picker(s) { project_picker(s, mut v, t) }
             if s.book.chat {
                 icon_button(mut v, "find", .Search, "搜索", t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: s.conversation.searching }, chat(.Search), "⌘F")
@@ -232,9 +232,9 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                 icon_button(mut v, "theme", if s.book.dark { .Sun } else { .Moon }, if s.book.dark { "浅色" } else { "深色" }, t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Theme)
             }
-            if !s.book.folder.is_empty() {
+            if !s.book.folder.is_empty() && !s.book.session.is_empty() {
                 icon_button(mut v, "new", .NewChat, if s.book.chat { "新建对话" } else { "新建检查" }, t,
-                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) || s.book.session.is_empty() }, Msg.New, "⌘N")
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) }, Msg.New, "⌘N")
             }
         }
         bloodlineui.divider(mut v, "top-edge", t, false)
@@ -263,8 +263,8 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                 }
                 icon_button(mut v, "archive", .Archive, "归档", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL,
                     selected: s.conversation.archive }, chat(.Archive))
-                if s.navigation.attention || s.conversation.archive {
-                    line(mut v, "filter", if s.navigation.attention { "待处理" } else { "归档会话" }, t.muted, 13.0, false)
+                if s.navigation.attention {
+                    line(mut v, "filter", "待处理", t.muted, 13.0, false)
                 } else { v.spacer("space", .Fill, .Hug) }
                 icon_button(mut v, "theme-quick", if s.book.dark { .Sun } else { .Moon },
                     if s.book.dark { "切换浅色主题" } else { "切换深色主题" }, t,
@@ -301,7 +301,9 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
             v.describe_heading()
             if !s.book.folder.is_empty() {
                 hint_for(mut v, visible_name(s.book.folder), t, "title")
-                icon_button(mut v, "update", .Refresh, "刷新", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Refresh)
+                if s.notice.is_empty() && !save_failed(s) {
+                    icon_button(mut v, "update", .Refresh, "刷新", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Refresh)
+                }
             }
             icon_button(mut v, "switch", .Chat, "智能对话", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) }, Msg.ChangeMode)
         }
@@ -348,7 +350,8 @@ priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         let width = draft_width_for(s, v.width())
         draw_note(s.note, mut v, t, width, if s.book.chat { "对话输入" } else { "检查备注" },
             if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s), predict_active)
-        v.row("commands", ui.Box { gap: bloodlineui.SPACE_SM, align: .Center }) { mut v =>
+        let gap = if content_width_for(s, v.width()) < 560.0 { bloodlineui.SPACE_XS } else { bloodlineui.SPACE_SM }
+        v.row("commands", ui.Box { gap, align: .Center }) { mut v =>
             if s.book.chat { chat_controls(s, mut v, t) }
             else {
                 let hint = if busy {

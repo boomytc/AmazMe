@@ -216,6 +216,10 @@ test "empty bound session renders greeting with workspace switcher and welcome s
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(w, mut sh, ui.OutlineText {})
     let recent = ui.key("root").child("body").child("welcome").child("recent-workspaces")
+    assert scene.rect_of(recent).is_none()
+    w.conversation.viewport = 1080.0
+    click(mut scene, mut w, ui.key("root").child("nav").child("top").child("collapse-nav"))
+    let _ = scene.step_outline(w, mut sh, ui.OutlineText {})
     assert scene.rect_of(recent.child("recent:0")).is_some()
     assert scene.rect_of(recent.child("recent:1")).is_some()
     click(mut scene, mut w, recent.child("recent:1"))
