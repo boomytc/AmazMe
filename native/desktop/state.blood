@@ -204,6 +204,7 @@ priv fn navigate(mut s: State, session: str, folder: str) {
     s.book.folder = folder.clone()
     if s.book.chat { reset_conversation(mut s) }
     reset_controls_for_session(mut s)
+    sync_voice_destination(mut s)
     s.note = editor(draft_for(s.book))
     s.focus_on_open = true
     s.view = .None
@@ -535,7 +536,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             else { start_input(mut s) }
         }
         .Edit { key, mods } => {
-            if key is .Escape && s.voice.recording {
+            if key is .Escape && s.voice.phase != .Idle {
                 let _ = cancel_voice_on_escape(mut s.voice)
                 return
             }
@@ -584,4 +585,5 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         refresh_slash(mut s, edit_at)
     }
     if s.slash.ticket != 0 && !same_composer(s) { s.slash = Slash {} }
+    sync_voice_destination(mut s)
 }

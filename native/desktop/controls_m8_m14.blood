@@ -377,7 +377,7 @@ priv fn sync_extension_runtime(mut s: State) {
         s.context_monitor.open = false
         s.context_monitor.quota.visible = false
     }
-    if !ext_enabled(s, "amazme.voice-input") && s.voice.recording {
+    if !ext_enabled(s, "amazme.voice-input") && s.voice.phase != .Idle {
         let _ = cancel_voice_on_escape(mut s.voice)
     }
     if !ext_enabled(s, "amazme.reply-dock") && s.reply_dock.open {
@@ -1354,15 +1354,18 @@ priv fn control_action(mut s: State, action: ControlAction) {
             save_ui_prefs(mut s)
         }
         .ToggleVoice => {
-            if composing(s.note) || !ext_enabled(s, "amazme.voice-input") { return }
-            if !s.voice.recording { s.voice.start_rev = s.note.doc.rev() }
+            if s.voice.phase == .Idle {
+                if !voice_available(s) || s.voice.pending_cmd.is_some() { return }
+                s.voice.draft = draft_key(s.book)
+                s.voice.start_rev = s.note.doc.rev()
+            }
             let _ = toggle_voice_recording(mut s.voice)
         }
         .CancelVoice => {
             let _ = cancel_voice_on_escape(mut s.voice)
         }
         .VoiceInsert => {
-            if !s.voice.pending_candidate.is_empty() {
+            if !s.voice.pending_candidate.is_empty() && !composing(s.note) && s.voice.draft == draft_key(s.book) {
                 let text = s.voice.pending_candidate.clone()
                 add_text(mut s, text)
                 remember(mut s)
@@ -1378,7 +1381,6 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .VoiceDiscard => {
             s.voice.pending_candidate = ""
             s.voice.manual_edit_conflict = false
-            s.voice.status_hint = ""
         }
         .ClosePopovers => {
             close_composer_popovers(mut s)

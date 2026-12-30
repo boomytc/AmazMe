@@ -670,7 +670,7 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("voice-status", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
-            icons.icon(mut v, "mic", .Mic, 14.5, if s.voice.asr_available { t.success } else { t.warning })
+            icons.icon(mut v, "mic", .Mic, 14.5, if s.voice.asr_available { t.muted } else { t.warning })
             line(mut v, "label", "离线语音引擎", t.text, 13.5, true)
             let eng = if !s.voice.asr_available { "未就绪" }
                 else if s.voice.engine.is_empty() { "16 kHz · ⌥⇧V" } else { s.voice.engine.clone() }
@@ -679,13 +679,13 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
                 color: .Some(bloodlineui.color(if s.voice.asr_available { t.muted } else { t.warning })), text_trim: .Cap
             }))
         }
-        hint_for(mut v, if s.voice.asr_available { "本机离线语音识别已就绪，按 ⌥⇧V 开始" } else { "未检测到 amazme-voice 离线语音桥" }, t, "voice-status")
+        hint_for(mut v, if s.voice.asr_available { "在对话中按 ⌥⇧V 开始或完成录音" } else { "未检测到 amazme-voice 离线语音桥" }, t, "voice-status")
         settings_row_divider(mut v, "div-v", t)
         v.row("voice-proofread", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
-            line(mut v, "label", "中文 ITN 规范与校对", t.text, 13.5, true)
-            hint_for(mut v, "自动将语音识别结果中的数字、百分比与路径转为标准格式", t)
-            toggle_switch(mut v, "toggle", s.voice.proofread_enabled, "中文 ITN 规范与校对", t,
-                control(.ToggleVoiceProofread), false, "自动将数字、百分比与路径转为标准格式")
+            line(mut v, "label", "规范中文数字和符号", t.text, 13.5, true)
+            hint_for(mut v, "将口述数字和百分比转为标准格式，保留文件路径", t)
+            toggle_switch(mut v, "toggle", s.voice.proofread_enabled, "规范中文数字和符号", t,
+                control(.ToggleVoiceProofread), false, "将口述数字和百分比转为标准格式")
         }
     }
 

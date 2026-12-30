@@ -258,14 +258,9 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         v.describe_live_polite()
     }
     // Right controls: Voice (idle) · Context Ring · Reply Dock (only when pending) · Send / Stop
-    if ordinary && !active && !in_ime && ext_enabled(s, "amazme.voice-input") {
-        if s.voice.recording {
-            icon_button(mut v, "voice-btn", .Stop, "停止录音", bloodlineui.Theme { text: t.danger, ..t },
-                bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending }, control(.ToggleVoice), "⌥⇧V")
-        } else if !compact_bar {
-            icon_button(mut v, "voice-btn", .Mic, "离线语音输入", t,
-                bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.ToggleVoice), "⌥⇧V")
-        }
+    if !compact_bar && voice_available(s) {
+        icon_button(mut v, "voice-btn", .Mic, "离线语音输入", t,
+            bloodlineui.Action { kind: .Ghost }, control(.ToggleVoice), "⌥⇧V")
     }
     if ordinary && !in_ime {
         if !s.reply_dock.items.is_empty() && ext_enabled(s, "amazme.reply-dock") {

@@ -440,7 +440,10 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                     if completing(s) && s.conversation.view.is_none() { v.spacer("above-slash", .Fill, .Fill) }
                     else { conversation(s, mut v, t) }
                     if !in_settings(s) && !inspecting(s) && !completing(s) { composer_inline_strips(s, mut v, t) }
-                    if completing(s) { slash_menu(s, mut v, t) }
+                    if completing(s) {
+                        voice_bar_view(s, s.voice, mut v, t)
+                        slash_menu(s, mut v, t)
+                    }
                 }
                 else if s.view is .Some(view) && view.phase != "idle" { report(s, mut v, t, view) }
                 else { welcome(s, mut v, t) }
@@ -469,7 +472,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         }
         if !s.book.folder.is_empty() {
             let shifted = ui.Mods { cmd: true, shift: true }
-            if !composing(s.note) {
+            if voice_available(s) || s.voice.phase == .Recording {
                 v.key(.Char { ch: 'v' }, ui.Mods { opt: true, shift: true }, control(.ToggleVoice))
             }
             v.key(.Char { ch: 'p' }, cmd, browse(.Open { tab: "find" }))

@@ -39,8 +39,10 @@ test "declarative views, orthogonal theme studio, extension manager and offline 
     voice_push_level(mut s.voice, 120, 3)
     assert s.voice.levels.len() == 1 && s.voice.elapsed_s == 3
     assert voice_tick(mut s.voice, 277) == "countdown:20"
-    assert cancel_voice_on_escape(mut s.voice) && !s.voice.recording
+    assert cancel_voice_on_escape(mut s.voice) && s.voice.phase == .Idle
     assert toggle_voice_recording(mut s.voice)
+    s.voice.proofread_enabled = true
+    s.voice.draft = draft_key(s.book)
     assert finalize_voice_text(mut s.voice, "完成 百分之二十五 /usr/bin/blood", true) == "conflict_preserved"
     assert s.voice.manual_edit_conflict && s.voice.pending_candidate == "完成 25% /usr/bin/blood"
     // Conflict recovery UI actions preserve/insert/discard cleanly.
@@ -68,4 +70,49 @@ test "declarative views, orthogonal theme studio, extension manager and offline 
 
     let (restored_draft, restored_scroll) = close_extension_manager(mut s.ext_manager)
     assert restored_draft == "保留草稿内容" && restored_scroll == 142.5
+}
+
+test "voice has a single finish action and binds late events to the original capture and draft" {
+    let s = chat_demo()
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let body = ui.key("root").child("body")
+    let mic = body.child("composer").child("commands").child("voice-btn")
+    let bar = body.child("voice-bar")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, mic)
+    assert s.voice.phase == .Recording
+    let first = s.voice.generation
+    s.voice.pending_cmd = .None
+    voice_event(mut s, .Level { generation: first, elapsed_s: 4, rms_milli: 125 })
+    assert voice_time(s.voice.elapsed_s) == "0:04" && voice_time(72) == "1:12" && voice_time(280) == "剩余 20 秒"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(mic).is_none() && scene.rect_of(bar.child("cancel")).is_some()
+    click(mut scene, mut s, bar.child("finish"))
+    assert s.voice.phase == .Recognizing && s.voice.pending_cmd is .Some(.Stop)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(mic).is_none() && scene.rect_of(bar.child("finish")).is_none()
+    click(mut scene, mut s, bar.child("cancel"))
+    assert s.voice.phase == .Idle && s.voice.pending_cmd is .Some(.Cancel)
+    s.voice.pending_cmd = .None
+    act(mut s, control(.ToggleVoice))
+    assert s.voice.generation != first
+    voice_event(mut s, .Final { generation: first, ok: true, engine: "test", text: "late", error: "" })
+    assert s.voice.phase == .Recording && s.note.doc.len() == 0
+    let next = s.voice.generation
+    act(mut s, .Typed { value: "保留" })
+    voice_event(mut s, .Final { generation: next, ok: true, engine: "test", text: "百分之二十五", error: "" })
+    assert s.voice.manual_edit_conflict && s.voice.pending_candidate == "百分之二十五"
+    assert s.note.doc.to_str() == "保留" && !voice_available(s)
+    act(mut s, control(.VoiceDiscard))
+    s.voice.pending_cmd = .None
+    act(mut s, control(.ToggleVoice))
+    navigate(mut s, "", "/another")
+    assert s.voice.phase == .Idle && s.voice.pending_cmd is .Some(.Cancel)
+    voice_event(mut s, .Final { generation: s.voice.generation, ok: true, engine: "test", text: "旧工作区", error: "" })
+    assert s.note.doc.len() == 0 && s.voice.pending_candidate.is_empty()
 }

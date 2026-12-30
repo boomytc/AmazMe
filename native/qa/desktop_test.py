@@ -670,6 +670,40 @@ def restart(bindir):
                 until(lambda: pid() is None, "restarted service stopped")
 
 
+def voice_controls(bindir):
+    """Replace only the private lab's capture bridge. Never request microphone access."""
+    with Lab(bindir) as lab:
+        bridge = lab.bin / "amazme-voice"
+        bridge.unlink(missing_ok=True)
+        bridge.write_text("""#!/bin/sh
+echo '{"kind":"level","elapsed_s":4,"rms":0.2}'
+read -r action || exit 0
+test "$action" = stop || exit 1
+while ! test -e "$HOME/finish-voice" ; do /bin/sleep 0.05 ; done
+echo '{"kind":"final","ok":true,"engine":"test","text":"口述草稿"}'
+""")
+        bridge.chmod(0o700)
+        ui = Workbench(lab)
+        with ui.open("--folder", lab.folder, "--width", "1120", isolated=True):
+            ui.visible("离线语音输入")
+            ui.act("press", "离线语音输入")
+            ui.visible("0:04", "完成录音", "取消录音")
+            labels = ui.labels()
+            assert "停止录音" not in labels and "离线语音输入" not in labels
+            ui.act("escape")
+            ui.visible("离线语音输入")
+            assert not ui.drafts()
+            ui.act("press", "离线语音输入")
+            ui.visible("0:04")
+            ui.act("press", "完成录音")
+            ui.visible("正在离线识别…", "取消识别")
+            assert "离线语音输入" not in ui.labels()
+            (lab.root / "finish-voice").touch()
+            until(lambda: ui.drafts() == ["口述草稿"], "voice result inserted once")
+            ui.visible("离线语音输入")
+    print("ok • synthetic audio bridge, single finish, Escape and transcribed draft")
+
+
 def task_controls(bindir):
     """Only the group can cascade-stop. Reading one job must not open a different log."""
     with Lab(bindir) as lab:
@@ -892,5 +926,6 @@ if __name__ == "__main__":
     authors(Path(sys.argv[1]))
     restart(Path(sys.argv[1]))
     draft_failure(Path(sys.argv[1]))
+    voice_controls(Path(sys.argv[1]))
     task_controls(Path(sys.argv[1]))
     interactive_controls(Path(sys.argv[1]))

@@ -318,9 +318,9 @@ priv fn voice_worker(cmds: std.sync.Channel<VoiceCmd>, events: std.sync.Channel<
     needs { std.sys.Process, std.sys.Fs } {
     loop {
         let cmd = cmds.recv() catch { std.sync.ChannelClosed {} => return }
-        if !(cmd is .Start) { continue }
+        let generation = match cmd { .Start { generation } => generation, _ => continue }
         let .Some(exe) = voice_binary() else {
-            let _ = events.send(.Final { ok: false, engine: "none", text: "", error: "未找到 amazme-voice 原生采音桥。" })
+            let _ = events.send(.Final { generation, ok: false, engine: "none", text: "", error: "未找到 amazme-voice 原生采音桥。" })
             continue
         }
         let spec = std.sys.command(exe)
@@ -330,22 +330,23 @@ priv fn voice_worker(cmds: std.sync.Channel<VoiceCmd>, events: std.sync.Channel<
         opts.own_group = true
         let child = std.sys.spawn_io(spec, opts) catch {
             std.sys.IoError { .. } => {
-                let _ = events.send(.Final { ok: false, engine: "none", text: "", error: "无法启动 amazme-voice 采音进程。" })
+                let _ = events.send(.Final { generation, ok: false, engine: "none", text: "", error: "无法启动 amazme-voice 采音进程。" })
                 continue
             }
         }
         defer child.abort()
         let buf = std.bytes.Bytes.new()
         let stopped = false
-        loop {
+        let finished = false
+        while !finished {
             match cmds.try_recv() {
                 .Ok(.Stop) => if !stopped {
                     stopped = true
                     let _ = child.write_some(std.bytes.of_str("stop\n")) catch { std.sys.IoError { .. } => 0u64 }
                     child.close_stdin()
                 }
-                .Ok(.Cancel) => break
-                .Ok(.Start) => {}
+                .Ok(.Cancel) => { finished = true; break }
+                .Ok(.Start { .. }) => {}
                 .Err(.Closed) => return
                 .Err(.Empty) => {}
             }
@@ -360,12 +361,17 @@ priv fn voice_worker(cmds: std.sync.Channel<VoiceCmd>, events: std.sync.Channel<
                 if decode_opt<VoiceWireFrame>(raw) is .Some(f) {
                     if f.kind == "level" {
                         let rms_milli = std.num.min(1000u64, (f.rms * 1000.0).to_u64())
-                        let _ = events.try_send(.Level { rms_milli, elapsed_s: f.elapsed_s })
+                        let _ = events.try_send(.Level { generation, rms_milli, elapsed_s: f.elapsed_s })
                     } else if f.kind == "final" {
-                        let _ = events.send(.Final { ok: f.ok, engine: f.engine, text: f.text, error: f.error })
+                        let _ = events.send(.Final { generation, ok: f.ok, engine: f.engine, text: f.text, error: f.error })
+                        finished = true
+                        break
                     }
                 }
             }
+        }
+        if !finished {
+            let _ = events.send(.Final { generation, ok: false, engine: "none", text: "", error: "语音识别进程已退出，请重试。" })
         }
     }
 }
@@ -413,33 +419,13 @@ priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, response
                 .Disconnected => watch_disconnected(mut s)
             }
         }
+        sync_voice_destination(mut s)
         while move voice_events.try_recv() is .Ok(ve) {
-            match move ve {
-                .Level { rms_milli, elapsed_s } => voice_push_level(mut s.voice, rms_milli, elapsed_s)
-                .Final { ok, engine, text, error } => {
-                    s.voice.recording = false
-                    s.voice.engine = engine.clone()
-                    if !ok {
-                        s.voice.status_hint = if error.is_empty() { "离线语音识别失败。" } else { error.clone() }
-                        s.controls.status_line = s.voice.status_hint.clone()
-                    } else if !text.trim().is_empty() {
-                        let edited = s.note.doc.rev() != s.voice.start_rev
-                        let outcome = finalize_voice_text(mut s.voice, text, edited)
-                        if outcome == "ready" && !s.voice.pending_candidate.is_empty() {
-                            let clean = s.voice.pending_candidate.clone()
-                            add_text(mut s, clean)
-                            remember(mut s)
-                            s.voice.pending_candidate = ""
-                            s.controls.status_line = "离线语音已填入草稿 ($engine)"
-                        }
-                    }
-                }
-            }
+            voice_event(mut s, move ve)
             runner.invalidate_all()
         }
-        if s.voice.pending_cmd is .Some(vcmd) {
+        if s.voice.pending_cmd is .Some(vcmd) && voice_cmds.try_send(vcmd) is .Ok(_) {
             s.voice.pending_cmd = .None
-            let _ = voice_cmds.try_send(vcmd)
         }
         if move responses.try_recv() is .Ok(message) {
             match move message {
@@ -580,6 +566,7 @@ priv fn launch(opts: Options, file: str, root: str) -> u8
     needs { IconHost, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
     let s = new_state(move book)
+    s.voice.asr_available = voice_binary().is_some()
     s.controls.storage_path = root.clone()
     s.width = opts.width.to_f32()
     s.conversation.viewport = s.width
