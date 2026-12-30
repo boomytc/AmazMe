@@ -302,6 +302,18 @@ pub fn encode_request(opts: RequestOptions) -> EncodedRequest {
     }
 }
 
+// Both the native Flash request and the catalog encoder use chat completions.
+pub fn write_deepseek_thinking(mut out: std.json.Writer, level: str) {
+    let effort = match level {
+        "" | "off" | "none" => ""
+        "minimal" | "low" => "low"
+        "max" => "max"
+        _ => "high"
+    }
+    out.field_object("thinking") { mut f => f.field_str("type", if effort.is_empty() { "disabled" } else { "enabled" }) }
+    if !effort.is_empty() { out.field_str("reasoning_effort", effort) }
+}
+
 priv fn encode_openai_chat(opts: RequestOptions, url: str, move headers: Vec<KeyPair>, max_out: u64) -> EncodedRequest {
     let out = std.json.Writer.new()
     out.begin_object()
@@ -312,6 +324,7 @@ priv fn encode_openai_chat(opts: RequestOptions, url: str, move headers: Vec<Key
     let thinking_fmt = provider_thinking_format(opts.model.provider, opts.model.protocol)
     if opts.model.supports_reasoning {
         match thinking_fmt {
+            "deepseek" if opts.model.provider == "deepseek" => write_deepseek_thinking(mut out, opts.thinking)
             "deepseek" | "zai" => {
                 let mode = if opts.thinking == "off" { "disabled" } else { "enabled" }
                 out.field_object("thinking") { mut f => f.field_str("type", mode) }

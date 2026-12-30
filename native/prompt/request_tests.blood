@@ -46,6 +46,17 @@ test "model, limits, thinking and instruction boundaries" {
     assert build(w, "").is_empty() && build(agent.Work {}, "").is_empty()
 }
 
+test "the runner forwards each selected Flash effort and leaves disabled requests unambiguous" {
+    for level in ["off", "low", "high", "max"] {
+        let w = agent.Work { thinking: level.clone(), messages: [user("check")] }
+        let body = build_with_runner(w, "", [])
+        let doc = std.json.Cursor.new(body)
+        let kind = doc.field("thinking")?.field("type")?.as_str()?
+        if level == "off" { assert kind == "disabled" && !body.contains("\"reasoning_effort\"") }
+        else { assert kind == "enabled" && doc.field("reasoning_effort")?.as_str()? == level }
+    }
+}
+
 test "project guidance preserves 32768 bytes and truncates outside the quoted data at a UTF-8 boundary" {
     let prefix = std.text.repeat("界", 10922)
     let whole = "${prefix}ok"

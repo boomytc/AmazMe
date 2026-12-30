@@ -18,6 +18,24 @@ test "thinking level adaptation steps up first then down and ranks xhigh between
     assert adapt_thinking_level("high", ["off", "low", "xhigh", "max"]) == "xhigh"
 }
 
+test "DeepSeek catalog requests preserve effort without changing other thinking protocols" {
+    for id in ["deepseek-flash", "deepseek-v4-pro"] {
+        let spec = find_builtin("deepseek", id)
+        assert !spec.id.is_empty()
+        for level in spec.thinking_levels {
+            let req = encode_request(RequestOptions { model: spec.clone(), messages: [TurnInput { text: "check" }], thinking: level.clone() })
+            assert req.ok
+            let doc = std.json.Cursor.new(req.body)
+            let kind = doc.field("thinking")?.field("type")?.as_str()?
+            if level == "off" { assert kind == "disabled" && !req.body.contains("\"reasoning_effort\"") }
+            else { assert kind == "enabled" && doc.field("reasoning_effort")?.as_str()? == level }
+        }
+    }
+    let other = ModelSpec { id: "local", provider: "moonshot", protocol: "deepseek", supports_reasoning: true }
+    let req = encode_request(RequestOptions { model: other, messages: [TurnInput { text: "check" }], thinking: "high" })
+    assert req.ok && req.body.contains("\"enabled\"") && !req.body.contains("\"reasoning_effort\"")
+}
+
 test "new session model selection honors exact priority" {
     let prefs = ModelPrefs {
         global_default: "deepseek:deepseek-flash"

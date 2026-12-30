@@ -277,6 +277,8 @@ def scenario(lab, server):
     marker = "sample-" + secrets.token_hex(6)
     (lab.folder / "样例.txt").write_text(marker + "\n")
     lab.agent("create", str(lab.folder), "--session", "s", "--id", "open")
+    assert lab.ask("agent", flow=dict(op="set_model", id="effort", session="s",
+                                     model="deepseek:deepseek-flash", expected="max"))["flow"]["status"] == "ok"
     cmd = ("send", "s", "读取样例.txt，核对标记并报告。", "--id", "r", "--rounds", "3")
     ack = lab.agent(*cmd)
 
@@ -292,6 +294,7 @@ def scenario(lab, server):
     assert len(server.records) == 3
     for request in server.records:
         assert request["model"] == "deepseek-flash" and request["stream"] and request["stream_options"]["include_usage"]
+        assert request["thinking"] == {"type": "enabled"} and request["reasoning_effort"] == "max"
         assert {"read", "update_plan", "bg_start", "bg_read", "bg_write", "bg_stop"} <= {tool["function"]["name"] for tool in request["tools"]}
         assert tls.TOKEN not in json.dumps(request)
     first, second, third = [request["messages"] for request in server.records]

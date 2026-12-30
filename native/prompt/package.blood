@@ -2,5 +2,5 @@ Package {
     name: "prompt"
     version: "0.1.0"
     caps: []
-    deps: [Dep { name: "agent", caps: [] }]
+    deps: [Dep { name: "agent", caps: [] }, Dep { name: "providers", caps: [] }]
 }

@@ -225,25 +225,24 @@ priv fn write_normalized(mut out: std.json.Writer, messages: [agent.Message]) {
 
 /// Empty means no safe request can be built. The caller must not dispatch it.
 pub fn build(work: agent.Work, instructions: str) -> str {
-    request(work, instructions, "disabled", [])
+    request(work, instructions, "off", [])
 }
 
 pub fn build_thinking(work: agent.Work, instructions: str) -> str {
-    request(work, instructions, "enabled", [])
+    request(work, instructions, "high", [])
 }
 
 /// Only aliases supplied by the private profile are eligible. No server is
 /// launched to build a request, and no local path or startup argument is sent.
 pub fn build_with_mcp(work: agent.Work, instructions: str, aliases: [str]) -> str {
-    request(work, instructions, "disabled", aliases, false)
+    request(work, instructions, "off", aliases, false)
 }
 
 pub fn build_with_runner(work: agent.Work, instructions: str, aliases: [str]) -> str {
-    let mode = if work.thinking == "off" || work.thinking.is_empty() { "disabled" } else { "enabled" }
-    request(work, instructions, mode, aliases, true)
+    request(work, instructions, work.thinking, aliases, true)
 }
 
-priv fn request(work: agent.Work, instructions: str, mode: str, aliases: [str], include_runner: bool = false) -> str {
+priv fn request(work: agent.Work, instructions: str, level: str, aliases: [str], include_runner: bool = false) -> str {
     if work.model != agent.MODEL { return "" }
     let .Some(norm) = normalize(work, instructions) else { return "" }
     let out = std.json.Writer.new()
@@ -252,7 +251,7 @@ priv fn request(work: agent.Work, instructions: str, mode: str, aliases: [str], 
     out.field_u64("max_tokens", if work.max_output == 0 { 4096 } else { work.max_output })
     out.field_bool("stream", true)
     out.field_object("stream_options") { mut fields => fields.field_bool("include_usage", true) }
-    out.field_object("thinking") { mut fields => fields.field_str("type", mode) }
+    providers.write_deepseek_thinking(mut out, level)
     out.key("messages")
     out.begin_array()
     text_message(mut out, "system", norm.system)
