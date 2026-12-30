@@ -92,3 +92,29 @@ test "a manual rescue copy has text only, creates a new file and never clobbers 
         assert !export_texts(s.book, "/copy.json") && std.sys.Fs.read("/copy.json")?.to_str()? == raw
     }
 }
+
+test "system directory aliases reuse the workspace draft without merging existing distinct drafts" {
+    if !(std.os.target() is .MacOs) { return }
+    assert agent.alternate_system_path("/private/other/demo").is_none()
+    assert agent.alternate_system_path("/tmp-copy/example").is_none()
+    for path in ["/tmp/example", "/var/example"] {
+        let canonical = agent.system_path(path)
+        for chat in [true, false] {
+            let s = new_state(Book { folder: path.clone(), chat })
+            act(mut s, .Typed { value: "原有编辑" })
+            let original = draft_key(s.book)
+            navigate(mut s, "", canonical)
+            assert s.note.doc.text() == "原有编辑" && draft_key(s.book) == original
+            act(mut s, .Typed { value: "追加" })
+            assert s.book.drafts.len() == 1 && draft_for(s.book) == "原有编辑追加"
+            navigate(mut s, "", "$canonical-other")
+            assert s.note.doc.len() == 0
+            navigate(mut s, "", canonical)
+            let second = if chat { "new:send:$canonical" } else { "draft:$canonical" }
+            s.book.drafts.push(Draft { key: second, note: "独立编辑", generation: 3 })
+            assert draft_for(s.book) == "独立编辑"
+            navigate(mut s, "", path)
+            assert s.note.doc.text() == "原有编辑追加" && s.book.drafts.len() == 2
+        }
+    }
+}

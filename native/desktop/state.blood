@@ -148,13 +148,28 @@ priv struct State {
     revision: u64 = 0
 }
 
+// NSOpenPanel may return /tmp for a draft opened under /private/tmp.
+// Reuse the stored key, preferring an exact match if both spellings already have drafts.
+priv fn workspace_draft_key(b: Book, prefix: str) -> str {
+    let exact = "$prefix${b.folder}"
+    if b.drafts.is_empty() { return exact }
+    let .Some(alias) = agent.alternate_system_path(b.folder) else { return exact }
+    let other = "$prefix$alias"
+    let found = false
+    for d in b.drafts {
+        if d.key == exact { return exact }
+        if d.key == other { found = true }
+    }
+    if found { other } else { exact }
+}
+
 priv fn draft_key(b: Book) -> str {
     if b.chat {
-        if b.session.is_empty() { return "new:${b.intent}:${b.folder}" }
+        if b.session.is_empty() { return workspace_draft_key(b, "new:${b.intent}:") }
         if b.intent == "integrate" { return "integrate:${b.session}:${b.branch}:${b.author}" }
         return "chat:${b.session}:${b.intent}:${b.fork_at}:${b.branch}"
     }
-    if b.session.is_empty() { "draft:${b.folder}" } else { b.session.clone() }
+    if b.session.is_empty() { workspace_draft_key(b, "draft:") } else { b.session.clone() }
 }
 
 priv fn draft_for(b: Book) -> str {

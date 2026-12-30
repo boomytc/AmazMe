@@ -2,13 +2,25 @@ namespace agent
 
 pub const INSTANCE_MARKER: str = ".amazme-native-v1"
 
+priv fn has_system_alias(path: str) -> bool {
+    std.os.target() is .MacOs && (path == "/tmp" || path == "/var" || path.starts_with("/tmp/") || path.starts_with("/var/"))
+}
+
 /// Expand only the built-in macOS aliases. This does not validate a path,
 /// follow user links, normalize components or change their case.
 pub fn system_path(path: str) -> str {
-    if std.os.target() is .MacOs && (path == "/tmp" || path == "/var" || path.starts_with("/tmp/") || path.starts_with("/var/")) {
-        return "/private$path"
-    }
+    if has_system_alias(path) { return "/private$path" }
     path.clone()
+}
+
+/// The alternate spelling of a system path, for reading existing path-keyed state.
+pub fn alternate_system_path(path: str) -> Option<str> {
+    if has_system_alias(path) { return .Some("/private$path") }
+    if path.starts_with("/private/") {
+        let short = path["/private".len()..path.len()]
+        if has_system_alias(short) { return .Some(short.clone()) }
+    }
+    .None
 }
 
 priv fn combining_class(cp: u32) -> u8 {
