@@ -225,12 +225,8 @@ priv fn context_menu_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
     let scrim_st = v.style(ui.Style {
         overlay: true, blocks_input: true, transition: .Snap, bg: .Some(ui.Color.clear())
     })
-    let card_st = v.style(ui.Style {
-        overlay: true, blocks_input: true, transition: .Snap, radius: 12.0
-        bg: .Some(bloodlineui.color(popover_surface(t)))
-        border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-        shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: if t.dark { 0.48 } else { 0.18 }
-    })
+    let card_st = v.style(glass_menu_style(s, t))
+    let item_r = std.f32.max(6.0, menu_radius(s) - 5.0)
     v.col("context-menu-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host_st }) { mut v =>
         v.stack("backdrop", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: host_st }) { mut v =>
             v.row("scrim", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: scrim_st }) { mut _v => {} }
@@ -258,10 +254,10 @@ priv fn context_menu_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                         let selected = i == s.context_menu.cursor && !it.disabled
                         let ink = if it.disabled { t.muted } else if it.danger { t.danger } else { t.text }
                         let row_st = v.style(ui.Style {
-                            overlay: true, radius: 7.0
-                            bg: .Some(bloodlineui.color(if selected { t.raised } else { popover_surface(t) }))
-                            hover_bg: .Some(bloodlineui.color(if it.disabled { popover_surface(t) } else { t.raised }))
-                            pressed_bg: .Some(bloodlineui.color(if it.disabled { popover_surface(t) } else { t.border }))
+                            overlay: true, radius: item_r, squircle: true, corners: .Squircle
+                            bg: .Some(glass_pill_bg(t, selected))
+                            hover_bg: .Some(if it.disabled { ui.Color.clear() } else { glass_hover_bg(t) })
+                            pressed_bg: .Some(if it.disabled { ui.Color.clear() } else { glass_pressed_bg(t) })
                         })
                         v.row("item:${it.id}", ui.Box {
                             h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center

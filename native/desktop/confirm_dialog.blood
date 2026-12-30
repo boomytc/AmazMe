@@ -62,10 +62,8 @@ priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let title = confirm_title(target.kind, target.name)
     let host = v.style(ui.Style { overlay: true, transition: .Snap })
     let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
-        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.58 } else { 0.24 })) })
-    let panel = v.style(ui.Style { overlay: true, transition: .Snap, radius: 14.0,
-        bg: .Some(bloodlineui.color(t.panel)), border: .Some(bloodlineui.color(t.border)),
-        border_w: 1.0, shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: 0.18 })
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 })) })
+    let panel = v.style(glass_dialog_style(s, t))
     v.col("confirm-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
         v.col("confirm", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
             v.key(.Escape, ui.Mods {}, .Confirm { action: .Cancel })

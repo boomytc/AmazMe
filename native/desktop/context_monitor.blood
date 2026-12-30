@@ -68,12 +68,12 @@ priv fn context_ring_trigger(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
     let ring_color = bloodlineui.color(context_ring_ink(mon, t))
     let track_color = bloodlineui.color(t.border)
     let btn_st = v.style(ui.Style {
-        radius: bloodlineui.CONTROL_RADIUS
-        bg: .Some(if mon.open { bloodlineui.color(t.raised) } else { ui.Color.clear() })
-        hover_bg: .Some(bloodlineui.color(t.raised))
-        pressed_bg: .Some(bloodlineui.color(t.border))
-        border_w: if mon.open { 1.0 } else { 0.0 }
-        border: .Some(bloodlineui.color(if mon.open { t.border } else { t.panel }))
+        radius: bloodlineui.CONTROL_RADIUS, squircle: true, corners: .Squircle
+        bg: .Some(glass_pill_bg(t, mon.open))
+        hover_bg: .Some(glass_hover_bg(t))
+        pressed_bg: .Some(glass_pressed_bg(t))
+        border_w: if mon.open { 0.75 } else { 0.0 }
+        border: .Some(if mon.open { glass_hairline(t) } else { ui.Color.clear() })
         focus_for: v.scope_id().child("ctx-ring")
     })
     v.row("ctx-ring", ui.Box {
@@ -113,10 +113,10 @@ priv fn breakdown_row_3col(mut v: ui.View<Msg>, key: str, dot_ink: u32, label: s
 
 priv fn scope_tile(mut v: ui.View<Msg>, key: str, label: str, total: u64, active: bool, t: bloodlineui.Theme, scope_id: str) {
     let st = v.style(ui.Style {
-        overlay: true, radius: 9.0
-        bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.page }))
-        hover_bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.raised }))
-        border_w: 1.0, border: .Some(bloodlineui.color(if active { t.accent } else { t.border }))
+        overlay: true, radius: 10.0, squircle: true, corners: .Squircle
+        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.from_rgb(t.text, if t.dark { 0.05 } else { 0.035 }) })
+        hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
+        border_w: 0.75, border: .Some(if active { glass_accent_border(t) } else { ui.Color.from_rgb(t.text, if t.dark { 0.09 } else { 0.07 }) })
     })
     v.col(key, ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets.xy(10.0, 7.0), style: st }) { mut v =>
         bloodlineui.text(mut v, "lbl", label, t,
@@ -154,9 +154,9 @@ priv fn context_monitor_card_width(vw: f32) -> f32 {
     std.f32.min(428.0, std.f32.max(310.0, vw - 24.0))
 }
 
-priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: bloodlineui.Theme,
-    spec: providers.ModelSpec = providers.ModelSpec {})
-{
+priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let mon = s.context_monitor
+    let spec = active_model_spec(s.model_picker)
     let m = mon.metrics
     let warn = m.warning
     let pct = m.fill_bps / 100
@@ -171,15 +171,11 @@ priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
     let uncached_ink = t.warning
     let output_ink: u32 = if t.dark { 0xa78bfa } else { 0x6d28d9 }
     let fill_ink = context_ring_ink(mon, t)
+    let inner_st = v.style(glass_inner_card_style(s, t, true))
 
     v.col("context-monitor", ui.Box {
         w: .Fixed { pt: card_w }, gap: 10.0, pad: ui.Insets.all(14.0)
-        style: v.style(ui.Style {
-            overlay: true, blocks_input: true, radius: 16.0
-            bg: .Some(bloodlineui.color(surface))
-            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-            shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if t.dark { 0.46 } else { 0.18 }
-        })
+        style: v.style(glass_popover_style(s, t, popover_radius(s)))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         // 1. Header: 上下文 + % badge + 精简 toggle + one-click 压缩 (auto_compact) + refresh + close
@@ -264,11 +260,7 @@ priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
                     else if hit_pct < 40 { t.warning }
                     else { t.accent }
                 v.col("cache-card", ui.Box {
-                    w: .Fill, gap: 5.0, pad: ui.Insets.all(10.0)
-                    style: v.style(ui.Style {
-                        overlay: true, radius: 11.0, bg: .Some(bloodlineui.color(t.page))
-                        border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-                    })
+                    w: .Fill, gap: 5.0, pad: ui.Insets.all(10.0), style: inner_st
                 }) { mut v =>
                     line(mut v, "lbl", "缓存命中率", t.muted, 11.5, false)
                     v.text_box("val", if m.session_input == 0 { "—" } else { "${hit_pct}%" }, .Fill, .Hug, v.style(ui.Style {
@@ -283,11 +275,7 @@ priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
                     ], t)
                 }
                 v.col("cost-card", ui.Box {
-                    w: .Fill, gap: 5.0, pad: ui.Insets.all(10.0)
-                    style: v.style(ui.Style {
-                        overlay: true, radius: 11.0, bg: .Some(bloodlineui.color(t.page))
-                        border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-                    })
+                    w: .Fill, gap: 5.0, pad: ui.Insets.all(10.0), style: inner_st
                 }) { mut v =>
                     line(mut v, "lbl", "会话费用", t.muted, 11.5, false)
                     v.text_box("val", format_usd_micros(m.session_cost_micros), .Fill, .Hug, v.style(ui.Style {
@@ -323,11 +311,7 @@ priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
             let c_out = b_out.saturating_mul(spec.output_price_micros) / 1_000_000
             let c_sum = if scope == "session" && m.session_cost_micros > 0 { m.session_cost_micros } else { c_cr + c_cw + c_in + c_out }
             v.col("breakdown", ui.Box {
-                gap: 2.0, pad: ui.Insets.xy(10.0, 8.0)
-                style: v.style(ui.Style {
-                    overlay: true, radius: 11.0, bg: .Some(bloodlineui.color(t.page))
-                    border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-                })
+                gap: 2.0, pad: ui.Insets.xy(10.0, 8.0), style: inner_st
             }) { mut v =>
                 v.row("col-head", ui.Box { h: .Fixed { pt: 18.0 }, gap: 8.0, align: .Center }) { mut v =>
                     line(mut v, "h-kind", "Token 构成", t.muted, 11.0, true)
@@ -409,10 +393,7 @@ priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
                 if e.snapshot.ok {
                     v.row("quota:${e.provider}", ui.Box {
                         h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
-                        style: v.style(ui.Style {
-                            overlay: true, radius: 8.0, bg: .Some(bloodlineui.color(t.page))
-                            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-                        })
+                        style: inner_st
                     }) { mut v =>
                         dot(mut v, t.success)
                         line(mut v, "name", "${provider_display_name(e.provider)} 官方余额", t.text, 12.0, false)

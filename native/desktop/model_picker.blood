@@ -116,31 +116,27 @@ priv fn model_picker_card_width(vw: f32) -> f32 {
     std.f32.min(368.0, std.f32.max(280.0, vw - 24.0))
 }
 
-priv fn model_picker_view(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodlineui.Theme, scope_label: str = "主对话") {
+priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, scope_label: str = "主对话") {
+    let picker = s.model_picker
     let spec = active_model_spec(picker)
     let fav_n = favorite_count(picker)
     let card_w = model_picker_card_width(v.width())
-    let surface = popover_surface(t)
+    let row_r = row_radius(s)
     let in_catalog = picker.layer == "catalog" || !picker.query.is_empty() || picker.edit_favorites
 
     v.col("model-picker", ui.Box {
         w: .Fixed { pt: card_w }, gap: 10.0, pad: ui.Insets.all(14.0)
-        style: v.style(ui.Style {
-            overlay: true, blocks_input: true, radius: 16.0
-            bg: .Some(bloodlineui.color(surface))
-            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-            shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if t.dark { 0.46 } else { 0.18 }
-        })
+        style: v.style(glass_popover_style(s, t, popover_radius(s)))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.RewindEscape))
         if !in_catalog {
             // Layer 1 (default open): Compact Effort card with clickable Model Name > drill-down + Fast toggle + stepped effort track
             v.row("header", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 let drill_st = v.style(ui.Style {
-                    overlay: true, radius: 8.0
-                    bg: .Some(bloodlineui.color(surface))
-                    hover_bg: .Some(bloodlineui.color(t.raised))
-                    pressed_bg: .Some(bloodlineui.color(t.border))
+                    overlay: true, radius: row_r, squircle: true, corners: .Squircle
+                    bg: .Some(ui.Color.clear())
+                    hover_bg: .Some(glass_hover_bg(t))
+                    pressed_bg: .Some(glass_pressed_bg(t))
                 })
                 v.row("open-catalog", ui.Box {
                     w: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 4.0), style: drill_st
@@ -166,10 +162,7 @@ priv fn model_picker_view(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloo
             // Stepped thinking effort track (saves immediately without closing popover)
             v.col("thinking-section", ui.Box {
                 gap: 6.0, pad: ui.Insets.xy(10.0, 9.0)
-                style: v.style(ui.Style {
-                    overlay: true, radius: 11.0, bg: .Some(bloodlineui.color(t.page))
-                    border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-                })
+                style: v.style(glass_inner_card_style(s, t, true))
             }) { mut v =>
                 v.row("thinking-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                     line(mut v, "label", "思考强度", t.text, 12.5, true)
@@ -184,18 +177,21 @@ priv fn model_picker_view(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloo
                 if spec.thinking_levels.len() > 1 {
                     v.row("thinking-bar", ui.Box {
                         gap: 3.0, align: .Center, pad: ui.Insets.all(3.0)
-                        style: v.style(ui.Style { overlay: true, radius: 9.0, bg: .Some(bloodlineui.color(t.raised)) })
+                        style: v.style(ui.Style {
+                            overlay: true, radius: 9.0, squircle: true, corners: .Squircle
+                            bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.07 } else { 0.05 }))
+                        })
                     }) { mut v =>
                         for lvl in spec.thinking_levels {
                             let active = lvl == picker.selected_thinking
                             v.row("lvl:$lvl", ui.Box {
                                 w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center
                                 style: v.style(ui.Style {
-                                    overlay: true, radius: 7.0
-                                    bg: .Some(bloodlineui.color(if active { surface } else { t.raised }))
-                                    hover_bg: .Some(bloodlineui.color(surface))
-                                    border_w: if active { 1.0 } else { 0.0 }
-                                    border: .Some(bloodlineui.color(if active { t.accent } else { t.border }))
+                                    overlay: true, radius: 7.0, squircle: true, corners: .Squircle
+                                    bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
+                                    hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
+                                    border_w: if active { 0.75 } else { 0.0 }
+                                    border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
                                 })
                             }) { mut v =>
                                 bloodlineui.text(mut v, "t", thinking_label(lvl), t,
@@ -277,12 +273,14 @@ priv fn model_picker_view(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloo
                     let fav = providers.is_favorite(picker.prefs, picker.account_key, "${m.provider}:${m.id}")
                     let active = m.id == picker.selected_model && m.provider == picker.selected_provider
                     let highlighted = i == picker.cursor
-                    let row_bg = if active { t.accent_soft } else if highlighted { t.raised } else { surface }
+                    let row_bg = if active { glass_accent_fill(t) } else if highlighted { glass_hover_bg(t) } else { ui.Color.clear() }
                     let row_st = v.style(ui.Style {
-                        overlay: true, radius: 8.0
-                        bg: .Some(bloodlineui.color(row_bg))
-                        hover_bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.raised }))
-                        pressed_bg: .Some(bloodlineui.color(t.border))
+                        overlay: true, radius: row_r, squircle: true, corners: .Squircle
+                        bg: .Some(row_bg)
+                        hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
+                        pressed_bg: .Some(glass_pressed_bg(t))
+                        border_w: if active { 0.75 } else { 0.0 }
+                        border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
                     })
                     let click_msg = if picker.edit_favorites {
                         control(.ToggleFavorite { provider: m.provider.clone(), model_id: m.id.clone() })

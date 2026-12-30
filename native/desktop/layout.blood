@@ -150,7 +150,7 @@ priv fn palette(dark: bool) -> bloodlineui.Theme {
 }
 
 priv fn popover_surface(t: bloodlineui.Theme) -> u32 {
-    if t.dark { 0x1f1f24 } else { 0xffffff }
+    if t.dark { 0x1e1e24 } else { 0xffffff }
 }
 
 priv fn card_radius(s: State) -> f32 {
@@ -161,11 +161,197 @@ priv fn card_radius(s: State) -> f32 {
     }
 }
 
+priv fn inner_card_radius(s: State) -> f32 {
+    match s.theme_studio.shape {
+        "compact" => 8.0
+        "relaxed" => 14.0
+        _ => 11.0
+    }
+}
+
+priv fn row_radius(s: State) -> f32 {
+    match s.theme_studio.shape {
+        "compact" => 6.0
+        "relaxed" => 10.0
+        _ => 8.0
+    }
+}
+
+priv fn popover_radius(s: State) -> f32 {
+    match s.theme_studio.shape {
+        "compact" => 14.0
+        "relaxed" => 22.0
+        _ => 18.0
+    }
+}
+
+priv fn menu_radius(s: State) -> f32 {
+    match s.theme_studio.shape {
+        "compact" => 11.0
+        "relaxed" => 16.0
+        _ => 14.0
+    }
+}
+
 priv fn composer_radius(s: State) -> f32 {
     match s.theme_studio.shape {
-        "compact" => 12.0
-        "relaxed" => 20.0
-        _ => 16.0
+        "compact" => 14.0
+        "relaxed" => 22.0
+        _ => 18.0
+    }
+}
+
+/// Unified Apple Liquid Glass translucent fills for rows & pills inside glass/vibrant surfaces.
+priv fn glass_pill_bg(t: bloodlineui.Theme, active: bool) -> ui.Color {
+    if !active { return ui.Color.clear() }
+    ui.Color.from_rgb(t.text, if t.dark { 0.11 } else { 0.07 })
+}
+
+priv fn glass_hover_bg(t: bloodlineui.Theme) -> ui.Color {
+    ui.Color.from_rgb(t.text, if t.dark { 0.08 } else { 0.05 })
+}
+
+priv fn glass_pressed_bg(t: bloodlineui.Theme) -> ui.Color {
+    ui.Color.from_rgb(t.text, if t.dark { 0.14 } else { 0.09 })
+}
+
+priv fn glass_accent_fill(t: bloodlineui.Theme) -> ui.Color {
+    ui.Color.from_rgb(t.accent, if t.dark { 0.20 } else { 0.12 })
+}
+
+priv fn glass_accent_border(t: bloodlineui.Theme) -> ui.Color {
+    ui.Color.from_rgb(t.accent, if t.dark { 0.48 } else { 0.36 })
+}
+
+priv fn glass_rim_for(t: bloodlineui.Theme, subtle: bool = false) -> ui.GlassRim {
+    if subtle {
+        return ui.GlassRim {
+            width: 0.65, glow_spread: 3.5
+            glow: if t.dark { 0.08 } else { 0.06 }
+            prism: 0.03
+            sheen: if t.dark { 0.36 } else { 0.48 }
+            corner: 0.45, wash: 0.02
+        }
+    }
+    ui.GlassRim {
+        width: 0.75, glow_spread: 5.0
+        glow: if t.dark { 0.14 } else { 0.10 }
+        prism: if t.dark { 0.08 } else { 0.06 }
+        sheen: if t.dark { 0.52 } else { 0.65 }
+        corner: 0.52
+        wash: if t.dark { 0.03 } else { 0.04 }
+    }
+}
+
+priv fn glass_hairline(t: bloodlineui.Theme) -> ui.Color {
+    if t.dark { ui.Color.from_rgb(0xffffff, 0.13) } else { ui.Color.from_rgb(0x18181b, 0.10) }
+}
+
+/// Unified Apple Liquid Glass surface for floating composer popovers (Model Picker, Context Monitor, Policy, Reply Dock, Rewind).
+priv fn glass_popover_style(s: State, t: bloodlineui.Theme, radius: f32, enter_dy: f32 = 6.0) -> ui.Style {
+    let calm = reduced_motion(s)
+    ui.Style {
+        overlay: true, blocks_input: true
+        radius, squircle: true, corners: .Squircle
+        glass: .Surface
+        frost: if t.dark { 0.88 } else { 0.86 }
+        glass_rim: .Some(glass_rim_for(t, false))
+        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.84 } else { 0.86 }))
+        border_w: 0.75, border: .Some(glass_hairline(t))
+        shadow_blur: if t.dark { 32.0 } else { 28.0 }
+        shadow_dy: if t.dark { 12.0 } else { 10.0 }
+        shadow_alpha: if t.dark { 0.44 } else { 0.15 }
+        animate: !calm, fade_enter: !calm
+        enter_dy: if calm { 0.0 } else { enter_dy }
+        transition: if calm { .Snap } else { .Inherit }
+    }
+}
+
+/// Unified Apple Liquid Glass floating menu surface (Context Menu).
+priv fn glass_menu_style(s: State, t: bloodlineui.Theme) -> ui.Style {
+    let calm = reduced_motion(s)
+    ui.Style {
+        overlay: true, blocks_input: true
+        radius: menu_radius(s), squircle: true, corners: .Squircle
+        glass: .Surface
+        frost: if t.dark { 0.90 } else { 0.88 }
+        glass_rim: .Some(glass_rim_for(t, false))
+        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.86 } else { 0.88 }))
+        border_w: 0.75, border: .Some(glass_hairline(t))
+        shadow_blur: 26.0, shadow_dy: 10.0
+        shadow_alpha: if t.dark { 0.48 } else { 0.16 }
+        animate: !calm, fade_enter: !calm
+        enter_dy: if calm { 0.0 } else { -4.0 }
+        transition: if calm { .Snap } else { .Inherit }
+    }
+}
+
+/// Unified Apple Liquid Glass modal card (Confirm Dialog).
+priv fn glass_dialog_style(s: State, t: bloodlineui.Theme) -> ui.Style {
+    let calm = reduced_motion(s)
+    ui.Style {
+        overlay: true, blocks_input: true
+        radius: popover_radius(s), squircle: true, corners: .Squircle
+        glass: .Surface
+        frost: if t.dark { 0.90 } else { 0.88 }
+        glass_rim: .Some(glass_rim_for(t, false))
+        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.88 } else { 0.90 }))
+        border_w: 0.75, border: .Some(glass_hairline(t))
+        shadow_blur: 34.0, shadow_dy: 14.0
+        shadow_alpha: if t.dark { 0.50 } else { 0.18 }
+        animate: !calm, fade_enter: !calm
+        enter_dy: if calm { 0.0 } else { 4.0 }
+        transition: if calm { .Snap } else { .Inherit }
+    }
+}
+
+/// Unified Liquid Glass pill surface for non-blocking hover tooltips.
+priv fn glass_tooltip_style(t: bloodlineui.Theme) -> ui.Style {
+    ui.Style {
+        overlay: true, blocks_input: false, transition: .Snap
+        radius: 8.0, squircle: true, corners: .Squircle
+        glass: .Pill, frost: 0.78
+        glass_rim: .Some(glass_rim_for(t, true))
+        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.92 } else { 0.88 }))
+        pad: ui.Insets.xy(8.0, 4.0)
+        shadow_blur: 12.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.34 } else { 0.18 }
+    }
+}
+
+/// Elevated Liquid Glass composer capsule with crisp specular rim and calm focus highlight.
+priv fn glass_composer_style(s: State, t: bloodlineui.Theme, focused: bool) -> ui.Style {
+    let base_hex = if t.dark { 0x1e1e24 } else { 0xffffff }
+    let edge = if focused { glass_accent_border(t) } else { glass_hairline(t) }
+    ui.Style {
+        radius: composer_radius(s), squircle: true, corners: .Squircle
+        glass: .Surface
+        frost: if t.dark { 0.56 } else { 0.50 }
+        glass_rim: .Some(glass_rim_for(t, !focused))
+        bg: .Some(ui.Color.from_rgb(base_hex, if t.dark { 0.86 } else { 0.90 }))
+        border_w: if focused { 1.25 } else { 1.0 }
+        border: .Some(edge)
+        shadow_blur: if focused { 18.0 } else { 14.0 }
+        shadow_dy: 3.0
+        shadow_alpha: if t.dark { 0.30 } else { 0.07 }
+    }
+}
+
+/// Calm macOS native vibrant sidebar surface.
+priv fn glass_sidebar_style(t: bloodlineui.Theme) -> ui.Style {
+    ui.Style {
+        vibrancy: true
+        bg: .Some(ui.Color.from_rgb(t.page, if t.dark { 0.88 } else { 0.90 }))
+    }
+}
+
+/// Recessed concentric inner card surface for sections inside Liquid Glass popovers & settings.
+priv fn glass_inner_card_style(s: State, t: bloodlineui.Theme, overlay: bool = false) -> ui.Style {
+    ui.Style {
+        overlay
+        radius: inner_card_radius(s), squircle: true, corners: .Squircle
+        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.05 } else { 0.035 }))
+        border_w: 0.75
+        border: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.09 } else { 0.07 }))
     }
 }
 

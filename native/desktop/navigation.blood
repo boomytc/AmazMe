@@ -309,11 +309,12 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
     let current = active && !expanded
     let proj_menu = ContextMenuTarget.Project { folder: folder.clone(), name: name.clone(), expanded }
     let header_st = v.style(ui.Style {
-        radius: 8.0
-        bg: .Some(bloodlineui.color(if current { t.raised } else { t.page }))
-        hover_bg: .Some(bloodlineui.color(t.raised))
-        border_w: if current { 1.0 } else { 0.0 }
-        border: .Some(bloodlineui.color(if current { t.border } else { t.page }))
+        radius: row_radius(s), squircle: true, corners: .Squircle
+        bg: .Some(glass_pill_bg(t, current))
+        hover_bg: .Some(glass_hover_bg(t))
+        pressed_bg: .Some(glass_pressed_bg(t))
+        border_w: if current { 0.75 } else { 0.0 }
+        border: .Some(if current { glass_hairline(t) } else { ui.Color.clear() })
     })
     v.col("project:$folder", ui.Box {}) { mut v =>
         v.row("header", ui.Box {
@@ -395,8 +396,9 @@ priv fn archived_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, fold
     v.col("archived-project:$folder", ui.Box {}) { mut v =>
         v.row("header", ui.Box { align: .Center, h: .Fixed { pt: 30.0 } }) { mut v =>
             let toggle = navigation(.FoldArchived { folder: folder.clone() })
-            let st = v.style(ui.Style { radius: bloodlineui.CONTROL_RADIUS, focus_for: v.scope_id().child("toggle"),
-                hover_bg: .Some(bloodlineui.color(t.raised)), pressed_bg: .Some(bloodlineui.color(t.border)) })
+            let st = v.style(ui.Style { radius: row_radius(s), squircle: true, corners: .Squircle,
+                focus_for: v.scope_id().child("toggle"), bg: .Some(ui.Color.clear()),
+                hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t)) })
             v.row("toggle", ui.Box { align: .Center, gap: 6.0, h: .Fill,
                 pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0), style: st }) { mut v =>
                 icons.icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 14.0, t.muted)
@@ -423,7 +425,7 @@ priv fn archived_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, fold
 priv fn archived_dock(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let scroll_h = archived_dock_height(v.height())
     v.col("archived-dock", ui.Box { gap: 4.0, pad: ui.Insets { top: 6.0 },
-        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.page)) }) }) { mut v =>
+        style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
         bloodlineui.divider(mut v, "edge", t, false)
         v.row("header", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 26.0 },
             pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0) }) { mut v =>

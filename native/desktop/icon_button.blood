@@ -99,12 +99,7 @@ priv fn hint_overlay(s: HintState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let layer = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
     v.col("hint-layer", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: layer }) { mut v =>
         v.col("anchor", ui.Box { w: .Fixed { pt: w }, h: .Fill, pad: ui.Insets { left: x, top: y }, style: layer }) { mut v =>
-            v.col("bubble", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: v.style(ui.Style {
-                overlay: true, blocks_input: false, transition: .Snap,
-                bg: .Some(bloodlineui.color(t.text)),
-                radius: 5.0, pad: ui.Insets.xy(8.0, 4.0),
-                shadow_blur: 8.0, shadow_dy: 2.0, shadow_alpha: 0.22
-            }) }) { mut v =>
+            v.col("bubble", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: v.style(glass_tooltip_style(t)) }) { mut v =>
                 let ink = v.style(ui.Style {
                     overlay: true, blocks_input: false, transition: .Snap,
                     color: .Some(bloodlineui.color(t.panel)), font, text_trim: .Cap, text_align: .Some(.Center)
@@ -148,6 +143,7 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: 
         else if style.selected { bloodlineui.color(t.accent_soft) } else { bloodlineui.color(t.border) }
     let chrome = v.style(ui.Style {
         bg: .Some(base), radius: if primary || interrupt { style.height / 2.0 } else { bloodlineui.CONTROL_RADIUS },
+        squircle: !(primary || interrupt), corners: if primary || interrupt { .Circle } else { .Squircle },
         border: .Some(edge), border_w: 1.0,
         hover_bg: .Some(if style.disabled { base } else { hover }),
         pressed_bg: .Some(if style.disabled { base } else { press }),

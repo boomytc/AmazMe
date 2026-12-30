@@ -511,3 +511,37 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
     act(mut s, control(.OpenModelSettings))
     assert in_settings(s) && s.controls.settings_tab == "models"
 }
+
+test "apple liquid glass token system preserves concentric radii, vibrancy, frost, specular rim and reduced motion" {
+    let s = seeded_dialogue_chat(agent.Session { id: "glass-1", folder: "/demo", phase: "done", seq: 2 })
+    for dark in [false, true] {
+        s.book.dark = dark
+        let t = theme_for(s)
+        // Concentric radii: outer popover > inner card > row; outer menu = item + 5pt pad.
+        assert popover_radius(s) > inner_card_radius(s) && inner_card_radius(s) > row_radius(s)
+        assert menu_radius(s) > 10.0
+
+        let pop = glass_popover_style(s, t, popover_radius(s))
+        assert pop.overlay && pop.blocks_input && pop.squircle && pop.glass == .Surface && pop.frost > 0.8
+        assert pop.glass_rim.is_some() && pop.fade_enter && pop.enter_dy > 0.0
+
+        let menu = glass_menu_style(s, t)
+        assert menu.overlay && menu.squircle && menu.glass == .Surface && menu.frost > 0.8 && menu.glass_rim.is_some()
+
+        let comp = glass_composer_style(s, t, true)
+        assert comp.squircle && comp.glass == .Surface && comp.frost > 0.4 && comp.glass_rim.is_some()
+
+        let side_st = glass_sidebar_style(t)
+        assert side_st.vibrancy
+
+        let tip = glass_tooltip_style(t)
+        assert tip.overlay && !tip.blocks_input && tip.squircle && tip.glass == .Pill && tip.frost > 0.7
+    }
+    // Reduced motion snaps immediately with zero fade_enter or vertical enter_dy drift.
+    s.book.reduced_motion = true
+    let t = theme_for(s)
+    let calm_pop = glass_popover_style(s, t, popover_radius(s))
+    assert !calm_pop.animate && !calm_pop.fade_enter && calm_pop.enter_dy == 0.0
+    let calm_menu = glass_menu_style(s, t)
+    assert !calm_menu.animate && !calm_menu.fade_enter && calm_menu.enter_dy == 0.0
+}

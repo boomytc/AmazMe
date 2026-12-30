@@ -88,10 +88,7 @@ priv fn theme_studio_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if !ts.open { return }
     v.col("theme-studio", ui.Box {
         gap: 10.0, pad: ui.Insets.all(14.0)
-        style: v.style(ui.Style {
-            radius: card_radius(s), bg: .Some(bloodlineui.color(t.page))
-            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-        })
+        style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             v.text_box("title", "主题工作室", .Hug, .Hug, v.style(ui.Style {
@@ -109,10 +106,10 @@ priv fn theme_studio_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 v.row("pal:$p", ui.Box {
                     h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0)
                     style: v.style(ui.Style {
-                        radius: 8.0
-                        bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.panel }))
-                        hover_bg: .Some(bloodlineui.color(t.raised))
-                        border_w: 1.0, border: .Some(bloodlineui.color(if active { t.accent } else { t.border }))
+                        radius: row_radius(s), squircle: true, corners: .Squircle
+                        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
+                        hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
+                        border_w: 0.75, border: .Some(if active { glass_accent_border(t) } else { glass_hairline(t) })
                     })
                 }) { mut v =>
                     dot(mut v, swatch)

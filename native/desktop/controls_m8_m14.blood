@@ -944,19 +944,12 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, f
     let g = s.controls.policy_grant
     let rev = if g.revoked { " · 已撤销" } else { "" }
     let card_w = std.f32.min(340.0, std.f32.max(280.0, v.width() - 24.0))
-    let bg = if floating { popover_surface(t) } else { t.page }
     let st = if floating {
-        v.style(ui.Style {
-            overlay: true, blocks_input: true, radius: 16.0
-            bg: .Some(bloodlineui.color(bg)), border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-            shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if t.dark { 0.44 } else { 0.16 }
-        })
+        v.style(glass_popover_style(s, t, popover_radius(s)))
     } else {
-        v.style(ui.Style {
-            radius: card_radius(s), bg: .Some(bloodlineui.color(bg))
-            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-        })
+        v.style(glass_inner_card_style(s, t, false))
     }
+    let row_r = row_radius(s)
     v.col("policy-panel", ui.Box {
         w: if floating { .Fixed { pt: card_w } } else { .Fill }, gap: 8.0, pad: ui.Insets.all(14.0), style: st
     }) { mut v =>
@@ -976,11 +969,12 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, f
                 v.row("mode:$m", ui.Box {
                     h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
                     style: v.style(ui.Style {
-                        overlay: floating, radius: 8.0
-                        bg: .Some(bloodlineui.color(if active { t.accent_soft } else { bg }))
-                        hover_bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.raised }))
-                        border_w: if active { 1.0 } else { 0.0 }
-                        border: .Some(bloodlineui.color(if active { t.accent } else { t.border }))
+                        overlay: floating, radius: row_r, squircle: true, corners: .Squircle
+                        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
+                        hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
+                        pressed_bg: .Some(glass_pressed_bg(t))
+                        border_w: if active { 0.75 } else { 0.0 }
+                        border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
                     })
                 }) { mut v =>
                     line(mut v, "name", policy_mode_label(m), if active { t.accent } else { t.text }, 13.0, active)
@@ -1057,11 +1051,11 @@ priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 pad: ui.Insets { left: anchor_x, bottom: bottom_y, top: HEADER_TOP + HEADER_HEIGHT + 8.0 }
                 style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
             }) { mut v =>
-                if s.model_picker.open { model_picker_view(s.model_picker, mut v, t, scope_label) }
-                else if s.context_monitor.open { context_monitor_view(s.context_monitor, mut v, t, active_model_spec(s.model_picker)) }
+                if s.model_picker.open { model_picker_view(s, mut v, t, scope_label) }
+                else if s.context_monitor.open { context_monitor_view(s, mut v, t) }
                 else if s.controls.policy_open { policy_panel_view(s, mut v, t, true) }
-                else if s.reply_dock.open && !s.reply_dock.items.is_empty() { reply_dock_view(s.reply_dock, mut v, t) }
-                else if s.rewind.open { rewind_panel_view(s.rewind, mut v, t) }
+                else if s.reply_dock.open && !s.reply_dock.items.is_empty() { reply_dock_view(s, mut v, t) }
+                else if s.rewind.open { rewind_panel_view(s, mut v, t) }
                 else if s.bg_terminals.open { bg_terminal_view(s.bg_terminals, mut v, t) }
                 else if s.swarm_panel.expanded && s.swarm_panel.run.is_some() { swarm_panel_view(s.swarm_panel, mut v, t) }
             }
