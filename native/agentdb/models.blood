@@ -51,6 +51,13 @@ priv fn get_prefs(mut db: bsqlite.Database, req: agent.Request)
     agent.Reply { status: "ok", content }
 }
 
+pub fn load_prefs_json(mut store: Store, key: str = "model_prefs")
+    -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = store.db.query_params("SELECT value FROM provider_prefs WHERE key=?", [text(key)])?
+    if rows.is_empty() { return "{}" }
+    cell(rows, 0, 0)?
+}
+
 priv fn set_prefs(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if req.text.len() > 262_144 { return refusal("invalid") }

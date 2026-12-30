@@ -85,6 +85,7 @@ pub struct Session {
     pub provider: str = "deepseek"
     pub thinking: str = "off"
     pub fast_mode: bool = false
+    pub zdr: bool = false
     pub manual_title: bool = false
     pub parent: str = ""
     pub goal: str = ""
@@ -155,6 +156,7 @@ pub struct Work {
     pub provider: str = "deepseek"
     pub thinking: str = "off"
     pub fast_mode: bool = false
+    pub zdr: bool = false
     pub goal: str = ""
     pub max_output: u64 = 0
     pub readonly: bool = false

@@ -480,8 +480,18 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
                     _ => return "invalid"
                 }
             }
-            if req.text == "fast:on" { s.view.fast_mode = true }
-            else if req.text == "fast:off" { s.view.fast_mode = false }
+            if !req.text.is_empty() {
+                for flag in req.text.split("|") {
+                    match flag {
+                        "fast:on" => s.view.fast_mode = true
+                        "fast:off" => s.view.fast_mode = false
+                        "zdr:on" => s.view.zdr = true
+                        "zdr:off" => s.view.zdr = false
+                        "" => {}
+                        _ => {}
+                    }
+                }
+            }
         }
         "archive" | "restore" => {
             if busy || s.view.archived == (req.op == "archive") { return "conflict" }

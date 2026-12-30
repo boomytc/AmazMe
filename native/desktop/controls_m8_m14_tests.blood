@@ -332,3 +332,26 @@ test "policy, runner bg terminals, swarm, scheduler, theme studio, declarative v
     act(mut s, .Edit { key: .Escape, mods: ui.Mods {} })
     assert !s.rewind.open
 }
+
+test "ToggleZdr persists zdr_default in ModelPrefs and emits expected thinking and zdr flags on set_model" {
+    let s = seeded_chat(agent.Session { id: "zdr-1", folder: "/demo", phase: "done", seq: 2 })
+    act(mut s, control(.SelectModel { provider: "openai", model_id: "gpt-5" }))
+    act(mut s, control(.SelectThinking { level: "high" }))
+    s.controls.pending_rpc.clear()
+
+    act(mut s, control(.ToggleZdr))
+    assert s.model_picker.zdr_required && s.model_picker.prefs.zdr_default
+    assert s.controls.pending_rpc.len() == 2
+    assert s.controls.pending_rpc[0].op == "set_model"
+    assert s.controls.pending_rpc[0].expected == "high"
+    assert s.controls.pending_rpc[0].text.contains("zdr:on")
+    assert s.controls.pending_rpc[1].op == "set_prefs"
+    assert s.controls.pending_rpc[1].text.contains("\"zdr_default\":true")
+
+    // Reloading prefs restores zdr_required across restarts.
+    let saved = s.controls.pending_rpc[1].text.clone()
+    let s2 = seeded_chat(agent.Session { id: "zdr-2", folder: "/demo", phase: "done", seq: 1 })
+    assert !s2.model_picker.zdr_required
+    control_rpc_received(mut s2, agent.Request { op: "prefs" }, agent.Reply { status: "ok", content: saved })
+    assert s2.model_picker.zdr_required && s2.model_picker.prefs.zdr_default
+}

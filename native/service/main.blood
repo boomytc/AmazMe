@@ -32,7 +32,7 @@ priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, 
             }
             due_ms = agentdb.next_schedule_due(mut a.db)?
         }
-        let idle = !control.schedule && watchers_idle(peers.view_of()) && jobs.is_empty() && !a.wake && !a.check && a.steps.is_empty()
+        let idle = !control.schedule && watchers_idle(peers.view_of()) && jobs.is_empty() && !a.wake && !a.check && a.steps.is_empty() && a.bg_waits.is_empty()
         if idle && due_ms is .Some(target_ms) {
             let now_ms = wall()
             let wait_ms = if target_ms <= now_ms { 1i32 } else { std.num.min(target_ms - now_ms, 60_000).to_i32() }
@@ -61,7 +61,7 @@ priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, 
         if !notices.is_empty() { deliver_notices(mut control, mut peers, mut notices) }
         if has_pending_notice(peers.view_of()) { flush_watchers(mut peers) }
         let active_peers = !watchers_idle(peers.view_of())
-        if !jobs.is_empty() || active_peers || !a.steps.is_empty() {
+        if !jobs.is_empty() || active_peers || !a.steps.is_empty() || !a.bg_waits.is_empty() {
             if !has_pending_notice(peers.view_of()) { std.sys.Clock.sleep(std.time.millis(2)) }
         }
     }

@@ -50,6 +50,7 @@ pub struct ModelPrefs {
     pub favorites: Vec<KeyPair> = []
     pub thinking_by_model: Vec<KeyPair> = []
     pub fast_default: bool = false
+    pub zdr_default: bool = false
     pub prediction_model: str = ""
     pub title_model: str = ""
     pub cross_provider_grants: Vec<str> = []
