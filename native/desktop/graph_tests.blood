@@ -13,7 +13,7 @@ test "an empty project starts a plan only after its session creation is acknowle
     s.dirty = false
     let .Some(first) = chat_request(s, 1) else { assert false; return }
     assert first.op == "create" && first.title == "只读任务计划"
-    chat_received(mut s, first, 1, agent.Reply { status: "ok" }, 2)
+    chat_received(mut s, first, 1, agent.Reply { status: "ok", view: .Some(agent.Session { id: first.session.clone() }) }, 2)
     assert chat_request(s, 3).is_none()
     s.dirty = false
     assert chat_request(s, 4) is .Some(plan) && plan.op == "plan" && plan.session == "session" && plan.parallel == 1

@@ -298,6 +298,26 @@ priv fn targets(s: State, req: agent.Request) -> bool {
     c.id == req.call && c.seal == req.seal
 }
 
+priv fn apply_model(mut view: agent.Session, selection: agent.ModelSelection) -> bool {
+    let provider = selection.provider
+    if provider.is_empty() || provider.len() > 48 || selection.model.trim().is_empty() || selection.model.len() > 128 {
+        return false
+    }
+    for b in std.bytes.of_str(provider) {
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return false }
+    }
+    match selection.thinking {
+        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => {}
+        _ => return false
+    }
+    view.provider = provider.clone()
+    view.model = selection.model.clone()
+    view.thinking = selection.thinking.clone()
+    view.fast_mode = selection.fast_mode
+    view.zdr = selection.zdr
+    true
+}
+
 /// Called after deduplication and branch/parent validation. A rejected
 /// decision is discarded with its private working copy by the caller.
 pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Vec<agent.Message>,
@@ -305,6 +325,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
     if !identifier(req.id) || !identifier(req.session) || req.title.len() > 512 || req.text.len() > 32768 ||
         req.goal.len() > 8192 || req.rounds > 128 || req.budget > 2_000_000 ||
         (req.op != "plan" && (!req.tasks.is_empty() || req.parallel != 0)) ||
+        (req.initial_model.is_some() && (req.op != "create" || !req.model.is_empty())) ||
         (req.op != "set_model" && !req.model.is_empty() && req.model != agent.MODEL) {
         return "invalid"
     }
@@ -315,6 +336,9 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         s.view = agent.Session {
             id: req.session.clone(), title: if req.title.is_empty() { "新会话" } else { req.title.clone() }
             folder: req.folder.clone(), root: root.clone(), goal: req.goal.clone()
+        }
+        if req.initial_model is .Some(choice) {
+            if choice.provider.len() + 1 + choice.model.len() > 128 || !apply_model(mut s.view, choice) { return "invalid" }
         }
         tick(mut s, now)
         return "ok"
@@ -529,37 +553,23 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         }
         "set_model" => {
             if req.model.is_empty() || req.model.len() > 128 { return "invalid" }
+            let choice = agent.session_model(s.view)
             let pos = req.model.find(":") catch { std.NotFound {} => req.model.len() }
             if pos < req.model.len() {
-                let p = req.model[0..pos]
-                let m = req.model[pos + 1..req.model.len()]
-                if p.is_empty() || p.len() > 48 || m.is_empty() { return "invalid" }
-                for b in std.bytes.of_str(p) {
-                    if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_') { return "invalid" }
-                }
-                s.view.provider = p.clone()
-                s.view.model = m.clone()
-            } else {
-                s.view.model = req.model.clone()
-            }
-            if !req.expected.is_empty() {
-                match req.expected {
-                    "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => s.view.thinking = req.expected.clone()
-                    _ => return "invalid"
+                choice.provider = req.model[0..pos].clone()
+                choice.model = req.model[pos + 1..req.model.len()].clone()
+            } else { choice.model = req.model.clone() }
+            if !req.expected.is_empty() { choice.thinking = req.expected.clone() }
+            for flag in req.text.split("|") {
+                match flag {
+                    "fast:on" => choice.fast_mode = true
+                    "fast:off" => choice.fast_mode = false
+                    "zdr:on" => choice.zdr = true
+                    "zdr:off" => choice.zdr = false
+                    _ => {}
                 }
             }
-            if !req.text.is_empty() {
-                for flag in req.text.split("|") {
-                    match flag {
-                        "fast:on" => s.view.fast_mode = true
-                        "fast:off" => s.view.fast_mode = false
-                        "zdr:on" => s.view.zdr = true
-                        "zdr:off" => s.view.zdr = false
-                        "" => {}
-                        _ => {}
-                    }
-                }
-            }
+            if !apply_model(mut s.view, choice) { return "invalid" }
         }
         "archive" | "restore" => {
             if busy || s.view.archived == (req.op == "archive") { return "conflict" }

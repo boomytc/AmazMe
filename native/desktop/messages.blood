@@ -140,6 +140,11 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         return
     }
     if p.then_send is .Some(next) {
+        if req.op == "create" && req.initial_model is .Some(choice) &&
+            !(reply.view is .Some(created) && created.id == req.session && agent.session_model(created) == choice) {
+            s.notice = "新会话未确认所选模型，草稿已保留。请核对模型后再发送。"
+            return
+        }
         s.book.outgoing = .Some(Outgoing { request: next.clone(), generation: p.generation, key: p.key.clone() })
         return
     }

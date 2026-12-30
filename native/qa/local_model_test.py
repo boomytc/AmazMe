@@ -276,9 +276,10 @@ def scenario(lab, server):
     (lab.folder / "AGENTS.md").write_text(rules + "跨omitted-tail")
     marker = "sample-" + secrets.token_hex(6)
     (lab.folder / "样例.txt").write_text(marker + "\n")
-    lab.agent("create", str(lab.folder), "--session", "s", "--id", "open")
-    assert lab.ask("agent", flow=dict(op="set_model", id="effort", session="s",
-                                     model="deepseek:deepseek-flash", expected="max"))["flow"]["status"] == "ok"
+    selected = dict(provider="deepseek", model="deepseek-flash", thinking="max")
+    created = lab.ask("agent", flow=dict(op="create", id="open", folder=str(lab.folder),
+                                        session="s", initial_model=selected))["flow"]
+    assert created["status"] == "ok" and all(created["view"][k] == v for k, v in selected.items())
     cmd = ("send", "s", "读取样例.txt，核对标记并报告。", "--id", "r", "--rounds", "3")
     ack = lab.agent(*cmd)
 

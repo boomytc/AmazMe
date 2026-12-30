@@ -6,7 +6,25 @@ pub const DEFAULT_BUDGET: u64 = 120_000
 pub const DEFAULT_ROUNDS: u64 = 24
 
 @derive(std.Json, Eq)
+pub struct ModelSelection {
+    pub provider: str = "deepseek"
+    pub model: str = MODEL
+    pub thinking: str = "off"
+    pub fast_mode: bool = false
+    pub zdr: bool = false
+}
+
+pub fn session_model(s: Session) -> ModelSelection {
+    ModelSelection {
+        provider: s.provider.clone(), model: s.model.clone(), thinking: s.thinking.clone()
+        fast_mode: s.fast_mode, zdr: s.zdr
+    }
+}
+
+@derive(std.Json, Eq)
 pub struct Request {
+    /// Only create may carry an initial selection. Older requests use the session defaults.
+    pub initial_model: Option<ModelSelection> = .None
     pub tasks: Vec<Task> = []
     pub parallel: u64 = 0
     pub change: u64 = 0

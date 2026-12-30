@@ -475,7 +475,7 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
             else { short(first_line[0..line_end(first_line, 0)].clone(), 120) }
         let goal_text = if req.op == "send" && s.book.goal_mode { short(first_line, 8192) } else { "" }
         let create = agent.Request { op: "create", session: session_id.clone(), id: create_id.clone(), title: move title,
-            model: agent.MODEL, folder: s.book.folder.clone(), goal: move goal_text
+            initial_model: .Some(picker_selection(s.model_picker)), folder: s.book.folder.clone(), goal: move goal_text
             expected: if s.book.folder == s.book.selection.folder { s.book.selection.root.clone() } else { "" } }
         req.session = session_id.clone()
         s.book.session = session_id.clone()

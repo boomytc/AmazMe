@@ -342,3 +342,30 @@ test "catalog has one favorite target per row and one way to recover from each e
     click(mut scene, mut s, card.child("search-row").child("box").child("clear"))
     assert s.model_picker.query.is_empty() && s.model_picker.open
 }
+
+test "a new conversation freezes the picker in its durable creation and waits for a matching receipt" {
+    let s = chat_demo()
+    s.controls.provider_configured.insert("openai", true)
+    s.controls.providers_status_loaded = true
+    act(mut s, control(.SelectModel { provider: "openai", model_id: "gpt-5.4" }))
+    act(mut s, control(.SelectThinking { level: "high" }))
+    act(mut s, control(.ToggleFastMode))
+    act(mut s, control(.ToggleZdr))
+    act(mut s, .Typed { value: "先核对当前项目" })
+    act(mut s, .Start)
+    let .Some(plan) = s.conversation.plan.clone() else { assert false; return }
+    s.conversation.plan = .None
+    submit_agent(mut s, move plan, "send", "new", "create")
+    let reopened = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    let .Some(req) = chat_request(reopened, 0) else { assert false; return }
+    let session = agent.Session {
+        id: "new", folder: "/demo", provider: "openai", model: "gpt-5.4", thinking: "high", fast_mode: true, zdr: true
+    }
+    assert req.op == "create" && req.initial_model == .Some(agent.session_model(session))
+    let mismatch = reopened.clone()
+    let wrong = agent.Session { thinking: "off", ..session.clone() }
+    acknowledge_chat(mut mismatch, req, agent.Reply { status: "ok", view: .Some(move wrong) })
+    assert mismatch.book.outgoing.is_none() && !mismatch.notice.is_empty() && draft_for(mismatch.book) == "先核对当前项目"
+    acknowledge_chat(mut reopened, req, agent.Reply { status: "ok", view: .Some(move session) })
+    assert reopened.book.outgoing is .Some(p) && p.request.op == "send" && p.request.id == "send"
+}

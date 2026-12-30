@@ -61,7 +61,7 @@ test "message command survives a lost reply without consuming a newer version of
     s.dirty = false
     let .Some(create) = chat_request(s, 0) else { assert false; return }
     assert create.op == "create" && create.id == "create" && create.folder == "/demo"
-    chat_received(mut s, create, 1, agent.Reply { status: "ok" }, 1)
+    chat_received(mut s, create, 1, agent.Reply { status: "ok", view: .Some(agent.Session { id: create.session.clone() }) }, 1)
     let saved = std.json.encode(s.book)
     let restored = new_state(std.json.decode<Book>(saved)?)
     let .Some(send) = chat_request(restored, 0) else { assert false; return }
@@ -367,7 +367,7 @@ test "goal mode toggle attaches goal verification on send, and Cmd N keeps the o
     s.dirty = false
     let .Some(create) = chat_request(s, 0) else { assert false; return }
     assert create.op == "create" && create.title == "实现筛选并通过测试" && create.goal == "实现筛选并通过测试"
-    chat_received(mut s, create, 1, agent.Reply { status: "ok" }, 1)
+    chat_received(mut s, create, 1, agent.Reply { status: "ok", view: .Some(agent.Session { id: create.session.clone() }) }, 1)
     s.dirty = false
     let .Some(sent) = chat_request(s, 1) else { assert false; return }
     assert sent.op == "send" && sent.text == create.title

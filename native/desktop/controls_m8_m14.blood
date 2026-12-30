@@ -891,17 +891,15 @@ priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
 }
 
 priv fn queue_set_model_rpc(mut s: State) {
-    let prov = s.model_picker.selected_provider.clone()
-    let model_id = s.model_picker.selected_model.clone()
-    let think = s.model_picker.selected_thinking.clone()
-    let fast_flag = if s.model_picker.fast_mode { "fast:on" } else { "fast:off" }
-    let zdr_flag = if s.model_picker.zdr_required { "zdr:on" } else { "zdr:off" }
     if !s.book.session.is_empty() {
+        let choice = picker_selection(s.model_picker)
+        let fast = if choice.fast_mode { "fast:on" } else { "fast:off" }
+        let zdr = if choice.zdr { "zdr:on" } else { "zdr:off" }
         let id = next_control_id(mut s, "model")
         s.model_picker.switching_lock = true
         enqueue_control_rpc(mut s, agent.Request {
             op: "set_model", id, session: s.book.session.clone()
-            model: "$prov:$model_id", expected: think, text: "$fast_flag|$zdr_flag"
+            model: "${choice.provider}:${choice.model}", expected: choice.thinking.clone(), text: "$fast|$zdr"
         })
     }
     let pref_id = next_control_id(mut s, "prefs")

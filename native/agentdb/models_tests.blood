@@ -66,3 +66,41 @@ test "v7 database upgrades cleanly to v8 preserving existing sessions" {
         }
     }
 }
+
+test "the initial model is part of the create receipt and survives restart through the first dispatch" {
+    provide { std.sys.MemFs } {
+        let selection = agent.ModelSelection { provider: "ollama", model: "reason:8b", thinking: "high", fast_mode: true, zdr: true }
+        let create = agent.Request {
+            op: "create", session: "new", id: "init", folder: "/demo", expected: "root", initial_model: .Some(selection.clone())
+        }
+        {
+            let store = open("/initial.db")?
+            defer close(move store)
+            assert request(mut store, create, 1, "different")?.status == "conflict"
+            for invalid in [
+                agent.ModelSelection { provider: "bad:provider" }
+                agent.ModelSelection { model: "" }
+                agent.ModelSelection { thinking: "extreme" }
+                agent.ModelSelection { model: std.text.repeat("m", 128) }
+            ] {
+                let bad = agent.Request { initial_model: .Some(invalid.clone()), ..create.clone() }
+                assert request(mut store, bad, 1, "root")?.status == "invalid"
+            }
+            let accepted = request(mut store, create, 2, "root")?
+            assert accepted.status == "ok" && accepted.view is .Some(v) && agent.session_model(v) == selection
+            assert claim(mut store, 3)?.is_none()
+        }
+        let store = open("/initial.db", 4)?
+        defer close(move store)
+        let replayed = request(mut store, create, 5, "root")?
+        assert replayed.view is .Some(v) && agent.session_model(v) == selection
+        let other = agent.Request { initial_model: .None, ..create.clone() }
+        assert request(mut store, other, 6, "root")?.status == "conflict"
+        let send = agent.Request { op: "send", session: "new", id: "first", text: "check" }
+        assert request(mut store, agent.Request { initial_model: .Some(selection.clone()), ..send.clone() }, 7)?.status == "invalid"
+        assert request(mut store, send, 8)?.status == "ok"
+        let .Some(w) = claim(mut store, 9)? else { assert false; return }
+        assert w.kind == "model" && w.provider == "ollama" && w.model == "reason:8b"
+        assert w.thinking == "high" && w.fast_mode && w.zdr
+    }
+}

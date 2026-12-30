@@ -36,6 +36,13 @@ priv fn effective_picker_catalog(picker: ModelPickerState) -> Vec<providers.Mode
     move out
 }
 
+priv fn picker_selection(picker: ModelPickerState) -> agent.ModelSelection {
+    agent.ModelSelection {
+        provider: picker.selected_provider.clone(), model: picker.selected_model.clone()
+        thinking: picker.selected_thinking.clone(), fast_mode: picker.fast_mode, zdr: picker.zdr_required
+    }
+}
+
 priv fn active_model_spec(picker: ModelPickerState) -> providers.ModelSpec {
     for m in effective_picker_catalog(picker) {
         if m.provider == picker.selected_provider && m.id == picker.selected_model {
