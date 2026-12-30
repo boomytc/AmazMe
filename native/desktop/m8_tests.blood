@@ -162,7 +162,7 @@ test "model picker uses effective catalog, fuzzy search, xhigh effort, reset pil
     let manage = mp.child("foot").child("manage-providers")
     assert scene.rect_of(manage).is_some()
     click(mut scene, mut s, manage)
-    assert in_settings(s) && s.controls.settings_tab == "models"
+    assert in_settings(s) && s.controls.settings_tab == "providers"
 }
 
 test "context monitor renders fixed USD cost, currency balances with usage bar and graceful empty state" {
