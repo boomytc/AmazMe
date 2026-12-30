@@ -645,6 +645,30 @@ priv fn maybe_auto_title(mut a: Assistant, req: agent.Request, reply: agent.Repl
     }, wall())?
 }
 
+priv fn restore_checkpoint(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
+    match move agentdb.prepare_rewind(mut a.db, req, wall())? {
+        .Done { reply } => move reply
+        .Ready { folder, root, checkpoint } => {
+            if project.authorize(folder, a.home) != root {
+                return agent.Reply { status: "conflict", message: "工作区已改变，请重新打开项目。" }
+            }
+            let index = "${a.home}/rewind-${req.session}-${req.at}"
+            let backup_ref = "refs/amazme-rewind/${req.session}/${req.at}-backup"
+            let .Some(plan) = command.prepare_rewind_backup(folder, "$index-backup", backup_ref, checkpoint) else {
+                return agent.Reply { status: "conflict", message: "文件已改变、检查点不匹配或无法备份，未恢复文件。" }
+            }
+            let check = agent.validate_code_restore(checkpoint, wall())
+            if !check.ok { return agent.Reply { status: "conflict", message: check.reason } }
+            let backup = plan.backup.clone()
+            if project.authorize(folder, a.home) != root || !command.restore_rewind_files(move plan, "$index-restore") {
+                return agent.Reply { status: "failed", message: "文件恢复未完成，请检查工作区。备份保存在 $backup_ref。" }
+            }
+            agentdb.finish_rewind(mut a.db, req, checkpoint, backup)?
+        }
+    }
+}
+
 priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None) -> agent.Reply
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
     if req.op == "computer_use" {
@@ -692,29 +716,10 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
         agentdb.bg_job_owner(mut a.db, req.call)? == .Some(req.session.clone()) {
         let _ = runner_call(mut a, RunnerCmd { op: "stop", job_id: req.call.clone() })
     }
-    let effective = req.clone()
-    if effective.op == "rewind" && effective.text != "conversation_only" && effective.at > 0 {
-        if agentdb.checkpoint_for_rewind(mut a.db, effective.session, effective.at)? is .Some((folder, root_id, cp)) {
-            if project.authorize(folder, a.home) == root_id && root_id != "invalid" &&
-                command.rewind_tree_diff(folder, cp.start_tree, cp.end_tree).is_some() {
-                let b_idx = "${a.home}/rewind-bak-${effective.session}-${effective.at}"
-                let b_ref = "refs/amazme-rewind/${effective.session}/${effective.at}-backup"
-                if effective.expected.is_empty() {
-                    if command.capture_rewind_tree(folder, b_idx, b_ref) is .Some(bak) {
-                        effective.expected = bak
-                    }
-                }
-                if !cp.files.is_empty() {
-                    let r_idx = "${a.home}/rewind-restore-${effective.session}-${effective.at}"
-                    if !command.restore_rewind_files(folder, r_idx, cp.start_tree, cp.files.view_of()) {
-                        return agent.Reply { status: "failed", message: "工作区文件回退失败，已保留原状与备份。" }
-                    }
-                }
-            }
-        }
+    let reply = if req.op == "rewind" { restore_checkpoint(mut a, req)? } else {
+        let root = if req.op == "create" { project.authorize(req.folder, a.home) } else { "" }
+        agentdb.request(mut a.db, req, wall(), root, expansion)?
     }
-    let root = if effective.op == "create" { project.authorize(effective.folder, a.home) } else { "" }
-    let reply = agentdb.request(mut a.db, effective, wall(), root, expansion)?
     maybe_auto_title(mut a, req, reply)?
     // Only a committed command can have created or invalidated runnable
     // work. Pausing or taking back a queued input leaves any in-flight

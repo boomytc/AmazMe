@@ -49,6 +49,16 @@ pub struct RewindValidation {
     pub reason: str = ""
 }
 
+/// Bind the user's review to a session branch and both immutable trees.
+/// The service records the request as sent, independently of the backup it captures.
+pub fn rewind_request(cp: Checkpoint, id: str = "") -> Request {
+    Request {
+        op: "rewind", id: id.clone(), session: cp.sid.clone(), branch: cp.branch.clone(),
+        text: "code_only", at: cp.turn, after: cp.previewed_at, change: cp.created,
+        seal: cp.start_tree.clone(), expected: cp.end_tree.clone()
+    }
+}
+
 /// Validate safety invariants before applying a per-turn workspace undo or code rewind:
 /// - preview not expired (2 min TTL)
 /// - file count <= 300
@@ -57,7 +67,10 @@ pub fn validate_code_restore(cp: Checkpoint, now_ms: u64) -> RewindValidation {
     if cp.start_tree.is_empty() || cp.end_tree.is_empty() {
         return RewindValidation { ok: false, reason: "检查点树对象缺失，无法恢复。" }
     }
-    if cp.previewed_at == 0 || now_ms.saturating_sub(cp.previewed_at) > REWIND_PREVIEW_TTL_MS {
+    if cp.files.is_empty() || cp.start_tree == cp.end_tree {
+        return RewindValidation { ok: false, reason: "本轮没有可恢复的文件变更。" }
+    }
+    if cp.previewed_at == 0 || cp.previewed_at > now_ms || now_ms.saturating_sub(cp.previewed_at) > REWIND_PREVIEW_TTL_MS {
         return RewindValidation { ok: false, reason: "恢复预览已超过 2 分钟有效期，请重新预览确认。" }
     }
     if cp.files.len() > REWIND_MAX_FILES {
@@ -113,6 +126,12 @@ test "rewind validation enforces preview expiry, 300-file cap, external edits, h
         files: [TurnFileChange { path: "src/a.blood", added: 5, removed: 2 }]
     }
     assert validate_code_restore(ok_cp, 50_000).ok
+    assert !validate_code_restore(ok_cp, 9_999).ok
+    let reviewed = rewind_request(ok_cp)
+    assert reviewed.at == 2 && reviewed.after == 10_000 && reviewed.expected == "bbb" && reviewed.seal == "aaa"
+    let empty = ok_cp.clone()
+    empty.files.clear()
+    assert !validate_code_restore(empty, 50_000).ok
     // Expired preview (> 120s)
     assert !validate_code_restore(ok_cp, 140_000).ok
     // External modification conflict

@@ -65,17 +65,64 @@ pub fn checkpoint_start_tree(mut store: Store, sid: str, turn: u64) -> Option<st
     .Some(cell(rows, 0, 0)?)
 }
 
-pub fn checkpoint_for_rewind(mut store: Store, sid: str, turn: u64) -> Option<(str, str, agent.Checkpoint)>
+pub enum RewindPlan {
+    Done { reply: agent.Reply }
+    Ready { folder: str, root: str, checkpoint: agent.Checkpoint }
+}
+
+/// Consult the durable receipt before any filesystem effects. The service owns
+/// the write loop and does not dispatch another command during this restore.
+pub fn prepare_rewind(mut store: Store, req: agent.Request, now: u64) -> RewindPlan
     needs { std.sys.Fs } fails { bsqlite.Error } {
-    if sid.is_empty() || turn == 0 { return .None }
-    let state = load(mut store.db, sid)?
-    if state.view.seq == 0 || state.view.readonly { return .None }
+    if req.op != "rewind" || !agentcore.identifier(req.session) || !agentcore.identifier(req.id) ||
+        req.at == 0 || req.at > std.i64.MAX.to_u64() {
+        return .Done { reply: refusal("invalid") }
+    }
+    if replay(mut store.db, req)? is .Some(prior) { return .Done { reply: prior.clone() } }
+    if !req.text.is_empty() && req.text != "code_only" && req.text != "both" {
+        return .Done { reply: agent.Reply { status: "invalid", message: "检查点只能恢复工作区文件。" } }
+    }
+    let state = load(mut store.db, req.session)?
+    let v = state.view
+    if v.seq == 0 { return .Done { reply: refusal("missing") } }
+    if v.readonly || v.archived || agent.active(v) || v.phase == "unknown" || blocked(mut store.db, v)? ||
+        v.root.is_empty() || v.root == "invalid" || !agent.matches_branch(req, v.branch) {
+        return .Done { reply: refusal("conflict") }
+    }
     let rows = store.db.query_params("SELECT summary FROM checkpoints WHERE sid=? AND turn=?",
-        [text(sid), num(turn)])?
-    if rows.is_empty() { return .None }
-    let raw = cell(rows, 0, 0)?
-    let cp = std.json.decode<agent.Checkpoint>(raw) catch { std.json.Bad { .. } => fail .Corrupt }
-    .Some((state.view.folder.clone(), state.view.root.clone(), move cp))
+        [text(req.session), num(req.at)])?
+    if rows.is_empty() { return .Done { reply: refusal("missing") } }
+    let cp = decode<agent.Checkpoint>(cell(rows, 0, 0)?)?
+    if cp.sid != req.session || cp.turn != req.at || cp.branch != v.branch ||
+        (!req.expected.is_empty() && req.expected != cp.end_tree) { return .Done { reply: refusal("conflict") } }
+    if !req.seal.is_empty() || req.after != 0 || req.change != 0 {
+        cp.previewed_at = req.after
+        if req != agent.rewind_request(cp, req.id) { return .Done { reply: refusal("conflict") } }
+    } else if cp.previewed_at == 0 {
+        // Original local clients used the checkpoint itself as the preview.
+        cp.previewed_at = if cp.created > 0 { cp.created } else { now }
+    }
+    let verdict = agent.validate_code_restore(cp, now)
+    if !verdict.ok { return .Done { reply: agent.Reply { status: "conflict", message: verdict.reason } } }
+    .Ready { folder: v.folder.clone(), root: v.root.clone(), checkpoint: move cp }
+}
+
+pub fn finish_rewind(mut store: Store, req: agent.Request, checkpoint: agent.Checkpoint, backup: str)
+    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
+    store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {
+        if replay(mut db, req)? is .Some(prior) { return prior.clone() }
+        let cp = checkpoint.clone()
+        cp.backup_tree = backup.clone()
+        let raw = std.json.encode(cp)
+        let changed = db.exec_params("""
+            UPDATE checkpoints SET backup_tree=?, summary=? WHERE sid=? AND turn=? AND branch=? AND start_tree=? AND end_tree=?
+            """, [text(backup), text(raw), text(req.session), num(req.at), text(cp.branch), text(cp.start_tree), text(cp.end_tree)])?
+        if changed != 1 { return refusal("conflict") }
+        let reply = agent.Reply { status: "ok", content: move raw }
+        let _ = db.exec_params("INSERT INTO commands VALUES(?,?,?,?)",
+            [text(req.session), text(req.id), text(std.json.encode(req)), text(std.json.encode(reply))])?
+        move reply
+    })?
 }
 
 pub fn record_auto_checkpoint(mut store: Store, cp: agent.Checkpoint, now: u64)
@@ -98,32 +145,7 @@ pub fn record_auto_checkpoint(mut store: Store, cp: agent.Checkpoint, now: u64)
     })?
 }
 
-priv fn rewind_checkpoint(mut db: bsqlite.Database, req: agent.Request, now: u64)
-    -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
-    let state = load(mut db, req.session)?
-    if state.view.seq == 0 { return refusal("missing") }
-    if req.at == 0 { return refusal("invalid") }
-    let rows = db.query_params("SELECT summary FROM checkpoints WHERE sid=? AND turn=?",
-        [text(req.session), num(req.at)])?
-    if rows.is_empty() { return refusal("missing") }
-    let raw = cell(rows, 0, 0)?
-    let cp = std.json.decode<agent.Checkpoint>(raw) catch { std.json.Bad { .. } => fail .Corrupt }
-    let previewed = if cp.previewed_at != 0 { cp.clone() } else {
-        let c = cp.clone()
-        c.previewed_at = now
-        move c
-    }
-    let verdict = agent.validate_code_restore(previewed, now)
-    if !verdict.ok { return agent.Reply { status: "conflict", message: verdict.reason } }
-    let backup = if !req.expected.is_empty() { req.expected.clone() } else { cp.end_tree.clone() }
-    cp.backup_tree = backup.clone()
-    let _ = db.exec_params("UPDATE checkpoints SET backup_tree=?, summary=? WHERE sid=? AND turn=?", [
-        text(backup), text(std.json.encode(cp)), text(req.session), num(req.at)
-    ])?
-    agent.Reply { status: "ok", content: std.json.encode(cp) }
-}
-
-priv fn list_checkpoints(mut db: bsqlite.Database, req: agent.Request)
+priv fn list_checkpoints(mut db: bsqlite.Database, req: agent.Request, now: u64)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     let state = load(mut db, req.session)?
     if state.view.seq == 0 { return refusal("missing") }
@@ -133,6 +155,7 @@ priv fn list_checkpoints(mut db: bsqlite.Database, req: agent.Request)
     for i in 0..rows.len() {
         let raw = cell(rows, i, 0)?
         let cp = std.json.decode<agent.Checkpoint>(raw) catch { std.json.Bad { .. } => fail .Corrupt }
+        cp.previewed_at = now
         out.push(move cp)
     }
     agent.Reply { status: "ok", content: std.json.encode(out) }

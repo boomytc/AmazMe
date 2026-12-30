@@ -178,7 +178,6 @@ priv fn run_ext_mutation(mut db: bsqlite.Database, req: agent.Request, now: u64)
         "set_policy" => set_policy(mut db, req, now)?
         "revoke_policy" => revoke_policy(mut db, req, now)?
         "save_checkpoint" => save_checkpoint(mut db, req, now)?
-        "rewind" => rewind_checkpoint(mut db, req, now)?
         "add_session_ref" => add_session_ref(mut db, req, now)?
         "bg_save" => save_bg_job(mut db, req, now)?
         "bg_stop" => stop_bg_job(mut db, req, now)?
@@ -218,7 +217,8 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     if req.op == "attachments" { return list_attachments(mut store.db, req)? }
     if req.op == "policy" { return get_policy(mut store.db, req)? }
     if req.op == "policy_audit" { return list_policy_audit(mut store.db, req)? }
-    if req.op == "checkpoints" { return list_checkpoints(mut store.db, req)? }
+    if req.op == "checkpoints" { return list_checkpoints(mut store.db, req, now)? }
+    if req.op == "rewind" { return refusal("invalid") } // A service-verified restore is required.
     if req.op == "session_refs" { return list_session_refs(mut store.db, req)? }
     if req.op == "session_search" || req.op == "session_recent" || req.op == "session_read" {
         return query_referenced_session(mut store.db, req)?
@@ -230,7 +230,7 @@ pub fn request(mut store: Store, req: agent.Request, now: u64, root: str = "", e
     if req.op == "schedules" { return list_schedules(mut store.db, req)? }
     if req.op == "automation_get" { return get_automation(mut store.db, req)? }
     match req.op {
-        "attach_image" | "set_policy" | "revoke_policy" | "save_checkpoint" | "rewind" |
+        "attach_image" | "set_policy" | "revoke_policy" | "save_checkpoint" |
         "add_session_ref" | "bg_save" | "bg_stop" | "swarm_create" | "swarm_post" |
         "swarm_review" | "swarm_cancel" | "schedule_save" | "schedule_delete" | "automation_set" => {
             return store.db.transaction_immediate(|mut db: bsqlite.Database| -> agent.Reply {

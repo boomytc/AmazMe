@@ -41,7 +41,6 @@ def check(bindir):
         # User has an unrelated staged change that MUST stay intact across temp-index snapshot!
         (repo / "keep.txt").write_text("staged-by-user\n")
         git(repo, "add", "keep.txt")
-        status_before = git(repo, "status", "--porcelain")
 
         # Capture start_tree and end_tree using private temp index -> zero pollution of git status!
         tmp_idx = lab.root / "rewind.idx"
@@ -52,12 +51,9 @@ def check(bindir):
         # User's staged file must remain staged and untouched!
         assert git(repo, "diff", "--cached", "--name-only") == "keep.txt"
         assert "M  keep.txt" in git(repo, "status", "--porcelain")
-        # Single-turn undo of app.txt from start_tree preserves user's staged keep.txt!
-        orig_app = git(repo, "show", f"{start_tree}:app.txt")
-        assert orig_app == "v1"
-        (repo / "app.txt").write_text(orig_app + "\n")
-        assert git(repo, "diff", "--cached", "--name-only") == "keep.txt"
-        assert (repo / "keep.txt").read_text() == "staged-by-user\n"
+        assert git(repo, "show", f"{start_tree}:app.txt") == "v1"
+        assert (repo / "app.txt").read_text() == "v2-by-turn-1\n"
+        original_index = git(repo, "write-tree")
 
         # Persist checkpoint & cross-session reference through real service.
         assert lab.ask("agent", flow=dict(op="create", id="c1", session="rw1", folder=str(repo), title="回退会话"))["flow"]["status"] == "ok"
@@ -77,9 +73,89 @@ def check(bindir):
         bad_cp = dict(cp, ref_name="refs/heads/main")
         assert lab.ask("agent", flow=dict(op="save_checkpoint", id="cp-bad", session="rw1", text=json.dumps(bad_cp)))["flow"]["status"] == "invalid"
 
-        # Execute op=rewind against saved checkpoint -> updates backup_tree cleanly!
-        rw_res = lab.ask("agent", flow=dict(op="rewind", id="rw-exec1", session="rw1", at=1, expected=end_tree))["flow"]
-        assert rw_res["status"] == "ok" and end_tree in rw_res["content"], rw_res
+        def request_for_review():
+            preview = json.loads(lab.ask("agent", flow=dict(op="checkpoints", session="rw1"))["flow"]["content"])[0]
+            return dict(op="rewind", id="rw-exec1", session="rw1", branch=preview["branch"], text="code_only",
+                        at=preview["turn"], after=preview["previewed_at"], change=preview["created"],
+                        seal=preview["start_tree"], expected=preview["end_tree"])
+
+        def run(request):
+            return lab.ask("agent", flow=request)["flow"]
+
+        def denied_without_write(request):
+            before = (repo / "app.txt").read_bytes()
+            assert run(request)["status"] in {"conflict", "invalid"}
+            assert (repo / "app.txt").read_bytes() == before
+            assert git(repo, "write-tree") == original_index
+
+        reviewed = request_for_review()
+        for invalid in (dict(after=1), dict(id="bad/id"), dict(branch="other"),
+                        dict(seal=end_tree), dict(expected=start_tree), dict(text="conversation_only")):
+            denied_without_write(dict(reviewed, **invalid))
+
+        # Replacing the same turn invalidates an old review. New reviews can still
+        # operate on historical checkpoints without accepting an expired preview.
+        updated = dict(cp, created=1, previewed_at=1)
+        assert run(dict(op="save_checkpoint", id="replace", session="rw1", text=json.dumps(updated)))["status"] == "ok"
+        denied_without_write(reviewed)
+        denied_without_write(dict(op="rewind", id="expired", session="rw1", at=1, text="code_only"))
+        reviewed = request_for_review()
+        assert reviewed["after"] > 1
+
+        (repo / "app.txt").write_text("external edit\n")
+        denied_without_write(reviewed)
+        (repo / "app.txt").write_text("v2-by-turn-1\n")
+        os.link(repo / "app.txt", lab.root / "hard-link")
+        denied_without_write(reviewed)
+        (lab.root / "hard-link").unlink()
+        # Unrelated edits must survive. Backup is the actual pre-restore tree.
+        (repo / "other.txt").write_text("unrelated\n")
+        saved = run(reviewed)
+        assert saved["status"] == "ok", saved
+        backup = json.loads(saved["content"])["backup_tree"]
+        assert git(repo, "show", f"{backup}:app.txt") == "v2-by-turn-1"
+        assert git(repo, "show", f"{backup}:other.txt") == "unrelated"
+        assert (repo / "app.txt").read_text() == "v1\n"
+        assert (repo / "keep.txt").read_text() == "staged-by-user\n"
+        assert (repo / "other.txt").read_text() == "unrelated\n"
+        assert git(repo, "write-tree") == original_index
+
+        # Even if the file later matches the end tree again, a replay cannot reapply the restore.
+        (repo / "app.txt").write_text("v2-by-turn-1\n")
+        assert run(reviewed) == saved
+        assert (repo / "app.txt").read_text() == "v2-by-turn-1\n"
+        denied_without_write(dict(reviewed, expected=start_tree))
+
+        # Literal path, addition and deletion handling in a single worktree-only operation.
+        (repo / "a[1].txt").write_text("old\n")
+        (repo / "a1.txt").write_text("sibling\n")
+        (repo / "消失.txt").write_text("deleted\n")
+        before = snapshot_tree(repo, tmp_idx, "refs/amazme-rewind/rw1/2-start")
+        (repo / "a[1].txt").write_text("new\n")
+        (repo / "added.txt").write_text("added\n")
+        (repo / "消失.txt").unlink()
+        after = snapshot_tree(repo, tmp_idx, "refs/amazme-rewind/rw1/2")
+        (repo / "a1.txt").write_text("leave alone\n")
+        files = [dict(path="a[1].txt", status="M"), dict(path="added.txt", status="A"), dict(path="消失.txt", status="D")]
+        checkpoint = dict(turn=2, start_tree=before, end_tree=after, files=files)
+        def replace_and_check(tag, items):
+            record = dict(checkpoint, files=items)
+            assert run(dict(op="save_checkpoint", id=tag, session="rw1", text=json.dumps(record)))["status"] == "ok"
+            req = dict(request_for_review(), id=f"restore-{tag}")
+            denied_without_write(req)
+            assert (repo / "a[1].txt").read_text() == "new\n"
+            assert (repo / "added.txt").exists() and not (repo / "消失.txt").exists()
+
+        replace_and_check("flagged", [dict(files[0], external_modified=True), *files[1:]])
+        replace_and_check("wrong-path", [dict(path="keep.txt", status="A"), *files[1:]])
+        assert run(dict(op="save_checkpoint", id="cp2", session="rw1", text=json.dumps(checkpoint)))["status"] == "ok"
+        restored = run(dict(request_for_review(), id="restore-2"))
+        assert restored["status"] == "ok", restored
+        assert (repo / "a[1].txt").read_text() == "old\n"
+        assert (repo / "a1.txt").read_text() == "leave alone\n"
+        assert (repo / "消失.txt").read_text() == "deleted\n"
+        assert not (repo / "added.txt").exists()
+        assert git(repo, "write-tree") == original_index
 
         # Cross-session search refused before reference is granted.
         denied = lab.ask("agent", flow=dict(op="session_search", session="rw1", expected="ref-src", text="连接池"))["flow"]
@@ -96,6 +172,7 @@ def check(bindir):
         lab.start()
         cps = lab.ask("agent", flow=dict(op="checkpoints", session="rw1"))["flow"]
         assert cps["status"] == "ok" and end_tree in cps["content"], cps
+        assert run(reviewed) == saved and (repo / "app.txt").read_text() == "v2-by-turn-1\n"
     print("ok • M10 zero-pollution Git checkpoints, service persistence and cross-session reference isolation")
 
 
