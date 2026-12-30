@@ -167,28 +167,37 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Intent { name: "send" }))
     } else {
-        bloodlineui.action(mut v, "model", model_pill_label(s.model_picker), t,
+        bloodlineui.action(mut v, "model", "${model_pill_label(s.model_picker)} ▾", t,
             bloodlineui.Action { kind: .Ghost, selected: s.model_picker.open }, control(.ToggleModelPicker))
-        hint_for(mut v, "模型 · 思考强度选择器", t)
+        hint_for(mut v, "模型 · 思考强度选择器（${model_pill_label(s.model_picker)}）", t)
         if !composing(s.note) {
-            bloodlineui.action(mut v, "ctx-ring", context_ring_label(s.context_monitor), t,
-                bloodlineui.Action { kind: .Ghost, selected: s.context_monitor.open }, control(.ToggleContextMonitor))
-            hint_for(mut v, "上下文占用与余额监测", t)
-            if !s.reply_dock.items.is_empty() {
-                bloodlineui.action(mut v, "reply-dock-btn", "快捷答复 (${s.reply_dock.items.len()})", t,
-                    bloodlineui.Action { kind: .Ghost, selected: s.reply_dock.open }, control(.ToggleReplyDock))
-            }
+            let pol = s.controls.policy_grant
+            let pol_theme = if pol.revoked { bloodlineui.Theme { text: t.warning, ..t } }
+                else if pol.mode == "workspace_auto" { bloodlineui.Theme { text: t.success, ..t } }
+                else if pol.mode == "isolated_auto" { bloodlineui.Theme { text: t.accent, ..t } }
+                else { t }
+            let pol_label = if pol.revoked { "已撤销" } else { policy_mode_short(pol.mode) }
+            bloodlineui.action(mut v, "policy-pill", pol_label, pol_theme,
+                bloodlineui.Action { kind: .Ghost, selected: s.controls.policy_open }, control(.TogglePolicyPopover))
+            hint_for(mut v, "权限模式：${policy_mode_label(pol.mode)} — 点击切换", t)
         }
     }
     let in_ime = composing(s.note)
+    let compact_bar = s.context_monitor.compact_composer
     if ordinary && !active && !in_ime {
-        icon_button(mut v, "attach-image", .Clip, "附带图片", t,
-            bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.PickImage))
-        bloodlineui.action(mut v, "voice-btn", if s.voice.recording { "录音中" } else { "语音" }, t,
-            bloodlineui.Action { kind: .Ghost, selected: s.voice.recording, disabled: pending }, control(.ToggleVoice))
-        hint_for(mut v, "离线语音输入  ⌥⇧V（Esc 仅取消录音）", t)
+        if !compact_bar {
+            icon_button(mut v, "attach-image", .Clip, "附带图片", t,
+                bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.PickImage))
+        }
+        if s.voice.recording {
+            bloodlineui.action(mut v, "voice-btn", "● 录音中", bloodlineui.Theme { text: t.danger, ..t },
+                bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending }, control(.ToggleVoice))
+        } else if !compact_bar {
+            icon_button(mut v, "voice-btn", .Bolt, "离线语音输入", t,
+                bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.ToggleVoice), "⌥⇧V")
+        }
     }
-    if ordinary && !active && !in_ime && s.note.doc.len() == 0 {
+    if ordinary && !active && !in_ime && !compact_bar && s.note.doc.len() == 0 {
         icon_button(mut v, "skills", .Book, "技能", t, bloodlineui.Action { kind: .Ghost, disabled: pending }, browse(.Open { tab: "resources" }), "⌘⇧K")
         if s.book.session.is_empty() {
             icon_button(mut v, "plan", .Graph, "任务计划", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
@@ -196,12 +205,25 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
     }
     let hint = if pending { "等待确认" } else if in_ime { "正在输入" }
-        else if ordinary && s.conversation.config_known && !s.conversation.configured { "未配置" }
+        else if ordinary && s.conversation.config_known && !s.conversation.configured { "未配置模型" }
         else { "" }
     if hint.is_empty() { v.spacer("help", .Fill, .Hug) }
     else {
-        line(mut v, "help", hint, if !pending && !in_ime { t.warning } else { t.muted }, 13.0, false)
+        line(mut v, "help", hint, if !pending && !in_ime { t.warning } else { t.muted }, 12.5, false)
         v.describe_live_polite()
+    }
+    if ordinary && !in_ime {
+        if !s.reply_dock.items.is_empty() {
+            bloodlineui.action(mut v, "reply-dock-btn", "待处理 (${s.reply_dock.items.len()})",
+                bloodlineui.Theme { text: t.warning, ..t },
+                bloodlineui.Action { kind: .Ghost, selected: s.reply_dock.open }, control(.ToggleReplyDock))
+        }
+        let ctx_warn = s.context_monitor.metrics.warning
+        let ctx_theme = if ctx_warn { bloodlineui.Theme { text: t.warning, ..t } }
+            else { bloodlineui.Theme { text: t.muted, ..t } }
+        bloodlineui.action(mut v, "ctx-ring", "◎ ${context_ring_label(s.context_monitor)}", ctx_theme,
+            bloodlineui.Action { kind: .Ghost, selected: s.context_monitor.open }, control(.ToggleContextMonitor))
+        hint_for(mut v, context_tooltip(s.context_monitor), t)
     }
     if in_ime {
         icon_button(mut v, "cancel", .Close, "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)

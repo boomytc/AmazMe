@@ -59,11 +59,35 @@ priv fn composer_height(s: State, width: f32) -> f32 {
 priv fn palette(dark: bool) -> bloodlineui.Theme {
     let base = bloodlineui.theme(dark)
     if !dark {
-        return bloodlineui.Theme { page: 0xf6f6f7, raised: 0xeeeeef, border: 0xe1e1e4,
-            text: 0x242426, muted: 0x68686d, accent_soft: 0xe6e6e9, ..base }
+        return bloodlineui.Theme {
+            page: 0xf5f5f7, panel: 0xffffff, raised: 0xededf1, border: 0xe2e2e8
+            text: 0x18181b, muted: 0x6c6c75, accent: 0x2563eb, accent_soft: 0xe8effd
+            success: 0x15803d, warning: 0xc2610c, danger: 0xdc2626
+            ..base
+        }
     }
-    bloodlineui.Theme { page: 0x1b1b1c, panel: 0x111112, raised: 0x252526, border: 0x333335,
-        text: 0xeeeeef, muted: 0xa4a4a8, accent: 0x9bbfec, accent_soft: 0x303033, ..base }
+    bloodlineui.Theme {
+        page: 0x18181b, panel: 0x111113, raised: 0x242429, border: 0x2e2e35
+        text: 0xf2f2f5, muted: 0x9b9ba5, accent: 0x60a5fa, accent_soft: 0x1e2c44
+        success: 0x4ade80, warning: 0xfbbf24, danger: 0xf87171
+        ..base
+    }
+}
+
+priv fn card_radius(s: State) -> f32 {
+    match s.theme_studio.shape {
+        "compact" => 8.0
+        "relaxed" => 16.0
+        _ => 12.0
+    }
+}
+
+priv fn composer_radius(s: State) -> f32 {
+    match s.theme_studio.shape {
+        "compact" => 12.0
+        "relaxed" => 20.0
+        _ => 16.0
+    }
 }
 
 priv fn theme_for(s: State) -> bloodlineui.Theme {
@@ -72,11 +96,33 @@ priv fn theme_for(s: State) -> bloodlineui.Theme {
     if p == "native" || p.is_empty() { return base }
     let dark = s.book.dark
     match p {
-        "slate" => bloodlineui.Theme { accent: if dark { 0x94a3b8 } else { 0x475569 }, ..base }
-        "forest" => bloodlineui.Theme { accent: if dark { 0x4ade80 } else { 0x15803d }, ..base }
-        "amber" => bloodlineui.Theme { accent: if dark { 0xfbbf24 } else { 0xb45309 }, ..base }
-        "violet" => bloodlineui.Theme { accent: if dark { 0xa78bfa } else { 0x6d28d9 }, ..base }
-        "ocean" => bloodlineui.Theme { accent: if dark { 0x38bdf8 } else { 0x0369a1 }, ..base }
+        "ocean" => bloodlineui.Theme {
+            accent: if dark { 0x38bdf8 } else { 0x0284c7 }
+            accent_soft: if dark { 0x132b3a } else { 0xe0f2fe }
+            ..base
+        }
+        "slate" => bloodlineui.Theme {
+            accent: if dark { 0xa1a1aa } else { 0x3f3f46 }
+            accent_soft: if dark { 0x27272a } else { 0xe4e4e7 }
+            ..base
+        }
+        "forest" => bloodlineui.Theme {
+            accent: if dark { 0x4ade80 } else { 0x15803d }
+            accent_soft: if dark { 0x142e1f } else { 0xdcfce7 }
+            ..base
+        }
+        "amber" => bloodlineui.Theme {
+            page: if dark { 0x1c1917 } else { 0xf9f6f0 }
+            panel: if dark { 0x141210 } else { 0xfffdf9 }
+            accent: if dark { 0xfbbf24 } else { 0xb45309 }
+            accent_soft: if dark { 0x332712 } else { 0xfef3c7 }
+            ..base
+        }
+        "violet" => bloodlineui.Theme {
+            accent: if dark { 0xa78bfa } else { 0x6d28d9 }
+            accent_soft: if dark { 0x251d3d } else { 0xede9fe }
+            ..base
+        }
         _ => {
             for cp in s.theme_studio.custom_palettes {
                 if cp.name == p {

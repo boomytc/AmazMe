@@ -92,15 +92,21 @@ priv fn choose_tool_page(mut s: State, key: str, index: u64) {
 // A direct child of a virtual list is an AXRow. The interactive content
 // lives one level inside so it has its own keyboard and AXPress target.
 priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, open: bool, offset: f32) {
-    v.row(key, ui.Box { h: .Fixed { pt: row.height } }) { mut v =>
-        let style = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), pressed_bg: .Some(bloodlineui.color(t.raised)),
-            radius: 6.0, focus_for: v.scope_id().child("toggle") })
-        v.row("toggle", ui.Box { align: .Center, h: .Fill, gap: 6.0, pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style }) { mut v =>
-            icons.icon(mut v, "tool", row.glyph, 17.0, t.muted)
-            let label = nav_label(mut v, row.label, content_width(v.width()) - 2.0 * MESSAGE_INSET - 48.0, ui.Font { size_pt: 14.0 })
-            line(mut v, "title", label, t.muted, 14.0, false)
+    let has_receipt = !row.peer.is_empty()
+    v.row(key, ui.Box { h: .Fixed { pt: row.height }, pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
+        let style = v.style(ui.Style {
+            bg: .Some(bloodlineui.color(t.page))
+            hover_bg: .Some(bloodlineui.color(t.raised)), pressed_bg: .Some(bloodlineui.color(t.border))
+            border_w: 1.0, border: .Some(bloodlineui.color(if open { t.accent } else { t.border }))
+            radius: 8.0, focus_for: v.scope_id().child("toggle")
+        })
+        v.row("toggle", ui.Box { align: .Center, h: .Fill, gap: 7.0, pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style }) { mut v =>
+            icons.icon(mut v, "tool", row.glyph, 15.0, if has_receipt { t.accent } else { t.muted })
+            let label = nav_label(mut v, row.label, content_width(v.width()) - 2.0 * MESSAGE_INSET - 62.0, ui.Font { size_pt: 13.0 })
+            line(mut v, "title", label, t.text, 13.0, false)
             v.decorative()
-            icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, 15.0, t.muted)
+            if has_receipt { dot(mut v, t.success) }
+            icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, 14.0, t.muted)
         }
         let result = if row.peer.is_empty() { row.key.clone() } else { row.peer.clone() }
         v.on_click(chat(.Expand { id: row.key.clone(), part: move result, y: offset }))

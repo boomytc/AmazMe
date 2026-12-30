@@ -64,15 +64,24 @@ priv fn inline_activity(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: 
 }
 
 priv fn attention_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
-    v.row("status", ui.Box { h: .Fixed { pt: STATUS_HEIGHT }, gap: 8.0, align: .Center }) { mut v =>
+    let urgent = c.phase == "approval" || c.phase == "unknown" || c.phase == "question"
+    let has_goal = !urgent && !c.goal.is_empty() && !c.verified && !(c.phase == "queued" && !c.detail.is_empty())
+    v.row("status", ui.Box {
+        h: .Fixed { pt: STATUS_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+        style: v.style(ui.Style {
+            radius: 8.0, bg: .Some(bloodlineui.color(t.page))
+            border_w: 1.0, border: .Some(bloodlineui.color(if urgent { t.warning } else { t.border }))
+        })
+    }) { mut v =>
         phase_label(s, mut v, t, c)
+        if has_goal { icons.icon(mut v, "goal-icon", .Target, 14.0, t.accent) }
         let status = if (c.phase == "approval" || c.phase == "unknown") && c.pending is .Some(p) {
             let (_, item) = tool_heading(p)
             item
         } else if c.phase == "queued" && !c.detail.is_empty() { c.detail.clone() }
         else if !c.goal.is_empty() && !c.verified { c.goal.clone() }
         else { "" }
-        line(mut v, "summary", status, t.muted, 13.0, false)
+        line(mut v, "summary", status, if urgent { t.text } else { t.muted }, 12.5, urgent)
         if c.phase == "idle" && !c.goal.is_empty() { hint_for(mut v, "目标已保存，发送消息后开始执行", t) }
         else if !status.is_empty() { hint_for(mut v, status, t, "summary") }
         run_controls(s, mut v, t, c)

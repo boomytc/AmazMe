@@ -3,6 +3,7 @@ namespace desktop
 priv enum ControlAction {
     // M8–M14 Settings Tabs, Media Attachments & Input Prediction
     SelectSettingsTab { tab: str }
+    OpenModelSettings
     PickImage
     RemoveMedia { hash: str }
     OpenLightbox { index: u64 }
@@ -20,6 +21,9 @@ priv enum ControlAction {
     VoiceDiscard
     // M8 Model · Thinking Popover & Context/Quota Monitor
     ToggleModelPicker
+    SearchModels { query: str }
+    SetModelTab { tab: str }
+    ToggleModelEditFavorites
     SelectModel { provider: str, model_id: str }
     SelectThinking { level: str }
     ToggleFastMode
@@ -27,6 +31,8 @@ priv enum ControlAction {
     ToggleFavorite { provider: str, model_id: str }
     FilterProvider { provider: str }
     ToggleContextMonitor
+    SelectContextScope { scope: str }
+    ToggleCompactComposer
     RefreshContext
     CompactContext
     // M9 Quick Reply Dock & Policy / Autonomy Switcher
@@ -34,6 +40,7 @@ priv enum ControlAction {
     DockSelectOption { index: u64 }
     DockOpenForm
     DockClose
+    TogglePolicyPopover
     SetPolicyMode { mode: str }
     RevokePolicy
     RefreshPolicy
@@ -76,6 +83,8 @@ priv enum ControlAction {
 
 priv struct ControlState {
     settings_tab: str = "general"
+    policy_open: bool = false
+    synced_session: str = ""
     policy_grant: policy.PolicyGrant = policy.PolicyGrant { mode: "ask_each" }
     policy_audits: Vec<policy.AuditRecord> = []
     schedules: Vec<agent.ScheduleJob> = []
@@ -84,6 +93,57 @@ priv struct ControlState {
     pending_rpc: Vec<agent.Request> = []
     rpc_seq: u64 = 0
     status_line: str = ""
+}
+
+priv fn policy_mode_label(mode: str) -> str {
+    match mode {
+        "readonly" => "只读保护"
+        "ask_each" => "逐次确认"
+        "workspace_auto" => "工作区自动"
+        "isolated_auto" => "隔离自动"
+        _ => mode.clone()
+    }
+}
+
+priv fn policy_mode_short(mode: str) -> str {
+    match mode {
+        "readonly" => "只读"
+        "ask_each" => "确认"
+        "workspace_auto" => "自动"
+        "isolated_auto" => "隔离"
+        _ => "确认"
+    }
+}
+
+priv fn policy_mode_desc(mode: str) -> str {
+    match mode {
+        "readonly" => "仅允许读取与检索，拦截一切文件修改与命令执行"
+        "ask_each" => "每次写入或执行命令前弹窗核对参数与差异（推荐）"
+        "workspace_auto" => "允许在当前项目目录内自动编辑与运行命令"
+        "isolated_auto" => "仅在独立 Git 工作树中自动改动，合并前需人工核准"
+        _ => ""
+    }
+}
+
+priv fn recompute_context_window(mut s: State) {
+    let win = active_model_spec(s.model_picker).context_window
+    let ctx_win = if win > 0 { win } else if s.context_monitor.metrics.context_window > 0 { s.context_monitor.metrics.context_window } else { 128_000u64 }
+    s.context_monitor.metrics.context_window = ctx_win
+    let fill = if ctx_win > 0 { std.num.min(s.context_monitor.metrics.context_tokens.saturating_mul(10_000) / ctx_win, 10_000) } else { 0 }
+    s.context_monitor.metrics.fill_bps = fill
+    s.context_monitor.metrics.warning = fill >= 8_000
+}
+
+priv fn close_composer_popovers(mut s: State) {
+    s.model_picker.open = false
+    s.model_picker.edit_favorites = false
+    s.context_monitor.open = false
+    s.context_monitor.quota.visible = false
+    s.controls.policy_open = false
+    s.reply_dock.open = false
+    s.rewind.open = false
+    s.bg_terminals.open = false
+    s.swarm_panel.expanded = false
 }
 
 priv fn control(move action: ControlAction) -> Msg {
@@ -152,6 +212,8 @@ priv struct BgReadPayload {
 }
 
 priv fn reset_controls_for_session(mut s: State) {
+    s.controls.policy_open = false
+    s.controls.synced_session = ""
     s.controls.policy_grant = policy.PolicyGrant { mode: "ask_each" }
     s.controls.policy_audits.clear()
     s.controls.schedules.clear()
@@ -160,6 +222,9 @@ priv fn reset_controls_for_session(mut s: State) {
     s.controls.pending_rpc.clear()
     s.controls.status_line = ""
     s.model_picker.switching_lock = false
+    s.context_monitor.metrics = providers.ContextMetrics {
+        context_window: active_model_spec(s.model_picker).context_window
+    }
     s.rewind.checkpoints.clear()
     s.rewind.session_refs.clear()
     s.rewind.selected_turn = 0
@@ -229,7 +294,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             if decode_opt<policy.PolicyGrant>(reply.content) is .Some(g) {
                 s.controls.policy_grant = move g
                 if req.op == "set_policy" {
-                    s.controls.status_line = "权限模式已切换为 ${s.controls.policy_grant.mode}"
+                    s.controls.status_line = "权限模式已切换为「${policy_mode_label(s.controls.policy_grant.mode)}」"
                     if !s.book.session.is_empty() {
                         enqueue_control_rpc(mut s, agent.Request { op: "policy_audit", session: s.book.session.clone() })
                     }
@@ -357,6 +422,14 @@ priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
     sync_reply_dock(mut s.reply_dock, c.id, items.view_of())
     s.context_monitor.metrics.session_input = c.input
     s.context_monitor.metrics.session_output = c.output
+    // Keep live context fill ring synchronized even before opening the detail popover.
+    if s.context_monitor.metrics.context_tokens == 0 && c.used > 0 {
+        s.context_monitor.metrics.context_tokens = c.used
+    }
+    recompute_context_window(mut s)
+    if !c.id.is_empty() && s.controls.synced_session != c.id {
+        s.controls.synced_session = c.id.clone()
+    }
 }
 
 priv fn queue_set_model_rpc(mut s: State) {
@@ -384,6 +457,12 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .SelectSettingsTab { tab } => {
             s.controls.settings_tab = tab.clone()
             if tab == "remote" { s.gateway.open = true }
+        }
+        .OpenModelSettings => {
+            s.controls.settings_tab = "models"
+            s.conversation.panel = "settings"
+            s.nav = false
+            enter_settings(mut s)
         }
         .PickImage => {
             if begin_file_pick(mut s.file_picker, "single_file") {
@@ -448,16 +527,28 @@ priv fn control_action(mut s: State, action: ControlAction) {
             s.voice.status_hint = ""
         }
         .ToggleModelPicker => {
-            s.model_picker.open = !s.model_picker.open
-            if s.model_picker.open {
-                s.context_monitor.open = false
-                s.context_monitor.quota.visible = false
-                s.rewind.open = false
+            let opening = !s.model_picker.open
+            close_composer_popovers(mut s)
+            s.model_picker.open = opening
+            if opening {
                 enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
             }
         }
+        .SearchModels { query } => {
+            s.model_picker.query = query.clone()
+            if query.is_empty() { s.model_picker.provider_filter = "" }
+        }
+        .SetModelTab { tab } => {
+            s.model_picker.view_tab = tab.clone()
+            s.model_picker.edit_favorites = false
+            s.model_picker.query = ""
+        }
+        .ToggleModelEditFavorites => {
+            s.model_picker.edit_favorites = !s.model_picker.edit_favorites
+        }
         .SelectModel { provider, model_id } => {
             if pick_model(mut s.model_picker, provider, model_id) {
+                recompute_context_window(mut s)
                 queue_set_model_rpc(mut s)
             }
         }
@@ -485,16 +576,25 @@ priv fn control_action(mut s: State, action: ControlAction) {
             })
         }
         .FilterProvider { provider } => {
-            s.model_picker.provider_filter = if s.model_picker.provider_filter == provider { "" } else { provider.clone() }
+            s.model_picker.provider_filter = if provider.is_empty() || s.model_picker.provider_filter == provider { "" } else { provider.clone() }
         }
         .ToggleContextMonitor => {
-            toggle_context_monitor(mut s.context_monitor)
-            if s.context_monitor.open {
-                s.model_picker.open = false
+            let opening = !s.context_monitor.open
+            close_composer_popovers(mut s)
+            if opening {
+                toggle_context_monitor(mut s.context_monitor)
+                recompute_context_window(mut s)
                 if !s.book.session.is_empty() {
                     enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
                 }
             }
+        }
+        .SelectContextScope { scope } => {
+            s.context_monitor.scope = scope.clone()
+        }
+        .ToggleCompactComposer => {
+            s.context_monitor.compact_composer = !s.context_monitor.compact_composer
+            s.controls.status_line = if s.context_monitor.compact_composer { "已启用精简输入栏" } else { "已恢复完整输入栏" }
         }
         .RefreshContext => {
             if !s.book.session.is_empty() {
@@ -507,7 +607,9 @@ priv fn control_action(mut s: State, action: ControlAction) {
             set_intent(mut s, "compact", 0)
         }
         .ToggleReplyDock => {
-            s.reply_dock.open = !s.reply_dock.open
+            let opening = !s.reply_dock.open
+            close_composer_popovers(mut s)
+            s.reply_dock.open = opening
         }
         .DockSelectOption { index } => {
             let outcome = activate_dock_item(mut s.reply_dock, index)
@@ -550,6 +652,15 @@ priv fn control_action(mut s: State, action: ControlAction) {
             collapse_reply_dock(mut s.reply_dock)
         }
         .DockClose => collapse_reply_dock(mut s.reply_dock)
+        .TogglePolicyPopover => {
+            let opening = !s.controls.policy_open
+            close_composer_popovers(mut s)
+            s.controls.policy_open = opening
+            if opening && !s.book.session.is_empty() {
+                enqueue_control_rpc(mut s, agent.Request { op: "policy", session: s.book.session.clone() })
+                enqueue_control_rpc(mut s, agent.Request { op: "policy_audit", session: s.book.session.clone() })
+            }
+        }
         .SetPolicyMode { mode } => {
             if policy.mode_rank(mode).is_none() { return }
             let roots = Vec.new<str>()
@@ -586,8 +697,18 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .RewindEscape => {
             if composing(s.note) { return }
             if cancel_voice_on_escape(mut s.voice) { return }
-            if s.model_picker.open { s.model_picker.open = false; return }
+            if s.model_picker.open {
+                if s.model_picker.edit_favorites { s.model_picker.edit_favorites = false; return }
+                if !s.model_picker.query.is_empty() { s.model_picker.query = ""; return }
+                s.model_picker.open = false
+                return
+            }
             if s.context_monitor.open { toggle_context_monitor(mut s.context_monitor); return }
+            if s.controls.policy_open { s.controls.policy_open = false; return }
+            if s.reply_dock.open { collapse_reply_dock(mut s.reply_dock); return }
+            if s.rewind.open { s.rewind.open = false; return }
+            if s.bg_terminals.open { s.bg_terminals.open = false; return }
+            if s.swarm_panel.expanded { s.swarm_panel.expanded = false; return }
             let now_ms = std.perf.now_ns() / 1_000_000
             if tap_rewind_escape(mut s.rewind, now_ms) && !s.book.session.is_empty() {
                 enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
@@ -817,18 +938,30 @@ priv fn gateway_op_received(mut s: State, op: GatewayOp, ok: bool, pid: u32, por
 
 priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let g = s.controls.policy_grant
+    let rev = if g.revoked { " · 已撤销" } else { "" }
     v.col("policy-panel", ui.Box {
-        gap: 6.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+        gap: 8.0, pad: ui.Insets.all(14.0)
+        style: v.style(ui.Style {
+            radius: 12.0, bg: .Some(bloodlineui.color(t.page))
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        })
     }) { mut v =>
-        let rev = if g.revoked { " · 已撤销" } else { "" }
-        line(mut v, "title", "自治权限策略 · 当前: ${g.mode}$rev", t.text, 14.0, true)
+        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            icons.icon(mut v, "shield", .Shield, 16.0, if g.revoked { t.warning } else { t.accent })
+            line(mut v, "title", "自治权限策略 · ${policy_mode_label(g.mode)}$rev", t.text, 14.0, true)
+            if s.controls.policy_open && !in_settings(s) {
+                icon_button(mut v, "close", .Close, "关闭", t,
+                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.TogglePolicyPopover))
+            }
+        }
+        line(mut v, "desc", policy_mode_desc(g.mode), t.muted, 12.0, false)
         v.row("modes", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             for m in ["readonly", "ask_each", "workspace_auto", "isolated_auto"] {
-                bloodlineui.action(mut v, "mode:$m", m, t,
+                bloodlineui.action(mut v, "mode:$m", policy_mode_label(m), t,
                     bloodlineui.Action { height: 28.0, selected: g.mode == m && !g.revoked },
                     control(.SetPolicyMode { mode: m.clone() }))
             }
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
             bloodlineui.action(mut v, "revoke", "即时撤销", t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.RevokePolicy))
             bloodlineui.action(mut v, "refresh", "刷新审计", t,
@@ -837,21 +970,29 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         let shown = std.num.min(s.controls.policy_audits.len(), 5)
         for i in 0..shown {
             let a = s.controls.policy_audits[i]
-            line(mut v, "audit:$i", "[${a.decision}] ${a.action} · ${a.reason}",
-                if a.decision == "deny" { t.warning } else { t.muted }, 11.0, false)
+            let dec = if a.decision == "deny" { "拦截" } else { "放行" }
+            line(mut v, "audit:$i", "[$dec] ${a.action} · ${a.reason}",
+                if a.decision == "deny" { t.warning } else { t.muted }, 11.5, false)
         }
     }
 }
 
 priv fn scheduler_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.col("scheduler-panel", ui.Box {
-        gap: 6.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)) })
+        gap: 8.0, pad: ui.Insets.all(14.0)
+        style: v.style(ui.Style {
+            radius: 12.0, bg: .Some(bloodlineui.color(t.page))
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        })
     }) { mut v =>
-        line(mut v, "title", "定时调度与自动化护盾 (${s.controls.schedules.len()} 项任务)", t.text, 14.0, true)
+        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            icons.icon(mut v, "clock", .Clock, 16.0, t.accent)
+            line(mut v, "title", "定时调度与自动化护盾 (${s.controls.schedules.len()} 项任务)", t.text, 14.0, true)
+        }
         v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             bloodlineui.action(mut v, "add", "新增整点巡检", t, bloodlineui.Action { height: 28.0 }, control(.AddDefaultSchedule))
             bloodlineui.action(mut v, "refresh", "刷新调度", t, bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.RefreshSchedules))
+            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
             bloodlineui.action(mut v, "shield-each", "逐步确认", t,
                 bloodlineui.Action { height: 28.0, selected: s.controls.automation.shield != "task_auth" },
                 control(.SetAutomationShield { shield: "confirm_each" }))
@@ -871,13 +1012,23 @@ priv fn scheduler_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
 
 priv fn workbench_popovers(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if !s.controls.status_line.is_empty() {
-        line(mut v, "control-status", s.controls.status_line, t.accent, 12.0, false)
+        v.row("control-status-bar", ui.Box {
+            h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+            style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.accent_soft)) })
+        }) { mut v =>
+            dot(mut v, t.accent)
+            line(mut v, "control-status", s.controls.status_line, t.accent, 12.0, false)
+        }
     }
     media_preview_strip(s.media_preview, mut v, t)
     voice_bar_view(s.voice, mut v, t)
     prediction_bar_view(s, mut v, t)
-    if s.model_picker.open { model_picker_view(s.model_picker, mut v, t) }
+    let scope_label = if s.book.session.is_empty() { "新建会话" }
+        else if s.conversation.view is .Some(c) && !c.parent.is_empty() { "子任务会话" }
+        else { "主对话" }
+    if s.model_picker.open { model_picker_view(s.model_picker, mut v, t, scope_label) }
     if s.context_monitor.open { context_monitor_view(s.context_monitor, mut v, t) }
+    if s.controls.policy_open { policy_panel_view(s, mut v, t) }
     if s.reply_dock.open && !s.reply_dock.items.is_empty() { reply_dock_view(s.reply_dock, mut v, t) }
     if s.rewind.open { rewind_panel_view(s.rewind, mut v, t) }
     if s.bg_terminals.open { bg_terminal_view(s.bg_terminals, mut v, t) }

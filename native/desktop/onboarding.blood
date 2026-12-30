@@ -5,34 +5,126 @@ priv fn project_picker(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) }, Msg.Pick, "⌘O")
 }
 
+priv fn starter_card(mut v: ui.View<Msg>, key: str, glyph: icons.Symbol, title: str, subtitle: str,
+    t: bloodlineui.Theme, radius: f32, disabled: bool, msg: Msg)
+{
+    let st = v.style(ui.Style {
+        radius
+        bg: .Some(bloodlineui.color(t.page))
+        hover_bg: .Some(bloodlineui.color(if disabled { t.page } else { t.raised }))
+        pressed_bg: .Some(bloodlineui.color(t.border))
+        border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        focus_for: v.scope_id().child(key)
+    })
+    v.col(key, ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets.xy(14.0, 12.0), style: st }) { mut v =>
+        v.row("head", ui.Box { gap: 7.0, align: .Center }) { mut v =>
+            icons.icon(mut v, "icon", glyph, 16.0, if disabled { t.muted } else { t.accent })
+            line(mut v, "title", title, if disabled { t.muted } else { t.text }, 13.5, true)
+        }
+        v.text_box("desc", subtitle, .Fill, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 12.0 }, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+        }))
+        v.decorative()
+    }
+    if !disabled { v.on_click(msg.clone()) }
+    v.describe_label(title)
+    v.describe(if disabled { ui.DISABLED } else { 0u8 }, subtitle)
+}
+
 priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let selected = !s.book.folder.is_empty()
     let loading = !s.book.session.is_empty()
     let setup = s.conversation.config_known && !s.conversation.configured
+    let rad = card_radius(s)
+    let narrow = content_width(v.width()) < 600.0
     let title = if loading { "正在恢复对话" } else if !selected { "从一个项目开始" }
-        else if setup { "尚未配置模型" } else { "今天想做什么？" }
-    v.col("welcome", ui.Box { h: .Fill, gap: bloodlineui.SPACE_LG, align: .Center, justify: .Center }) { mut v =>
-        if !loading { icons.icon(mut v, "project", if selected { .FolderOpen } else { .FolderCode }, 48.0, t.accent) }
-        bloodlineui.text(mut v, "title", title, t, bloodlineui.Text { size: bloodlineui.TITLE_SIZE, strong: true })
-        v.describe_heading()
+        else if setup { "配置模型后开始编程" } else { "今天想做什么？" }
+    let subtitle = if loading { "正在同步会话记录与项目状态…" }
+        else if !selected { "选择本机代码目录，开启原生对话、代码审查、可验证目标与多智能体协作" }
+        else if setup { "尚未检测到可用模型密钥。你仍可先浏览项目文件与 Git 变更，或立即前往钥匙串配置" }
+        else { "直接输入任务、用 @ 引用项目文件，或从下方快捷入口开始" }
+    let card_w = std.f32.min(640.0, std.f32.max(260.0, content_width(v.width()) - 24.0))
+    v.col("welcome", ui.Box { h: .Fill, gap: 14.0, align: .Center, justify: .Center }) { mut v =>
         if !loading {
-            v.row("actions", ui.Box { align: .Center, justify: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
-                if !selected {
-                    bloodlineui.action(mut v, "choose", "选择项目…", t, bloodlineui.Action { kind: .Primary }, Msg.Pick)
+            v.row("emblem", ui.Box {
+                w: .Fixed { pt: 56.0 }, h: .Fixed { pt: 56.0 }, align: .Center, justify: .Center
+                style: v.style(ui.Style {
+                    radius: 16.0
+                    bg: .Some(bloodlineui.color(if setup && selected { t.raised } else { t.accent_soft }))
+                    border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+                })
+            }) { mut v =>
+                icons.icon(mut v, "project",
+                    if setup && selected { .Key } else if selected { .FolderOpen } else { .FolderCode },
+                    28.0, if setup && selected { t.warning } else { t.accent })
+            }
+        }
+        v.col("intro", ui.Box { w: .Fixed { pt: card_w }, gap: 6.0, align: .Center }) { mut v =>
+            if selected && !loading {
+                v.row("workspace-pill", ui.Box {
+                    w: .Hug, h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                    style: v.style(ui.Style {
+                        radius: 12.0, bg: .Some(bloodlineui.color(t.page))
+                        border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+                    })
+                }) { mut v =>
+                    dot(mut v, if setup { t.warning } else { t.success })
+                    bloodlineui.text(mut v, "proj", visible_name(project(s.book.folder)), t,
+                        bloodlineui.Text { size: 12.0, strong: true })
+                    bloodlineui.text(mut v, "model-tag", model_pill_label(s.model_picker), t,
+                        bloodlineui.Text { size: 12.0, muted: true })
+                }
+            }
+            bloodlineui.text(mut v, "title", title, t, bloodlineui.Text { size: 22.0, strong: true })
+            v.describe_heading()
+            v.text_box("subtitle", subtitle, .Fill, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 13.0 }, color: .Some(bloodlineui.color(t.muted))
+                text_align: .Some(.Center), text_trim: .Cap
+            }))
+        }
+        if !loading {
+            if !selected {
+                v.row("actions", ui.Box { align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+                    bloodlineui.action(mut v, "choose", "选择项目目录…", t, bloodlineui.Action { kind: .Primary }, Msg.Pick)
                     hint_for(mut v, "打开项目  ⌘O", t)
                     if setup {
-                        bloodlineui.action(mut v, "settings", "模型设置", t, bloodlineui.Action {}, chat(.Panel { name: "settings" }))
+                        bloodlineui.action(mut v, "settings", "配置模型密钥", t, bloodlineui.Action {}, control(.OpenModelSettings))
+                    } else {
+                        bloodlineui.action(mut v, "settings", "偏好设置", t, bloodlineui.Action {}, chat(.Panel { name: "settings" }))
                     }
-                } else if setup {
-                    bloodlineui.action(mut v, "browse", "浏览文件", t, bloodlineui.Action {}, browse(.Open {}))
-                    bloodlineui.action(mut v, "settings", "配置模型", t, bloodlineui.Action { kind: .Primary }, chat(.Panel { name: "settings" }))
-                } else {
-                    bloodlineui.action(mut v, "draft", "分析项目", t,
-                        bloodlineui.Action { disabled: blocked(s) || s.note.doc.len() > 0 || composing(s.note) },
-                        navigation(.Starter { text: "请梳理这个项目的目录结构、主要入口和测试方式，并标出相关文件。先只读分析。" }))
-                    hint_for(mut v, "将项目分析任务填入草稿", t)
-                    bloodlineui.action(mut v, "changes", "查看变更", t,
-                        bloodlineui.Action { disabled: blocked(s) }, browse(.Open { tab: "git_status" }))
+                }
+                v.row("tips", ui.Box { gap: 12.0, align: .Center, justify: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                    bloodlineui.text(mut v, "k1", "⌘O 打开项目", t, bloodlineui.Text { size: 12.0, muted: true })
+                    bloodlineui.text(mut v, "k2", "⌘F 搜索会话", t, bloodlineui.Text { size: 12.0, muted: true })
+                    bloodlineui.text(mut v, "k3", "⌘, 设置与钥匙串", t, bloodlineui.Text { size: 12.0, muted: true })
+                }
+            } else if setup {
+                v.row("actions", ui.Box { align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+                    bloodlineui.action(mut v, "browse", "浏览项目文件", t, bloodlineui.Action {}, browse(.Open {}))
+                    bloodlineui.action(mut v, "settings", "前往配置模型密钥", t, bloodlineui.Action { kind: .Primary }, control(.OpenModelSettings))
+                }
+            } else {
+                let cant_draft = blocked(s) || s.note.doc.len() > 0 || composing(s.note)
+                v.col("actions", ui.Box { w: .Fixed { pt: card_w }, gap: 8.0 }) { mut v =>
+                    if narrow {
+                        starter_card(mut v, "draft", .FolderCode, "梳理项目架构", "只读扫描目录结构、核心入口与测试方式",
+                            t, rad, cant_draft, navigation(.Starter { text: "请梳理这个项目的目录结构、主要入口和测试方式，并标出相关文件。先只读分析。" }))
+                        starter_card(mut v, "changes", .Diff, "审阅 Git 变更", "查看工作区状态、未提交差异与文件历史",
+                            t, rad, blocked(s), browse(.Open { tab: "git_status" }))
+                    } else {
+                        v.row("row-1", ui.Box { gap: 8.0 }) { mut v =>
+                            starter_card(mut v, "draft", .FolderCode, "梳理项目架构", "只读分析目录结构、入口与验证方式",
+                                t, rad, cant_draft, navigation(.Starter { text: "请梳理这个项目的目录结构、主要入口和测试方式，并标出相关文件。先只读分析。" }))
+                            starter_card(mut v, "changes", .Diff, "审阅 Git 变更", "打开工作区差异视图核对本地改动",
+                                t, rad, blocked(s), browse(.Open { tab: "git_status" }))
+                        }
+                        v.row("row-2", ui.Box { gap: 8.0 }) { mut v =>
+                            starter_card(mut v, "debug", .Search, "定位并修复问题", "追踪报错根因并提出最小可验证修复",
+                                t, rad, cant_draft, navigation(.Starter { text: "请帮我排查当前项目中的问题：先复现并定位根因，再给出最小修复与验证方案。" }))
+                            starter_card(mut v, "plan-card", .Graph, "规划多步任务", "编排依赖子任务或启动 Swarm 协作",
+                                t, rad, blocked(s), chat(.Intent { name: "plan" }))
+                        }
+                    }
                 }
             }
         }

@@ -2,6 +2,7 @@ namespace desktop
 
 priv enum Destination {
     Project { folder: str }
+    NewInProject { folder: str }
     Fold { folder: str }
     FoldArchived { folder: str }
     Pending { session: str, folder: str, run: str, phase: str }
@@ -198,6 +199,12 @@ priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {
             }
             navigate(mut s, id, folder)
         }
+        .NewInProject { folder } => {
+            expand_group(mut s, folder)
+            navigate(mut s, "", folder)
+            s.nav = false
+            s.focus_on_open = true
+        }
         .Starter { text } => {
             if !s.book.session.is_empty() || s.book.folder.is_empty() || s.note.doc.len() != 0 { return }
             add_text(mut s, text)
@@ -290,8 +297,8 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
     let expanded = !folded(s, folder)
     let name = visible_name(project_title_for(s, folder))
     let font = ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_SEMIBOLD }
-    let room = nav_space(v.width()) - NAV_CONTROL - 2.0 * bloodlineui.SPACE_SM - 16.0 - 6.0
-    let group = nav_label(mut v, name, room - 2.0, font)
+    let room = nav_space(v.width()) - 2.0 * NAV_CONTROL - 2.0 * bloodlineui.SPACE_SM - 16.0 - 6.0
+    let group = nav_label(mut v, name, std.f32.max(36.0, room - 2.0), font)
     let waiting = for c in s.conversation.sessions {
         if !shown_pinned(s, c.id) && c.folder == folder && needs_attention(c) { break true }
     } else { false }
@@ -317,6 +324,9 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
                 (if blocked(s) { ui.DISABLED } else { 0u8 }), visible_name(folder))
             let hint = if waiting { "待处理  ·  ${visible_name(folder)}" } else { visible_name(folder) }
             hint_for(mut v, hint, t, "open")
+            icon_button(mut v, "new-in-project", .PlusSmall, "在 $name 中新建对话", t,
+                bloodlineui.Action { height: NAV_CONTROL, kind: .Ghost, disabled: blocked(s) },
+                navigation(.NewInProject { folder: folder.clone() }))
             let toggle = navigation(.Fold { folder: folder.clone() })
             let label = if expanded { "折叠 $name" } else { "展开 $name" }
             icon_button(mut v, "toggle", if expanded { .ChevronDown } else { .ChevronRight }, label, t,

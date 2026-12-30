@@ -369,3 +369,73 @@ test "ToggleZdr persists zdr_default in ModelPrefs and emits expected thinking a
     control_rpc_received(mut s2, agent.Request { op: "prefs" }, agent.Reply { status: "ok", content: saved })
     assert s2.model_picker.zdr_required && s2.model_picker.prefs.zdr_default
 }
+
+test "model picker, context overview, policy pill and sidebar per-project quick new keep live state linked" {
+    assert format_usd_micros(0) == "—"
+    assert format_usd_micros(1200) == "<$0.01"
+    assert format_usd_micros(125_000) == "$0.13"
+
+    let s = seeded_chat(agent.Session {
+        id: "ux-1", folder: "/demo/AmazMe", title: "界面联动验收", phase: "done", seq: 4
+        input: 64_000, output: 12_000, used: 76_000
+    })
+    // Live context fill synchronizes immediately on session install without opening popover.
+    sync_controls_with_session(mut s, s.conversation.view ?? agent.Session {})
+    assert s.context_monitor.metrics.context_tokens == 76_000
+    assert s.context_monitor.metrics.fill_bps > 5000
+
+    let scene = ui.Scene.open<Msg>(2048, 1200.0, 780.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+
+    let body = ui.key("root").child("body")
+    let cmds = body.child("composer").child("commands")
+
+    // 1. Composer Policy Shield pill opens inline policy switcher mutually exclusively.
+    click(mut scene, mut s, cmds.child("policy-pill"))
+    assert s.controls.policy_open && !s.model_picker.open && !s.context_monitor.open
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("policy-panel").child("modes").child("mode:workspace_auto"))
+    assert s.controls.policy_grant.mode == "workspace_auto"
+
+    // 2. Opening Model Picker closes Policy popover; layered Esc exits edit -> query -> close.
+    click(mut scene, mut s, cmds.child("model"))
+    assert s.model_picker.open && !s.controls.policy_open
+    act(mut s, control(.ToggleModelEditFavorites))
+    act(mut s, control(.SearchModels { query: "claude" }))
+    assert s.model_picker.edit_favorites && s.model_picker.query == "claude"
+    act(mut s, control(.RewindEscape))
+    assert !s.model_picker.edit_favorites && s.model_picker.open
+    act(mut s, control(.RewindEscape))
+    assert s.model_picker.query.is_empty() && s.model_picker.open
+    // Switching to a 1M-window model immediately recalculates context fill percentage!
+    let before_bps = s.context_monitor.metrics.fill_bps
+    act(mut s, control(.SelectModel { provider: "gemini", model_id: "gemini-2.5-pro" }))
+    assert s.context_monitor.metrics.context_window == 1_048_576
+    assert s.context_monitor.metrics.fill_bps < before_bps
+    act(mut s, control(.RewindEscape))
+    assert !s.model_picker.open
+
+    // 3. Context Overview popover switches 3 scopes and toggles compact composer mode.
+    click(mut scene, mut s, cmds.child("ctx-ring"))
+    assert s.context_monitor.open && !s.model_picker.open
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, body.child("context-monitor").child("scopes").child("sc:turn"))
+    assert s.context_monitor.scope == "turn"
+    click(mut scene, mut s, body.child("context-monitor").child("ring-bar").child("compact-toggle"))
+    assert s.context_monitor.compact_composer
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(cmds.child("attach-image")).is_none()
+
+    // 4. Sidebar per-project '+' starts a fresh empty session in that workspace; OpenModelSettings jumps to models tab.
+    s.conversation.sessions = [agent.Session { id: "ux-1", folder: "/demo/AmazMe", title: "界面联动验收", phase: "done", seq: 4 }]
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let grp = ui.key("root").child("nav").child("chats-0-false").child("project:/demo/AmazMe").child("header")
+    click(mut scene, mut s, grp.child("new-in-project"))
+    assert s.book.session.is_empty() && s.book.folder == "/demo/AmazMe"
+    act(mut s, control(.OpenModelSettings))
+    assert in_settings(s) && s.controls.settings_tab == "models"
+}

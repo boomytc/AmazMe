@@ -111,7 +111,11 @@ priv fn request_row(mut v: ui.View<Msg>, key: str, row: Segment, bubble: Bubble,
                 }
             }
         }
-        let style = v.style(ui.Style { radius: 16.0, bg: .Some(bloodlineui.color(if t.dark { t.page } else { t.raised })) })
+        let style = v.style(ui.Style {
+            radius: 16.0
+            bg: .Some(bloodlineui.color(if t.dark { t.page } else { t.raised }))
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        })
         v.col("bubble", ui.Box { h: .Fill, w: .Fixed { pt: std.f32.min(limit, w) }, pad: ui.Insets.xy(14.0, REQUEST_PAD), style }) { mut v =>
             if first != 0 { v.spacer("above", .Fill, .Fixed { pt: first.to_f32() * REQUEST_ROW }) }
             let ink = v.style(ui.Style { font, text_trim: .Cap, color: .Some(bloodlineui.color(t.text)) })

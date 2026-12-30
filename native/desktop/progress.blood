@@ -144,7 +144,10 @@ priv fn graph_row(n: agent.Node) -> Progress {
 priv fn progress_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Progress, run: str, index: u64) {
     let key = "step:$index"
     let job = !row.task.is_empty()
-    let ink = if row.warning { t.warning } else if row.glyph == .Busy { t.text } else { t.muted }
+    let ink = if row.warning { t.warning }
+        else if row.glyph == .CheckCircle { t.success }
+        else if row.glyph == .Busy { t.accent }
+        else { t.muted }
     let style = v.style(ui.Style { radius: 6.0,
         hover_bg: if job { .Some(bloodlineui.color(t.raised)) } else { .None },
         focus_for: if job { v.scope_id().child(key) } else { ui.Id.none() }
@@ -181,8 +184,9 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
     if c.run != row.key || progress_size(s) == 0 { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
     let elapsed = tracker_elapsed_label(s, c)
     v.col(key, ui.Box { h: .Fixed { pt: row.height },
-        pad: ui.Insets.xy(8.0, STEP_MARGIN), style: v.style(ui.Style {
-            radius: 12.0, border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        pad: ui.Insets.xy(10.0, STEP_MARGIN), style: v.style(ui.Style {
+            radius: 12.0, bg: .Some(bloodlineui.color(t.page))
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
         }) }) { mut v =>
         if agent.has_steps(c) {
             let stamped = false

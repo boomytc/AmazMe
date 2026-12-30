@@ -44,33 +44,98 @@ priv fn restore_native_theme(mut ts: ThemeStudioState) {
     ts.font = "system"
 }
 
+priv fn palette_label(name: str) -> str {
+    match name {
+        "native" => "原生"
+        "ocean" => "海蓝"
+        "slate" => "石墨"
+        "forest" => "翡翠"
+        "amber" => "暖纸"
+        "violet" => "烟紫"
+        _ => name.clone()
+    }
+}
+
+priv fn palette_swatch(name: str, dark: bool) -> u32 {
+    match name {
+        "ocean" => if dark { 0x38bdf8 } else { 0x0284c7 }
+        "slate" => if dark { 0xa1a1aa } else { 0x3f3f46 }
+        "forest" => if dark { 0x4ade80 } else { 0x15803d }
+        "amber" => if dark { 0xfbbf24 } else { 0xb45309 }
+        "violet" => if dark { 0xa78bfa } else { 0x6d28d9 }
+        _ => if dark { 0x60a5fa } else { 0x2563eb }
+    }
+}
+
+priv fn shape_label(shape: str) -> str {
+    match shape {
+        "compact" => "紧凑"
+        "relaxed" => "柔和"
+        _ => "标准"
+    }
+}
+
+priv fn font_label(font: str) -> str {
+    match font {
+        "mono" => "等宽代码"
+        "humanist" => "人文阅读"
+        _ => "系统默认"
+    }
+}
+
 priv fn theme_studio_view(ts: ThemeStudioState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if !ts.open { return }
     v.col("theme-studio", ui.Box {
-        gap: 6.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
+        gap: 10.0, pad: ui.Insets.all(14.0)
+        style: v.style(ui.Style {
+            radius: 12.0, bg: .Some(bloodlineui.color(t.page))
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        })
     }) { mut v =>
-        line(mut v, "title", "主题工作室 · 配色:${ts.palette} · 形状:${ts.shape} · 字体:${ts.font}", t.text, 14.0, true)
-        line(mut v, "palettes", "内置 6 套配色 + ${ts.custom_palettes.len()} 套自定义配色", t.muted, 12.0, false)
-        v.row("palette-row", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            line(mut v, "title", "主题工作室", t.text, 14.0, true)
+            line(mut v, "meta", "${palette_label(ts.palette)} · ${shape_label(ts.shape)} · ${font_label(ts.font)}", t.muted, 12.0, false)
+        }
+        v.row("palette-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            line(mut v, "lbl", "配色", t.muted, 12.0, false)
             for p in BUILTIN_PALETTES {
-                bloodlineui.action(mut v, "pal:$p", p, t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, selected: ts.palette == p },
-                    control(.SelectThemeAxis { palette: p.clone(), shape: "", font: "" }))
+                let active = ts.palette == p
+                let swatch = palette_swatch(p, t.dark)
+                v.row("pal:$p", ui.Box {
+                    h: .Fixed { pt: 28.0 }, gap: 5.0, align: .Center, pad: ui.Insets.xy(9.0, 0.0)
+                    style: v.style(ui.Style {
+                        radius: 8.0
+                        bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.panel }))
+                        hover_bg: .Some(bloodlineui.color(t.raised))
+                        border_w: 1.0, border: .Some(bloodlineui.color(if active { t.accent } else { t.border }))
+                    })
+                }) { mut v =>
+                    dot(mut v, swatch)
+                    bloodlineui.text(mut v, "name", palette_label(p), t,
+                        bloodlineui.Text { size: 12.0, strong: active, ink: .Some(if active { t.accent } else { t.text }) })
+                }
+                v.on_click(control(.SelectThemeAxis { palette: p.clone(), shape: "", font: "" }))
             }
         }
-        v.row("shape-font-row", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        v.row("shape-font-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            line(mut v, "lbl-shape", "形状", t.muted, 12.0, false)
             for sh in ["compact", "standard", "relaxed"] {
-                bloodlineui.action(mut v, "shape:$sh", sh, t,
+                bloodlineui.action(mut v, "shape:$sh", shape_label(sh), t,
                     bloodlineui.Action { kind: .Ghost, height: 26.0, selected: ts.shape == sh },
                     control(.SelectThemeAxis { palette: "", shape: sh.clone(), font: "" }))
             }
+            v.spacer("sep", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+            line(mut v, "lbl-font", "字体", t.muted, 12.0, false)
             for fn_name in ["system", "mono", "humanist"] {
-                bloodlineui.action(mut v, "font:$fn_name", fn_name, t,
+                bloodlineui.action(mut v, "font:$fn_name", font_label(fn_name), t,
                     bloodlineui.Action { kind: .Ghost, height: 26.0, selected: ts.font == fn_name },
                     control(.SelectThemeAxis { palette: "", shape: "", font: fn_name.clone() }))
             }
-            bloodlineui.action(mut v, "restore", "恢复默认", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RestoreNativeTheme))
+            v.spacer("sp-end", .Fill, .Fixed { pt: 1.0 })
+            bloodlineui.action(mut v, "restore", "恢复原生", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RestoreNativeTheme))
+        }
+        if !ts.custom_palettes.is_empty() {
+            line(mut v, "palettes", "已保存 ${ts.custom_palettes.len()} 套自定义配色（恢复原生时完整保留）", t.muted, 11.0, false)
         }
     }
 }
