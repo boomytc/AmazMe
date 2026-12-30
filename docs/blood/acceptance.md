@@ -2,6 +2,23 @@
 
 本地构建面向 Apple Silicon Mac。使用 [Blood 0.0.26 工作区](../../native/workspace.blood)和[锁定的 BloodlineUI](../../native/package.lock)。[设计文档](architecture.md)和[计划](plan.md)保留演进目标。下面按使用结果说明哪些能力可以直接验证。
 
+## 2026 年 12 月 30 日阶段记录（全量接实与真机深度打磨收口）
+
+在 M0–M15 基线（`43fe7453`）之上完成 5 次原子落地：`ef5b208a`（核心 `service` `BgWait` 非阻塞异步 `runner` 等待状态机 + `zdr_required` 端到端持久化与自定义端点/覆盖接入）、`e1d02cc8`（设置页 4 分页签、多供应商钥匙串写入、原生图片选择/纯 Blood 尺寸解析与交互灯箱、空框输入预测与原生可视化声明式视图）、`0c70dd24`（窄原生 macOS 系统桥 `amazme-voice`：16 kHz PCM + Qwen3-ASR 优先 / `Speech.framework` 端侧离线双引擎 + 桌面麦克风/⌥⇧V/点阵音浪条与冲突恢复）、`dafcb869`（窄原生 macOS 系统桥 `amazme-ax`：分页 AX 树 + 端侧 Apple Vision OCR + 焦点/鼠标守卫 + `cua-driver` 适配与核心 `service` `computer_use` 策略/人工接管门禁）、`c2b5a8b3`（桌面端纯 Blood ISO QR v2-L 配对二维码矩阵 + 手机单手优先轻量 Web 漫游端升级）。当前产物包含 **29 个 Blood 原生包、13 个 arm64 Mach-O 原生可执行程序**（`AmazMe` + 12 个仅链系统库的辅助二进制）。
+
+| 检查 | 结果 |
+| --- | --- |
+| 工具链、静态检查与单测 | Blood 0.0.26，27 项锁定依赖离线核验通过，`./start.sh check --offline` 通过，**lint 0 问题**。工作区 **471 / 471** Blood 测试与 **8 / 8** MCP 测试全部通过，0 失败、0 跳过 |
+| 离线多进程与回环 TLS 全套 | `service_test`、`profile_test`、`browse_test`、`timeline_test`、`resources_test`、`author_test`、`revise_test`、`policy_goal_test`、`rewind_test`、`runner_test`、`swarm_test`、`m13_automation_test`、`gateway_test`（含升级后移动端漫游地标核验）、`m15_e2e_test`、`fault_recovery_test`、`transport_test`、`providers_test`、`local_model_test`（含非阻塞异步 `bg_start` 与四协议工具闭环）、`maintenance/verify.py`、`console/verify.py` 全部通过 |
+| 新增原生系统桥实测 | `voice_bridge_test.py` 通过（`amazme-voice` 仅链系统库、屏蔽 `PI_ROAM_*`、实测 `apple_speech_offline: true`、`AMAZME_VOICE_BIN`/`MODEL` 优先路由 WAV 识别）；`ax_bridge_test.py` 通过（`amazme-ax` 仅链系统库、端侧 Apple Vision OCR 准确识别合成 PNG 文本 `"AMAZME VISION 2026"`、`dry_run` 零点击及核心 `service` `confirm_each` / `no_images_directive` / `task_auth` / `human_takeover` 门禁） |
+| 离屏绘制（13 二进制版本） | `render_load.py`（1120 × 760 @1x，1,680 行 + 120 KiB 预览）：中文、英文、停止反馈 P95 分别为 **4.901、4.258、4.673 毫秒**，峰值 146 个节点 |
+| 本地数据库（v13 schema） | `durable_load.py`：最近 32 条消息查询 P95 为 **0.110 毫秒**，停止确认 P95 为 **5.323 毫秒**。八路 120 KiB 预览中断后两次恢复完整，一致性和外键校验通过 |
+| 本机打包、严格签名与校验 | `./start.sh build --offline` 产出 13 个 arm64 Mach-O 二进制、`AmazMe.app`（`26.1230.1`）与 `AmazMe-macOS-arm64.zip`；12 个非 UI 辅助程序均通过零 AppKit/WebKit/SwiftUI/Node 检查，全部 13 个二进制仅链 `/System/Library/` 与 `/usr/lib/`，`codesign --verify --strict --deep` 与 `shasum -a 256 -c` 均通过 |
+
+**本轮明确未覆盖的路径**：
+- 本轮最新提交 `c2b5a8b3` 上的全套前台实窗验收（`desktop_test.py` 后半段、`mention_test.py --window`、`terminal_test.py`、`file_window_test.py`、`offline.py`）与 `bundle_test.py`：因执行期间 macOS 前台焦点被外部窗口占用，`window.swift` 焦点保护安全中止（`target is not frontmost`），待桌面可独占前台时补跑一次即可完成实窗闭环（前半段拼音 IME 与关窗续跑已通过，上一基线 `43fe7453` 已完整通过 `--window` 与 `bundle_test.py`）。
+- 真实付费云端模型 API、Apple Developer ID 正式签名公证、全新物理 Apple Silicon Mac 安装及真实手机经 Tailscale Serve 浏览器漫游。
+
 ## 2026 年 12 月 29 日阶段记录（M0–M15 全路线图落地与端到端闭环收口）
 
 在 M7 基线之上连续完成 M8–M15 全部里程碑，经 `de5558dc` / `e2c5d26e` / `37d4c95f` 端到端闭环，再经复核加固提交 `dc288b6c`（真实 Git 工作区回退恢复、Anthropic/Gemini 并行工具结果合并、OpenAI Responses `output_item.added` 关联、独立 Worktree Swarm 调度与 Cron 位掩码加速）、`35c97b2a`（核心 `service` `readonly`/`approve`/`approve_and_send` 权限矩阵与异步指令审计）及 `a5d5374f`（桌面端真实本地 `gateway` 子进程与 `/admin/*` 控制桥、跨会话控件状态隔离、弹窗 Esc 保护与主题工作室实时生效）完成收口（29 个 Blood 原生包、11 个 arm64 Mach-O 可执行程序、`conversations.sqlite` schema v13、4 个新增核心包 `providers` / `policy` / `runner` / `gateway`）。下列结果来自本机一次性无中断实测复验，计时仅用于回归对比，不代表跨硬件统一承诺。
