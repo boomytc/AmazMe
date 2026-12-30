@@ -107,7 +107,7 @@ test "input prediction respects IME, menu, non-empty composer and dismiss state"
     assert extract_declarative_spec(fenced) is .Some(sp) && sp.kind == "kanban" && sp.items.len() == 1
 }
 
-test "model picker uses effective catalog, fuzzy search, xhigh effort, reset pill and manage-providers link" {
+test "model picker uses effective catalog, fuzzy search, xhigh slider and manage-providers link" {
     assert thinking_label("off") == "关闭" && thinking_label("minimal") == "极低"
     assert thinking_label("xhigh") == "超高" && thinking_label("max") == "极限"
     assert provider_display_name("zai-coding-cn") == "智谱 GLM (CN)"
@@ -137,7 +137,7 @@ test "model picker uses effective catalog, fuzzy search, xhigh effort, reset pil
     assert filtered_models(picker)[0].id.starts_with("gpt-5.4")
     picker.query = ""
 
-    // Layer 1 xhigh step + 恢复自动 reset pill + Layer 2 管理供应商… footer action.
+    // Layer 1 xhigh slider + Layer 2 管理供应商… footer action.
     let s = seeded_chat(agent.Session { id: "m8-xhigh", folder: "/demo", title: "模型扩展测试", phase: "done", seq: 2 })
     s.model_picker = picker
     assert pick_model(mut s.model_picker, "openai", "gpt-5.4")
@@ -152,10 +152,11 @@ test "model picker uses effective catalog, fuzzy search, xhigh effort, reset pil
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let mp = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("model-picker")
-    assert scene.rect_of(mp.child("thinking-section").child("thinking-bar").child("lvl:xhigh")).is_some()
+    let slider = mp.child("thinking-section").child("thinking-bar")
+    assert scene.rect_of(slider.child("ticks").child("lvl:xhigh")).is_some()
     let reset_pill = mp.child("thinking-section").child("thinking-head").child("reset-thinking")
-    assert scene.rect_of(reset_pill).is_some()
-    click(mut scene, mut s, reset_pill)
+    assert scene.rect_of(reset_pill).is_none()
+    click(mut scene, mut s, slider.child("ticks").child("lvl:off"))
     assert s.model_picker.selected_thinking == "off"
 
     act(mut s, control(.OpenModelCatalog))
@@ -246,4 +247,94 @@ test "empty bound session renders greeting with workspace switcher and welcome s
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(ui.key("root").child("body").child("welcome")).is_none()
     assert scene.rect_of(ui.key("root").child("body").child("dialogue")).is_some()
+}
+
+test "model picker tracks a drag without saving until release, cancels cleanly and stays aligned with the trigger" {
+    for width in [600.0f32, 1080.0f32, 1320.0f32] {
+        let s = seeded_dialogue_chat(agent.Session { id: "effort", folder: "/demo", phase: "done", seq: 2 })
+        s.book.right_pane = "overview"
+        s.controls.provider_configured.insert("deepseek", true)
+        s.controls.providers_status_loaded = true
+        let scene = ui.Scene.open<Msg>(4096, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let model = ui.key("root").child("body").child("composer").child("commands").child("model")
+        let trigger = box(scene, model)
+        click(mut scene, mut s, model)
+        let _ = drain_rpc(mut s)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let card = popover_anchor().child("model-picker")
+        let rect = box(scene, card)
+        assert aligned(rect.x, trigger.x) && aligned(rect.y + rect.h + 5.0, trigger.y)
+        assert rect.w == 368.0 && rect.h == 110.0
+        let title = box(scene, card.child("header").child("open-catalog"))
+        assert aligned(title.x + title.w / 2.0, rect.x + rect.w / 2.0)
+        assert scene.rect_of(card.child("foot")).is_none()
+        let slider = card.child("thinking-section").child("thinking-bar").child("slider")
+        let track = box(scene, slider)
+        let y = track.y + 19.0
+        let x = track.x + track.w / 8.0
+        scene.input(mut s, .Down { x, y })
+        scene.input(mut s, .Move { x: track.x + track.w * 0.71, y })
+        assert s.model_picker.preview is .Some(p) && p.dragging && p.position > 2.0 && p.position < 2.5
+        assert s.model_picker.selected_thinking == "off" && s.controls.pending_rpc.is_empty()
+        scene.input(mut s, .Cancel)
+        assert s.model_picker.preview.is_none() && s.controls.pending_rpc.is_empty()
+        scene.input(mut s, .Down { x, y })
+        scene.input(mut s, .Move { x: track.x + track.w + 12.0, y })
+        scene.input(mut s, .Up { x: track.x + track.w + 12.0, y })
+        assert s.model_picker.selected_thinking == "max" && s.model_picker.preview.is_none()
+        let sent = drain_rpc(mut s)
+        assert sent.len() == 2 && sent[0].op == "set_model" && sent[0].expected == "max"
+        scene.input(mut s, .Focus { id: slider })
+        scene.input(mut s, .Key { key: .Left })
+        assert s.model_picker.preview is .Some(p) && !p.dragging && p.position == 2.0
+        scene.input(mut s, .Key { key: .Escape })
+        assert s.model_picker.open && s.model_picker.preview.is_none() && s.controls.pending_rpc.is_empty()
+        scene.input(mut s, .Key { key: .Home })
+        scene.input(mut s, .Key { key: .Enter })
+        assert s.model_picker.selected_thinking == "off"
+    }
+}
+
+test "catalog has one favorite target per row and one way to recover from each empty state" {
+    let s = chat_demo()
+    s.conversation.configured = false
+    s.controls.providers_status_loaded = true
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    act(mut s, control(.ToggleModelPicker))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let card = popover_anchor().child("model-picker")
+    let results = card.child("results")
+    assert scene.rect_of(results.child("empty-unconfigured").child("open-providers")).is_some()
+    assert scene.rect_of(card.child("foot")).is_none()
+    scene.input(mut s, .Key { key: .Escape })
+    assert !s.model_picker.open
+    s.controls.provider_configured.insert("deepseek", true)
+    act(mut s, control(.OpenModelCatalog))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let bounds = box(scene, card)
+    assert bounds.y >= NAV_BAR_HEIGHT && bounds.y + bounds.h <= 520.0 - MODEL_POPOVER_BOTTOM
+    click(mut scene, mut s, card.child("scope-tabs").child("edit-fav"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let option = results.child("item:deepseek:deepseek-v4-pro")
+    assert scene.rect_of(option.child("star")).is_some() && scene.rect_of(option.child("fav")).is_none()
+    let before = box(scene, option)
+    click(mut scene, mut s, option.child("star"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert box(scene, option) == before
+    assert picker_favorite_count(s) == 1 && s.model_picker.selected_model == agent.MODEL
+    act(mut s, control(.SearchModels { query: "unmatched" }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(results.child("empty")).is_some()
+    assert scene.rect_of(results.child("empty").child("reset-filter")).is_none()
+    click(mut scene, mut s, card.child("search-row").child("box").child("clear"))
+    assert s.model_picker.query.is_empty() && s.model_picker.open
 }

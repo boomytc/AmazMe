@@ -678,8 +678,18 @@ def interactive_controls(bindir):
             if "deepseek" in configured_keychain:
                 ui.visible("DeepSeek V4.1 Flash")
                 ui.act("press", "DeepSeek V4.1 Flash")
-                ui.visible("思考强度", "全部模型")
-                ui.act("press", "全部模型")
+                ui.visible("思考强度", "选择模型，当前 DeepSeek V4.1 Flash")
+                assert "全部模型" not in ui.labels() and "恢复自动" not in ui.labels()
+                for key, level in (("right", "low"), ("left", "off")):
+                    ui.act(key)
+                    until(lambda: lab.ask("agent", flow=dict(op="show", session="m8m14"))["flow"]["view"]["thinking"] == level,
+                          "effort slider saved " + level + " on key release")
+                ui.act("press", "选择模型，当前 DeepSeek V4.1 Flash")
+                ui.visible("DeepSeek V4 Pro")
+                ui.act("type", "no-such-model-93")
+                ui.visible("没有匹配的模型", "清空搜索")
+                assert "重置筛选" not in ui.labels()
+                ui.act("press", "清空搜索")
                 ui.visible("DeepSeek V4 Pro")
                 if "openai" not in configured_keychain:
                     l2_labels = ui.labels()

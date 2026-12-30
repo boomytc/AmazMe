@@ -143,39 +143,42 @@ priv fn submit_label(intent: str) -> str {
 
 priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label: str, open: bool,
     ink: u32, left_pad: f32, right_pad: f32, t: bloodlineui.Theme, move msg: Msg,
-    leading: Option<icons.Symbol> = .None, fast_bolt: bool = false)
+    leading: Option<icons.Symbol> = .None, fast_bolt: bool = false, detail: str = "")
 {
     let owner = v.scope_id().child(key)
     let st = v.style(ui.Style {
         radius: row_radius(s), squircle: true, corners: .Squircle
-        bg: .Some(if open { glass_accent_fill(t) } else { ui.Color.clear() })
-        hover_bg: .Some(if open { glass_accent_fill(t) } else { glass_hover_bg(t) })
-        pressed_bg: .Some(glass_pressed_bg(t))
-        border_w: if open { 0.75 } else { 0.0 }
-        border: .Some(if open { glass_accent_border(t) } else { ui.Color.clear() })
+        bg: .Some(if open { glass_hover_bg(t) } else { ui.Color.clear() })
+        hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
         focus_for: owner
     })
-    let text_ink = if open { t.accent } else { ink }
+    let font = ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM }
+    let secondary = ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR }
+    let room = content_width_for(s, v.width())
+    let model_room = std.f32.min(320.0, std.f32.max(96.0, room - (if room < 480.0 { 245.0f32 } else { 350.0f32 })))
+    let suffix = if detail.is_empty() { "" } else { "· $detail" }
+    let reserve = if suffix.is_empty() { 0.0f32 } else { v.measure_text(suffix, secondary) + 4.0 }
+    let name = if key == "model" { nav_label(mut v, label, model_room - reserve, font) } else { label.clone() }
     v.row(key, ui.Box {
         w: .Hug, h: .Fixed { pt: bloodlineui.CONTROL_HEIGHT }, gap: 4.0, align: .Center
         pad: ui.Insets { left: left_pad, right: right_pad }, style: st
     }) { mut v =>
-        if leading is .Some(sym) {
-            icons.icon(mut v, "lead", sym, 13.0, text_ink)
-        }
-        v.text_box("lbl", label, .Hug, .Hug, v.style(ui.Style {
-            font: ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM }
-            color: .Some(bloodlineui.color(text_ink)), text_trim: .Cap
+        if leading is .Some(sym) { icons.icon(mut v, "lead", sym, 13.0, ink) }
+        if fast_bolt { icons.icon(mut v, "bolt", .Bolt, 12.5, t.accent) }
+        v.text_box("lbl", name, .Hug, .Hug, v.style(ui.Style {
+            font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
         }))
-        if fast_bolt {
-            icons.icon(mut v, "bolt", .Bolt, 12.5, t.accent)
+        if !suffix.is_empty() {
+            v.text_box("detail", suffix, .Hug, .Hug, v.style(ui.Style {
+                font: secondary, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+            }))
         }
-        icons.icon(mut v, "caret", if open { .ChevronUp } else { .ChevronDown }, 12.0, if open { t.accent } else { t.muted })
+        icons.icon(mut v, "caret", if open { .ChevronUp } else { .ChevronDown }, 12.0, t.muted)
         v.decorative()
     }
     v.on_click(move msg)
     v.describe_label(label)
-    v.describe(ui.SELECTABLE | (if open { ui.SELECTED } else { 0u8 }), "")
+    v.describe(ui.SELECTABLE | (if open { ui.SELECTED } else { 0u8 }), detail)
 }
 
 priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
@@ -210,13 +213,17 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Intent { name: "send" }))
     } else {
-        let model_lbl = composer_model_pill_text(s)
-        let model_ready = !s.controls.providers_status_loaded || !picker_visible_catalog(s).is_empty()
-        let model_fast = model_ready && s.model_picker.fast_mode && active_model_spec(s.model_picker).fast_eligible
+        let model_ready = !picker_unconfigured(s)
+        let spec = active_model_spec(s.model_picker)
+        let model_lbl = if model_ready { spec.name.clone() } else { "选择模型" }
+        let effort = if model_ready && spec.thinking_levels.len() > 1 { s.model_picker.selected_thinking.clone() } else { "" }
+        let detail = if model_ready && s.model_picker.zdr_required {
+            if effort.is_empty() { "ZDR" } else { "$effort · ZDR" }
+        } else { effort.clone() }
         composer_dropdown_trigger(s, mut v, "model", model_lbl, s.model_picker.open,
-            if model_ready { t.text } else { t.warning },
-            bloodlineui.CONTROL_INSET, 10.0, t, control(.ToggleModelPicker), .None, model_fast)
-        hint_for(mut v, "模型 · 思考强度（$model_lbl）", t, "model")
+            if model_ready { t.text } else { t.warning }, bloodlineui.CONTROL_INSET, 8.0, t, control(.ToggleModelPicker),
+            .None, model_ready && s.model_picker.fast_mode && spec.fast_eligible, detail)
+        hint_for(mut v, if model_ready { "$model_lbl · 思考强度 ${thinking_label(s.model_picker.selected_thinking)}" } else { "选择模型" }, t, "model")
         if !in_ime {
             let pol = s.controls.policy_grant
             let pol_ink = if pol.revoked { t.warning }

@@ -1,0 +1,202 @@
+namespace desktop
+
+// Position is measured in steps. Dragging tracks the pointer continuously,
+// while the active label previews the nearest supported level.
+@derive(Copy)
+priv struct EffortPreview {
+    position: f32
+    dragging: bool = false
+}
+
+priv fn effort_position(levels: [str], selected: str) -> f32 {
+    for i in 0..levels.len { if levels[i] == selected { return i.to_f32() } }
+    0.0
+}
+
+priv fn effort_key(key: ui.KeyIn, position: f32, last: f32) -> Option<f32> {
+    match key {
+        .Left | .Down => .Some(std.f32.max(0.0, position - 1.0))
+        .Right | .Up => .Some(std.f32.min(last, position + 1.0))
+        .Home | .PageDown => .Some(0.0)
+        .End | .PageUp => .Some(last)
+        _ => .None
+    }
+}
+
+priv fn effort_input(move e: ui.InputEvent, position: f32, levels: [str], preview: bool, dragging: bool) -> ui.Reply<Msg> {
+    let last = levels.len.to_f32() - 1.0
+    match e.kind {
+        .Blur | .Cancel if preview => .Send(control(.PreviewEffort { value: .None }))
+        .Key { key: .Escape, .. } if preview => .Send(control(.PreviewEffort { value: .None }))
+        .Key { key, .. } if !dragging && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => {
+            if effort_key(key, position, last) is .Some(p) {
+                return .Send(control(.PreviewEffort { value: .Some(EffortPreview { position: p }) }))
+            }
+            if preview && (key is .Enter | .Space) {
+                return .Send(control(.SelectThinking { level: levels[position.to_u64()].clone() }))
+            }
+            .Pass
+        }
+        .KeyUp { key } if preview && !dragging && effort_key(key, position, last).is_some() =>
+            .Send(control(.SelectThinking { level: levels[position.to_u64()].clone() }))
+        _ => .Pass
+    }
+}
+
+priv fn rail_line(mut c: ui.canvas.Ctx, x: f32, y: f32, to_x: f32, to_y: f32, width: f32, ink: ui.Color) {
+    c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(to_x, to_y),
+        ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND })
+}
+
+priv fn paint_effort(mut c: ui.canvas.Ctx, dark: bool, width: f32, count: u64, pos: f32, off: bool, drag: bool) {
+    let step = width / count.to_f32()
+    let left = step * 0.5
+    let right = width - left
+    let x = left + pos * step
+    let start = bloodlineui.color(if dark { 0x5331af } else { 0x412384 })
+    let mid = bloodlineui.color(if dark { 0x8248f6 } else { 0x7938e8 })
+    let end = bloodlineui.color(if dark { 0xc596ff } else { 0xb077fa })
+    let rest = bloodlineui.color(if dark { 0x443b61 } else { 0xe7dff7 })
+    let white = bloodlineui.color(0xffffff)
+    c.set_overlay(true)
+    rail_line(mut c, left, 19.0, right, 19.0, 16.0, rest)
+    if pos > 0.0 {
+        // Draw back to front so the cap at the origin stays round.
+        for i in 0..96 {
+            let f = (95 - i).to_f32() / 95.0
+            let ink = if f < 0.5 { start.mix_srgb(mid, f * 2.0) } else { mid.mix_srgb(end, f * 2.0 - 1.0) }
+            let at = left + (x - left) * f
+            rail_line(mut c, at, 19.0, std.f32.min(x, at + 3.0), 19.0, 16.0, ink)
+        }
+        // Star positions stay fixed while the filled segment grows.
+        for i in 0..34 {
+            let sx = left + (right - left) * ((i * 37 + 3) % 127).to_f32() / 127.0
+            if sx >= x { continue }
+            let sy = 14.0 + ((i * 23 + i * i) % 31).to_f32() / 3.0
+            let r = 1.0 + (i % 5).to_f32() * 0.25
+            rail_line(mut c, sx, sy, sx + 0.05, sy, r, white.with_alpha(0.62 + (i % 3).to_f32() * 0.17))
+        }
+        for f in [0.31f32, 0.67f32] {
+            let sx = left + (right - left) * f
+            if sx + 3.0 > x { continue }
+            let sy = if f < 0.5 { 22.0f32 } else { 16.0f32 }
+            rail_line(mut c, sx - 1.8, sy, sx + 1.8, sy, 0.9, white)
+            rail_line(mut c, sx, sy - 2.2, sx, sy + 2.2, 1.1, white)
+        }
+    }
+    for i in 1..count {
+        let tick = left + step * i.to_f32()
+        let ink = if tick < x { white.with_alpha(0.84) } else { bloodlineui.color(if dark { 0xa595cb } else { 0x9f8dc8 }) }
+        rail_line(mut c, tick, 17.5, tick, 20.5, 2.0, ink)
+    }
+    let size = if drag { 23.5f32 } else { 21.0f32 }
+    for i in 1..=5 {
+        rail_line(mut c, x, 19.7, x + 0.05, 19.7, size + i.to_f32() * 1.8,
+            ui.Color.from_rgb(if dark && !off { 0xf5faff } else { 0x24163b }, 0.05))
+    }
+    rail_line(mut c, x, 19.0, x + 0.05, 19.0, size, white)
+    if off { rail_line(mut c, x, 19.0, x + 0.05, 19.0, size - 2.0, bloodlineui.color(0xcbc4db)) }
+}
+
+priv fn effort_slider(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodlineui.Theme, levels: [str], width: f32) {
+    let current = effort_position(levels, picker.selected_thinking)
+    let last = levels.len.to_f32() - 1.0
+    let pos = if picker.preview is .Some(p) { std.f32.clamp(p.position, 0.0, last) } else { current }
+    let drag = picker.preview is .Some(p) && p.dragging
+    let index = std.f32.round(pos).to_u64()
+    let value = levels[index]
+    let owner = v.scope_id().child("thinking-bar").child("slider")
+    let size = ui.Size { w: width, h: 54.0 }
+    v.stack("thinking-bar", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: size.h } }) { mut v =>
+        let base = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.clear()), radius: 10.0 })
+        v.button_box("slider", "", .Fill, .Fill, base, control(.SelectThinking { level: levels[std.num.min(index + 1, levels.len - 1)].clone() }))
+        v.describe_label("思考强度")
+        v.describe(0u8, thinking_label(value))
+        v.describe_range(index.to_f32(), 0.0, last, true, true)
+        v.on_drag { ev =>
+            if ev.kind is .Cancel { return .Some(control(.PreviewEffort { value: .None })) }
+            let p = std.f32.clamp((ev.x - ev.rect.x) * levels.len.to_f32() / ev.rect.w - 0.5, 0.0, last)
+            if ev.kind is .End {
+                if !drag { return .None }
+                return .Some(control(.SelectThinking { level: levels[std.f32.round(p).to_u64()].clone() }))
+            }
+            if ev.kind is .Move && !drag { return .None }
+            .Some(control(.PreviewEffort { value: .Some(EffortPreview { position: p, dragging: true }) }))
+        }
+        v.on_input { move ev => effort_input(move ev, pos, levels, picker.preview.is_some(), drag) }
+        v.canvas_static_styled("rail", size, v.style(ui.Style { overlay: true, focus_for: owner, radius: 10.0 })) { mut c =>
+            paint_effort(mut c, t.dark, width, levels.len, pos, value == "off", drag)
+        }
+        v.decorative()
+        v.row("ticks", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 34.0, bottom: 2.0 } }) { mut v =>
+            for i in 0..levels.len {
+                let level = levels[i]
+                let active = i == index
+                let ink = if active { if t.dark { 0xcfb2ff } else { 0x6327c0 } } else { t.muted }
+                v.row("lvl:$level", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.text_box("label", level, .Hug, .Hug, v.style(ui.Style {
+                        overlay: true, font: ui.Font { size_pt: if levels.len >= 6 { 11.0 } else { 12.0 }, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+                        color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+                    }))
+                }
+            }
+        }
+        v.decorative()
+    }
+}
+
+priv fn provider_mark(mut v: ui.View<Msg>, provider: str, t: bloodlineui.Theme) {
+    let name = provider_display_name(provider)
+    let end = 1u64
+    while end < name.len() && !name.is_char_boundary(end) { end += 1 }
+    let mark = if name.is_empty() { "·" } else { name[0..end].clone() }
+    v.text_box("mark", mark, .Fixed { pt: 16.0 }, .Hug, v.style(ui.Style {
+        overlay: true, font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }
+        color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap, text_align: .Some(.Center)
+    }))
+    v.decorative()
+}
+
+priv fn model_effort_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, spec: providers.ModelSpec, width: f32, scope: str) {
+    let picker = s.model_picker
+    let side = if spec.fast_eligible { 32.0f32 } else { 0.0f32 }
+    let font = ui.Font { size_pt: 15.0, face: ui.FACE_SEMIBOLD }
+    let name = nav_label(mut v, spec.name, width - 20.0 - 2.0 * side - 57.0, font)
+    v.row("header", ui.Box { h: .Fixed { pt: 32.0 }, pad: ui.Insets.xy(10.0, 0.0), align: .Center }) { mut v =>
+        if spec.fast_eligible {
+            icon_button(mut v, "fast-badge", .Bolt, if picker.fast_mode { "关闭极速模式" } else { "开启极速模式" }, t,
+                bloodlineui.Action { kind: .Ghost, height: side, selected: picker.fast_mode }, control(.ToggleFastMode))
+        }
+        v.spacer("before", .Fill, .Hug)
+        v.row("open-catalog", ui.Box {
+            w: .Hug, h: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0)
+            style: v.style(ui.Style {
+                overlay: true, radius: 8.0, bg: .Some(ui.Color.clear())
+                hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
+                focus_for: v.scope_id().child("open-catalog")
+            })
+        }) { mut v =>
+            provider_mark(mut v, spec.provider, t)
+            v.text_box("title", name, .Hug, .Hug, v.style(ui.Style {
+                overlay: true, font, color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+            }))
+            icons.icon(mut v, "chevron", .ChevronRight, 17.0, t.muted)
+            v.decorative()
+        }
+        v.on_click(control(.OpenModelCatalog))
+        v.describe_label("选择模型，当前 ${spec.name}")
+        v.describe(0u8, "${provider_display_name(spec.provider)} · ${spec.id} · $scope")
+        v.spacer("after", .Fill, .Hug)
+        if spec.fast_eligible { v.spacer("balance", .Fixed { pt: side }, .Hug) }
+    }
+    let inset = if spec.thinking_levels.len() >= 6 { 3.0f32 } else { 8.0f32 }
+    v.row("thinking-section", ui.Box { h: .Fixed { pt: 54.0 }, align: .Center, justify: .Center }) { mut v =>
+        if spec.thinking_levels.len() > 1 {
+            effort_slider(picker, mut v, t, spec.thinking_levels.view_of(), width - 2.0 * inset)
+        } else {
+            let fixed = if spec.thinking_levels.len() == 1 { spec.thinking_levels[0].clone() } else { "off" }
+            bloodlineui.text(mut v, "fixed", if fixed == "off" { "此模型不支持调整思考强度" } else { "思考强度固定为 $fixed" },
+                t, bloodlineui.Text { size: 13.0, muted: true })
+        }
+    }
+}

@@ -210,6 +210,8 @@ case "close":
 case "cmd-return": send(36, .maskCommand)
 case "ctrl-c": send(8, .maskControl)
 case "tab": send(48)
+case "right": send(124)
+case "left": send(123)
 case "select-all": send(0, .maskCommand)
 case "cmd-dot": send(47, .maskCommand)
 case "cmd-w": send(13, .maskCommand)

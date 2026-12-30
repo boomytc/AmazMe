@@ -423,6 +423,8 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let rev = s.note.doc.rev()
     let edit_at = s.note.selected.start()
     let planned = s.conversation.plan.is_some()
+    let picker_open = s.model_picker.open
+    let catalog_open = s.model_picker.layer == "catalog"
     match msg {
         .Draft { .. } | .Confirm { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
         .Hint { .. } => {}
@@ -595,6 +597,18 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.conversation.prompt_cursor = .None
             editing(mut s, key, mods)
         }
+    }
+    if s.model_picker.open && msg is .Control { action: .StepModelCursor { .. } } {
+        let items = picker_filtered_models(s)
+        if s.model_picker.cursor < items.len() {
+            let m = items[s.model_picker.cursor]
+            cmds.focus(picker_id().child("results").child("item:${m.provider}:${m.id}"))
+        }
+    }
+    if s.model_picker.open && (!picker_open || catalog_open != (s.model_picker.layer == "catalog") ||
+        msg is .Control { action: .SearchModels { query: "" } }) {
+        s.focus_on_open = false
+        focus_picker(s, mut cmds)
     }
     if !planned && s.conversation.plan is .Some(req) && (req.op == "send" || req.op == "steer" || req.op == "followup") {
         cmds.focus(ui.key("root").child("body").child("composer").child("note"))

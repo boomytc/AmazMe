@@ -145,7 +145,7 @@ test "floating 2-layer model picker and SVG-ring context monitor never shrink di
     // Layer 1 thinking effort click saves immediately WITHOUT closing popover!
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, mp.child("thinking-section").child("thinking-bar").child("lvl:high"))
+    click(mut scene, mut s, mp.child("thinking-section").child("thinking-bar").child("ticks").child("lvl:high"))
     assert s.model_picker.open && s.model_picker.selected_thinking == "high"
     let r_th = drain_rpc(mut s)
     assert r_th.len() == 2 && r_th[0].op == "set_model" && r_th[0].expected == "high"
@@ -1070,7 +1070,7 @@ test "visual polish regressions: toggle_switch hover tooltips, context monitor a
         defer scene.close()
         scene.prefer(.Instant)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let tr = popover_anchor().child("model-picker").child("header").child("open-catalog").child("active-info").child("title-row")
+        let tr = popover_anchor().child("model-picker").child("header").child("open-catalog")
         let title_r = box(scene, tr.child("title"))
         let chev_r = box(scene, tr.child("chevron"))
         assert chev_r.x >= title_r.x + title_r.w && chev_r.x - (title_r.x + title_r.w) < 12.0
