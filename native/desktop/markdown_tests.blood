@@ -65,7 +65,7 @@ test "native table headers and values align in light and dark windows and copy o
         let action = toolbar.child("copy")
         assert box(scene, action).x > box(scene, toolbar.child("tsv")).x
         assert aligned(box(scene, action).y + 13.0, h1.y + h1.h/2.0)
-        assert !s.conversation.feed.rows[1].cells.is_empty() && s.conversation.feed.rows[1].height == 34.0
+        assert !s.conversation.feed.rows[1].cells.is_empty() && s.conversation.feed.rows[1].height == TABLE_HEAD_ROW
         assert s.conversation.feed.rows[1].label == "2 行 · 3 列"
         assert scene.rect_of(top.child("count")).is_none() && scene.rect_of(action.child("glyph")).is_none()
         assert sidebar_button(scene, action, "复制表格") && sidebar_button(scene, toolbar.child("tsv"), "复制 TSV")
@@ -163,7 +163,7 @@ test "once a streaming row is valid again it reflows without carrying stale span
     let draft = Transcript {}
     append_markdown(mut draft, document(current), 446.0, true)
     assert draft.rows.len() == 2 && draft.rows[0].cells[1].label == "内容"
-    assert draft.rows[1].cells[1].label == "中文|信息" && draft.total == 64.0
+    assert draft.rows[1].cells[1].label == "中文|信息" && draft.total == TABLE_HEAD_ROW + TABLE_DATA_ROW
     let clipped = document("名字 | 内容\n:--- | ---:\n临时 | abc\\")
     assert clipped.parts[0].body.ends_with("abc\\")
     let list = "1. 父项\n   1. 子项\n   1. 子项二\n1. 另一个父项\n"
@@ -172,7 +172,7 @@ test "once a streaming row is valid again it reflows without carrying stale span
     assert markdown_selection(profile, profile.token, 0, "list") == .Some(list.clone())
 }
 
-test "fenced code renders a styled header bar with language badge and always-accessible copy button" {
+test "fenced code renders a seamless syntax-highlighted card with plain language label and icon copy button" {
     let word = std.text.repeat("W", 81)
     let snippet = "\t测试 = $word\n\t下一行\n"
     let text = "~~~blood\n$snippet~~~\n\n---\n\n结束"
@@ -180,9 +180,9 @@ test "fenced code renders a styled header bar with language badge and always-acc
         let s = reading(text)
         rebuild_feed(mut s, width)
         let f = s.conversation.feed
-        assert f.rows[1].decor == "code-head" && f.rows[1].label == "blood" && f.rows[1].raw == "blood"
+        assert f.rows[1].decor == "code-head" && f.rows[1].label == "Blood" && f.rows[1].raw == "blood"
         assert f.rows[1].height == CODE_HEAD_HEIGHT && f.rows[1].key.len() == 64
-        assert f.rows[2].kind == "code" && f.rows[2].label.starts_with("    测试")
+        assert f.rows[2].kind == "code" && f.rows[2].label.starts_with("    测试") && f.rows[2].raw == "blood"
         let changed = reading("~~~blood\n下一个版本\n~~~")
         copy_tool(mut changed, "md:code:0:${f.rows[1].key}")
         assert changed.copy.is_empty()
@@ -197,16 +197,9 @@ test "fenced code renders a styled header bar with language badge and always-acc
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let head = pick_row_id(1)
         let copy = head.child("copy")
-        let lang = box(scene, head.child("lang-pill").child("lang"))
-        let lines = box(scene, head.child("lines"))
-        assert f.rows[1].peer == "2 行"
-        assert lang.x + lang.w < lines.x && lines.x + lines.w < box(scene, copy).x
-        // Copy button in code header is always visible without requiring hover.
+        let lang = box(scene, head.child("lang"))
+        assert lang.x + lang.w < box(scene, copy).x
         assert scene.rect_of(copy.child("glyph")).is_some() && sidebar_button(scene, copy, "复制代码")
-        for dark in [false, true] {
-            let t = palette(dark)
-            assert code_surface(t) != t.panel && code_header_surface(t) != code_surface(t)
-        }
         hover_control(mut scene, mut s, copy)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert s.hint.text.contains("blood") && scene.rect_of(pick_row_id(rule).child("rule")).is_some()
@@ -215,9 +208,34 @@ test "fenced code renders a styled header bar with language badge and always-acc
         click(mut scene, mut s, pick_row_id(footer).child("copy-message"))
         assert s.copy == text && !blocked(s)
     }
-    // Language-less fenced code falls back to "代码" badge.
+    // Language capitalization and fallback "Code" badge.
     let plain_code = reading("~~~\nlet a = 1\n~~~")
-    assert plain_code.conversation.feed.rows[1].decor == "code-head" && plain_code.conversation.feed.rows[1].label == "代码"
+    assert plain_code.conversation.feed.rows[1].decor == "code-head" && plain_code.conversation.feed.rows[1].label == "Code"
+    assert code_language_label("python") == "Python" && code_language_label("json") == "JSON" && code_language_label("ts") == "TypeScript"
+    // Lightweight Blood-native syntax highlighting covers keywords, strings, operators, numbers, and comments without losing bytes.
+    let py = "message = f\"Hello, {name}!\" # greet 42"
+    let toks = syntax_tokens(py, "python")
+    let rebuilt = ""
+    let has_op = false
+    let has_str = false
+    let has_comment = false
+    for tok in toks {
+        rebuilt.push(py[tok.start..tok.end])
+        if tok.kind == TOK_OPERATOR { has_op = true }
+        if tok.kind == TOK_STRING { has_str = true }
+        if tok.kind == TOK_COMMENT { has_comment = true }
+    }
+    assert rebuilt == py && has_op && has_str && has_comment
+    let call_toks = syntax_tokens("print(message) + 3", "python")
+    assert call_toks[0].kind == TOK_KEYWORD && call_toks[call_toks.len() - 1].kind == TOK_NUMBER
+    let plain_toks = syntax_tokens("def x = 1", "text")
+    assert plain_toks.len() == 1 && plain_toks[0].kind == TOK_PLAIN
+    for dark in [false, true] {
+        let t = palette(dark)
+        assert code_surface(t) != t.panel
+        assert code_token_color(TOK_STRING, t) != code_token_color(TOK_KEYWORD, t)
+        assert code_token_color(TOK_COMMENT, t) != t.text
+    }
 }
 
 test "turn-end footer retains the complete original message regardless of first block type" {

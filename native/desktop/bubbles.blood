@@ -49,35 +49,24 @@ priv fn assistant_segments(mut feed: Transcript, doc: Document, m: agent.Message
     let at = feed.rows.len()
     append_markdown(mut feed, doc, width, false, true)
     if feed.rows.len() <= at { return }
-    gap(mut feed, 5.0)
+    gap(mut feed, 6.0)
     let meta = if !m.reasoning.is_empty() { "含思考过程" } else { "" }
     segment(mut feed, Segment { kind: "turn-footer", height: FOOTER_HEIGHT, raw: meta,
         message: .Some(MessageActions { text: m.text.clone(), seq: if m.calls.is_empty() { m.seq } else { 0 } }) })
 }
 
-priv fn ghost_action_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
+priv fn ghost_icon_action(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
     t: bloodlineui.Theme, move action: Msg, hint: str = "") {
     let owner = v.scope_id().child(key)
     let style = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
         hover_bg: .Some(glass_hover_bg(t))
         pressed_bg: .Some(glass_pressed_bg(t))
-        color: .Some(bloodlineui.color(t.muted))
-        hover_color: .Some(bloodlineui.color(t.text))
-        pressed_color: .Some(bloodlineui.color(t.text))
-        radius: 7.0, squircle: true, corners: .Squircle, focus_for: owner
+        radius: 8.0, squircle: true, corners: .Squircle, focus_for: owner
     })
-    let ink = v.style(ui.Style {
-        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
-        color: .Some(bloodlineui.color(t.muted))
-        hover_color: .Some(bloodlineui.color(t.text))
-        inherit_hover: true, text_trim: .Cap
-    })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 5.0, align: .Center,
-        pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
-        icons.icon(mut v, "glyph", symbol, 13.0, t.muted)
-        v.text_box("label", label, .Hug, .Hug, ink)
-        v.decorative()
+    v.row(key, ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 },
+        align: .Center, justify: .Center, style }) { mut v =>
+        icons.icon(mut v, "glyph", symbol, 14.5, t.muted)
     }
     v.on_click(move action)
     v.describe(0, "")
@@ -91,26 +80,25 @@ priv fn turn_footer_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlin
         v.spacer(key, .Fill, .Fixed { pt: row.height })
         return
     }
-    let pad = if right_align { ui.Insets { left: MESSAGE_INSET, right: MESSAGE_INSET } }
-        else { ui.Insets { left: MESSAGE_INSET - 8.0, right: MESSAGE_INSET } }
-    let copy_label = if right_align { "复制" } else { "复制全文" }
-    v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 4.0, align: .Center, pad }) { mut v =>
+    let pad = if right_align { ui.Insets { left: MESSAGE_INSET, right: MESSAGE_INSET - 6.0 } }
+        else { ui.Insets { left: MESSAGE_INSET - 6.0, right: MESSAGE_INSET } }
+    v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 2.0, align: .Center, pad }) { mut v =>
         if right_align { v.spacer("space", .Fill, .Hug) }
         if !action.text.is_empty() {
-            ghost_action_button(mut v, "copy-message", .Copy, copy_label, t,
+            ghost_icon_action(mut v, "copy-message", .Copy, if right_align { "复制" } else { "复制全文" }, t,
                 Msg.Copy { value: action.text.clone() }, if right_align { "复制提问" } else { "复制完整回复" })
         }
         if can_fork && action.seq > 0 {
-            ghost_action_button(mut v, "fork", .Fork, "从此分支", t,
+            ghost_icon_action(mut v, "fork", .Fork, "从此分支", t,
                 chat(.Intent { name: "fork", at: action.seq }), "从这里创建分支")
-            ghost_action_button(mut v, "rewind", .Rewind, "回退到此", t,
+            ghost_icon_action(mut v, "rewind", .Rewind, "回退到此", t,
                 control(.ToggleRewindPanel), "打开回退时间线")
         }
         if !right_align && !row.raw.is_empty() {
-            v.spacer("meta-space", .Fill, .Hug)
+            v.spacer("meta-gap", .Fixed { pt: 6.0 }, .Hug)
             let think_hex: u32 = if t.dark { 0xa78bfa } else { 0x6d28d9 }
             v.row("meta-pill", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, gap: 5.0, align: .Center,
-                pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style {
+                pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style {
                     radius: 999.0, bg: .Some(ui.Color.from_rgb(think_hex, if t.dark { 0.12 } else { 0.07 }))
                 }) }) { mut v =>
                 dot(mut v, think_hex)

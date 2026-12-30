@@ -2,6 +2,9 @@ namespace desktop
 
 priv const TABLE_GAP: f32 = 16.0
 priv const TABLE_MIN: f32 = 70.0
+priv const TABLE_HEAD_ROW: f32 = 38.0
+priv const TABLE_DATA_ROW: f32 = 40.0
+priv const TABLE_WRAP_ROW: f32 = 26.0
 
 priv struct CellRun {
     width: f32
@@ -95,8 +98,9 @@ priv fn table_lines(mut feed: Transcript, fields: [CellRun], header: bool, odd: 
             if offsets[i] <= field.label.len() { more = true }
         }
         let kind = if header { "grid-head" } else if odd { "grid-odd" } else { "grid-even" }
-        let height = if header { 34.0f32 } else if start && !more { 30.0f32 } else { 24.0f32 }
-        segment(mut feed, Segment { kind, cells: move cells, height, block: feed.blocks, source_at: record })
+        let height = if header { TABLE_HEAD_ROW } else if start && !more { TABLE_DATA_ROW } else { TABLE_WRAP_ROW }
+        let decor = if more { "grid-cont" } else { "" }
+        segment(mut feed, Segment { kind, decor, cells: move cells, height, block: feed.blocks, source_at: record })
         start = false
         if !more { return true }
     }
@@ -168,10 +172,10 @@ priv fn table_rows(mut feed: Transcript, part: Part, table: MarkdownGrid, doc: D
     let last = feed.rows.len() - 1
     if last == before { feed.rows[last].decor = "grid-only" }
     else { feed.rows[last].decor = "grid-last" }
-    if feed.rows[before].height < 34.0 {
-        feed.total += 34.0 - feed.rows[before].height
-        feed.rows[before].height = 34.0
-        feed.heights[before] = 34 * 64
+    if feed.rows[before].height < TABLE_HEAD_ROW {
+        feed.total += TABLE_HEAD_ROW - feed.rows[before].height
+        feed.rows[before].height = TABLE_HEAD_ROW
+        feed.heights[before] = (TABLE_HEAD_ROW * 64.0).to_i64()
     }
 }
 
@@ -202,30 +206,30 @@ priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32) {
     }
 }
 
-priv fn table_head_surface(t: bloodlineui.Theme) -> u32 {
-    if t.dark { 0x1c1c23 } else { 0xf0f1f5 }
-}
-
-priv fn cell_fields(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, paper: u32) {
-    let radii: Option<ui.CornerRadii> = if row.decor == "grid-only" { .Some(ui.CornerRadii.new(10.0, 10.0, 10.0, 10.0)) }
-        else if row.kind == "grid-head" { .Some(ui.CornerRadii.new(10.0, 10.0, 0.0, 0.0)) }
-        else if row.decor == "grid-last" { .Some(ui.CornerRadii.new(0.0, 0.0, 10.0, 10.0)) }
-        else { .None }
+priv fn cell_fields(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, card_w: f32) {
     let header = row.kind == "grid-head"
-    let rounded = radii.is_some()
-    let bg_color = if header { bloodlineui.color(table_head_surface(t)) }
-        else if row.kind == "grid-odd" { ui.Color.from_rgb(t.text, if t.dark { 0.03 } else { 0.025 }) }
-        else { bloodlineui.color(paper) }
+    let draw_rule = row.decor != "grid-cont" && row.decor != "grid-last" && row.decor != "grid-only"
+    let rule_w = std.f32.max(0.0, card_w - 2.0 * MESSAGE_INSET)
+    let rule_color = if header {
+        ui.Color.from_rgb(t.text, if t.dark { 0.16 } else { 0.14 })
+    } else {
+        ui.Color.from_rgb(t.text, if t.dark { 0.08 } else { 0.07 })
+    }
+    // Open editorial table directly on canvas: no boxed frame, no vertical lines,
+    // clean horizontal hairline below header and between records.
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: TABLE_GAP, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0),
-        style: v.style(ui.Style {
-            bg: .Some(bg_color), radii, squircle: rounded, corners: .Squircle
-            border_w: 0.75, border: .Some(glass_hairline(t))
-        })
+        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) })
     }) { mut v =>
+        if draw_rule && rule_w > 0.0 {
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect { x: MESSAGE_INSET, y: row.height - 1.0, w: rule_w, h: 1.0 }
+                fill: rule_color
+            })
+        }
         for i in 0..row.cells.len() {
             let field = row.cells[i]
-            let font = ui.Font { size_pt: if header { 13.0 } else { 13.5 },
+            let font = ui.Font { size_pt: 13.5,
                 face: if field.strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
             let ink = if header { t.text } else if field.strong { t.muted } else { t.text }
             let style = v.style(ui.Style { font, text_trim: .Cap, text_align: .Some(field.align),
@@ -235,19 +239,26 @@ priv fn cell_fields(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.
     }
 }
 
-priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, hint: HintState) {
-    let paper = if row.kind == "grid-head" { table_head_surface(t) } else if row.kind == "grid-odd" { t.page } else { t.panel }
-    if row.key.is_empty() { cell_fields(mut v, key, row, t, paper); return }
+priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, hint: HintState, card_w: f32) {
+    if row.key.is_empty() { cell_fields(mut v, key, row, t, card_w); return }
     let owner = v.scope_id().child(key)
     v.stack(key, ui.Box { h: .Fixed { pt: row.height } }) { mut v =>
-        cell_fields(mut v, "fields", row, t, paper)
+        cell_fields(mut v, "fields", row, t, card_w)
         v.row("rail", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0) }) { mut v =>
             let tray = v.scope_id().child("actions")
             let focused = hint.keyboard && (hint.owner == tray.child("copy") || hint.owner == tray.child("tsv"))
             let reveal = focused || v.hover_within(owner)
-            let style = v.style(ui.Style { radius: 7.0, squircle: true, corners: .Squircle,
-                bg: .Some(if reveal { bloodlineui.color(paper) } else { ui.Color.clear() }), transition: .Snap })
-            v.row("actions", ui.Box { w: .Hug, h: .Fill, gap: 4.0, pad: ui.Insets { left: 6.0 }, align: .Center, style }) { mut v =>
+            let style = v.style(ui.Style {
+                radius: 10.0, squircle: true, corners: .Squircle
+                bg: .Some(if reveal { bloodlineui.color(code_surface(t)) } else { ui.Color.clear() })
+                border_w: if reveal { 0.75 } else { 0.0 }
+                border: if reveal { .Some(glass_hairline(t)) } else { .None }
+                shadow_blur: if reveal { 10.0 } else { 0.0 }
+                shadow_dy: if reveal { 2.0 } else { 0.0 }
+                shadow_alpha: if reveal { if t.dark { 0.32 } else { 0.10 } } else { 0.0 }
+                transition: .Snap
+            })
+            v.row("actions", ui.Box { w: .Hug, h: .Fixed { pt: 30.0 }, gap: 2.0, pad: ui.Insets.xy(4.0, 0.0), align: .Center, style }) { mut v =>
                 let action = bloodlineui.Action { kind: .Ghost, height: 26.0 }
                 icon_button(mut v, "tsv", .Grid, "复制 TSV", t, action,
                     chat(.CopyTool { key: "md:tsv:${row.seq}:${row.key}" }), row.label, reveal)
@@ -264,12 +275,7 @@ priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui
 priv fn render_raw_table(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: 6.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
-        style: v.style(ui.Style {
-            bg: .Some(bloodlineui.color(table_head_surface(t)))
-            radii: .Some(ui.CornerRadii.new(8.0, 8.0, 0.0, 0.0))
-            squircle: true, corners: .Squircle
-            border_w: 0.75, border: .Some(glass_hairline(t))
-        })
+        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) })
     }) { mut v =>
         line(mut v, "fallback", row.label, t.muted, 12.5, false)
         icon_button(mut v, "copy", .Copy, "复制表格", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },

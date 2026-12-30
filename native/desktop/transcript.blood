@@ -2,10 +2,26 @@ namespace desktop
 
 priv const BODY_ROW: f32 = 24.0
 priv const HEADING_ROW: f32 = 30.0
-priv const CODE_ROW: f32 = 21.0
-priv const CODE_HEAD_HEIGHT: f32 = 34.0
+priv const CODE_ROW: f32 = 22.0
+priv const CODE_LAST_ROW: f32 = 34.0
+priv const CODE_HEAD_HEIGHT: f32 = 42.0
 priv const TURN_GAP: f32 = 16.0
 priv const LIVE_THINKING_LINES: u64 = 10
+
+priv const TOK_PLAIN: u8 = 0
+priv const TOK_STRING: u8 = 1
+priv const TOK_KEYWORD: u8 = 2
+priv const TOK_COMMENT: u8 = 3
+priv const TOK_NUMBER: u8 = 4
+priv const TOK_OPERATOR: u8 = 5
+priv const CODE_TOKEN_MAX: u64 = 48
+
+@derive(Copy, Eq)
+priv struct CodeToken {
+    start: u64
+    end: u64
+    kind: u8
+}
 
 /// Each row has a known height. Scrolling realizes only the visible window,
 /// while copy actions retain the original, unwrapped message or code.
@@ -57,21 +73,176 @@ priv fn thinking_accent(t: bloodlineui.Theme) -> u32 {
 }
 
 priv fn code_surface(t: bloodlineui.Theme) -> u32 {
-    if t.dark { 0x0c0c10 } else { 0xf3f4f7 }
+    if t.dark { 0x1b1b1f } else { 0xf4f5f7 }
 }
 
-priv fn code_header_surface(t: bloodlineui.Theme) -> u32 {
-    if t.dark { 0x17171d } else { 0xe8eaf0 }
+priv fn code_border_color(t: bloodlineui.Theme) -> ui.Color {
+    if t.dark { ui.Color.from_rgb(0xffffff, 0.09) } else { ui.Color.from_rgb(0x18181b, 0.09) }
 }
 
-priv fn count_source_lines(text: str) -> u64 {
-    if text.is_empty() { return 0 }
-    let n = 1u64
-    let end = if text.ends_with("\n") { text.len() - 1 } else { text.len() }
-    for b in std.bytes.of_str(text)[0..end] {
-        if b == '\n' { n += 1 }
+priv fn code_language_label(lang: str) -> str {
+    let trimmed = lang.trim()
+    if trimmed.is_empty() { return "Code" }
+    match std.text.lower(trimmed) {
+        "python" | "py" => "Python"
+        "blood" => "Blood"
+        "bash" | "sh" | "zsh" | "shell" => "Bash"
+        "json" | "jsonc" => "JSON"
+        "typescript" | "ts" | "tsx" => "TypeScript"
+        "javascript" | "js" | "jsx" => "JavaScript"
+        "rust" | "rs" => "Rust"
+        "go" | "golang" => "Go"
+        "sql" => "SQL"
+        "html" => "HTML"
+        "css" => "CSS"
+        "yaml" | "yml" => "YAML"
+        "toml" => "TOML"
+        "markdown" | "md" => "Markdown"
+        "swift" => "Swift"
+        "c" => "C"
+        "cpp" | "c++" | "cxx" => "C++"
+        "text" | "txt" | "plain" => "Text"
+        _ => {
+            let b = trimmed.byte(0)
+            if b >= 'a' && b <= 'z' {
+                let cap = std.text.upper(trimmed[0..1])
+                "$cap${trimmed[1..trimmed.len()]}"
+            } else { trimmed.clone() }
+        }
     }
-    n
+}
+
+priv fn is_plain_code_lang(lang: str) -> bool {
+    let low = std.text.lower(lang.trim())
+    low == "text" || low == "txt" || low == "plain" || low == "plaintext"
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+priv fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_code_keyword(word: str) -> bool {
+    match word {
+        "def" | "fn" | "let" | "mut" | "if" | "else" | "elif" | "for" | "in" | "while" | "loop" |
+        "break" | "continue" | "return" | "import" | "from" | "as" | "class" | "struct" | "enum" |
+        "impl" | "match" | "pub" | "priv" | "const" | "async" | "await" | "try" | "catch" | "finally" |
+        "raise" | "throw" | "with" | "yield" | "pass" | "lambda" | "not" | "and" | "or" | "is" |
+        "true" | "false" | "True" | "False" | "None" | "null" | "nil" | "undefined" | "self" |
+        "this" | "super" | "type" | "interface" | "export" | "default" | "function" | "var" | "val" |
+        "new" | "defer" | "move" | "use" | "mod" | "namespace" | "print" | "println" | "len" |
+        "range" | "assert" | "select" | "where" | "insert" | "update" | "delete" | "create" |
+        "SELECT" | "FROM" | "WHERE" | "INSERT" | "UPDATE" | "DELETE" | "CREATE" | "TABLE" => true
+        _ => false
+    }
+}
+
+priv fn is_operator_byte(b: u8) -> bool {
+    b == '=' || b == '+' || b == '-' || b == '*' || b == '/' || b == '%' ||
+        b == '!' || b == '<' || b == '>' || b == '&' || b == '|' || b == '^' || b == '~'
+}
+
+priv fn push_code_token(mut out: Vec<CodeToken>, start: u64, end: u64, kind: u8) {
+    if end <= start { return }
+    let n = out.len()
+    if n > 0 && out[n - 1].kind == kind && out[n - 1].end == start {
+        out[n - 1].end = end
+        return
+    }
+    out.push(CodeToken { start, end, kind })
+}
+
+priv fn syntax_tokens(line: str, lang: str) -> Vec<CodeToken> {
+    let out: Vec<CodeToken> = []
+    if line.is_empty() { return move out }
+    if is_plain_code_lang(lang) {
+        out.push(CodeToken { start: 0, end: line.len(), kind: TOK_PLAIN })
+        return move out
+    }
+    let low = std.text.lower(lang.trim())
+    let hash_comment = low == "python" || low == "py" || low == "bash" || low == "sh" ||
+        low == "zsh" || low == "shell" || low == "yaml" || low == "yml" || low == "toml" || low == "ruby" || low.is_empty()
+    let dash_comment = low == "sql" || low == "lua"
+    let n = line.len()
+    let i = 0u64
+    while i < n {
+        if out.len() + 1 >= CODE_TOKEN_MAX {
+            push_code_token(mut out, i, n, TOK_PLAIN)
+            break
+        }
+        let b = line.byte(i)
+        // Line comments
+        if (hash_comment && b == '#') ||
+            (b == '/' && i + 1 < n && line.byte(i + 1) == '/') ||
+            (dash_comment && b == '-' && i + 1 < n && line.byte(i + 1) == '-') {
+            push_code_token(mut out, i, n, TOK_COMMENT)
+            break
+        }
+        // String literals (including Python f/r/b/u-prefixed strings)
+        let str_prefix = (b == 'f' || b == 'r' || b == 'b' || b == 'u' || b == 'F' || b == 'R' || b == 'B') &&
+            i + 1 < n && (line.byte(i + 1) == '"' || line.byte(i + 1) == '\'')
+        if b == '"' || b == '\'' || b == '`' || str_prefix {
+            let start = i
+            let quote = if str_prefix { i += 1; line.byte(i) } else { b }
+            i += 1
+            while i < n {
+                let c = line.byte(i)
+                if c == '\\' && i + 1 < n { i += 2; continue }
+                i += 1
+                if c == quote { break }
+            }
+            push_code_token(mut out, start, i, TOK_STRING)
+            continue
+        }
+        // Numbers
+        if is_digit(b) {
+            let start = i
+            i += 1
+            while i < n && (is_ident_cont(line.byte(i)) || line.byte(i) == '.') { i += 1 }
+            push_code_token(mut out, start, i, TOK_NUMBER)
+            continue
+        }
+        // Identifiers & keywords
+        if is_ident_start(b) {
+            let start = i
+            i += 1
+            while i < n && is_ident_cont(line.byte(i)) { i += 1 }
+            let word = line[start..i]
+            let kind = if is_code_keyword(word) { TOK_KEYWORD } else { TOK_PLAIN }
+            push_code_token(mut out, start, i, kind)
+            continue
+        }
+        // Operators
+        if is_operator_byte(b) {
+            let start = i
+            i += 1
+            while i < n && is_operator_byte(line.byte(i)) { i += 1 }
+            push_code_token(mut out, start, i, TOK_OPERATOR)
+            continue
+        }
+        // Non-ASCII / punctuation / whitespace (advance by valid UTF-8 cluster)
+        let start = i
+        let next = std.text.cluster_at(line, i).end
+        i = if next > i { next } else { i + 1 }
+        push_code_token(mut out, start, i, TOK_PLAIN)
+    }
+    move out
+}
+
+priv fn code_token_color(kind: u8, t: bloodlineui.Theme) -> u32 {
+    match kind {
+        TOK_STRING => if t.dark { 0x86efac } else { 0x15803d }
+        TOK_KEYWORD => if t.dark { 0xc084fc } else { 0x7c3aed }
+        TOK_COMMENT => if t.dark { 0x6b7280 } else { 0x64748b }
+        TOK_NUMBER => if t.dark { 0xfbbf24 } else { 0xb45309 }
+        TOK_OPERATOR => if t.dark { 0xf472b6 } else { 0xdb2777 }
+        _ => t.text
+    }
 }
 
 /// Estimate this line in points, then let the existing Unicode wrapper choose
@@ -173,28 +344,27 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, _act
 priv fn code_rows(mut feed: Transcript, doc: Document, index: u64, width: f32, selectable: bool) {
     let part = doc.parts[index]
     let lang = visible_name(short(part.language.trim(), 96))
-    let badge = if lang.is_empty() { "代码" } else { lang.clone() }
-    let line_count = count_source_lines(part.body)
-    let lines_meta = if line_count > 0 { "${line_count} 行" } else { "" }
+    let display_lang = code_language_label(lang)
     // Keep kind == "gap" so cross-block reply selection and scroll anchors
-    // skip the decorative code header while render_row draws the full bar.
+    // skip the decorative code header while render_row draws the seamless card.
     segment(mut feed, Segment { kind: "gap", decor: "code-head", key: doc.token.clone(), seq: index,
-        peer: move lines_meta, raw: move lang, label: move badge, height: CODE_HEAD_HEIGHT })
+        raw: lang.clone(), label: move display_lang, height: CODE_HEAD_HEIGHT })
     let first = feed.rows.len()
     plain_rows(mut feed, std.text.replace(part.body, "\t", "    "), width, "code", false, [], selectable)
     if first == feed.rows.len() {
-        segment(mut feed, Segment { kind: "code", decor: "code-last", block: feed.blocks, height: 24.0 })
+        segment(mut feed, Segment { kind: "code", decor: "code-last", raw: lang.clone(), block: feed.blocks, height: CODE_LAST_ROW })
     } else {
+        for j in first..feed.rows.len() { feed.rows[j].raw = lang.clone() }
         let last = feed.rows.len() - 1
         feed.rows[last].decor = "code-last"
-        let delta = 24.0 - feed.rows[last].height
+        let delta = CODE_LAST_ROW - feed.rows[last].height
         if delta > 0.0 {
-            feed.rows[last].height = 24.0
-            feed.heights[last] = 24 * 64
+            feed.rows[last].height = CODE_LAST_ROW
+            feed.heights[last] = (CODE_LAST_ROW * 64.0).to_i64()
             feed.total += delta
         }
     }
-    gap(mut feed, 10.0)
+    gap(mut feed, 14.0)
 }
 
 priv fn reasoning_summary(text: str) -> str {
@@ -458,55 +628,51 @@ priv fn rebuild_feed(mut s: State, width: f32) {
     restore_mark(mut s.conversation, move mark)
 }
 
-priv fn render_code_head(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
+priv fn paint_code_perimeter(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme, card_w: f32) {
+    let edge = code_border_color(t)
+    if row.decor == "code-head" {
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect { x: 0.0, y: 0.0, w: card_w, h: row.height + 24.0 }
+            fill: ui.Color.clear(), radius: 16.0, border_w: 1.0, border_color: edge
+        })
+    } else if row.decor == "code-last" {
+        let _ = v.paint_rect(ui.PaintRect {
+            at: ui.Rect { x: 0.0, y: -24.0, w: card_w, h: row.height + 24.0 }
+            fill: ui.Color.clear(), radius: 16.0, border_w: 1.0, border_color: edge
+        })
+    } else {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: row.height }, fill: edge })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x: 0.0, y: 0.0, w: 1.0, h: row.height }, fill: edge, pin_x: .End })
+    }
+}
+
+priv fn render_code_head(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, card_w: f32) {
     let style = v.style(ui.Style {
-        bg: .Some(bloodlineui.color(code_header_surface(t)))
-        radii: .Some(ui.CornerRadii.new(10.0, 10.0, 0.0, 0.0))
-        squircle: true, corners: .Squircle
-        border_w: 1.0, border: .Some(glass_hairline(t))
+        bg: .Some(bloodlineui.color(code_surface(t)))
+        radii: .Some(ui.CornerRadii.new(16.0, 16.0, 0.0, 0.0))
+        squircle: true, corners: .Squircle, clip_children: true
     })
-    v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 8.0, align: .Center,
-        pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style }) { mut v =>
-        icons.icon(mut v, "lang-icon", .Code, 13.0, t.muted)
-        v.row("lang-pill", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center,
-            pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style {
-                radius: 6.0, squircle: true, corners: .Squircle
-                bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.08 } else { 0.06 }))
-            }) }) { mut v =>
-            v.text_box("lang", row.label, .Hug, .Hug, v.style(ui.Style {
-                font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }
-                color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
-            }))
-            v.decorative()
-        }
-        if !row.peer.is_empty() {
-            v.text_box("lines", row.peer, .Hug, .Hug, v.style(ui.Style {
-                font: tabular_font(11.5)
-                color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-            }))
-            v.decorative()
-        }
+    v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 7.0, align: .Center,
+        pad: ui.Insets { left: MESSAGE_INSET, right: 12.0, top: 6.0, bottom: 2.0 }, style }) { mut v =>
+        paint_code_perimeter(mut v, row, t, card_w)
+        icons.icon(mut v, "lang-icon", .Code, 14.5, t.muted)
+        v.text_box("lang", row.label, .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM }
+            color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+        }))
+        v.decorative()
         v.spacer("space", .Fill, .Hug)
         if !row.key.is_empty() {
             let copy_id = v.scope_id().child("copy")
             let btn = v.style(ui.Style {
-                bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.07 } else { 0.05 }))
-                hover_bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.14 } else { 0.10 }))
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(glass_hover_bg(t))
                 pressed_bg: .Some(glass_pressed_bg(t))
-                border_w: 0.75, border: .Some(glass_hairline(t))
-                radius: 7.0, squircle: true, corners: .Squircle, focus_for: copy_id
+                radius: 15.0, focus_for: copy_id
             })
-            let label_st = v.style(ui.Style {
-                font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
-                color: .Some(bloodlineui.color(t.muted))
-                hover_color: .Some(bloodlineui.color(t.text))
-                inherit_hover: true, text_trim: .Cap
-            })
-            v.row("copy", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 5.0, align: .Center,
-                pad: ui.Insets.xy(9.0, 0.0), style: btn }) { mut v =>
-                icons.icon(mut v, "glyph", .Copy, 12.5, t.muted)
-                v.text_box("label", "复制代码", .Hug, .Hug, label_st)
-                v.decorative()
+            v.row("copy", ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 },
+                align: .Center, justify: .Center, style: btn }) { mut v =>
+                icons.icon(mut v, "glyph", .Copy, 15.0, t.muted)
             }
             v.on_click(chat(.CopyTool { key: "md:code:${row.seq}:${row.key}" }))
             v.describe(0, "")
@@ -514,6 +680,36 @@ priv fn render_code_head(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodli
             hint_target(mut v, copy_id, "复制代码", row.raw)
         }
     }
+}
+
+priv fn render_code_tokens(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme, font: ui.Font) {
+    if row.label.is_empty() || is_plain_code_lang(row.raw) {
+        v.text_box("text", row.label, .Fill, .Hug, v.style(ui.Style {
+            font, color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+        }))
+        return
+    }
+    let tokens = syntax_tokens(row.label, row.raw)
+    if tokens.len() <= 1 {
+        let color = if tokens.is_empty() { t.text } else { code_token_color(tokens[0].kind, t) }
+        v.text_box("text", row.label, .Fill, .Hug, v.style(ui.Style {
+            font, color: .Some(bloodlineui.color(color)), text_trim: .Cap
+        }))
+        return
+    }
+    v.row("text", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 0.0 }) { mut v =>
+        for i in 0..tokens.len() {
+            let tok = tokens[i]
+            let slice = row.label[tok.start..tok.end]
+            let ink = code_token_color(tok.kind, t)
+            v.text_box("tok:$i", slice, .Hug, .Hug, v.style(ui.Style {
+                font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+            }))
+            v.decorative()
+        }
+    }
+    v.describe(0, "")
+    v.describe_label(row.label)
 }
 
 priv fn render_thinking_head(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme,
@@ -603,9 +799,10 @@ priv fn render_streaming_row(mut v: ui.View<Msg>, key: str, row: Segment, t: blo
 }
 
 priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32,
-    hint: HintState = HintState {}, pick: ReplyPick = ReplyPick {}) {
+    hint: HintState = HintState {}, pick: ReplyPick = ReplyPick {}, col_w: f32 = 0.0) {
     let key = "row:$index"
-    if row.decor == "code-head" { render_code_head(mut v, key, row, t); return }
+    let card_w = if col_w > 0.0 { col_w } else { content_width(v.width()) }
+    if row.decor == "code-head" { render_code_head(mut v, key, row, t, card_w); return }
     if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, offset); return }
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
     if row.kind == "turn-footer" { turn_footer_row(mut v, key, row, t, branchable, false); return }
@@ -615,7 +812,7 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
     if row.kind == "streaming" { render_streaming_row(mut v, key, row, t); return }
     if row.kind == "tool-group" { tool_group_row(mut v, key, row, t, expanded, offset); return }
     if row.kind == "tool" { tool_row(mut v, key, row, t, expanded == row.key, offset); return }
-    if !row.cells.is_empty() { render_cells(mut v, key, row, t, hint); return }
+    if !row.cells.is_empty() { render_cells(mut v, key, row, t, hint, card_w); return }
     if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t, hint); return }
     if row.kind == "grid-raw" { render_raw_table(mut v, key, row, t); return }
     let code = row.kind == "code"
@@ -624,17 +821,16 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
     let band = pick_band(pick, index, row)
     let row_style = if payload {
         v.style(ui.Style {
-            bg: .Some(bloodlineui.color(code_header_surface(t)))
-            radii: .Some(ui.CornerRadii.new(8.0, 8.0, 0.0, 0.0))
-            squircle: true, corners: .Squircle
-            border_w: 0.75, border: .Some(glass_hairline(t))
+            bg: .Some(bloodlineui.color(code_surface(t)))
+            radii: .Some(ui.CornerRadii.new(12.0, 12.0, 0.0, 0.0))
+            squircle: true, corners: .Squircle, clip_children: true
         })
     } else if code {
-        let radii: Option<ui.CornerRadii> = if row.decor == "code-last" { .Some(ui.CornerRadii.new(0.0, 0.0, 10.0, 10.0)) } else { .None }
+        let last = row.decor == "code-last"
+        let radii: Option<ui.CornerRadii> = if last { .Some(ui.CornerRadii.new(0.0, 0.0, 16.0, 16.0)) } else { .None }
         v.style(ui.Style {
             bg: .Some(bloodlineui.color(code_surface(t))), radii
-            squircle: row.decor == "code-last", corners: .Squircle
-            border_w: 0.75, border: .Some(glass_hairline(t))
+            squircle: last, corners: .Squircle, clip_children: last
         })
     } else if quote {
         let qradii: Option<ui.CornerRadii> = if row.decor == "quote-only" { .Some(ui.CornerRadii.new(6.0, 6.0, 6.0, 6.0)) }
@@ -645,8 +841,18 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
             bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.04 } else { 0.03 })), radii: qradii
         })
     } else { v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }
-    v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 6.0, align: .Center,
-        pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style: row_style }) { mut v =>
+    let pad = if code && row.decor == "code-last" {
+        ui.Insets { left: MESSAGE_INSET, right: MESSAGE_INSET, top: 0.0, bottom: 12.0 }
+    } else { ui.Insets.xy(MESSAGE_INSET, 0.0) }
+    v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 6.0, align: .Center, pad, style: row_style }) { mut v =>
+        if code { paint_code_perimeter(mut v, row, t, card_w) }
+        else if payload {
+            let edge = code_border_color(t)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect { x: 0.0, y: 0.0, w: card_w, h: row.height + 20.0 }
+                fill: ui.Color.clear(), radius: 12.0, border_w: 1.0, border_color: edge
+            })
+        }
         if row.kind == "rule" { bloodlineui.divider(mut v, "rule", t, false) }
         else if row.kind == "author" {
             line(mut v, "role", row.label, t.text, 14.0, true)
@@ -674,23 +880,14 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
             }
             let copy_id = v.scope_id().child("copy")
             let btn = v.style(ui.Style {
-                bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.07 } else { 0.05 }))
-                hover_bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.14 } else { 0.10 }))
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(glass_hover_bg(t))
                 pressed_bg: .Some(glass_pressed_bg(t))
-                border_w: 0.75, border: .Some(glass_hairline(t))
-                radius: 7.0, squircle: true, corners: .Squircle, focus_for: copy_id
+                radius: 13.0, focus_for: copy_id
             })
-            let label_st = v.style(ui.Style {
-                font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
-                color: .Some(bloodlineui.color(t.muted))
-                hover_color: .Some(bloodlineui.color(t.text))
-                inherit_hover: true, text_trim: .Cap
-            })
-            v.row("copy", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center,
-                pad: ui.Insets.xy(8.0, 0.0), style: btn }) { mut v =>
-                icons.icon(mut v, "glyph", .Copy, 12.5, t.muted)
-                v.text_box("label", "复制", .Hug, .Hug, label_st)
-                v.decorative()
+            v.row("copy", ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, align: .Center,
+                justify: .Center, style: btn }) { mut v =>
+                icons.icon(mut v, "glyph", .Copy, 14.0, t.muted)
             }
             v.on_click(chat(.CopyTool { key: row.key.clone() }))
             v.describe(0, "")
@@ -698,6 +895,12 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
             hint_target(mut v, copy_id, "复制全部", row.label)
         } else if !row.runs.is_empty() {
             inline_line(mut v, row, t, band)
+        } else if code {
+            let font = text_face(row)
+            if band.right > band.left {
+                paint_pick(mut v, t, band, row.height, v.measure_text(row.label, font))
+            }
+            render_code_tokens(mut v, row, t, font)
         } else {
             if quote {
                 v.row("quote-bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 16.0 },
@@ -746,11 +949,12 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
     let _ = list.scroll_to((offset * 64.0).to_i64())
     let at = list.shown()
     let fork = !blocked(s) && !agent.active(c) && !c.archived && !c.readonly && c.phase != "unknown"
+    let col_w = content_width_for(s, v.width())
     v.list("dialogue", ui.Box { h: .Fill }, at) { mut v =>
         for i in at.first..at.end {
             let row = feed.rows[i]
             if row.kind == "steps" { progress_block(s, mut v, t, row, i, offset) }
-            else { render_row(mut v, t, row, i, state.expanded, fork, offset, s.hint, s.pick) }
+            else { render_row(mut v, t, row, i, state.expanded, fork, offset, s.hint, s.pick, col_w) }
         }
     }
     v.on_input { move ev =>
