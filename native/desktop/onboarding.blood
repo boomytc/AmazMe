@@ -133,15 +133,10 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
         v.col("intro", ui.Box { w: .Fixed { pt: card_w }, gap: 8.0, align: .Center }) { mut v =>
             if selected && !loading {
-                let pill_label = composer_model_pill_text(s)
-                let pill_fast = !setup && s.model_picker.fast_mode && active_model_spec(s.model_picker).fast_eligible
+                let folder = visible_name(project(s.book.folder))
                 let label_font = ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD }
-                // Reserve space for both insets, dot, separator, caret and gaps.
-                let chrome = 24.0 + 7.0 + 1.0 + 12.0 + 4.0 * 7.0 + (if pill_fast { 19.0f32 } else { 0.0f32 })
-                let labels = card_w - chrome
-                let model_label = nav_label(mut v, pill_label, labels - 100.0, label_font)
-                let label_room = labels - v.measure_text(model_label, label_font)
-                let folder_label = nav_label(mut v, visible_name(project(s.book.folder)), label_room, label_font)
+                let label_room = card_w - 24.0 - 7.0 - 12.0
+                let folder_label = nav_label(mut v, folder, label_room, label_font)
                 v.row("workspace-pill", ui.Box {
                     w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0)
                     style: v.style(ui.Style {
@@ -156,22 +151,15 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                         focus_for: v.scope_id().child("workspace-pill")
                     })
                 }) { mut v =>
-                    dot(mut v, if setup { t.warning } else { t.success })
                     bloodlineui.text(mut v, "proj", folder_label, t,
                         bloodlineui.Text { size: 12.0, strong: true })
-                    v.row("sep", ui.Box {
-                        w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 11.0 }
-                        style: v.style(ui.Style { bg: .Some(glass_hairline(t)) })
-                    }) { _ => }
-                    bloodlineui.text(mut v, "model-tag", model_label, t,
-                        bloodlineui.Text { size: 12.0, muted: true })
-                    if pill_fast { icons.icon(mut v, "fast", .Bolt, 12.0, t.accent) }
                     icons.icon(mut v, "caret", .ChevronDown, 12.0, t.muted)
                     v.decorative()
                 }
-                v.on_click(control(.ToggleModelPicker))
-                v.describe_label("切换模型，当前 $pill_label")
-                hint_for(mut v, "点击切换模型与思考强度", t, "workspace-pill")
+                if !blocked(s) { v.on_click(Msg.Pick) }
+                v.describe_label("切换工作区，当前 $folder")
+                v.describe(if blocked(s) { ui.DISABLED } else { 0u8 }, s.book.folder)
+                hint_for(mut v, "切换工作区  ⌘O", t, "workspace-pill")
             }
             v.text_box("title", title, .Hug, .Hug, v.style(ui.Style {
                 font: theme_font(s, 22.0, true)

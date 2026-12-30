@@ -201,7 +201,7 @@ test "context monitor renders fixed USD cost, currency balances with usage bar a
     assert scene.rect_of(qrow.child("usage-bar").child("avail")).is_some()
 }
 
-test "empty bound session renders greeting with interactive model pill and welcome shows recent workspaces" {
+test "empty bound session renders greeting with workspace switcher and welcome shows recent workspaces" {
     // 1. Welcome state (!selected) renders Recent Workspaces quick-pick card and switches on click.
     let w = chat_demo()
     w.book.folder = ""
@@ -220,7 +220,7 @@ test "empty bound session renders greeting with interactive model pill and welco
     click(mut scene, mut w, recent.child("recent:1"))
     assert w.book.folder == "/work/beta" && w.book.session == "r2"
 
-    // 2. Bound brand-new empty idle session renders greeting (no blank void), interactive workspace pill opens Model Picker, and first message hides greeting!
+    // An empty session keeps the workspace switcher available.
     let empty_sess = agent.Session { id: "empty-1", folder: "/demo/app", title: "新会话", phase: "idle", seq: 1 }
     let s = seeded_chat(empty_sess.clone())
     assert is_empty_session(s, empty_sess)
@@ -229,9 +229,12 @@ test "empty bound session renders greeting with interactive model pill and welco
     let welcome = ui.key("root").child("body").child("welcome")
     assert scene.rect_of(welcome).is_some()
     assert scene.rect_of(welcome.child("actions").child("row-1").child("draft")).is_some()
-    click(mut scene, mut s, welcome.child("intro").child("workspace-pill"))
-    assert s.model_picker.open
-    act(mut s, control(.ClosePopovers))
+    let pill = welcome.child("intro").child("workspace-pill")
+    assert scene.rect_of(pill.child("model-tag")).is_none()
+    assert !s.picking
+    click(mut scene, mut s, pill)
+    assert s.picking && !s.model_picker.open
+    s.picking = false
 
     // First message transitions cleanly from greeting to dialogue.
     install_chat(mut s, agent.Reply {
