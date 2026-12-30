@@ -69,6 +69,9 @@ def check(bindir):
                 # 2. Serves lightweight zero-external-dep HTML & health; slowloris client does NOT block gateway!
                 st, ct, html = http_req(f"{base}/")
                 assert st == 200 and "text/html" in ct and "AmazMe" in html
+                for needle in ("prefers-color-scheme", "待处理抽屉", "交付成果", "验收报告", "amazme-view", "继续运行", "checkQueryPair"):
+                    assert needle in html, f"missing mobile roaming landmark: {needle}"
+                assert "cdn." not in html and "https://unpkg" not in html
                 st, _, _ = http_req(f"{base}/api/sessions")
                 assert st == 401
 

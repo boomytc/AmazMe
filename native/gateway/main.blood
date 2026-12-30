@@ -7,80 +7,329 @@ priv const READ_TIMEOUT_NS: u64 = 5_000_000_000
 priv const WEB_HTML: str = """
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>AmazMe 漫游工作台</title>
-<style>body{font-family:-apple-system,sans-serif;margin:0;padding:14px;background:#111;color:#f2f2f2}
-.card{background:#1c1c1e;border-radius:10px;padding:12px;margin:10px 0}
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>AmazMe 轻量漫游工作台</title>
+<style>
+:root{--bg:#f5f5f7;--card:#ffffff;--raised:#eceef2;--text:#111113;--muted:#636369;--border:#d8d8de;--accent:#007aff;--warn:#d97706;--danger:#dc2626;--ok:#16a34a}
+@media (prefers-color-scheme: dark){
+:root{--bg:#0e0e10;--card:#1a1a1e;--raised:#26262c;--text:#f2f2f7;--muted:#9898a2;--border:#32323a;--accent:#0a84ff;--warn:#f59e0b;--danger:#ff453a;--ok:#30d158}
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;margin:0;background:var(--bg);color:var(--text);padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+header{position:sticky;top:0;z-index:10;background:var(--card);border-bottom:1px solid var(--border);padding:10px 14px;display:flex;align-items:center;gap:8px}
+header h1{font-size:16px;margin:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pill{font-size:12px;padding:4px 10px;border-radius:999px;background:var(--raised);color:var(--text);border:1px solid var(--border)}
+.pill.warn{background:var(--warn);color:#fff;border-color:transparent;font-weight:600}
+.pill.ok{color:var(--ok)}
+.wrap{max-width:720px;margin:0 auto;padding:12px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:12px;margin:10px 0}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-button{background:#0a84ff;color:#fff;border:none;border-radius:8px;padding:8px 12px;font-size:14px;cursor:pointer}
-button.danger{background:#ff453a}button.sec{background:#3a3a3c}
-input{padding:8px;border-radius:8px;border:1px solid #444;background:#222;color:#fff;flex:1;min-width:140px}
-pre{white-space:pre-wrap;word-break:break-word;margin:6px 0;font-size:13px}</style>
+button{min-height:40px;padding:8px 14px;border-radius:10px;border:none;background:var(--accent);color:#fff;font-size:14px;font-weight:500;cursor:pointer}
+button.sec{background:var(--raised);color:var(--text);border:1px solid var(--border)}
+button.warn{background:var(--warn);color:#fff}
+button.danger{background:var(--danger);color:#fff}
+button.active{background:var(--accent);color:#fff;border-color:transparent}
+input,textarea{min-height:40px;padding:9px 12px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:15px;flex:1;min-width:140px}
+.tabs{display:flex;gap:6px;margin:8px 0}
+.tabs button{flex:1;min-height:36px;padding:6px 10px;font-size:13px}
+.sess{width:100%;text-align:left;display:flex;justify-content:space-between;align-items:center;margin:5px 0;background:var(--raised);color:var(--text);border:1px solid var(--border)}
+.badge{font-size:11px;padding:2px 7px;border-radius:999px;background:var(--card);color:var(--muted)}
+.badge.att{background:var(--warn);color:#fff}
+.msg{margin:10px 0;padding:10px 12px;border-radius:12px;line-height:1.5;font-size:14px;word-break:break-word}
+.msg.user{background:var(--accent);color:#fff;margin-left:14%}
+.msg.assistant{background:var(--raised);color:var(--text)}
+.msg.preview{border:1px dashed var(--accent);opacity:0.92}
+.msg pre{background:var(--bg);color:var(--text);padding:10px;border-radius:8px;overflow-x:auto;font-size:12px;margin:6px 0}
+.msg code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;background:rgba(128,128,128,0.16);padding:1px 4px;border-radius:4px}
+.decl{border:1px solid var(--border);border-radius:10px;padding:10px;margin:8px 0;background:var(--card)}
+.bar-track{height:7px;border-radius:4px;background:var(--bg);overflow:hidden;margin:4px 0 8px}
+.bar-fill{height:7px;border-radius:4px;background:var(--accent)}
+.banner{position:sticky;top:52px;z-index:9;background:var(--warn);color:#fff;padding:8px 14px;font-size:13px;display:none}
+.dock{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--border);padding:10px 12px calc(10px + env(safe-area-inset-bottom));display:none}
+.dock .inner{max-width:720px;margin:0 auto;display:flex;gap:8px;align-items:center}
+</style>
 </head>
-<body><h2>AmazMe 轻量漫游</h2>
-<div class="card row"><input id="code" placeholder="输入一次性配对码"><button onclick="pair()">配对</button></div>
-<div id="status" class="card">等待配对（仅监听 127.0.0.1，推荐经 Tailscale Serve 私网 HTTPS 访问）</div>
-<div id="sessions" class="card"></div>
-<div id="detail" class="card" style="display:none"></div>
+<body>
+<header>
+  <h1 id="hdrTitle">AmazMe 漫游</h1>
+  <button id="attBtn" class="pill" style="display:none" onclick="toggleAttention()">待处理 0</button>
+  <span id="connPill" class="pill">未配对</span>
+</header>
+<div id="reconn" class="banner">连接已断开，正在按游标自动重连…</div>
+<div class="wrap">
+  <div id="pairCard" class="card">
+    <div style="font-size:13px;color:var(--muted);margin-bottom:8px">仅本机 127.0.0.1 监听，推荐经 Tailscale Serve 私网 HTTPS 接入</div>
+    <div class="row">
+      <input id="code" autocomplete="one-time-code" placeholder="输入 120 秒一次性配对码或扫码填入">
+      <button onclick="pair()">配对</button>
+    </div>
+    <div id="pairMsg" style="font-size:13px;color:var(--muted);margin-top:8px"></div>
+  </div>
+  <div id="listView" style="display:none">
+    <div class="tabs">
+      <button id="fltAll" class="sec active" onclick="setFilter(false)">全部会话</button>
+      <button id="fltAtt" class="sec" onclick="setFilter(true)">待处理抽屉</button>
+      <button class="sec" onclick="load()">刷新</button>
+    </div>
+    <div id="pinnedBox"></div>
+    <div id="sessions"></div>
+  </div>
+  <div id="detailView" style="display:none">
+    <div class="row" style="margin-bottom:8px">
+      <button class="sec" onclick="backToList()">← 返回列表</button>
+      <div id="sessTitle" style="font-weight:600;flex:1"></div>
+      <span id="sessPhase" class="badge"></span>
+    </div>
+    <div class="tabs">
+      <button id="tabChat" class="sec active" onclick="setDetailTab('chat')">对话进度</button>
+      <button id="tabArtifacts" class="sec" onclick="setDetailTab('artifacts')">交付成果</button>
+      <button id="tabReviews" class="sec" onclick="setDetailTab('reviews')">验收报告</button>
+    </div>
+    <div id="actionCard"></div>
+    <div id="detailBody"></div>
+  </div>
+</div>
+<div id="composerDock" class="dock">
+  <div class="inner">
+    <input id="promptInput" placeholder="输入追问或新任务…">
+    <button id="pauseBtn" class="sec" style="display:none" onclick="togglePause()">暂停</button>
+    <button id="sendBtn" onclick="sendPrompt()">发送</button>
+  </div>
+</div>
 <script>
-let tok="",csrf="",scope="",activeSid="",lastId=0,sseCtrl=null;
+let tok="",csrf="",scope="",activeSid="",activeView=null,detailTab="chat",onlyAtt=false,lastId=0,sseCtrl=null,revoked=false,retryMs=1000;
+function el(tag,cls,txt){const n=document.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n;}
 function h(mut){const x={"Authorization":"Bearer "+tok};if(mut){x["Content-Type"]="application/json";x["X-AmazMe-CSRF"]=csrf;}return x;}
+function canApprove(){return scope==="approve"||scope==="approve_and_send";}
+function canSend(){return scope==="approve_and_send";}
+function checkQueryPair(){
+  const p=new URLSearchParams(location.search).get("pair");
+  if(p){document.getElementById("code").value=p.trim();}
+}
 async function pair(){
-  const r=await fetch("/api/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code:document.getElementById("code").value.trim()})});
+  const code=document.getElementById("code").value.trim();
+  if(!code)return;
+  const r=await fetch("/api/pair",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code})});
   const d=await r.json();
-  if(!r.ok){document.getElementById("status").textContent="配对失败: "+(d.error||r.status);return;}
-  tok=d.token;csrf=d.csrf;scope=d.scope;
-  document.getElementById("status").textContent="已连接 "+d.device_id+" ("+scope+")";
+  if(!r.ok){document.getElementById("pairMsg").textContent="配对失败: "+(d.error||r.status);return;}
+  tok=d.token;csrf=d.csrf;scope=d.scope;revoked=false;
+  document.getElementById("pairCard").style.display="none";
+  document.getElementById("listView").style.display="block";
+  const pill=document.getElementById("connPill");pill.textContent=scope==="readonly"?"只读":"已连接";pill.className="pill ok";
   await load();startSse();
 }
+function setFilter(att){
+  onlyAtt=att;
+  document.getElementById("fltAll").className=att?"sec":"sec active";
+  document.getElementById("fltAtt").className=att?"sec active":"sec";
+  load();
+}
+function toggleAttention(){
+  if(activeSid)backToList();
+  setFilter(!onlyAtt);
+}
+function backToList(){
+  activeSid="";activeView=null;
+  document.getElementById("detailView").style.display="none";
+  document.getElementById("composerDock").style.display="none";
+  document.getElementById("listView").style.display="block";
+  load();
+}
+function setDetailTab(tab){
+  detailTab=tab;
+  document.getElementById("tabChat").className=tab==="chat"?"sec active":"sec";
+  document.getElementById("tabArtifacts").className=tab==="artifacts"?"sec active":"sec";
+  document.getElementById("tabReviews").className=tab==="reviews"?"sec active":"sec";
+  if(activeSid)openSession(activeSid);
+}
+function isAttPhase(ph){return ph==="approval"||ph==="question"||ph==="paused"||ph==="unknown";}
 async function load(){
-  const r=await fetch("/api/sessions",{headers:h(false)});
-  if(r.status===401){document.getElementById("status").textContent="凭据已失效或被吊销";return;}
-  const d=await r.json();const box=document.getElementById("sessions");box.innerHTML="";
-  const list=(d.flow&&d.flow.sessions)||[];
-  for(const s of list){
-    const b=document.createElement("button");b.className="sec";b.style.margin="4px";
-    b.textContent=(s.title||s.id)+" ["+s.phase+"]";
-    b.onclick=()=>openSession(s.id);box.appendChild(b);
+  if(!tok||revoked)return;
+  const r=await fetch("/api/agent",{method:"POST",headers:h(false),body:JSON.stringify({op:"list",expected:onlyAtt?"attention":""})});
+  if(r.status===401){onRevoked();return;}
+  const d=await r.json();const fl=d.flow||{};
+  const att=fl.attention||0;
+  const ab=document.getElementById("attBtn");
+  if(att>0){ab.style.display="inline-block";ab.textContent="待处理 "+att;ab.className="pill warn";}else{ab.style.display="none";}
+  const pbox=document.getElementById("pinnedBox");pbox.innerHTML="";
+  const pinned=(fl.pinned||[]);
+  if(!onlyAtt&&pinned.length>0){
+    const card=el("div","card");card.appendChild(el("div","badge","固定会话"));
+    for(const s of pinned)card.appendChild(sessionBtn(s));
+    pbox.appendChild(card);
   }
+  const box=document.getElementById("sessions");box.innerHTML="";
+  const list=(fl.sessions||[]);
+  const card=el("div","card");
+  if(list.length===0){card.appendChild(el("div","",onlyAtt?"当前无待处理会话":"暂无会话"));}
+  for(const s of list)card.appendChild(sessionBtn(s));
+  box.appendChild(card);
+}
+function sessionBtn(s){
+  const b=el("button","sess");
+  b.appendChild(el("span","",s.title||s.id));
+  const ph=el("span",isAttPhase(s.phase)?"badge att":"badge",s.phase||"idle");
+  b.appendChild(ph);
+  b.onclick=()=>{detailTab="chat";openSession(s.id);};
+  return b;
+}
+function renderMarkdown(parent,text){
+  const parts=String(text||"").split("```");
+  for(let i=0;i<parts.length;i++){
+    if(i%2===1){
+      const nl=parts[i].indexOf("\n");
+      const lang=nl>=0?parts[i].slice(0,nl).trim():"";
+      const code=nl>=0?parts[i].slice(nl+1):parts[i];
+      if(lang==="amazme-view"){
+        try{renderDeclarative(parent,JSON.parse(code));continue;}catch(_){}
+      }
+      const pre=el("pre","",code);parent.appendChild(pre);
+    }else{
+      for(const line of parts[i].split("\n")){
+        if(!line.trim())continue;
+        if(line.startsWith("### ")||line.startsWith("## ")||line.startsWith("# ")){
+          parent.appendChild(el("div","",line.replace(/^#+\\s+/,""))).style.fontWeight="600";
+        }else{
+          parent.appendChild(el("div","",line));
+        }
+      }
+    }
+  }
+}
+function renderDeclarative(parent,spec){
+  const card=el("div","decl");
+  card.appendChild(el("div","",spec.title||("声明式视图 ("+(spec.kind||"")+")"))).style.fontWeight="600";
+  for(const it of (spec.items||[])){
+    const max=it.max_value||100;const pct=Math.min(100,Math.round((it.value||0)*100/max));
+    card.appendChild(el("div","",(it.label||"")+": "+(it.value||0)+"/"+max+" ("+pct+"%) "+(it.status||"")));
+    const tr=el("div","bar-track");const fl=el("div","bar-fill");fl.style.width=pct+"%";tr.appendChild(fl);card.appendChild(tr);
+  }
+  parent.appendChild(card);
 }
 async function openSession(sid){
   activeSid=sid;
+  document.getElementById("listView").style.display="none";
+  document.getElementById("detailView").style.display="block";
   const r=await fetch("/api/agent",{method:"POST",headers:h(false),body:JSON.stringify({op:"show",session:sid})});
-  const d=await r.json();const f=d.flow||{};const v=f.view||{};
-  const box=document.getElementById("detail");box.style.display="block";box.innerHTML="";
-  const title=document.createElement("h3");title.textContent=(v.title||sid)+" ("+(v.phase||"")+")";box.appendChild(title);
-  if(v.pending&&scope==="approve_and_send"){
-    const bar=document.createElement("div");bar.className="row";
-    const ok=document.createElement("button");ok.textContent="批准 "+v.pending.name;
-    ok.onclick=()=>act({op:"approve",id:"web-"+Date.now(),session:sid,call:v.pending.id,seal:v.pending.seal});
-    const no=document.createElement("button");no.className="danger";no.textContent="拒绝";
-    no.onclick=()=>act({op:"deny",id:"web-"+Date.now(),session:sid,call:v.pending.id,seal:v.pending.seal});
-    bar.append(ok,no);box.appendChild(bar);
+  if(r.status===401){onRevoked();return;}
+  const d=await r.json();const f=d.flow||{};const v=f.view||{};activeView=v;
+  document.getElementById("sessTitle").textContent=v.title||sid;
+  const sp=document.getElementById("sessPhase");sp.textContent=v.phase||"idle";sp.className=isAttPhase(v.phase)?"badge att":"badge";
+  const ac=document.getElementById("actionCard");ac.innerHTML="";
+  if(v.pending&&canApprove()){
+    const c=el("div","card");
+    c.appendChild(el("div","","待审批操作："+v.pending.name)).style.fontWeight="600";
+    if(v.pending.preview)c.appendChild(el("pre","",v.pending.preview));
+    const row=el("div","row");
+    const ok=el("button","","允许一次");ok.onclick=()=>act({op:"approve",id:"web-"+Date.now(),session:sid,expected:v.run||"",call:v.pending.id,seal:v.pending.seal});
+    const no=el("button","danger","拒绝");no.onclick=()=>act({op:"deny",id:"web-"+Date.now(),session:sid,expected:v.run||"",call:v.pending.id,seal:v.pending.seal});
+    row.append(ok,no);c.appendChild(row);ac.appendChild(c);
   }
-  for(const m of (f.messages||[])){const p=document.createElement("pre");p.textContent="["+m.role+"] "+m.text;box.appendChild(p);}
-  if(scope==="approve_and_send"){
-    const row=document.createElement("div");row.className="row";
-    const inp=document.createElement("input");inp.placeholder="发送追问或任务...";
-    const btn=document.createElement("button");btn.textContent="发送";
-    btn.onclick=async()=>{if(!inp.value.trim())return;await act({op:"send",id:"web-"+Date.now(),session:sid,text:inp.value.trim()});inp.value="";};
-    row.append(inp,btn);box.appendChild(row);
+  if(v.phase==="question"&&v.question&&canSend()){
+    const c=el("div","card");
+    c.appendChild(el("div","","等待回答："+v.question.text)).style.fontWeight="600";
+    const row=el("div","row");
+    for(const opt of (v.question.options||[])){
+      const b=el("button","sec",opt);
+      b.onclick=()=>act({op:"answer",id:"web-"+Date.now(),session:sid,expected:v.run||"",call:v.question.call||"",text:opt});
+      row.appendChild(b);
+    }
+    c.appendChild(row);ac.appendChild(c);
   }
+  if(v.phase==="paused"&&canSend()){
+    const c=el("div","card row");
+    const b=el("button","","继续运行");
+    b.onclick=()=>act({op:"resume",id:"web-"+Date.now(),session:sid,expected:v.run||"",call:v.pause_id||""});
+    c.append(el("span","","任务已暂停"),b);ac.appendChild(c);
+  }
+  const body=document.getElementById("detailBody");body.innerHTML="";
+  if(detailTab==="artifacts"){
+    const ar=await fetch("/api/agent",{method:"POST",headers:h(false),body:JSON.stringify({op:"artifacts",session:sid})});
+    const ad=await ar.json();const items=(ad.flow&&ad.flow.entries)||[];
+    const card=el("div","card");
+    if(items.length===0)card.appendChild(el("div","","暂无登记的交付成果"));
+    for(const it of items){card.appendChild(el("div","",(it.path||"")+" · "+(it.status||"")));}
+    body.appendChild(card);
+  }else if(detailTab==="reviews"){
+    const rr=await fetch("/api/agent",{method:"POST",headers:h(false),body:JSON.stringify({op:"reviews",session:sid})});
+    const rd=await rr.json();const revs=(rd.flow&&rd.flow.reviews)||[];
+    const card=el("div","card");
+    if(revs.length===0)card.appendChild(el("div","","暂无独立验收报告"));
+    for(const rv of revs){card.appendChild(el("div","","#"+(rv.seq||0)+" ["+(rv.verdict||"")+"] "+(rv.summary||"")));}
+    body.appendChild(card);
+  }else{
+    for(const m of (f.messages||[])){
+      const box=el("div","msg "+(m.role==="user"?"user":"assistant"));
+      renderMarkdown(box,m.text);body.appendChild(box);
+    }
+    if(v.preview){
+      const pbox=el("div","msg assistant preview");
+      renderMarkdown(pbox,v.preview);body.appendChild(pbox);
+    }
+  }
+  const dock=document.getElementById("composerDock");
+  if(canSend()){
+    dock.style.display="block";
+    const pb=document.getElementById("pauseBtn");
+    const running=v.phase==="queued"||v.phase==="generating"||v.phase==="executing";
+    pb.style.display=running?"inline-block":"none";
+  }else{dock.style.display="none";}
+}
+async function togglePause(){
+  if(!activeSid||!activeView)return;
+  await act({op:"pause",id:"web-"+Date.now(),session:activeSid,expected:activeView.run||""});
+}
+async function sendPrompt(){
+  const inp=document.getElementById("promptInput");const txt=inp.value.trim();
+  if(!txt||!activeSid)return;
+  inp.value="";
+  await act({op:"send",id:"web-"+Date.now(),session:activeSid,text:txt});
 }
 async function act(payload){
   const r=await fetch("/api/agent",{method:"POST",headers:h(true),body:JSON.stringify(payload)});
+  if(r.status===401){onRevoked();return;}
   if(r.ok){await load();if(activeSid)await openSession(activeSid);}
 }
+function onRevoked(){
+  revoked=true;tok="";if(sseCtrl)sseCtrl.abort();
+  document.getElementById("reconn").style.display="none";
+  const pill=document.getElementById("connPill");pill.textContent="已吊销";pill.className="pill warn";
+  document.getElementById("listView").style.display="none";
+  document.getElementById("detailView").style.display="none";
+  document.getElementById("composerDock").style.display="none";
+  document.getElementById("pairCard").style.display="block";
+  document.getElementById("pairMsg").textContent="设备凭据已被 Mac 端吊销或过期，请重新配对。";
+}
 async function startSse(){
+  if(revoked||!tok)return;
   if(sseCtrl)sseCtrl.abort();sseCtrl=new AbortController();
+  const banner=document.getElementById("reconn");
   try{
     const r=await fetch("/api/events?after="+lastId,{headers:h(false),signal:sseCtrl.signal});
-    if(!r.ok||!r.body)return;
+    if(r.status===401){onRevoked();return;}
+    if(!r.ok||!r.body)throw new Error("sse");
+    banner.style.display="none";retryMs=1000;
     const dec=new TextDecoder();const rd=r.body.getReader();
-    while(true){const {done,value}=await rd.read();if(done)break;const txt=dec.decode(value,{stream:true});if(txt.includes("event: revoked")){document.getElementById("status").textContent="设备已被 Mac 端即时吊销";return;}if(txt.includes("event: update")){await load();if(activeSid)await openSession(activeSid);}}
+    while(true){
+      const {done,value}=await rd.read();if(done)break;
+      const txt=dec.decode(value,{stream:true});
+      const m=txt.match(/id:\\s*(\\d+)/);if(m)lastId=Number(m[1]);
+      if(txt.includes("event: revoked")){onRevoked();return;}
+      if(txt.includes("event: update")){await load();if(activeSid)await openSession(activeSid);}
+    }
   }catch(_){}
+  if(!revoked&&tok){
+    banner.style.display="block";
+    setTimeout(startSse,retryMs);retryMs=Math.min(10000,retryMs*2);
+  }
 }
-</script></body></html>
+checkQueryPair();
+</script>
+</body>
+</html>
 """
 
 @derive(std.Json)

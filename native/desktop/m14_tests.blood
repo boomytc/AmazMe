@@ -19,7 +19,11 @@ test "web gateway settings panel defaults OFF, displays Tailscale guide and supp
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let p = ui.key("root").child("body").child("settings").child("gateway-panel")
     assert scene.rect_of(p.child("ts-guide")).is_some()
+    assert scene.rect_of(p.child("pair-box").child("qr-matrix")).is_some()
     assert scene.rect_of(p.child("dev:web-1")).is_some()
+    // Pure Blood ISO QR v2-L matrix has exact 25x25 modules with valid finder corners.
+    let qr = qr_encode_v2l("?pair=PAIR-9988")
+    assert qr.len() == 625 && qr[0] == 1 && qr[6] == 1 && qr[18] == 1 && qr[18 * 25] == 1
 
     toggle_gateway(mut s.gateway, 0)
     assert !s.gateway.enabled && s.gateway.port == 0 && s.gateway.active_code.is_empty()

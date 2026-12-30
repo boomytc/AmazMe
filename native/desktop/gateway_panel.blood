@@ -55,10 +55,183 @@ priv fn revoke_paired_device(mut gw: GatewayPanelState, device_id: str) -> bool 
     false
 }
 
+/// Pure Blood ISO/IEC 18004 QR Version 2-L (25x25, 34 data + 10 RS EC codewords, Byte mode, Mask 0).
+/// Encodes up to 32 UTF-8 bytes with zero external libraries for native BloodlineUI rendering.
+priv const QR_SIZE: u64 = 25
+
+priv fn gf_mul(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    let res = 0u64
+    for _ in 0..8 {
+        if (y & 1) != 0 { res ^= x }
+        let hi = (x & 0x80) != 0
+        x = (x << 1) & 0xFF
+        if hi { x ^= 0x1D }
+        y >>= 1
+    }
+    res
+}
+
+priv fn qr_rs_ec10(data: [u64]) -> Vec<u64> {
+    // Generator polynomial for 10 RS error-correction codewords over GF(256), poly 0x11D.
+    let gen: [u64; 11] = [1, 216, 194, 159, 111, 199, 94, 95, 113, 157, 193]
+    let rem = Vec.filled<u64>(10, 0)
+    for byte in data {
+        let factor = byte ^ rem[0]
+        for j in 0..9 { rem[j] = rem[j + 1] }
+        rem[9] = 0
+        for j in 0..10 { rem[j] ^= gf_mul(gen[j + 1], factor) }
+    }
+    move rem
+}
+
+priv fn qr_set_finder(mut grid: Vec<u8>, mut fixed: Vec<bool>, ox: u64, oy: u64) {
+    for dy in 0..7u64 {
+        for dx in 0..7u64 {
+            let dark = dy == 0 || dy == 6 || dx == 0 || dx == 6 || (dy >= 2 && dy <= 4 && dx >= 2 && dx <= 4)
+            let idx = (oy + dy) * QR_SIZE + (ox + dx)
+            grid[idx] = if dark { 1 } else { 0 }
+            fixed[idx] = true
+        }
+    }
+    // 1-module white separator around finder pattern
+    for y in 0..QR_SIZE {
+        for x in 0..QR_SIZE {
+            let in_pad = x + 1 >= ox && x <= ox + 7 && y + 1 >= oy && y <= oy + 7
+            let in_box = x >= ox && x < ox + 7 && y >= oy && y < oy + 7
+            if in_pad && !in_box {
+                let idx = y * QR_SIZE + x
+                grid[idx] = 0
+                fixed[idx] = true
+            }
+        }
+    }
+}
+
+priv fn qr_encode_v2l(payload: str) -> Vec<u8> {
+    let bytes: [u8] = payload
+    let n = std.num.min(bytes.len, 32u64)
+    let bits = Vec.new<u8>()
+    // Mode 0100 (Byte), 8-bit length, payload bytes, 4-bit terminator
+    for b in [0u8, 1u8, 0u8, 0u8] { bits.push(b) }
+    for k in 0..8u64 { bits.push(((n >> (7 - k)) & 1).to_u8()) }
+    for i in 0..n {
+        let ch = bytes[i].to_u64()
+        for k in 0..8u64 { bits.push(((ch >> (7 - k)) & 1).to_u8()) }
+    }
+    for _ in 0..4 { if bits.len() < 34 * 8 { bits.push(0) } }
+    while bits.len() % 8 != 0 { bits.push(0) }
+    let cw = Vec.new<u64>()
+    let bi = 0u64
+    while bi + 8 <= bits.len() {
+        let v = 0u64
+        for k in 0..8u64 { v = (v << 1) | bits[bi + k].to_u64() }
+        cw.push(v)
+        bi += 8
+    }
+    let pad_toggle = false
+    while cw.len() < 34 {
+        cw.push(if pad_toggle { 0x11u64 } else { 0xECu64 })
+        pad_toggle = !pad_toggle
+    }
+    let ec = qr_rs_ec10(cw.view_of())
+    for c in ec { cw.push(c) }
+
+    let grid = Vec.filled<u8>(QR_SIZE * QR_SIZE, 0)
+    let fixed = Vec.filled<bool>(QR_SIZE * QR_SIZE, false)
+    qr_set_finder(mut grid, mut fixed, 0, 0)
+    qr_set_finder(mut grid, mut fixed, 18, 0)
+    qr_set_finder(mut grid, mut fixed, 0, 18)
+    // Version 2 alignment pattern centered at (18, 18)
+    for dy in 0..5u64 {
+        for dx in 0..5u64 {
+            let dark = dy == 0 || dy == 4 || dx == 0 || dx == 4 || (dy == 2 && dx == 2)
+            let idx = (16 + dy) * QR_SIZE + (16 + dx)
+            grid[idx] = if dark { 1 } else { 0 }
+            fixed[idx] = true
+        }
+    }
+    // Timing patterns
+    for i in 8..17u64 {
+        let dark: u8 = if i % 2 == 0 { 1 } else { 0 }
+        grid[6 * QR_SIZE + i] = dark; fixed[6 * QR_SIZE + i] = true
+        grid[i * QR_SIZE + 6] = dark; fixed[i * QR_SIZE + 6] = true
+    }
+    // Dark module + reserve format info (ECC-L + Mask 0 -> 0x77C4)
+    grid[17 * QR_SIZE + 8] = 1; fixed[17 * QR_SIZE + 8] = true
+    let fmt = 0x77C4u64
+    let f1: [(u64, u64); 15] = [
+        (8,0),(8,1),(8,2),(8,3),(8,4),(8,5),(8,7),(8,8),
+        (7,8),(5,8),(4,8),(3,8),(2,8),(1,8),(0,8)
+    ]
+    let f2: [(u64, u64); 15] = [
+        (24,8),(23,8),(22,8),(21,8),(20,8),(19,8),(18,8),
+        (8,18),(8,19),(8,20),(8,21),(8,22),(8,23),(8,24),(8,17)
+    ]
+    for k in 0..15u64 {
+        let bit: u8 = ((fmt >> (14 - k)) & 1).to_u8()
+        let (x1, y1) = f1[k]
+        grid[y1 * QR_SIZE + x1] = bit; fixed[y1 * QR_SIZE + x1] = true
+        if k < 14 {
+            let (x2, y2) = f2[k]
+            grid[y2 * QR_SIZE + x2] = bit; fixed[y2 * QR_SIZE + x2] = true
+        }
+    }
+    // Zigzag placement + Mask 0 ((row + col) % 2 == 0)
+    let stream = Vec.with_capacity<u8>(cw.len() * 8)
+    for c in cw {
+        for k in 0..8u64 { stream.push(((c >> (7 - k)) & 1).to_u8()) }
+    }
+    let si = 0u64
+    let up = true
+    let col = QR_SIZE - 1
+    while col > 0 {
+        let right = if col == 6 { 5 } else { col }
+        for step in 0..QR_SIZE {
+            let row = if up { QR_SIZE - 1 - step } else { step }
+            for dx in 0..2u64 {
+                let x = right - dx
+                let idx = row * QR_SIZE + x
+                if !fixed[idx] {
+                    let b = if si < stream.len() { stream[si] } else { 0u8 }
+                    si += 1
+                    let masked = if (row + x) % 2 == 0 { b ^ 1 } else { b }
+                    grid[idx] = masked
+                }
+            }
+        }
+        up = !up
+        if right < 2 { break }
+        col = right - 2
+    }
+    move grid
+}
+
+priv fn qr_matrix_view(payload: str, mut v: ui.View<Msg>) {
+    let grid = qr_encode_v2l(payload)
+    v.col("qr-matrix", ui.Box {
+        gap: 0.0, pad: ui.Insets.all(8.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(0xffffff)) })
+    }) { mut v =>
+        for y in 0..QR_SIZE {
+            v.row("r:$y", ui.Box { gap: 0.0 }) { mut v =>
+                for x in 0..QR_SIZE {
+                    let dark = grid[y * QR_SIZE + x] != 0
+                    v.row("c:$x", ui.Box {
+                        w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }
+                        style: v.style(ui.Style { bg: .Some(bloodlineui.color(if dark { 0x111111 } else { 0xffffff })) })
+                    }) { mut _v => {} }
+                }
+            }
+        }
+    }
+}
+
 priv fn gateway_panel_view(gw: GatewayPanelState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if !gw.open { return }
     v.col("gateway-panel", ui.Box {
-        gap: 4.0, pad: ui.Insets.all(8.0)
+        gap: 6.0, pad: ui.Insets.all(8.0)
         style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
     }) { mut v =>
         let state_lbl = if gw.enabled { "已开启 (仅监听 127.0.0.1:${gw.port})" } else { "默认关闭 · 零监听端口" }
@@ -82,7 +255,13 @@ priv fn gateway_panel_view(gw: GatewayPanelState, mut v: ui.View<Msg>, t: bloodl
             line(mut v, "ts-guide", "Tailscale Serve 推荐命令：${gw.tailscale_cmd}", t.muted, 12.0, false)
         }
         if !gw.active_code.is_empty() {
-            line(mut v, "pair-code", "120 秒一次性配对码：${gw.active_code}", t.accent, 13.0, true)
+            v.row("pair-box", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                qr_matrix_view("?pair=${gw.active_code}", mut v)
+                v.col("pair-meta", ui.Box { gap: 4.0 }) { mut v =>
+                    line(mut v, "pair-code", "120 秒一次性配对码：${gw.active_code}", t.accent, 13.0, true)
+                    line(mut v, "pair-hint", "手机在 Tailscale Serve 地址打开或扫码填入，单次有效。", t.muted, 11.0, false)
+                }
+            }
         }
         for d in gw.devices {
             let st = if d.revoked { "已吊销" } else { d.scope.clone() }
