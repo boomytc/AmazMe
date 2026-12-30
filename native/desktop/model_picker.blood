@@ -436,12 +436,7 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
     let card_w = model_picker_card_width(v.width())
     let in_catalog = (s.controls.providers_status_loaded && catalog.is_empty()) ||
         picker.layer == "catalog" || !picker.query.is_empty() || picker.edit_favorites
-    let style = glass_popover_style(s, t, 17.0)
-    style.glass = .Flat
-    style.glass_rim = .None
-    style.frost = 0.0
-    style.border = .Some(ui.Color.from_rgb(t.text, 0.12))
-    style.bg = .Some(bloodlineui.color(popover_surface(t)).mix_srgb(bloodlineui.color(t.accent), if in_catalog { 0.0 } else { 0.025 }))
+    let style = solid_popover_style(s, t, if in_catalog { 0.0 } else { 0.025 })
     v.col("model-picker", ui.Box {
         w: .Fixed { pt: card_w }, pad: if in_catalog { ui.Insets {} } else { ui.Insets { top: 11.0, bottom: 13.0 } }
         style: v.style(style)

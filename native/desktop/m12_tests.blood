@@ -1,9 +1,9 @@
 namespace desktop
 
-test "swarm panel renders collapsible card, heterogeneous members, repair counts and board replay" {
+test "swarm panel renders one group action, heterogeneous members, repair counts and board replay" {
     let s = seeded_chat(agent.Session { id: "sw-s1", folder: "/demo", title: "多智能体协作", phase: "done", seq: 2 })
-    s.swarm_panel.expanded = true
-    s.swarm_panel.run = .Some(agent.SwarmRun {
+    s.swarm_panel.selected = "sw1"
+    s.swarm_panel.runs.push(agent.SwarmRun {
         swarm_id: "sw1", sid: "sw-s1", status: "running"
         members: [
             agent.SwarmMember { name: "author-1", writes: true, model_ref: "anthropic:claude-sonnet-4-5", worktree: "/demo/.wt/1", reviewer: "rev-1", status: "changes_requested", repairs: 2 }
@@ -19,6 +19,51 @@ test "swarm panel renders collapsible card, heterogeneous members, repair counts
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let p = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("swarm-panel")
     assert scene.rect_of(p.child("header")).is_some()
-    assert scene.rect_of(p.child("member:author-1")).is_some()
-    assert scene.rect_of(p.child("post:1")).is_some()
+    assert scene.rect_of(p.child("board").child("member:author-1")).is_some()
+    assert scene.rect_of(p.child("board").child("post:1")).is_some()
+    assert scene.rect_of(p.child("ops").child("toggle")).is_none()
+    click(mut scene, mut s, p.child("ops").child("integrate"))
+    assert s.conversation.panel == "authors" && s.swarm_panel.selected.is_empty()
+}
+
+test "swarm selection follows stable ids and ignores late board replies after switching groups" {
+    let s = seeded_chat(agent.Session { id: "sw-s1", folder: "/demo", phase: "done", seq: 2 })
+    for id in ["first", "second"] {
+        s.swarm_panel.runs.push(agent.SwarmRun { sid: "sw-s1", swarm_id: id.clone(), status: "running" })
+    }
+    assert running_subagents_count(s) == 2
+    act(mut s, control(.OpenSwarm { id: "first" }))
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    act(mut s, control(.OpenSwarm { id: "second" }))
+    let posts: Vec<agent.SwarmPost> = [agent.SwarmPost { id: 1, swarm_id: "first", body: "stale" }]
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", content: std.json.encode(posts) })
+    assert s.swarm_panel.selected == "second" && s.swarm_panel.posts.is_empty()
+    control_rpc_received(mut s, agent.Request { op: "swarm_list", session: "sw-s1" }, agent.Reply { status: "ok", content: "[]" })
+    assert s.swarm_panel.selected.is_empty() && running_tasks_count(s) == 0
+}
+
+test "the group board follows the service cursor and stays inside a short window" {
+    let s = seeded_chat(agent.Session { id: "board", folder: "/demo", phase: "done", seq: 2 })
+    s.swarm_panel.runs.push(agent.SwarmRun { sid: "board", swarm_id: "run", status: "running" })
+    act(mut s, control(.OpenSwarm { id: "run" }))
+    for page in 0..2u64 {
+        let .Some(req) = next_control_rpc(s) else { assert false; return }
+        assert req.op == "swarm_board" && req.after == page * 20
+        let items = Vec.new<agent.SwarmPost>()
+        for i in 1..21u64 {
+            items.push(agent.SwarmPost { id: page * 20 + i, swarm_id: "run", body: "检查结果" })
+        }
+        control_rpc_received(mut s, req, agent.Reply {
+            status: "ok", content: std.json.encode(items), next: (page + 1) * 20, more: page == 0
+        })
+    }
+    assert s.swarm_panel.posts.len() == 40 && next_control_rpc(s).is_none()
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let p = popover_anchor().child("swarm-panel")
+    assert box(scene, p).y >= NAV_BAR_HEIGHT
+    assert box(scene, p.child("ops")).y + 28.0 <= box(scene, ui.key("root").child("body").child("composer")).y
 }

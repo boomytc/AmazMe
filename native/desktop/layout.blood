@@ -490,3 +490,14 @@ priv fn theme_for(s: State) -> bloodlineui.Theme {
         }
     }
 }
+
+// Dense menus and logs need an opaque surface over the conversation.
+priv fn solid_popover_style(s: State, t: bloodlineui.Theme, tint: f32 = 0.0) -> ui.Style {
+    let style = glass_popover_style(s, t, 17.0)
+    style.glass = .Flat
+    style.glass_rim = .None
+    style.frost = 0.0
+    style.border = .Some(ui.Color.from_rgb(t.text, 0.12))
+    style.bg = .Some(bloodlineui.color(popover_surface(t)).mix_srgb(bloodlineui.color(t.accent), tint))
+    style
+}

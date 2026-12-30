@@ -1,20 +1,36 @@
 namespace desktop
 
-test "assistant background terminal panel renders isolated jobs and supports takeover" {
+test "background terminal opens only the selected job and accepts the saved log after runner exit" {
     let s = seeded_chat(agent.Session { id: "bg-s1", folder: "/demo", title: "后台服务", phase: "done", seq: 2 })
-    s.bg_terminals.open = true
-    s.bg_terminals.jobs.push(agent.BgJob {
-        job_id: "srv-1", sid: "bg-s1", cmd: "python3 -m http.server 8000", pid: 4321
-        status: "running", log_tail: "Serving HTTP on 127.0.0.1 port 8000"
-    })
-    assert takeover_bg_job(mut s.bg_terminals, "srv-1") && s.bg_terminals.taken_over_job == "srv-1"
-    assert !takeover_bg_job(mut s.bg_terminals, "missing")
+    for id in ["srv-1", "srv-2"] {
+        s.bg_terminals.jobs.push(agent.BgJob {
+            job_id: id.clone(), sid: "bg-s1", cmd: "python3 -m http.server 8000", pid: 4321
+            status: "running", log_tail: "Serving HTTP on 127.0.0.1 port 8000"
+        })
+    }
+    act(mut s, control(.InspectBgJob { job_id: "missing" }))
+    assert s.bg_terminals.selected.is_empty()
+    act(mut s, control(.InspectBgJob { job_id: "srv-2" }))
+    assert s.bg_terminals.selected == "srv-2"
+    let .Some(req) = next_control_rpc(s) else { assert false; return }
+    assert req.op == "bg_read" && req.call == "srv-2"
 
-    let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let panel = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("bg-terminals")
-    assert scene.rect_of(panel.child("job:srv-1").child("head")).is_some()
+    let panel = popover_anchor().child("bg-terminals")
+    assert scene.rect_of(panel.child("log:srv-1")).is_none()
+    assert scene.rect_of(panel.child("log:srv-2")).is_some()
+    assert scene.rect_of(panel.child("ops").child("takeover")).is_none()
+    assert scene.rect_of(panel.child("ops").child("copy")).is_some()
+    let saved: Vec<agent.BgJob> = [agent.BgJob { job_id: "srv-2", sid: "bg-s1", status: "stopped", log_tail: "saved" }]
+    control_rpc_received(mut s, req, agent.Reply { status: "ok", content: std.json.encode(saved) })
+    assert s.bg_terminals.jobs[0].log_tail == "saved"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(panel.child("ops").child("stop")).is_none()
+    control_rpc_received(mut s, agent.Request { op: "bg_jobs", session: "bg-s1" }, agent.Reply { status: "ok", content: "[]" })
+    assert s.bg_terminals.selected.is_empty()
 }

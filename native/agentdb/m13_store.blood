@@ -80,7 +80,7 @@ priv fn parse_schedule_payload(raw: str) -> (str, u64, u64) {
 
 priv fn schedule_cmd_id(job: agent.ScheduleJob) -> str {
     let base = if job.dedup_key.is_empty() { "sched-${job.id}-${job.next_at}" } else { "sched-${job.dedup_key}-${job.next_at}" }
-    sanitize_swarm_id(base)
+    agent.sanitize_swarm_id(base)
 }
 
 /// Automatically wake and dispatch due persisted M13 schedules on the service main loop.

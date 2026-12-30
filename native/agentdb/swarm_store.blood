@@ -128,11 +128,11 @@ priv fn swarm_cancel(mut db: bsqlite.Database, req: agent.Request, now: u64)
     agentcore.cancel_swarm(mut run, now)
     save_swarm_row(mut db, run)?
     // Cascade-stop every active child session dispatched for this swarm (exact membership check).
-    let prefix = "swarm-${sanitize_swarm_id(run.swarm_id)}-%"
+    let prefix = "swarm-${agent.sanitize_swarm_id(run.swarm_id)}-%"
     let rows = db.query_params("SELECT sid FROM sessions WHERE sid LIKE ?", [text(prefix)])?
     for i in 0..rows.len() {
         let csid = cell(rows, i, 0)?
-        if !swarm_child_matches(run, csid) { continue }
+        if !agent.swarm_child_matches(run, csid) { continue }
         let cs = load(mut db, csid)?
         if cs.view.seq == 0 || cs.view.parent != run.sid || !agent.active(cs.view) { continue }
         let before = cs.view.seq
@@ -176,19 +176,6 @@ priv fn swarm_list(mut db: bsqlite.Database, req: agent.Request)
     agent.Reply { status: "ok", content: std.json.encode(out) }
 }
 
-priv fn sanitize_swarm_id(raw: str) -> str {
-    let out = std.bytes.Bytes.with_capacity(std.num.min(raw.len(), 96))
-    for b in std.bytes.of_str(raw) {
-        if out.len() >= 96 { break }
-        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 {
-            out.push_byte(b)
-        } else {
-            out.push_byte(45)
-        }
-    }
-    out.to_str() catch { std.Malformed { .. } => "swarm-child" }
-}
-
 priv fn parse_model_ref(mref: str) -> (str, str) {
     let colon = mref.find(":") catch { std.NotFound {} => return ("deepseek", agent.MODEL) }
     let p = mref[0..colon].trim()
@@ -206,24 +193,6 @@ priv fn last_assistant_text(mut db: bsqlite.Database, sid: str) -> str
         if m.role == "assistant" && !m.text.trim().is_empty() { return m.text.clone() }
     }
     ""
-}
-
-priv fn is_ascii_digits(s: str) -> bool {
-    if s.is_empty() { return false }
-    for b in std.bytes.of_str(s) {
-        if b < 48 || b > 57 { return false }
-    }
-    true
-}
-
-priv fn swarm_child_matches(run: agent.SwarmRun, csid: str) -> bool {
-    for m in run.members {
-        let mp = sanitize_swarm_id("swarm-${run.swarm_id}-${m.name}-v")
-        if csid.starts_with(mp) && is_ascii_digits(csid[mp.len()..csid.len()]) { return true }
-        let rp = sanitize_swarm_id("swarm-${run.swarm_id}-rev-${m.name}-v")
-        if csid.starts_with(rp) && is_ascii_digits(csid[rp.len()..csid.len()]) { return true }
-    }
-    false
 }
 
 priv fn strip_json_fence(raw: str) -> str {
@@ -361,11 +330,11 @@ pub fn schedule_swarms(mut store: Store, now: u64, worktree_roots: Map<str, str>
                 allowed_roots: [parent.view.folder.clone()]
             }
             let active_children = 0u64
-            let prefix = "swarm-${sanitize_swarm_id(run.swarm_id)}-%"
+            let prefix = "swarm-${agent.sanitize_swarm_id(run.swarm_id)}-%"
             let c_rows = db.query_params("SELECT sid FROM sessions WHERE sid LIKE ?", [text(prefix)])?
             for ci in 0..c_rows.len() {
                 let csid = cell(c_rows, ci, 0)?
-                if !swarm_child_matches(run, csid) { continue }
+                if !agent.swarm_child_matches(run, csid) { continue }
                 let cs = load(mut db, csid)?
                 if cs.view.seq != 0 && cs.view.parent == run.sid && agent.active(cs.view) { active_children += 1 }
             }
@@ -377,8 +346,8 @@ pub fn schedule_swarms(mut store: Store, now: u64, worktree_roots: Map<str, str>
                 let pass_changed = false
                 for mi in 0..run.members.len() {
                     let m = run.members[mi].clone()
-                    let m_sid = sanitize_swarm_id("swarm-${run.swarm_id}-${m.name}-v${m.task_version}")
-                    let rev_sid = sanitize_swarm_id("swarm-${run.swarm_id}-rev-${m.name}-v${m.task_version}")
+                    let m_sid = agent.sanitize_swarm_id("swarm-${run.swarm_id}-${m.name}-v${m.task_version}")
+                    let rev_sid = agent.sanitize_swarm_id("swarm-${run.swarm_id}-rev-${m.name}-v${m.task_version}")
 
                     if m.status == "idle" || m.status == "changes_requested" || m.status == "stale" {
                         // Pure reviewers wait until a writer enters awaiting_review unless explicitly independent.

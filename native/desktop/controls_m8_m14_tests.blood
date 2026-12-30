@@ -368,27 +368,32 @@ test "two-pane liquid glass settings shell wires 9 sections, theme studio ui_pre
 
     // 4. Floating Runner Background Terminals & Swarm overlays work on chat surface!
     act(mut s, chat(.Panel { name: "" }))
-    act(mut s, control(.ToggleBgPanel))
+    act(mut s, control(.RefreshBgJobs))
     let rbg1 = drain_rpc(mut s)
     assert rbg1.len() == 1 && rbg1[0].op == "bg_jobs" && s.bg_terminals.jobs.len() == 1
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, popover_anchor().child("bg-terminals").child("job:bg-1").child("ops").child("read"))
+    act(mut s, control(.InspectBgJob { job_id: "bg-1" }))
     let rbg2 = drain_rpc(mut s)
     assert rbg2.len() == 1 && rbg2[0].op == "bg_read" && s.bg_terminals.jobs[0].log_tail == "live output 42"
-    click(mut scene, mut s, popover_anchor().child("bg-terminals").child("job:bg-1").child("ops").child("stop"))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, popover_anchor().child("bg-terminals").child("ops").child("stop"))
     let rbg3 = drain_rpc(mut s)
     assert rbg3.len() >= 1 && rbg3[0].op == "bg_stop" && rbg3[0].call == "bg-1"
     act(mut s, control(.ClosePopovers))
 
-    act(mut s, control(.ToggleSwarmPanel))
+    act(mut s, control(.RefreshSwarm))
     let rsw1 = drain_rpc(mut s)
-    assert rsw1.len() == 2 && rsw1[0].op == "swarm_list" && rsw1[1].op == "swarm_board"
+    assert rsw1.len() == 1 && rsw1[0].op == "swarm_list"
+    act(mut s, control(.OpenSwarm { id: "sw-ui-1" }))
+    let board = drain_rpc(mut s)
+    assert board.len() == 1 && board[0].op == "swarm_board" && board[0].call == "sw-ui-1"
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, popover_anchor().child("swarm-panel").child("ops").child("cancel"))
     let rsw2 = drain_rpc(mut s)
-    assert rsw2.len() == 1 && rsw2[0].op == "swarm_cancel" && s.swarm_panel.run is .Some(sr) && sr.status == "cancelled"
+    assert rsw2.len() == 1 && rsw2[0].op == "swarm_cancel" && s.swarm_panel.runs[0].status == "cancelled"
 
     // Session switch clears stale controls and discards late replies from previous session!
     s.controls.policy_audits.push(policy.AuditRecord { sid: "all-1", action: "x", decision: "allow" })
@@ -607,7 +612,7 @@ test "running subagents and background processes show zero-clutter trigger, floa
     assert scene.rect_of(body.child("running-tasks-bar")).is_none()
 
     // 2. Seed 2 active swarm workers + 1 active child subagent + 1 running bg process
-    s.swarm_panel.run = .Some(agent.SwarmRun {
+    s.swarm_panel.runs.push(agent.SwarmRun {
         swarm_id: "sw-live", sid: "rt-1", status: "running"
         members: [
             agent.SwarmMember { name: "author-1", status: "running" }
@@ -622,8 +627,12 @@ test "running subagents and background processes show zero-clutter trigger, floa
         agent.BgJob { job_id: "bg-7", sid: "rt-1", cmd: "blood test", pid: 8821, status: "running" }
         agent.BgJob { job_id: "bg-old", sid: "rt-1", cmd: "echo ok", pid: 1001, status: "stopped" }
     ]
-    assert running_subagents_count(s) == 3 && running_bg_jobs_count(s) == 1
-    assert running_tasks_label(s) == "3 个子智能体 · 1 个后台进程运行中"
+    // A dispatched worker and its review session belong to the same group.
+    for sid in ["swarm-sw-live-author-1-v1", "swarm-sw-live-rev-author-1-v2"] {
+        s.conversation.sessions.push(agent.Session { id: sid.clone(), parent: "rt-1", phase: "generating", run: "r" })
+    }
+    assert running_subagents_count(s) == 2 && running_bg_jobs_count(s) == 1
+    assert running_tasks_label(s) == "2 个协作任务 · 1 个后台进程运行中"
 
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -645,41 +654,61 @@ test "running subagents and background processes show zero-clutter trigger, floa
     assert aligned(box(scene, body.child("dialogue")).h, dialogue_before)
     let pop = popover_anchor().child("running-tasks-popover")
     assert scene.rect_of(pop).is_some()
-    assert scene.rect_of(pop.child("head").child("stop-all")).is_some()
-    assert scene.rect_of(pop.child("sub:swarm:author-1").child("stop")).is_some()
-    assert scene.rect_of(pop.child("sub:swarm:verifier-1").child("stop")).is_some()
-    assert scene.rect_of(pop.child("sub:child:child-1").child("stop")).is_some()
-    assert scene.rect_of(pop.child("bg:bg-7").child("stop")).is_some()
+    let rows = pop.child("tasks")
+    assert scene.rect_of(pop.child("head").child("stop-all")).is_none()
+    assert scene.rect_of(rows.child("sw:sw-live")).is_some()
+    assert scene.rect_of(rows.child("sw:sw-live").child("stop")).is_none()
+    assert scene.rect_of(rows.child("ch:swarm-sw-live-author-1-v1")).is_none()
+    assert scene.rect_of(rows.child("ch:child-1").child("stop")).is_some()
+    assert scene.rect_of(rows.child("bg:bg-7").child("stop")).is_some()
 
-    // 4a. Per-row circular Stop button stops specific swarm worker
-    click(mut scene, mut s, pop.child("sub:swarm:author-1").child("stop"))
-    assert running_subagents_count(s) == 2
-    assert next_control_rpc(s) is .Some(sw_req) && sw_req.op == "swarm_cancel" && sw_req.call == "sw-live" && sw_req.text == "author-1"
-    s.controls.pending_rpc.clear()
-
-    // 4b. Per-row circular Stop button stops specific child subagent session
+    // 4. The group action cannot be triggered by a member row or a stale board.
+    act(mut s, control(.CancelSwarm { swarm_id: "sw-live" }))
+    assert next_control_rpc(s).is_none()
+    click(mut scene, mut s, rows.child("sw:sw-live"))
+    assert s.swarm_panel.selected == "sw-live" && !s.controls.running_tasks_open
+    let .Some(board) = next_control_rpc(s) else { assert false; return }
+    assert board.op == "swarm_board" && board.call == "sw-live"
+    control_rpc_received(mut s, board, agent.Reply { status: "ok", content: "[]" })
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, pop.child("sub:child:child-1").child("stop"))
+    let panel = popover_anchor().child("swarm-panel")
+    assert scene.rect_of(panel.child("board").child("member:author-1").child("stop")).is_none()
+    click(mut scene, mut s, panel.child("ops").child("cancel"))
+    act(mut s, control(.CancelSwarm { swarm_id: "sw-live" }))
+    assert s.controls.pending_rpc.len() == 1 && running_subagents_count(s) == 2
+    let .Some(cancel) = next_control_rpc(s) else { assert false; return }
+    assert cancel.op == "swarm_cancel" && cancel.call == "sw-live" && cancel.text.is_empty()
+    control_rpc_received(mut s, cancel, agent.Reply { status: "denied" })
+    assert running_subagents_count(s) == 2 && !s.notice.is_empty()
+    act(mut s, control(.CancelSwarm { swarm_id: "sw-live" }))
+    let .Some(retry) = next_control_rpc(s) else { assert false; return }
+    let stopped = s.swarm_panel.runs[0].clone()
+    stopped.status = "cancelled"
+    control_rpc_received(mut s, retry, agent.Reply { status: "ok", content: std.json.encode(stopped) })
+    assert running_subagents_count(s) == 1
+    act(mut s, control(.ClosePopovers))
+    act(mut s, control(.ToggleRunningTasks))
+    s.controls.pending_rpc.clear()
+
+    // 5. Only the matching child may stop. Its session snapshot owns the displayed phase.
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, rows.child("ch:child-1").child("stop"))
     assert running_subagents_count(s) == 1
     assert s.conversation.plan is .Some(ch_req) && ch_req.op == "stop" && ch_req.session == "child-1" && ch_req.expected == "run-c1"
     s.conversation.plan = .None
+    s.conversation.sessions[1].phase = "stopped"
+    assert running_subagents_count(s) == 0
 
-    // 4c. Per-row circular Stop button stops specific background command process
+    // 6. A background job remains running until the service acknowledges its stop.
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, pop.child("bg:bg-7").child("stop"))
+    click(mut scene, mut s, rows.child("bg:bg-7").child("stop"))
+    assert running_bg_jobs_count(s) == 1
     let .Some(bg_req) = next_control_rpc(s) else { assert false; return }
     assert bg_req.op == "bg_stop" && bg_req.call == "bg-7"
     control_rpc_received(mut s, bg_req, agent.Reply { status: "ok", content: "bg-7" })
-    assert running_bg_jobs_count(s) == 0
-
-    // 5. Stop-all clears remaining tasks, closes popover and restores zero-clutter state
-    s.bg_terminals.jobs[0].status = "running"
-    s.controls.pending_rpc.clear()
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, pop.child("head").child("stop-all"))
     assert running_tasks_count(s) == 0 && !s.controls.running_tasks_open
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -939,7 +968,7 @@ test "narrow layout lint gate, hugging keycaps, non-overlay frost budget, scrim 
         assert s.controls.expanded_provider.is_empty()
     }
 
-    // 5. Running tasks popover "全部停止" button hugs its label instead of splitting header 50/50.
+    // 5. One close control leaves space for the task count.
     {
         let s = seeded_dialogue_chat(agent.Session { id: "rt-1", folder: "/demo/AmazMe", title: "测试", phase: "done", seq: 2 })
         s.bg_terminals.jobs = [
@@ -953,8 +982,8 @@ test "narrow layout lint gate, hugging keycaps, non-overlay frost budget, scrim 
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let head = popover_anchor().child("running-tasks-popover").child("head")
         let title_r = box(scene, head.child("title"))
-        let stop_r = box(scene, head.child("stop-all"))
-        assert stop_r.w < 96.0 && title_r.w > stop_r.w * 2.0
+        let close_r = box(scene, head.child("close"))
+        assert close_r.w <= 30.0 && title_r.w > close_r.w * 2.0
     }
 
     // 6. Composer uses frosted Liquid Glass with zeroed prism (no blur-edge fringe) and crisp focus border thickening.

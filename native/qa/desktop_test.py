@@ -670,6 +670,49 @@ def restart(bindir):
                 until(lambda: pid() is None, "restarted service stopped")
 
 
+def task_controls(bindir):
+    """Only the group can cascade-stop. Reading one job must not open a different log."""
+    with Lab(bindir) as lab:
+        def flow(op, **args):
+            result = lab.ask("agent", flow=dict(op=op, session="project", **args))["flow"]
+            assert result["status"] == "ok", result
+            return result
+
+        flow("create", id="create", folder=str(lab.folder), title="工作区检查")
+        # Mark synthetic members running so no model work is dispatched.
+        members = [{"name": name, "role": "reader", "status": "running"} for name in ("review", "verify")]
+        flow("swarm_create", id="group", text=json.dumps(dict(swarm_id="review-team", members=members)))
+        for index in (1, 2):
+            job = dict(job_id=f"bg-{index}", cmd=f"check-{index}", status="stopped", exit_code=0, log_tail=f"output-{index}")
+            flow("bg_save", id=f"saved-{index}", text=json.dumps(job))
+
+        ui = Workbench(lab)
+        with ui.open("--session", "project", "--width", "1280", "--height", "760", isolated=True):
+            ui.act("press", "展开右侧边栏")
+            ui.act("press", "活动")
+            group = "查看协作组 review-team，2 名成员，运行中"
+            ui.visible(group, "查看日志 check-2")
+            assert "1 个协作任务运行中" not in ui.labels()
+            ui.act("press", "查看日志 check-2")
+            ui.visible("output-2", "复制日志")
+            assert "output-1" not in ui.labels() and "接管后台终端" not in ui.labels()
+            ui.act("escape")
+            ui.act("press", "收起右侧边栏")
+            ui.visible("1 个协作任务运行中")
+            ui.act("press", "1 个协作任务运行中")
+            ui.visible(group)
+            ui.act("press", group)
+            ui.visible("停止整个协作组")
+            assert not any(label.startswith(("停止成员", "停止子智能体", "全部停止")) for label in ui.labels())
+            ui.act("press", "停止整个协作组")
+            until(lambda: json.loads(flow("swarm_show", call="review-team")["content"])["status"] == "cancelled",
+                  "group stop acknowledged by service")
+            until(lambda: "停止整个协作组" not in ui.labels(), "group action removed after cancellation")
+            ui.act("escape")
+            assert "1 个协作任务运行中" not in ui.labels()
+    print("ok • grouped tasks, job-specific persisted logs and acknowledged swarm cancellation")
+
+
 def interactive_controls(bindir):
     """Real foreground macOS window clicks & double-Esc driving live async service RPCs (M8–M14)."""
     with Lab(bindir) as lab:
@@ -849,4 +892,5 @@ if __name__ == "__main__":
     authors(Path(sys.argv[1]))
     restart(Path(sys.argv[1]))
     draft_failure(Path(sys.argv[1]))
+    task_controls(Path(sys.argv[1]))
     interactive_controls(Path(sys.argv[1]))

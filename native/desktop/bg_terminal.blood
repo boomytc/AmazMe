@@ -1,71 +1,97 @@
 namespace desktop
 
-/// Assistant background terminal observation panel (physically isolated from user manual PTY).
 priv struct BgTerminalPanel {
-    open: bool = false
     jobs: Vec<agent.BgJob> = []
-    taken_over_job: str = ""
+    selected: str = ""
 }
 
-priv fn takeover_bg_job(mut panel: BgTerminalPanel, job_id: str) -> bool {
+priv fn bg_index(panel: BgTerminalPanel, job_id: str) -> Option<u64> {
+    if job_id.is_empty() { return .None }
     for i in 0..panel.jobs.len() {
-        if panel.jobs[i].job_id == job_id && panel.jobs[i].status == "running" {
-            panel.taken_over_job = job_id.clone()
-            return true
+        if panel.jobs[i].job_id == job_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn bg_status(job: agent.BgJob) -> str {
+    if job.status == "running" { return if job.pid > 0 { "PID ${job.pid}" } else { "运行中" } }
+    if job.exit_code >= 0 { "退出码 ${job.exit_code}" } else { "已停止" }
+}
+
+// The activity sidebar and the compact task list open the same job-specific log.
+priv fn bg_task_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, job: agent.BgJob) {
+    let live = job.status == "running"
+    v.row("bg:${job.job_id}", ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 4.0 }) { mut v =>
+        v.row("open", ui.Box {
+            h: .Fill, align: .Center, gap: 7.0, pad: ui.Insets.xy(6.0, 0.0)
+            style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t)) })
+        }) { mut v =>
+            icons.icon(mut v, "icon", .Terminal, 14.0, t.muted)
+            line(mut v, "name", job.cmd, if live { t.text } else { t.muted }, 12.5, false)
+            bloodlineui.text(mut v, "status", bg_status(job), t, bloodlineui.Text { size: 11.5, muted: true })
+        }
+        v.on_click(control(.InspectBgJob { job_id: job.job_id.clone() }))
+        v.describe_label("查看日志 ${job.cmd}")
+        if live {
+            icon_button(mut v, "stop", .Stop, "停止后台进程 ${job.cmd}", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: !can_stop_task(s, "bg_stop", job.job_id) },
+                control(.StopBgJob { job_id: job.job_id.clone() }))
         }
     }
-    false
 }
 
 priv fn bg_terminal_view(s: State, panel: BgTerminalPanel, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    if !panel.open && panel.jobs.is_empty() { return }
+    let .Some(index) = bg_index(panel, panel.selected) else { return }
+    let job = panel.jobs[index]
     let card_w = std.f32.min(440.0, std.f32.max(300.0, v.width() - 24.0))
+    let pending = control_request_pending(s, "bg_read", job.job_id)
+    let lines = Vec.new<str>()
+    let at = 0u64
+    let cols = ((card_w - 44.0) / 7.3).to_u64()
+    while at < job.log_tail.len() && lines.len() < 100 {
+        lines.push(reading_line(job.log_tail, cols, mut at))
+    }
+    if at < job.log_tail.len() { lines.push("… 可复制已读取的日志查看其余内容") }
+    if lines.is_empty() { lines.push(if pending { "正在读取…" } else { "暂无输出" }) }
+    let list_h = task_list_height(s, v.width(), v.height(), lines.len().to_f32() * 18.0 + 16.0, 100.0)
     v.col("bg-terminals", ui.Box {
-        w: .Fixed { pt: card_w }, gap: 8.0, pad: ui.Insets.all(14.0)
-        style: v.style(glass_popover_style(s, t, popover_radius(s)))
+        w: .Fixed { pt: card_w }, gap: 8.0, pad: ui.Insets.all(12.0)
+        style: v.style(solid_popover_style(s, t))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         v.row("bar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            icons.icon(mut v, "term-icon", .Terminal, 15.0, t.accent)
-            line(mut v, "title", "后台终端 (${panel.jobs.len()})", t.text, 14.0, true)
-            icon_button(mut v, "refresh", .Refresh, "刷新", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshBgJobs))
+            icons.icon(mut v, "icon", .Terminal, 15.0, t.muted)
+            line(mut v, "cmd", job.cmd, t.text, 13.5, true)
+            icon_button(mut v, "read", .Refresh, "刷新日志", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: pending },
+                control(.InspectBgJob { job_id: job.job_id.clone() }))
             icon_button(mut v, "close", .Close, "关闭", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleBgPanel))
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
         }
-        for i in 0..panel.jobs.len() {
-            if i > 0 { bloodlineui.divider(mut v, "job-div:$i", t, false) }
-            let job = panel.jobs[i]
+        v.scroll("log:${job.job_id}", ui.Box {
+            h: .Fixed { pt: list_h }, pad: ui.Insets.all(8.0)
+            style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.from_rgb(t.text, 0.045)) })
+        }) { mut v =>
+            let ink = v.style(ui.Style {
+                font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }, text_trim: .Cap
+                color: .Some(bloodlineui.color(if job.log_tail.is_empty() { t.muted } else { t.text }))
+            })
+            for i in 0..lines.len() {
+                v.text_box("line:$i", lines[i].clone(), .Fill, .Fixed { pt: 18.0 }, ink)
+            }
+        }
+        v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             let live = job.status == "running"
-            v.col("job:${job.job_id}", ui.Box { gap: 5.0, pad: ui.Insets.xy(2.0, 2.0) }) { mut v =>
-                v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    dot(mut v, if live { t.success } else { t.muted })
-                    let st = if live { "PID ${job.pid}" } else { "退出 ${job.exit_code}" }
-                    line(mut v, "cmd", job.cmd, if live { t.text } else { t.muted }, 12.5, true)
-                    v.text_box("meta", st, .Hug, .Hug, v.style(ui.Style {
-                        overlay: true, font: tabular_font(11.5, false)
-                        color: .Some(bloodlineui.color(if live { t.accent } else { t.muted })), text_trim: .Cap
-                    }))
-                }
-                v.row("ops", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                    icon_button(mut v, "read", .FileText, "读取日志", t,
-                        bloodlineui.Action { kind: .Ghost, height: 26.0 },
-                        control(.ReadBgLog { job_id: job.job_id.clone() }))
-                    if live {
-                        icon_button(mut v, "takeover", .Terminal, "接管后台终端", t,
-                            bloodlineui.Action { kind: .Ghost, height: 26.0 },
-                            control(.TakeoverBgJob { job_id: job.job_id.clone() }))
-                        icon_button(mut v, "stop", .Stop, "停止进程", bloodlineui.Theme { text: t.danger, ..t },
-                            bloodlineui.Action { kind: .Ghost, height: 26.0 },
-                            control(.StopBgJob { job_id: job.job_id.clone() }))
-                    }
-                }
-                if !job.log_tail.is_empty() {
-                    v.text_box("tail", short(job.log_tail, 160), .Fill, .Hug, v.style(ui.Style {
-                        overlay: true, font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }
-                        color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                    }))
-                }
+            dot(mut v, if live { t.success } else { t.muted })
+            line(mut v, "meta", bg_status(job), t.muted, 12.0, false)
+            if !job.log_tail.is_empty() {
+                icon_button(mut v, "copy", .Copy, "复制日志", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                    Msg.Copy { value: job.log_tail.clone() })
+            }
+            if live {
+                icon_pill(mut v, "stop", .Stop, "停止进程", bloodlineui.Theme { text: t.danger, ..t },
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: !can_stop_task(s, "bg_stop", job.job_id) },
+                    control(.StopBgJob { job_id: job.job_id.clone() }))
             }
         }
     }

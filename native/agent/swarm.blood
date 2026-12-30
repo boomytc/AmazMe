@@ -53,3 +53,35 @@ pub struct MergePlan {
     pub conflicts: Vec<str> = []
     pub reason: str = ""
 }
+
+// Dispatch, cascade cancellation and the task list must agree on membership.
+pub fn sanitize_swarm_id(raw: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(std.num.min(raw.len(), 96))
+    for b in std.bytes.of_str(raw) {
+        if out.len() >= 96 { break }
+        if (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 {
+            out.push_byte(b)
+        } else {
+            out.push_byte(45)
+        }
+    }
+    out.to_str() catch { std.Malformed { .. } => "swarm-child" }
+}
+
+priv fn is_ascii_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for b in std.bytes.of_str(s) {
+        if b < 48 || b > 57 { return false }
+    }
+    true
+}
+
+pub fn swarm_child_matches(run: SwarmRun, csid: str) -> bool {
+    for m in run.members {
+        let mp = sanitize_swarm_id("swarm-${run.swarm_id}-${m.name}-v")
+        if csid.starts_with(mp) && is_ascii_digits(csid[mp.len()..csid.len()]) { return true }
+        let rp = sanitize_swarm_id("swarm-${run.swarm_id}-rev-${m.name}-v")
+        if csid.starts_with(rp) && is_ascii_digits(csid[rp.len()..csid.len()]) { return true }
+    }
+    false
+}
