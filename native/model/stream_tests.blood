@@ -122,14 +122,58 @@ test "results over the durable field cap and ambiguous argument keys cannot be e
     }
 }
 
-test "deepseek-reasoner/chat pass validation and 5xx/529 HTTP statuses map to overloaded" {
+test "deepseek-v4-pro/reasoner/chat pass validation and 5xx/529 HTTP statuses map to overloaded" {
     let tail = "\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"user\",\"content\":\"test\"}]}"
+    validate_body("{\"model\":\"deepseek-v4-pro\",$tail", "deepseek")?
     validate_body("{\"model\":\"deepseek-reasoner\",$tail", "deepseek")?
     validate_body("{\"model\":\"deepseek-chat\",$tail", "deepseek")?
+    validate_body("{\"model\":\"glm-5.4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}]}", "openai_compat")?
     assert error_code(.Http, 429) == "rate_limit"
     assert error_code(.Http, 500) == "overloaded"
     assert error_code(.Http, 502) == "overloaded"
     assert error_code(.Http, 503) == "overloaded"
     assert error_code(.Http, 529) == "overloaded"
     assert error_code(.Http, 401) == "auth"
+}
+
+test "allowed_url supports all builtin providers, local loopback, and opt-in public HTTPS while blocking SSRF" {
+    // Built-in providers allowed
+    assert allowed_url("https://api.x.ai/v1/responses", "openai_responses")
+    assert allowed_url("https://open.bigmodel.cn/api/coding/paas/v4/chat/completions", "openai_compat")
+    assert allowed_url("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "openai_compat")
+    assert allowed_url("https://api.siliconflow.cn/v1/models", "openai_compat")
+    assert allowed_url("https://api.xiaomimimo.com/v1/chat/completions", "openai_compat")
+    assert allowed_url("https://api.minimaxi.com/anthropic/v1/messages", "anthropic")
+    assert allowed_url("https://api.kimi.com/coding/v1/chat/completions", "openai_compat")
+
+    // Local Ollama / LM Studio allowed ONLY for local protocol
+    assert allowed_url("http://127.0.0.1:11434/v1/models", "local")
+    assert allowed_url("http://localhost:1234/v1/chat/completions", "local")
+    assert !allowed_url("http://localhost:1234/v1/chat/completions", "openai")
+    assert !allowed_url("http://127.0.0.1:11434/v1/models", "custom", true)
+
+    // Custom HTTPS opt-in allows public HTTPS domains, rejects private/RFC1918/userinfo/HTTP
+    assert !allowed_url("https://gateway.example.com/v1/chat/completions", "openai", false)
+    assert allowed_url("https://gateway.example.com/v1/chat/completions", "custom", false)
+    assert allowed_url("https://gateway.example.com/v1/chat/completions", "openai_compat", true)
+    assert !allowed_url("http://gateway.example.com/v1/chat/completions", "custom", true)
+    assert !allowed_url("https://user@gateway.example.com/v1/models", "custom", true)
+    assert !allowed_url("https://192.168.1.10/v1/models", "custom", true)
+    assert !allowed_url("https://10.0.0.5/v1/models", "custom", true)
+    assert !allowed_url("https://172.16.0.2/v1/models", "custom", true)
+    assert !allowed_url("https://169.254.169.254/latest/meta-data/", "custom", true)
+    assert !allowed_url("https://[::1]/v1/models", "custom", true)
+    assert !allowed_url("https://localhost/v1/models", "custom", true)
+    assert !allowed_url("https://mybox.local/v1/models", "custom", true)
+}
+
+test "probe model extraction parses OpenAI data[], Gemini models[], and deduplicates" {
+    let oai = extract_probe_models("{\"object\":\"list\",\"data\":[{\"id\":\"gpt-5.4\"},{\"id\":\"gpt-5.4\"},{\"id\":\"o4-mini\"}]}")?
+    assert oai.len() == 2 && oai[0] == "gpt-5.4" && oai[1] == "o4-mini"
+
+    let gem = extract_probe_models("{\"models\":[{\"name\":\"models/gemini-3.5-flash\"},{\"name\":\"models/gemini-2.5-pro\"}]}")?
+    assert gem.len() == 2 && gem[0] == "gemini-3.5-flash" && gem[1] == "gemini-2.5-pro"
+
+    let empty = extract_probe_models("{\"status\":\"ok\"}")?
+    assert empty.is_empty()
 }

@@ -13,6 +13,15 @@ priv struct Call {
 priv struct Preview { kind: str, text: str }
 
 @derive(std.Json)
+priv struct ProbePayload {
+    ok: bool = true
+    status: u64 = 200
+    latency_ms: u64 = 0
+    error: str = ""
+    models: Vec<str> = []
+}
+
+@derive(std.Json)
 priv struct ResultFrame {
     kind: str = "done"
     code: str = ""
@@ -71,12 +80,15 @@ priv fn failure_frame(frame: ResultFrame, cause: Failure) -> ResultFrame {
 // Match the durable consumer's per-field and aggregate argument budgets.
 priv const MAX_FIELD: u64 = 131_072
 priv const MAX_EVENT: u64 = 1_048_576
+priv const MAX_PROBE_BODY: u64 = 2 * 1024 * 1024
 priv const MAX_STREAM: u64 = 32 * 1024 * 1024
 priv const MAX_CALLS: u64 = 32
 
 priv struct Stream {
     protocol: str = "deepseek"
     balance_mode: bool = false
+    probe_mode: bool = false
+    started_ns: u64 = 0
     active_tool: Option<u64> = .None
     item_calls: Map<str, (str, str)> = Map.new<str, (str, str)>()
     frame: ResultFrame = ResultFrame {}
@@ -416,11 +428,59 @@ priv fn line_end(mut s: Stream) needs { std.sys.Stdio } fails { std.sys.IoError,
     s.line.clear()
 }
 
+priv fn extract_probe_models(bytes: [u8]) -> Vec<str> fails { std.json.Bad, Failure } {
+    let cur = std.json.Cursor.new(bytes)
+    let kind = cur.kind()?
+    if !(kind is .Object) && !(kind is .Array) { fail .Protocol }
+    let out = Vec.new<str>()
+    let seen = Set.new<str>()
+    if kind is .Array {
+        let arr = cur
+        while arr.next_elem()? is .Some(item) {
+            if out.len() >= 256 { break }
+            if item.kind()? is .Object {
+                let mid = item.opt_str("id")? ?? (item.opt_str("name")? ?? "")
+                if !mid.is_empty() && mid.len() <= 160 && seen.insert(mid.clone()) { out.push(move mid) }
+            }
+        }
+        return move out
+    }
+    if cur.opt_field("data")? is .Some(data_v) && data_v.kind()? is .Array {
+        let arr = data_v
+        while arr.next_elem()? is .Some(item) {
+            if out.len() >= 256 { break }
+            if item.kind()? is .Object {
+                let mid = item.opt_str("id")? ?? (item.opt_str("name")? ?? "")
+                if !mid.is_empty() && mid.len() <= 160 && seen.insert(mid.clone()) { out.push(move mid) }
+            }
+        }
+        return move out
+    }
+    if cur.opt_field("models")? is .Some(models_v) && models_v.kind()? is .Array {
+        let arr = models_v
+        while arr.next_elem()? is .Some(item) {
+            if out.len() >= 256 { break }
+            if item.kind()? is .Object {
+                let raw_name = item.opt_str("id")? ?? (item.opt_str("name")? ?? "")
+                let mid = if raw_name.starts_with("models/") { raw_name[7..raw_name.len()].clone() } else { raw_name }
+                if !mid.is_empty() && mid.len() <= 160 && seen.insert(mid.clone()) { out.push(move mid) }
+            }
+        }
+        return move out
+    }
+    move out
+}
+
 priv fn feed(mut s: Stream, bytes: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError, Failure } {
     if bytes.len > MAX_STREAM - s.wire_bytes { fail .Limit }
     s.wire_bytes += bytes.len
     if s.balance_mode {
         if s.data.len() + bytes.len > MAX_FIELD { fail .Limit }
+        s.data.push_bytes(bytes)
+        return
+    }
+    if s.probe_mode {
+        if s.data.len() + bytes.len > MAX_PROBE_BODY { fail .Limit }
         s.data.push_bytes(bytes)
         return
     }

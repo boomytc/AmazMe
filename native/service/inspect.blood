@@ -1,14 +1,145 @@
 namespace service
 
-// Keep directory enumeration and Markdown expansion off the service loop.
-// Only an original send can continue from an expansion into a model turn.
+@derive(std.Json)
+priv struct TestProviderParams {
+    provider: str = ""
+    base_url: str = ""
+    protocol: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct ProbeWorkerResult {
+    ok: bool = false
+    status: u64 = 0
+    latency_ms: u64 = 0
+    error: str = ""
+    models: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct TestProviderResult {
+    provider: str = ""
+    ok: bool = false
+    status: u64 = 0
+    latency_ms: u64 = 0
+    error: str = ""
+    models: Vec<str> = []
+}
+
+// Keep directory enumeration, Markdown expansion, and network provider probes
+// off the service loop. Only an original send can continue from an expansion.
 priv fn inspection_error(description: str) -> agent.Reply {
     agent.Reply { status: "error", message: description.clone() }
+}
+
+priv fn begin_probe(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { bsqlite.Error }
+{
+    let params = if q.text.trim().is_empty() { TestProviderParams {} } else {
+        std.json.decode<TestProviderParams>(q.text) catch { std.json.Bad { .. } => TestProviderParams {} }
+    }
+    let prov = if !q.model.is_empty() { q.model.clone() }
+        else if !params.provider.is_empty() { params.provider.clone() }
+        else { "deepseek" }
+    if !vault.valid_provider(prov) {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "无效的供应商标识。" })
+        }
+    }
+    let raw_prefs = agentdb.load_prefs_json(mut a.db)?
+    let prefs = std.json.decode<providers.ModelPrefs>(raw_prefs) catch { std.json.Bad { .. } => providers.ModelPrefs {} }
+    let proto = default_protocol_for(prov)
+    let base_url = ""
+    let cfg_zdr = false
+    for cfg in prefs.providers {
+        if cfg.id == prov {
+            if !cfg.protocol.is_empty() { proto = cfg.protocol.clone() }
+            if !cfg.base_url.is_empty() { base_url = cfg.base_url.clone() }
+            if cfg.zdr_required { cfg_zdr = true }
+            break
+        }
+    }
+    if !params.protocol.is_empty() { proto = params.protocol.clone() }
+    if !params.base_url.is_empty() { base_url = params.base_url.clone() }
+    let probe_url = providers.provider_probe_endpoint(prov, proto, base_url)
+    if probe_url.is_empty() {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "请先配置有效的 Base URL。" })
+        }
+    }
+    let key = if providers.is_local_provider(prov) { "" } else {
+        let .Some(k) = vault.read_provider(prov) else {
+            return agent.Reply {
+                status: "ok"
+                content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "未配置该供应商的 API 密钥。" })
+            }
+        }
+        move k
+    }
+    let allow_custom_https = !base_url.is_empty() || prov.starts_with("custom") || proto == "custom"
+    let packet = std.bytes.Bytes.new()
+    packet.push_str(std.json.encode(Inference {
+        protocol: proto.clone(), mode: "probe", url: probe_url, zdr: cfg_zdr, allow_custom_https, key: move key
+    }))
+    packet.push_byte(10)
+    let w = agent.Work { kind: "probe", provider: prov.clone(), model: proto }
+    let job = spawn_step(a.bin, a.home, w, move packet) catch {
+        std.sys.IoError { .. } => return agent.Reply {
+            status: "ok"
+            content: std.json.encode(TestProviderResult { provider: prov, ok: false, error: "无法启动连接测试进程。" })
+        }
+    }
+    reader.push(move job)
+    agent.Reply { status: "pending" }
+}
+
+priv fn begin_balance(a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
+    needs { std.sys.Process, std.sys.Clock }
+{
+    let prov = if q.model.is_empty() { "deepseek" } else { q.model.clone() }
+    let now_ms = wall()
+    let .Some(bal_url) = providers.balance_endpoint(prov) else {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(providers.BalanceSnapshot {
+                provider: prov, ok: false, error: "unsupported", fetched_at: now_ms
+            })
+        }
+    }
+    let .Some(key) = vault.read_provider(prov) else {
+        return agent.Reply {
+            status: "ok"
+            content: std.json.encode(providers.BalanceSnapshot {
+                provider: prov, ok: false, error: "unconfigured", fetched_at: now_ms
+            })
+        }
+    }
+    let proto = default_protocol_for(prov)
+    let packet = std.bytes.Bytes.new()
+    packet.push_str(std.json.encode(Inference {
+        protocol: proto.clone(), mode: "balance", url: bal_url, key: move key
+    }))
+    packet.push_byte(10)
+    let w = agent.Work { kind: "balance", provider: prov.clone(), model: proto }
+    let job = spawn_step(a.bin, a.home, w, move packet) catch {
+        std.sys.IoError { .. } => return agent.Reply {
+            status: "ok"
+            content: std.json.encode(providers.BalanceSnapshot {
+                provider: prov, ok: false, error: "transport", fetched_at: now_ms
+            })
+        }
+    }
+    reader.push(move job)
+    agent.Reply { status: "pending" }
 }
 
 priv fn begin_read(mut a: Assistant, q: agent.Request, mut reader: Vec<Attempt>) -> agent.Reply
     needs { std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
     if !reader.is_empty() { return inspection_error("请等待当前读取结束。") }
+    if q.op == "test_provider" { return begin_probe(mut a, q, mut reader)? }
+    if q.op == "fetch_balance" { return begin_balance(a, q, mut reader) }
     if q.op == "inspect" && q.session.is_empty() {
         let .Some(w) = mention_work(q) else { return inspection_error("请先打开有效的项目会话。") }
         if project.authorize(w.folder, a.home) != w.root { return inspection_error("请重新选择项目目录。") }
@@ -71,13 +202,53 @@ priv fn start_reader(a: Assistant, q: agent.Request, w: agent.Work, mut reader: 
 priv fn end_read(mut a: Assistant, mut reader: Vec<Attempt>) -> Option<agent.Reply>
     needs { std.sys.Fs, std.os.Libc, std.sys.Process, std.sys.Clock } fails { bsqlite.Error } {
     let state = transfer(mut reader[0])
-    let timed_out = std.sys.Clock.now() - reader[0].time > 4_000_000_000
+    let is_net = reader[0].work.kind == "probe" || reader[0].work.kind == "balance"
+    let limit_ns = if is_net { 16_000_000_000u64 } else { 4_000_000_000u64 }
+    let elapsed_ns = std.sys.Clock.now().saturating_sub(reader[0].time)
+    let timed_out = elapsed_ns > limit_ns
     if state is .Wait && !timed_out { return .None }
     let job = reader.pop() catch { std.NotFound {} => return .Some(inspection_error("文件浏览已停止。")) }
     let result = job.result.clone()
     let directive = job.directive.clone()
     let w = job.work.clone()
     dispose_step(move job)
+    if w.kind == "probe" {
+        let elapsed_ms = elapsed_ns / 1_000_000
+        if state is .Finished && result is .Some(r) && !r.failed && !r.text.is_empty() {
+            let parsed: Option<ProbeWorkerResult> = try { std.json.decode<ProbeWorkerResult>(r.text)? }
+            if parsed is .Some(p) {
+                let out = TestProviderResult {
+                    provider: w.provider.clone(), ok: p.ok, status: p.status
+                    latency_ms: if p.latency_ms > 0 { p.latency_ms } else { elapsed_ms }
+                    error: p.error, models: p.models
+                }
+                return .Some(agent.Reply { status: "ok", content: std.json.encode(out), seq: p.status })
+            }
+        }
+        let (st, err_msg) = if result is .Some(r) {
+            (r.input, if !r.detail.is_empty() { r.detail.clone() } else if !r.error_code.is_empty() { r.error_code.clone() } else { "连接测试失败。" })
+        } else {
+            (0u64, if timed_out { "连接测试超时。" } else { "连接测试进程已中断。" })
+        }
+        let fail_out = TestProviderResult {
+            provider: w.provider.clone(), ok: false, status: st, latency_ms: elapsed_ms, error: err_msg
+        }
+        return .Some(agent.Reply { status: "ok", content: std.json.encode(fail_out), seq: st })
+    }
+    if w.kind == "balance" {
+        let now_ms = wall()
+        if state is .Finished && result is .Some(r) && !r.failed && !r.text.is_empty() {
+            let snap = providers.parse_balance(w.provider, r.text, now_ms)
+            return .Some(agent.Reply { status: "ok", content: std.json.encode(snap), seq: 200 })
+        }
+        let (st, err_code) = if result is .Some(r) {
+            (r.input, if !r.error_code.is_empty() { r.error_code.clone() } else { "transport" })
+        } else {
+            (0u64, if timed_out { "timeout" } else { "transport" })
+        }
+        let snap = providers.BalanceSnapshot { provider: w.provider.clone(), ok: false, error: err_code, fetched_at: now_ms }
+        return .Some(agent.Reply { status: "ok", content: std.json.encode(snap), seq: st })
+    }
     if w.run == "mention" {
         if state is .Finished && result is .Some(r) && !r.failed && r.inspection is .Some(view) &&
             project.authorize(w.folder, a.home) == w.root { return .Some(mention_files(w.folder, view)) }

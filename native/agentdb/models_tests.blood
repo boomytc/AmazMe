@@ -23,11 +23,15 @@ test "v8 schema persists model selection, provider prefs, image attachments, man
         let late_auto = request(mut store, agent.Request { op: "rename", id: "rn2", session: "s1", title: "自动生成", expected: "auto" }, 1030)?
         assert late_auto.status == "conflict"
 
-        // Provider prefs round-trip.
-        let saved = request(mut store, agent.Request { op: "set_prefs", id: "p1", text: "{\"global_default\":\"openai:gpt-5\"}" }, 1040)?
+        // Provider prefs round-trip (model_prefs & custom ui_prefs key).
+        let saved = request(mut store, agent.Request { op: "set_prefs", id: "p1", text: "{\"global_default\":\"openai:gpt-5\",\"providers\":[{\"id\":\"custom_openai\",\"enabled\":true,\"custom_models\":[{\"id\":\"my-m\"}]}]}" }, 1040)?
         assert saved.status == "ok"
         let loaded = request(mut store, agent.Request { op: "prefs" }, 1050)?
-        assert loaded.status == "ok" && loaded.content.contains("openai:gpt-5")
+        assert loaded.status == "ok" && loaded.content.contains("openai:gpt-5") && loaded.content.contains("custom_openai")
+        let ui_saved = request(mut store, agent.Request { op: "set_prefs", id: "p2", expected: "ui_prefs", text: "{\"theme\":\"graphite\"}" }, 1055)?
+        assert ui_saved.status == "ok"
+        let ui_loaded = request(mut store, agent.Request { op: "prefs", text: "ui_prefs" }, 1056)?
+        assert ui_loaded.status == "ok" && ui_loaded.content.contains("graphite")
 
         // Content-addressed image attachment round-trip.
         let img = agent.ImageAttachment { hash: "sha256:deadbeef", mime: "image/png", name: "screen.png", bytes: 4096, width: 800, height: 600 }

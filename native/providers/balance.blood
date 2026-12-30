@@ -28,8 +28,8 @@ pub fn balance_endpoint(provider: str) -> Option<str> {
     match provider {
         "deepseek" => .Some("https://api.deepseek.com/user/balance")
         "openrouter" => .Some("https://openrouter.ai/api/v1/credits")
-        "moonshot" => .Some("https://api.moonshot.cn/v1/users/me/balance")
-        "minimax" => .Some("https://api.minimax.chat/v1/user/balance")
+        "moonshot" | "moonshot-cn" => .Some("https://api.moonshot.cn/v1/users/me/balance")
+        "minimax" | "minimax-cn" => .Some("https://api.minimax.chat/v1/user/balance")
         "commandcode" => .Some("https://api.commandcode.ai/v1/balance")
         _ => .None
     }
@@ -55,10 +55,18 @@ priv fn parse_decimal_micros(raw: str) -> Option<u64> {
 }
 
 priv fn json_micros(cur: std.json.Cursor, key: str) -> Option<u64> fails { std.json.Bad } {
-    if cur.opt_str(key)? is .Some(s) { return parse_decimal_micros(s) }
-    if cur.opt_u64(key)? is .Some(n) { return .Some(n.saturating_mul(1_000_000)) }
-    if cur.opt_f64(key)? is .Some(f) && f >= 0.0 { return .Some((f * 1_000_000.0).to_u64()) }
-    .None
+    let .Some(field) = cur.opt_field(key)? else { return .None }
+    match field.kind()? {
+        .Str => parse_decimal_micros(field.as_str()?)
+        .Number => {
+            let raw = field.raw()?
+            let text = std.text.from_utf8_slice(raw) catch { std.Malformed { .. } => return .None }
+            if parse_decimal_micros(text) is .Some(v) { return .Some(v) }
+            let f = field.as_f64()?
+            if f >= 0.0 { .Some((f * 1_000_000.0).to_u64()) } else { .None }
+        }
+        _ => .None
+    }
 }
 
 priv fn parse_balance_inner(provider: str, body: str, now_ms: u64) -> BalanceSnapshot fails { std.json.Bad } {
@@ -87,10 +95,18 @@ priv fn parse_balance_inner(provider: str, body: str, now_ms: u64) -> BalanceSna
             BalanceSnapshot { provider: "openrouter", ok: false, error: "malformed", fetched_at: now_ms }
         }
         _ => {
+            let default_cur = if provider == "moonshot-cn" || provider == "minimax-cn" || provider == "moonshot" { "CNY" } else { "USD" }
             if json_micros(cur, "available_balance")? is .Some(avail) {
-                let currency = cur.opt_str("currency")? ?? "USD"
+                let currency = cur.opt_str("currency")? ?? default_cur
                 let used = json_micros(cur, "used_balance")? ?? 0
                 return BalanceSnapshot { provider: provider.clone(), ok: true, currency, available_micros: avail, used_micros: used, fetched_at: now_ms }
+            }
+            if cur.opt_field("data")? is .Some(d) {
+                if json_micros(d, "available_balance")? is .Some(avail) {
+                    let currency = d.opt_str("currency")? ?? default_cur
+                    let used = json_micros(d, "used_balance")? ?? 0
+                    return BalanceSnapshot { provider: provider.clone(), ok: true, currency, available_micros: avail, used_micros: used, fetched_at: now_ms }
+                }
             }
             BalanceSnapshot { provider: provider.clone(), ok: false, error: "malformed", fetched_at: now_ms }
         }

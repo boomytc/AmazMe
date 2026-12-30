@@ -38,6 +38,7 @@ test "read queries never wake workers or require a mutation id" {
     for name in ["show", "list", "queue", "search", "locate", "timeline", "graph", "changes", "preview",
         "artifacts", "artifact", "inspect", "verify_artifact", "status", "config", "reviews", "review", "verify_review",
         "prefs", "usage_detail", "attachments", "policy", "policy_audit",
+        "providers_status", "test_provider", "fetch_balance", "extensions_list",
         "checkpoints", "session_refs", "session_search", "session_recent", "session_read", "bg_jobs", "bg_read",
         "swarm_show", "swarm_list", "swarm_board", "schedules", "automation_get"] {
         assert !mutates(name)

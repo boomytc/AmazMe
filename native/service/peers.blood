@@ -150,6 +150,7 @@ priv fn execute(body: str, endpoint: wire.Endpoint, mut control: Control, mut db
         }
         let reading = query.op == "inspect" || query.op == "resources" || query.op == "expand" ||
             query.op == "verify_artifact" || query.op == "verify_review" ||
+            query.op == "test_provider" || query.op == "fetch_balance" ||
             (query.op == "send" && project.directive(query.text))
         let answer = if reading { begin_read(mut a, query, mut p.reader)? } else { command(mut a, query)? }
         if remote && agent.mutates(query.op) {
@@ -289,7 +290,12 @@ priv fn serve_one(mut p: Peer, ep: wire.Endpoint, mut control: Control, mut db: 
     needs { std.sys.Net, std.sys.Process, std.sys.Fs, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
     if p.watching {
         if p.tx.len() != 0 {
-            if std.sys.Clock.now() - p.since > 5_000_000_000 { return false }
+            let peer_timeout = if !p.reader.is_empty() && (p.reader[0].work.kind == "probe" || p.reader[0].work.kind == "balance") {
+        18_000_000_000u64
+    } else {
+        5_000_000_000u64
+    }
+    if std.sys.Clock.now() - p.since > peer_timeout { return false }
             return flush(mut p)
         }
         if p.rx.len() != 0 { return false }
@@ -308,7 +314,12 @@ priv fn serve_one(mut p: Peer, ep: wire.Endpoint, mut control: Control, mut db: 
         let _ = n
         return false
     }
-    if std.sys.Clock.now() - p.since > 5_000_000_000 { return false }
+    let peer_timeout = if !p.reader.is_empty() && (p.reader[0].work.kind == "probe" || p.reader[0].work.kind == "balance") {
+        18_000_000_000u64
+    } else {
+        5_000_000_000u64
+    }
+    if std.sys.Clock.now() - p.since > peer_timeout { return false }
     if p.tx.len() != 0 { return flush(mut p) }
     if !p.reader.is_empty() {
         let .Some(reply) = end_read(mut a, mut p.reader)? else { return true }

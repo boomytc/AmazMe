@@ -1,10 +1,21 @@
 namespace providers
 
-test "thinking level adaptation steps up first then down" {
+priv fn find_builtin(provider: str, id: str) -> ModelSpec {
+    for spec in builtin_catalog() {
+        if spec.provider == provider && spec.id == id { return spec.clone() }
+    }
+    ModelSpec {}
+}
+
+test "thinking level adaptation steps up first then down and ranks xhigh between high and max" {
     assert adapt_thinking_level("medium", ["off", "low", "high"]) == "high"
     assert adapt_thinking_level("max", ["off", "low", "medium"]) == "medium"
     assert adapt_thinking_level("low", ["off", "low", "high"]) == "low"
     assert adapt_thinking_level("high", []) == "off"
+    assert level_rank("high") == 4 && level_rank("xhigh") == 5 && level_rank("max") == 6
+    assert adapt_thinking_level("xhigh", ["off", "low", "high", "max"]) == "max"
+    assert adapt_thinking_level("xhigh", ["off", "low", "medium", "high"]) == "high"
+    assert adapt_thinking_level("high", ["off", "low", "xhigh", "max"]) == "xhigh"
 }
 
 test "new session model selection honors exact priority" {
@@ -62,12 +73,12 @@ test "all four native protocols encode requests and enforce ZDR, vision and fast
     let msg = TurnInput { role: "user", text: "看图分析", images: [img] }
 
     // DeepSeek rejects vision and ZDR (no silent downgrade).
-    let ds = builtin_catalog()[0]
+    let ds = find_builtin("deepseek", "deepseek-flash")
     assert !encode_request(RequestOptions { model: ds.clone(), messages: [msg.clone()] }).ok
     assert !encode_request(RequestOptions { model: ds.clone(), messages: [TurnInput { role: "user", text: "hi" }], zdr_required: true }).ok
 
     // OpenAI Responses attaches priority tier only when eligible and not already set.
-    let gpt5 = builtin_catalog()[3]
+    let gpt5 = find_builtin("openai", "gpt-5")
     let r1 = encode_request(RequestOptions { model: gpt5.clone(), messages: [msg.clone()], thinking: "high", fast_mode: true, zdr_required: true })
     assert r1.ok && r1.protocol == "openai_responses" && r1.body.contains("\"service_tier\":\"priority\"") && r1.body.contains("\"effort\":\"high\"")
     assert r1.headers.len() == 1 && r1.headers[0].key == "x-cmd-zdr" && r1.headers[0].value == "1"
@@ -75,14 +86,15 @@ test "all four native protocols encode requests and enforce ZDR, vision and fast
     assert r2.ok && r2.body.contains("\"service_tier\":\"flex\"") && !r2.body.contains("\"priority\"")
 
     // Anthropic Messages encodes thinking + image source block + version header.
-    let claude = builtin_catalog()[6]
+    let claude = find_builtin("anthropic", "claude-sonnet-4-5")
     let ra = encode_request(RequestOptions { model: claude.clone(), system: "sys", messages: [msg.clone()], thinking: "medium" })
     assert ra.ok && ra.protocol == "anthropic" && ra.body.contains("\"budget_tokens\":8192") && ra.body.contains("\"media_type\":\"image/png\"")
 
-    // Gemini encodes inlineData and systemInstruction.
-    let gem = builtin_catalog()[8]
-    let rg = encode_request(RequestOptions { model: gem.clone(), system: "sys", messages: [msg] })
+    // Gemini encodes inlineData, systemInstruction, and thinkingConfig when reasoning is enabled.
+    let gem = find_builtin("gemini", "gemini-2.5-pro")
+    let rg = encode_request(RequestOptions { model: gem.clone(), system: "sys", messages: [msg], thinking: "high" })
     assert rg.ok && rg.protocol == "gemini" && rg.body.contains("\"inlineData\"") && rg.body.contains("\"systemInstruction\"")
+    assert rg.body.contains("\"thinkingConfig\"") && rg.body.contains("\"thinkingBudget\":16384")
 }
 
 test "multi-protocol SSE decoders extract text, reasoning, tool calls and cache usage" {
@@ -175,23 +187,22 @@ test "all four protocols serialize tools arrays and tool call/result history acc
         TurnInput { role: "tool", call_id: "c1", text: "hello world" }
     ]
 
-    let cat = builtin_catalog()
     // OpenAI Chat / DeepSeek
-    let ds = encode_request(RequestOptions { model: cat[0].clone(), messages: history.clone(), tools: tools.clone() })
+    let ds = encode_request(RequestOptions { model: find_builtin("deepseek", "deepseek-flash"), messages: history.clone(), tools: tools.clone() })
     assert ds.ok && ds.body.contains("\"tools\":[") && ds.body.contains("\"type\":\"function\"") && ds.body.contains("\"name\":\"bg_start\"")
 
     // OpenAI Responses
-    let oai = encode_request(RequestOptions { model: cat[3].clone(), messages: history.clone(), tools: tools.clone() })
+    let oai = encode_request(RequestOptions { model: find_builtin("openai", "gpt-5"), messages: history.clone(), tools: tools.clone() })
     assert oai.ok && oai.body.contains("\"tools\":[") && oai.body.contains("\"type\":\"function_call\"") && oai.body.contains("\"type\":\"function_call_output\"")
     assert oai.body.contains("\"call_id\":\"c1\"") && oai.body.contains("\"output\":\"hello world\"")
 
     // Anthropic Messages
-    let ant = encode_request(RequestOptions { model: cat[6].clone(), messages: history.clone(), tools: tools.clone() })
+    let ant = encode_request(RequestOptions { model: find_builtin("anthropic", "claude-sonnet-4-5"), messages: history.clone(), tools: tools.clone() })
     assert ant.ok && ant.body.contains("\"input_schema\"") && ant.body.contains("\"type\":\"tool_use\"")
     assert ant.body.contains("\"type\":\"tool_result\"") && ant.body.contains("\"tool_use_id\":\"c1\"")
 
     // Google Gemini
-    let gem = encode_request(RequestOptions { model: cat[8].clone(), messages: history, tools })
+    let gem = encode_request(RequestOptions { model: find_builtin("gemini", "gemini-2.5-pro"), messages: history, tools })
     assert gem.ok && gem.body.contains("\"functionDeclarations\"") && gem.body.contains("\"functionCall\"")
     assert gem.body.contains("\"functionResponse\"") && gem.body.contains("\"name\":\"read\"")
 }
@@ -206,8 +217,7 @@ test "anthropic and gemini merge consecutive tool results and responses correlat
         TurnInput { role: "tool", call_id: "c1", text: "AAA" }
         TurnInput { role: "tool", call_id: "c2", text: "BBB" }
     ]
-    let cat = builtin_catalog()
-    let ant = encode_request(RequestOptions { model: cat[6].clone(), messages: multi.clone() })
+    let ant = encode_request(RequestOptions { model: find_builtin("anthropic", "claude-sonnet-4-5"), messages: multi.clone() })
     assert ant.ok
     // Must be exactly 3 messages (user, assistant, user with 2 tool_result blocks), never two consecutive user messages!
     let ac = std.json.Cursor.new(ant.body)
@@ -222,7 +232,7 @@ test "anthropic and gemini merge consecutive tool results and responses correlat
     }
     assert acount == 3 && ant.body.contains("\"tool_use_id\":\"c1\"") && ant.body.contains("\"tool_use_id\":\"c2\"")
 
-    let gem = encode_request(RequestOptions { model: cat[8].clone(), messages: multi })
+    let gem = encode_request(RequestOptions { model: find_builtin("gemini", "gemini-2.5-pro"), messages: multi })
     assert gem.ok
     let gc = std.json.Cursor.new(gem.body)
     let gmsgs = gc.field("contents")?
@@ -252,9 +262,8 @@ test "anthropic and gemini coalesce consecutive user turns and deepseek-reasoner
         TurnInput { role: "assistant", text: "ok", reasoning: "step1" }
         TurnInput { role: "user", text: "next" }
     ]
-    let cat = builtin_catalog()
     // Anthropic merges the 3 consecutive user turns into 1 user turn -> total 3 alternating messages!
-    let ant = encode_request(RequestOptions { model: cat[6].clone(), system: "AmazMe system", messages: turns.clone() })
+    let ant = encode_request(RequestOptions { model: find_builtin("anthropic", "claude-sonnet-4-5"), system: "AmazMe system", messages: turns.clone() })
     assert ant.ok
     let amsgs = std.json.Cursor.new(ant.body).field("messages")?
     let ac = 0u64
@@ -267,13 +276,89 @@ test "anthropic and gemini coalesce consecutive user turns and deepseek-reasoner
     }
     assert ac == 3
     // Gemini merges the 3 consecutive user turns into 1 user content -> total 3 alternating turns!
-    let gem = encode_request(RequestOptions { model: cat[8].clone(), system: "AmazMe system", messages: turns.clone() })
+    let gem = encode_request(RequestOptions { model: find_builtin("gemini", "gemini-2.5-pro"), system: "AmazMe system", messages: turns.clone() })
     assert gem.ok
     let gmsgs = std.json.Cursor.new(gem.body).field("contents")?
     let gc = 0u64
     while gmsgs.next_elem()? is .Some(_) { gc += 1 }
     assert gc == 3
     // DeepSeek Reasoner encodes thinking + reasoning_content + system prompt cleanly.
-    let dsr = encode_request(RequestOptions { model: cat[2].clone(), system: "AmazMe system", messages: turns, thinking: "high" })
+    let dsr = encode_request(RequestOptions { model: find_builtin("deepseek", "deepseek-reasoner"), system: "AmazMe system", messages: turns, thinking: "high" })
     assert dsr.ok && dsr.body.contains("\"model\":\"deepseek-reasoner\"") && dsr.body.contains("\"reasoning_content\":\"step1\"")
+}
+
+test "19 builtin providers, micros pricing unit fix, fuzzy search, effective_catalog and thinking_format encoding" {
+    let provs = builtin_providers()
+    assert provs.len() == 19
+    assert provider_preset("zai-coding-cn") is .Some(z) && z.thinking_format == "zai" && z.group == "china"
+    assert provider_preset("ollama") is .Some(ol) && ol.auth_kind == "none_local" && is_local_provider("ollama")
+    assert provider_preset("custom_openai") is .Some(co) && co.group == "custom"
+
+    // Pricing unit fix: $1.00 / 1M tokens == 1_000_000 micros.
+    let ds = find_builtin("deepseek", "deepseek-flash")
+    assert ds.input_price_micros == 300_000 && ds.output_price_micros == 1_200_000 && ds.cache_read_micros == 6_000
+    // 1M uncached input ($0.30) + 1M output ($1.20) = $1.50 = 1_500_000 micros!
+    assert estimate_cost_micros(ds, 1_000_000, 1_000_000, 0, 0) == 1_500_000
+    let gpt54 = find_builtin("openai", "gpt-5.4")
+    assert estimate_cost_micros(gpt54, 1_000_000, 0, 0, 0) == 2_500_000
+
+    // Pi Roam-style fuzzy sub-sequence & provider/query model search.
+    let sonnet = find_builtin("anthropic", "claude-sonnet-5-6")
+    let opus = find_builtin("anthropic", "claude-opus-5-6")
+    assert match_model_query(sonnet, "snnt")
+    assert match_model_query(gpt54, "gpt54")
+    assert match_model_query(opus, "anthropic/opus")
+    assert !match_model_query(gpt54, "anthropic/opus")
+
+    // ProviderConfig backward-compatible JSON deserialization (missing enabled/disabled_models/custom_models).
+    let legacy_cfg = std.json.decode<ProviderConfig>("{\"id\":\"openai\",\"protocol\":\"openai_responses\"}")?
+    assert legacy_cfg.enabled && legacy_cfg.disabled_models.is_empty() && legacy_cfg.custom_models.is_empty()
+
+    // effective_catalog merges custom_models, overrides, disabled_models, and provider enabled toggle.
+    let prefs = ModelPrefs {
+        providers: [
+            ProviderConfig {
+                id: "groq", enabled: false
+            }
+            ProviderConfig {
+                id: "deepseek", disabled_models: ["deepseek-chat"]
+                overrides: [ModelOverride { model_id: "deepseek-flash", context_window: 500_000, max_output: 64_000 }]
+            }
+            ProviderConfig {
+                id: "custom_openai", protocol: "custom", base_url: "https://llm.example.com/v1"
+                custom_models: [ModelSpec { id: "my-coder", name: "My Coder", context_window: 128_000, max_output: 16_384 }]
+            }
+        ]
+    }
+    let eff = effective_catalog(prefs)
+    let has_groq = false
+    let has_ds_chat = false
+    let has_custom = false
+    let ds_flash_ctx = 0u64
+    for m in eff {
+        if m.provider == "groq" { has_groq = true }
+        if m.provider == "deepseek" && m.id == "deepseek-chat" { has_ds_chat = true }
+        if m.provider == "deepseek" && m.id == "deepseek-flash" { ds_flash_ctx = m.context_window }
+        if m.provider == "custom_openai" && m.id == "my-coder" { has_custom = true }
+    }
+    assert !has_groq && !has_ds_chat && has_custom && ds_flash_ctx == 500_000
+
+    // Per-provider thinking_format encoding (zai, qwen, openrouter reasoning_effort) & default base URLs.
+    let u_turn: Vec<TurnInput> = [TurnInput { role: "user", text: "hi" }]
+    let glm = find_builtin("zai-coding-cn", "glm-5.4")
+    let r_glm = encode_request(RequestOptions { model: glm, messages: u_turn.clone(), thinking: "high" })
+    assert r_glm.ok && r_glm.url == "https://open.bigmodel.cn/api/coding/paas/v4/chat/completions" && r_glm.body.contains("\"thinking\":{\"type\":\"enabled\"}")
+
+    let qwen = find_builtin("qwen-cn", "qwen4-max")
+    let r_qwen = encode_request(RequestOptions { model: qwen, messages: u_turn.clone(), thinking: "xhigh" })
+    assert r_qwen.ok && r_qwen.url == "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions" && r_qwen.body.contains("\"enable_thinking\":true")
+
+    let or_m = find_builtin("openrouter", "anthropic/claude-sonnet-5.6")
+    let r_or = encode_request(RequestOptions { model: or_m, messages: u_turn, thinking: "xhigh" })
+    assert r_or.ok && r_or.url == "https://openrouter.ai/api/v1/chat/completions" && r_or.body.contains("\"reasoning_effort\":\"xhigh\"")
+
+    // Balance endpoint & nested data parser for moonshot-cn / minimax-cn.
+    assert balance_endpoint("moonshot-cn").is_some() && balance_endpoint("minimax-cn").is_some()
+    let ms = parse_balance("moonshot-cn", "{\"code\":0,\"data\":{\"available_balance\":88.25}}", 5000)
+    assert ms.ok && ms.currency == "CNY" && ms.available_micros == 88_250_000
 }

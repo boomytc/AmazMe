@@ -71,9 +71,9 @@ priv fn c_bytes(s: str) -> std.bytes.Bytes {
     move b
 }
 
-priv fn connect_with(auth: [u8], body: str, protocol: str, url: str, balance_mode: bool, zdr: bool) -> Transfer needs { Transport } fails { Failure } {
+priv fn connect_with(auth: [u8], body: str, protocol: str, url: str, json_get: bool, zdr: bool) -> Transfer needs { Transport } fails { Failure } {
     if auth.len < 2 || auth.len > 8192 { fail .Input }
-    if !balance_mode && (body.is_empty() || body.len() > MAX_BODY) { fail .Input }
+    if !json_get && (body.is_empty() || body.len() > MAX_BODY) { fail .Input }
     check_curl(Transport.init(3))?
     let t = Transfer { easy: Transport.easy(), multi: Transport.multi(), auth_len: auth.len - 1 }
     errdefer close_transfer(move t)
@@ -81,7 +81,7 @@ priv fn connect_with(auth: [u8], body: str, protocol: str, url: str, balance_mod
     let .Ok(token) = std.hot.try_box_new(Inbox {}) else { fail .Transport }
     t.token = token
     add_header(mut t, auth)?
-    if !balance_mode {
+    if !json_get {
         add_header(mut t, "Content-Type: application/json\0")?
         add_header(mut t, "Accept: text/event-stream\0")?
     } else {
@@ -101,7 +101,7 @@ priv fn connect_with(auth: [u8], body: str, protocol: str, url: str, balance_mod
         let u = c_bytes(url)
         check_curl(Transport.body(h, CURLOPT_URL, u.view_of()))?
     }
-    if url.starts_with("http://127.0.0.1:") {
+    if url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:") {
         check_curl(Transport.string(h, CURLOPT_PROTOCOLS_STR, c"http"))?
     } else {
         check_curl(Transport.string(h, CURLOPT_PROTOCOLS_STR, c"https"))?
@@ -112,11 +112,11 @@ priv fn connect_with(auth: [u8], body: str, protocol: str, url: str, balance_mod
     check_curl(Transport.option(h, CURLOPT_SSL_VERIFYHOST, 2))?
     check_curl(Transport.option(h, CURLOPT_NOSIGNAL, 1))?
     check_curl(Transport.option(h, CURLOPT_CONNECTTIMEOUT_MS, CONNECT_MS))?
-    check_curl(Transport.option(h, CURLOPT_TIMEOUT_MS, TOTAL_MS))?
+    check_curl(Transport.option(h, CURLOPT_TIMEOUT_MS, if json_get { PROBE_TOTAL_MS } else { TOTAL_MS }))?
     check_curl(Transport.option(h, CURLOPT_LOW_SPEED_LIMIT, 1))?
     check_curl(Transport.option(h, CURLOPT_LOW_SPEED_TIME, IDLE_S))?
     check_curl(Transport.option(h, CURLOPT_HTTPHEADER, t.headers))?
-    if !balance_mode {
+    if !json_get {
         check_curl(Transport.option(h, CURLOPT_POSTFIELDSIZE_LARGE, body.len()))?
         check_curl(Transport.body(h, CURLOPT_COPYPOSTFIELDS, body))?
     }
@@ -144,6 +144,16 @@ priv fn finished(t: Transfer, mut s: Stream) needs { Transport } fails { Failure
         s.done = true
         return
     }
+    if s.probe_mode {
+        let models = extract_probe_models(s.data.view_of()) catch { _ => fail .Protocol }
+        let elapsed_ms = (std.perf.now_ns().saturating_sub(s.started_ns)) / 1_000_000
+        s.frame.text = std.json.encode(ProbePayload {
+            ok: true, status: s.frame.status, latency_ms: elapsed_ms, error: "", models: move models
+        })
+        s.frame.finish = "stop"
+        s.done = true
+        return
+    }
     fail .Truncated
 }
 
@@ -156,7 +166,7 @@ priv fn deliver(t: Transfer, mut s: Stream, status: u64) -> u64 needs { std.sys.
     if used != 0 {
         let mime = 0u64
         check_curl(Transport.info(t.easy, CURLINFO_CONTENT_TYPE, mut mime))?
-        if s.balance_mode {
+        if s.balance_mode || s.probe_mode {
             if status != 200 || mime == 0 || Transport.span(mime, c"; ") != 16 ||
                 Transport.compare(mime, c"application/json", 16) != 0 { fail .Protocol }
         } else {

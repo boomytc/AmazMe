@@ -51,3 +51,30 @@ test "model stream frames accumulate reasoning previews and preserve structured 
         assert res.failed && res.error_code == "length" && res.input == 10 && res.output == 5
     }
 }
+
+test "model_spec_for resolves custom_models, builtin provider defaults, and overrides" {
+    let prefs = providers.ModelPrefs {
+        providers: [
+            providers.ProviderConfig {
+                id: "custom_openai", protocol: "custom", base_url: "https://llm.example.com/v1", zdr_required: true
+                custom_models: [
+                    providers.ModelSpec {
+                        id: "corp-coder", name: "Corp Coder", context_window: 256_000, max_output: 32_768
+                        supports_vision: true, supports_reasoning: true
+                    }
+                ]
+            }
+            providers.ProviderConfig {
+                id: "zai-coding-cn"
+                overrides: [providers.ModelOverride { model_id: "glm-5.4", context_window: 512_000, max_output: 65_536 }]
+            }
+        ]
+    }
+    let (cm, url, zdr, allow_custom) = model_spec_for("custom_openai", "corp-coder", prefs)
+    assert cm.id == "corp-coder" && cm.context_window == 256_000 && cm.max_output == 32_768 && cm.supports_vision
+    assert url == "https://llm.example.com/v1" && zdr && allow_custom
+
+    let (glm, glm_url, glm_zdr, glm_custom) = model_spec_for("zai-coding-cn", "glm-5.4", prefs)
+    assert glm.protocol == "openai_compat" && glm.context_window == 512_000 && glm.max_output == 65_536
+    assert glm_url.is_empty() && !glm_zdr && !glm_custom
+}

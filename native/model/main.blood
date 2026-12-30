@@ -7,6 +7,7 @@ priv const MAX_BODY: u64 = 4 * 1024 * 1024
 priv const MAX_INPUT: u64 = MAX_BODY * 2
 priv const CONNECT_MS: u64 = 12_000
 priv const TOTAL_MS: u64 = 240_000
+priv const PROBE_TOTAL_MS: u64 = 15_000
 priv const IDLE_S: u64 = 60
 
 priv fn check_owner(owner: i32) needs { Transport } fails { Failure } {
@@ -30,7 +31,8 @@ priv fn validate_body(body: str, protocol: str = "deepseek") fails { std.json.Ba
     match protocol {
         "deepseek" => {
             let model_name = doc.field("model")?.as_str()?
-            let allowed = model_name == MODEL || model_name == "deepseek-chat" || model_name == "deepseek-reasoner"
+            let allowed = model_name == MODEL || model_name == "deepseek-v4-pro" ||
+                model_name == "deepseek-chat" || model_name == "deepseek-reasoner"
             if !allowed || !doc.field("stream")?.as_bool()? { fail .Input }
             let options = doc.field("stream_options")?
             validate_object(options)?
@@ -38,7 +40,7 @@ priv fn validate_body(body: str, protocol: str = "deepseek") fails { std.json.Ba
             let messages = doc.field("messages")?
             if messages.next_elem()?.is_none() { fail .Input }
         }
-        "openai" | "local" | "custom" => {
+        "openai" | "openai_compat" | "local" | "custom" => {
             if doc.field("model")?.as_str()?.is_empty() || !doc.field("stream")?.as_bool()? { fail .Input }
             let messages = doc.field("messages")?
             if messages.next_elem()?.is_none() { fail .Input }
@@ -70,17 +72,117 @@ priv fn bearer_token(key: [u8]) -> bool {
     true
 }
 
-priv fn valid_loopback_prefix(url: str, scheme: str) -> bool {
-    if !url.starts_with(scheme) { return false }
-    let rest = url[scheme.len()..url.len()]
-    let slash = rest.find("/") catch { std.NotFound {} => return false }
-    let port_str = rest[0..slash]
+priv fn valid_port(port_str: str) -> bool {
     if port_str.is_empty() || port_str.len() > 5 { return false }
+    for b in std.bytes.of_str(port_str) {
+        if b < '0' || b > '9' { return false }
+    }
     let port = std.num.parse_u64(port_str) catch { std.Malformed { .. } | std.Overflow {} => return false }
     port >= 1 && port <= 65535
 }
 
-priv fn allowed_url(url: str, protocol: str = "deepseek") -> bool {
+priv fn valid_loopback_prefix(url: str, scheme: str) -> bool {
+    if !url.starts_with(scheme) { return false }
+    let rest = url[scheme.len()..url.len()]
+    let slash = rest.find("/") catch { std.NotFound {} => return false }
+    valid_port(rest[0..slash])
+}
+
+priv fn ascii_lower_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for b in std.bytes.of_str(s) {
+        if b >= 'A' && b <= 'Z' { out.push_byte(b + 32) } else { out.push_byte(b) }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+priv fn is_private_or_invalid_custom_host(authority: str) -> bool {
+    if authority.is_empty() || authority.contains("@") || authority.contains("[") || authority.contains("]") {
+        return true
+    }
+    let colon = authority.find(":") catch { std.NotFound {} => authority.len() }
+    let host_raw = if colon < authority.len() {
+        let port_str = authority[colon + 1..authority.len()]
+        if !valid_port(port_str) { return true }
+        authority[0..colon].clone()
+    } else {
+        authority.clone()
+    }
+    let host = ascii_lower_str(host_raw)
+    if host.is_empty() || host.len() > 253 || !host.contains(".") { return true }
+    if host.starts_with(".") || host.ends_with(".") || host.starts_with("-") || host.ends_with("-") || host.contains("..") {
+        return true
+    }
+    if host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") ||
+        host.ends_with(".internal") || host.ends_with(".localdomain") || host.ends_with(".home.arpa") {
+        return true
+    }
+    let all_ip_chars = true
+    for b in std.bytes.of_str(host) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '.'
+        if !ok { return true }
+        if !((b >= '0' && b <= '9') || b == '.') { all_ip_chars = false }
+    }
+    if all_ip_chars {
+        // Dotted-quad IPv4 literal: reject any private, loopback, link-local, CGNAT, or reserved range.
+        let parts = Vec.new<u64>()
+        for seg in host.split(".") {
+            if seg.is_empty() || seg.len() > 3 { return true }
+            if seg.len() > 1 && seg.starts_with("0") { return true }
+            let n = std.num.parse_u64(seg) catch { std.Malformed { .. } | std.Overflow {} => return true }
+            if n > 255 { return true }
+            parts.push(n)
+        }
+        if parts.len() != 4 { return true }
+        let a = parts[0]
+        let b = parts[1]
+        if a == 0 || a == 10 || a == 127 || a >= 224 { return true }
+        if a == 100 && b >= 64 && b <= 127 { return true }
+        if a == 169 && b == 254 { return true }
+        if a == 172 && b >= 16 && b <= 31 { return true }
+        if a == 192 && b == 168 { return true }
+        if a == 198 && (b == 18 || b == 19) { return true }
+        return false
+    }
+    // Reject hex/octal IPv4 encodings in any label (e.g. 0x7f.0.0.1).
+    let last_label = ""
+    for seg in host.split(".") {
+        if seg.is_empty() || seg.len() > 63 || seg.starts_with("-") || seg.ends_with("-") { return true }
+        last_label = seg.clone()
+    }
+    // Require non-numeric TLD for DNS hostnames (prevents mixed-radix IPv4 tricks like 127.0.0.0x1).
+    let tld_alpha = for b in std.bytes.of_str(last_label) {
+        if b >= 'a' && b <= 'z' { break true }
+    } else { false }
+    !tld_alpha
+}
+
+priv fn builtin_https_host(url: str) -> bool {
+    url.starts_with("https://api.deepseek.com/") ||
+        url.starts_with("https://api.openai.com/") ||
+        url.starts_with("https://api.anthropic.com/") ||
+        url.starts_with("https://generativelanguage.googleapis.com/") ||
+        url.starts_with("https://api.x.ai/") ||
+        url.starts_with("https://api.groq.com/") ||
+        url.starts_with("https://api.mistral.ai/") ||
+        url.starts_with("https://open.bigmodel.cn/") ||
+        url.starts_with("https://api.z.ai/") ||
+        url.starts_with("https://api.moonshot.cn/") ||
+        url.starts_with("https://api.moonshot.ai/") ||
+        url.starts_with("https://api.kimi.com/") ||
+        url.starts_with("https://api.minimaxi.com/") ||
+        url.starts_with("https://api.minimax.io/") ||
+        url.starts_with("https://api.minimax.chat/") ||
+        url.starts_with("https://dashscope.aliyuncs.com/") ||
+        url.starts_with("https://dashscope-intl.aliyuncs.com/") ||
+        url.starts_with("https://token-plan.maas.qianwenaiapi.com/") ||
+        url.starts_with("https://api.siliconflow.cn/") ||
+        url.starts_with("https://api.xiaomimimo.com/") ||
+        url.starts_with("https://openrouter.ai/") ||
+        url.starts_with("https://api.commandcode.ai/")
+}
+
+priv fn allowed_url(url: str, protocol: str = "deepseek", allow_custom_https: bool = false) -> bool {
     if url.is_empty() || url.len() > 512 { return false }
     for b in std.bytes.of_str(url) {
         if b <= 32 || b == 127 || b == '\\' { return false }
@@ -89,17 +191,17 @@ priv fn allowed_url(url: str, protocol: str = "deepseek") -> bool {
     let scheme_end = url.find("://") catch { std.NotFound {} => return false }
     let after = url[scheme_end + 3..url.len()]
     let path_at = after.find("/") catch { std.NotFound {} => return false }
-    if after[0..path_at].contains("@") { return false }
+    let authority = after[0..path_at]
+    if authority.is_empty() || authority.contains("@") { return false }
     if valid_loopback_prefix(url, "https://127.0.0.1:") { return true }
-    if protocol == "local" && valid_loopback_prefix(url, "http://127.0.0.1:") { return true }
-    url.starts_with("https://api.deepseek.com/") ||
-        url.starts_with("https://api.openai.com/") ||
-        url.starts_with("https://api.anthropic.com/") ||
-        url.starts_with("https://generativelanguage.googleapis.com/") ||
-        url.starts_with("https://openrouter.ai/") ||
-        url.starts_with("https://api.moonshot.cn/") ||
-        url.starts_with("https://api.minimax.chat/") ||
-        url.starts_with("https://api.commandcode.ai/")
+    if protocol == "local" && (valid_loopback_prefix(url, "http://127.0.0.1:") || valid_loopback_prefix(url, "http://localhost:")) {
+        return true
+    }
+    if builtin_https_host(url) { return true }
+    if (protocol == "custom" || allow_custom_https) && url.starts_with("https://") {
+        return !is_private_or_invalid_custom_host(authority)
+    }
+    false
 }
 
 priv fn begin(request: [u8], mut s: Stream) -> Transfer needs { Transport } fails { std.json.Bad, Failure } {
@@ -109,24 +211,35 @@ priv fn begin(request: [u8], mut s: Stream) -> Transfer needs { Transport } fail
     let mode = envelope.opt_str("mode")? ?? "stream"
     let url = envelope.opt_str("url")? ?? ""
     let zdr = envelope.opt_bool("zdr")? ?? false
+    let allow_custom_https = envelope.opt_bool("allow_custom_https")? ?? false
+    if mode != "stream" && mode != "balance" && mode != "probe" { fail .Input }
     s.protocol = protocol.clone()
     s.balance_mode = mode == "balance"
+    s.probe_mode = mode == "probe"
+    s.started_ns = std.perf.now_ns()
     let token = envelope.field("key")?.as_str_raw()?
     if protocol != "local" && !bearer_token(token) { fail .Input }
-    if !url.is_empty() && !allowed_url(url, protocol) { fail .Input }
-    let body = if s.balance_mode { "" } else { envelope.field("body")?.as_str()? }
+    if protocol == "local" && token.len > 0 && !bearer_token(token) { fail .Input }
+    if !url.is_empty() && !allowed_url(url, protocol, allow_custom_https) { fail .Input }
+    let json_get = s.balance_mode || s.probe_mode
+    if json_get && url.is_empty() { fail .Input }
+    let body = if json_get { "" } else { envelope.field("body")?.as_str()? }
     defer std.text.zeroize(mut body)
-    if !s.balance_mode { validate_body(body, protocol)? }
+    if !json_get { validate_body(body, protocol)? }
     let auth = std.bytes.Bytes.with_capacity(token.len + 32)
     defer std.bytes.Bytes.zeroize(mut auth)
-    match protocol {
-        "anthropic" => auth.push_str("x-api-key: ")
-        "gemini" => auth.push_str("x-goog-api-key: ")
-        _ => auth.push_str("Authorization: Bearer ")
+    if protocol == "local" && token.len == 0 {
+        auth.push_str("X-AmazMe-Local: 1")
+    } else {
+        match protocol {
+            "anthropic" => auth.push_str("x-api-key: ")
+            "gemini" => auth.push_str("x-goog-api-key: ")
+            _ => auth.push_str("Authorization: Bearer ")
+        }
+        auth.push_bytes(token)
     }
-    auth.push_bytes(token)
     auth.push_byte(0)
-    connect_with(auth.view_of(), body, protocol, url, s.balance_mode, zdr)?
+    connect_with(auth.view_of(), body, protocol, url, json_get, zdr)?
 }
 
 priv fn start(owner: i32, mut s: Stream) -> Transfer needs { std.sys.Stdio, std.os.Libc, Transport } fails { Failure } {

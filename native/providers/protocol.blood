@@ -289,7 +289,7 @@ pub fn encode_request(opts: RequestOptions) -> EncodedRequest {
         return EncodedRequest { ok: false, error: "所选模型不支持图片多模态输入。" }
     }
     let max_out = if opts.max_output > 0 { std.num.min(opts.max_output, opts.model.max_output) } else { opts.model.max_output }
-    let url = provider_endpoint(opts.model.protocol, opts.base_url, opts.model.id)
+    let url = model_endpoint(opts.model, opts.base_url)
     let headers = Vec.new<KeyPair>()
     if opts.zdr_required {
         headers.push(KeyPair { key: "x-cmd-zdr", value: "1" })
@@ -309,9 +309,23 @@ priv fn encode_openai_chat(opts: RequestOptions, url: str, move headers: Vec<Key
     out.field_u64("max_tokens", max_out)
     out.field_bool("stream", true)
     out.field_object("stream_options") { mut f => f.field_bool("include_usage", true) }
-    if opts.model.protocol == "deepseek" && opts.model.supports_reasoning {
-        let mode = if opts.thinking == "off" { "disabled" } else { "enabled" }
-        out.field_object("thinking") { mut f => f.field_str("type", mode) }
+    let thinking_fmt = provider_thinking_format(opts.model.provider, opts.model.protocol)
+    if opts.model.supports_reasoning {
+        match thinking_fmt {
+            "deepseek" | "zai" => {
+                let mode = if opts.thinking == "off" { "disabled" } else { "enabled" }
+                out.field_object("thinking") { mut f => f.field_str("type", mode) }
+            }
+            "qwen" => {
+                out.field_bool("enable_thinking", opts.thinking != "off")
+            }
+            "reasoning_effort" => {
+                if opts.thinking != "off" {
+                    out.field_str("reasoning_effort", opts.thinking)
+                }
+            }
+            _ => {}
+        }
     }
     out.key("messages")
     out.begin_array()
@@ -343,7 +357,7 @@ priv fn encode_openai_chat(opts: RequestOptions, url: str, move headers: Vec<Key
         } else {
             out.field_str("content", m.text)
         }
-        if m.role == "assistant" && (opts.model.protocol == "deepseek" || !m.reasoning.is_empty()) {
+        if m.role == "assistant" && (thinking_fmt == "deepseek" || !m.reasoning.is_empty()) {
             out.field_str("reasoning_content", m.reasoning)
         }
         if m.role == "tool" && !m.call_id.is_empty() {
@@ -482,6 +496,7 @@ priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPa
             "minimal" | "low" => 2048u64
             "medium" => 8192u64
             "high" => 16384u64
+            "xhigh" => 24576u64
             "max" => 32768u64
             _ => 4096u64
         }
@@ -611,6 +626,21 @@ priv fn encode_gemini(opts: RequestOptions, url: str, move headers: Vec<KeyPair>
     }
     out.field_object("generationConfig") { mut f =>
         f.field_u64("maxOutputTokens", max_out)
+        if opts.model.supports_reasoning && opts.thinking != "off" {
+            let budget = match opts.thinking {
+                "minimal" => 512u64
+                "low" => 2048u64
+                "medium" => 8192u64
+                "high" => 16384u64
+                "xhigh" => 24576u64
+                "max" => 32768u64
+                _ => 4096u64
+            }
+            f.field_object("thinkingConfig") { mut tc =>
+                tc.field_bool("includeThoughts", true)
+                tc.field_u64("thinkingBudget", budget)
+            }
+        }
     }
     if !opts.tools.is_empty() {
         out.key("tools")

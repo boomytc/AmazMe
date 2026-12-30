@@ -9,10 +9,40 @@ priv const LINE: u64 = 16_777_216
 @derive(std.Json)
 priv struct Inference {
     protocol: str = "deepseek"
+    mode: str = "stream"
     url: str = ""
     zdr: bool = false
+    allow_custom_https: bool = false
     key: str
-    body: str
+    body: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct ProviderKeyStatus {
+    id: str = ""
+    configured: bool = false
+    auth_kind: str = "keychain"
+}
+
+@derive(std.Json, Eq)
+priv struct ProvidersStatusResp {
+    providers: Vec<ProviderKeyStatus> = []
+    status: Map<str, bool> = Map.new<str, bool>()
+}
+
+@derive(std.Json, Eq)
+priv struct ExtEntry {
+    name: str = ""
+    source: str = "builtin"
+    healthy: bool = true
+    summary: str = ""
+}
+
+@derive(std.Json, Eq)
+priv struct ExtensionsListResp {
+    mcp_config_path: str = ""
+    mcp_config_exists: bool = false
+    entries: Vec<ExtEntry> = []
 }
 
 @derive(std.Json)
@@ -456,14 +486,107 @@ priv fn handle_computer_use(mut a: Assistant, req: agent.Request) -> agent.Reply
     agent.Reply { status: "ok", content: out }
 }
 
+priv fn handle_providers_status(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.sys.Process } fails { bsqlite.Error }
+{
+    let raw_prefs = agentdb.load_prefs_json(mut a.db)?
+    let prefs = std.json.decode<providers.ModelPrefs>(raw_prefs) catch { std.json.Bad { .. } => providers.ModelPrefs {} }
+    let ids = Vec.new<str>()
+    let seen = Set.new<str>()
+    if !req.model.is_empty() {
+        for part in req.model.split(",") {
+            let pid = part.trim()
+            if vault.valid_provider(pid) && seen.insert(pid.clone()) { ids.push(pid.clone()) }
+        }
+    } else {
+        for p in providers.builtin_providers() {
+            if seen.insert(p.id.clone()) { ids.push(p.id.clone()) }
+        }
+        for cfg in prefs.providers {
+            if vault.valid_provider(cfg.id) && seen.insert(cfg.id.clone()) { ids.push(cfg.id.clone()) }
+        }
+    }
+    let out = ProvidersStatusResp {}
+    for id in ids {
+        let local = providers.is_local_provider(id)
+        let configured = if local { true } else { vault.read_provider(id).is_some() }
+        out.providers.push(ProviderKeyStatus {
+            id: id.clone(), configured, auth_kind: if local { "none_local" } else { "keychain" }
+        })
+        out.status.insert(id.clone(), configured)
+    }
+    agent.Reply { status: "ok", content: std.json.encode(out) }
+}
+
+priv fn handle_extensions_list(mut a: Assistant, req: agent.Request) -> agent.Reply
+    needs { std.sys.Fs, std.os.Libc } fails { bsqlite.Error }
+{
+    let mcp_path = "${a.home}/mcp.json"
+    let mcp_exists = std.sys.Fs.exists(mcp_path) catch { std.sys.IoError { .. } => false }
+    let out = ExtensionsListResp { mcp_config_path: mcp_path.clone(), mcp_config_exists: mcp_exists }
+    out.entries.push(ExtEntry { name: "filesystem", source: "builtin", healthy: true, summary: "内置文件读写、搜索与补丁编辑" })
+    out.entries.push(ExtEntry { name: "git", source: "builtin", healthy: true, summary: "内置 Git 状态、差异与零污染回退检查点" })
+    out.entries.push(ExtEntry { name: "background_runner", source: "builtin", healthy: true, summary: "内置受控后台终端进程管理" })
+    out.entries.push(ExtEntry { name: "computer_use", source: "builtin", healthy: true, summary: "内置 macOS 辅助功能检查与交互桥接" })
+    out.entries.push(ExtEntry { name: "voice_input", source: "builtin", healthy: true, summary: "内置本地语音转写与中文 ITN 规范化" })
+    let servers = mcp.names(a.home)
+    if mcp_exists && servers.is_empty() {
+        out.entries.push(ExtEntry { name: "mcp.json", source: "mcp", healthy: false, summary: "mcp.json 权限非 0600、格式无效或未配置服务器" })
+    }
+    for name in servers {
+        out.entries.push(ExtEntry { name: name.clone(), source: "mcp", healthy: true, summary: "本地 MCP 服务器 · mcp.json" })
+    }
+    if !req.session.is_empty() {
+        if agentdb.project(mut a.db, req.session)? is .Some(binding) {
+            let (folder, root) = move binding
+            if project.authorize(folder, a.home) == root {
+                let res = project.resources(folder, root, a.home, agent.Request { op: "resources" })
+                if res.status == "ok" {
+                    for e in res.entries {
+                        let summary = if e.text.is_empty() { e.status.clone() } else { "${e.status} · ${e.text}" }
+                        out.entries.push(ExtEntry { name: e.path.clone(), source: "skill", healthy: true, summary: move summary })
+                    }
+                }
+            }
+        }
+    }
+    agent.Reply { status: "ok", content: std.json.encode(out), message: move mcp_path }
+}
+
+priv fn maybe_auto_title(mut a: Assistant, req: agent.Request, reply: agent.Reply)
+    needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error }
+{
+    if req.op != "send" || reply.status != "ok" { return }
+    let .Some(v) = reply.view.clone() else { return }
+    if v.readonly || v.review || v.manual_title { return }
+    let raw_prefs = agentdb.load_prefs_json(mut a.db)?
+    let prefs = std.json.decode<providers.ModelPrefs>(raw_prefs) catch { std.json.Bad { .. } => providers.ModelPrefs {} }
+    if prefs.title_model == "off" { return }
+    let cur_title = if v.title == "新会话" { "" } else { v.title.clone() }
+    if !providers.can_auto_title(v.manual_title, cur_title, 0) { return }
+    let candidate = providers.sanitize_title(req.text)
+    if candidate.is_empty() { return }
+    let suffix = if req.id.len() <= 84 { req.id.clone() } else { req.id[0..84].clone() }
+    let _ = agentdb.request(mut a.db, agent.Request {
+        op: "rename", id: "auto-title-$suffix", session: req.session.clone()
+        title: move candidate, expected: "auto"
+    }, wall())?
+}
+
 priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .None) -> agent.Reply
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.os.Libc } fails { bsqlite.Error } {
     if req.op == "computer_use" {
         return handle_computer_use(mut a, req)?
     }
+    if req.op == "providers_status" {
+        return handle_providers_status(mut a, req)?
+    }
+    if req.op == "extensions_list" {
+        return handle_extensions_list(mut a, req)?
+    }
     if req.op == "config" || req.op == "status" {
         let prov = if req.model.is_empty() { "deepseek" } else { req.model.clone() }
-        let ready = if prov == "local" { true } else { vault.read_provider(prov).is_some() }
+        let ready = if providers.is_local_provider(prov) { true } else { vault.read_provider(prov).is_some() }
         return agent.Reply {
             status: "ok", configured: ready
             message: if ready { if prov == "deepseek" { agent.MODEL } else { prov } } else { "请先运行 ./start.sh auth 配置 DeepSeek。" }
@@ -520,6 +643,7 @@ priv fn command(mut a: Assistant, req: agent.Request, expansion: Option<str> = .
     }
     let root = if effective.op == "create" { project.authorize(effective.folder, a.home) } else { "" }
     let reply = agentdb.request(mut a.db, effective, wall(), root, expansion)?
+    maybe_auto_title(mut a, req, reply)?
     // Only a committed command can have created or invalidated runnable
     // work. Pausing or taking back a queued input leaves any in-flight
     // attempt, pending approval and scheduling decision intact.
@@ -543,7 +667,7 @@ priv fn local_failure(text: str) -> agent.Result {
 priv fn spawn_step(bin: str, home: str, w: agent.Work, move payload: std.bytes.Bytes) -> Attempt
     needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
     errdefer std.bytes.Bytes.zeroize(mut payload)
-    let model = w.kind == "model" || w.kind == "compact"
+    let model = w.kind == "model" || w.kind == "compact" || w.kind == "probe" || w.kind == "balance"
     let cmd = std.sys.command(if model { "$bin/model" } else { "$bin/executor" })
     cmd.cwd = home.clone()
     cmd.env = .Some([])
@@ -557,40 +681,73 @@ priv fn spawn_step(bin: str, home: str, w: agent.Work, move payload: std.bytes.B
     Attempt { child: move child, sending: move payload, work: w.clone(), time: now, last: now }
 }
 
-priv fn model_spec_for(provider: str, model_id: str, prefs: providers.ModelPrefs) -> (providers.ModelSpec, str, bool) {
-    let base = for spec in providers.builtin_catalog() {
-        if spec.provider == provider && spec.id == model_id { break spec.clone() }
-    } else {
-        let proto = match provider {
-            "anthropic" => "anthropic"
-            "gemini" => "gemini"
-            "openai" => "openai_responses"
-            "local" => "local"
-            _ => "openai"
-        }
-        providers.ModelSpec { id: model_id.clone(), name: model_id.clone(), provider: provider.clone(), protocol: proto }
+priv fn default_protocol_for(provider: str) -> str {
+    if providers.provider_preset(provider) is .Some(p) && !p.protocol.is_empty() {
+        return p.protocol
     }
+    match provider {
+        "deepseek" => "deepseek"
+        "anthropic" | "minimax" | "minimax-cn" | "custom_anthropic" => "anthropic"
+        "gemini" => "gemini"
+        "openai" | "xai" => "openai_responses"
+        "local" | "ollama" | "lmstudio" => "local"
+        "custom_openai" => "custom"
+        _ => "openai_compat"
+    }
+}
+
+priv fn model_spec_for(provider: str, model_id: str, prefs: providers.ModelPrefs) -> (providers.ModelSpec, str, bool, bool) {
     let custom_url = ""
     let cfg_zdr = false
+    let cfg_proto = ""
+    let found_custom = Option.None<providers.ModelSpec>
+    let cfg_overrides = Vec.new<providers.ModelOverride>()
     for cfg in prefs.providers {
         if cfg.id == provider {
-            if !cfg.protocol.is_empty() { base.protocol = cfg.protocol.clone() }
-            if !cfg.base_url.is_empty() { custom_url = cfg.base_url.clone() }
-            if cfg.zdr_required { cfg_zdr = true }
-            base = providers.apply_override(base, cfg.overrides.view_of())
+            cfg_proto = cfg.protocol.clone()
+            custom_url = cfg.base_url.clone()
+            cfg_zdr = cfg.zdr_required
+            cfg_overrides = cfg.overrides.clone()
+            for cm in cfg.custom_models {
+                if cm.id == model_id {
+                    let spec = cm.clone()
+                    spec.provider = provider.clone()
+                    if spec.name.is_empty() { spec.name = model_id.clone() }
+                    if spec.protocol.is_empty() || (spec.protocol == "deepseek" && provider != "deepseek") {
+                        spec.protocol = if !cfg_proto.is_empty() { cfg_proto.clone() } else { default_protocol_for(provider) }
+                    }
+                    found_custom = .Some(move spec)
+                    break
+                }
+            }
             break
         }
     }
-    (move base, move custom_url, cfg_zdr)
+    let base = if found_custom is .Some(cm) {
+        cm
+    } else {
+        for spec in providers.builtin_catalog() {
+            if spec.provider == provider && spec.id == model_id { break spec.clone() }
+        } else {
+            providers.ModelSpec {
+                id: model_id.clone(), name: model_id.clone()
+                provider: provider.clone(), protocol: default_protocol_for(provider)
+            }
+        }
+    }
+    if !cfg_proto.is_empty() { base.protocol = cfg_proto }
+    if !cfg_overrides.is_empty() { base = providers.apply_override(base, cfg_overrides.view_of()) }
+    let allow_custom_https = !custom_url.is_empty() || provider.starts_with("custom") || base.protocol == "custom"
+    (move base, move custom_url, cfg_zdr, allow_custom_https)
 }
 
 priv fn prepare(w: agent.Work, home: str, prefs: providers.ModelPrefs, mut packet: std.bytes.Bytes) -> str
     needs { std.sys.Process, std.os.Libc } {
     if w.kind == "model" || w.kind == "compact" {
         let prov = if w.provider.is_empty() { "deepseek" } else { w.provider.clone() }
-        let (spec, custom_url, cfg_zdr) = model_spec_for(prov, w.model, prefs)
+        let (spec, custom_url, cfg_zdr, allow_custom_https) = model_spec_for(prov, w.model, prefs)
         let zdr_req = w.zdr || prefs.zdr_default || cfg_zdr
-        let key = if prov == "local" { "" } else {
+        let key = if providers.is_local_provider(prov) { "" } else {
             let .Some(k) = vault.read_provider(prov) else {
                 return if prov == "deepseek" { "未配置 DeepSeek。运行 ./start.sh auth 后可重试。" }
                     else { "未配置供应商 $prov 的凭据，请在设置中保存密钥后重试。" }
@@ -613,7 +770,8 @@ priv fn prepare(w: agent.Work, home: str, prefs: providers.ModelPrefs, mut packe
                 return if encoded.error.is_empty() { "当前对话无法构成有效的压缩请求。" } else { encoded.error }
             }
             packet.push_str(std.json.encode(Inference {
-                protocol: encoded.protocol, url: encoded.url, zdr: zdr_req, key: key.clone(), body: encoded.body
+                protocol: encoded.protocol, url: encoded.url, zdr: zdr_req, allow_custom_https
+                key: key.clone(), body: encoded.body
             }))
         } else if prov == "deepseek" && (w.model.is_empty() || w.model == agent.MODEL) && custom_url.is_empty() {
             if zdr_req {
@@ -645,7 +803,8 @@ priv fn prepare(w: agent.Work, home: str, prefs: providers.ModelPrefs, mut packe
                 return if encoded.error.is_empty() { "当前对话无法构成有效请求，请压缩后重试。" } else { encoded.error }
             }
             packet.push_str(std.json.encode(Inference {
-                protocol: encoded.protocol, url: encoded.url, zdr: zdr_req, key: key.clone(), body: encoded.body
+                protocol: encoded.protocol, url: encoded.url, zdr: zdr_req, allow_custom_https
+                key: key.clone(), body: encoded.body
             }))
         }
     } else {
@@ -751,7 +910,9 @@ priv fn describe(code: str, status: u64) -> str {
 
 priv fn accept_line(mut job: Attempt, bytes: [u8]) -> bool {
     if job.result.is_some() { return false }
-    if job.work.kind != "model" && job.work.kind != "compact" {
+    let is_model_worker = job.work.kind == "model" || job.work.kind == "compact" ||
+        job.work.kind == "probe" || job.work.kind == "balance"
+    if !is_model_worker {
         let result = std.json.decode_bytes<agent.Result>(bytes) catch { std.json.Bad { .. } => return false }
         job.result = .Some(move result)
         return true
@@ -768,9 +929,10 @@ priv fn accept_line(mut job: Attempt, bytes: [u8]) -> bool {
     if e.kind != "done" && e.kind != "error" { return false }
     if e.prompt > 1_000_000_000 || e.completion > 1_000_000_000 { return false }
     let failed = e.kind == "error"
+    let in_val = if job.work.kind == "probe" || job.work.kind == "balance" { e.status } else { e.prompt }
     job.result = .Some(agent.Result {
         failed, text: e.text.clone(), reasoning: e.reasoning.clone(), calls: e.calls.clone()
-        input: e.prompt, output: e.completion, cached: e.cached, cache_write: e.cache_write, usage_known: e.usage
+        input: in_val, output: e.completion, cached: e.cached, cache_write: e.cache_write, usage_known: e.usage
         detail: if failed { describe(e.code, e.status) } else { "" }
         error_code: if failed { e.code.clone() } else { "" }
     })
