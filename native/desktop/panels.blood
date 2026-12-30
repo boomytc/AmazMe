@@ -76,12 +76,19 @@ priv fn quick_launch_tile(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, k
     v.describe_label(label)
 }
 
+priv fn overview_title(mut v: ui.View<Msg>, title: str, t: bloodlineui.Theme) {
+    let room = RIGHT_SIDEBAR_WIDTH - 2.0 * (12.0 + 12.0)
+    let label = nav_label(mut v, title, room, ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD })
+    section(mut v, "title", label, t)
+    if label != title { hint_for(mut v, title, t, "title") }
+}
+
 priv fn right_overview_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let no_folder = blocked(s) || s.book.folder.is_empty()
     if s.conversation.view is .Some(c) {
         let disabled = blocked(s) || c.readonly || agent.active(c) || c.phase == "unknown" || !s.online || c.archived
         v.col("session-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-            section(mut v, "title", chat_title(c), t)
+            overview_title(mut v, chat_title(c), t)
             body_text(mut v, "meta", "${chat_phase(c)} · 分支 ${visible_name(c.branch)}", t)
             line(mut v, "folder", ui.tokens.fit(c.folder, 34, .Middle), t.muted, 11.5, false)
             hint_for(mut v, c.folder, t)
@@ -99,7 +106,7 @@ priv fn right_overview_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
         }
     } else {
         v.col("empty-card", ui.Box { gap: 4.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-            section(mut v, "title", if s.book.folder.is_empty() { "未选择工作区" } else { visible_name(project(s.book.folder)) }, t)
+            overview_title(mut v, if s.book.folder.is_empty() { "未选择工作区" } else { visible_name(project(s.book.folder)) }, t)
             body_text(mut v, "hint", "发送首条消息开始会话", t)
         }
     }

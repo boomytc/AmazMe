@@ -228,3 +228,29 @@ test "wide windows center the reading column at 760-800pt and Tab accepts input 
     scene.input(mut s, .Key { key: .Tab })
     assert s.note.doc.text() == "运行离线回归测试" && s.input_prediction.suggestion.is_empty()
 }
+
+test "project shortcuts share the composer edges even with both sidebars and a long project name" {
+    for width in [600.0f32, 824.0f32, 1080.0f32, 1460.0f32] {
+        let s = chat_demo()
+        s.book.folder.push(std.text.repeat("工作区-project", 18))
+        s.book.right_pane = "overview"
+        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let body = ui.key("root").child("body")
+        let composer = box(scene, body.child("composer"))
+        let welcome = body.child("welcome")
+        let pill = box(scene, welcome.child("intro").child("workspace-pill"))
+        assert pill.x >= composer.x && pill.x + pill.w <= composer.x + composer.w
+        for pair in [("row-1", "draft", "changes"), ("row-2", "debug", "plan-card")] {
+            let row = welcome.child("actions").child(pair.0)
+            let left = box(scene, row.child(pair.1))
+            let right = box(scene, row.child(pair.2))
+            assert aligned(left.x, composer.x) && aligned(right.x + right.w, composer.x + composer.w)
+            assert aligned(left.y, right.y) && aligned(left.w, right.w)
+            assert left.y + left.h <= composer.y
+        }
+    }
+}

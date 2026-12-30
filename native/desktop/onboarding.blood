@@ -113,12 +113,10 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let loading = !s.book.session.is_empty() && s.conversation.view.is_none()
     let setup = (s.conversation.config_known || s.controls.providers_status_loaded) && !any_provider_ready(s)
     let rad = card_radius(s)
-    let col_w = content_width_for(s, v.width())
-    let narrow = col_w < 580.0
+    let card_w = content_width_for(s, v.width())
     let title = if loading { "正在恢复对话" } else if !selected { "选择一个项目开始" }
         else if setup { "配置模型后开始" } else { "今天想做什么？" }
     let subtitle = if loading { "正在同步会话状态…" } else { "" }
-    let card_w = std.f32.min(620.0, std.f32.max(260.0, col_w - 24.0))
     let recent = if !selected && !loading { recent_workspaces(s) } else { [] }
     v.col("welcome", ui.Box { h: .Fill, gap: 16.0, align: .Center, justify: .Center }) { mut v =>
         if !loading {
@@ -141,6 +139,13 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             if selected && !loading {
                 let pill_label = composer_model_pill_text(s)
                 let pill_fast = !setup && s.model_picker.fast_mode && active_model_spec(s.model_picker).fast_eligible
+                let label_font = ui.Font { size_pt: 12.0, face: ui.FACE_SEMIBOLD }
+                // Reserve space for both insets, dot, separator, caret and gaps.
+                let chrome = 24.0 + 7.0 + 1.0 + 12.0 + 4.0 * 7.0 + (if pill_fast { 19.0f32 } else { 0.0f32 })
+                let labels = card_w - chrome
+                let model_label = nav_label(mut v, pill_label, labels - 100.0, label_font)
+                let label_room = labels - v.measure_text(model_label, label_font)
+                let folder_label = nav_label(mut v, visible_name(project(s.book.folder)), label_room, label_font)
                 v.row("workspace-pill", ui.Box {
                     w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0)
                     style: v.style(ui.Style {
@@ -156,13 +161,13 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     })
                 }) { mut v =>
                     dot(mut v, if setup { t.warning } else { t.success })
-                    bloodlineui.text(mut v, "proj", visible_name(project(s.book.folder)), t,
+                    bloodlineui.text(mut v, "proj", folder_label, t,
                         bloodlineui.Text { size: 12.0, strong: true })
                     v.row("sep", ui.Box {
                         w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 11.0 }
                         style: v.style(ui.Style { bg: .Some(glass_hairline(t)) })
                     }) { _ => }
-                    bloodlineui.text(mut v, "model-tag", pill_label.clone(), t,
+                    bloodlineui.text(mut v, "model-tag", model_label, t,
                         bloodlineui.Text { size: 12.0, muted: true })
                     if pill_fast { icons.icon(mut v, "fast", .Bolt, 12.0, t.accent) }
                     icons.icon(mut v, "caret", .ChevronDown, 12.0, t.muted)
@@ -223,24 +228,17 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             } else {
                 let cant_draft = blocked(s) || s.note.doc.len() > 0 || composing(s.note)
                 v.col("actions", ui.Box { w: .Fixed { pt: card_w }, gap: 8.0 }) { mut v =>
-                    if narrow {
+                    v.row("row-1", ui.Box { gap: 8.0 }) { mut v =>
                         starter_card(s, mut v, "draft", .FolderCode, "梳理项目架构", "只读分析目录结构、入口与验证方式",
                             t, rad, cant_draft, starter_msg(s, "请梳理这个项目的目录结构、主要入口和测试方式，并标出相关文件。先只读分析。"))
                         starter_card(s, mut v, "changes", .Diff, "审阅 Git 变更", "打开工作区差异视图核对本地改动",
                             t, rad, blocked(s), browse(.Open { tab: "git_status" }))
-                    } else {
-                        v.row("row-1", ui.Box { gap: 8.0 }) { mut v =>
-                            starter_card(s, mut v, "draft", .FolderCode, "梳理项目架构", "只读分析目录结构、入口与验证方式",
-                                t, rad, cant_draft, starter_msg(s, "请梳理这个项目的目录结构、主要入口和测试方式，并标出相关文件。先只读分析。"))
-                            starter_card(s, mut v, "changes", .Diff, "审阅 Git 变更", "打开工作区差异视图核对本地改动",
-                                t, rad, blocked(s), browse(.Open { tab: "git_status" }))
-                        }
-                        v.row("row-2", ui.Box { gap: 8.0 }) { mut v =>
-                            starter_card(s, mut v, "debug", .Search, "定位并修复问题", "追踪报错根因并提出最小可验证修复",
-                                t, rad, cant_draft, starter_msg(s, "请帮我排查当前项目中的问题：先复现并定位根因，再给出最小修复与验证方案。"))
-                            starter_card(s, mut v, "plan-card", .Graph, "规划多步任务", "拆解有依赖关系的只读与实现步骤",
-                                t, rad, blocked(s), chat(.Intent { name: "plan" }))
-                        }
+                    }
+                    v.row("row-2", ui.Box { gap: 8.0 }) { mut v =>
+                        starter_card(s, mut v, "debug", .Search, "定位并修复问题", "追踪报错根因并提出最小可验证修复",
+                            t, rad, cant_draft, starter_msg(s, "请帮我排查当前项目中的问题：先复现并定位根因，再给出最小修复与验证方案。"))
+                        starter_card(s, mut v, "plan-card", .Graph, "规划多步任务", "拆解有依赖关系的只读与实现步骤",
+                            t, rad, blocked(s), chat(.Intent { name: "plan" }))
                     }
                 }
             }

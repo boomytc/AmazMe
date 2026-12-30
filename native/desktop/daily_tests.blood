@@ -105,7 +105,7 @@ test "the first project offers local tools without a model and the example only 
     s.conversation.configured = true
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, actions.child("draft"))
+    click(mut scene, mut s, actions.child("row-1").child("draft"))
     let initial = draft_for(s.book)
     assert !initial.is_empty() && s.note.doc.text() == initial && s.conversation.plan.is_none()
     act(mut s, navigation(.Starter { text: "替换" }))
