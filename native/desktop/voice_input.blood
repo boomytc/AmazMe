@@ -102,17 +102,18 @@ priv fn finalize_voice_text(mut voice: VoiceInputState, raw_asr: str, user_typed
     "ready"
 }
 
-priv fn voice_bar_view(voice: VoiceInputState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn voice_bar_view(s: State, voice: VoiceInputState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if voice.recording {
         v.row("voice-bar", ui.Box {
             gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 6.0)
             style: v.style(ui.Style {
-                radius: 8.0, bg: .Some(bloodlineui.color(t.page))
-                border_w: 1.0, border: .Some(bloodlineui.color(t.accent))
+                radius: row_radius(s), squircle: true, corners: .Squircle
+                bg: .Some(glass_accent_fill(t))
+                border_w: 0.75, border: .Some(glass_accent_border(t))
             })
         }) { mut v =>
-            bloodlineui.action(mut v, "cancel", "取消", t,
-                bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.CancelVoice))
+            icon_button(mut v, "cancel", .Close, "取消录音", t,
+                bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.CancelVoice), "Esc")
             v.row("wave", ui.Box { gap: 3.0, align: .Center, h: .Fixed { pt: 18.0 } }) { mut v =>
                 for i in 0..16u64 {
                     let lvl = if i < voice.levels.len() { voice.levels[i] } else { 1u64 }
@@ -125,21 +126,24 @@ priv fn voice_bar_view(voice: VoiceInputState, mut v: ui.View<Msg>, t: bloodline
             }
             let rem = VOICE_MAX_SECONDS.saturating_sub(voice.elapsed_s)
             let timer = if rem <= VOICE_COUNTDOWN_SECONDS { "剩余 ${rem}s" } else { "${voice.elapsed_s}s / 300s" }
-            line(mut v, "timer", timer, if rem <= VOICE_COUNTDOWN_SECONDS { t.warning } else { t.muted }, 12.0, false)
-            bloodlineui.action(mut v, "finish", "完成", t,
-                bloodlineui.Action { kind: .Primary, height: 24.0 }, control(.ToggleVoice))
+            v.text_box("timer", timer, .Fill, .Hug, v.style(ui.Style {
+                font: tabular_font(12.0, false)
+                color: .Some(bloodlineui.color(if rem <= VOICE_COUNTDOWN_SECONDS { t.warning } else { t.muted })), text_trim: .Cap
+            }))
+            icon_button(mut v, "finish", .Check, "完成录音", t,
+                bloodlineui.Action { kind: .Primary, height: 24.0 }, control(.ToggleVoice), "⌥⇧V")
         }
         return
     }
     if voice.manual_edit_conflict && !voice.pending_candidate.is_empty() {
         v.row("voice-conflict", ui.Box {
             gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 5.0)
-            style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.page)) })
+            style: v.style(glass_inner_card_style(s, t, false))
         }) { mut v =>
             line(mut v, "text", "语音稿：${short(voice.pending_candidate, 48)}", t.text, 12.0, false)
-            bloodlineui.action(mut v, "insert", "插入草稿", t, bloodlineui.Action { height: 24.0 }, control(.VoiceInsert))
-            bloodlineui.action(mut v, "copy", "复制", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.VoiceCopy))
-            bloodlineui.action(mut v, "discard", "丢弃", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.VoiceDiscard))
+            icon_button(mut v, "insert", .Plus, "插入草稿", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.VoiceInsert))
+            icon_button(mut v, "copy", .Copy, "复制识别稿", t, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.VoiceCopy))
+            icon_button(mut v, "discard", .Trash, "丢弃识别稿", bloodlineui.Theme { text: t.danger, ..t }, bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.VoiceDiscard))
         }
     }
 }

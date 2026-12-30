@@ -26,32 +26,43 @@ priv fn bg_terminal_view(s: State, panel: BgTerminalPanel, mut v: ui.View<Msg>, 
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         v.row("bar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            icons.icon(mut v, "term-icon", .Terminal, 14.0, t.muted)
-            line(mut v, "title", "后台终端 (${panel.jobs.len()})", t.text, 13.5, true)
-            bloodlineui.action(mut v, "refresh", "刷新", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshBgJobs))
-            icon_button(mut v, "close", .Close, "关闭", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleBgPanel))
+            icons.icon(mut v, "term-icon", .Terminal, 15.0, t.accent)
+            line(mut v, "title", "后台终端 (${panel.jobs.len()})", t.text, 14.0, true)
+            icon_button(mut v, "refresh", .Refresh, "刷新", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshBgJobs))
+            icon_button(mut v, "close", .Close, "关闭", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleBgPanel))
         }
-        for job in panel.jobs {
-            v.col("job:${job.job_id}", ui.Box {
-                gap: 6.0, pad: ui.Insets.all(10.0)
-                style: v.style(glass_inner_card_style(s, t, false))
-            }) { mut v =>
-                let st = if job.status == "running" { "运行中 · PID ${job.pid}" } else { "已停止 (${job.exit_code})" }
-                line(mut v, "head", "${job.cmd}  ·  $st", if job.status == "running" { t.accent } else { t.muted }, 12.5, true)
-                v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    bloodlineui.action(mut v, "read", "读取日志", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+        for i in 0..panel.jobs.len() {
+            if i > 0 { bloodlineui.divider(mut v, "job-div:$i", t, false) }
+            let job = panel.jobs[i]
+            let live = job.status == "running"
+            v.col("job:${job.job_id}", ui.Box { gap: 5.0, pad: ui.Insets.xy(2.0, 2.0) }) { mut v =>
+                v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    dot(mut v, if live { t.success } else { t.muted })
+                    let st = if live { "PID ${job.pid}" } else { "退出 ${job.exit_code}" }
+                    line(mut v, "cmd", job.cmd, if live { t.text } else { t.muted }, 12.5, true)
+                    v.text_box("meta", st, .Hug, .Hug, v.style(ui.Style {
+                        overlay: true, font: tabular_font(11.5, false)
+                        color: .Some(bloodlineui.color(if live { t.accent } else { t.muted })), text_trim: .Cap
+                    }))
+                }
+                v.row("ops", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    icon_button(mut v, "read", .FileText, "读取日志", t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0 },
                         control(.ReadBgLog { job_id: job.job_id.clone() }))
-                    if job.status == "running" {
-                        bloodlineui.action(mut v, "takeover", "接管", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                    if live {
+                        icon_button(mut v, "takeover", .Terminal, "接管后台终端", t,
+                            bloodlineui.Action { kind: .Ghost, height: 26.0 },
                             control(.TakeoverBgJob { job_id: job.job_id.clone() }))
-                        bloodlineui.action(mut v, "stop", "停止", bloodlineui.Theme { text: t.danger, ..t },
+                        icon_button(mut v, "stop", .Stop, "停止进程", bloodlineui.Theme { text: t.danger, ..t },
                             bloodlineui.Action { kind: .Ghost, height: 26.0 },
                             control(.StopBgJob { job_id: job.job_id.clone() }))
                     }
                 }
                 if !job.log_tail.is_empty() {
                     v.text_box("tail", short(job.log_tail, 160), .Fill, .Hug, v.style(ui.Style {
-                        font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }
+                        overlay: true, font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }
                         color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                     }))
                 }

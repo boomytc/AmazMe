@@ -236,28 +236,52 @@ priv fn glass_accent_border(t: bloodlineui.Theme) -> ui.Color {
     ui.Color.from_rgb(t.accent, if t.dark { 0.48 } else { 0.36 })
 }
 
-priv fn glass_rim_for(t: bloodlineui.Theme, subtle: bool = false) -> ui.GlassRim {
+priv fn glass_inset_radius(outer: f32, inset: f32) -> f32 {
+    std.f32.max(2.0, outer - inset)
+}
+
+/// Calibrated Apple Liquid Glass rim optics aligned with BloodlineUI linear-sRGB surfaces.
+/// Frosted overlays zero out prismatic refraction so real-time blur edges stay crisp without color fringe.
+priv fn glass_rim_for(t: bloodlineui.Theme, subtle: bool = false, frosted: bool = false) -> ui.GlassRim {
+    if t.dark {
+        if subtle {
+            return ui.GlassRim {
+                width: 0.70, glow_spread: 5.0
+                glow: 0.018
+                prism: if frosted { 0.0 } else { 0.03 }
+                sheen: 0.56, corner: 0.52, wash: 0.022
+            }
+        }
+        return ui.GlassRim {
+            width: 0.90, glow_spread: 7.0
+            glow: 0.024
+            prism: if frosted { 0.0 } else { 0.06 }
+            sheen: 0.78, corner: 0.68, wash: 0.030
+        }
+    }
     if subtle {
         return ui.GlassRim {
-            width: 0.65, glow_spread: 3.5
-            glow: if t.dark { 0.08 } else { 0.06 }
-            prism: 0.03
-            sheen: if t.dark { 0.36 } else { 0.48 }
-            corner: 0.45, wash: 0.02
+            width: 0.75, glow_spread: 4.5
+            glow: 0.0
+            prism: if frosted { 0.0 } else { 0.03 }
+            sheen: 0.68, corner: 0.60, wash: 0.018
         }
     }
     ui.GlassRim {
-        width: 0.75, glow_spread: 5.0
-        glow: if t.dark { 0.14 } else { 0.10 }
-        prism: if t.dark { 0.08 } else { 0.06 }
-        sheen: if t.dark { 0.52 } else { 0.65 }
-        corner: 0.52
-        wash: if t.dark { 0.03 } else { 0.04 }
+        width: 1.0, glow_spread: 6.0
+        glow: 0.0
+        prism: if frosted { 0.0 } else { 0.05 }
+        sheen: 0.92, corner: 0.80, wash: 0.024
     }
 }
 
 priv fn glass_hairline(t: bloodlineui.Theme) -> ui.Color {
-    if t.dark { ui.Color.from_rgb(0xffffff, 0.13) } else { ui.Color.from_rgb(0x18181b, 0.10) }
+    if t.dark { ui.Color.from_rgb(0xffffff, 0.12) } else { ui.Color.from_rgb(0x18181b, 0.09) }
+}
+
+/// Specular outer edge ink calibrated for Liquid Glass surfaces (matches BloodlineUI glass_rim_ink).
+priv fn glass_rim_edge(t: bloodlineui.Theme) -> ui.Color {
+    if t.dark { ui.Color.from_rgb(0xffffff, 0.22) } else { ui.Color.from_rgb(t.text, 0.14) }
 }
 
 /// Unified Apple Liquid Glass surface for floating composer popovers (Model Picker, Context Monitor, Policy, Reply Dock, Rewind).
@@ -268,12 +292,12 @@ priv fn glass_popover_style(s: State, t: bloodlineui.Theme, radius: f32, enter_d
         radius, squircle: true, corners: .Squircle
         glass: .Surface
         frost: if t.dark { 0.88 } else { 0.86 }
-        glass_rim: .Some(glass_rim_for(t, false))
-        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.84 } else { 0.86 }))
-        border_w: 0.75, border: .Some(glass_hairline(t))
-        shadow_blur: if t.dark { 32.0 } else { 28.0 }
-        shadow_dy: if t.dark { 12.0 } else { 10.0 }
-        shadow_alpha: if t.dark { 0.44 } else { 0.15 }
+        glass_rim: .Some(glass_rim_for(t, false, true))
+        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.80 } else { 0.82 }))
+        border_w: 1.0, border: .Some(glass_rim_edge(t))
+        shadow_blur: if t.dark { 30.0 } else { 24.0 }
+        shadow_dy: if t.dark { 10.0 } else { 8.0 }
+        shadow_alpha: if t.dark { 0.46 } else { 0.16 }
         animate: !calm, fade_enter: !calm
         enter_dy: if calm { 0.0 } else { enter_dy }
         transition: if calm { .Snap } else { .Inherit }
@@ -288,10 +312,10 @@ priv fn glass_menu_style(s: State, t: bloodlineui.Theme) -> ui.Style {
         radius: menu_radius(s), squircle: true, corners: .Squircle
         glass: .Surface
         frost: if t.dark { 0.90 } else { 0.88 }
-        glass_rim: .Some(glass_rim_for(t, false))
-        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.86 } else { 0.88 }))
-        border_w: 0.75, border: .Some(glass_hairline(t))
-        shadow_blur: 26.0, shadow_dy: 10.0
+        glass_rim: .Some(glass_rim_for(t, false, true))
+        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.82 } else { 0.84 }))
+        border_w: 1.0, border: .Some(glass_rim_edge(t))
+        shadow_blur: 24.0, shadow_dy: 8.0
         shadow_alpha: if t.dark { 0.48 } else { 0.16 }
         animate: !calm, fade_enter: !calm
         enter_dy: if calm { 0.0 } else { -4.0 }
@@ -299,7 +323,7 @@ priv fn glass_menu_style(s: State, t: bloodlineui.Theme) -> ui.Style {
     }
 }
 
-/// Unified Apple Liquid Glass modal card (Confirm Dialog).
+/// Unified Apple Liquid Glass modal card (Confirm, Draft Recovery, Connection dialogs).
 priv fn glass_dialog_style(s: State, t: bloodlineui.Theme) -> ui.Style {
     let calm = reduced_motion(s)
     ui.Style {
@@ -307,10 +331,10 @@ priv fn glass_dialog_style(s: State, t: bloodlineui.Theme) -> ui.Style {
         radius: popover_radius(s), squircle: true, corners: .Squircle
         glass: .Surface
         frost: if t.dark { 0.90 } else { 0.88 }
-        glass_rim: .Some(glass_rim_for(t, false))
-        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.88 } else { 0.90 }))
-        border_w: 0.75, border: .Some(glass_hairline(t))
-        shadow_blur: 34.0, shadow_dy: 14.0
+        glass_rim: .Some(glass_rim_for(t, false, true))
+        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.84 } else { 0.86 }))
+        border_w: 1.0, border: .Some(glass_rim_edge(t))
+        shadow_blur: 32.0, shadow_dy: 12.0
         shadow_alpha: if t.dark { 0.50 } else { 0.18 }
         animate: !calm, fade_enter: !calm
         enter_dy: if calm { 0.0 } else { 4.0 }
@@ -324,28 +348,59 @@ priv fn glass_tooltip_style(t: bloodlineui.Theme) -> ui.Style {
         overlay: true, blocks_input: false, transition: .Snap
         radius: 8.0, squircle: true, corners: .Squircle
         glass: .Pill, frost: 0.78
-        glass_rim: .Some(glass_rim_for(t, true))
+        glass_rim: .Some(glass_rim_for(t, true, true))
         bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.92 } else { 0.88 }))
         pad: ui.Insets.xy(8.0, 4.0)
         shadow_blur: 12.0, shadow_dy: 3.0, shadow_alpha: if t.dark { 0.34 } else { 0.18 }
     }
 }
 
+/// Unified Liquid Glass completion menu surface (/ slash commands & @ mentions, non-frosted QUAD_GLASS).
+priv fn glass_slash_style(s: State, t: bloodlineui.Theme) -> ui.Style {
+    ui.Style {
+        radius: card_radius(s), squircle: true, corners: .Squircle
+        glass: .Surface
+        glass_rim: .Some(glass_rim_for(t, true, false))
+        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.90 } else { 0.94 }))
+        border_w: 0.75, border: .Some(glass_rim_edge(t))
+    }
+}
+
+/// Unified recessed segmented track container (used by Thinking bar, Rewind modes, Settings segmented controls).
+priv fn glass_segmented_track_style(s: State, t: bloodlineui.Theme, overlay: bool = false) -> ui.Style {
+    ui.Style {
+        overlay
+        radius: row_radius(s) + 2.0, squircle: true, corners: .Squircle
+        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.07 } else { 0.05 }))
+    }
+}
+
+/// Unified recessed segmented item (selected pill keeps constant font weight; expresses selection via tint + rim).
+priv fn glass_segmented_item_style(s: State, t: bloodlineui.Theme, active: bool, overlay: bool = false) -> ui.Style {
+    ui.Style {
+        overlay
+        radius: glass_inset_radius(row_radius(s) + 2.0, 2.0), squircle: true, corners: .Squircle
+        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
+        hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
+        pressed_bg: .Some(glass_pressed_bg(t))
+        border_w: if active { 0.75 } else { 0.0 }
+        border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
+    }
+}
+
 /// Elevated Liquid Glass composer capsule with crisp specular rim and calm focus highlight.
+/// Uses frosted blur with zeroed prismatic refraction so blur edges stay crisp without color fringe.
 priv fn glass_composer_style(s: State, t: bloodlineui.Theme, focused: bool) -> ui.Style {
     let base_hex = if t.dark { 0x1e1e24 } else { 0xffffff }
-    let edge = if focused { glass_accent_border(t) } else { glass_hairline(t) }
+    let edge = if focused { glass_accent_border(t) } else { glass_rim_edge(t) }
     ui.Style {
         radius: composer_radius(s), squircle: true, corners: .Squircle
         glass: .Surface
         frost: if t.dark { 0.56 } else { 0.50 }
-        glass_rim: .Some(glass_rim_for(t, !focused))
+        glass_rim: .Some(glass_rim_for(t, !focused, true))
         bg: .Some(ui.Color.from_rgb(base_hex, if t.dark { 0.86 } else { 0.90 }))
         border_w: if focused { 1.25 } else { 1.0 }
         border: .Some(edge)
-        shadow_blur: if focused { 18.0 } else { 14.0 }
-        shadow_dy: 3.0
-        shadow_alpha: if t.dark { 0.30 } else { 0.07 }
     }
 }
 

@@ -208,24 +208,37 @@ priv fn qr_encode_v2l(payload: str) -> Vec<u8> {
     move grid
 }
 
-priv fn qr_matrix_view(payload: str, mut v: ui.View<Msg>) {
-    let grid = qr_encode_v2l(payload)
-    v.col("qr-matrix", ui.Box {
-        gap: 0.0, pad: ui.Insets.all(8.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(0xffffff)) })
-    }) { mut v =>
-        for y in 0..QR_SIZE {
-            v.row("r:$y", ui.Box { gap: 0.0 }) { mut v =>
-                for x in 0..QR_SIZE {
-                    let dark = grid[y * QR_SIZE + x] != 0
-                    v.row("c:$x", ui.Box {
-                        w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 4.0 }
-                        style: v.style(ui.Style { bg: .Some(bloodlineui.color(if dark { 0x111111 } else { 0xffffff })) })
-                    }) { mut _v => {} }
-                }
-            }
+priv fn qr_paint_band(grid: [u8], y_start: u64, y_end: u64, mut c: ui.canvas.Ctx) {
+    let dark_style = ui.canvas.StrokeStyle { width: 4.0, ink: bloodlineui.color(0x111111) }
+    for y in y_start..y_end {
+        let cy = (y - y_start).to_f32() * 4.0 + 2.0
+        let x = 0u64
+        while x < QR_SIZE {
+            if grid[y * QR_SIZE + x] == 0 { x += 1; continue }
+            let x0 = x
+            while x < QR_SIZE && grid[y * QR_SIZE + x] != 0 { x += 1 }
+            c.line(ui.canvas.Pt.new(x0.to_f32() * 4.0, cy), ui.canvas.Pt.new(x.to_f32() * 4.0, cy), dark_style)
         }
     }
+}
+
+priv fn qr_matrix_view(payload: str, mut v: ui.View<Msg>) {
+    let grid = qr_encode_v2l(payload)
+    let split = 13u64
+    v.col("qr-matrix", ui.Box {
+        w: .Hug, gap: 0.0, pad: ui.Insets.all(8.0)
+        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(0xffffff)) })
+    }) { mut v =>
+        v.canvas_static("qr-top", ui.Size { w: 100.0, h: 52.0 }) { mut c =>
+            qr_paint_band(grid.view_of(), 0, split, mut c)
+        }
+        v.decorative()
+        v.canvas_static("qr-bot", ui.Size { w: 100.0, h: 48.0 }) { mut c =>
+            qr_paint_band(grid.view_of(), split, QR_SIZE, mut c)
+        }
+        v.decorative()
+    }
+    v.describe_label("配对二维码")
 }
 
 priv fn gateway_panel_view(s: State, gw: GatewayPanelState, mut v: ui.View<Msg>, t: bloodlineui.Theme, embedded: bool = false) {
@@ -234,29 +247,26 @@ priv fn gateway_panel_view(s: State, gw: GatewayPanelState, mut v: ui.View<Msg>,
         gap: 10.0, pad: ui.Insets.all(16.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
-        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        v.row("ops", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             dot(mut v, if gw.enabled { t.success } else { t.muted })
             v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                let state_lbl = if gw.enabled { "运行中 · 仅监听 127.0.0.1:${gw.port}" } else { "默认关闭 · 零监听端口" }
+                let state_lbl = if gw.enabled { "127.0.0.1:${gw.port}" } else { "已关闭 · 零监听" }
                 line(mut v, "title", "Web 漫游远程控制", t.text, 14.0, true)
                 line(mut v, "sub", state_lbl, t.muted, 12.0, false)
             }
-        }
-        v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            bloodlineui.action(mut v, "toggle", if gw.enabled { "关闭网关" } else { "开启本地网关 (127.0.0.1)" }, t,
-                bloodlineui.Action { kind: if gw.enabled { .Ghost } else { .Primary }, height: 28.0, selected: gw.enabled, disabled: gw.busy },
-                control(.ToggleGatewayEnabled))
             if gw.enabled {
-                bloodlineui.action(mut v, "pair-ro", "签发只读配对码", t,
+                icon_button(mut v, "pair-ro", .Eye, "签发只读配对码", t,
                     bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: gw.busy },
-                    control(.IssueGatewayPairCode { scope: "readonly" }))
-                bloodlineui.action(mut v, "pair-rw", "签发可审批配对码", t,
+                    control(.IssueGatewayPairCode { scope: "readonly" }), "120s 单次有效")
+                icon_button(mut v, "pair-rw", .Key, "签发可审批配对码", t,
                     bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: gw.busy },
-                    control(.IssueGatewayPairCode { scope: "approve_and_send" }))
-                bloodlineui.action(mut v, "refresh-devs", "刷新设备", t,
+                    control(.IssueGatewayPairCode { scope: "approve_and_send" }), "120s 单次有效")
+                icon_button(mut v, "refresh-devs", .Refresh, "刷新设备", t,
                     bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: gw.busy },
                     control(.RefreshGatewayDevices))
             }
+            toggle_switch(mut v, "toggle", gw.enabled, "本地漫游网关 (127.0.0.1)", t,
+                control(.ToggleGatewayEnabled), gw.busy)
         }
         if !gw.tailscale_cmd.is_empty() {
             v.row("ts-box", ui.Box {
@@ -264,14 +274,13 @@ priv fn gateway_panel_view(s: State, gw: GatewayPanelState, mut v: ui.View<Msg>,
                 style: v.style(ui.Style {
                     radius: row_radius(s), squircle: true, corners: .Squircle
                     bg: .Some(bloodlineui.color(t.page))
-                    border_w: 0.75, border: .Some(glass_hairline(t))
                 })
             }) { mut v =>
                 v.text_box("ts-guide", gw.tailscale_cmd, .Fill, .Hug, v.style(ui.Style {
                     font: ui.Font { size_pt: 12.0, face: ui.FACE_MONO }
                     color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
                 }))
-                bloodlineui.action(mut v, "copy-ts", "复制命令", t,
+                icon_button(mut v, "copy-ts", .Copy, "复制 Tailscale 命令", t,
                     bloodlineui.Action { kind: .Ghost, height: 26.0 },
                     control(.CopySettingsText { value: gw.tailscale_cmd.clone() }))
             }
@@ -282,17 +291,20 @@ priv fn gateway_panel_view(s: State, gw: GatewayPanelState, mut v: ui.View<Msg>,
                 style: v.style(ui.Style {
                     radius: row_radius(s), squircle: true, corners: .Squircle
                     bg: .Some(bloodlineui.color(t.page))
-                    border_w: 0.75, border: .Some(glass_hairline(t))
                 })
             }) { mut v =>
                 v.col("pair-meta", ui.Box { gap: 4.0 }) { mut v =>
-                    line(mut v, "pair-code", "120 秒一次性配对码：${gw.active_code}", t.accent, 13.5, true)
-                    line(mut v, "pair-hint", "在手机端打开 Tailscale Serve 地址或扫描右侧二维码完成配对，单次有效。", t.muted, 12.0, false)
-                    v.row("pair-ops", ui.Box { gap: 6.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
-                        bloodlineui.action(mut v, "copy-code", "复制配对码", t,
+                    v.row("code-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        v.text_box("pair-code", gw.active_code, .Hug, .Hug, v.style(ui.Style {
+                            font: tabular_font(15.0, true)
+                            color: .Some(bloodlineui.color(t.accent)), text_trim: .Cap
+                        }))
+                        icon_button(mut v, "copy-code", .Copy, "复制一次性配对码", t,
                             bloodlineui.Action { kind: .Ghost, height: 26.0 },
                             control(.CopySettingsText { value: gw.active_code.clone() }))
                     }
+                    line(mut v, "pair-hint", "120s 单次有效 · 扫码配对", t.muted, 11.5, false)
+                    hint_for(mut v, "在手机端打开 Tailscale Serve 地址或扫描右侧二维码完成配对，单次有效。", t)
                 }
                 qr_matrix_view("?pair=${gw.active_code}", mut v)
             }
@@ -301,12 +313,12 @@ priv fn gateway_panel_view(s: State, gw: GatewayPanelState, mut v: ui.View<Msg>,
             bloodlineui.divider(mut v, "devs-edge", t, false)
             line(mut v, "devs-title", "已配对设备 (${gw.devices.len()})", t.muted, 12.0, true)
             for d in gw.devices {
-                let st = if d.revoked { "已吊销" } else if d.scope == "approve_and_send" { "可审批与发送" } else { "仅只读" }
+                let st = if d.revoked { "已吊销" } else if d.scope == "approve_and_send" { "可审批" } else { "只读" }
                 v.row("dev:${d.device_id}", ui.Box { gap: 8.0, align: .Center, h: .Fixed { pt: 34.0 } }) { mut v =>
                     dot(mut v, if d.revoked { t.muted } else { t.success })
                     line(mut v, "info", "${d.name} (${d.device_id}) · $st", if d.revoked { t.muted } else { t.text }, 12.5, !d.revoked)
                     if !d.revoked {
-                        bloodlineui.action(mut v, "revoke", "即时吊销", bloodlineui.Theme { text: t.danger, ..t },
+                        icon_button(mut v, "revoke", .Trash, "即时吊销", bloodlineui.Theme { text: t.danger, ..t },
                             bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: gw.busy },
                             control(.RevokeGatewayDevice { device_id: d.device_id.clone() }))
                     }

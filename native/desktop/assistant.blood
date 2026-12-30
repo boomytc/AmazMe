@@ -141,6 +141,43 @@ priv fn submit_label(intent: str) -> str {
     }
 }
 
+priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label: str, open: bool,
+    ink: u32, left_pad: f32, right_pad: f32, t: bloodlineui.Theme, move msg: Msg,
+    leading: Option<icons.Symbol> = .None, fast_bolt: bool = false)
+{
+    let owner = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        radius: row_radius(s), squircle: true, corners: .Squircle
+        bg: .Some(if open { glass_accent_fill(t) } else { ui.Color.clear() })
+        hover_bg: .Some(if open { glass_accent_fill(t) } else { glass_hover_bg(t) })
+        pressed_bg: .Some(glass_pressed_bg(t))
+        border_w: if open { 0.75 } else { 0.0 }
+        border: .Some(if open { glass_accent_border(t) } else { ui.Color.clear() })
+        focus_for: owner
+    })
+    let text_ink = if open { t.accent } else { ink }
+    v.row(key, ui.Box {
+        w: .Hug, h: .Fixed { pt: bloodlineui.CONTROL_HEIGHT }, gap: 4.0, align: .Center
+        pad: ui.Insets { left: left_pad, right: right_pad }, style: st
+    }) { mut v =>
+        if leading is .Some(sym) {
+            icons.icon(mut v, "lead", sym, 13.0, text_ink)
+        }
+        v.text_box("lbl", label, .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM }
+            color: .Some(bloodlineui.color(text_ink)), text_trim: .Cap
+        }))
+        if fast_bolt {
+            icons.icon(mut v, "bolt", .Bolt, 12.5, t.accent)
+        }
+        icons.icon(mut v, "caret", if open { .ChevronUp } else { .ChevronDown }, 12.0, if open { t.accent } else { t.muted })
+        v.decorative()
+    }
+    v.on_click(move msg)
+    v.describe_label(label)
+    v.describe(ui.SELECTABLE | (if open { ui.SELECTED } else { 0u8 }), "")
+}
+
 priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if showing_inbox(s) { inbox_controls(s, mut v, t); return }
     if completing(s) {
@@ -163,45 +200,47 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let active = running(s)
     let pending = blocked(s)
     let in_ime = composing(s.note)
-    let compact_bar = s.context_monitor.compact_composer
+    let compact_bar = content_width_for(s, v.width()) < 480.0
     if ordinary && s.conversation.view is .Some(c) && agent.is_paused(c) {
         pause_controls(s, mut v, t, c)
         return
     }
-    // Left controls: Model · Effort ▾ (aligned with note left edge) · Policy ▾ · Attach (+) · Goal toggle
+    // Left controls: Model · Effort (aligned with note left edge) · Policy · Attach (+) · Goal toggle
     if !ordinary {
         icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Intent { name: "send" }))
     } else {
-        let caret = if s.model_picker.open { "▴" } else { "▾" }
-        bloodlineui.action(mut v, "model", "${model_pill_label(s.model_picker)} $caret", t,
-            bloodlineui.Action { kind: .Ghost, selected: s.model_picker.open }, control(.ToggleModelPicker))
-        hint_for(mut v, "模型 · 思考强度（${model_pill_label(s.model_picker)}）", t)
+        let model_lbl = composer_model_pill_text(s)
+        let model_ready = !s.controls.providers_status_loaded || !picker_visible_catalog(s).is_empty()
+        let model_fast = model_ready && s.model_picker.fast_mode && active_model_spec(s.model_picker).fast_eligible
+        composer_dropdown_trigger(s, mut v, "model", model_lbl, s.model_picker.open,
+            if model_ready { t.text } else { t.warning },
+            bloodlineui.CONTROL_INSET, 10.0, t, control(.ToggleModelPicker), .None, model_fast)
+        hint_for(mut v, "模型 · 思考强度（$model_lbl）", t, "model")
         if !in_ime {
             let pol = s.controls.policy_grant
-            let pol_theme = if pol.revoked { bloodlineui.Theme { text: t.warning, ..t } }
-                else if pol.mode == "workspace_auto" { bloodlineui.Theme { text: t.success, ..t } }
-                else if pol.mode == "isolated_auto" { bloodlineui.Theme { text: t.accent, ..t } }
-                else { t }
-            let pol_label = if pol.revoked { "已撤销 ▾" } else { "${policy_mode_short(pol.mode)} ▾" }
-            bloodlineui.action(mut v, "policy-pill", pol_label, pol_theme,
-                bloodlineui.Action { kind: .Ghost, selected: s.controls.policy_open }, control(.TogglePolicyPopover))
-            hint_for(mut v, "权限模式：${policy_mode_label(pol.mode)} — 点击切换", t)
+            let pol_ink = if pol.revoked { t.warning }
+                else if pol.mode == "workspace_auto" { t.success }
+                else if pol.mode == "isolated_auto" { t.accent }
+                else { t.text }
+            let pol_label = if pol.revoked { "已撤销" } else { policy_mode_short(pol.mode) }
+            composer_dropdown_trigger(s, mut v, "policy-pill", pol_label, s.controls.policy_open, pol_ink,
+                8.0, 8.0, t, control(.TogglePolicyPopover), .Some(.Shield), false)
+            hint_for(mut v, "权限模式：${policy_mode_label(pol.mode)} — 点击切换", t, "policy-pill")
             if !active && !compact_bar {
                 icon_button(mut v, "attach-image", .Plus, "附带图片", t,
                     bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.PickImage))
             }
             if !compact_bar {
                 let goal_on = s.book.goal_mode
-                let goal_theme = if goal_on { bloodlineui.Theme { text: t.accent, ..t } } else { t }
-                bloodlineui.action(mut v, "goal-toggle", if goal_on { "目标: 开" } else { "目标" }, goal_theme,
-                    bloodlineui.Action { kind: .Ghost, selected: goal_on, disabled: pending }, chat(.ToggleGoalMode))
-                hint_for(mut v, if goal_on { "目标验证模式已开启：发送后自动启用目标复核" } else { "点击开启目标验证模式" }, t)
+                icon_button(mut v, "goal-toggle", .Target, if goal_on { "目标验证：已开启" } else { "目标验证模式" }, t,
+                    bloodlineui.Action { kind: .Ghost, selected: goal_on, disabled: pending }, chat(.ToggleGoalMode),
+                    if goal_on { "发送后自动启用目标复核" } else { "点击开启目标复核" })
             }
         }
     }
     let hint = if pending { "等待确认" } else if in_ime { "正在输入" }
-        else if ordinary && s.conversation.config_known && !s.conversation.configured { "未配置模型" }
+        else if ordinary && (s.conversation.config_known || s.controls.providers_status_loaded) && !any_provider_ready(s) { "未配置模型" }
         else { "" }
     if hint.is_empty() { v.spacer("help", .Fill, .Hug) }
     else {
@@ -209,22 +248,24 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         v.describe_live_polite()
     }
     // Right controls: Voice (idle) · Context Ring · Reply Dock (only when pending) · Send / Stop
-    if ordinary && !active && !in_ime {
+    if ordinary && !active && !in_ime && ext_enabled(s, "amazme.voice-input") {
         if s.voice.recording {
-            bloodlineui.action(mut v, "voice-btn", "● 录音中", bloodlineui.Theme { text: t.danger, ..t },
-                bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending }, control(.ToggleVoice))
+            icon_button(mut v, "voice-btn", .Stop, "停止录音", bloodlineui.Theme { text: t.danger, ..t },
+                bloodlineui.Action { kind: .Ghost, selected: true, disabled: pending }, control(.ToggleVoice), "⌥⇧V")
         } else if !compact_bar {
             icon_button(mut v, "voice-btn", .Mic, "离线语音输入", t,
                 bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.ToggleVoice), "⌥⇧V")
         }
     }
     if ordinary && !in_ime {
-        if !s.reply_dock.items.is_empty() {
+        if !s.reply_dock.items.is_empty() && ext_enabled(s, "amazme.reply-dock") {
             bloodlineui.action(mut v, "reply-dock-btn", "待处理 (${s.reply_dock.items.len()})",
                 bloodlineui.Theme { text: t.warning, ..t },
                 bloodlineui.Action { kind: .Ghost, selected: s.reply_dock.open }, control(.ToggleReplyDock))
         }
-        context_ring_trigger(s.context_monitor, mut v, t)
+        if ext_enabled(s, "amazme.context-monitor") {
+            context_ring_trigger(s.context_monitor, mut v, t)
+        }
     }
     if in_ime {
         icon_button(mut v, "cancel", .Close, "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)

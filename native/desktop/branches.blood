@@ -39,18 +39,23 @@ priv fn branch_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: age
 }
 
 priv fn branch_controls(mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session, branches: [str], disabled: bool) {
-    v.row("branches", ui.Box { gap: 8.0 }) { mut v =>
-        bloodlineui.action(mut v, "fork", "创建分支", t, bloodlineui.Action { disabled }, chat(.Intent { name: "fork" }))
-        hint_for(mut v, "从当前末尾分支，保留各自草稿并共享文件", t)
-        bloodlineui.action(mut v, "handoff", "交接到新分支", t, bloodlineui.Action { disabled }, chat(.Intent { name: "handoff" }))
+    v.row("branches", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        icon_pill(mut v, "fork", .Fork, "创建分支", t, bloodlineui.Action { height: 28.0, disabled },
+            chat(.Intent { name: "fork" }), "从当前末尾分支，保留各自草稿并共享文件")
+        icon_pill(mut v, "handoff", .Forward, "交接分支", t, bloodlineui.Action { height: 28.0, disabled },
+            chat(.Intent { name: "handoff" }), "带着摘要交接到新分支")
     }
     for branch in branches {
-        v.row("branch:$branch", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
-            line(mut v, "title", branch, t.text, 14.0, branch == c.branch)
-            bloodlineui.action(mut v, "switch", if branch == c.branch { "当前分支" } else { "切换" }, t,
-                bloodlineui.Action { disabled: disabled || branch == c.branch },
-                chat(.Command { request: agent.from_branch(agent.Request { op: "switch", session: c.id.clone(),
-                    branch: branch.clone() }, c.branch) }))
+        let is_cur = branch == c.branch
+        v.row("branch:$branch", ui.Box { align: .Center, gap: 8.0, h: .Fixed { pt: 30.0 } }) { mut v =>
+            icons.icon(mut v, "ic", if is_cur { .Check } else { .Branch }, 13.5, if is_cur { t.accent } else { t.muted })
+            line(mut v, "title", branch, if is_cur { t.accent } else { t.text }, 13.5, is_cur)
+            if !is_cur {
+                icon_button(mut v, "switch", .Forward, "切换到分支 $branch", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled },
+                    chat(.Command { request: agent.from_branch(agent.Request { op: "switch", session: c.id.clone(),
+                        branch: branch.clone() }, c.branch) }))
+            }
         }
     }
 }

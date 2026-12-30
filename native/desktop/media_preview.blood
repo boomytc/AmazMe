@@ -118,21 +118,24 @@ priv fn media_preview_strip(media: MediaPreviewState, mut v: ui.View<Msg>, t: bl
             let label = if item.name.is_empty() { "图片 ${i + 1}" } else { short(item.name, 20) }
             let dims = if item.width > 0 && item.height > 0 { " ${item.width}×${item.height}" } else { "" }
             v.row("thumb:${item.hash}", ui.Box {
-                gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0)
+                w: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0)
                 style: v.style(ui.Style {
-                    radius: 8.0, bg: .Some(bloodlineui.color(t.panel))
-                    border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+                    radius: 8.0, squircle: true, corners: .Squircle, bg: .Some(bloodlineui.color(t.panel))
+                    border_w: 0.75, border: .Some(glass_hairline(t))
                 })
             }) { mut v =>
                 v.row("badge", ui.Box {
-                    pad: ui.Insets.xy(5.0, 2.0)
+                    w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(5.0, 0.0)
                     style: v.style(ui.Style { radius: 4.0, bg: .Some(bloodlineui.color(badge_bg)) })
                 }) { mut v =>
-                    line(mut v, "tag", badge, 0xffffff, 10.0, true)
+                    v.text_box("tag", badge, .Hug, .Hug, v.style(ui.Style {
+                        font: ui.Font { size_pt: 10.0, face: ui.FACE_SEMIBOLD }
+                        color: .Some(bloodlineui.color(0xffffff)), text_trim: .Cap
+                    }))
                 }
                 bloodlineui.action(mut v, "open", "$label$dims", t,
                     bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.OpenLightbox { index: i }))
-                bloodlineui.action(mut v, "rm", "×", t,
+                icon_button(mut v, "rm", .Close, "移除附件", t,
                     bloodlineui.Action { kind: .Ghost, height: 22.0 }, control(.RemoveMedia { hash: item.hash.clone() }))
             }
         }
@@ -146,15 +149,15 @@ priv fn media_preview_strip(media: MediaPreviewState, mut v: ui.View<Msg>, t: bl
                 border_w: 1.0, border: .Some(bloodlineui.color(t.border))
             })
         }) { mut v =>
-            v.row("header", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.row("header", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 line(mut v, "title", "${cur.name} · ${idx + 1}/${media.items.len()} · ${media.zoom_pct}%", t.text, 14.0, true)
-                bloodlineui.action(mut v, "zoom-out", "−", t, bloodlineui.Action { height: 26.0 }, control(.ZoomLightbox { delta: -25 }))
-                bloodlineui.action(mut v, "zoom-in", "+", t, bloodlineui.Action { height: 26.0 }, control(.ZoomLightbox { delta: 25 }))
+                icon_button(mut v, "zoom-out", .Minus, "缩小", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ZoomLightbox { delta: -25 }))
+                icon_button(mut v, "zoom-in", .Plus, "放大", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ZoomLightbox { delta: 25 }))
                 if media.items.len() > 1 {
-                    bloodlineui.action(mut v, "prev", "上一张", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.StepLightbox { delta: -1 }))
-                    bloodlineui.action(mut v, "next", "下一张", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.StepLightbox { delta: 1 }))
+                    icon_button(mut v, "prev", .ChevronLeft, "上一张", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.StepLightbox { delta: -1 }))
+                    icon_button(mut v, "next", .ChevronRight, "下一张", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.StepLightbox { delta: 1 }))
                 }
-                bloodlineui.action(mut v, "close", "关闭", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.CloseLightbox))
+                icon_button(mut v, "close", .Close, "关闭预览", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.CloseLightbox))
             }
             let dim_text = if cur.width > 0 && cur.height > 0 { "${cur.width} × ${cur.height} px" } else { "尺寸未知" }
             line(mut v, "meta", "${cur.mime} · $dim_text · ${media_size_label(cur.bytes)} · sha256:${short(cur.hash, 12)}", t.muted, 12.0, false)

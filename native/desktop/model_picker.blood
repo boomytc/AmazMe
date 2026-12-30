@@ -118,16 +118,54 @@ priv fn format_window_badge(tokens: u64) -> str {
     "$tokens"
 }
 
-priv fn favorite_count(picker: ModelPickerState) -> u64 {
+priv fn picker_provider_ready(s: State, provider: str) -> bool {
+    let slug = key_provider_slug(provider)
+    if !provider_is_enabled(s.model_picker.prefs, slug) { return false }
+    if providers.is_local_provider(slug) {
+        let probed_ok = try {
+            s.controls.provider_probes.get(slug)?.ok
+        } catch { std.NotFound {} => false }
+        if probed_ok { return true }
+        if provider_config_for(s.model_picker.prefs, slug) is .Some(cfg) {
+            return cfg.enabled && (!cfg.base_url.is_empty() || !cfg.custom_models.is_empty() || !cfg.enabled_models.is_empty())
+        }
+        return false
+    }
+    provider_is_configured(s, slug)
+}
+
+/// Strictly configured & enabled models eligible for the Model Picker (never exposes unconfigured providers).
+priv fn picker_visible_catalog(s: State) -> Vec<providers.ModelSpec> {
+    let out = Vec.new<providers.ModelSpec>()
+    for m in effective_picker_catalog(s.model_picker) {
+        if picker_provider_ready(s, m.provider) {
+            out.push(m.clone())
+        }
+    }
+    move out
+}
+
+priv fn any_provider_ready(s: State) -> bool {
+    if s.controls.providers_status_loaded { return !picker_visible_catalog(s).is_empty() }
+    s.conversation.configured
+}
+
+priv fn composer_model_pill_text(s: State) -> str {
+    if s.controls.providers_status_loaded && picker_visible_catalog(s).is_empty() {
+        return "选择模型"
+    }
+    model_pill_text(s.model_picker)
+}
+
+priv fn picker_favorite_count(s: State) -> u64 {
     let n = 0u64
-    for m in effective_picker_catalog(picker) {
-        if providers.is_favorite(picker.prefs, picker.account_key, "${m.provider}:${m.id}") { n += 1 }
+    for m in picker_visible_catalog(s) {
+        if providers.is_favorite(s.model_picker.prefs, s.model_picker.account_key, "${m.provider}:${m.id}") { n += 1 }
     }
     n
 }
 
-priv fn filtered_models(picker: ModelPickerState) -> Vec<providers.ModelSpec> {
-    let catalog = effective_picker_catalog(picker)
+priv fn filter_models_from(picker: ModelPickerState, catalog: Vec<providers.ModelSpec>) -> Vec<providers.ModelSpec> {
     let q = picker.query.trim()
     let items = if q.is_empty() {
         providers.filter_catalog(catalog.view_of(), "", picker.provider_filter, picker.prefs, picker.account_key)
@@ -154,6 +192,23 @@ priv fn filtered_models(picker: ModelPickerState) -> Vec<providers.ModelSpec> {
         }
     }
     move only_fav
+}
+
+priv fn filtered_models(picker: ModelPickerState) -> Vec<providers.ModelSpec> {
+    filter_models_from(picker, effective_picker_catalog(picker))
+}
+
+priv fn picker_filtered_models(s: State) -> Vec<providers.ModelSpec> {
+    filter_models_from(s.model_picker, picker_visible_catalog(s))
+}
+
+priv fn model_pill_text(picker: ModelPickerState) -> str {
+    let spec = active_model_spec(picker)
+    let effort = if spec.thinking_levels.len() > 1 && picker.selected_thinking != "off" {
+        " · ${thinking_label(picker.selected_thinking)}"
+    } else { "" }
+    let zdr = if picker.zdr_required { " · ZDR" } else { "" }
+    "${spec.name}$effort$zdr"
 }
 
 priv fn model_pill_label(picker: ModelPickerState) -> str {
@@ -187,12 +242,13 @@ priv fn model_cap_chip(mut v: ui.View<Msg>, key: str, text: str, ink: u32, t: bl
 
 priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, scope_label: str = "主对话") {
     let picker = s.model_picker
-    let catalog = effective_picker_catalog(picker)
+    let catalog = picker_visible_catalog(s)
     let spec = active_model_spec(picker)
-    let fav_n = favorite_count(picker)
+    let fav_n = picker_favorite_count(s)
     let card_w = model_picker_card_width(v.width())
     let row_r = row_radius(s)
-    let in_catalog = picker.layer == "catalog" || !picker.query.is_empty() || picker.edit_favorites
+    let force_empty = s.controls.providers_status_loaded && catalog.is_empty()
+    let in_catalog = force_empty || picker.layer == "catalog" || !picker.query.is_empty() || picker.edit_favorites
     let default_lvl = default_thinking_level(spec)
     let thinking_overridden = spec.thinking_levels.len() > 1 && picker.selected_thinking != default_lvl
     let grp_badge = provider_group_badge(spec.provider)
@@ -216,14 +272,27 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
                 }) { mut v =>
                     v.col("active-info", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                         v.row("title-row", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
-                            line(mut v, "title", spec.name, t.text, 14.5, true)
+                            v.text_box("title", spec.name, .Hug, .Hug, v.style(ui.Style {
+                                overlay: true, font: ui.Font { size_pt: 14.5, face: ui.FACE_SEMIBOLD }
+                                color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                            }))
                             icons.icon(mut v, "chevron", .ChevronRight, 13.0, t.muted)
                         }
-                        v.row("meta-row", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
-                            let prov_text = if grp_badge.is_empty() { provider_display_name(spec.provider) }
-                                else { "${provider_display_name(spec.provider)} · $grp_badge" }
-                            line(mut v, "sub", "$prov_text · ${format_window_badge(spec.context_window)} · $scope_label",
-                                t.muted, 11.5, false)
+                        v.row("meta-row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                            v.text_box("sub", provider_display_name(spec.provider), .Hug, .Hug, v.style(ui.Style {
+                                overlay: true, font: ui.Font { size_pt: 11.5, face: ui.FACE_REGULAR }
+                                color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                            }))
+                            v.text_box("win", format_window_badge(spec.context_window), .Hug, .Hug, v.style(ui.Style {
+                                overlay: true, font: tabular_font(11.0, false)
+                                color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                            }))
+                            if !grp_badge.is_empty() {
+                                v.text_box("scope", scope_label, .Hug, .Hug, v.style(ui.Style {
+                                    overlay: true, font: ui.Font { size_pt: 11.0, face: ui.FACE_REGULAR }
+                                    color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                                }))
+                            }
                             if spec.supports_reasoning { model_cap_chip(mut v, "cap-reason", "推理", t.accent, t) }
                             if spec.supports_vision { model_cap_chip(mut v, "cap-vision", "视觉", t.success, t) }
                         }
@@ -232,11 +301,11 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
                 v.on_click(control(.OpenModelCatalog))
                 v.describe_label("切换模型目录，当前 ${spec.name}")
                 if spec.fast_eligible {
-                    bloodlineui.action(mut v, "fast-badge", if picker.fast_mode { "⚡ 极速" } else { "⚡" }, t,
-                        bloodlineui.Action { kind: .Ghost, height: 28.0, selected: picker.fast_mode }, control(.ToggleFastMode))
+                    icon_button(mut v, "fast-badge", .Bolt, if picker.fast_mode { "极速模式：已开启" } else { "开启极速模式" }, t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, selected: picker.fast_mode }, control(.ToggleFastMode))
                 }
                 icon_button(mut v, "close", .Close, "关闭", t,
-                    bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.ClosePopovers))
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
             }
             // Stepped thinking effort track (saves immediately without closing popover)
             v.col("thinking-section", ui.Box {
@@ -275,25 +344,18 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
                     let lvl_font_pt = if spec.thinking_levels.len() >= 6 { 11.0f32 } else { 12.0f32 }
                     v.row("thinking-bar", ui.Box {
                         gap: 3.0, align: .Center, pad: ui.Insets.all(3.0)
-                        style: v.style(ui.Style {
-                            overlay: true, radius: 9.0, squircle: true, corners: .Squircle
-                            bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.07 } else { 0.05 }))
-                        })
+                        style: v.style(glass_segmented_track_style(s, t, true))
                     }) { mut v =>
                         for lvl in spec.thinking_levels {
                             let active = lvl == picker.selected_thinking
                             v.row("lvl:$lvl", ui.Box {
                                 w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center
-                                style: v.style(ui.Style {
-                                    overlay: true, radius: 7.0, squircle: true, corners: .Squircle
-                                    bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
-                                    hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
-                                    border_w: if active { 0.75 } else { 0.0 }
-                                    border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
-                                })
+                                style: v.style(glass_segmented_item_style(s, t, active, true))
                             }) { mut v =>
-                                bloodlineui.text(mut v, "t", thinking_label(lvl), t,
-                                    bloodlineui.Text { size: lvl_font_pt, strong: active, ink: .Some(if active { t.accent } else { t.text }) })
+                                v.text_box("t", thinking_label(lvl), .Hug, .Hug, v.style(ui.Style {
+                                    overlay: true, font: ui.Font { size_pt: lvl_font_pt, face: ui.FACE_MEDIUM }
+                                    color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+                                }))
                             }
                             v.on_click(control(.SelectThinking { level: lvl.clone() }))
                         }
@@ -302,47 +364,103 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
             }
             bloodlineui.divider(mut v, "foot-edge", t, false)
             v.row("foot", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
-                bloodlineui.action(mut v, "zdr-badge", if picker.zdr_required { "零留存已开" } else { "零留存 ZDR" }, t,
-                    bloodlineui.Action { kind: .Ghost, height: 24.0, selected: picker.zdr_required }, control(.ToggleZdr))
+                icon_pill(mut v, "zdr-badge", .Shield, "ZDR", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, selected: picker.zdr_required }, control(.ToggleZdr),
+                    if picker.zdr_required { "零数据留存已开启" } else { "开启零数据留存 (ZDR)" })
                 v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                bloodlineui.action(mut v, "catalog-link", "全部模型 ›", t,
-                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.OpenModelCatalog))
+                let link_st = v.style(ui.Style {
+                    overlay: true, radius: bloodlineui.CONTROL_RADIUS, squircle: true, corners: .Squircle
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
+                    focus_for: v.scope_id().child("catalog-link")
+                })
+                v.row("catalog-link", ui.Box {
+                    w: .Hug, h: .Fixed { pt: 26.0 }, gap: 3.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: link_st
+                }) { mut v =>
+                    v.text_box("lbl", "全部模型", .Hug, .Hug, v.style(ui.Style {
+                        overlay: true, font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                        color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                    }))
+                    icons.icon(mut v, "chev", .ChevronRight, 12.5, t.muted)
+                    v.decorative()
+                }
+                v.on_click(control(.OpenModelCatalog))
+                v.describe_label("全部模型")
             }
         } else {
             // Layer 2: Full searchable tabbed catalog (no 16-item cap, Pi Roam fuzzy search, keyboard ↑/↓/Enter/Esc)
             v.key(.Up, ui.Mods {}, control(.StepModelCursor { delta: -1 }))
             v.key(.Down, ui.Mods {}, control(.StepModelCursor { delta: 1 }))
             v.key(.Enter, ui.Mods {}, control(.ConfirmModelCursor))
-            v.row("search-row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                icon_button(mut v, "back-effort", .ChevronLeft, "返回思考强度", t,
-                    bloodlineui.Action { kind: .Ghost, height: 30.0 }, control(.CloseModelCatalog))
-                v.field("search", "搜索模型（如 snnt / gpt54 / anthropic/opus）…", picker.query,
-                    ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
-                    control(.SearchModels { query: move value })
+            if force_empty {
+                v.row("empty-header", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    v.text_box("title", "选择模型", .Fill, .Hug, v.style(ui.Style {
+                        overlay: true, font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }
+                        color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                    }))
+                    icon_button(mut v, "close", .Close, "关闭", t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
                 }
-                if !picker.query.is_empty() {
-                    icon_button(mut v, "clear-search", .Close, "清空搜索", t,
-                        bloodlineui.Action { kind: .Ghost, height: 30.0 }, control(.SearchModels { query: "" }))
+            } else {
+                v.row("search-row", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    icon_button(mut v, "back-effort", .ChevronLeft, "返回思考强度", t,
+                        bloodlineui.Action { kind: .Ghost, height: 30.0 }, control(.CloseModelCatalog))
+                    v.field("search", "搜索模型（如 snnt / gpt54 / anthropic/opus）…", picker.query,
+                        ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+                        control(.SearchModels { query: move value })
+                    }
+                    if !picker.query.is_empty() {
+                        icon_button(mut v, "clear-search", .Close, "清空搜索", t,
+                            bloodlineui.Action { kind: .Ghost, height: 30.0 }, control(.SearchModels { query: "" }))
+                    }
+                }
+                v.row("scope-tabs", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    v.row("seg", ui.Box {
+                        w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(2.0)
+                        style: v.style(glass_segmented_track_style(s, t, true))
+                    }) { mut v =>
+                        let fav_on = picker.view_tab == "favorites" && !picker.edit_favorites
+                        let all_on = picker.view_tab != "favorites" && !picker.edit_favorites
+                        for pair in [("tab:fav", "常用 $fav_n", "favorites", fav_on), ("tab:all", "全部 ${catalog.len()}", "all", all_on)] {
+                            v.row(pair.0, ui.Box {
+                                w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                                style: v.style(glass_segmented_item_style(s, t, pair.3, true))
+                            }) { mut v =>
+                                v.text_box("t", pair.1, .Hug, .Hug, v.style(ui.Style {
+                                    overlay: true, font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                                    color: .Some(bloodlineui.color(if pair.3 { t.accent } else { t.text })), text_trim: .Cap
+                                }))
+                            }
+                            v.on_click(control(.SetModelTab { tab: pair.2.clone() }))
+                            v.describe_label(pair.1)
+                        }
+                    }
+                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                    icon_button(mut v, "edit-fav", if picker.edit_favorites { .Check } else { .Edit },
+                        if picker.edit_favorites { "完成常用编辑" } else { "编辑常用星标" }, t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, selected: picker.edit_favorites },
+                        control(.ToggleModelEditFavorites))
                 }
             }
-            v.row("scope-tabs", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                bloodlineui.action(mut v, "tab:fav", "常用 $fav_n", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, selected: picker.view_tab == "favorites" && !picker.edit_favorites },
-                    control(.SetModelTab { tab: "favorites" }))
-                bloodlineui.action(mut v, "tab:all", "全部 ${catalog.len()}", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, selected: picker.view_tab != "favorites" && !picker.edit_favorites },
-                    control(.SetModelTab { tab: "all" }))
-                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                bloodlineui.action(mut v, "edit-fav", if picker.edit_favorites { "完成" } else { "编辑" }, t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, selected: picker.edit_favorites },
-                    control(.ToggleModelEditFavorites))
-            }
-            let items = filtered_models(picker)
+            let items = picker_filtered_models(s)
             let searching = !picker.query.trim().is_empty()
-            v.scroll("results", ui.Box { h: .Fixed { pt: 268.0 }, gap: 2.0 }) { mut v =>
-                if items.is_empty() {
+            v.scroll("results", ui.Box { h: .Fixed { pt: if force_empty { 176.0 } else { 268.0 } }, gap: 2.0, pad: ui.Insets { top: 4.0, bottom: 4.0 } }) { mut v =>
+                if catalog.is_empty() {
+                    v.col("empty-unconfigured", ui.Box { pad: ui.Insets.xy(12.0, 28.0), align: .Center, gap: 8.0 }) { mut v =>
+                        icons.icon(mut v, "key", .Key, 20.0, t.muted)
+                        v.text_box("title", "尚未配置可用供应商", .Hug, .Hug, v.style(ui.Style {
+                            overlay: true, font: ui.Font { size_pt: 13.5, face: ui.FACE_SEMIBOLD }
+                            color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                        }))
+                        v.text_box("hint", "请先在「供应商与模型」中配置 API Key 或启用本机端点", .Hug, .Hug, v.style(ui.Style {
+                            overlay: true, font: ui.Font { size_pt: 11.5, face: ui.FACE_REGULAR }
+                            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                        }))
+                        bloodlineui.action(mut v, "open-providers", "管理供应商…", t,
+                            bloodlineui.Action { kind: .Primary, height: 28.0 }, control(.OpenModelSettings))
+                    }
+                } else if items.is_empty() {
                     v.col("empty", ui.Box { pad: ui.Insets.xy(8.0, 20.0), align: .Center, gap: 6.0 }) { mut v =>
-                        let msg = if picker.view_tab == "favorites" && fav_n == 0 { "暂无常用模型，点击「编辑」星标收藏" }
+                        let msg = if picker.view_tab == "favorites" && fav_n == 0 { "暂无常用模型，点击右上角星标编辑按钮收藏" }
                             else { "没有匹配的模型" }
                         bloodlineui.text(mut v, "hint", msg, t, bloodlineui.Text { size: 12.5, muted: true })
                         if !picker.query.is_empty() || !picker.provider_filter.is_empty() {
@@ -387,7 +505,6 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
                     } else {
                         control(.SelectModel { provider: m.provider.clone(), model_id: m.id.clone() })
                     }
-                    let title = if active && !picker.edit_favorites { "✓ ${m.name}" } else { m.name.clone() }
                     v.row("item:${m.provider}:${m.id}", ui.Box {
                         h: .Fixed { pt: 32.0 }, gap: 5.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0), style: row_st
                     }) { mut v =>
@@ -396,17 +513,17 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
                                 w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center
                                 style: v.style(ui.Style {
                                     overlay: true, radius: 6.0, bg: .Some(ui.Color.clear())
-                                    hover_bg: .Some(bloodlineui.color(t.border))
+                                    hover_bg: .Some(glass_hover_bg(t))
                                 })
                             }) { mut v =>
-                                bloodlineui.text(mut v, "star", if fav { "★" } else { "☆" }, t,
-                                    bloodlineui.Text { size: 12.0, ink: .Some(if fav { t.accent } else { t.muted }) })
+                                icons.icon(mut v, "star", if fav { .StarFilled } else { .Star }, 13.0, if fav { t.accent } else { t.muted })
                             }
                             v.on_click(control(.ToggleFavorite { provider: m.provider.clone(), model_id: m.id.clone() }))
                         }
-                        v.text_box("name", title, .Fill, .Hug, v.style(ui.Style {
+                        // Keep left scan line strictly aligned and font weight constant; indicate selection with accent ink + trailing check.
+                        v.text_box("name", m.name, .Fill, .Hug, v.style(ui.Style {
                             overlay: true
-                            font: ui.Font { size_pt: 12.5, face: if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR } }
+                            font: ui.Font { size_pt: 12.5, face: ui.FACE_REGULAR }
                             color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
                         }))
                         if searching {
@@ -418,23 +535,27 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
                         if m.supports_reasoning { model_cap_chip(mut v, "r", "推理", t.accent, t) }
                         if m.supports_vision { model_cap_chip(mut v, "v", "视觉", t.success, t) }
                         if m.fast_eligible {
-                            bloodlineui.text(mut v, "fast", "⚡", t, bloodlineui.Text { size: 11.0, ink: .Some(t.accent) })
+                            icons.icon(mut v, "fast", .Bolt, 12.0, t.accent)
                         }
                         v.text_box("ctx", format_window_badge(m.context_window), .Hug, .Hug, v.style(ui.Style {
                             overlay: true, font: tabular_font(11.0, false)
                             color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                         }))
+                        if active && !picker.edit_favorites {
+                            icons.icon(mut v, "check", .Check, 13.0, t.accent)
+                        }
                     }
                     v.on_click(move click_msg)
+                    v.describe_label(m.name)
+                    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
                 }
             }
             bloodlineui.divider(mut v, "foot-edge", t, false)
             v.row("foot", ui.Box { align: .Center, gap: 6.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
-                let tip = if picker.edit_favorites { "点击星标收藏 · Esc 完成" }
-                    else { "↑↓ 选择 · ⏎ 确认 · Esc 返回" }
+                let tip = if picker.edit_favorites { "点击星标收藏 · Esc 完成" } else { "${items.len()} / ${catalog.len()} 模型" }
                 line(mut v, "tip", tip, t.muted, 11.0, false)
-                bloodlineui.action(mut v, "manage-providers", "管理供应商…", t,
-                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.OpenModelSettings))
+                icon_button(mut v, "manage-providers", .Settings, "管理供应商与模型", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.OpenModelSettings))
             }
         }
     }

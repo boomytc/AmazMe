@@ -67,25 +67,23 @@ priv fn draft_action(mut s: State, action: DraftAction) {
 priv fn draft_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let host = v.style(ui.Style { overlay: true, transition: .Snap })
     let shade = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
-        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.58 } else { 0.24 })) })
-    let panel = v.style(ui.Style { overlay: true, transition: .Snap, radius: 14.0,
-        bg: .Some(bloodlineui.color(t.panel)), border: .Some(bloodlineui.color(t.border)),
-        border_w: 1.0, shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: 0.18 })
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 })) })
+    let panel = v.style(glass_dialog_style(s, t))
     let files = !s.book.drafts.is_empty() || !s.book.edits.is_empty()
     let can_export = files && !waiting_for_receipt(s.book)
     v.col("save-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
         v.col("save", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: shade }) { mut v =>
             v.key(.Escape, ui.Mods {}, .Draft { action: .Stay })
-            v.col("card", ui.Box { w: .Fixed { pt: 456.0 }, gap: 14.0, pad: ui.Insets.all(20.0), style: panel }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: std.f32.min(456.0, v.width() - 32.0) }, gap: 14.0, pad: ui.Insets.all(20.0), style: panel }) { mut v =>
                 v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                    icons.icon(mut v, "warning", .AlertTriangle, 21.0, t.warning)
-                    line(mut v, "title", "尚未保存，已保留窗口", t.text, 17.0, true)
+                    icons.icon(mut v, "warning", .AlertTriangle, 20.0, t.warning)
+                    line(mut v, "title", "尚未保存，已保留窗口", t.text, 16.0, true)
                     v.describe_live_polite()
                 }
                 body_text(mut v, "reason", save_reason(s.safety.issue), t)
                 if s.safety.failed_export { body_text(mut v, "failed", "副本未确认，请核对文件并换用新文件名。", t) }
                 else if can_export { body_text(mut v, "scope", "副本包含全部明文草稿，仅供手动取回。", t) }
-                v.row("actions", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                     bloodlineui.action(mut v, "stay", "继续编辑", t, bloodlineui.Action { kind: .Ghost }, Msg.Draft { action: .Stay })
                     v.spacer("space", .Fill, .Hug)
                     if can_export {

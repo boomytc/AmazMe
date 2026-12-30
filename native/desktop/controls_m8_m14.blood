@@ -53,6 +53,7 @@ priv enum ControlAction {
     RefreshBalances
     RefreshExtensions
     SearchExtensions { query: str }
+    ToggleExtension { id: str }
     // Right Sidebar Inline Git
     RefreshRightGit
     OpenFileDiff { path: str, staged: bool }
@@ -89,7 +90,6 @@ priv enum ControlAction {
     FilterProvider { provider: str }
     ToggleContextMonitor
     SelectContextScope { scope: str }
-    ToggleCompactComposer
     RefreshContext
     CompactContext
     // M9 Quick Reply Dock & Policy / Autonomy Switcher
@@ -180,6 +180,8 @@ priv struct ProviderProbeResult {
 priv struct ExtensionsListPayload {
     mcp_config_path: str = ""
     mcp_config_exists: bool = false
+    plugins_dir: str = ""
+    plugins_dir_exists: bool = false
     entries: Vec<ExtensionEntry> = []
 }
 
@@ -201,6 +203,11 @@ priv struct ControlState {
     ui_prefs: UiPrefs = UiPrefs {}
     ui_prefs_loaded: bool = false
     ui_prefs_pending: bool = false
+    model_prefs_loaded: bool = false
+    model_prefs_pending: bool = false
+    ext_prefs_loaded: bool = false
+    ext_prefs_pending: bool = false
+    providers_status_pending: bool = false
     // Providers & Models Manager state
     provider_group: str = "all"
     provider_only_configured: bool = false
@@ -359,11 +366,39 @@ priv fn ui_prefs_from(s: State) -> UiPrefs {
     }
 }
 
+priv fn ext_enabled(s: State, id: str) -> bool {
+    providers.is_extension_enabled(s.ext_manager.prefs, id)
+}
+
+priv fn sync_extension_runtime(mut s: State) {
+    let pred_on = ext_enabled(s, "amazme.input-prediction")
+    if s.input_prediction.enabled != pred_on {
+        s.input_prediction.enabled = pred_on
+        if !pred_on { s.input_prediction.suggestion = "" }
+    }
+    if !ext_enabled(s, "amazme.context-monitor") && s.context_monitor.open {
+        s.context_monitor.open = false
+        s.context_monitor.quota.visible = false
+    }
+    if !ext_enabled(s, "amazme.voice-input") && s.voice.recording {
+        let _ = cancel_voice_on_escape(mut s.voice)
+    }
+    if !ext_enabled(s, "amazme.reply-dock") && s.reply_dock.open {
+        collapse_reply_dock(mut s.reply_dock)
+    }
+    if !ext_enabled(s, "amazme.background-runner") && s.bg_terminals.open {
+        s.bg_terminals.open = false
+    }
+    if !ext_enabled(s, "amazme.swarm") && s.swarm_panel.expanded {
+        s.swarm_panel.expanded = false
+    }
+}
+
 priv fn apply_ui_prefs(mut s: State, p: UiPrefs) {
     s.theme_studio.custom_palettes = p.custom_palettes.clone()
     let _ = select_theme_axis(mut s.theme_studio, p.palette, p.shape, p.font)
-    s.input_prediction.enabled = p.prediction_enabled
-    if !p.prediction_enabled { s.input_prediction.suggestion = "" }
+    s.input_prediction.enabled = p.prediction_enabled && ext_enabled(s, "amazme.input-prediction")
+    if !s.input_prediction.enabled { s.input_prediction.suggestion = "" }
     s.voice.proofread_enabled = p.voice_proofread
     s.controls.ui_prefs = p.clone()
 }
@@ -504,8 +539,10 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         s.model_picker.switching_lock = false
         if req.op == "test_provider" { s.controls.probing_provider = ""; s.controls.discover_target = "" }
         if req.op == "fetch_balance" { s.controls.balance_loading = false }
-        if req.op == "prefs" && req.text == "ui_prefs" { s.controls.ui_prefs_loaded = true }
-        if req.op == "providers_status" { s.controls.providers_status_loaded = true }
+        if req.op == "prefs" && req.text == "ui_prefs" { s.controls.ui_prefs_loaded = true; s.controls.ui_prefs_pending = false }
+        if req.op == "prefs" && req.text == "extensions" { s.controls.ext_prefs_loaded = true; s.controls.ext_prefs_pending = false }
+        if req.op == "prefs" && req.text.is_empty() { s.controls.model_prefs_loaded = true; s.controls.model_prefs_pending = false }
+        if req.op == "providers_status" { s.controls.providers_status_loaded = true; s.controls.providers_status_pending = false }
         if !reply.message.is_empty() { s.controls.status_line = reply.message.clone() }
         if !s.book.session.is_empty() {
             if req.op == "set_policy" || req.op == "revoke_policy" {
@@ -520,19 +557,34 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         "prefs" => {
             if req.text == "ui_prefs" {
                 s.controls.ui_prefs_loaded = true
+                s.controls.ui_prefs_pending = false
                 if !reply.content.trim().is_empty() {
                     if decode_opt<UiPrefs>(reply.content) is .Some(up) {
                         apply_ui_prefs(mut s, up)
                     }
                 }
-            } else if decode_opt<providers.ModelPrefs>(reply.content) is .Some(p) {
-                s.model_picker.zdr_required = p.zdr_default
-                s.model_picker.catalog = providers.effective_catalog(p)
-                s.model_picker.prefs = move p
+            } else if req.text == "extensions" {
+                s.controls.ext_prefs_loaded = true
+                s.controls.ext_prefs_pending = false
+                if !reply.content.trim().is_empty() {
+                    if decode_opt<providers.ExtensionPrefs>(reply.content) is .Some(ep) {
+                        s.ext_manager.prefs = move ep
+                        sync_extension_runtime(mut s)
+                    }
+                }
+            } else {
+                s.controls.model_prefs_loaded = true
+                s.controls.model_prefs_pending = false
+                if decode_opt<providers.ModelPrefs>(reply.content) is .Some(p) {
+                    s.model_picker.zdr_required = p.zdr_default
+                    s.model_picker.catalog = providers.effective_catalog(p)
+                    s.model_picker.prefs = move p
+                }
             }
         }
         "providers_status" => {
             s.controls.providers_status_loaded = true
+            s.controls.providers_status_pending = false
             if decode_opt<ProvidersStatusPayload>(reply.content) is .Some(payload) {
                 for entry in payload.providers {
                     s.controls.provider_configured.insert(entry.id.clone(), entry.configured)
@@ -540,6 +592,22 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                         s.conversation.configured = entry.configured
                         s.conversation.config_known = true
                     }
+                }
+            }
+            if !s.model_picker.switching_lock && !picker_provider_ready(s, s.model_picker.selected_provider) {
+                let vis = picker_visible_catalog(s)
+                if !vis.is_empty() {
+                    let (def_p, def_m) = providers.split_model_ref(s.model_picker.prefs.global_default)
+                    let picked = for m in vis {
+                        if m.provider == def_p && m.id == def_m {
+                            let _ = pick_model(mut s.model_picker, m.provider, m.id)
+                            break true
+                        }
+                    } else { false }
+                    if !picked {
+                        let _ = pick_model(mut s.model_picker, vis[0].provider, vis[0].id)
+                    }
+                    recompute_context_window(mut s)
                 }
             }
         }
@@ -605,9 +673,19 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         }
         "extensions_list" => {
             if decode_opt<ExtensionsListPayload>(reply.content) is .Some(payload) {
+                let disabled = Vec.new<str>()
+                for e in payload.entries {
+                    if e.toggleable && !e.enabled { disabled.push(extension_entry_id(e)) }
+                }
+                s.ext_manager.prefs.disabled_ids = move disabled
                 s.ext_manager.entries = move payload.entries
                 s.ext_manager.mcp_config_path = if !payload.mcp_config_path.is_empty() { payload.mcp_config_path } else { reply.message.clone() }
                 s.ext_manager.mcp_config_exists = payload.mcp_config_exists
+                s.ext_manager.plugins_dir = move payload.plugins_dir
+                s.ext_manager.plugins_dir_exists = payload.plugins_dir_exists
+                s.controls.ext_prefs_loaded = true
+                s.controls.ext_prefs_pending = false
+                sync_extension_runtime(mut s)
             }
         }
         "set_model" => {
@@ -616,7 +694,9 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             s.due_view = 0
         }
         "set_prefs" => {
-            s.controls.status_line = if req.expected == "ui_prefs" { "界面偏好已同步" } else { "模型偏好已同步" }
+            s.controls.status_line = if req.expected == "ui_prefs" { "界面偏好已同步" }
+                else if req.expected == "extensions" { "扩展与插件状态已同步" }
+                else { "模型偏好已同步" }
         }
         "attach_image" => {
             s.controls.status_line = "已附带媒体文件 (${s.media_preview.items.len()})"
@@ -816,6 +896,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .SelectSettingsTab { tab } => {
             let normalized = normalize_settings_tab(tab)
             s.controls.settings_tab = normalized.clone()
+            s.controls.status_line = ""
             s.nav = false
             match normalized {
                 "providers" => {
@@ -850,6 +931,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .OpenModelSettings => {
             s.controls.settings_tab = "providers"
+            s.controls.status_line = ""
             s.conversation.panel = "settings"
             s.nav = false
             enter_settings(mut s)
@@ -858,12 +940,14 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .OpenShortcutsSettings => {
             s.controls.settings_tab = "shortcuts"
+            s.controls.status_line = ""
             s.conversation.panel = "settings"
             s.nav = false
             enter_settings(mut s)
         }
         .OpenUsageSettings => {
             s.controls.settings_tab = "usage"
+            s.controls.status_line = ""
             s.conversation.panel = "settings"
             s.conversation.archive = false
             s.nav = false
@@ -1168,6 +1252,24 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .SearchExtensions { query } => {
             s.ext_manager.query = query.clone()
         }
+        .ToggleExtension { id } => {
+            if id.is_empty() { return }
+            let next = providers.toggle_extension_enabled(mut s.ext_manager.prefs, id)
+            for e in mut s.ext_manager.entries {
+                if extension_entry_id(e) == id && e.toggleable {
+                    e.enabled = next
+                    break
+                }
+            }
+            sync_extension_runtime(mut s)
+            if id == "amazme.input-prediction" {
+                save_ui_prefs(mut s)
+            }
+            let rid = next_control_id(mut s, "ext")
+            enqueue_control_rpc(mut s, agent.Request {
+                op: "set_prefs", id: rid, expected: "extensions", text: std.json.encode(s.ext_manager.prefs)
+            })
+        }
         .RefreshRightGit => {
             if !s.book.session.is_empty() {
                 s.controls.right_git_pending = true
@@ -1212,12 +1314,26 @@ priv fn control_action(mut s: State, action: ControlAction) {
             dismiss_prediction(mut s.input_prediction, seq)
         }
         .TogglePrediction => {
-            s.input_prediction.enabled = !s.input_prediction.enabled
-            if !s.input_prediction.enabled { s.input_prediction.suggestion = "" }
+            let next = !s.input_prediction.enabled
+            s.input_prediction.enabled = next
+            if !next { s.input_prediction.suggestion = "" }
+            if ext_enabled(s, "amazme.input-prediction") != next {
+                let _ = providers.toggle_extension_enabled(mut s.ext_manager.prefs, "amazme.input-prediction")
+                for e in mut s.ext_manager.entries {
+                    if extension_entry_id(e) == "amazme.input-prediction" && e.toggleable {
+                        e.enabled = next
+                        break
+                    }
+                }
+                let rid = next_control_id(mut s, "ext")
+                enqueue_control_rpc(mut s, agent.Request {
+                    op: "set_prefs", id: rid, expected: "extensions", text: std.json.encode(s.ext_manager.prefs)
+                })
+            }
             save_ui_prefs(mut s)
         }
         .ToggleVoice => {
-            if composing(s.note) { return }
+            if composing(s.note) || !ext_enabled(s, "amazme.voice-input") { return }
             if !s.voice.recording { s.voice.start_rev = s.note.doc.rev() }
             let _ = toggle_voice_recording(mut s.voice)
         }
@@ -1251,16 +1367,24 @@ priv fn control_action(mut s: State, action: ControlAction) {
             let opening = !s.model_picker.open
             close_composer_popovers(mut s)
             s.model_picker.open = opening
-            s.model_picker.layer = "effort"
+            s.model_picker.layer = if opening && s.controls.providers_status_loaded && picker_visible_catalog(s).is_empty() {
+                "catalog"
+            } else { "effort" }
             s.model_picker.cursor = 0
             if opening {
                 enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
+                if !s.controls.providers_status_loaded {
+                    enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+                }
             }
         }
         .OpenModelCatalog => {
             s.model_picker.open = true
             s.model_picker.layer = "catalog"
             s.model_picker.cursor = 0
+            if !s.controls.providers_status_loaded {
+                enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+            }
         }
         .CloseModelCatalog => {
             s.model_picker.layer = "effort"
@@ -1269,13 +1393,13 @@ priv fn control_action(mut s: State, action: ControlAction) {
             s.model_picker.cursor = 0
         }
         .StepModelCursor { delta } => {
-            let items = filtered_models(s.model_picker)
+            let items = picker_filtered_models(s)
             if items.is_empty() { s.model_picker.cursor = 0; return }
             let n = items.len().to_i64()
             s.model_picker.cursor = ((s.model_picker.cursor.to_i64() + delta + n) % n).to_u64()
         }
         .ConfirmModelCursor => {
-            let items = filtered_models(s.model_picker)
+            let items = picker_filtered_models(s)
             if s.model_picker.cursor < items.len() {
                 let m = items[s.model_picker.cursor]
                 if s.model_picker.edit_favorites {
@@ -1346,7 +1470,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .ToggleContextMonitor => {
             let opening = !s.context_monitor.open
             close_composer_popovers(mut s)
-            if opening {
+            if opening && ext_enabled(s, "amazme.context-monitor") {
                 toggle_context_monitor(mut s.context_monitor)
                 recompute_context_window(mut s)
                 if !s.book.session.is_empty() {
@@ -1361,13 +1485,13 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .SelectContextScope { scope } => {
             s.context_monitor.scope = scope.clone()
         }
-        .ToggleCompactComposer => {
-            s.context_monitor.compact_composer = !s.context_monitor.compact_composer
-            s.controls.status_line = if s.context_monitor.compact_composer { "已启用精简输入栏" } else { "已恢复完整输入栏" }
-        }
         .RefreshContext => {
             if !s.book.session.is_empty() {
                 enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
+            }
+            let prov = s.model_picker.selected_provider.clone()
+            if providers.balance_endpoint(prov).is_some() && provider_is_configured(s, prov) {
+                enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov })
             }
         }
         .CompactContext => {
@@ -1384,7 +1508,9 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .ToggleReplyDock => {
             let opening = !s.reply_dock.open
             close_composer_popovers(mut s)
-            s.reply_dock.open = opening
+            if opening && ext_enabled(s, "amazme.reply-dock") {
+                s.reply_dock.open = true
+            }
         }
         .DockSelectOption { index } => {
             let outcome = activate_dock_item(mut s.reply_dock, index)
@@ -1471,6 +1597,11 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .RewindEscape => {
             if composing(s.note) { return }
+            if s.context_menu.open {
+                close_context_menu(mut s)
+                s.focus_on_open = true
+                return
+            }
             if cancel_voice_on_escape(mut s.voice) { return }
             if s.model_picker.open {
                 if s.model_picker.edit_favorites { s.model_picker.edit_favorites = false; return }
@@ -1480,13 +1611,13 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 s.focus_on_open = true
                 return
             }
-            if s.context_monitor.open { toggle_context_monitor(mut s.context_monitor); return }
-            if s.controls.policy_open { s.controls.policy_open = false; return }
-            if s.controls.running_tasks_open { s.controls.running_tasks_open = false; return }
-            if s.reply_dock.open { collapse_reply_dock(mut s.reply_dock); return }
-            if s.rewind.open { s.rewind.open = false; return }
-            if s.bg_terminals.open { s.bg_terminals.open = false; return }
-            if s.swarm_panel.expanded { s.swarm_panel.expanded = false; return }
+            if s.context_monitor.open { toggle_context_monitor(mut s.context_monitor); s.focus_on_open = true; return }
+            if s.controls.policy_open { s.controls.policy_open = false; s.focus_on_open = true; return }
+            if s.controls.running_tasks_open { s.controls.running_tasks_open = false; s.focus_on_open = true; return }
+            if s.reply_dock.open { collapse_reply_dock(mut s.reply_dock); s.focus_on_open = true; return }
+            if s.rewind.open { s.rewind.open = false; s.focus_on_open = true; return }
+            if s.bg_terminals.open { s.bg_terminals.open = false; s.focus_on_open = true; return }
+            if s.swarm_panel.expanded { s.swarm_panel.expanded = false; s.focus_on_open = true; return }
             let now_ms = std.perf.now_ns() / 1_000_000
             if tap_rewind_escape(mut s.rewind, now_ms) && !s.book.session.is_empty() {
                 enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
@@ -1514,7 +1645,8 @@ priv fn control_action(mut s: State, action: ControlAction) {
             }
         }
         .ToggleBgPanel => {
-            s.bg_terminals.open = !s.bg_terminals.open
+            let opening = !s.bg_terminals.open
+            s.bg_terminals.open = opening && ext_enabled(s, "amazme.background-runner")
             if s.bg_terminals.open && !s.book.session.is_empty() {
                 enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
             }
@@ -1539,7 +1671,8 @@ priv fn control_action(mut s: State, action: ControlAction) {
             }
         }
         .ToggleSwarmPanel => {
-            s.swarm_panel.expanded = !s.swarm_panel.expanded
+            let opening = !s.swarm_panel.expanded
+            s.swarm_panel.expanded = opening && ext_enabled(s, "amazme.swarm")
             if s.swarm_panel.expanded && !s.book.session.is_empty() {
                 enqueue_control_rpc(mut s, agent.Request { op: "swarm_list", session: s.book.session.clone() })
             }
@@ -1758,7 +1891,8 @@ priv fn gateway_op_received(mut s: State, op: GatewayOp, ok: bool, pid: u32, por
         }
         .Pair { scope, .. } => {
             s.gateway.active_code = code.clone()
-            s.controls.status_line = "已签发 120 秒一次性配对码 ($scope)"
+            let scope_lbl = if scope == "approve_and_send" { "可审批" } else { "只读" }
+            s.controls.status_line = "已签发 120 秒一次性配对码（$scope_lbl）"
         }
         .Devices { .. } => {
             s.gateway.devices = move devices
@@ -1788,20 +1922,25 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, f
         if floating { v.key(.Escape, ui.Mods {}, control(.ClosePopovers)) }
         v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             icons.icon(mut v, "shield", .Shield, 15.0, if g.revoked { t.warning } else { t.accent })
-            line(mut v, "title", "权限策略 · ${policy_mode_label(g.mode)}$rev", t.text, 13.5, true)
+            line(mut v, "title", "权限策略", t.text, 14.0, true)
+            hint_for(mut v, policy_mode_desc(g.mode), t)
+            v.text_box("state", "${policy_mode_label(g.mode)}$rev", .Hug, .Hug, v.style(ui.Style {
+                overlay: floating, font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                color: .Some(bloodlineui.color(if g.revoked { t.warning } else { t.muted })), text_trim: .Cap
+            }))
             if floating {
                 icon_button(mut v, "close", .Close, "关闭", t,
-                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.ClosePopovers))
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
             }
         }
-        line(mut v, "desc", policy_mode_desc(g.mode), t.muted, 12.0, false)
         v.col("modes", ui.Box { gap: 4.0 }) { mut v =>
             for m in ["readonly", "ask_each", "workspace_auto", "isolated_auto"] {
                 let active = g.mode == m && !g.revoked
-                v.row("mode:$m", ui.Box {
-                    h: if floating { .Fixed { pt: 32.0 } } else { .Hug }
+                let m_key = "mode:$m"
+                v.row(m_key, ui.Box {
+                    h: if floating { .Fixed { pt: 32.0 } } else { .Fixed { pt: 36.0 } }
                     gap: 8.0, align: .Center
-                    pad: if floating { ui.Insets.xy(10.0, 0.0) } else { ui.Insets.xy(12.0, 10.0) }
+                    pad: ui.Insets.xy(10.0, 0.0)
                     style: v.style(ui.Style {
                         overlay: floating, radius: row_r, squircle: true, corners: .Squircle
                         bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
@@ -1811,23 +1950,23 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, f
                         border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
                     })
                 }) { mut v =>
-                    if floating {
-                        line(mut v, "name", policy_mode_label(m), if active { t.accent } else { t.text }, 13.0, active)
-                    } else {
-                        v.col("copy", ui.Box { gap: 2.0 }) { mut v =>
-                            line(mut v, "name", policy_mode_label(m), if active { t.accent } else { t.text }, 13.5, true)
-                            line(mut v, "detail", policy_mode_desc(m), t.muted, 12.0, false)
-                        }
-                    }
+                    v.text_box("name", policy_mode_label(m), .Fill, .Hug, v.style(ui.Style {
+                        overlay: floating, font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM }
+                        color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+                    }))
                     if active { icons.icon(mut v, "check", .Check, 13.0, t.accent) }
                 }
                 v.on_click(control(.SetPolicyMode { mode: m.clone() }))
+                v.describe_label(policy_mode_label(m))
+                hint_for(mut v, policy_mode_desc(m), t, m_key)
             }
-            v.row("ops", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
-                bloodlineui.action(mut v, "revoke", "即时撤销", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RevokePolicy))
+            bloodlineui.divider(mut v, "ops-edge", t, false)
+            v.row("ops", ui.Box { gap: 4.0, align: .Center, pad: ui.Insets { top: 2.0 } }) { mut v =>
                 v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                bloodlineui.action(mut v, "refresh", "刷新审计", t,
+                icon_button(mut v, "revoke", .Undo, "即时撤销", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RevokePolicy),
+                    "立即撤销自动授权并切回逐次确认")
+                icon_button(mut v, "refresh", .Refresh, "刷新审计", t,
                     bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshPolicy))
             }
         }
@@ -1906,7 +2045,7 @@ priv fn running_tasks_trigger_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
         }) { mut v =>
             icons.icon(mut v, "icon", if sub > 0 { .Team } else { .Terminal }, 12.5, if open { t.accent } else { t.muted })
             v.text_box("label", label.clone(), .Hug, .Hug, v.style(ui.Style {
-                font: theme_font(s, 12.5, open)
+                font: theme_font(s, 12.5, false)
                 color: .Some(bloodlineui.color(if open { t.text } else { t.muted }))
                 text_trim: .Cap
             }))
@@ -1955,14 +2094,12 @@ priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
         else if sub_count > 0 { "子智能体" }
         else { "后台命令进程" }
     v.col("running-tasks-popover", ui.Box {
-        w: .Fixed { pt: card_w }, gap: 4.0, pad: ui.Insets.all(10.0)
+        w: .Fixed { pt: card_w }, gap: 6.0, pad: ui.Insets.all(14.0)
         style: v.style(glass_popover_style(s, t, popover_radius(s)))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
-        v.row("head", ui.Box { h: .Fixed { pt: 24.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-            v.text_box("title", title, .Fill, .Hug, v.style(ui.Style {
-                font: theme_font(s, 12.0, true), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-            }))
+        v.row("head", ui.Box { h: .Fixed { pt: 26.0 }, align: .Center, gap: 6.0 }) { mut v =>
+            line(mut v, "title", title, t.text, 14.0, true)
             if total >= 2 {
                 let stop_all_st = v.style(ui.Style {
                     overlay: true, radius: 6.0, squircle: true, corners: .Squircle
@@ -1970,7 +2107,7 @@ priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
                     hover_bg: .Some(ui.Color.from_rgb(t.danger, if t.dark { 0.20 } else { 0.12 }))
                     pressed_bg: .Some(ui.Color.from_rgb(t.danger, if t.dark { 0.30 } else { 0.18 }))
                 })
-                v.row("stop-all", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: stop_all_st }) { mut v =>
+                v.row("stop-all", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0), style: stop_all_st }) { mut v =>
                     v.text_box("label", "全部停止", .Hug, .Hug, v.style(ui.Style {
                         font: theme_font(s, 11.5, true), color: .Some(bloodlineui.color(t.danger)), text_trim: .Cap
                     }))
@@ -1978,6 +2115,8 @@ priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
                 v.on_click(control(.StopAllRunningTasks))
                 v.describe_label("停止全部运行中任务")
             }
+            icon_button(mut v, "close", .Close, "关闭", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
         }
         if sub_count > 0 {
             if bg_count > 0 {
@@ -2061,7 +2200,7 @@ priv fn running_tasks_popover_view(s: State, mut v: ui.View<Msg>, t: bloodlineui
 priv fn composer_inline_strips(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     running_tasks_trigger_view(s, mut v, t)
     media_preview_strip(s.media_preview, mut v, t)
-    voice_bar_view(s.voice, mut v, t)
+    voice_bar_view(s, s.voice, mut v, t)
     prediction_bar_view(s, mut v, t)
 }
 
@@ -2108,6 +2247,7 @@ priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 v.key(.Escape, ui.Mods {}, control(.RewindEscape))
             }
             v.on_click(control(.ClosePopovers))
+            v.on_right_click(control(.ClosePopovers))
             v.col("anchor", ui.Box {
                 w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, justify: .End
                 pad: ui.Insets { left: anchor_x, bottom: bottom_y, top: NAV_BAR_HEIGHT + 8.0 }

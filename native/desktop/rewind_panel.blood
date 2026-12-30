@@ -35,47 +35,82 @@ priv fn select_rewind_mode(mut rw: RewindTimelineState, mode: str) -> bool {
     true
 }
 
+priv fn rewind_mode_label(mode: str) -> str {
+    match mode {
+        "code_only" => "仅代码"
+        "conversation_only" => "仅对话"
+        _ => "对话与代码"
+    }
+}
+
 priv fn rewind_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let rw = s.rewind
     if !rw.open && rw.checkpoints.is_empty() && rw.session_refs.is_empty() { return }
     let card_w = std.f32.min(440.0, std.f32.max(300.0, v.width() - 24.0))
     v.col("rewind-panel", ui.Box {
-        w: .Fixed { pt: card_w }, gap: 8.0, pad: ui.Insets.all(14.0)
+        w: .Fixed { pt: card_w }, gap: 10.0, pad: ui.Insets.all(14.0)
         style: v.style(glass_popover_style(s, t, popover_radius(s)))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         if rw.open {
-            line(mut v, "title", "回退时间线 · 模式: ${rw.mode}", t.text, 14.0, true)
-            v.row("modes", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                for m in ["both", "code_only", "conversation_only"] {
-                    let lbl = match m { "code_only" => "仅代码", "conversation_only" => "仅对话", _ => "对话+代码" }
-                    bloodlineui.action(mut v, "mode:$m", lbl, t,
-                        bloodlineui.Action { height: 26.0, selected: rw.mode == m },
-                        control(.SetRewindMode { mode: m.clone() }))
-                }
-                bloodlineui.action(mut v, "close", "关闭 (Esc)", t,
+            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                icons.icon(mut v, "icon", .Rewind, 15.0, t.accent)
+                line(mut v, "label", "回退时间线", t.text, 14.0, true)
+                icon_button(mut v, "close", .Close, "关闭", t,
                     bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleRewindPanel))
             }
-            line(mut v, "disclaimer", rw.disclaimer, t.warning, 12.0, false)
+            // Keep direct child key `title` for existing layout/a11y contracts while showing clean localized mode text.
+            line(mut v, "title", "回退范围：${rewind_mode_label(rw.mode)}", t.muted, 12.0, false)
+            v.row("modes", ui.Box {
+                gap: 3.0, align: .Center, pad: ui.Insets.all(3.0)
+                style: v.style(glass_segmented_track_style(s, t, true))
+            }) { mut v =>
+                for m in ["both", "code_only", "conversation_only"] {
+                    let active = rw.mode == m
+                    v.row("mode:$m", ui.Box {
+                        w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center
+                        style: v.style(glass_segmented_item_style(s, t, active, true))
+                    }) { mut v =>
+                        v.text_box("t", rewind_mode_label(m), .Hug, .Hug, v.style(ui.Style {
+                            overlay: true, font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+                        }))
+                    }
+                    v.on_click(control(.SetRewindMode { mode: m.clone() }))
+                }
+            }
+            v.row("disclaimer", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                icons.icon(mut v, "warn", .AlertTriangle, 13.0, t.warning)
+                line(mut v, "short", "仅恢复工作区文件（不撤销外部副作用）", t.warning, 11.5, false)
+            }
+            hint_for(mut v, rw.disclaimer, t, "disclaimer")
         }
-        for cp in rw.checkpoints {
+        for i in 0..rw.checkpoints.len() {
+            if i > 0 { bloodlineui.divider(mut v, "cp-div:$i", t, false) }
+            let cp = rw.checkpoints[i]
             let paths = agent.collapsed_paths(cp.files.view_of())
             let more = if cp.files.len() > 3 { " 等 ${cp.files.len()} 个文件" } else { "" }
             let joined = std.text.join(paths, ", ")
-            v.col("turn:${cp.turn}", ui.Box { gap: 4.0 }) { mut v =>
-                line(mut v, "summary", "第 ${cp.turn} 轮改动：$joined$more", t.text, 13.0, true)
-                v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    bloodlineui.action(mut v, "diff-btn", if rw.expanded_diff && rw.selected_turn == cp.turn { "收起差异" } else { "查看差异" }, t,
-                        bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleRewindDiff { turn: cp.turn }))
-                    bloodlineui.action(mut v, "undo-btn", "撤销本轮", t,
-                        bloodlineui.Action { height: 26.0 }, control(.ExecuteRewind { turn: cp.turn }))
+            v.col("turn:${cp.turn}", ui.Box { gap: 5.0, pad: ui.Insets.xy(2.0, 2.0) }) { mut v =>
+                line(mut v, "summary", "第 ${cp.turn} 轮：$joined$more", t.text, 12.5, true)
+                v.row("actions", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                    let diff_open = rw.expanded_diff && rw.selected_turn == cp.turn
+                    icon_button(mut v, "diff-btn", if diff_open { .Collapse } else { .FileDiff },
+                        if diff_open { "收起差异" } else { "查看差异" }, t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, selected: diff_open }, control(.ToggleRewindDiff { turn: cp.turn }))
+                    icon_button(mut v, "undo-btn", .Undo, "撤销本轮", t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ExecuteRewind { turn: cp.turn }))
                 }
                 if rw.expanded_diff && (rw.selected_turn == 0 || rw.selected_turn == cp.turn) && !cp.diff_preview.is_empty() {
-                    line(mut v, "diff", agent.clamp_diff_preview(cp.diff_preview), t.muted, 11.0, false)
+                    v.text_box("diff", agent.clamp_diff_preview(cp.diff_preview), .Fill, .Hug, v.style(ui.Style {
+                        overlay: true, font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO }
+                        color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    }))
                 }
             }
         }
         if !rw.session_refs.is_empty() {
+            bloodlineui.divider(mut v, "refs-edge", t, false)
             v.row("session-refs", ui.Box { gap: 6.0 }) { mut v =>
                 for sr in rw.session_refs {
                     let lbl = if sr.target_title.is_empty() { sr.target_sid.clone() } else { sr.target_title.clone() }

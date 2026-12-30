@@ -63,7 +63,7 @@ priv fn usage_inline_summary(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
             line(mut v, "sum", "${period_label(s.usage.period)}用量 · $sum tokens", t.text, 13.5, true)
             line(mut v, "io", "输入 ${token_number(u.input)} · 输出 ${token_number(u.output)} · 已核算 ${u.settled} 次", t.muted, 12.0, false)
         }
-        bloodlineui.action(mut v, "open-usage", "用量与归档 →", t,
+        icon_button(mut v, "open-usage", .ChevronRight, "打开用量与归档", t,
             bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.SelectSettingsTab { tab: "usage" }))
     }
     if u.unconfirmed > 0 || u.pending > 0 {
@@ -83,10 +83,8 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("ledger-title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.col("title-col", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "title", "本机实例用量统计", t.text, 14.0, true)
-                line(mut v, "sub", "按请求开始时间统计本实例已知用量，含归档、子任务与复核", t.muted, 12.0, false)
-            }
+            line(mut v, "title", "本机用量统计", t.text, 14.0, true)
+            hint_for(mut v, "包含全部会话、子任务与复核的已知用量", t)
             icon_button(mut v, "refresh", .Refresh, "刷新用量", t,
                 bloodlineui.Action { height: 28.0, kind: .Ghost, disabled: s.usage.pending || !s.online },
                 Msg.Usage { period: period.clone() })
@@ -146,28 +144,28 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("bal-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "title", "官方供应商余额", t.text, 14.0, true)
-                line(mut v, "sub", "仅在打开本页或手动刷新时直连官方只读接口，后台零轮询", t.muted, 12.0, false)
-            }
-            bloodlineui.action(mut v, "refresh-bal", if s.controls.balance_loading { "查询中…" } else { "刷新余额" }, t,
+            line(mut v, "title", "供应商余额", t.text, 14.0, true)
+            hint_for(mut v, "按需查询官方只读余额接口（DeepSeek / OpenRouter / Moonshot / MiniMax）", t)
+            icon_button(mut v, "refresh-bal", if s.controls.balance_loading { .Busy } else { .Refresh },
+                if s.controls.balance_loading { "正在查询余额…" } else { "刷新供应商余额" }, t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: s.controls.balance_loading || !s.online },
                 control(.RefreshBalances))
         }
         if s.controls.balances.is_empty() {
-            body_text(mut v, "empty", "暂未获取到官方余额（支持 DeepSeek、OpenRouter、Moonshot、MiniMax）。点击「刷新余额」按需查询。", t)
+            body_text(mut v, "empty", "点击刷新查询官方余额。", t)
         } else {
-            for bal in s.controls.balances {
+            for bi in 0..s.controls.balances.len() {
+                if bi > 0 { bloodlineui.divider(mut v, "bal-div:$bi", t, false) }
+                let bal = s.controls.balances[bi]
                 v.row("bal:${bal.provider}", ui.Box {
-                    gap: 8.0, align: .Center, h: .Fixed { pt: 36.0 }, pad: ui.Insets.xy(10.0, 0.0)
+                    gap: 8.0, align: .Center, h: .Fixed { pt: 34.0 }, pad: ui.Insets.xy(4.0, 0.0)
                     style: v.style(ui.Style {
                         radius: row_radius(s), squircle: true, corners: .Squircle
-                        bg: .Some(bloodlineui.color(t.page))
-                        border_w: 0.75, border: .Some(glass_hairline(t))
+                        bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
                     })
                 }) { mut v =>
                     dot(mut v, if bal.ok { t.success } else { t.warning })
-                    line(mut v, "prov", key_provider_label(bal.provider), t.text, 13.0, true)
+                    line(mut v, "prov", key_provider_label(bal.provider), t.text, 13.0, false)
                     if bal.ok {
                         let avail = format_balance_amount(bal.currency, bal.available_micros)
                         v.text_box("avail", "可用 $avail", .Hug, .Hug, v.style(ui.Style {
@@ -182,7 +180,7 @@ priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     } else {
                         let err = match bal.error {
                             "unconfigured" => "未配置密钥"
-                            "unsupported" => "暂不支持官方余额接口"
+                            "unsupported" => "暂不支持余额查询"
                             _ => if bal.error.is_empty() { "查询失败" } else { bal.error.clone() }
                         }
                         v.text_box("err", err, .Hug, .Hug, v.style(ui.Style {
@@ -215,11 +213,8 @@ priv fn archived_manager_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("arch-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "title", "已归档会话管理 (${matched.len()} / ${s.conversation.archived_sessions.len()})", t.text, 14.0, true)
-                line(mut v, "sub", "按项目分组检索历史归档，可随时恢复至侧栏或永久删除", t.muted, 12.0, false)
-            }
-            bloodlineui.action(mut v, "refresh-arch", "刷新列表", t,
+            line(mut v, "title", "已归档会话 (${matched.len()} / ${s.conversation.archived_sessions.len()})", t.text, 14.0, true)
+            icon_button(mut v, "refresh-arch", .Refresh, "刷新归档列表", t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0 },
                 chat(.ArchivedPage { offset: s.conversation.archived_offset }))
         }
@@ -251,27 +246,29 @@ priv fn archived_manager_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
                 let seen = for p in grouped { if p == folder { break true } } else { false }
                 if seen { continue }
                 grouped.push(folder.clone())
-                v.col("grp:$folder", ui.Box { gap: 4.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
+                v.col("grp:$folder", ui.Box { gap: 2.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
                     line(mut v, "proj", visible_name(project_title_for(s, folder)), t.muted, 12.0, true)
+                    let row_idx = 0u64
                     for item in matched {
                         if item.folder != folder { continue }
+                        if row_idx > 0 { bloodlineui.divider(mut v, "arch-div:$row_idx", t, false) }
+                        row_idx += 1
                         let title = visible_name(if item.title.trim().is_empty() { project(item.folder) } else { item.title.trim() })
                         v.row("row:${item.id}", ui.Box {
-                            gap: 8.0, align: .Center, h: .Fixed { pt: 40.0 }, pad: ui.Insets.xy(10.0, 0.0)
+                            gap: 8.0, align: .Center, h: .Fixed { pt: 40.0 }, pad: ui.Insets.xy(6.0, 0.0)
                             style: v.style(ui.Style {
                                 radius: row_radius(s), squircle: true, corners: .Squircle
-                                bg: .Some(bloodlineui.color(t.page))
-                                border_w: 0.75, border: .Some(glass_hairline(t))
+                                bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
                             })
                         }) { mut v =>
                             v.col("meta", ui.Box { gap: 1.0 }) { mut v =>
-                                line(mut v, "name", title, t.text, 13.0, true)
+                                line(mut v, "name", title, t.text, 13.0, false)
                                 line(mut v, "folder", item.folder, t.muted, 11.0, false)
                             }
-                            bloodlineui.action(mut v, "restore", "恢复", t,
+                            icon_button(mut v, "restore", .Restore, "恢复会话", t,
                                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || !s.online },
                                 command(item, "restore"))
-                            bloodlineui.action(mut v, "delete", "删除", bloodlineui.Theme { text: t.danger, ..t },
+                            icon_button(mut v, "delete", .Trash, "永久删除", bloodlineui.Theme { text: t.danger, ..t },
                                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || !s.online || item.readonly },
                                 confirm_open(ConfirmTarget {
                                     kind: "delete", name: item.title.clone()

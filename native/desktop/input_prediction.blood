@@ -99,9 +99,9 @@ priv fn prediction_bar_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
     }) { mut v =>
         icons.icon(mut v, "cue", .Prompt, 14.0, t.accent)
         line(mut v, "ghost", s.input_prediction.suggestion, t.muted, 12.5, false)
-        bloodlineui.action(mut v, "accept", "Tab 采纳", bloodlineui.Theme { text: t.accent, ..t },
-            bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.AcceptPrediction))
-        bloodlineui.action(mut v, "dismiss", "Esc 忽略", bloodlineui.Theme { text: t.muted, ..t },
-            bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.DismissPrediction))
+        icon_button(mut v, "accept", .Check, "采纳建议", t,
+            bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.AcceptPrediction), "Tab")
+        icon_button(mut v, "dismiss", .Close, "忽略建议", t,
+            bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.DismissPrediction), "Esc")
     }
 }

@@ -65,7 +65,7 @@ priv fn kind_badge_ink(kind: str, selected: bool, t: bloodlineui.Theme) -> u32 {
     }
 }
 
-priv fn completion_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Completion, selected: bool, generation: u64) {
+priv fn completion_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Completion, selected: bool, generation: u64) {
     let file = row.kind == "文件"
     let session = row.kind == "会话"
     let has_shortcut = !row.shortcut.is_empty() && !file
@@ -83,9 +83,12 @@ priv fn completion_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Completio
     let name = nav_label(mut v, display_name, width, name_font)
     let label = if display_desc.is_empty() { "" } else { nav_label(mut v, display_desc, std.f32.max(24.0, room - width), label_font) }
     let style = v.style(ui.Style {
-        bg: .Some(bloodlineui.color(if selected { t.accent_soft } else { t.panel }))
-        hover_bg: .Some(bloodlineui.color(if selected { t.accent_soft } else { t.raised }))
-        radius: bloodlineui.CONTROL_RADIUS, clip_children: true
+        bg: .Some(if selected { glass_accent_fill(t) } else { ui.Color.clear() })
+        hover_bg: .Some(if selected { glass_accent_fill(t) } else { glass_hover_bg(t) })
+        pressed_bg: .Some(glass_pressed_bg(t))
+        border_w: if selected { 0.75 } else { 0.0 }
+        border: .Some(if selected { glass_accent_border(t) } else { ui.Color.clear() })
+        radius: row_radius(s), squircle: true, corners: .Squircle
     })
     v.row("option:${row.name}", ui.Box {
         h: .Fixed { pt: PICK_HEIGHT }, gap: bloodlineui.SPACE_SM, align: .Center
@@ -139,15 +142,12 @@ priv fn slash_menu(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if count == 0 { return }
     let limit = menu_count(s, v.height(), v.width())
     let first = std.num.min(menu.index.saturating_sub(limit / 2), count.saturating_sub(limit))
-    let style = v.style(ui.Style {
-        bg: .Some(bloodlineui.color(t.panel)), border: .Some(bloodlineui.color(t.border))
-        border_w: 1.0, radius: bloodlineui.SURFACE_RADIUS, clip_children: true
-    })
+    let style = v.style(glass_slash_style(s, t))
     v.col("slash", ui.Box {
         h: .Fixed { pt: menu_size(s, v.height(), v.width()) }, pad: ui.Insets.xy(6.0, 5.0), style
     }) { mut v =>
         for i in first..std.num.min(first + limit, count) {
-            completion_row(mut v, t, menu.rows[i], i == menu.index, menu.generation)
+            completion_row(s, mut v, t, menu.rows[i], i == menu.index, menu.generation)
         }
     }
     v.on_input { move ev =>

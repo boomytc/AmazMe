@@ -13,15 +13,30 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             align: .Center, gap: 4.0, h: .Fixed { pt: NAV_BAR_HEIGHT }
             pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: HEADER_TOP, bottom: HEADER_TOP }
         }) { mut v =>
-            bloodlineui.action(mut v, "rt:overview", "概览", t,
-                bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: tab == "overview" },
-                Msg.SetRightPane { tab: "overview" })
-            bloodlineui.action(mut v, "rt:changes", "变更", t,
-                bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: tab == "changes" },
-                Msg.SetRightPane { tab: "changes" })
-            bloodlineui.action(mut v, "rt:activity", "活动", t,
-                bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: tab == "activity" },
-                Msg.SetRightPane { tab: "activity" })
+            for item in [("overview", "概览"), ("changes", "变更"), ("activity", "活动")] {
+                let active = tab == item.0
+                v.row("rt:${item.0}", ui.Box {
+                    w: .Hug, h: .Fixed { pt: NAV_CONTROL }, align: .Center, justify: .Center
+                    pad: ui.Insets.xy(10.0, 0.0)
+                    style: v.style(ui.Style {
+                        radius: row_radius(s), squircle: true, corners: .Squircle
+                        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
+                        hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
+                        pressed_bg: .Some(glass_pressed_bg(t))
+                        border_w: if active { 0.75 } else { 0.0 }
+                        border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
+                        focus_for: v.scope_id().child("rt:${item.0}")
+                    })
+                }) { mut v =>
+                    v.text_box("lbl", item.1, .Hug, .Hug, v.style(ui.Style {
+                        font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM }
+                        color: .Some(bloodlineui.color(if active { t.accent } else { t.muted })), text_trim: .Cap
+                    }))
+                }
+                v.on_click(Msg.SetRightPane { tab: item.0.clone() })
+                v.describe_label(item.1)
+                v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
+            }
             v.spacer("space", .Fill, .Hug)
             icon_button(mut v, "close-right", .Close, "收起右侧边栏", t,
                 bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.ToggleRightPane, "⌘⇧\\")
@@ -40,19 +55,22 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 priv fn quick_launch_tile(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, sym: icons.Symbol,
     label: str, disabled: bool, move msg: Msg)
 {
+    // Borderless recessed tile inside parent section card (eliminates nested card-in-card borders).
     let st = v.style(ui.Style {
         radius: row_radius(s), squircle: true, corners: .Squircle
-        bg: .Some(bloodlineui.color(t.page))
-        hover_bg: .Some(if disabled { bloodlineui.color(t.page) } else { glass_hover_bg(t) })
-        pressed_bg: .Some(if disabled { bloodlineui.color(t.page) } else { glass_pressed_bg(t) })
-        border_w: 0.75, border: .Some(glass_hairline(t))
+        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.035 }))
+        hover_bg: .Some(if disabled { ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.035 }) } else { glass_hover_bg(t) })
+        pressed_bg: .Some(if disabled { ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.035 }) } else { glass_pressed_bg(t) })
     })
     v.row(key, ui.Box {
-        w: .Fill, h: .Fixed { pt: 36.0 }, gap: 6.0, align: .Center
+        w: .Fill, h: .Fixed { pt: 36.0 }, gap: 7.0, align: .Center, justify: .Center
         pad: ui.Insets.xy(10.0, 0.0), style: st
     }) { mut v =>
         icons.icon(mut v, "ic", sym, 14.0, if disabled { t.muted } else { t.accent })
-        line(mut v, "lbl", label, if disabled { t.muted } else { t.text }, 12.5, true)
+        v.text_box("lbl", label, .Hug, .Hug, v.style(ui.Style {
+            font: theme_font(s, 12.5, false)
+            color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
+        }))
     }
     if !disabled { v.on_click(move msg) }
     v.describe_label(label)
@@ -65,7 +83,8 @@ priv fn right_overview_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
         v.col("session-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
             section(mut v, "title", chat_title(c), t)
             body_text(mut v, "meta", "${chat_phase(c)} · 分支 ${visible_name(c.branch)}", t)
-            body_text(mut v, "folder", c.folder, t)
+            line(mut v, "folder", ui.tokens.fit(c.folder, 34, .Middle), t.muted, 11.5, false)
+            hint_for(mut v, c.folder, t)
             v.row("ops", ui.Box { gap: 4.0, align: .Center }) { mut v =>
                 icon_button(mut v, "pin", .Bookmark, if c.pinned != 0 { "取消置顶" } else { "置顶会话" }, t,
                     bloodlineui.Action { height: NAV_CONTROL, kind: .Ghost, selected: c.pinned != 0, disabled: blocked(s) || !s.online || c.archived },
@@ -79,9 +98,9 @@ priv fn right_overview_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
             }
         }
     } else {
-        v.col("empty-card", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
+        v.col("empty-card", ui.Box { gap: 4.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
             section(mut v, "title", if s.book.folder.is_empty() { "未选择工作区" } else { visible_name(project(s.book.folder)) }, t)
-            body_text(mut v, "hint", "发送第一条消息后，可在此查看会话概览、分支、检查点与实时用量。", t)
+            body_text(mut v, "hint", "发送首条消息开始会话", t)
         }
     }
     // 2x2 Quick-Launcher Grid (Pi Roam-inspired calm action strip)
@@ -124,11 +143,17 @@ priv fn git_status_ink(status: str, t: bloodlineui.Theme) -> u32 {
 priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     // 1. Inline Live Git Changed Files Card
     v.col("git-changes-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-        v.row("git-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            line(mut v, "title", "Git 实时变更 (${s.controls.right_git_entries.len()})", t.text, 13.5, true)
+        v.row("git-head", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+            line(mut v, "title", "Git 变更 (${s.controls.right_git_entries.len()})", t.text, 13.5, true)
             icon_button(mut v, "refresh-git", .Refresh, "刷新 Git 状态", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.session.is_empty() },
                 control(.RefreshRightGit))
+            icon_button(mut v, "open-files", .FolderCode, "文件树", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
+                browse(.Open { tab: "list" }))
+            icon_button(mut v, "open-history", .History, "变更历史", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
+                browse(.Open { tab: "changes" }))
             icon_button(mut v, "open-git", .Diff, "打开完整 Git 视图", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
                 browse(.Open { tab: "git_status" }))
@@ -137,9 +162,9 @@ priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             body_text(mut v, "summary", s.controls.right_git_summary, t)
         }
         if s.controls.right_git_pending {
-            body_text(mut v, "loading", "正在读取工作区 Git 变更…", t)
+            body_text(mut v, "loading", "读取中…", t)
         } else if s.controls.right_git_entries.is_empty() {
-            body_text(mut v, "empty", "工作区暂无未提交变更。", t)
+            body_text(mut v, "empty", "暂无未提交变更", t)
         } else {
             let shown = std.num.min(s.controls.right_git_entries.len(), 14)
             for i in 0..shown {
@@ -163,14 +188,6 @@ priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 hint_for(mut v, "查看 ${entry.path} 差异", t)
             }
         }
-        v.row("ws-ops", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 2.0 } }) { mut v =>
-            bloodlineui.action(mut v, "open-files", "文件树", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
-                browse(.Open { tab: "list" }))
-            bloodlineui.action(mut v, "open-history", "变更历史", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
-                browse(.Open { tab: "changes" }))
-        }
     }
     // 2. Per-turn Rewind Checkpoints Card
     v.col("checkpoints-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
@@ -180,27 +197,25 @@ priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleRewindPanel))
         }
         if s.rewind.checkpoints.is_empty() {
-            body_text(mut v, "empty", "本会话尚未产生文件改动检查点。", t)
+            body_text(mut v, "empty", "暂无检查点", t)
         } else {
-            for cp in s.rewind.checkpoints {
+            for ci in 0..s.rewind.checkpoints.len() {
+                if ci > 0 { bloodlineui.divider(mut v, "cp-div:$ci", t, false) }
+                let cp = s.rewind.checkpoints[ci]
                 let paths = agent.collapsed_paths(cp.files.view_of())
                 let expanded = s.rewind.selected_turn == cp.turn && s.rewind.expanded_diff
-                v.col("cp:${cp.turn}", ui.Box {
-                    gap: 4.0, pad: ui.Insets.all(8.0)
-                    style: v.style(ui.Style {
-                        radius: row_radius(s), squircle: true, corners: .Squircle
-                        bg: .Some(bloodlineui.color(t.page))
-                        border_w: 0.75, border: .Some(glass_hairline(t))
-                    })
-                }) { mut v =>
-                    line(mut v, "sum", "第 ${cp.turn} 轮 · ${std.text.join(paths, ", ")}", t.text, 12.0, true)
-                    v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                v.col("cp:${cp.turn}", ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 4.0) }) { mut v =>
+                    v.row("ops", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                        line(mut v, "sum", "第 ${cp.turn} 轮：${std.text.join(paths, ", ")}", t.text, 12.0, true)
                         if !cp.diff_preview.is_empty() {
-                            bloodlineui.action(mut v, "diff", if expanded { "收起差异" } else { "预览差异" }, t,
-                                bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.ToggleRewindDiff { turn: cp.turn }))
+                            icon_button(mut v, "diff", if expanded { .Collapse } else { .FileDiff },
+                                if expanded { "收起差异" } else { "预览差异" }, t,
+                                bloodlineui.Action { kind: .Ghost, height: 24.0, selected: expanded },
+                                control(.ToggleRewindDiff { turn: cp.turn }))
                         }
-                        bloodlineui.action(mut v, "undo", "撤销本轮", t,
-                            bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.ExecuteRewind { turn: cp.turn }))
+                        icon_button(mut v, "undo", .Undo, "撤销本轮", t,
+                            bloodlineui.Action { kind: .Ghost, height: 24.0 },
+                            control(.ExecuteRewind { turn: cp.turn }))
                     }
                     if expanded && !cp.diff_preview.is_empty() {
                         v.text_box("diff-body", short(cp.diff_preview, 220), .Fill, .Hug, v.style(ui.Style {
@@ -237,16 +252,16 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
                 font: tabular_font(12.0, true)
                 color: .Some(bloodlineui.color(context_ring_ink(s.context_monitor, t))), text_trim: .Cap
             }))
-        }
-        body_text(mut v, "tokens", "已用 ${format_tokens_compact(m.context_tokens)} / ${format_tokens_compact(m.context_window)} · 费用 ${format_usd_micros(m.session_cost_micros)}", t)
-        v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            bloodlineui.action(mut v, "compact", "一键压缩", t,
-                bloodlineui.Action { height: 28.0, disabled: blocked(s) || s.book.session.is_empty() },
-                control(.CompactContext))
-            bloodlineui.action(mut v, "timeline", "完整时间线", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: s.conversation.view.is_none() },
+            icon_button(mut v, "compact", .Compress, "一键压缩上下文", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.session.is_empty() },
+                control(.CompactContext), "保留最近轮次与改动文件")
+            icon_button(mut v, "timeline", .History, "完整时间线", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: s.conversation.view.is_none() },
                 chat(.Panel { name: "timeline" }))
         }
+        let active_win = active_model_spec(s.model_picker).context_window
+        let display_win = if active_win > 0 { active_win } else { m.context_window }
+        body_text(mut v, "tokens", "${format_tokens_compact(m.context_tokens)} / ${format_tokens_compact(display_win)} · ${format_usd_micros(m.session_cost_micros)}", t)
     }
     // 2. Active Subagents & Swarm Workers Card
     let sub_n = running_subagents_count(s)
@@ -258,16 +273,20 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
                 control(.RefreshSwarm))
         }
         if sub_n == 0 && s.swarm_panel.run.is_none() {
-            body_text(mut v, "empty", "当前无运行中的子智能体或协作成员。", t)
+            body_text(mut v, "empty", "暂无运行中任务", t)
         } else {
             if s.swarm_panel.run is .Some(run) {
                 for mem in run.members {
                     let active = swarm_member_active(mem.status)
                     v.row("sw:${mem.name}", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
                         dot(mut v, if active { t.accent } else { t.muted })
-                        line(mut v, "name", "${mem.name} · ${mem.status}", if active { t.text } else { t.muted }, 12.0, active)
+                        line(mut v, "name", mem.name, if active { t.text } else { t.muted }, 12.0, false)
+                        v.text_box("st", swarm_status_label(mem.status), .Hug, .Hug, v.style(ui.Style {
+                            font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM }
+                            color: .Some(bloodlineui.color(if active { t.accent } else { t.muted })), text_trim: .Cap
+                        }))
                         if active {
-                            bloodlineui.action(mut v, "stop", "停止", bloodlineui.Theme { text: t.danger, ..t },
+                            icon_button(mut v, "stop", .Stop, "停止成员", bloodlineui.Theme { text: t.danger, ..t },
                                 bloodlineui.Action { kind: .Ghost, height: 24.0 },
                                 control(.StopSubagent { kind: "swarm", id: run.swarm_id.clone(), run: mem.name.clone() }))
                         }
@@ -280,7 +299,7 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
                 v.row("ch:${row.id}", ui.Box { h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { mut v =>
                     dot(mut v, t.accent)
                     line(mut v, "name", short(label, 22), t.text, 12.0, true)
-                    bloodlineui.action(mut v, "stop", "停止", bloodlineui.Theme { text: t.danger, ..t },
+                    icon_button(mut v, "stop", .Stop, "停止子任务", bloodlineui.Theme { text: t.danger, ..t },
                         bloodlineui.Action { kind: .Ghost, height: 24.0 },
                         control(.StopSubagent { kind: "child", id: row.id.clone(), run: row.run.clone() }))
                 }
@@ -291,29 +310,24 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
     let bg_n = running_bg_jobs_count(s)
     v.col("bg-jobs-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
         v.row("bg-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            line(mut v, "title", "后台终端任务 ($bg_n / ${s.bg_terminals.jobs.len()})", t.text, 13.5, true)
+            line(mut v, "title", "后台终端 ($bg_n / ${s.bg_terminals.jobs.len()})", t.text, 13.5, true)
             icon_button(mut v, "refresh-bg", .Refresh, "刷新后台任务", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: s.book.session.is_empty() },
                 control(.RefreshBgJobs))
         }
         if s.bg_terminals.jobs.is_empty() {
-            body_text(mut v, "empty", "暂无后台命令进程。", t)
+            body_text(mut v, "empty", "暂无后台进程", t)
         } else {
-            for job in s.bg_terminals.jobs {
+            for ji in 0..s.bg_terminals.jobs.len() {
+                if ji > 0 { bloodlineui.divider(mut v, "bg-div:$ji", t, false) }
+                let job = s.bg_terminals.jobs[ji]
                 let live = job.status == "running"
-                v.col("bg:${job.job_id}", ui.Box {
-                    gap: 4.0, pad: ui.Insets.all(8.0)
-                    style: v.style(ui.Style {
-                        radius: row_radius(s), squircle: true, corners: .Squircle
-                        bg: .Some(bloodlineui.color(t.page))
-                        border_w: 0.75, border: .Some(glass_hairline(t))
-                    })
-                }) { mut v =>
+                v.col("bg:${job.job_id}", ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 4.0) }) { mut v =>
                     v.row("top", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                         dot(mut v, if live { t.success } else { t.muted })
-                        line(mut v, "cmd", short(job.cmd, 24), if live { t.text } else { t.muted }, 12.0, live)
+                        line(mut v, "cmd", short(job.cmd, 24), if live { t.text } else { t.muted }, 12.0, false)
                         if live {
-                            bloodlineui.action(mut v, "stop", "停止", bloodlineui.Theme { text: t.danger, ..t },
+                            icon_button(mut v, "stop", .Stop, "停止进程", bloodlineui.Theme { text: t.danger, ..t },
                                 bloodlineui.Action { kind: .Ghost, height: 22.0 },
                                 control(.StopBgJob { job_id: job.job_id.clone() }))
                         }
@@ -331,9 +345,21 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
     // 4. Runtime Policy Card
     v.col("runtime-card", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
         section(mut v, "rt-title", "运行策略", t)
-        body_text(mut v, "model-line", "模型：${model_pill_label(s.model_picker)}", t)
-        body_text(mut v, "policy-line", "权限：${policy_mode_label(s.controls.policy_grant.mode)}", t)
-        body_text(mut v, "goal-line", if s.book.goal_mode { "目标验证：已开启" } else { "目标验证：关闭" }, t)
+        v.row("model-line", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+            icons.icon(mut v, "m-ic", .Layers, 13.0, t.muted)
+            line(mut v, "val", model_pill_text(s.model_picker), t.muted, 12.0, false)
+            if s.model_picker.fast_mode && active_model_spec(s.model_picker).fast_eligible {
+                icons.icon(mut v, "fast", .Bolt, 12.0, t.accent)
+            }
+        }
+        v.row("policy-line", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+            icons.icon(mut v, "p-ic", .Shield, 13.0, t.muted)
+            line(mut v, "val", policy_mode_label(s.controls.policy_grant.mode), t.muted, 12.0, false)
+        }
+        v.row("goal-line", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+            icons.icon(mut v, "g-ic", .Target, 13.0, if s.book.goal_mode { t.accent } else { t.muted })
+            line(mut v, "val", if s.book.goal_mode { "目标验证：开" } else { "目标验证：关" }, if s.book.goal_mode { t.accent } else { t.muted }, 12.0, false)
+        }
     }
 }
 
@@ -383,15 +409,15 @@ priv fn settings_section_title(tab: str) -> str {
 
 priv fn settings_section_subtitle(tab: str) -> str {
     match normalize_settings_tab(tab) {
-        "appearance" => "切换浅色/深色外观，定制配色、圆角密度与字体家族（自动同步）"
-        "shortcuts" => "按分类检索工作台全局键盘快捷键，按 ⌘/ 随时打开本页"
-        "providers" => "管理 19 个内置与自定义供应商、macOS 钥匙串密钥、连接测试与模型参数"
-        "agent" => "配置默认权限模式、运行预算与轮次上限、审计日志及跨供应商授权"
-        "extensions" => "查看内置工具、本地 MCP 服务器健康状态与当前工作区技能清单"
-        "workspace" => "管理当前项目目录、Git 分支前缀、Worktree 隔离与差异显示偏好"
-        "usage" => "查看本机实例 Token 用量、官方供应商余额与按项目分组的归档会话"
-        "remote" => "管理 127.0.0.1 轻量 Web 漫游网关、一次性二维码配对及运行时信息"
-        _ => "管理发送快捷键、任务卡片、输入预测、自动标题与离线语音校对"
+        "appearance" => "外观模式、强调色、圆角密度与字体"
+        "shortcuts" => "全局键盘快捷键速查（⌘/ 打开）"
+        "providers" => "管理模型供应商、钥匙串密钥与端点测试"
+        "agent" => "权限模式、单次运行上限与跨供应商授权"
+        "extensions" => "内置工具、本地 MCP 服务与工作区技能"
+        "workspace" => "当前项目目录与 Git 工作树偏好"
+        "usage" => "本机用量统计、供应商余额与归档会话"
+        "remote" => "本机 Web 漫游网关与连接信息"
+        _ => "发送方式、对话行为与离线语音偏好"
     }
 }
 
@@ -419,6 +445,7 @@ priv fn settings_rail_matches(query: str, tab: str) -> bool {
 priv fn settings_rail_item(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, tab: str, sym: icons.Symbol, active_tab: str) {
     let selected = active_tab == tab
     let title = settings_section_title(tab)
+    let row_key = "sec:$tab"
     let st = v.style(ui.Style {
         radius: row_radius(s), squircle: true, corners: .Squircle
         bg: .Some(glass_pill_bg(t, selected))
@@ -426,13 +453,18 @@ priv fn settings_rail_item(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, 
         pressed_bg: .Some(glass_pressed_bg(t))
         border_w: if selected { 0.75 } else { 0.0 }
         border: .Some(if selected { glass_hairline(t) } else { ui.Color.clear() })
+        focus_for: v.scope_id().child(row_key)
     })
-    v.row("sec:$tab", ui.Box {
+    v.row(row_key, ui.Box {
         h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center
         pad: ui.Insets.xy(10.0, 0.0), style: st
     }) { mut v =>
         icons.icon(mut v, "ic", sym, 14.5, if selected { t.accent } else { t.muted })
-        line(mut v, "lbl", title, if selected { t.text } else { t.text }, 13.5, selected)
+        // Keep font weight constant across selected/unselected rail rows to avoid text shift.
+        v.text_box("lbl", title, .Fill, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM }
+            color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+        }))
     }
     v.on_click(control(.SelectSettingsTab { tab: tab.clone() }))
     v.describe_label(title)
@@ -447,16 +479,16 @@ priv fn settings_rail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compa
         w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: 0.0
         style: v.style(glass_sidebar_style(t))
     }) { mut v =>
-        // 48pt Top Bar (pixel-aligned with main pane nav bar at y=0..48)
+        // 48pt Top Bar (pixel-aligned with main pane nav bar at y=0..48; single close control lives in detail header)
         v.row("rail-top", ui.Box {
             align: .Center, gap: 6.0, h: .Fixed { pt: NAV_BAR_HEIGHT }
             pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: HEADER_TOP, bottom: HEADER_TOP }
         }) { mut v =>
             v.spacer("traffic-clearance", .Fixed { pt: TRAFFIC_LIGHT_INSET }, .Hug)
-            bloodlineui.action(mut v, "back-to-chat", "← 返回对话", t,
-                bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL },
-                chat(.Panel { name: "" }))
-            hint_for(mut v, "返回对话  Esc / ⌘,", t, "back-to-chat")
+            v.text_box("rail-title", "设置", .Hug, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }
+                color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+            }))
             v.spacer("sp", .Fill, .Hug)
         }
         bloodlineui.divider(mut v, "rail-top-edge", t, false)
@@ -519,17 +551,9 @@ priv fn settings_nav_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
     let tab = normalize_settings_tab(s.controls.settings_tab)
     line(mut v, "breadcrumb", "设置  /  ${settings_section_title(tab)}", t.muted, 13.0, false)
     if tab == "providers" {
-        bloodlineui.action(mut v, "add-custom-prov", "+ 自定义供应商", t,
+        icon_button(mut v, "add-custom-prov", .Plus, "添加自定义供应商", t,
             bloodlineui.Action { kind: .Primary, height: NAV_CONTROL },
             control(.ToggleAddCustomProvider))
-    } else if tab == "extensions" {
-        bloodlineui.action(mut v, "refresh-ext", "刷新清单", t,
-            bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL },
-            control(.RefreshExtensions))
-    } else if tab == "usage" {
-        bloodlineui.action(mut v, "refresh-usage", "刷新用量", t,
-            bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: s.usage.pending || !s.online },
-            Msg.Usage { period: s.usage.period.clone() })
     }
 }
 
@@ -552,10 +576,10 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.row("panel-title", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
         line(mut v, "label", settings_section_title(tab), t.text, 22.0, true)
         v.describe_heading()
+        hint_for(mut v, settings_section_subtitle(tab), t, "label")
         icon_button(mut v, "close", .Close, "返回对话", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL },
             chat(.Panel { name: "" }))
     }
-    line(mut v, "page-subtitle", settings_section_subtitle(tab), t.muted, 12.5, false)
     if !s.controls.status_line.is_empty() {
         v.row("settings-toast", ui.Box {
             gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0)
@@ -586,105 +610,131 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 
 priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     // 1. Active Model & Connection Status Card
+    let ready = any_provider_ready(s)
+    let fast_on = ready && s.model_picker.fast_mode && active_model_spec(s.model_picker).fast_eligible
     v.row("model", ui.Box {
-        align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 14.0)
+        align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 12.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
-        dot(mut v, if s.online && s.conversation.config_known && s.conversation.configured { t.success } else { t.warning })
-        let state = if !s.online { "服务未连接" } else if !s.conversation.config_known { "正在查询" }
-            else if s.conversation.configured { "已配置" } else { "尚未配置" }
-        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-            line(mut v, "label", "${model_pill_label(s.model_picker)}  ·  $state", t.text, 14.0, true)
-            line(mut v, "sub", "在「供应商与模型」中管理多供应商钥匙串与端点测试", t.muted, 12.0, false)
+        dot(mut v, if s.online && (s.conversation.config_known || s.controls.providers_status_loaded) && ready { t.success } else { t.warning })
+        let state = if !s.online { "未连接" } else if !s.conversation.config_known && !s.controls.providers_status_loaded { "查询中" }
+            else if ready { "已配置" } else { "未配置" }
+        v.row("info", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            v.text_box("label", composer_model_pill_text(s), .Hug, .Hug, v.style(ui.Style {
+                font: theme_font(s, 14.0, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+            }))
+            if fast_on { icons.icon(mut v, "fast", .Bolt, 13.0, t.accent) }
+            v.text_box("state", state, .Hug, .Hug, v.style(ui.Style {
+                font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+            }))
         }
-        bloodlineui.action(mut v, "go-providers", "管理供应商…", t,
+        icon_button(mut v, "go-providers", .Sliders, "管理供应商与模型", t,
             bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.SelectSettingsTab { tab: "providers" }))
-        icon_button(mut v, "refresh", .Refresh, "重新检测", t,
+        icon_button(mut v, "refresh", .Refresh, "重新检测服务状态", t,
             bloodlineui.Action { kind: .Ghost, height: 28.0 }, Msg.Refresh)
     }
 
     settings_group_label(mut v, "grp-compose", "对话与输入", t)
-    // `send-key` kept as direct child of `settings` with child `command` for daily_tests.blood!
-    v.row("send-key", ui.Box {
-        align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 14.0)
-        style: v.style(glass_inner_card_style(s, t, false))
-    }) { mut v =>
-        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-            line(mut v, "label", "发送快捷键", t.text, 13.5, true)
-            line(mut v, "desc", "选择按下回车时直接发送或仅换行", t.muted, 12.0, false)
-        }
-        bloodlineui.action(mut v, "enter", "回车", t,
-            bloodlineui.Action { height: 28.0, selected: !s.book.command_enter },
-            navigation(.SendPreference { command: false }))
-        bloodlineui.action(mut v, "command", "⌘ 回车", t,
-            bloodlineui.Action { height: 28.0, selected: s.book.command_enter },
-            navigation(.SendPreference { command: true }))
-    }
-
-    // Grouped Behavior InsetGrouped Card
+    // Unified InsetGrouped Card (merges send-key + conversation behavior seamlessly under one surface)
     v.col("behavior-card", ui.Box {
         gap: 0.0, pad: ui.Insets.all(0.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
-        let followup = if s.controls.ui_prefs.followup_mode.is_empty() { "queue" } else { s.controls.ui_prefs.followup_mode.clone() }
-        v.row("followup-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "运行中追问行为", t.text, 13.5, true)
-                line(mut v, "desc", "模型执行期间提交新消息时，默认排队等待或即时插话引导", t.muted, 12.0, false)
+        v.row("send-key", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "发送快捷键", t.text, 13.5, true)
+            hint_for(mut v, "选择按下回车时直接发送或仅换行", t)
+            v.row("seg", ui.Box {
+                w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(2.0)
+                style: v.style(glass_segmented_track_style(s, t, false))
+            }) { mut v =>
+                for pair in [("enter", "回车", false), ("command", "⌘ 回车", true)] {
+                    let active = s.book.command_enter == pair.2
+                    v.row(pair.0, ui.Box {
+                        w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                        style: v.style(glass_segmented_item_style(s, t, active, false))
+                    }) { mut v =>
+                        v.text_box("t", pair.1, .Hug, .Hug, v.style(ui.Style {
+                            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+                        }))
+                    }
+                    v.on_click(navigation(.SendPreference { command: pair.2 }))
+                    v.describe_label(pair.1)
+                    v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
+                }
             }
-            bloodlineui.action(mut v, "queue", "排队等待", t,
-                bloodlineui.Action { height: 28.0, selected: followup == "queue" },
-                control(.SetFollowupMode { mode: "queue" }))
-            bloodlineui.action(mut v, "steer", "立即插话", t,
-                bloodlineui.Action { height: 28.0, selected: followup == "steer" },
-                control(.SetFollowupMode { mode: "steer" }))
+        }
+        settings_row_divider(mut v, "div-0", t)
+        let followup = if s.controls.ui_prefs.followup_mode.is_empty() { "queue" } else { s.controls.ui_prefs.followup_mode.clone() }
+        v.row("followup-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "运行中追问", t.text, 13.5, true)
+            hint_for(mut v, "模型执行期间提交新消息时，默认排队等待或即时插话引导", t)
+            v.row("seg", ui.Box {
+                w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(2.0)
+                style: v.style(glass_segmented_track_style(s, t, false))
+            }) { mut v =>
+                for pair in [("queue", "排队等待"), ("steer", "立即插话")] {
+                    let active = followup == pair.0
+                    v.row(pair.0, ui.Box {
+                        w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                        style: v.style(glass_segmented_item_style(s, t, active, false))
+                    }) { mut v =>
+                        v.text_box("t", pair.1, .Hug, .Hug, v.style(ui.Style {
+                            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+                        }))
+                    }
+                    v.on_click(control(.SetFollowupMode { mode: pair.0.clone() }))
+                    v.describe_label(pair.1)
+                }
+            }
         }
         settings_row_divider(mut v, "div-1", t)
-        v.row("task-tracker", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "任务进度卡片", t.text, 13.5, true)
-                line(mut v, "desc", "在对话流中内联展示多步执行计划与完成进度", t.muted, 12.0, false)
-            }
-            bloodlineui.action(mut v, "show", "显示", t,
-                bloodlineui.Action { height: 28.0, selected: s.book.task_tracker },
-                navigation(.TaskTrackerPreference { enabled: true }))
-            bloodlineui.action(mut v, "hide", "隐藏", t,
-                bloodlineui.Action { height: 28.0, selected: !s.book.task_tracker },
-                navigation(.TaskTrackerPreference { enabled: false }))
+        v.row("task-tracker", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "任务进度卡片", t.text, 13.5, true)
+            hint_for(mut v, "在对话流中内联展示多步执行计划与完成进度", t)
+            toggle_switch(mut v, "show", s.book.task_tracker, "任务进度卡片", t,
+                navigation(.TaskTrackerPreference { enabled: !s.book.task_tracker }), false,
+                "在对话流中内联展示多步执行计划与完成进度")
         }
         settings_row_divider(mut v, "div-2", t)
-        v.row("prediction-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "空框输入预测", t.text, 13.5, true)
-                line(mut v, "desc", "回复完成后在空输入框提示下一步建议，按 Tab 采纳（已持久化）", t.muted, 12.0, false)
-            }
-            bloodlineui.action(mut v, "toggle", if s.input_prediction.enabled { "已开启" } else { "已关闭" }, t,
-                bloodlineui.Action { height: 28.0, selected: s.input_prediction.enabled },
-                control(.TogglePrediction))
+        v.row("prediction-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "空框输入预测", t.text, 13.5, true)
+            hint_for(mut v, "回复完成后在空输入框提示下一步建议，按 Tab 采纳", t)
+            toggle_switch(mut v, "toggle", s.input_prediction.enabled, "空框输入预测", t,
+                control(.TogglePrediction), false, "回复完成后提示下一步建议，按 Tab 采纳")
         }
         settings_row_divider(mut v, "div-3", t)
         let auto_title_on = s.model_picker.prefs.title_model != "off"
-        v.row("auto-title-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "自动生成会话标题", t.text, 13.5, true)
-                line(mut v, "desc", "首轮发送后自动提炼简洁标题，不覆盖手动重命名的会话", t.muted, 12.0, false)
-            }
-            bloodlineui.action(mut v, "toggle", if auto_title_on { "已开启" } else { "已关闭" }, t,
-                bloodlineui.Action { height: 28.0, selected: auto_title_on },
-                control(.ToggleAutoTitle))
+        v.row("auto-title-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "自动生成会话标题", t.text, 13.5, true)
+            hint_for(mut v, "首轮发送后自动提炼简洁标题，不覆盖手动重命名的会话", t)
+            toggle_switch(mut v, "toggle", auto_title_on, "自动生成会话标题", t,
+                control(.ToggleAutoTitle), false, "首轮发送后自动提炼简洁标题，不覆盖手动重命名")
         }
         settings_row_divider(mut v, "div-4", t)
-        v.row("motion-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "减少动态效果", t.text, 13.5, true)
-                line(mut v, "desc", "关闭浮层淡入与平滑滚动动画，即刻响应", t.muted, 12.0, false)
+        v.row("motion-pref", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "减少动态效果", t.text, 13.5, true)
+            hint_for(mut v, "关闭浮层淡入与平滑滚动动画，即刻响应", t)
+            v.row("seg", ui.Box {
+                w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(2.0)
+                style: v.style(glass_segmented_track_style(s, t, false))
+            }) { mut v =>
+                for pair in [("auto", "跟随系统", false), ("reduced", "开启", true)] {
+                    let active = s.book.reduced_motion == pair.2
+                    v.row(pair.0, ui.Box {
+                        w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                        style: v.style(glass_segmented_item_style(s, t, active, false))
+                    }) { mut v =>
+                        v.text_box("t", pair.1, .Hug, .Hug, v.style(ui.Style {
+                            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+                        }))
+                    }
+                    v.on_click(navigation(.ReducedMotionPreference { enabled: pair.2 }))
+                    v.describe_label(pair.1)
+                }
             }
-            bloodlineui.action(mut v, "auto", "跟随系统", t,
-                bloodlineui.Action { height: 28.0, selected: !s.book.reduced_motion },
-                navigation(.ReducedMotionPreference { enabled: false }))
-            bloodlineui.action(mut v, "reduced", "开启", t,
-                bloodlineui.Action { height: 28.0, selected: s.book.reduced_motion },
-                navigation(.ReducedMotionPreference { enabled: true }))
         }
     }
 
@@ -693,23 +743,23 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
         gap: 0.0, pad: ui.Insets.all(0.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
-        v.row("voice-status", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            dot(mut v, if s.voice.asr_available { t.success } else { t.warning })
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                let eng = if s.voice.engine.is_empty() { "本机离线识别 (16 kHz · ⌥⇧V)" } else { "已就绪 · ${s.voice.engine}" }
-                line(mut v, "label", "离线语音引擎状态", t.text, 13.5, true)
-                line(mut v, "desc", if s.voice.asr_available { eng } else { "未检测到 amazme-voice 离线语音桥" }, t.muted, 12.0, false)
-            }
+        v.row("voice-status", ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            icons.icon(mut v, "mic", .Mic, 14.5, if s.voice.asr_available { t.success } else { t.warning })
+            line(mut v, "label", "离线语音引擎", t.text, 13.5, true)
+            let eng = if !s.voice.asr_available { "未就绪" }
+                else if s.voice.engine.is_empty() { "16 kHz · ⌥⇧V" } else { s.voice.engine.clone() }
+            v.text_box("desc", eng, .Hug, .Hug, v.style(ui.Style {
+                font: tabular_font(12.0, false)
+                color: .Some(bloodlineui.color(if s.voice.asr_available { t.muted } else { t.warning })), text_trim: .Cap
+            }))
         }
+        hint_for(mut v, if s.voice.asr_available { "本机离线语音识别已就绪，按 ⌥⇧V 开始" } else { "未检测到 amazme-voice 离线语音桥" }, t, "voice-status")
         settings_row_divider(mut v, "div-v", t)
-        v.row("voice-proofread", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "中文 ITN 规范与校对", t.text, 13.5, true)
-                line(mut v, "desc", "自动将语音识别结果中的数字、百分比与路径转为标准格式", t.muted, 12.0, false)
-            }
-            bloodlineui.action(mut v, "toggle", if s.voice.proofread_enabled { "已开启" } else { "已关闭" }, t,
-                bloodlineui.Action { height: 28.0, selected: s.voice.proofread_enabled },
-                control(.ToggleVoiceProofread))
+        v.row("voice-proofread", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "中文 ITN 规范与校对", t.text, 13.5, true)
+            hint_for(mut v, "自动将语音识别结果中的数字、百分比与路径转为标准格式", t)
+            toggle_switch(mut v, "toggle", s.voice.proofread_enabled, "中文 ITN 规范与校对", t,
+                control(.ToggleVoiceProofread), false, "自动将数字、百分比与路径转为标准格式")
         }
     }
 
@@ -721,7 +771,19 @@ priv fn settings_appearance_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.T
     settings_group_label(mut v, "grp-mode", "外观模式", t)
     appearance_mode_cards(s, mut v, t)
     settings_group_label(mut v, "grp-studio", "主题工作室", t)
-    theme_studio_view(s, mut v, t, true)
+    if ext_enabled(s, "amazme.theme-studio") {
+        theme_studio_view(s, mut v, t, true)
+    } else {
+        v.row("theme-studio-disabled", ui.Box {
+            align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 12.0)
+            style: v.style(glass_inner_card_style(s, t, false))
+        }) { mut v =>
+            body_text(mut v, "hint", "「主题工作室」模块已在扩展与技能中停用。", t)
+            bloodlineui.action(mut v, "manage-ext", "前往启用…", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0 },
+                control(.SelectSettingsTab { tab: "extensions" }))
+        }
+    }
 }
 
 priv struct ShortcutItem {
@@ -800,14 +862,13 @@ priv fn settings_shortcuts_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             for i in 0..shown.len() {
                 if i > 0 { settings_row_divider(mut v, "sep:$i", t) }
                 let item = shown[i]
-                v.row("sc:$i", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
-                    v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                        line(mut v, "title", item.title, t.text, 13.5, true)
-                        line(mut v, "desc", item.desc, t.muted, 12.0, false)
+                v.row("sc:$i", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 9.0) }) { mut v =>
+                    v.row("info", ui.Box { w: .Fill, align: .Center }) { mut v =>
+                        line(mut v, "title", item.title, t.text, 13.5, false)
                     }
-                    // macOS Keycap Badge
+                    // macOS Keycap Badge (hugs key label tightly instead of stretching across the row)
                     v.row("cap", ui.Box {
-                        h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                        w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(9.0, 0.0)
                         style: v.style(ui.Style {
                             radius: 6.0, squircle: true, corners: .Squircle
                             bg: .Some(bloodlineui.color(t.page))
@@ -820,6 +881,7 @@ priv fn settings_shortcuts_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                         }))
                     }
                 }
+                hint_for(mut v, item.desc, t, "sc:$i")
             }
         }
     }
@@ -888,6 +950,17 @@ priv fn provider_matches_filter(s: State, p: providers.ProviderPreset) -> bool {
     false
 }
 
+priv fn provider_protocol_label(proto: str) -> str {
+    match proto {
+        "deepseek" => "DeepSeek"
+        "openai_compat" => "OpenAI 兼容"
+        "openai_responses" => "OpenAI Responses"
+        "anthropic" => "Anthropic"
+        "gemini" => "Gemini"
+        _ => proto.clone()
+    }
+}
+
 priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, p: providers.ProviderPreset, is_custom: bool) {
     let pid = p.id
     let expanded = s.controls.expanded_provider == pid
@@ -897,22 +970,22 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
     let cfg_opt = provider_config_for(s.model_picker.prefs, pid)
     let active_url = if cfg_opt is .Some(cfg) && !cfg.base_url.is_empty() { cfg.base_url } else { p.default_base_url.clone() }
     let host_badge = host_from_url(active_url)
-    let status_lbl = if local { "● 本机免密钥" } else if configured { "● 已配置" } else { "○ 未配置" }
+    let status_lbl = if local { "本机免密钥" } else if configured { "已配置" } else { "未配置" }
     let status_ink = if local { t.accent } else if configured { t.success } else { t.muted }
 
     v.col("prov:$pid", ui.Box {
         gap: 0.0, pad: ui.Insets.all(0.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
-        // Collapsed 56pt Header Row
+        // Collapsed 56pt Header Row — clicking title, meta, or status badge toggles expansion cleanly with zero dead zones.
         v.row("head", ui.Box {
             h: .Fixed { pt: 56.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0)
             style: v.style(ui.Style {
-                radius: card_radius(s), squircle: true, corners: .Squircle
+                radius: inner_card_radius(s), squircle: true, corners: .Squircle
                 bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
             })
         }) { mut v =>
-            v.col("title-col", ui.Box { gap: 2.0 }) { mut v =>
+            v.col("title-col", ui.Box { w: .Fill, h: .Fill, gap: 2.0, justify: .Center }) { mut v =>
                 v.row("name-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     v.text_box("name", p.name, .Hug, .Hug, v.style(ui.Style {
                         font: theme_font(s, 14.0, true), color: .Some(bloodlineui.color(if enabled { t.text } else { t.muted })), text_trim: .Cap
@@ -924,27 +997,37 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                         }))
                     }
                 }
-                v.text_box("proto", "${provider_group_label(p.group)} · ${p.protocol}", .Fill, .Hug, v.style(ui.Style {
-                    font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                v.row("meta-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    v.text_box("grp", provider_group_label(p.group), .Hug, .Hug, v.style(ui.Style {
+                        font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    }))
+                    v.text_box("proto", provider_protocol_label(p.protocol), .Hug, .Hug, v.style(ui.Style {
+                        font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    }))
+                }
+            }
+            v.on_click(control(.ExpandProvider { provider: pid.clone() }))
+            v.describe_label(if expanded { "收起 ${p.name}" } else { "展开 ${p.name}" })
+            v.row("status-badge", ui.Box { w: .Hug, h: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                dot(mut v, status_ink)
+                v.text_box("status", status_lbl, .Hug, .Hug, v.style(ui.Style {
+                    font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                    color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
                 }))
             }
-            v.text_box("status", status_lbl, .Hug, .Hug, v.style(ui.Style {
-                font: theme_font(s, 12.0, configured || local), color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
-            }))
-            bloodlineui.action(mut v, "enable", if enabled { "已启用" } else { "已停用" }, t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, selected: enabled },
+            v.on_click(control(.ExpandProvider { provider: pid.clone() }))
+            toggle_switch(mut v, "enable", enabled, p.name, t,
                 control(.ToggleProviderEnabled { provider: pid.clone() }))
             icon_button(mut v, "expand", if expanded { .ChevronUp } else { .ChevronDown },
                 if expanded { "收起 ${p.name}" } else { "展开 ${p.name}" }, t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0 },
                 control(.ExpandProvider { provider: pid.clone() }))
         }
-        // Expanded Detail Drawer
+        // Expanded Detail Drawer (shares parent card's Liquid Glass surface so no square tinted corners bleed past the squircle border).
         if expanded {
             bloodlineui.divider(mut v, "drawer-edge", t, false)
             v.col("drawer", ui.Box {
                 gap: 12.0, pad: ui.Insets.all(16.0)
-                style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.03 } else { 0.02 })) })
             }) { mut v =>
                 // Row 1: Keychain Credential
                 provider_credential_row(s, mut v, t, pid, p.env_hint)
@@ -955,19 +1038,20 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                 let probing = s.controls.probing_provider == pid
                 v.col("endpoint-box", ui.Box { gap: 6.0 }) { mut v =>
                     line(mut v, "ep-lbl", "API Base URL 与连接测试", t.muted, 12.0, true)
-                    v.row("ep-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    v.row("ep-row", ui.Box { gap: 4.0, align: .Center }) { mut v =>
                         v.field("base-url", if p.default_base_url.is_empty() { "https://api.example.com/v1" } else { p.default_base_url.clone() },
                             url_val, ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
                             control(.EditProviderBaseUrl { provider: pid.clone(), url: move value })
                         }
-                        bloodlineui.action(mut v, "save-url", "保存", t,
+                        icon_button(mut v, "save-url", .Check, "保存 Base URL", t,
                             bloodlineui.Action { kind: .Ghost, height: 28.0 },
                             control(.SaveProviderBaseUrl { provider: pid.clone() }))
-                        bloodlineui.action(mut v, "test-conn", if probing { "测试中…" } else { "测试连接" }, t,
-                            bloodlineui.Action { height: 28.0, disabled: probing || !s.online },
+                        icon_button(mut v, "test-conn", if probing { .Busy } else { .Bolt },
+                            if probing { "正在测试连接…" } else { "测试端点连接" }, t,
+                            bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: probing || !s.online },
                             control(.TestProvider { provider: pid.clone() }))
                         if local || is_custom || p.group == "aggregator" {
-                            bloodlineui.action(mut v, "discover", "发现模型", t,
+                            icon_button(mut v, "discover", .Search, "自动发现端点模型", t,
                                 bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: probing || !s.online },
                                 control(.DiscoverModels { provider: pid.clone() }))
                         }
@@ -976,13 +1060,17 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                     if probe_opt is .Some(pr) {
                         let pr_text = if pr.ok {
                             let extra = if pr.models.is_empty() { "" } else { " · 发现 ${pr.models.len()} 个模型" }
-                            "✓ ${pr.status} · ${pr.latency_ms}ms$extra"
+                            "${pr.status} · ${pr.latency_ms}ms$extra"
                         } else {
                             let err_str = if pr.error.is_empty() { "连接失败" } else { pr.error.clone() }
-                            if pr.status > 0 { "✕ ${pr.status} · $err_str" } else { "✕ $err_str" }
+                            if pr.status > 0 { "${pr.status} · $err_str" } else { err_str }
                         }
-                        bloodlineui.text(mut v, "probe-result", pr_text, t,
-                            bloodlineui.Text { fill: true, size: 12.0, strong: true, ink: .Some(if pr.ok { t.success } else { t.danger }) })
+                        let pr_ink = if pr.ok { t.success } else { t.danger }
+                        v.row("probe-result", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                            icons.icon(mut v, "ic", if pr.ok { .CheckCircle } else { .Alert }, 13.0, pr_ink)
+                            bloodlineui.text(mut v, "txt", pr_text, t,
+                                bloodlineui.Text { fill: true, size: 12.0, strong: true, ink: .Some(pr_ink) })
+                        }
                     }
                 }
                 bloodlineui.divider(mut v, "d-sep-2", t, false)
@@ -990,13 +1078,13 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                 // Row 3: Models Table inside Provider
                 let models = models_for_provider(s, pid)
                 v.col("models-box", ui.Box { gap: 6.0 }) { mut v =>
-                    v.row("m-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    v.row("m-head", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
                         line(mut v, "lbl", "模型列表 (${models.len()})", t.muted, 12.0, true)
-                        bloodlineui.action(mut v, "add-model", "+ 添加自定义模型", t,
-                            bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                        icon_button(mut v, "add-model", .Plus, "添加自定义模型", t,
+                            bloodlineui.Action { kind: .Ghost, height: 26.0, selected: s.controls.adding_model_for == pid },
                             control(.ToggleAddCustomModel { provider: pid.clone() }))
                         if is_custom {
-                            bloodlineui.action(mut v, "del-prov", "删除供应商", bloodlineui.Theme { text: t.danger, ..t },
+                            icon_button(mut v, "del-prov", .Trash, "删除自定义供应商", bloodlineui.Theme { text: t.danger, ..t },
                                 bloodlineui.Action { kind: .Ghost, height: 26.0 },
                                 control(.DeleteCustomProvider { provider: pid.clone() }))
                         }
@@ -1036,47 +1124,53 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                         }
                     }
                     if models.is_empty() {
-                        body_text(mut v, "no-models", "暂无模型，可点击「发现模型」或「+ 添加自定义模型」。", t)
+                        body_text(mut v, "no-models", "暂无模型，可使用上方发现或添加按钮导入。", t)
                     } else {
-                        for m in models {
+                        for mi in 0..models.len() {
+                            if mi > 0 { bloodlineui.divider(mut v, "m-div:$mi", t, false) }
+                            let m = models[mi]
                             let mkey = "$pid:${m.id}"
                             let hidden = model_is_disabled(s.model_picker.prefs, pid, m.id)
                             let fav = providers.is_favorite(s.model_picker.prefs, s.model_picker.account_key, mkey)
                             let is_def = s.model_picker.prefs.global_default == mkey
                             let editing_ov = s.controls.editing_override_key == mkey
-                            let caps = "${format_window_badge(m.context_window)} · ${format_price_pair(m.input_price_micros, m.output_price_micros)}"
+                            let caps = "${format_window_badge(m.context_window)}  ${format_price_pair(m.input_price_micros, m.output_price_micros)}"
                             let tags = ""
-                            if m.supports_reasoning { tags.push("推理 ") }
-                            if m.supports_vision { tags.push("视觉 ") }
+                            if m.supports_reasoning { tags.push("推理  ") }
+                            if m.supports_vision { tags.push("视觉  ") }
+                            // Flat hairline-separated model row inside provider drawer (no nested card-in-card borders).
                             v.col("m:${m.id}", ui.Box {
-                                gap: 4.0, pad: ui.Insets.xy(10.0, 7.0)
+                                gap: 4.0, pad: ui.Insets.xy(6.0, 7.0)
                                 style: v.style(ui.Style {
                                     radius: row_radius(s), squircle: true, corners: .Squircle
-                                    bg: .Some(bloodlineui.color(t.page))
-                                    border_w: 0.75, border: .Some(glass_hairline(t))
+                                    bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
                                 })
                             }) { mut v =>
-                                v.row("row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                                    bloodlineui.action(mut v, "vis", if hidden { "隐藏" } else { "显示" }, t,
-                                        bloodlineui.Action { kind: .Ghost, height: 24.0, selected: !hidden },
+                                v.row("row", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+                                    icon_button(mut v, "vis", if hidden { .EyeOff } else { .Eye },
+                                        if hidden { "已隐藏（点击在模型目录中显示）" } else { "在模型目录中显示（点击隐藏）" },
+                                        bloodlineui.Theme { text: t.muted, ..t },
+                                        bloodlineui.Action { kind: .Ghost, height: 26.0 },
                                         control(.ToggleModelVisibility { provider: pid.clone(), model_id: m.id.clone() }))
                                     v.col("info", ui.Box { gap: 1.0 }) { mut v =>
-                                        line(mut v, "name", "${m.name} (${m.id})", if hidden { t.muted } else { t.text }, 12.5, !hidden)
+                                        line(mut v, "name", "${m.name} (${m.id})", if hidden { t.muted } else { t.text }, 12.5, false)
                                         line(mut v, "meta", "$tags$caps", t.muted, 11.0, false)
                                     }
-                                    bloodlineui.action(mut v, "fav", if fav { "★" } else { "☆" },
-                                        if fav { bloodlineui.Theme { text: t.warning, ..t } } else { t },
-                                        bloodlineui.Action { kind: .Ghost, height: 24.0 },
+                                    icon_button(mut v, "fav", if fav { .StarFilled } else { .Star },
+                                        if fav { "取消常用收藏" } else { "收藏为常用模型" },
+                                        if fav { bloodlineui.Theme { text: t.warning, ..t } } else { bloodlineui.Theme { text: t.muted, ..t } },
+                                        bloodlineui.Action { kind: .Ghost, height: 26.0 },
                                         control(.ToggleFavorite { provider: pid.clone(), model_id: m.id.clone() }))
-                                    bloodlineui.action(mut v, "def", if is_def { "全局默认" } else { "设为默认" }, t,
-                                        bloodlineui.Action { kind: .Ghost, height: 24.0, selected: is_def },
+                                    icon_button(mut v, "def", if is_def { .CheckCircle } else { .Bookmark },
+                                        if is_def { "当前全局默认模型" } else { "设为全局默认模型" }, t,
+                                        bloodlineui.Action { kind: .Ghost, height: 26.0, selected: is_def },
                                         control(.SetGlobalDefaultModel { provider: pid.clone(), model_id: m.id.clone() }))
-                                    bloodlineui.action(mut v, "ov", "参数", t,
-                                        bloodlineui.Action { kind: .Ghost, height: 24.0, selected: editing_ov },
+                                    icon_button(mut v, "ov", .Sliders, "自定义上下文与最大输出上限", t,
+                                        bloodlineui.Action { kind: .Ghost, height: 26.0, selected: editing_ov },
                                         control(.BeginModelOverride { provider: pid.clone(), model_id: m.id.clone() }))
                                     if m.source_quality == "custom" || m.source_quality == "discovered" {
-                                        bloodlineui.action(mut v, "del", "删", bloodlineui.Theme { text: t.danger, ..t },
-                                            bloodlineui.Action { kind: .Ghost, height: 24.0 },
+                                        icon_button(mut v, "del", .Trash, "删除自定义模型", bloodlineui.Theme { text: t.danger, ..t },
+                                            bloodlineui.Action { kind: .Ghost, height: 26.0 },
                                             control(.DeleteCustomModel { provider: pid.clone(), model_id: m.id.clone() }))
                                     }
                                 }
@@ -1090,10 +1184,10 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                                             ui.FieldSpec { h: .Fixed { pt: 26.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
                                             control(.EditModelOverrideField { field: "out", value: move value })
                                         }
-                                        bloodlineui.action(mut v, "save-ov", "保存", t,
+                                        icon_button(mut v, "save-ov", .Check, "保存覆盖参数", t,
                                             bloodlineui.Action { kind: .Primary, height: 26.0 },
                                             control(.SaveModelOverride { provider: pid.clone(), model_id: m.id.clone() }))
-                                        bloodlineui.action(mut v, "reset-ov", "恢复自动", t,
+                                        icon_button(mut v, "reset-ov", .Undo, "恢复默认参数", t,
                                             bloodlineui.Action { kind: .Ghost, height: 26.0 },
                                             control(.ResetModelOverride { provider: pid.clone(), model_id: m.id.clone() }))
                                     }
@@ -1132,8 +1226,8 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             style: v.style(glass_inner_card_style(s, t, false))
         }) { mut v =>
             v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                line(mut v, "title", "添加自定义 OpenAI / Anthropic 兼容供应商", t.text, 13.5, true)
-                bloodlineui.action(mut v, "cancel", "取消", t,
+                line(mut v, "title", "添加自定义供应商", t.text, 13.5, true)
+                icon_button(mut v, "cancel", .Close, "取消", t,
                     bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleAddCustomProvider))
             }
             v.row("r1", ui.Box { gap: 8.0 }) { mut v =>
@@ -1152,7 +1246,7 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                     control(.EditCustomProviderField { field: "url", value: move value })
                 }
                 for proto in ["openai_compat", "anthropic", "gemini"] {
-                    bloodlineui.action(mut v, "proto:$proto", proto, t,
+                    bloodlineui.action(mut v, "proto:$proto", provider_protocol_label(proto), t,
                         bloodlineui.Action { kind: .Ghost, height: 28.0, selected: s.controls.custom_prov_proto == proto },
                         control(.EditCustomProviderField { field: "protocol", value: proto.clone() }))
                 }
@@ -1172,7 +1266,7 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                 control(.SetProviderGroup { group: g.clone() }))
         }
         v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-        bloodlineui.action(mut v, "only-cfg", "仅看已配置", t,
+        icon_button(mut v, "only-cfg", .Filter, "仅看已配置供应商", t,
             bloodlineui.Action { kind: .Ghost, height: 28.0, selected: s.controls.provider_only_configured },
             control(.ToggleProviderOnlyConfigured))
     }
@@ -1181,7 +1275,7 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
             control(.SearchProviders { query: move value })
         }
-        bloodlineui.action(mut v, "check-all", "核验钥匙串", t,
+        icon_button(mut v, "check-all", .Key, "核验钥匙串密钥状态", t,
             bloodlineui.Action { kind: .Ghost, height: 30.0, disabled: !s.online },
             Msg.Keychain { action: .CheckAll })
     }
@@ -1210,45 +1304,48 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
     // Bottom Global Model Policy Card (keeping `zdr-pref` as direct child of `settings` for m8_tests.blood!)
     settings_group_label(mut v, "grp-policy", "全局模型策略", t)
     v.row("zdr-pref", ui.Box {
-        align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0)
+        align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
-        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-            line(mut v, "label", "默认零数据留存 (ZDR)", t.text, 13.5, true)
-            line(mut v, "desc", "为支持 ZDR 的供应商默认附加零留存请求头与隐私策略", t.muted, 12.0, false)
-        }
-        bloodlineui.action(mut v, "toggle-zdr", if s.model_picker.zdr_required { "已开启" } else { "已关闭" }, t,
-            bloodlineui.Action { height: 28.0, selected: s.model_picker.zdr_required },
-            control(.ToggleZdr))
+        line(mut v, "label", "默认零数据留存 (ZDR)", t.text, 13.5, true)
+        hint_for(mut v, "为支持 ZDR 的供应商默认附加零留存请求头与隐私策略", t)
+        toggle_switch(mut v, "toggle-zdr", s.model_picker.zdr_required, "默认零数据留存 (ZDR)", t,
+            control(.ToggleZdr), false, "为支持 ZDR 的供应商默认附加零留存请求头与隐私策略")
     }
     v.col("global-model-prefs", ui.Box {
         gap: 0.0, pad: ui.Insets.all(0.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         let auto_on = s.model_picker.prefs.title_model != "off"
-        v.row("title-model-row", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "自动标题生成策略", t.text, 13.5, true)
-                let cur_tm = if !auto_on { "已关闭" } else if s.model_picker.prefs.title_model.is_empty() { "跟随当前会话模型" } else { s.model_picker.prefs.title_model.clone() }
-                line(mut v, "desc", "当前策略：$cur_tm", t.muted, 12.0, false)
+        v.row("title-model-row", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "自动标题生成策略", t.text, 13.5, true)
+            hint_for(mut v, "首轮发送后自动提炼简洁标题，不覆盖手动重命名的会话", t)
+            v.row("seg", ui.Box {
+                w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(2.0)
+                style: v.style(glass_segmented_track_style(s, t, false))
+            }) { mut v =>
+                for pair in [("tm-auto", "跟随会话", ""), ("tm-off", "关闭", "off")] {
+                    let active = if pair.2 == "off" { !auto_on } else { auto_on && s.model_picker.prefs.title_model.is_empty() }
+                    v.row(pair.0, ui.Box {
+                        w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                        style: v.style(glass_segmented_item_style(s, t, active, false))
+                    }) { mut v =>
+                        v.text_box("t", pair.1, .Hug, .Hug, v.style(ui.Style {
+                            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+                        }))
+                    }
+                    v.on_click(control(.SetTitleModel { model: pair.2.clone() }))
+                    v.describe_label(pair.1)
+                }
             }
-            bloodlineui.action(mut v, "tm-auto", "跟随会话", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0, selected: auto_on && s.model_picker.prefs.title_model.is_empty() },
-                control(.SetTitleModel { model: "" }))
-            bloodlineui.action(mut v, "tm-off", "关闭", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0, selected: !auto_on },
-                control(.SetTitleModel { model: "off" }))
         }
         settings_row_divider(mut v, "div-gm", t)
-        v.row("pred-model-row", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "空框输入预测", t.text, 13.5, true)
-                let pm = if s.model_picker.prefs.prediction_model.is_empty() { "自动轻量预测" } else { s.model_picker.prefs.prediction_model.clone() }
-                line(mut v, "desc", "当前模式：$pm", t.muted, 12.0, false)
-            }
-            bloodlineui.action(mut v, "pred-toggle", if s.input_prediction.enabled { "已开启" } else { "已关闭" }, t,
-                bloodlineui.Action { height: 28.0, selected: s.input_prediction.enabled },
-                control(.TogglePrediction))
+        v.row("pred-model-row", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "空框输入预测", t.text, 13.5, true)
+            hint_for(mut v, "回复完成后在空输入框提示下一步建议，按 Tab 采纳", t)
+            toggle_switch(mut v, "pred-toggle", s.input_prediction.enabled, "空框输入预测", t,
+                control(.TogglePrediction), false, "回复完成后提示下一步建议，按 Tab 采纳")
         }
     }
 }
@@ -1284,23 +1381,26 @@ priv fn settings_agent_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "title", "允许子任务/复核跨供应商调度", t.text, 13.5, true)
-                line(mut v, "desc", "仅勾选明确授权的供应商参与多模型协作或交叉复核", t.muted, 12.0, false)
-            }
+            line(mut v, "title", "允许子任务/复核跨供应商调度", t.text, 13.5, true)
+            hint_for(mut v, "仅勾选明确授权的供应商参与多模型协作或交叉复核", t)
             if !s.model_picker.prefs.cross_provider_grants.is_empty() {
-                bloodlineui.action(mut v, "clear", "清空授权", t,
+                icon_button(mut v, "clear", .Trash, "清空全部跨供应商授权", bloodlineui.Theme { text: t.danger, ..t },
                     bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClearCrossProviderGrants))
             }
         }
-        v.row("grants", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            for pid in ["deepseek", "openai", "anthropic", "gemini", "openrouter", "ollama"] {
-                let granted = for g in s.model_picker.prefs.cross_provider_grants {
-                    if g == pid { break true }
-                } else { false }
-                bloodlineui.action(mut v, "grant:$pid", key_provider_label(pid), t,
-                    bloodlineui.Action { kind: .Ghost, height: 28.0, selected: granted },
-                    control(.ToggleCrossProviderGrant { provider: pid.clone() }))
+        v.col("grants", ui.Box { gap: 6.0 }) { mut v =>
+            for pair in [("r1", ["deepseek", "openai", "anthropic"]), ("r2", ["gemini", "openrouter", "ollama"])] {
+                v.row(pair.0, ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    for pid in pair.1 {
+                        let granted = for g in s.model_picker.prefs.cross_provider_grants {
+                            if g == pid { break true }
+                        } else { false }
+                        icon_pill(mut v, "grant:$pid", if granted { .CheckCircle } else { .Circle },
+                            key_provider_label(pid), t,
+                            bloodlineui.Action { kind: .Secondary, height: 28.0, selected: granted },
+                            control(.ToggleCrossProviderGrant { provider: pid.clone() }))
+                    }
+                }
             }
         }
     }
@@ -1313,18 +1413,20 @@ priv fn settings_extensions_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.T
 priv fn settings_workspace_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     settings_group_label(mut v, "grp-cur-ws", "当前工作区", t)
     v.row("ws-path-card", ui.Box {
-        align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 14.0)
+        align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 12.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         icons.icon(mut v, "ic", .FolderOpen, 18.0, t.accent)
         v.col("info", ui.Box { gap: 2.0 }) { mut v =>
             line(mut v, "name", if s.book.folder.is_empty() { "尚未选择项目目录" } else { visible_name(project(s.book.folder)) }, t.text, 14.0, true)
-            line(mut v, "path", if s.book.folder.is_empty() { "选择目录后即可浏览文件、检查 Git 差异并开展对话" } else { s.book.folder.clone() }, t.muted, 12.0, false)
+            if !s.book.folder.is_empty() {
+                line(mut v, "path", s.book.folder, t.muted, 12.0, false)
+            }
         }
-        bloodlineui.action(mut v, "pick-dir", "切换目录…", t,
-            bloodlineui.Action { height: 28.0 }, Msg.Pick)
+        icon_button(mut v, "pick-dir", .FolderPlus, "切换工作区目录…", t,
+            bloodlineui.Action { kind: .Ghost, height: 28.0 }, Msg.Pick, "⌘O")
         if !s.book.folder.is_empty() {
-            bloodlineui.action(mut v, "reveal-dir", "在访达中显示", t,
+            icon_button(mut v, "reveal-dir", .FolderOpen, "在访达中显示", t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0 },
                 control(.RevealPath { path: s.book.folder.clone() }))
         }
@@ -1336,50 +1438,67 @@ priv fn settings_workspace_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         let prefix = if s.controls.ui_prefs.git_branch_prefix.is_empty() { "amazme/" } else { s.controls.ui_prefs.git_branch_prefix.clone() }
-        v.row("branch-prefix", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "隔离分支前缀", t.text, 13.5, true)
-                line(mut v, "desc", "创建独立作者或隔离工作树时使用的默认分支命名前缀", t.muted, 12.0, false)
-            }
-            for pre in ["amazme/", "feat/", "fix/"] {
-                bloodlineui.action(mut v, "pre:$pre", pre, t,
-                    bloodlineui.Action { kind: .Ghost, height: 28.0, selected: prefix == pre },
-                    control(.SetGitBranchPrefix { prefix: pre.clone() }))
+        v.row("branch-prefix", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "隔离分支前缀", t.text, 13.5, true)
+            hint_for(mut v, "创建独立作者或隔离工作树时使用的默认分支命名前缀", t)
+            v.row("seg", ui.Box {
+                w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(2.0)
+                style: v.style(glass_segmented_track_style(s, t, false))
+            }) { mut v =>
+                for pre in ["amazme/", "feat/", "fix/"] {
+                    let active = prefix == pre
+                    v.row("pre:$pre", ui.Box {
+                        w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(9.0, 0.0)
+                        style: v.style(glass_segmented_item_style(s, t, active, false))
+                    }) { mut v =>
+                        v.text_box("t", pre, .Hug, .Hug, v.style(ui.Style {
+                            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+                        }))
+                    }
+                    v.on_click(control(.SetGitBranchPrefix { prefix: pre.clone() }))
+                    v.describe_label(pre)
+                }
             }
         }
         settings_row_divider(mut v, "div-g1", t)
-        v.row("wt-default", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "优先使用独立 Git Worktree", t.text, 13.5, true)
-                line(mut v, "desc", "多步改动时优先在隔离工作树中执行，避免污染主工作目录", t.muted, 12.0, false)
-            }
-            bloodlineui.action(mut v, "toggle", if s.controls.ui_prefs.worktree_default { "已开启" } else { "已关闭" }, t,
-                bloodlineui.Action { height: 28.0, selected: s.controls.ui_prefs.worktree_default },
-                control(.ToggleWorktreeDefault))
+        v.row("wt-default", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "优先使用独立 Git Worktree", t.text, 13.5, true)
+            hint_for(mut v, "多步改动时优先在隔离工作树中执行，避免污染主工作目录", t)
+            toggle_switch(mut v, "toggle", s.controls.ui_prefs.worktree_default, "优先使用独立 Git Worktree", t,
+                control(.ToggleWorktreeDefault), false, "多步改动时优先在隔离工作树中执行")
         }
         settings_row_divider(mut v, "div-g2", t)
-        v.row("wt-confirm", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "清理 Worktree 前确认", t.text, 13.5, true)
-                line(mut v, "desc", "移除未合并的隔离工作树前弹出确认对话框", t.muted, 12.0, false)
-            }
-            bloodlineui.action(mut v, "toggle", if s.controls.ui_prefs.worktree_confirm_cleanup { "已开启" } else { "已关闭" }, t,
-                bloodlineui.Action { height: 28.0, selected: s.controls.ui_prefs.worktree_confirm_cleanup },
-                control(.ToggleWorktreeConfirm))
+        v.row("wt-confirm", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "清理 Worktree 前确认", t.text, 13.5, true)
+            hint_for(mut v, "移除未合并的隔离工作树前弹出确认对话框", t)
+            toggle_switch(mut v, "toggle", s.controls.ui_prefs.worktree_confirm_cleanup, "清理 Worktree 前确认", t,
+                control(.ToggleWorktreeConfirm), false, "移除未合并的隔离工作树前弹出确认对话框")
         }
         settings_row_divider(mut v, "div-g3", t)
         let diff_m = if s.controls.ui_prefs.diff_mode.is_empty() { "unified" } else { s.controls.ui_prefs.diff_mode.clone() }
-        v.row("diff-mode", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "label", "差异审阅显示", t.text, 13.5, true)
-                line(mut v, "desc", "控制审批与变更面板中的代码差异展示密度", t.muted, 12.0, false)
+        v.row("diff-mode", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
+            line(mut v, "label", "差异审阅显示", t.text, 13.5, true)
+            hint_for(mut v, "控制审批与变更面板中的代码差异展示密度", t)
+            v.row("seg", ui.Box {
+                w: .Hug, gap: 2.0, align: .Center, pad: ui.Insets.all(2.0)
+                style: v.style(glass_segmented_track_style(s, t, false))
+            }) { mut v =>
+                for pair in [("unified", "统一视图"), ("compact", "紧凑视图")] {
+                    let active = diff_m == pair.0
+                    v.row(pair.0, ui.Box {
+                        w: .Hug, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                        style: v.style(glass_segmented_item_style(s, t, active, false))
+                    }) { mut v =>
+                        v.text_box("t", pair.1, .Hug, .Hug, v.style(ui.Style {
+                            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+                        }))
+                    }
+                    v.on_click(control(.SetDiffMode { mode: pair.0.clone() }))
+                    v.describe_label(pair.1)
+                }
             }
-            bloodlineui.action(mut v, "unified", "统一视图", t,
-                bloodlineui.Action { height: 28.0, selected: diff_m == "unified" },
-                control(.SetDiffMode { mode: "unified" }))
-            bloodlineui.action(mut v, "compact", "紧凑视图", t,
-                bloodlineui.Action { height: 28.0, selected: diff_m == "compact" },
-                control(.SetDiffMode { mode: "compact" }))
         }
     }
 }
@@ -1390,42 +1509,52 @@ priv fn settings_usage_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
 
 priv fn settings_remote_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     settings_group_label(mut v, "grp-gw", "远程控制", t)
-    gateway_panel_view(s, s.gateway, mut v, t, true)
+    if ext_enabled(s, "amazme.remote-gateway") || s.gateway.enabled {
+        gateway_panel_view(s, s.gateway, mut v, t, true)
+    } else {
+        v.row("gateway-disabled", ui.Box {
+            align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 12.0)
+            style: v.style(glass_inner_card_style(s, t, false))
+        }) { mut v =>
+            body_text(mut v, "hint", "「Web 漫游网关」模块已在扩展与技能中停用。", t)
+            bloodlineui.action(mut v, "manage-ext", "前往启用…", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0 },
+                control(.SelectSettingsTab { tab: "extensions" }))
+        }
+    }
 
     settings_group_label(mut v, "grp-about", "关于与运行环境", t)
     v.col("about-card", ui.Box {
         gap: 0.0, pad: ui.Insets.all(0.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
-        v.row("ab-ver", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "title", "AmazMe 原生编程工作台", t.text, 13.5, true)
-                line(mut v, "desc", "Blood 原生运行时 · BloodlineUI Apple Liquid Glass 渲染引擎", t.muted, 12.0, false)
-            }
-            v.text_box("ver", "macOS Native", .Hug, .Hug, v.style(ui.Style {
+        v.row("ab-ver", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+            line(mut v, "title", "AmazMe 编程工作台", t.text, 13.5, true)
+            v.text_box("ver", "macOS", .Hug, .Hug, v.style(ui.Style {
                 font: tabular_font(12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
         }
         settings_row_divider(mut v, "div-a1", t)
-        v.row("ab-svc", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
+        v.row("ab-svc", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
             dot(mut v, if s.online { t.success } else { t.warning })
-            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "title", "本机服务连接", t.text, 13.5, true)
-                let svc_state = if s.online { "已连接（私有 Unix Socket）" } else { "未连接 · 点击刷新或重启服务" }
-                line(mut v, "desc", svc_state, t.muted, 12.0, false)
-            }
-            bloodlineui.action(mut v, "refresh-svc", "刷新检测", t,
+            line(mut v, "title", "本机服务", t.text, 13.5, true)
+            let svc_state = if s.online { "已连接" } else { "未连接" }
+            v.text_box("desc", svc_state, .Hug, .Hug, v.style(ui.Style {
+                font: theme_font(s, 12.0, false)
+                color: .Some(bloodlineui.color(if s.online { t.success } else { t.warning })), text_trim: .Cap
+            }))
+            icon_button(mut v, "refresh-svc", .Refresh, "刷新服务检测", t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0 }, Msg.Refresh)
         }
         settings_row_divider(mut v, "div-a2", t)
         let store_path = if s.controls.storage_path.is_empty() { "本机受保护实例目录" } else { s.controls.storage_path.clone() }
-        v.row("ab-store", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 13.0) }) { mut v =>
+        v.row("ab-store", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(16.0, 11.0) }) { mut v =>
             v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "title", "实例数据与草稿目录", t.text, 13.5, true)
-                line(mut v, "desc", store_path, t.muted, 12.0, false)
+                line(mut v, "title", "实例数据目录", t.text, 13.5, true)
+                line(mut v, "desc", store_path, t.muted, 11.5, false)
             }
             if !s.controls.storage_path.is_empty() {
-                bloodlineui.action(mut v, "reveal-store", "在访达中显示", t,
+                icon_button(mut v, "reveal-store", .FolderOpen, "在访达中显示实例目录", t,
                     bloodlineui.Action { kind: .Ghost, height: 28.0 },
                     control(.RevealPath { path: s.controls.storage_path.clone() }))
             }
@@ -1450,8 +1579,8 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
                 command(c, if c.pinned != 0 { "unpin" } else { "pin" }))
             icon_button(mut v, "rename", .Edit, "重命名", t, bloodlineui.Action { height: 32.0, disabled }, chat(.Intent { name: "rename" }))
             icon_button(mut v, "changes", .Diff, "变更历史", t, bloodlineui.Action { height: 32.0, disabled: blocked(s) }, browse(.Open { tab: "changes" }))
-            bloodlineui.action(mut v, "compact", "压缩上下文", t, bloodlineui.Action { height: 32.0, disabled }, control(.CompactContext))
-            hint_for(mut v, "一键自动压缩上下文摘要，保留最近轮次与改动文件", t)
+            icon_button(mut v, "compact", .Compress, "压缩上下文", t, bloodlineui.Action { height: 32.0, disabled }, control(.CompactContext),
+                "一键自动压缩上下文摘要，保留最近轮次与改动文件")
             v.spacer("space", .Fill, .Fixed { pt: 1.0 })
             let archive_msg = if c.archived { command(c, "restore") } else {
                 confirm_open(ConfirmTarget {
@@ -1489,7 +1618,7 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
                 let heading = if !c.origin.is_empty() { "独立作者   ·   ${short(c.base, 12)}" }
                     else { "独立工作树   ·   ${c.authors.len()} 位作者" }
                 line(mut v, "label", heading, t.text, 14.0, true)
-                bloodlineui.action(mut v, "open", "隔离开发", t, bloodlineui.Action { disabled: blocked(s) }, author_cmd(.Open))
+                icon_pill(mut v, "open", .Branch, "隔离开发", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) }, author_cmd(.Open))
             }
         }
         if !c.parent.is_empty() {

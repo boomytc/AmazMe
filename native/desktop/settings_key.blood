@@ -62,6 +62,7 @@ priv fn enter_settings(mut s: State) {
     s.note.clip = .None
     s.feedback = .None
     s.copy = ""
+    s.controls.status_line = ""
 }
 
 priv fn settings_gate(mut s: State, msg: Msg) -> bool {
@@ -236,14 +237,14 @@ priv fn provider_credential_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                 else { "未配置 API Key" }
             line(mut v, "hint", status_desc, if configured { t.text } else { t.muted }, 12.5, configured)
             let label = if saving && active_setup {
-                if s.setup.deleting { "正在清除…" } else { "正在保存…" }
-            } else if configured { "从剪贴板更换…" } else { "从剪贴板设置…" }
-            bloodlineui.action(mut v, "begin", label, t,
+                if s.setup.deleting { "清除中…" } else { "保存中…" }
+            } else if configured { "更换密钥" } else { "设置密钥" }
+            icon_pill(mut v, "begin", .Key, label, t,
                 bloodlineui.Action { height: 28.0, disabled: saving },
-                Msg.Keychain { action: .Begin { provider: slug.clone() } })
-            hint_for(mut v, "确认后读取剪贴板并保存至 macOS 钥匙串。不会显示密钥或改动剪贴板。", t)
+                Msg.Keychain { action: .Begin { provider: slug.clone() } },
+                "确认后从剪贴板写入 macOS 钥匙串，不回显密钥且不改动剪贴板")
             if configured {
-                bloodlineui.action(mut v, "delete", "清除密钥", bloodlineui.Theme { text: t.danger, ..t },
+                icon_button(mut v, "delete", .Trash, "清除密钥", bloodlineui.Theme { text: t.danger, ..t },
                     bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: saving },
                     Msg.Keychain { action: .Delete { provider: slug.clone() } })
             }

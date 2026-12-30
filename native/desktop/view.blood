@@ -114,7 +114,8 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
     } } else { "" }
     let gap = 5.0f32
     let dot_slot = 14.0f32
-    let font = theme_font(s, 13.5, active)
+    // Keep font weight constant across active/inactive selection to prevent horizontal text jitter.
+    let font = theme_font(s, 13.5, false)
     let label_font = ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM }
     let time_font = tabular_font(11.0, false)
     let badge_width = if badge.is_empty() { 0.0f32 } else { std.f32.max(26.0, v.measure_text(badge, label_font).ceil()) + gap }

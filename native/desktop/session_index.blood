@@ -143,7 +143,7 @@ priv fn step_scroll(mut s: State) -> bool {
 }
 
 priv fn qa_tick_hint(turn: QaTurn) -> str {
-    let head = if turn.bookmarked { "第 ${turn.index} 轮 · ★ 已收藏" } else { "第 ${turn.index} 轮" }
+    let head = if turn.bookmarked { "第 ${turn.index} 轮 · 已收藏" } else { "第 ${turn.index} 轮" }
     let body = "$head\n问：${turn.question}"
     if !turn.answer.is_empty() { body.push("\n答：${turn.answer}") }
     body.push("\n左键跳转 · 右键书签")

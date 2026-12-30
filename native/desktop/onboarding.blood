@@ -10,32 +10,28 @@ priv fn starter_card(s: State, mut v: ui.View<Msg>, key: str, glyph: icons.Symbo
 {
     let st = v.style(ui.Style {
         radius, squircle: true, corners: .Squircle
-        glass: .Surface, frost: if t.dark { 0.35 } else { 0.30 }
-        glass_rim: .Some(glass_rim_for(t, true))
-        bg: .Some(ui.Color.from_rgb(if t.dark { 0x1e1e24 } else { 0xffffff }, if t.dark { 0.72 } else { 0.86 }))
+        glass: .Surface
+        glass_rim: .Some(glass_rim_for(t, true, false))
+        bg: .Some(ui.Color.from_rgb(if t.dark { 0x1e1e24 } else { 0xffffff }, if t.dark { 0.78 } else { 0.88 }))
         hover_bg: .Some(if disabled { ui.Color.from_rgb(t.page, 0.72) } else { glass_hover_bg(t) })
         pressed_bg: .Some(glass_pressed_bg(t))
         border_w: 0.75, border: .Some(glass_hairline(t))
         hover_border: .Some(if disabled { glass_hairline(t) } else { glass_accent_border(t) })
-        shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: if t.dark { 0.20 } else { 0.05 }
         focus_for: v.scope_id().child(key)
     })
-    v.col(key, ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets.xy(14.0, 12.0), style: st }) { mut v =>
-        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            icons.icon(mut v, "icon", glyph, 15.0, if disabled { t.muted } else { t.text })
-            v.text_box("title", title, .Fill, .Hug, v.style(ui.Style {
-                font: theme_font(s, 13.5, true)
-                color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
-            }))
-        }
-        v.text_box("desc", subtitle, .Fill, .Hug, v.style(ui.Style {
-            font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 42.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 0.0), style: st }) { mut v =>
+        icons.icon(mut v, "icon", glyph, 15.0, if disabled { t.muted } else { t.accent })
+        v.text_box("title", title, .Fill, .Hug, v.style(ui.Style {
+            font: theme_font(s, 13.5, true)
+            color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
         }))
+        icons.icon(mut v, "go", .ChevronRight, 12.5, t.muted)
         v.decorative()
     }
     if !disabled { v.on_click(msg.clone()) }
     v.describe_label(title)
     v.describe(if disabled { ui.DISABLED } else { 0u8 }, subtitle)
+    hint_for(mut v, subtitle, t, key)
 }
 
 priv fn starter_msg(s: State, text: str) -> Msg {
@@ -63,11 +59,10 @@ priv fn recent_workspaces_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.The
     if folders.len == 0 { return }
     let card_st = v.style(ui.Style {
         radius: rad, squircle: true, corners: .Squircle
-        glass: .Surface, frost: if t.dark { 0.35 } else { 0.30 }
-        glass_rim: .Some(glass_rim_for(t, true))
-        bg: .Some(ui.Color.from_rgb(if t.dark { 0x1e1e24 } else { 0xffffff }, if t.dark { 0.72 } else { 0.86 }))
+        glass: .Surface
+        glass_rim: .Some(glass_rim_for(t, true, false))
+        bg: .Some(ui.Color.from_rgb(if t.dark { 0x1e1e24 } else { 0xffffff }, if t.dark { 0.78 } else { 0.88 }))
         border_w: 0.75, border: .Some(glass_hairline(t))
-        shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: if t.dark { 0.20 } else { 0.05 }
     })
     let row_r = row_radius(s)
     v.col("recent-workspaces", ui.Box {
@@ -116,16 +111,13 @@ priv fn recent_workspaces_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.The
 priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let selected = !s.book.folder.is_empty()
     let loading = !s.book.session.is_empty() && s.conversation.view.is_none()
-    let setup = s.conversation.config_known && !s.conversation.configured
+    let setup = (s.conversation.config_known || s.controls.providers_status_loaded) && !any_provider_ready(s)
     let rad = card_radius(s)
     let col_w = content_width_for(s, v.width())
     let narrow = col_w < 580.0
-    let title = if loading { "正在恢复对话" } else if !selected { "从一个项目开始" }
-        else if setup { "配置模型后开始编程" } else { "今天想做什么？" }
-    let subtitle = if loading { "正在同步会话记录与项目状态…" }
-        else if !selected { "选择本机代码目录，开启原生对话、代码审查与可验证交付" }
-        else if setup { "尚未检测到可用模型密钥。你仍可先浏览项目文件与 Git 变更，或前往钥匙串配置" }
-        else { "直接输入任务、用 @ 引用项目文件或会话，或从下方快捷入口开始" }
+    let title = if loading { "正在恢复对话" } else if !selected { "选择一个项目开始" }
+        else if setup { "配置模型后开始" } else { "今天想做什么？" }
+    let subtitle = if loading { "正在同步会话状态…" } else { "" }
     let card_w = std.f32.min(620.0, std.f32.max(260.0, col_w - 24.0))
     let recent = if !selected && !loading { recent_workspaces(s) } else { [] }
     v.col("welcome", ui.Box { h: .Fill, gap: 16.0, align: .Center, justify: .Center }) { mut v =>
@@ -134,11 +126,10 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center
                 style: v.style(ui.Style {
                     radius: 15.0, squircle: true, corners: .Squircle
-                    glass: .Surface, frost: 0.55
-                    glass_rim: .Some(glass_rim_for(t, false))
-                    bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.78 } else { 0.88 }))
-                    border_w: 0.75, border: .Some(glass_hairline(t))
-                    shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: if t.dark { 0.28 } else { 0.07 }
+                    glass: .Surface
+                    glass_rim: .Some(glass_rim_for(t, false, false))
+                    bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.82 } else { 0.90 }))
+                    border_w: 0.75, border: .Some(glass_rim_edge(t))
                 })
             }) { mut v =>
                 icons.icon(mut v, "project",
@@ -148,17 +139,18 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         }
         v.col("intro", ui.Box { w: .Fixed { pt: card_w }, gap: 8.0, align: .Center }) { mut v =>
             if selected && !loading {
-                let pill_label = model_pill_label(s.model_picker)
+                let pill_label = composer_model_pill_text(s)
+                let pill_fast = !setup && s.model_picker.fast_mode && active_model_spec(s.model_picker).fast_eligible
                 v.row("workspace-pill", ui.Box {
-                    w: .Hug, h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(11.0, 0.0)
+                    w: .Hug, h: .Fixed { pt: 28.0 }, gap: 7.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0)
                     style: v.style(ui.Style {
-                        radius: 13.0, corners: .Capsule
-                        glass: .Pill, frost: 0.50
-                        glass_rim: .Some(glass_rim_for(t, true))
-                        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.74 } else { 0.86 }))
+                        radius: 14.0, corners: .Capsule
+                        glass: .Pill
+                        glass_rim: .Some(glass_rim_for(t, true, false))
+                        bg: .Some(ui.Color.from_rgb(popover_surface(t), if t.dark { 0.78 } else { 0.88 }))
                         hover_bg: .Some(glass_hover_bg(t))
                         pressed_bg: .Some(glass_pressed_bg(t))
-                        border_w: 0.75, border: .Some(glass_hairline(t))
+                        border_w: 0.75, border: .Some(glass_rim_edge(t))
                         hover_border: .Some(glass_accent_border(t))
                         focus_for: v.scope_id().child("workspace-pill")
                     })
@@ -166,10 +158,14 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     dot(mut v, if setup { t.warning } else { t.success })
                     bloodlineui.text(mut v, "proj", visible_name(project(s.book.folder)), t,
                         bloodlineui.Text { size: 12.0, strong: true })
-                    bloodlineui.text(mut v, "sep", "·", t, bloodlineui.Text { size: 12.0, muted: true })
+                    v.row("sep", ui.Box {
+                        w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 11.0 }
+                        style: v.style(ui.Style { bg: .Some(glass_hairline(t)) })
+                    }) { _ => }
                     bloodlineui.text(mut v, "model-tag", pill_label.clone(), t,
                         bloodlineui.Text { size: 12.0, muted: true })
-                    bloodlineui.text(mut v, "caret", "▾", t, bloodlineui.Text { size: 11.0, muted: true })
+                    if pill_fast { icons.icon(mut v, "fast", .Bolt, 12.0, t.accent) }
+                    icons.icon(mut v, "caret", .ChevronDown, 12.0, t.muted)
                     v.decorative()
                 }
                 v.on_click(control(.ToggleModelPicker))
@@ -181,10 +177,12 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
             }))
             v.describe_heading()
-            v.text_box("subtitle", subtitle, .Fill, .Hug, v.style(ui.Style {
-                font: theme_font(s, 13.0, false), color: .Some(bloodlineui.color(t.muted))
-                text_align: .Some(.Center), text_trim: .Cap
-            }))
+            if !subtitle.is_empty() {
+                v.text_box("subtitle", subtitle, .Fill, .Hug, v.style(ui.Style {
+                    font: theme_font(s, 13.0, false), color: .Some(bloodlineui.color(t.muted))
+                    text_align: .Some(.Center), text_trim: .Cap
+                }))
+            }
         }
         if !loading {
             if !selected {
@@ -200,11 +198,22 @@ priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 if !recent.is_empty() {
                     recent_workspaces_card(s, mut v, t, recent.view_of(), std.f32.min(460.0, card_w), rad)
                 }
-                v.row("tips", ui.Box { gap: 14.0, align: .Center, justify: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
-                    bloodlineui.text(mut v, "k1", "⌘O 打开项目", t, bloodlineui.Text { size: 12.0, muted: true })
-                    bloodlineui.text(mut v, "k2", "⌘F 搜索会话", t, bloodlineui.Text { size: 12.0, muted: true })
-                    bloodlineui.text(mut v, "k3", "⌘\\ 收起侧栏", t, bloodlineui.Text { size: 12.0, muted: true })
-                    bloodlineui.text(mut v, "k4", "⌘, 设置", t, bloodlineui.Text { size: 12.0, muted: true })
+                v.row("tips", ui.Box { w: .Hug, gap: 14.0, align: .Center, justify: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                    let cap_st = v.style(ui.Style {
+                        radius: 5.0, squircle: true, corners: .Squircle
+                        bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.06 } else { 0.04 }))
+                        border_w: 0.75, border: .Some(glass_hairline(t))
+                    })
+                    for pair in [("k1", "⌘O", "打开项目"), ("k2", "⌘F", "搜索会话"), ("k3", "⌘\\", "侧栏"), ("k4", "⌘,", "设置")] {
+                        v.row(pair.0, ui.Box { w: .Hug, gap: 5.0, align: .Center }) { mut v =>
+                            v.row("cap", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(6.0, 0.0), style: cap_st }) { mut v =>
+                                v.text_box("k", pair.1, .Hug, .Hug, v.style(ui.Style {
+                                    font: tabular_font(11.0, true), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                                }))
+                            }
+                            bloodlineui.text(mut v, "lbl", pair.2, t, bloodlineui.Text { size: 12.0, muted: true })
+                        }
+                    }
                 }
             } else if setup {
                 v.row("actions", ui.Box { align: .Center, justify: .Center, gap: 10.0 }) { mut v =>

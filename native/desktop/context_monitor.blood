@@ -2,7 +2,6 @@ namespace desktop
 
 priv struct ContextMonitorState {
     open: bool = false
-    compact_composer: bool = false
     scope: str = "context"
     metrics: providers.ContextMetrics = providers.ContextMetrics {}
     quota: providers.QuotaTracker = providers.QuotaTracker {}
@@ -151,8 +150,10 @@ priv fn scope_tile(mut v: ui.View<Msg>, key: str, label: str, total: u64, active
         border_w: 0.75, border: .Some(if active { glass_accent_border(t) } else { ui.Color.from_rgb(t.text, if t.dark { 0.09 } else { 0.07 }) })
     })
     v.col(key, ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets.xy(10.0, 7.0), style: st }) { mut v =>
-        bloodlineui.text(mut v, "lbl", label, t,
-            bloodlineui.Text { size: 11.0, strong: active, ink: .Some(if active { t.accent } else { t.muted }) })
+        v.text_box("lbl", label, .Fill, .Hug, v.style(ui.Style {
+            overlay: true, font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM }
+            color: .Some(bloodlineui.color(if active { t.accent } else { t.muted })), text_trim: .Cap
+        }))
         v.text_box("num", format_tokens_compact(total), .Fill, .Hug, v.style(ui.Style {
             overlay: true, font: tabular_font(14.0, true)
             color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
@@ -210,9 +211,12 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
         style: v.style(glass_popover_style(s, t, popover_radius(s)))
     }) { mut v =>
         v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
-        // 1. Header: 上下文 + % badge + 精简 toggle + one-click 压缩 (auto_compact) + refresh + close
+        // 1. Header: 上下文 + % badge + one-click 压缩 (auto_compact) + refresh + close
         v.row("ring-bar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            line(mut v, "title", "上下文", t.text, 14.0, true)
+            v.text_box("title", "上下文", .Hug, .Hug, v.style(ui.Style {
+                overlay: true, font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }
+                color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+            }))
             v.row("badge", ui.Box {
                 w: .Hug, h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0)
                 style: v.style(ui.Style {
@@ -227,13 +231,9 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                 }))
             }
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            bloodlineui.action(mut v, "compact-toggle", if mon.compact_composer { "精简: 开" } else { "精简" }, t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, selected: mon.compact_composer },
-                control(.ToggleCompactComposer))
-            hint_for(mut v, "精简输入栏：收起次要工具按钮", t)
-            bloodlineui.action(mut v, "compact", "压缩", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.CompactContext))
-            hint_for(mut v, "一键自动压缩上下文并保留最近轮次与改动文件", t)
+            icon_button(mut v, "compact", .Compress, "一键压缩上下文", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.CompactContext),
+                "保留最近轮次与改动文件")
             icon_button(mut v, "refresh", .Refresh, "刷新用量", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshContext))
             icon_button(mut v, "close", .Close, "关闭", t,
@@ -266,13 +266,12 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                 }
             }
             v.row("meta", ui.Box { align: .Center }) { mut v =>
-                let rem = m.context_window.saturating_sub(m.context_tokens)
-                v.text_box("ctx", "已使用 ${format_tokens_compact(m.context_tokens)} · 剩余 ${format_tokens_compact(rem)} / ${format_tokens_compact(m.context_window)}",
+                v.text_box("ctx", "已用 ${format_tokens_compact(m.context_tokens)} / ${format_tokens_compact(m.context_window)}",
                     .Fill, .Hug, v.style(ui.Style {
                         overlay: true, font: tabular_font(11.5, false)
                         color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                     }))
-                v.text_box("left", "${100u64.saturating_sub(pct)}%", .Hug, .Hug, v.style(ui.Style {
+                v.text_box("left", "剩余 ${100u64.saturating_sub(pct)}%", .Hug, .Hug, v.style(ui.Style {
                     overlay: true, font: tabular_font(11.5, false)
                     color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                 }))
@@ -387,7 +386,7 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
             let avg = if count > 0 { sum_tps / count } else { 0u64 }
             v.row("rate-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 bloodlineui.text(mut v, "lbl", "速率", t, bloodlineui.Text { size: 11.5, muted: true })
-                v.row("spark", ui.Box { gap: 3.0, align: .End, h: .Fixed { pt: 18.0 } }) { mut v =>
+                v.row("spark", ui.Box { w: .Hug, gap: 3.0, align: .End, h: .Fixed { pt: 18.0 } }) { mut v =>
                     let take = std.num.min(count, 7u64)
                     let start_idx = count - take
                     let pad_empty = 7u64 - take
@@ -502,14 +501,14 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                     h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: inner_st
                 }) { mut v =>
                     dot(mut v, t.muted)
-                    line(mut v, "hint", "${provider_display_name(spec.provider)} 支持官方余额查询 · 刷新用量获取", t.muted, 11.5, false)
+                    line(mut v, "hint", "${provider_display_name(spec.provider)} · 待刷新余额", t.muted, 11.5, false)
                 }
             } else if providers.is_local_provider(spec.provider) {
                 v.row("quota-local", ui.Box {
                     h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: inner_st
                 }) { mut v =>
                     dot(mut v, t.success)
-                    line(mut v, "hint", "${provider_display_name(spec.provider)} · 本机推理零外部费用", t.muted, 11.5, false)
+                    line(mut v, "hint", "${provider_display_name(spec.provider)} · 本机推理", t.muted, 11.5, false)
                 }
             }
         }

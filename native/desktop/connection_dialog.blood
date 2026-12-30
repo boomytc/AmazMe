@@ -52,17 +52,15 @@ priv fn connection_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         else if s.offline { "本机服务已断开" } else { "无法连接本机服务" }
     let host = v.style(ui.Style { overlay: true, transition: .Snap })
     let panel = v.style(ui.Style { overlay: true, blocks_input: true, transition: .Snap,
-        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.58 } else { 0.24 })) })
-    let card = v.style(ui.Style { overlay: true, transition: .Snap, radius: 14.0, border_w: 1.0,
-        bg: .Some(bloodlineui.color(t.panel)), border: .Some(bloodlineui.color(t.border)),
-        shadow_blur: 22.0, shadow_dy: 8.0, shadow_alpha: 0.18 })
+        bg: .Some(ui.Color.from_rgb(0x0a0d12, if t.dark { 0.52 } else { 0.22 })) })
+    let card = v.style(glass_dialog_style(s, t))
     v.col("fault-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host }) { mut v =>
         v.col("fault", ui.Box { w: .Fixed { pt: v.width() }, h: .Fill, align: .Center, justify: .Center, style: panel }) { mut v =>
             v.key(.Escape, ui.Mods {}, .Connection { action: .Dismiss })
-            v.col("card", ui.Box { w: .Fixed { pt: 406.0 }, gap: 14.0, pad: ui.Insets.all(20.0), style: card }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: std.f32.min(420.0, v.width() - 32.0) }, gap: 14.0, pad: ui.Insets.all(20.0), style: card }) { mut v =>
                 v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                    icons.icon(mut v, "warning", .AlertTriangle, 21.0, t.warning)
-                    line(mut v, "title", caption, t.text, 17.0, true)
+                    icons.icon(mut v, "warning", .AlertTriangle, 20.0, t.warning)
+                    line(mut v, "title", caption, t.text, 16.0, true)
                     v.describe_live_polite()
                 }
                 if !locked && !s.startup_error.is_empty() { body_text(mut v, "detail", short(s.startup_error, 200), t) }

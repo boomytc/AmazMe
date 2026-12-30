@@ -156,7 +156,7 @@ test "the send shortcut preference persists without changing composition or loca
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, ui.key("root").child("body").child("settings").child("send-key").child("command"))
+    click(mut scene, mut s, ui.key("root").child("body").child("settings").child("behavior-card").child("send-key").child("seg").child("command"))
     let restored = std.json.decode<Book>(std.json.encode(s.book))?
     assert s.dirty && restored.command_enter
     act(mut s, chat(.Panel { name: "" }))

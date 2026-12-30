@@ -7,24 +7,26 @@ test "model picker handles 180+ catalog search, favorites, thinking adaptation, 
             id: "ext-m-$i", name: "Extended Model $i", provider: "openrouter", protocol: "openai"
         })
     }
-    let _ = providers.toggle_favorite(mut picker.prefs, picker.account_key, "openai:gpt-5")
-    assert pick_model(mut picker, "openai", "gpt-5")
+    let _ = providers.toggle_favorite(mut picker.prefs, picker.account_key, "openai:gpt-5.4")
+    assert pick_model(mut picker, "openai", "gpt-5.4")
     set_thinking_level(mut picker, "high")
     picker.fast_mode = true
-    assert model_pill_label(picker).contains("GPT-5") && model_pill_label(picker).contains("⚡")
+    assert model_pill_label(picker).contains("GPT-5.4") && model_pill_label(picker).contains("⚡")
 
     // Switching to model without fast support turns off fast badge and adapts thinking level.
-    assert pick_model(mut picker, "deepseek", "deepseek-chat")
+    assert pick_model(mut picker, "deepseek", "deepseek-v4-pro")
     assert !picker.fast_mode && picker.selected_thinking == "off"
 
     // Send race lock prevents concurrent model change.
     picker.switching_lock = true
-    assert !pick_model(mut picker, "gemini", "gemini-2.5-pro")
-    assert picker.selected_model == "deepseek-chat"
+    assert !pick_model(mut picker, "gemini", "gemini-3.5-flash")
+    assert picker.selected_model == "deepseek-v4-pro"
     picker.switching_lock = false
 
     // Render offscreen via real BloodlineUI Scene: Model Picker & Context Monitor live in floating popover-host (never duplicated in Settings Models tab).
     let s = seeded_chat(agent.Session { id: "m8-s1", folder: "/demo", title: "模型测试", phase: "done", seq: 2 })
+    s.controls.provider_configured.insert("openrouter", true)
+    s.controls.provider_configured.insert("deepseek", true)
     s.model_picker = picker
     s.model_picker.open = true
     s.model_picker.layer = "catalog"
@@ -114,7 +116,7 @@ test "model picker uses effective catalog, fuzzy search, xhigh effort, reset pil
 
     let picker = ModelPickerState {}
     picker.prefs.providers.push(providers.ProviderConfig {
-        id: "openai", enabled: true, disabled_models: ["gpt-4.1"]
+        id: "openai", enabled: true, disabled_models: ["gpt-5.3-codex"]
         custom_models: [providers.ModelSpec {
             id: "gpt-custom-lab", name: "GPT Custom Lab", provider: "openai", protocol: "openai_responses"
             context_window: 512_000, supports_reasoning: true, thinking_levels: ["off", "high", "xhigh"]
@@ -123,7 +125,7 @@ test "model picker uses effective catalog, fuzzy search, xhigh effort, reset pil
     picker.prefs.providers.push(providers.ProviderConfig { id: "groq", enabled: false })
     let eff = effective_picker_catalog(picker)
     let has_custom = for m in eff { if m.id == "gpt-custom-lab" { break true } } else { false }
-    let has_disabled = for m in eff { if m.id == "gpt-4.1" || m.provider == "groq" { break true } } else { false }
+    let has_disabled = for m in eff { if m.id == "gpt-5.3-codex" || m.provider == "groq" { break true } } else { false }
     assert has_custom && !has_disabled
 
     // Pi Roam fuzzy sub-sequence & provider/query searches across 19 providers.

@@ -2,13 +2,21 @@ namespace desktop
 
 @derive(std.Json, Eq)
 priv struct ExtensionEntry {
+    id: str = ""
     name: str = ""
+    version: str = "1.0.0"
     source: str = "builtin"
+    category: str = ""
     healthy: bool = true
     summary: str = ""
+    extension_points: Vec<str> = []
+    toggleable: bool = true
+    enabled: bool = true
+    error: str = ""
+    origin_path: str = ""
 }
 
-/// Unified Extension / MCP / Skills Manager with round-trip draft & scroll preservation.
+/// Unified Extension / Plugin / MCP / Skills Manager with round-trip draft & scroll preservation.
 priv struct ExtensionManagerState {
     open: bool = false
     source_filter: str = "all"
@@ -16,9 +24,17 @@ priv struct ExtensionManagerState {
     query: str = ""
     mcp_config_path: str = ""
     mcp_config_exists: bool = false
+    plugins_dir: str = ""
+    plugins_dir_exists: bool = false
+    prefs: providers.ExtensionPrefs = providers.ExtensionPrefs {}
     entries: Vec<ExtensionEntry> = []
     saved_draft: str = ""
     saved_scroll: f32 = 0.0
+}
+
+priv fn extension_entry_id(e: ExtensionEntry) -> str {
+    if !e.id.is_empty() { return e.id.clone() }
+    "${e.source}.${e.name}"
 }
 
 priv fn open_extension_manager(mut mgr: ExtensionManagerState, current_draft: str, current_scroll: f32) {
@@ -36,9 +52,26 @@ priv fn ext_source_label(src: str) -> str {
     match src {
         "all" => "全部"
         "builtin" => "内置"
+        "plugin" => "插件"
         "mcp" => "MCP"
         "skill" => "技能"
         _ => src.clone()
+    }
+}
+
+priv fn ext_point_label(ep: str) -> str {
+    match ep {
+        "tools" => "工具"
+        "composer" => "输入栏"
+        "popover" => "浮层"
+        "panel" => "面板"
+        "sidebar" => "侧栏"
+        "provider" => "模型"
+        "command" => "命令"
+        "mcp" => "MCP"
+        "skill" => "技能"
+        "gateway" => "网关"
+        _ => ep.clone()
     }
 }
 
@@ -48,7 +81,7 @@ priv fn filter_extensions(mgr: ExtensionManagerState) -> Vec<ExtensionEntry> {
     for e in mgr.entries {
         if mgr.source_filter != "all" && e.source != mgr.source_filter { continue }
         if mgr.only_errors && e.healthy { continue }
-        if !q.is_empty() && !std.text.lower(e.name).contains(q) && !std.text.lower(e.summary).contains(q) { continue }
+        if !q.is_empty() && !std.text.lower(e.name).contains(q) && !std.text.lower(e.summary).contains(q) && !std.text.lower(e.id).contains(q) { continue }
         out.push(e.clone())
     }
     move out
@@ -60,21 +93,21 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
     v.col("ext-manager", ui.Box { gap: 10.0 }) { mut v =>
         // Search & Segmented Source Filter Toolbar
         v.row("search-bar", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-            v.field("query", "搜索内置工具、MCP 服务或工作区技能…", mgr.query,
+            v.field("query", "搜索内置模块、本地插件、MCP 服务或技能…", mgr.query,
                 ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
                 control(.SearchExtensions { query: move value })
             }
-            bloodlineui.action(mut v, "refresh", "刷新", t,
+            icon_button(mut v, "refresh", .Refresh, "刷新清单", t,
                 bloodlineui.Action { kind: .Ghost, height: 30.0 }, control(.RefreshExtensions))
         }
         v.row("filters", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            for src in ["all", "builtin", "mcp", "skill"] {
+            for src in ["all", "builtin", "plugin", "mcp", "skill"] {
                 bloodlineui.action(mut v, "src:$src", ext_source_label(src), t,
                     bloodlineui.Action { kind: .Ghost, height: 28.0, selected: mgr.source_filter == src },
                     control(.FilterExtSource { source: src.clone() }))
             }
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            bloodlineui.action(mut v, "only-errors", "仅看异常", t,
+            icon_button(mut v, "only-errors", .AlertTriangle, "仅看异常项", t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0, selected: mgr.only_errors }, control(.ToggleExtErrors))
         }
         // InsetGrouped entries card
@@ -84,9 +117,10 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
         }) { mut v =>
             if shown.is_empty() {
                 v.row("empty", ui.Box { pad: ui.Insets.xy(16.0, 18.0), align: .Center }) { mut v =>
-                    let msg = if mgr.entries.is_empty() { "正在读取本机工具、MCP 与技能清单…" }
+                    let msg = if mgr.entries.is_empty() { "正在读取内置模块、本地插件、MCP 与技能清单…" }
                         else if mgr.only_errors { "所有扩展与服务状态均正常。" }
-                        else { "没有匹配的扩展、MCP 服务或技能。" }
+                        else if mgr.source_filter == "plugin" { "暂无外部本地插件，可在下方 plugins 目录中放入 plugin.json。" }
+                        else { "没有匹配的扩展、插件、MCP 服务或技能。" }
                     body_text(mut v, "hint", msg, t)
                 }
             } else {
@@ -97,26 +131,73 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
                         }
                     }
                     let e = shown[i]
-                    let badge = if e.healthy { "正常" } else { "异常" }
-                    let badge_ink = if e.healthy { t.success } else { t.warning }
-                    v.row("ext:$i", ui.Box {
-                        gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0)
-                    }) { mut v =>
-                        dot(mut v, badge_ink)
-                        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                            line(mut v, "name", e.name, t.text, 13.5, true)
-                            let desc = if e.summary.is_empty() { ext_source_label(e.source) } else { e.summary.clone() }
-                            line(mut v, "summary", desc, t.muted, 12.0, false)
-                        }
-                        v.text_box("source", ext_source_label(e.source), .Hug, .Hug, v.style(ui.Style {
-                            font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                        }))
-                        v.text_box("status", badge, .Hug, .Hug, v.style(ui.Style {
-                            font: theme_font(s, 11.5, true), color: .Some(bloodlineui.color(badge_ink)), text_trim: .Cap
-                        }))
+                    let eid = extension_entry_id(e)
+                    let badge_ink = if !e.healthy { t.warning } else if e.enabled { t.success } else { t.muted }
+                    let ep_tags = Vec.new<str>()
+                    for ep in e.extension_points { ep_tags.push(ext_point_label(ep)) }
+                    let meta_text = if !e.healthy && !e.error.is_empty() {
+                        "${ext_source_label(e.source)} · ${e.error}"
+                    } else if !ep_tags.is_empty() {
+                        "${ext_source_label(e.source)} · ${std.text.join(ep_tags, " / ")}"
+                    } else {
+                        ext_source_label(e.source)
                     }
+                    v.row("ext:$i", ui.Box {
+                        gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 10.0)
+                    }) { mut v =>
+                        icons.icon(mut v, "status", if e.healthy { .CheckCircle } else { .AlertTriangle }, 14.5, badge_ink)
+                        v.col("info", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                            v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                v.text_box("name", e.name, .Hug, .Hug, v.style(ui.Style {
+                                    font: theme_font(s, 13.5, true)
+                                    color: .Some(bloodlineui.color(if e.enabled && e.healthy { t.text } else { t.muted }))
+                                    text_trim: .Cap
+                                }))
+                                if !e.version.is_empty() && (e.source == "plugin" || e.source == "builtin") {
+                                    v.text_box("ver", "v${e.version}", .Hug, .Hug, v.style(ui.Style {
+                                        font: tabular_font(11.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                                    }))
+                                }
+                            }
+                            v.text_box("meta", meta_text, .Fill, .Hug, v.style(ui.Style {
+                                font: theme_font(s, 11.5, false)
+                                color: .Some(bloodlineui.color(if !e.healthy { t.warning } else { t.muted }))
+                                text_trim: .Cap
+                            }))
+                        }
+                        if e.toggleable && e.healthy {
+                            toggle_switch(mut v, "toggle", e.enabled, e.name, t,
+                                control(.ToggleExtension { id: eid.clone() }), false, e.summary)
+                        } else if !e.toggleable {
+                            v.text_box("core", "核心", .Hug, .Hug, v.style(ui.Style {
+                                font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                            }))
+                        }
+                    }
+                    let tip = if e.summary.is_empty() { "${e.name} · ${ext_source_label(e.source)}" } else { e.summary.clone() }
+                    hint_for(mut v, tip, t, "ext:$i")
                 }
             }
+        }
+        // Local Plugins Directory Card (isolated to AmazMe instance + project .amazme/plugins)
+        let plugins_reveal = if !mgr.plugins_dir.is_empty() {
+            if mgr.plugins_dir_exists { mgr.plugins_dir.clone() }
+            else { std.path.parent(mgr.plugins_dir) ?? mgr.plugins_dir.clone() }
+        } else { s.controls.storage_path.clone() }
+        v.row("plugins-dir", ui.Box {
+            gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0)
+            style: v.style(glass_inner_card_style(s, t, false))
+        }) { mut v =>
+            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+                line(mut v, "title", "本地插件目录 (plugins/plugin.json)", t.text, 13.5, true)
+                let p_desc = if !mgr.plugins_dir.is_empty() {
+                    if mgr.plugins_dir_exists { mgr.plugins_dir.clone() } else { "${mgr.plugins_dir}（尚未创建）" }
+                } else { "支持实例 plugins/ 与项目 .amazme/plugins/ 扩展清单" }
+                line(mut v, "path", p_desc, t.muted, 12.0, false)
+            }
+            icon_button(mut v, "reveal-plugins", .FolderOpen, "在访达中显示插件目录", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: plugins_reveal.is_empty() },
+                control(.RevealPath { path: plugins_reveal }))
         }
         // MCP Config Card with Reveal in Finder action
         let reveal_target = if !mgr.mcp_config_path.is_empty() {
@@ -128,13 +209,13 @@ priv fn extension_manager_view(s: State, mgr: ExtensionManagerState, mut v: ui.V
             style: v.style(glass_inner_card_style(s, t, false))
         }) { mut v =>
             v.col("info", ui.Box { gap: 2.0 }) { mut v =>
-                line(mut v, "title", "本地 MCP 配置文件 (mcp.json)", t.text, 13.5, true)
+                line(mut v, "title", "本地 MCP 配置 (mcp.json)", t.text, 13.5, true)
                 let path_desc = if !mgr.mcp_config_path.is_empty() {
                     if mgr.mcp_config_exists { mgr.mcp_config_path.clone() } else { "${mgr.mcp_config_path}（尚未创建）" }
-                } else { "遵循 0600 权限校验，仅加载本实例专属配置" }
+                } else { "仅加载当前实例的本地配置" }
                 line(mut v, "path", path_desc, t.muted, 12.0, false)
             }
-            bloodlineui.action(mut v, "reveal-mcp", "在访达中显示 mcp.json", t,
+            icon_button(mut v, "reveal-mcp", .FolderOpen, "在访达中显示 mcp.json", t,
                 bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: reveal_target.is_empty() },
                 control(.RevealPath { path: reveal_target }))
         }

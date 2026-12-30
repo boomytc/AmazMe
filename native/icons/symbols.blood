@@ -10,5 +10,6 @@ pub enum Symbol {
     More, List, Grid, ListCheck, Team, User, Target, Graph, Box, Book,
     Bolt, Prompt, Key, Shield, Info, Help, Alert, Bell, Trash, Eye,
     Filter, Globe, Download, Square, Circle, FilledDot, Expand, Collapse, Rewind, Compass,
-    Layers, Keyboard, CheckCircle, AlertTriangle, PlusCircle, FileText, FileDiff, FolderPlus, PlusSmall, Bookmark, Busy, CopyMessage, Mic
+    Layers, Keyboard, CheckCircle, AlertTriangle, PlusCircle, FileText, FileDiff, FolderPlus, PlusSmall, Bookmark, Busy, CopyMessage, Mic,
+    Star, StarFilled, Minus, EyeOff, Sliders, Compress
 }

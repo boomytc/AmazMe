@@ -42,8 +42,15 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if s.controls.ui_prefs_pending && !s.controls.ui_prefs_loaded && s.online {
         return .Some(agent.Request { op: "prefs", text: "ui_prefs" })
     }
-    if in_settings(s) && s.controls.settings_tab == "providers" && !s.controls.providers_status_loaded && s.online {
+    if s.controls.model_prefs_pending && !s.controls.model_prefs_loaded && s.online {
+        return .Some(agent.Request { op: "prefs" })
+    }
+    if (s.controls.providers_status_pending || (in_settings(s) && s.controls.settings_tab == "providers")) &&
+        !s.controls.providers_status_loaded && s.online {
         return .Some(agent.Request { op: "providers_status" })
+    }
+    if s.controls.ext_prefs_pending && !s.controls.ext_prefs_loaded && s.online {
+        return .Some(agent.Request { op: "prefs", text: "extensions" })
     }
     // File name lookups wait for a typing pause and yield to due state refreshes.
     completion_request(s, now)
@@ -386,6 +393,9 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         s.conversation.config_text = reply.message.clone()
         s.conversation.due_config = now + (if reply.configured { 60_000_000_000 } else { 5_000_000_000 })
         if !s.controls.ui_prefs_loaded { s.controls.ui_prefs_pending = true }
+        if !s.controls.model_prefs_loaded { s.controls.model_prefs_pending = true }
+        if !s.controls.ext_prefs_loaded { s.controls.ext_prefs_pending = true }
+        if !s.controls.providers_status_loaded { s.controls.providers_status_pending = true }
         return
     }
     if revision != s.revision { return }

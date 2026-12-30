@@ -80,9 +80,13 @@ priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                     v.spacer("space", .Fill, .Hug)
                     bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action { kind: .Ghost }, .Confirm { action: .Cancel })
-                    bloodlineui.action(mut v, "accept", target.confirm_label, t, bloodlineui.Action { kind: .Danger }, .Confirm { action: .Accept })
+                    // Reserve Danger red strictly for irreversible deletion; reversible actions use Primary.
+                    bloodlineui.action(mut v, "accept", target.confirm_label, t,
+                        bloodlineui.Action { kind: if target.kind == "delete" { .Danger } else { .Primary } },
+                        .Confirm { action: .Accept })
                 }
             }
         }
+        v.on_click(.Confirm { action: .Cancel })
     }
 }

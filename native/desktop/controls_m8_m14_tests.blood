@@ -112,6 +112,9 @@ test "floating 2-layer model picker and SVG-ring context monitor never shrink di
     assert scene.rect_of(body.child("control-status-bar")).is_none()
 
     // 1. Click bottom-bar model pill -> opens floating Layer 1 (effort) popover; dialogue height NEVER shrinks!
+    s.controls.provider_configured.insert("deepseek", true)
+    s.controls.provider_configured.insert("openai", true)
+    s.controls.providers_status_loaded = true
     click(mut scene, mut s, cmds.child("model"))
     assert s.model_picker.open && s.model_picker.layer == "effort"
     let r1 = drain_rpc(mut s)
@@ -133,11 +136,11 @@ test "floating 2-layer model picker and SVG-ring context monitor never shrink di
     assert scene.rect_of(mp.child("foot-edge")).is_some()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert aligned(box(scene, body.child("dialogue")).h, base_dialogue.h)
-    // Click OpenAI GPT-5 unified row inside Layer 2 catalog -> triggers set_model + set_prefs RPCs and returns cleanly to Layer 1!
-    click(mut scene, mut s, mp.child("results").child("item:openai:gpt-5"))
+    // Click OpenAI GPT-5.4 unified row inside Layer 2 catalog -> triggers set_model + set_prefs RPCs and returns cleanly to Layer 1!
+    click(mut scene, mut s, mp.child("results").child("item:openai:gpt-5.4"))
     let r2 = drain_rpc(mut s)
-    assert r2.len() == 2 && r2[0].op == "set_model" && r2[0].model == "openai:gpt-5" && r2[1].op == "set_prefs"
-    assert s.model_picker.selected_model == "gpt-5" && !s.model_picker.switching_lock && s.model_picker.layer == "effort"
+    assert r2.len() == 2 && r2[0].op == "set_model" && r2[0].model == "openai:gpt-5.4" && r2[1].op == "set_prefs"
+    assert s.model_picker.selected_model == "gpt-5.4" && !s.model_picker.switching_lock && s.model_picker.layer == "effort"
 
     // Layer 1 thinking effort click saves immediately WITHOUT closing popover!
     scene.invalidate()
@@ -414,7 +417,7 @@ test "two-pane liquid glass settings shell wires 9 sections, theme studio ui_pre
 
 test "ToggleZdr persists zdr_default in ModelPrefs and emits expected thinking and zdr flags on set_model" {
     let s = seeded_chat(agent.Session { id: "zdr-1", folder: "/demo", phase: "done", seq: 2 })
-    act(mut s, control(.SelectModel { provider: "openai", model_id: "gpt-5" }))
+    act(mut s, control(.SelectModel { provider: "openai", model_id: "gpt-5.4" }))
     act(mut s, control(.SelectThinking { level: "high" }))
     s.controls.pending_rpc.clear()
 
@@ -442,10 +445,10 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
 
     let s = seeded_dialogue_chat(agent.Session {
         id: "ux-1", folder: "/demo/AmazMe", title: "界面联动验收", phase: "done", seq: 4
-        input: 64_000, output: 12_000, used: 76_000
+        input: 580_000, output: 20_000, used: 600_000
     })
     sync_controls_with_session(mut s, s.conversation.view ?? agent.Session {})
-    assert s.context_monitor.metrics.context_tokens == 76_000
+    assert s.context_monitor.metrics.context_tokens == 600_000
     assert s.context_monitor.metrics.fill_bps > 5000
 
     let scene = ui.Scene.open<Msg>(4096, 1200.0, 780.0)
@@ -478,6 +481,9 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
     assert !s.controls.policy_open && !s.model_picker.open
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    s.controls.provider_configured.insert("deepseek", true)
+    s.controls.provider_configured.insert("gemini", true)
+    s.controls.providers_status_loaded = true
     click(mut scene, mut s, cmds.child("model"))
     assert s.model_picker.open && !s.controls.policy_open && s.model_picker.layer == "effort"
     act(mut s, control(.OpenModelCatalog))
@@ -498,14 +504,16 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
     act(mut s, control(.RewindEscape))
     assert s.model_picker.layer == "effort" && s.model_picker.open
     // Switching to a 1M-window model immediately recalculates context fill percentage!
+    s.context_monitor.metrics.context_window = 128_000
+    s.context_monitor.metrics.fill_bps = 5937
     let before_bps = s.context_monitor.metrics.fill_bps
-    act(mut s, control(.SelectModel { provider: "gemini", model_id: "gemini-2.5-pro" }))
+    act(mut s, control(.SelectModel { provider: "gemini", model_id: "gemini-3.5-flash" }))
     assert s.context_monitor.metrics.context_window == 1_048_576
     assert s.context_monitor.metrics.fill_bps < before_bps
     act(mut s, control(.RewindEscape))
     assert !s.model_picker.open
 
-    // 4. Floating Context Monitor: compact % badge, green-dominant cache bar, neutral empty cost bar when cost=0, 3 scopes & compact toggle.
+    // 4. Floating Context Monitor: compact % badge, green-dominant cache bar, neutral empty cost bar when cost=0, 3 scopes, and NO compact-mode toggle!
     click(mut scene, mut s, cmds.child("ctx-ring"))
     assert s.context_monitor.open && !s.model_picker.open
     s.controls.pending_rpc.clear()
@@ -523,18 +531,13 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
     let cm = popover_anchor().child("context-monitor")
     let badge_box = box(scene, cm.child("ring-bar").child("badge"))
     assert badge_box.w > 0.0 && badge_box.w < 48.0
+    assert scene.rect_of(cm.child("ring-bar").child("compact-toggle")).is_none()
     let cache_stack = cm.child("kpi-cards").child("cache-card").child("stack")
     assert box(scene, cache_stack.child("cr")).w > box(scene, cache_stack.child("in")).w
     let cost_stack = cm.child("kpi-cards").child("cost-card").child("cost-stack")
     assert scene.rect_of(cost_stack.child("cr")).is_none() && scene.rect_of(cost_stack.child("out")).is_none()
     click(mut scene, mut s, cm.child("scopes").child("sc:turn"))
     assert s.context_monitor.scope == "turn"
-    click(mut scene, mut s, cm.child("ring-bar").child("compact-toggle"))
-    assert s.context_monitor.compact_composer
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert scene.rect_of(cmds.child("attach-image")).is_none()
-    assert scene.rect_of(cmds.child("goal-toggle")).is_none()
 
     // 5. Sidebar per-project '+' starts a fresh empty session in that workspace; OpenModelSettings jumps to providers tab.
     act(mut s, control(.ClosePopovers))
@@ -789,4 +792,478 @@ test "providers manager, live probe discovery, balances, extensions_list, shortc
     let rail_nav = ui.key("root").child("settings-rail").child("rail-nav")
     assert scene.rect_of(rail_nav.child("sec:remote")).is_some()
     assert scene.rect_of(rail_nav.child("sec:appearance")).is_none()
+}
+
+test "liquid glass optical calibration, whole-row provider accordion, active right tab stability and localized popovers" {
+    let s = seeded_dialogue_chat(agent.Session { id: "cons-1", folder: "/demo/AmazMe", title: "一致性验收", phase: "done", seq: 4 })
+    s.online = true
+    s.conversation.viewport = 1280.0
+
+    // 1. Optical calibration: light mode has zero glow, frosted overlays zero out prism, slash menu stays non-frosted QUAD_GLASS.
+    let light = palette(false)
+    let dark = palette(true)
+    let light_rim = glass_rim_for(light, false, false)
+    assert light_rim.glow == 0.0 && light_rim.sheen >= 0.90 && light_rim.corner >= 0.75
+    let frosted_rim = glass_rim_for(dark, false, true)
+    assert frosted_rim.prism == 0.0 && frosted_rim.glow < 0.05
+    let slash_st = glass_slash_style(s, light)
+    assert slash_st.glass == .Surface && slash_st.frost == 0.0 && slash_st.squircle
+    let seg_track = glass_segmented_track_style(s, light, true)
+    let seg_item = glass_segmented_item_style(s, light, true, true)
+    assert seg_track.radius > seg_item.radius
+
+    // 2. Localization helpers never leak raw internal enum identifiers.
+    assert rewind_mode_label("both") == "对话与代码" && rewind_mode_label("code_only") == "仅代码"
+    assert swarm_status_label("running") == "运行中" && swarm_status_label("changes_requested") == "待修改"
+    assert provider_protocol_label("openai_compat") == "OpenAI 兼容"
+
+    // 3. Clicking the already-active Right Sidebar tab keeps the panel open; explicit empty tab closes it.
+    let scene = ui.Scene.open<Msg>(4096, 1280.0, 820.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    act(mut s, Msg.ToggleRightPane)
+    assert s.book.right_pane == "overview"
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let right_hdr = ui.key("root").child("right-pane").child("right-header")
+    click(mut scene, mut s, right_hdr.child("rt:overview"))
+    assert s.book.right_pane == "overview"
+    click(mut scene, mut s, right_hdr.child("rt:changes"))
+    assert s.book.right_pane == "changes"
+    click(mut scene, mut s, right_hdr.child("rt:changes"))
+    assert s.book.right_pane == "changes"
+    act(mut s, Msg.SetRightPane { tab: "" })
+    assert s.book.right_pane.is_empty()
+
+    // 4. Model Picker Layer 2 keeps left scan line aligned and uses a trailing vector Check icon on the active model.
+    s.controls.provider_configured.insert("deepseek", true)
+    s.model_picker.open = true
+    s.model_picker.layer = "catalog"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let active_item = popover_anchor().child("model-picker").child("results").child("item:${s.model_picker.selected_provider}:${s.model_picker.selected_model}")
+    assert scene.rect_of(active_item.child("check")).is_some()
+    s.model_picker.open = false
+
+    // 5. Provider Accordion whole-row header click expands/collapses cleanly without sniping the chevron.
+    act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+    s.controls.expanded_provider = "deepseek"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let settings_key = ui.key("root").child("body").child("settings")
+    click(mut scene, mut s, settings_key.child("prov:openai").child("head").child("title-col"))
+    assert s.controls.expanded_provider == "openai"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(settings_key.child("prov:openai").child("drawer")).is_some()
+    click(mut scene, mut s, settings_key.child("prov:openai").child("head").child("title-col"))
+    assert s.controls.expanded_provider.is_empty()
+}
+
+test "narrow layout lint gate, hugging keycaps, non-overlay frost budget, scrim dismiss and popover focus restore" {
+    let sh = ui.FakeShell {}
+
+    // 1. Empty onboarding shortcut keycaps hug tightly and fit cleanly at 600x520 (no stretched Fill boxes).
+    {
+        let s = new_state(Book { chat: true })
+        s.conversation.viewport = 600.0
+        let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let tips = ui.key("root").child("body").child("welcome").child("tips")
+        let k1_cap = box(scene, tips.child("k1").child("cap"))
+        let k4 = box(scene, tips.child("k4"))
+        assert k1_cap.w > 16.0 && k1_cap.w < 44.0
+        assert k4.x + k4.w <= 600.0
+        let findings = ui.lint_layout(scene, ui.LayoutLintConfig {
+            viewport: ui.Rect.new(0.0, 0.0, 600.0, 520.0), theme: .Light, check_viewport_read: false, check_text_below_6pt: true
+        })
+        assert findings.is_empty()
+    }
+
+    // 2. Settings Shortcuts keycaps hug tightly on the right without stealing half the row width.
+    {
+        let s = chat_demo()
+        s.conversation.viewport = 824.0
+        act(mut s, chat(.Panel { name: "settings" }))
+        act(mut s, control(.SelectSettingsTab { tab: "shortcuts" }))
+        let scene = ui.Scene.open<Msg>(4096, 824.0, 720.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let sc0 = ui.key("root").child("body").child("settings").child("shortcuts-card").child("sc:0")
+        let cap = box(scene, sc0.child("cap"))
+        let info = box(scene, sc0.child("info"))
+        assert cap.w < 90.0 && info.w > cap.w * 3.0
+    }
+
+    // 3. All 9 Settings tabs pass ui.lint_layout with zero findings at both narrow (600) and breakpoint (824) widths.
+    for tab in ["general", "appearance", "shortcuts", "providers", "agent", "extensions", "workspace", "usage", "remote"] {
+        for w in [600.0f32, 824.0f32] {
+            let s = chat_demo()
+            s.conversation.viewport = w
+            act(mut s, chat(.Panel { name: "settings" }))
+            act(mut s, control(.SelectSettingsTab { tab: tab.clone() }))
+            if tab == "providers" { s.controls.expanded_provider = "deepseek" }
+            let scene = ui.Scene.open<Msg>(4096, w, 720.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+            let findings = ui.lint_layout(scene, ui.LayoutLintConfig {
+                viewport: ui.Rect.new(0.0, 0.0, w, 720.0), theme: .Light, check_viewport_read: false, check_text_below_6pt: true
+            })
+            assert findings.is_empty()
+        }
+    }
+
+    // 4. Provider accordion status-badge is clickable (no hover dead zone inside the 56pt header).
+    {
+        let s = chat_demo()
+        s.conversation.viewport = 1280.0
+        act(mut s, chat(.Panel { name: "settings" }))
+        act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+        s.controls.expanded_provider = "deepseek"
+        let scene = ui.Scene.open<Msg>(4096, 1280.0, 720.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let badge = ui.key("root").child("body").child("settings").child("prov:deepseek").child("head").child("status-badge")
+        click(mut scene, mut s, badge)
+        assert s.controls.expanded_provider.is_empty()
+    }
+
+    // 5. Running tasks popover "全部停止" button hugs its label instead of splitting header 50/50.
+    {
+        let s = seeded_dialogue_chat(agent.Session { id: "rt-1", folder: "/demo/AmazMe", title: "测试", phase: "done", seq: 2 })
+        s.bg_terminals.jobs = [
+            agent.BgJob { job_id: "b1", sid: "rt-1", cmd: "cargo test", pid: 101, status: "running" },
+            agent.BgJob { job_id: "b2", sid: "rt-1", cmd: "npm run dev", pid: 102, status: "running" }
+        ]
+        s.controls.running_tasks_open = true
+        let scene = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let head = popover_anchor().child("running-tasks-popover").child("head")
+        let title_r = box(scene, head.child("title"))
+        let stop_r = box(scene, head.child("stop-all"))
+        assert stop_r.w < 96.0 && title_r.w > stop_r.w * 2.0
+    }
+
+    // 6. Composer uses frosted Liquid Glass with zeroed prism (no blur-edge fringe) and crisp focus border thickening.
+    {
+        let s = chat_demo()
+        let idle_comp = glass_composer_style(s, palette(false), false)
+        let focused_comp = glass_composer_style(s, palette(true), true)
+        assert idle_comp.glass == .Surface && idle_comp.frost > 0.4 && focused_comp.border_w > idle_comp.border_w
+        assert focused_comp.glass_rim is .Some(rim) && rim.prism == 0.0
+    }
+
+    // 7. Confirm dialog dismisses on backdrop scrim click outside the modal card, while clicks on card stay open.
+    {
+        let s = seeded_dialogue_chat(agent.Session { id: "cf-1", folder: "/demo/AmazMe", title: "测试", phase: "done", seq: 2 })
+        s.confirm = .Some(ConfirmTarget { kind: "archive", name: "测试", confirm_label: "归档会话" })
+        let scene = ui.Scene.open<Msg>(4096, 1080.0, 720.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let card = box(scene, ui.key("root").child("confirm-host").child("confirm").child("card"))
+        // Click inside card header area (non-button) must NOT dismiss the dialog:
+        scene.input(mut s, .Down { x: card.x + 24.0, y: card.y + 24.0 })
+        scene.input(mut s, .Up { x: card.x + 24.0, y: card.y + 24.0 })
+        assert s.confirm.is_some()
+        // Click outside card on the dimmed backdrop scrim cancels cleanly:
+        scene.input(mut s, .Down { x: 16.0, y: 16.0 })
+        scene.input(mut s, .Up { x: 16.0, y: 16.0 })
+        assert s.confirm.is_none()
+    }
+
+    // 8. Escape from focused composer closes open context menu without incrementing Rewind double-Escape counter,
+    //    and Escape dismissing any composer popover restores focus consistently.
+    {
+        let s = seeded_dialogue_chat(agent.Session { id: "cm-1", folder: "/demo/AmazMe", title: "测试", phase: "done", seq: 2 })
+        s.note.focused = true
+        act(mut s, context_menu_msg(.Open {
+            target: .Session { id: "cm-1", folder: "/demo/AmazMe", title: "测试", branch: "main", pinned: false, archived: false, busy: false, readonly: false }
+            x: 100.0, y: 120.0
+        }))
+        act(mut s, .Edit { key: .Escape, mods: ui.Mods {} })
+        assert !s.context_menu.open && s.rewind.esc_count == 0 && s.focus_on_open
+        s.focus_on_open = false
+        s.controls.policy_open = true
+        act(mut s, control(.RewindEscape))
+        assert !s.controls.policy_open && s.focus_on_open
+    }
+}
+
+test "visual polish regressions: toggle_switch hover tooltips, context monitor alignment, square QR, protocol label" {
+    let sh = ui.FakeShell {}
+
+    // 1. Settings row label AND child toggle_switch BOTH show live hover tooltips without ancestor collision.
+    {
+        let s = chat_demo()
+        s.conversation.viewport = 1280.0
+        act(mut s, chat(.Panel { name: "settings" }))
+        let scene = ui.Scene.open<Msg>(4096, 1280.0, 820.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let row = ui.key("root").child("body").child("settings").child("behavior-card").child("task-tracker")
+        let lbl = box(scene, row.child("label"))
+        scene.input(mut s, .Move { x: lbl.x + 20.0, y: lbl.y + lbl.h / 2.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.hint.text.contains("多步执行计划") && hint_present(s.hint, scene) && scene.rect_of(tip_id()).is_some()
+        let tog = box(scene, row.child("show"))
+        scene.input(mut s, .Move { x: tog.x + tog.w / 2.0, y: tog.y + tog.h / 2.0 })
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.hint.text.contains("任务进度卡片：") && hint_present(s.hint, scene) && scene.rect_of(tip_id()).is_some()
+    }
+
+    // 2. Context Monitor header badge hugs title and rate-row speed hugs sparkline (no center drift).
+    {
+        let s = seeded_dialogue_chat(agent.Session { id: "cm-align", folder: "/demo/AmazMe", title: "对齐", phase: "done", seq: 2 })
+        s.context_monitor.open = true
+        let scene = ui.Scene.open<Msg>(4096, 1280.0, 820.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let cm = popover_anchor().child("context-monitor")
+        let title_r = box(scene, cm.child("ring-bar").child("title"))
+        let badge_r = box(scene, cm.child("ring-bar").child("badge"))
+        assert badge_r.x >= title_r.x + title_r.w && badge_r.x - (title_r.x + title_r.w) < 16.0
+        let spark_r = box(scene, cm.child("rate-row").child("spark"))
+        let last_r = box(scene, cm.child("rate-row").child("last"))
+        assert last_r.x >= spark_r.x + spark_r.w && last_r.x - (spark_r.x + spark_r.w) < 16.0
+    }
+
+    // 3. Gateway QR code container is square and hugs the matrix (not stretched 50% width),
+    //    and pairing code hugs next to its copy button.
+    {
+        let s = chat_demo()
+        s.conversation.viewport = 1280.0
+        act(mut s, chat(.Panel { name: "settings" }))
+        act(mut s, control(.SelectSettingsTab { tab: "remote" }))
+        s.gateway.enabled = true
+        s.gateway.port = 51234
+        s.gateway.active_code = "a1b2c3d4e5f6"
+        let scene = ui.Scene.open<Msg>(4096, 1280.0, 820.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let pb = ui.key("root").child("body").child("settings").child("gateway-panel").child("pair-box")
+        let qr = box(scene, pb.child("qr-matrix"))
+        assert aligned(qr.w, qr.h) && qr.w > 80.0 && qr.w < 140.0
+        let code_r = box(scene, pb.child("pair-meta").child("code-row").child("pair-code"))
+        let copy_r = box(scene, pb.child("pair-meta").child("code-row").child("copy-code"))
+        assert copy_r.x >= code_r.x + code_r.w && copy_r.x - (code_r.x + code_r.w) < 16.0
+    }
+
+    // 4. Model Picker Layer 1 chevron sits snugly next to title, and provider protocol label localizes deepseek.
+    {
+        assert provider_protocol_label("deepseek") == "DeepSeek"
+        let s = seeded_dialogue_chat(agent.Session { id: "mp-align", folder: "/demo/AmazMe", title: "对齐", phase: "done", seq: 2 })
+        s.model_picker.open = true
+        s.model_picker.layer = "effort"
+        let scene = ui.Scene.open<Msg>(4096, 1280.0, 820.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let tr = popover_anchor().child("model-picker").child("header").child("open-catalog").child("active-info").child("title-row")
+        let title_r = box(scene, tr.child("title"))
+        let chev_r = box(scene, tr.child("chevron"))
+        assert chev_r.x >= title_r.x + title_r.w && chev_r.x - (title_r.x + title_r.w) < 12.0
+    }
+}
+
+test "configured-only model picker, startup providers_status, hugging theme swatches, status_line clear and modular extension toggle" {
+    let sh = ui.FakeShell {}
+
+    // 1. Startup config handshake automatically arms providers_status fetch (not only after opening Settings!).
+    {
+        let s = seeded_chat(agent.Session { id: "cfg-1", folder: "/demo", phase: "done", seq: 2 })
+        s.due_view = 9_999_999
+        s.due_list = 9_999_999
+        s.controls.ui_prefs_loaded = true
+        s.controls.model_prefs_loaded = true
+        chat_received(mut s, agent.Request { op: "config" }, s.revision, agent.Reply { status: "ok", configured: true }, 1)
+        assert s.controls.providers_status_pending && !s.controls.providers_status_loaded
+        assert chat_request(s, 2) is .Some(req) && req.op == "providers_status"
+    }
+
+    // 2. Model Picker with ZERO configured providers shows ZERO models (no fallback to 19 providers or ollama!)
+    //    and renders clean empty state with direct CTA to Settings -> 供应商与模型.
+    {
+        let s = seeded_dialogue_chat(agent.Session { id: "cfg-2", folder: "/demo", phase: "done", seq: 2 })
+        s.online = true
+        s.conversation.configured = false
+        assert picker_visible_catalog(s).is_empty()
+        act(mut s, control(.ToggleModelPicker))
+        // Opening Model Picker when providers_status_loaded is false queues providers_status!
+        let queued_status = for r in s.controls.pending_rpc { if r.op == "providers_status" { break true } } else { false }
+        assert queued_status
+        act(mut s, control(.OpenModelCatalog))
+        let scene = ui.Scene.open<Msg>(4096, 1200.0, 820.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let res = popover_anchor().child("model-picker").child("results")
+        assert scene.rect_of(res.child("empty-unconfigured")).is_some()
+        assert scene.rect_of(res.child("item:openai:gpt-5.4")).is_none()
+        assert scene.rect_of(res.child("item:ollama:qwen2.5-coder:32b")).is_none()
+        click(mut scene, mut s, res.child("empty-unconfigured").child("open-providers"))
+        assert in_settings(s) && s.controls.settings_tab == "providers"
+    }
+
+    // 3. When ONLY DeepSeek is configured, Model Picker L2 shows ONLY DeepSeek's 2 active models (V4.1 Flash + V4 Pro)
+    //    and ZERO unconfigured OpenAI/Anthropic/Gemini/Ollama models!
+    {
+        let s = seeded_dialogue_chat(agent.Session { id: "cfg-3", folder: "/demo", phase: "done", seq: 2 })
+        control_rpc_received(mut s, agent.Request { op: "providers_status" }, agent.Reply {
+            status: "ok"
+            content: "{\"providers\":[{\"id\":\"deepseek\",\"configured\":true,\"auth_kind\":\"keychain\"},{\"id\":\"openai\",\"configured\":false,\"auth_kind\":\"keychain\"},{\"id\":\"ollama\",\"configured\":true,\"auth_kind\":\"none_local\"}]}"
+        })
+        let vis = picker_visible_catalog(s)
+        assert vis.len() == 2
+        for m in vis {
+            assert m.provider == "deepseek" && (m.id == "deepseek-flash" || m.id == "deepseek-v4-pro")
+        }
+        // Explicitly probing/configuring local Ollama makes Ollama eligible in Model Picker!
+        s.controls.provider_probes.insert("ollama", ProviderProbeResult { provider: "ollama", ok: true, status: 200 })
+        assert picker_provider_ready(s, "ollama")
+        assert picker_visible_catalog(s).len() > 2
+    }
+
+    // 4. Theme Studio swatches hug tightly with w: .Hug (no stretched uneven pills) and Settings tab switch clears status_line.
+    {
+        let s = chat_demo()
+        s.conversation.viewport = 1280.0
+        act(mut s, chat(.Panel { name: "settings" }))
+        act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+        s.controls.status_line = "连接成功 · HTTP 200 (18ms)"
+        act(mut s, control(.SelectSettingsTab { tab: "appearance" }))
+        assert s.controls.status_line.is_empty()
+        let scene = ui.Scene.open<Msg>(4096, 1280.0, 820.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let pal_row = ui.key("root").child("body").child("settings").child("theme-studio").child("palette-row")
+        let p0 = box(scene, pal_row.child("pal:native"))
+        let p1 = box(scene, pal_row.child("pal:slate"))
+        assert p0.w < 84.0 && p1.w < 84.0
+        // Single close control: rail-top has no redundant back-to-chat button.
+        assert scene.rect_of(ui.key("root").child("settings-rail").child("rail-top").child("back-to-chat")).is_none()
+    }
+
+    // 5. Modular Extensions & Plugins: ToggleExtension flips enabled, persists via set_prefs(extensions) and syncs input_prediction.
+    {
+        let s = seeded_chat(agent.Session { id: "ext-1", folder: "/demo", phase: "done", seq: 2 })
+        s.input_prediction.enabled = true
+        s.ext_manager.entries = [
+            ExtensionEntry { id: "amazme.input-prediction", name: "空框输入预测", source: "builtin", healthy: true, toggleable: true, enabled: true, extension_points: ["composer"] }
+            ExtensionEntry { id: "acme.lint", name: "Lint Pack", version: "2.0.0", source: "plugin", healthy: true, toggleable: true, enabled: true, extension_points: ["tools"] }
+        ]
+        s.controls.pending_rpc.clear()
+        act(mut s, control(.ToggleExtension { id: "amazme.input-prediction" }))
+        assert !s.ext_manager.entries[0].enabled && !s.input_prediction.enabled
+        let has_ext_save = for r in s.controls.pending_rpc {
+            if r.op == "set_prefs" && r.expected == "extensions" && r.text.contains("amazme.input-prediction") { break true }
+        } else { false }
+        assert has_ext_save
+    }
+
+    // 6. Zero-configured Model Picker forces empty state even on Layer 1 open, composer pill hides unconfigured model,
+    //    and non-DeepSeek-only configured user auto-reconciles active model + any_provider_ready(s).
+    {
+        let s = seeded_dialogue_chat(agent.Session { id: "cfg-zero", folder: "/demo", phase: "done", seq: 2 })
+        s.online = true
+        s.controls.providers_status_loaded = true
+        s.conversation.configured = false
+        assert !any_provider_ready(s)
+        assert composer_model_pill_text(s) == "选择模型"
+        act(mut s, control(.ToggleModelPicker))
+        assert s.model_picker.open && s.model_picker.layer == "catalog"
+        let scene = ui.Scene.open<Msg>(4096, 1200.0, 820.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let mp = popover_anchor().child("model-picker")
+        assert scene.rect_of(mp.child("empty-header")).is_some()
+        assert scene.rect_of(mp.child("results").child("empty-unconfigured")).is_some()
+        assert scene.rect_of(mp.child("thinking-section")).is_none()
+
+        // Now receive providers_status with ONLY OpenAI configured (not DeepSeek):
+        // active model auto-reconciles to OpenAI and any_provider_ready(s) becomes true!
+        control_rpc_received(mut s, agent.Request { op: "providers_status" }, agent.Reply {
+            status: "ok"
+            content: "{\"providers\":[{\"id\":\"deepseek\",\"configured\":false,\"auth_kind\":\"keychain\"},{\"id\":\"openai\",\"configured\":true,\"auth_kind\":\"keychain\"}]}"
+        })
+        assert any_provider_ready(s)
+        assert s.model_picker.selected_provider == "openai"
+        assert !s.model_picker.selected_model.is_empty()
+        for m in picker_visible_catalog(s) {
+            assert m.provider == "openai"
+        }
+    }
+
+    // 7. Startup loads extensions prefs, gates composer/settings modular triggers, syncs TogglePrediction <-> amazme.input-prediction,
+    //    RefreshContext re-fetches provider balance, and Settings General merges send-key inside behavior-card.
+    {
+        let s = seeded_dialogue_chat(agent.Session { id: "ext-gate", folder: "/demo", phase: "done", seq: 2 })
+        s.online = true
+        s.due_view = 9_999_999
+        s.due_list = 9_999_999
+        s.controls.ui_prefs_loaded = true
+        s.controls.model_prefs_loaded = true
+        s.controls.providers_status_loaded = true
+        s.controls.provider_configured.insert("deepseek", true)
+        chat_received(mut s, agent.Request { op: "config" }, s.revision, agent.Reply { status: "ok", configured: true }, 1)
+        assert s.controls.ext_prefs_pending && !s.controls.ext_prefs_loaded
+        assert chat_request(s, 2) is .Some(req) && req.op == "prefs" && req.text == "extensions"
+
+        // Applying persisted disabled extensions hides Context Monitor & Voice triggers and blocks opening them!
+        control_rpc_received(mut s, agent.Request { op: "prefs", text: "extensions" }, agent.Reply {
+            status: "ok"
+            content: "{\"disabled_ids\":[\"amazme.context-monitor\",\"amazme.voice-input\",\"amazme.theme-studio\"]}"
+        })
+        assert s.controls.ext_prefs_loaded && !ext_enabled(s, "amazme.context-monitor") && !ext_enabled(s, "amazme.voice-input")
+        act(mut s, control(.ToggleContextMonitor))
+        assert !s.context_monitor.open
+        let scene = ui.Scene.open<Msg>(4096, 1200.0, 820.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let cmds = ui.key("root").child("body").child("composer").child("commands")
+        assert scene.rect_of(cmds.child("ctx-ring")).is_none()
+        assert scene.rect_of(cmds.child("voice-btn")).is_none()
+
+        // Disabling amazme.theme-studio replaces Theme Studio card with clean disabled notice in Settings -> Appearance.
+        act(mut s, chat(.Panel { name: "settings" }))
+        act(mut s, control(.SelectSettingsTab { tab: "appearance" }))
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(ui.key("root").child("body").child("settings").child("theme-studio-disabled")).is_some()
+        assert scene.rect_of(ui.key("root").child("body").child("settings").child("theme-studio")).is_none()
+
+        // Settings General merges send-key inside behavior-card (no split card).
+        act(mut s, control(.SelectSettingsTab { tab: "general" }))
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let settings = ui.key("root").child("body").child("settings")
+        assert scene.rect_of(settings.child("behavior-card").child("send-key")).is_some()
+        assert scene.rect_of(settings.child("send-key")).is_none()
+
+        // TogglePrediction keeps amazme.input-prediction extension state in sync.
+        s.input_prediction.enabled = true
+        s.controls.pending_rpc.clear()
+        act(mut s, control(.TogglePrediction))
+        assert !s.input_prediction.enabled && !ext_enabled(s, "amazme.input-prediction")
+
+        // RefreshContext re-fetches both usage_detail and fetch_balance for configured balance-capable providers.
+        s.controls.pending_rpc.clear()
+        act(mut s, control(.RefreshContext))
+        let has_bal = for r in s.controls.pending_rpc { if r.op == "fetch_balance" && r.model == "deepseek" { break true } } else { false }
+        assert has_bal
+    }
 }

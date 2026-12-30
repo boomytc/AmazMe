@@ -122,12 +122,12 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: 
     let interrupt = symbol == .Stop && style.kind != .Danger
     let accent = bloodlineui.color(if primary { t.panel } else { t.text })
     let base = if quiet { ui.Color.clear() }
-        else if style.disabled { bloodlineui.color(t.raised) }
+        else if style.disabled { ui.Color.from_rgb(t.text, if t.dark { 0.06 } else { 0.04 }) }
         else if style.kind == .Danger { bloodlineui.color(t.danger) }
         else if primary { bloodlineui.color(t.text) }
         else if filled { bloodlineui.color(t.accent) }
-        else if style.selected { bloodlineui.color(t.accent_soft) }
-        else { bloodlineui.color(t.raised) }
+        else if style.selected { glass_accent_fill(t) }
+        else { ui.Color.from_rgb(t.text, if t.dark { 0.08 } else { 0.05 }) }
     let ink = if style.disabled { t.muted }
         else if style.kind == .Danger { if t.dark { t.page } else { 0xffffff } }
         else if primary { t.panel }
@@ -135,19 +135,23 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: 
         else if filled { t.on_accent }
         else if style.selected { t.accent }
         else { t.text }
-    let edge = if style.selected { bloodlineui.color(if style.disabled { t.muted } else if filled { ink } else { t.accent }) }
-        else { ui.Color.clear() }
+    let edge = if style.selected {
+        if style.disabled { glass_hairline(t) } else if filled { bloodlineui.color(ink) } else { glass_accent_border(t) }
+    } else { ui.Color.clear() }
     let hover = if filled { base.mix_srgb(accent, 0.09) }
-        else if quiet { bloodlineui.color(t.raised) } else { base.mix_srgb(bloodlineui.color(t.accent), 0.06) }
+        else if quiet { glass_hover_bg(t) }
+        else if style.selected { glass_accent_fill(t) }
+        else { glass_hover_bg(t) }
     let press = if filled { base.mix_srgb(accent, 0.18) }
-        else if style.selected { bloodlineui.color(t.accent_soft) } else { bloodlineui.color(t.border) }
+        else if style.selected { glass_accent_fill(t) }
+        else { glass_pressed_bg(t) }
     let chrome = v.style(ui.Style {
         bg: .Some(base), radius: if primary || interrupt { style.height / 2.0 } else { bloodlineui.CONTROL_RADIUS },
         squircle: !(primary || interrupt), corners: if primary || interrupt { .Circle } else { .Squircle },
-        border: .Some(edge), border_w: 1.0,
+        border: .Some(edge), border_w: if style.selected { 0.75 } else { 0.0 },
         hover_bg: .Some(if style.disabled { base } else { hover }),
         pressed_bg: .Some(if style.disabled { base } else { press }),
-        pressed_border: .Some(if style.disabled { edge } else if filled { bloodlineui.color(ink) } else { bloodlineui.color(t.accent) }),
+        pressed_border: .Some(if style.disabled { edge } else if filled { bloodlineui.color(ink) } else { glass_accent_border(t) }),
         focus_for: if style.disabled { ui.Id.none() } else { owner }
     })
     let side = style.height
@@ -167,4 +171,102 @@ priv fn icon_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: 
     v.describe_label(label)
     match move wrap { .Some(g) => v.end(move g), .None => {} }
     hint_target(mut v, owner, label, hint)
+}
+
+/// Native macOS capsule toggle switch expressing boolean state visually without redundant "已开启/已关闭" text.
+priv fn toggle_switch(mut v: ui.View<Msg>, key: str, on: bool, label: str,
+    t: bloodlineui.Theme, move action: Msg, disabled: bool = false, hint: str = "")
+{
+    let owner = v.scope_id().child(key)
+    let track_bg = if disabled { ui.Color.from_rgb(t.text, if t.dark { 0.08 } else { 0.06 }) }
+        else if on { bloodlineui.color(t.accent) }
+        else { ui.Color.from_rgb(t.text, if t.dark { 0.22 } else { 0.16 }) }
+    let hover_bg = if disabled { track_bg }
+        else if on { track_bg.mix_srgb(bloodlineui.color(0xffffff), 0.10) }
+        else { ui.Color.from_rgb(t.text, if t.dark { 0.28 } else { 0.22 }) }
+    let track_st = v.style(ui.Style {
+        bg: .Some(track_bg), hover_bg: .Some(hover_bg), pressed_bg: .Some(hover_bg)
+        radius: 11.0, corners: .Capsule
+        focus_for: if disabled { ui.Id.none() } else { owner }
+    })
+    let knob_bg = if disabled { ui.Color.from_rgb(0xffffff, 0.65) } else { bloodlineui.color(0xffffff) }
+    let knob_st = v.style(ui.Style {
+        bg: .Some(knob_bg), radius: 9.0, corners: .Circle
+        shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: if t.dark { 0.35 } else { 0.22 }
+    })
+    let state_text = if on { "${label}：已开启" } else { "${label}：已关闭" }
+    let flags = ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }) | (if disabled { ui.DISABLED } else { 0u8 })
+    let wrap: Option<ui.Group> = if disabled {
+        .Some(v.open_stack(key, ui.Box { w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 22.0 } }))
+    } else { .None }
+    v.row(if disabled { "disabled" } else { key }, ui.Box {
+        w: .Fixed { pt: 38.0 }, h: .Fixed { pt: 22.0 }, align: .Center
+        justify: if on { .End } else { .Start }, pad: ui.Insets.xy(2.0, 0.0), style: track_st
+    }) { mut v =>
+        v.row("knob", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: knob_st }) { mut _v => }
+        v.decorative()
+    }
+    if !disabled { v.on_click(move action) }
+    v.describe(flags, "")
+    v.describe_label(state_text.clone())
+    match move wrap { .Some(g) => v.end(move g), .None => {} }
+    hint_target(mut v, owner, state_text, hint)
+}
+
+/// Compact pill combining a crisp SVG icon + short label for primary/contextual actions where icon alone would be ambiguous.
+priv fn icon_pill(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
+    t: bloodlineui.Theme, style: bloodlineui.Action, move action: Msg, hint: str = "")
+{
+    let owner = v.scope_id().child(key)
+    let filled = style.kind == .Primary || style.kind == .Danger
+    let quiet = style.kind == .Ghost && !style.selected
+    let base = if quiet { ui.Color.clear() }
+        else if style.disabled { ui.Color.from_rgb(t.text, if t.dark { 0.06 } else { 0.04 }) }
+        else if style.kind == .Danger { bloodlineui.color(t.danger) }
+        else if filled { bloodlineui.color(t.accent) }
+        else if style.selected { glass_accent_fill(t) }
+        else { ui.Color.from_rgb(t.text, if t.dark { 0.08 } else { 0.05 }) }
+    let ink = if style.disabled { t.muted }
+        else if style.kind == .Danger { if t.dark { t.page } else { 0xffffff } }
+        else if filled { t.on_accent }
+        else if style.selected { t.accent }
+        else { t.text }
+    let edge = if style.selected {
+        if style.disabled { glass_hairline(t) } else if filled { bloodlineui.color(ink) } else { glass_accent_border(t) }
+    } else { ui.Color.clear() }
+    let hover = if filled { base.mix_srgb(bloodlineui.color(t.text), 0.09) }
+        else if style.selected { glass_accent_fill(t) }
+        else { glass_hover_bg(t) }
+    let press = if filled { base.mix_srgb(bloodlineui.color(t.text), 0.18) }
+        else if style.selected { glass_accent_fill(t) }
+        else { glass_pressed_bg(t) }
+    let chrome = v.style(ui.Style {
+        bg: .Some(base), radius: bloodlineui.CONTROL_RADIUS, squircle: true, corners: .Squircle
+        border: .Some(edge), border_w: if style.selected { 0.75 } else { 0.0 }
+        hover_bg: .Some(if style.disabled { base } else { hover })
+        pressed_bg: .Some(if style.disabled { base } else { press })
+        focus_for: if style.disabled { ui.Id.none() } else { owner }
+    })
+    let h = style.height
+    let icon_sz = std.f32.max(12.5, std.f32.min(15.0, (h * 0.48).round()))
+    let flags = (if style.selected { ui.SELECTABLE | ui.SELECTED } else { 0u8 }) | (if style.disabled { ui.DISABLED } else { 0u8 })
+    let wrap: Option<ui.Group> = if style.disabled {
+        .Some(v.open_stack(key, ui.Box { w: .Hug, h: .Fixed { pt: h } }))
+    } else { .None }
+    v.row(if style.disabled { "disabled" } else { key }, ui.Box {
+        w: .Hug, h: .Fixed { pt: h }, gap: 5.0, align: .Center, justify: .Center
+        pad: ui.Insets.xy(10.0, 0.0), style: chrome
+    }) { mut v =>
+        icons.icon(mut v, "glyph", symbol, icon_sz, ink)
+        v.text_box("lbl", label, .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM }
+            color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+        }))
+        v.decorative()
+    }
+    if !style.disabled { v.on_click(move action) }
+    v.describe(flags, "")
+    v.describe_label(label)
+    match move wrap { .Some(g) => v.end(move g), .None => {} }
+    if !hint.is_empty() { hint_target(mut v, owner, hint, "") }
 }
