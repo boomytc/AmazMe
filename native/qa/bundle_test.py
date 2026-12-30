@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,8 @@ def check(source, tmp):
     else:
         shutil.copytree(source, bundle, symlinks=True)
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", bundle], check=True)
+    assert (stat.S_IMODE(bundle.stat().st_mode) & 0o755) == 0o755
+    assert (stat.S_IMODE((bundle / "Contents/Info.plist").stat().st_mode) & 0o644) == 0o644
     code = bundle / "Contents" / "MacOS"
     app = code / "AmazMe"
     expected = {"AmazMe", "console", "ctl", "service", "model", "scan", "executor", "runner", "gateway", "maintenance", "terminal", "amazme-voice", "amazme-ax"}
@@ -52,7 +55,8 @@ def check(source, tmp):
     pid = None
     try:
         for launch in range(2):
-            app_process = subprocess.Popen([app], stdin=subprocess.DEVNULL,
+            argv = [app] if launch == 0 else [app, "-psn_0_12345"]
+            app_process = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
                                            env=env, cwd=tmp, stdout=subprocess.DEVNULL)
             try:
                 prefix = [helper, str(app_process.pid), app]

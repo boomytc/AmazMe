@@ -16,6 +16,8 @@ priv fn options(args: [str]) -> Option<Options> {
     while i < args.len() {
         let key = args[i]
         i += 1
+        // macOS Finder / LaunchServices may pass a Process Serial Number (-psn_0_...).
+        if key.starts_with("-psn_") { continue }
         if key == "--check" { opts.check = true; continue }
         if key == "--dark" { opts.dark = true; continue }
         if i == args.len() || args[i].is_empty() { return .None }

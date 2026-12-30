@@ -310,3 +310,11 @@ test "a growing report keeps its reading position and an accessibility action on
     scene.input(mut s, .Activate { id: stop })
     assert s.stopping == "task"
 }
+
+test "Finder -psn_ launch arguments are ignored while unknown flags are still rejected" {
+    let .Some(psn_only) = options(["-psn_0_123456"]) else { assert false; return }
+    assert !psn_only.dark && !psn_only.check
+    let .Some(psn_dark) = options(["-psn_0_987654", "--dark"]) else { assert false; return }
+    assert psn_dark.dark
+    assert options(["--unknown-flag"]).is_none()
+}

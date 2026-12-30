@@ -54,6 +54,7 @@ for name in ctl console service scan executor runner gateway model maintenance t
         exit 1
     fi
 done
+chmod -R u+rwX,go+rX,go-w "$app"
 codesign "${sign_opts[@]}" "$app"
 codesign --verify --strict --deep "$app"
 
