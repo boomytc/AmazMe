@@ -487,7 +487,13 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: ',' }, cmd, chat(.Panel { name: "settings" }))
         v.key(.Char { ch: '/' }, cmd, control(.OpenShortcutsSettings))
         if in_settings(s) && !(s.setup.stage is .Confirm) {
-            v.key(.Escape, ui.Mods {}, chat(.Panel { name: "" }))
+            if s.controls.settings_tab == "appearance" && s.icon_editor.editing {
+                v.key(.Char { ch: 'z' }, cmd, icon_msg(.Undo))
+                v.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true }, icon_msg(.Redo))
+                v.key(.Escape, ui.Mods {}, icon_msg(.Editor { show: false }))
+            } else {
+                v.key(.Escape, ui.Mods {}, chat(.Panel { name: "" }))
+            }
         }
         if s.conversation.view is .Some(c) && agent.active(c) && !composing(s.note) {
             v.key(.Char { ch: '.' }, cmd, command(c, "stop"))

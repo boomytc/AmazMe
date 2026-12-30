@@ -1,0 +1,80 @@
+namespace desktop
+
+priv extern service IconHost {
+    fn apply(@ptr image: [u8], size: u64, @ptr menu: [u8], menu_size: u64) -> i32 = "amazme_icon_apply"
+    fn color(command: i32, rgb: u32) -> i32 = "amazme_icon_color"
+}
+
+@derive(Copy)
+priv struct IconOutput {
+    attempted: bool = false
+    failed: bool = false
+    editing: bool = false
+    tone: IconTone = IconTone {}
+    dark: bool = false
+    pen: u64 = 50
+    size: u64 = 0
+}
+
+priv fn export_icon(p: IconPrefs, kind: IconExport) -> str needs { ui.desktop.Host, std.sys.Fs } {
+    let name = match kind { .Light => "mark.svg", .Dark => "markDark.svg", .Menu => "markTemplate.svg" }
+    let dest = ui.desktop.save_file(ui.desktop.SaveFileOptions {
+        title: .Some("导出图标"), default_name: .Some(name), prompt: .Some("导出"), allowed_extensions: ["svg"]
+    }) catch { ui.desktop.Error.Unsupported | ui.desktop.Error.Failed { .. } | ui.desktop.Error.InvalidInput { .. } | ui.desktop.Error.InvalidUrl { .. } => return "无法打开保存窗口" }
+    let .Some(path) = dest else { return "" }
+    if !path.ends_with(".svg") { return "请选择 SVG 文件" }
+    let svg = mark_svg(p, kind is .Dark, kind is .Menu)
+    let out = std.sys.AtomicFile.create(path, 0o600) catch { std.sys.IoError { .. } => return "无法创建图标文件" }
+    out.write_all(std.bytes.of_str(svg)) catch { std.sys.IoError { .. } => { out.abort(); return "图标写入失败" } }
+    out.commit() catch { std.sys.IoError { .. } => return "图标保存失败" }
+    "图标已导出"
+}
+
+priv fn icon_pump(mut s: State, mut prev: IconOutput) -> bool needs { ui.desktop.Host, std.sys.Fs, IconHost } {
+    let changed = false
+    if !in_settings(s) || s.controls.settings_tab != "appearance" || !s.icon_editor.editing {
+        s.icon_editor.editing = false
+        s.icon_editor.picker = .None
+        s.icon_editor.export = .None
+    }
+    if s.icon_editor.picker is .Some(tile) {
+        let dark = s.icon_editor.dark
+        let tone = icon_tone(s.book.icon.colors, dark)
+        let rgb = if tile { icon_bg(tone, dark) } else { tone.ink }
+        let result = IconHost.color(if s.icon_editor.picking { 0 } else { 1 }, rgb)
+        s.icon_editor.picking = result != -1
+        if result == -1 {
+            changed = true
+            s.icon_editor.picker = .None
+            s.icon_editor.grouped = false
+        } else if result >= 0 {
+            icon_edit(mut s, .Color { tile, rgb: result.to_u32() }, true)
+            changed = true
+        }
+    } else if s.icon_editor.picking {
+        let _ = IconHost.color(2, 0)
+        s.icon_editor.picking = false
+    }
+    let p = s.book.icon
+    if s.icon_editor.export is .Some(kind) {
+        s.icon_editor.export = .None
+        s.icon_editor.notice = export_icon(p, kind)
+        changed = true
+    }
+    let tone = icon_tone(p.colors, s.book.dark)
+    let size = if p.menu_visible { p.menu_size } else { 0u64 }
+    let editing = s.icon_editor.editing
+    let retry = prev.failed && editing && !prev.editing
+    prev.editing = editing
+    if retry || !prev.attempted || prev.tone != tone || prev.dark != s.book.dark || prev.pen != p.pen || prev.size != size {
+        let dock = mark_svg(p, s.book.dark, false)
+        let menu = if p.menu_visible { mark_svg(p, false, true) } else { "" }
+        let ok = IconHost.apply(std.bytes.of_str(dock), dock.len(), std.bytes.of_str(menu), menu.len())
+        if ok != 1 {
+            s.icon_editor.notice = "系统未能更新图标"
+            changed = true
+        }
+        prev = IconOutput { attempted: true, failed: ok != 1, editing, tone, dark: s.book.dark, pen: p.pen, size }
+    }
+    changed
+}

@@ -79,7 +79,7 @@ fresh() {
     local target changed
     [[ -f "$bin/.built" ]] || return 1
     for target in "${products[@]}" amazme-voice amazme-ax; do [[ -x "$bin/$target" ]] || return 1; done
-    changed="$(find "$here" -path "$bin" -prune -o -type f \( -name '*.blood' -o -name package.lock -o -name '*.c' -o -name '*.h' -o -name '*.swift' \) -newer "$bin/.built" -print -quit)"
+    changed="$(find "$here" -path "$bin" -prune -o -type f \( -name '*.blood' -o -name package.lock -o -name '*.c' -o -name '*.m' -o -name '*.h' -o -name '*.swift' \) -newer "$bin/.built" -print -quit)"
     [[ -z "$changed" ]]
 }
 

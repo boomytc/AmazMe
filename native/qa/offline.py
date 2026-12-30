@@ -72,7 +72,7 @@ def build(dest, kinds=("pause",)):
         for member in re.findall(r'"([a-z0-9_]+)"', members):
             (work / member).mkdir()
             for f in (NATIVE / member).iterdir():
-                if not f.is_file() or f.suffix not in (".blood", ".c", ".h"):
+                if not f.is_file() or f.suffix not in (".blood", ".c", ".h", ".m"):
                     continue
                 if member != "vault" or f.name == "package.blood":
                     shutil.copyfile(f, work / member / f.name)

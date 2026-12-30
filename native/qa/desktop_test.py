@@ -748,7 +748,39 @@ def interactive_controls(bindir):
     print("ok • foreground macOS window clicks & double-Esc drove real service RPCs and live gateway lifecycle")
 
 
+def icon_appearance(bindir):
+    with Lab(bindir) as lab:
+        ui = Workbench(lab)
+        for first in (True, False):
+            with ui.open("--width", "824", "--height", "760", isolated=True):
+                for label in ("设置", "外观", "自定义图标"):
+                    ui.visible(label)
+                    ui.act("press", label)
+                if first:
+                    ui.visible("回环 · 暖橙")
+                    ui.act("press", "回环 · 暖橙")
+                    ui.visible("#E26422 / #FFF5ED", "#FF995C / #33231E")
+                    ui.act("press", "自定义")
+                    ui.visible("底色 · 瓷白")
+                    ui.act("press", "底色 · 瓷白")
+                    ui.visible("#E26422 / #FFFFFF", "#FF995C / #101114")
+                    ui.act("press", "撤销配色")
+                    ui.visible("#E26422 / #FFF5ED")
+                    ui.act("press", "重做配色")
+                    ui.act("press", "显示图标")
+                    ui.act("press", "20")
+                ui.visible("已显示", "#E26422 / #FFFFFF", "#FF995C / #101114")
+                assert "系统未能更新图标" not in ui.labels()
+                if not first:
+                    ui.act("press", "已显示")
+                    ui.visible("显示图标")
+            prefs = json.loads(ui.book.read_text())["icon"]
+            assert prefs["menu_size"] == 20 and prefs["menu_visible"] == first
+    print("ok • native icon editor, linked backgrounds, undo/redo and restart")
+
+
 if __name__ == "__main__":
+    icon_appearance(Path(sys.argv[1]))
     main(Path(sys.argv[1]))
     workspace(Path(sys.argv[1]))
     navigation(Path(sys.argv[1]))

@@ -2,7 +2,14 @@ Package {
     name: "desktop"
     version: "0.1.0"
     entry: "desktop.main"
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["amazme_icon_*"]
+        macos: Link {
+            c_sources: ["icon_host.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit"]
+        }
+    }
     caps: [.Env, .Fs, .Net, .Clock, .Random, .Stdio, .Scheduler, .Process]
     deps: [
         Dep { name: "icons" }

@@ -1,6 +1,7 @@
 namespace desktop
 
 priv enum ControlAction {
+    Icon { action: IconAction }
     // M8–M14 Settings Shell, Providers Manager, Media Attachments & Input Prediction
     SelectSettingsTab { tab: str }
     OpenModelSettings
@@ -893,7 +894,9 @@ priv fn queue_set_model_rpc(mut s: State) {
 
 priv fn control_action(mut s: State, action: ControlAction) {
     match action {
+        .Icon { action: event } => icon_edit(mut s, event)
         .SelectSettingsTab { tab } => {
+            s.icon_editor.editing = false
             let normalized = normalize_settings_tab(tab)
             s.controls.settings_tab = normalized.clone()
             s.controls.status_line = ""

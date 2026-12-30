@@ -409,7 +409,7 @@ priv fn settings_section_title(tab: str) -> str {
 
 priv fn settings_section_subtitle(tab: str) -> str {
     match normalize_settings_tab(tab) {
-        "appearance" => "外观模式、强调色、圆角密度与字体"
+        "appearance" => "外观模式、应用图标、强调色、圆角密度与字体"
         "shortcuts" => "全局键盘快捷键速查（⌘/ 打开）"
         "providers" => "管理模型供应商、钥匙串密钥与端点测试"
         "agent" => "权限模式、单次运行上限与跨供应商授权"
@@ -424,7 +424,7 @@ priv fn settings_section_subtitle(tab: str) -> str {
 priv fn settings_section_keywords(tab: str) -> str {
     match tab {
         "general" => "常规 发送 回车 任务 进度 预测 自动标题 动态 语音 校对 general send voice prediction title"
-        "appearance" => "外观 主题 浅色 深色 配色 圆角 字体 工作室 appearance theme dark light font palette"
+        "appearance" => "外观 主题 图标 底色 色盘 连笔 Dock 菜单栏 icon 浅色 深色 配色 圆角 字体 工作室 appearance theme dark light font palette"
         "shortcuts" => "快捷键 键盘 热键 shortcuts keyboard keymap"
         "providers" => "供应商 模型 密钥 钥匙串 api key deepseek openai anthropic gemini ollama lmstudio custom zdr base url"
         "agent" => "智能体 权限 策略 预算 轮次 审计 撤销 agent policy permission budget rounds"
@@ -574,7 +574,8 @@ priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let tab = normalize_settings_tab(s.controls.settings_tab)
     // Calm Page Header (22pt H1 + Close button keeping `panel-title.label` & `panel-title.close` contracts)
     v.row("panel-title", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
-        line(mut v, "label", settings_section_title(tab), t.text, 22.0, true)
+        let app_icon = tab == "appearance" && s.icon_editor.editing
+        line(mut v, "label", if app_icon { "图标外观" } else { settings_section_title(tab) }, t.text, 22.0, true)
         v.describe_heading()
         hint_for(mut v, settings_section_subtitle(tab), t, "label")
         icon_button(mut v, "close", .Close, "返回对话", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL },
@@ -768,6 +769,15 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
 }
 
 priv fn settings_appearance_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.icon_editor.editing { icon_editor_view(s, mut v, t); return }
+    v.row("app-icon", ui.Box { align: .Center, gap: 10.0, pad: ui.Insets.xy(14.0, 8.0),
+        style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
+        icon_tile(mut v, "icon", icon_tone(s.book.icon.colors, s.book.dark), s.book.dark, s.book.icon.pen, 40.0)
+        line(mut v, "name", "应用图标", t.text, 13.0, true)
+        line(mut v, "caption", "深浅配色、连笔风格与菜单栏", t.muted, 12.0, false)
+        v.spacer("fill", .Fill, .Hug)
+        icon_action(mut v, "edit", "自定义图标", t, .Editor { show: true })
+    }
     settings_group_label(mut v, "grp-mode", "外观模式", t)
     appearance_mode_cards(s, mut v, t)
     settings_group_label(mut v, "grp-studio", "主题工作室", t)

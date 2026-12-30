@@ -1,0 +1,235 @@
+namespace desktop
+
+priv fn icon_caption(mut v: ui.View<Msg>, key: str, value: str, ink: u32, size: f32, strong: bool) {
+    v.text_box(key, value, .Hug, .Hug, v.style(ui.Style {
+        font: ui.Font { size_pt: size, face: if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+        color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+    }))
+}
+
+priv fn icon_action(mut v: ui.View<Msg>, key: str, label: str, t: bloodlineui.Theme,
+    move action: IconAction, active: bool = false) {
+    bloodlineui.action(mut v, key, label, t, bloodlineui.Action {
+        kind: .Ghost, selected: active, height: 28.0
+    }, icon_msg(move action))
+}
+
+priv fn icon_tile(mut v: ui.View<Msg>, key: str, tone: IconTone, dark: bool, pen: u64, size: f32) {
+    v.row(key, ui.Box {
+        w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center
+        style: v.style(ui.Style {
+            radius: size * 0.24, squircle: true, corners: .Squircle
+            bg: .Some(bloodlineui.color(icon_bg(tone, dark)))
+            border: .Some(ui.Color.from_rgb(0x233148, 0.09)), border_w: 0.75
+        })
+    }) { mut v => draw_mark(mut v, "mark", pen, size * 0.677, tone.ink) }
+}
+
+priv fn icon_preview(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, dark: bool) {
+    let p = s.book.icon
+    let tone = icon_tone(p.colors, dark)
+    let selected = s.icon_editor.dark == dark
+    let key = if dark { "night" } else { "day" }
+    let label = if dark { "深色外观" } else { "浅色外观" }
+    let fg = if dark { 0xf8f9ffu32 } else { 0x19202du32 }
+    let low = icon_contrast(tone.ink, icon_bg(tone, dark)) < 3.0
+    v.col(key, ui.Box {
+        w: .Fill, align: .Center, gap: 6.0, pad: ui.Insets.all(5.0)
+        style: v.style(ui.Style {
+            radius: 14.0, squircle: true, corners: .Squircle
+            bg: .Some(bloodlineui.color(if dark { 0x272934 } else { 0xffffff }))
+            border_w: if selected { 2.0 } else { 1.0 }
+            border: .Some(bloodlineui.color(if selected { t.accent } else { t.border }))
+        })
+    }) { mut v =>
+        v.row("menu", ui.Box {
+            h: .Fixed { pt: 26.0 }, align: .Center, gap: 10.0, pad: ui.Insets.xy(10.0, 0.0)
+            style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(if dark { 0x161923 } else { 0xe5eaf2 })) })
+        }) { mut v =>
+            icon_caption(mut v, "label", "菜单栏", fg, 11.0, false)
+            v.spacer("gap", .Fill, .Hug)
+            draw_mark(mut v, "symbol", p.pen, p.menu_size.to_f32(), fg, true)
+            icons.icon(mut v, "search", .Search, 14.0, fg)
+            icon_caption(mut v, "time", "9:41", fg, 12.0, true)
+        }
+        icon_tile(mut v, "sample", tone, dark, p.pen, 72.0)
+        v.row("summary", ui.Box { align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            if selected { icons.icon(mut v, "check", .CheckCircle, 14.0, fg) }
+            icon_caption(mut v, "label", label, fg, 12.0, true)
+            icon_caption(mut v, "colors", if low { "对比度偏低" } else { "${icon_hex(tone.ink)} / ${icon_hex(icon_bg(tone, dark))}" }, fg, 11.0, false)
+        }
+        v.row("dock", ui.Box {
+            h: .Fixed { pt: 46.0 }, gap: 12.0, justify: .Center, align: .Center
+            style: v.style(ui.Style { radius: 10.0, bg: .Some(bloodlineui.color(if dark { 0x3e405e } else { 0xb6c6ed })) })
+        }) { mut v =>
+            for n in 0..3 {
+                if n == 1 { icon_tile(mut v, "current", tone, dark, p.pen, 36.0); continue }
+                v.row("neighbor:$n", ui.Box {
+                    w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center
+                    style: v.style(ui.Style { radius: 9.0, squircle: true, corners: .Squircle,
+                        bg: .Some(bloodlineui.color(if n == 0 { 0x208de9 } else { 0x20232c })) })
+                }) { mut v => icons.icon(mut v, "ic", if n == 0 { .Folder } else { .Terminal }, 22.0, 0xffffff) }
+            }
+        }
+    }
+    v.on_click(icon_msg(.Select { dark }))
+    v.describe_label("编辑$label")
+    v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }), "")
+}
+
+priv fn icon_swatches(mut v: ui.View<Msg>, t: bloodlineui.Theme, tile: bool, dark: bool, rgb: u32, narrow: bool) {
+    for i in 0..9 {
+        let name = if tile { ICON_TILES[i].0 } else { ICON_INKS[i].0 }
+        let color = if tile { if dark { ICON_TILES[i].2 } else { ICON_TILES[i].1 } }
+            else if dark { ICON_INKS[i].2 } else { ICON_INKS[i].1 }
+        let active = rgb == color
+        v.row("swatch:$i", ui.Box {
+            w: .Fixed { pt: if narrow { 21.0 } else { 26.0 } }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center
+            style: v.style(ui.Style {
+                radius: 13.0, hover_bg: .Some(glass_hover_bg(t))
+                border_w: if active { 1.5 } else { 0.0 }, border: .Some(bloodlineui.color(t.accent))
+            })
+        }) { mut v =>
+            v.row("dot", ui.Box {
+                w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, align: .Center, justify: .Center
+                style: v.style(ui.Style {
+                    radius: 9.0, bg: .Some(bloodlineui.color(color)),
+                    border_w: 0.5, border: .Some(ui.Color.from_rgb(0x808080, 0.25))
+                })
+            }) { mut v =>
+                if active { icons.icon(mut v, "tick", .Check, 12.0, if icon_luminance(color) > 0.4 { 0x111111 } else { 0xffffff }) }
+            }
+        }
+        v.on_click(icon_msg(.Color { tile, rgb: color }))
+        let title = if tile { "底色 · $name" } else { "回环 · $name" }
+        v.describe_label(title)
+        v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
+        hint_for(mut v, "$title  ${icon_hex(color)}", t)
+    }
+}
+
+priv fn icon_color_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, tile: bool) {
+    let dark = s.icon_editor.dark
+    let tone = icon_tone(s.book.icon.colors, dark)
+    let rgb = if tile { icon_bg(tone, dark) } else { tone.ink }
+    let key = if tile { "background" } else { "foreground" }
+    let narrow = v.width() >= BREAKPOINT && v.width() < 940.0 || v.width() < 670.0
+    v.row(key, ui.Box { gap: 2.0, align: .Center, h: .Fixed { pt: 32.0 } }) { mut v =>
+        v.row("target", ui.Box { w: .Fixed { pt: if narrow { 124.0 } else { 162.0 } }, gap: 2.0, align: .Center }) { mut v =>
+            if tile {
+                if !narrow { icon_caption(mut v, "name", "底色", t.text, 12.0, true) }
+                icon_action(mut v, "auto", "自动", t, .Manual { enabled: false }, !tone.manual)
+                icon_action(mut v, "manual", "自定义", t, .Manual { enabled: true }, tone.manual)
+            } else {
+                icon_caption(mut v, "name", if dark { "深色回环" } else { "浅色回环" }, t.text, 12.0, true)
+            }
+        }
+        v.spacer("pad", .Fill, .Hug)
+        if tile && !tone.manual {
+            dot(mut v, rgb)
+            icon_action(mut v, "generated", "自动底色  ${icon_hex(rgb)}", t, .Manual { enabled: true })
+        } else {
+            icon_swatches(mut v, t, tile, dark, rgb, narrow)
+            v.spacer("gap", .Fill, .Hug)
+            icon_action(mut v, "pick", "色盘", t, .Picker { tile }, s.icon_editor.picker == .Some(tile))
+            let text = if s.icon_editor.invalid == .Some(tile) { s.icon_editor.partial.clone() } else { icon_hex(rgb) }
+            v.field("hex", "#RRGGBB", text,
+                ui.FieldSpec { w: .Fixed { pt: 86.0 }, h: .Fixed { pt: 28.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+                icon_msg(.Hex { tile, value: move value })
+            }
+            v.describe_label(if tile { "底色 HEX" } else { "回环 HEX" })
+        }
+    }
+}
+
+priv fn icon_editor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let e = s.icon_editor
+    let p = s.book.icon
+    let tone = icon_tone(p.colors, e.dark)
+    let other = icon_tone(p.colors, !e.dark)
+    let cr = icon_contrast(tone.ink, icon_bg(tone, e.dark))
+    let warn = icon_contrast(other.ink, icon_bg(other, !e.dark)) < 3.0
+    let fit = if v.width() < BREAKPOINT { v.width() - 28.0 }
+        else { std.f32.min(reading_cap(v.width()), v.width() - SIDEBAR_WIDTH - 49.0) }
+    v.row("menu-size", ui.Box { gap: 4.0, align: .Center }) { mut v =>
+        icon_action(mut v, "back", "返回外观", t, .Editor { show: false })
+        v.spacer("fill", .Fill, .Hug)
+        icon_caption(mut v, "label", "菜单栏", t.muted, 12.0, false)
+        for size in [16u64, 18u64, 20u64] {
+            icon_action(mut v, "size:$size", "$size", t, .MenuSize { size }, size == p.menu_size)
+        }
+        icon_action(mut v, "status", if p.menu_visible { "已显示" } else { "显示图标" }, t, .MenuVisible, p.menu_visible)
+    }
+    v.row("previews", ui.Box { gap: 12.0 }) { mut v =>
+        icon_preview(s, mut v, t, false)
+        icon_preview(s, mut v, t, true)
+    }
+    v.col("colors", ui.Box {
+        gap: 6.0, pad: ui.Insets.xy(10.0, 8.0), style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.row("link", ui.Box { gap: 3.0, align: .Center }) { mut v =>
+            icon_action(mut v, "paired", "同色系联动", t, .Link { enabled: true }, p.colors.linked)
+            icon_action(mut v, "separate", "独立调色", t, .Link { enabled: false }, !p.colors.linked)
+            v.spacer("fill", .Fill, .Hug)
+            icon_button(mut v, "undo", .Undo, "撤销配色", t, bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: e.undo.is_empty() }, icon_msg(.Undo), "⌘Z")
+            icon_button(mut v, "redo", .Redo, "重做配色", t, bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: e.redo.is_empty() }, icon_msg(.Redo), "⌘⇧Z")
+            icon_action(mut v, "reset", if p.colors.linked { "重置配色" } else if e.dark { "重置深色" } else { "重置浅色" }, t, .Reset)
+        }
+        v.row("actions", ui.Box { gap: 3.0, align: .Center }) { mut v =>
+            icon_caption(mut v, "summary", if p.colors.linked { "回环与底色双向联动" } else { "仅调整选中的外观" }, t.muted, 11.5, false)
+            v.spacer("fill", .Fill, .Hug)
+            icon_action(mut v, "swap", "对调颜色", t, .Swap)
+            icon_action(mut v, "copy", if e.dark { "复制到浅色" } else { "复制到深色" }, t, .CopyPair)
+        }
+        settings_row_divider(mut v, "line1", t)
+        icon_color_row(s, mut v, t, false)
+        settings_row_divider(mut v, "line2", t)
+        icon_color_row(s, mut v, t, true)
+        v.row("info", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 26.0 } }) { mut v =>
+            if e.invalid.is_some() { icon_caption(mut v, "invalid", "请输入 6 位 HEX 色值", t.danger, 12.0, false) }
+            else if cr < 3.0 {
+                icon_caption(mut v, "low", "对比度偏低", t.danger, 12.0, false)
+                icon_action(mut v, "fix", "自动配底", t, .Manual { enabled: false })
+            } else if warn {
+                icon_action(mut v, "other", if e.dark { "浅色对比偏低，去调整" } else { "深色对比偏低，去调整" }, t, .Select { dark: !e.dark })
+            } else {
+                icon_caption(mut v, "hint", if !e.notice.is_empty() { e.notice.clone() } else if s.book.dark { "Dock 正在使用深色外观" } else { "Dock 正在使用浅色外观" }, t.muted, 12.0, false)
+            }
+            v.spacer("fill", .Fill, .Hug)
+            icon_caption(mut v, "ratio", "对比度 ${std.text.fmt_f64_fixed(cr, 2)} ∶ 1", t.muted, 12.0, false)
+        }
+    }
+    v.col("pen", ui.Box { gap: 4.0, pad: ui.Insets.xy(12.0, 8.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
+        v.row("title", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            icon_caption(mut v, "label", "连笔风格", t.text, 13.0, true)
+            icon_caption(mut v, "value", "${p.pen} · 浅色与深色共用", t.muted, 12.0, false)
+            v.spacer("fill", .Fill, .Hug)
+            icon_action(mut v, "reset", "恢复原稿", t, .Pen { value: 50 })
+        }
+        v.row("steps", ui.Box { align: .Center }) { mut v =>
+            let labels = ["正式", "工整", "原稿", "随性", "潦草"]
+            for i in 0..5 {
+                if i > 0 { v.spacer("space:$i", .Fill, .Hug) }
+                let value = i * 25
+                let ink = if (p.pen + 12) / 25 == i { t.accent } else { t.muted }
+                v.col("step:$i", ui.Box { align: .Center, w: .Fixed { pt: 42.0 } }) { mut v =>
+                    draw_mark(mut v, "stroke", value, 26.0, ink)
+                    icon_caption(mut v, "lbl", labels[i], ink, 11.5, false)
+                }
+                v.on_click(icon_msg(.Pen { value }))
+                v.describe_label(labels[i])
+            }
+        }
+        ui.kit.slider(mut v, "slider", "连笔风格", p.pen.to_f32(),
+            ui.kit.SliderSpec { min: 0.0, max: 100.0, step: 1.0, width: fit - 34.0 },
+            if t.dark { .Dark } else { .Light }) { value => icon_msg(.Pen { value: value.to_u64() }) }
+    }
+    v.row("export", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        icon_caption(mut v, "hint", "菜单栏保持单色", t.muted, 12.0, false)
+        v.spacer("fill", .Fill, .Hug)
+        icon_caption(mut v, "label", "导出 SVG", t.muted, 12.0, false)
+        icon_action(mut v, "light", "浅色", t, .Export { kind: .Light })
+        icon_action(mut v, "dark", "深色", t, .Export { kind: .Dark })
+        icon_action(mut v, "menu", "菜单栏", t, .Export { kind: .Menu })
+    }
+}

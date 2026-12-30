@@ -1,0 +1,137 @@
+namespace desktop
+
+@derive(std.Json, Copy, Eq)
+priv struct IconTone {
+    ink: u32 = 0x5447df
+    manual: bool = false
+    tile: Option<u32> = .None
+}
+
+@derive(std.Json, Copy, Eq)
+priv struct IconColors {
+    light: IconTone = IconTone {}
+    dark: IconTone = IconTone { ink: 0xa99bff }
+    linked: bool = true
+}
+
+@derive(std.Json, Copy, Eq)
+priv struct IconPrefs {
+    colors: IconColors = IconColors {}
+    pen: u64 = 50
+    menu_size: u64 = 18
+    menu_visible: bool = false
+}
+
+priv const ICON_INKS: [(str, u32, u32, u32, u32); 9] = [
+    ("蓝紫", 0x5447df, 0xa99bff, 0xf6f6ff, 0x23213a),
+    ("暖橙", 0xe26422, 0xff995c, 0xfff5ed, 0x33231e),
+    ("玫红", 0xd6406b, 0xff86aa, 0xfff3f7, 0x361c2c),
+    ("琥珀", 0xb57511, 0xffc15c, 0xfff9ec, 0x332919),
+    ("青绿", 0x00826c, 0x4fdfc0, 0xedf9f6, 0x112e29),
+    ("海蓝", 0x116fd7, 0x6cbfff, 0xf0f7ff, 0x182a40),
+    ("石墨", 0x353d50, 0xcbd2e1, 0xf6f7f9, 0x262a33),
+    ("纯黑", 0, 0, 0xffffff, 0xffffff),
+    ("纯白", 0xffffff, 0xffffff, 0x1f2125, 0x15171c)
+]
+
+priv const ICON_TILES: [(str, u32, u32); 9] = [
+    ("瓷白", 0xffffff, 0x101114), ("淡紫", 0xf6f6ff, 0x23213a),
+    ("杏色", 0xfff5ed, 0x33231e), ("米黄", 0xfff1c9, 0x382c16),
+    ("薄荷", 0xd4f3e6, 0x123028), ("雾蓝", 0xe5eeff, 0x192744),
+    ("烟灰", 0xf1f2f4, 0x25262b), ("浅玫", 0xfff3f7, 0x361c2c),
+    ("墨色", 0, 0xfdfdfd)
+]
+
+priv fn icon_hex(rgb: u32) -> str { "#${std.text.fmt_hex_u64_upper(rgb.to_u64(), 6)}" }
+
+priv fn icon_rgb(text: str) -> Option<u32> {
+    let v = text.trim()
+    let start = if v.starts_with("#") { 1u64 } else { 0u64 }
+    if v.len() != start + 6 { return .None }
+    let value = 0u32
+    for i in start..v.len() {
+        let .Some(d) = std.enc.hex_nibble(v.byte(i)) else { return .None }
+        value = value * 16 + d.to_u32()
+    }
+    .Some(value)
+}
+
+priv fn icon_channel(rgb: u32, unit: u32) -> f64 {
+    ((rgb / unit) % 256).to_f64() / 255.0
+}
+
+priv fn icon_linear(x: f64) -> f64 {
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+priv fn icon_luminance(c: u32) -> f64 {
+    0.2126 * icon_linear(icon_channel(c, 65536)) + 0.7152 * icon_linear(icon_channel(c, 256)) +
+        0.0722 * icon_linear(icon_channel(c, 1))
+}
+
+priv fn icon_contrast(a: u32, b: u32) -> f64 {
+    let x = icon_luminance(a) + 0.05
+    let y = icon_luminance(b) + 0.05
+    if x > y { x / y } else { y / x }
+}
+
+// Affine RGB transforms preserve hue, including for near-neutral custom colors.
+priv fn icon_transform(rgb: u32, factor: f64, offset: f64) -> u32 {
+    let result = 0u32
+    for unit in [65536u32, 256u32, 1u32] {
+        let x = std.f64.max(0.0, std.f64.min(1.0, icon_channel(rgb, unit) * factor + offset))
+        result += std.f64.round(x * 255.0).to_u32() * unit
+    }
+    result
+}
+
+priv fn icon_auto(ink: u32, dark: bool) -> u32 {
+    for row in ICON_INKS {
+        if ink == (if dark { row.2 } else { row.1 }) { return if dark { row.4 } else { row.3 } }
+    }
+    let pale = icon_transform(ink, 0.064, 0.936)
+    let deep = icon_transform(ink, 0.13, 21.0 * 0.87 / 255.0)
+    let a = if dark { deep } else { pale }
+    let b = if dark { pale } else { deep }
+    if icon_contrast(ink, a) >= 3.0 { a }
+    else if icon_contrast(ink, b) >= 3.0 { b }
+    else if icon_luminance(ink) > 0.18 { 0u32 } else { 0xffffffu32 }
+}
+
+priv fn icon_bg(tone: IconTone, dark: bool) -> u32 {
+    if tone.manual && tone.tile is .Some(c) { return c }
+    icon_auto(tone.ink, dark)
+}
+
+priv fn icon_pair(c: u32, dark: bool, tile: bool) -> u32 {
+    if tile {
+        for row in ICON_TILES {
+            if c == (if dark { row.2 } else { row.1 }) { return if dark { row.1 } else { row.2 } }
+        }
+        let r = icon_channel(c, 65536)
+        let g = icon_channel(c, 256)
+        let b = icon_channel(c, 1)
+        let mx = std.f64.max(r, std.f64.max(g, b))
+        let delta = mx - std.f64.min(r, std.f64.min(g, b))
+        let value = if dark { 0.87 + 0.12 * (1.0 - mx) } else { 0.11 + 0.19 * (1.0 - mx) }
+        let sat = if mx == 0.0 { 0.0 } else { delta / mx }
+        let adjusted = if dark { std.f64.min(0.33, sat * 0.38) } else { std.f64.min(0.72, sat * 1.65) }
+        let k = if delta == 0.0 { 0.0 } else { value * adjusted / delta }
+        return icon_transform(c, k, value - k * mx)
+    }
+    for row in ICON_INKS {
+        if c == (if dark { row.2 } else { row.1 }) { return if dark { row.1 } else { row.2 } }
+    }
+    let lum = icon_luminance(c)
+    let aim = if dark { 0.085 + 0.115 * lum } else { 0.32 + 0.29 * lum }
+    let up = lum < aim
+    let lo = 0.0f64
+    let hi = 1.0f64
+    for _ in 0..12 {
+        let mid = (lo + hi) * 0.5
+        let shade = icon_transform(c, 1.0 - mid, if up { mid } else { 0.0 })
+        if (icon_luminance(shade) < aim) == up { lo = mid } else { hi = mid }
+    }
+    let t = (lo + hi) * 0.5
+    icon_transform(c, 1.0 - t, if up { t } else { 0.0 })
+}

@@ -1,0 +1,78 @@
+namespace desktop
+
+test "02C appearance controls pair both layers, keep custom backgrounds and restore local preferences" {
+    let s = seeded_chat(agent.Session { id: "icon", folder: "/demo", title: "图标", phase: "done", seq: 3 })
+    act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, control(.SelectSettingsTab { tab: "appearance" }))
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 900.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let key = ui.key("root").child("body").child("settings")
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, key.child("app-icon").child("edit"))
+    assert s.icon_editor.editing
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, key.child("colors").child("foreground").child("swatch:1"))
+    assert s.book.icon.colors.light.ink == 0xe26422 && s.book.icon.colors.dark.ink == 0xff995c
+    click(mut scene, mut s, key.child("pen").child("slider"))
+    assert s.book.icon.pen < 5
+    click(mut scene, mut s, key.child("previews").child("night"))
+    assert s.icon_editor.dark && !s.book.dark
+    icon_edit(mut s, .Manual { enabled: true })
+    icon_edit(mut s, .Hex { tile: true, value: "#123028" })
+    assert s.book.icon.colors.light.tile == .Some(0xd4f3e6)
+    icon_edit(mut s, .Manual { enabled: false })
+    icon_edit(mut s, .Manual { enabled: true })
+    let paired = s.book.icon.colors
+    assert icon_bg(paired.dark, true) == 0x123028
+    icon_edit(mut s, .CopyPair)
+    assert !s.book.icon.colors.linked && s.book.icon.colors.light == paired.dark
+    icon_edit(mut s, .Undo)
+    assert s.book.icon.colors == paired
+    icon_edit(mut s, .Redo)
+    icon_edit(mut s, .Reset)
+    assert s.book.icon.colors.light == paired.dark
+    icon_edit(mut s, .Pen { value: 88 })
+    icon_edit(mut s, .MenuSize { size: 20 })
+    icon_edit(mut s, .MenuVisible)
+    let restored = new_state(std.json.decode<Book>(std.json.encode(s.book))?)
+    assert restored.book.icon == s.book.icon && !restored.icon_editor.editing
+}
+
+test "02C legacy defaults and template SVG stay distinct from Dock colors" {
+    let old = std.json.decode<Book>("{}")?
+    assert old.icon == IconPrefs {}
+    assert mark_svg(old.icon, false, false).contains("#5447DF")
+    assert mark_svg(old.icon, true, false).contains("#A99BFF")
+    let menu = mark_svg(old.icon, false, true)
+    assert menu.contains("width='18'") && menu.contains(mark_path(50)) && !menu.contains("#5447DF")
+    assert mark_path(0) != mark_path(50) && mark_path(100) != mark_path(50)
+    for row in ICON_INKS {
+        assert icon_contrast(row.1, icon_auto(row.1, false)) >= 3.0
+        assert icon_contrast(row.2, icon_auto(row.2, true)) >= 3.0
+    }
+}
+
+test "icon panel sampling coalesces and preset clicks end the session" {
+    let s = entered()
+    let initial = s.book.icon.colors
+    icon_edit(mut s, .Picker { tile: false })
+    icon_edit(mut s, .Color { tile: false, rgb: 0xab7654 }, true)
+    icon_edit(mut s, .Color { tile: false, rgb: 0xababab }, true)
+    assert s.icon_editor.undo.len() == 1 && s.icon_editor.picker.is_some()
+    icon_edit(mut s, .Color { tile: false, rgb: 0x00826c })
+    assert s.icon_editor.picker.is_none()
+    icon_edit(mut s, .Undo)
+    assert s.book.icon.colors.light.ink == 0xababab
+    icon_edit(mut s, .Undo)
+    assert s.book.icon.colors == initial
+    icon_edit(mut s, .Hex { tile: false, value: "#ZZZZZZ" })
+    assert s.icon_editor.invalid.is_some() && s.book.icon.colors == initial
+    icon_edit(mut s, .Link { enabled: false })
+    icon_edit(mut s, .Hex { tile: false, value: "c0ffee" })
+    assert s.book.icon.colors.dark == initial.dark && s.book.icon.colors.light.ink == 0xc0ffee
+    icon_edit(mut s, .Swap)
+    assert icon_bg(s.book.icon.colors.light, false) == 0xc0ffee
+}

@@ -43,7 +43,7 @@ flowchart LR
 | 工作区与外部工具 | `executor`、`projectfs`、`project`、`command`、`mcp` | 在受控进程内解析目录与版本，执行文件操作、Git、Bash 和本机 stdio MCP |
 | 维护 | `maintenance` | 离线检查、一致性备份与恢复到新实例 |
 
-产品自有源码使用 Blood。桌面使用[锁定的 BloodlineUI](https://github.com/boomytc/BloodlineUI/tree/a0a0a76957a969b543a4b62d9f5e464d1e0404cd/packages/kit)和 Blood 官方 UI 组件，数据库通过 `bsqlite` 操作。[依赖锁](../../native/package.lock)列出源、提交和内容标识。窗口、图形和 PTY 依赖官方包的原生绑定。[模型适配](../../native/model/curl.blood)由 Blood 直接调用系统 libcurl。钥匙串使用系统 `security` 工具。系统程序、平台库及上游原生绑定不计作自有 Blood 源码。
+产品业务逻辑使用 Blood。桌面使用[锁定的 BloodlineUI](https://github.com/boomytc/BloodlineUI/tree/a0a0a76957a969b543a4b62d9f5e464d1e0404cd/packages/kit)和 Blood 官方 UI 组件，数据库通过 `bsqlite` 操作。[依赖锁](../../native/package.lock)列出源、提交和内容标识。窗口、图形和 PTY 依赖官方包的原生绑定。图标配色、路径和持久化由桌面端 Blood 代码管理，[macOS 图标适配层](../../native/desktop/icon_host.m)只负责向 AppKit 传递 Dock 与菜单栏图像、激活窗口和读写系统色盘。[模型适配](../../native/model/curl.blood)由 Blood 直接调用系统 libcurl。钥匙串使用系统 `security` 工具。系统程序、平台库及上游原生绑定不计作自有 Blood 源码。
 
 应用无需 Node、Electron、WebView、JS 引擎或 Blood 编译器。开发入口、签名打包脚本、Python 和 Swift 测试驱动不随应用进程运行。旧实现保留于 Git 历史，不加载原插件、旧数据库、账号、服务协议或前端路由。保留上下游 [MIT 归属](../../LICENSE)。
 

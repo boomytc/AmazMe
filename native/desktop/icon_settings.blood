@@ -1,0 +1,169 @@
+namespace desktop
+
+priv enum IconAction {
+    Editor { show: bool }
+    Select { dark: bool }
+    Link { enabled: bool }
+    Manual { enabled: bool }
+    Color { tile: bool, rgb: u32 }
+    Hex { tile: bool, value: str }
+    Picker { tile: bool }
+    Export { kind: IconExport }
+    Pen { value: u64 }
+    MenuSize { size: u64 }
+    MenuVisible
+    CopyPair, Swap, Reset, Undo, Redo
+}
+
+@derive(Copy, Eq)
+priv enum IconExport { Light, Dark, Menu }
+
+@derive(Copy, Eq)
+priv struct IconSnapshot {
+    colors: IconColors
+    dark: bool
+}
+
+priv struct IconEditor {
+    editing: bool = false
+    dark: bool = false
+    undo: Vec<IconSnapshot> = []
+    redo: Vec<IconSnapshot> = []
+    invalid: Option<bool> = .None
+    partial: str = ""
+    picker: Option<bool> = .None
+    picking: bool = false
+    grouped: bool = false
+    export: Option<IconExport> = .None
+    notice: str = ""
+}
+
+priv fn icon_msg(move action: IconAction) -> Msg { control(.Icon { action: move action }) }
+
+priv fn icon_tone(colors: IconColors, dark: bool) -> IconTone {
+    if dark { colors.dark } else { colors.light }
+}
+
+priv fn icon_snapshot(s: State) -> IconSnapshot {
+    IconSnapshot { colors: s.book.icon.colors, dark: s.icon_editor.dark }
+}
+
+priv fn icon_history(mut history: Vec<IconSnapshot>, snap: IconSnapshot) {
+    if history.len() >= 80 { let _ = history.remove(0) ?? snap }
+    history.push(snap)
+}
+
+priv fn icon_edit(mut s: State, action: IconAction, sampled: bool = false) {
+    let before = icon_snapshot(s)
+    let dark = before.dark
+    let cur = icon_tone(before.colors, dark)
+    let other = icon_tone(before.colors, !dark)
+    let linked = before.colors.linked
+    let group = sampled && s.icon_editor.grouped
+    s.icon_editor.notice = ""
+    s.icon_editor.invalid = .None
+    if !sampled {
+        s.icon_editor.picker = .None
+        s.icon_editor.grouped = false
+    }
+    match action {
+        .Editor { show } => {
+            s.icon_editor.editing = show
+            s.icon_editor.dark = s.book.dark
+            return
+        }
+        .Select { dark: target } => { s.icon_editor.dark = target; return }
+        .Picker { tile } => {
+            s.icon_editor.picker = .Some(tile)
+            s.icon_editor.picking = false
+            return
+        }
+        .Export { kind } => { s.icon_editor.export = .Some(kind); return }
+        .Pen { value } => {
+            if value <= 100 && s.book.icon.pen != value { s.book.icon.pen = value; s.dirty = true }
+            return
+        }
+        .MenuVisible => { s.book.icon.menu_visible = !s.book.icon.menu_visible; s.dirty = true; return }
+        .MenuSize { size } => {
+            if size == 16 || size == 18 || size == 20 { s.book.icon.menu_size = size; s.dirty = true }
+            return
+        }
+        .Undo | .Redo => {
+            let restore = if action is .Undo {
+                let old = s.icon_editor.undo.pop() catch { std.NotFound {} => return }
+                icon_history(mut s.icon_editor.redo, before)
+                old
+            } else {
+                let old = s.icon_editor.redo.pop() catch { std.NotFound {} => return }
+                icon_history(mut s.icon_editor.undo, before)
+                old
+            }
+            s.book.icon.colors = restore.colors
+            s.icon_editor.dark = restore.dark
+            s.dirty = true
+            return
+        }
+        .Link { enabled } => {
+            if enabled == linked { return }
+            linked = enabled
+            if linked {
+                other.ink = icon_pair(cur.ink, dark, false)
+                other.manual = cur.manual
+                other.tile = if cur.tile is .Some(v) { .Some(icon_pair(v, dark, true)) } else { .None }
+            }
+        }
+        .Manual { enabled } => {
+            if enabled == cur.manual { return }
+            if enabled && cur.tile.is_none() {
+                cur.tile = .Some(icon_auto(cur.ink, dark))
+                if linked { other.tile = .Some(icon_auto(other.ink, !dark)) }
+            }
+            cur.manual = enabled
+            if linked { other.manual = enabled }
+        }
+        .Color { tile, rgb } => {
+            if rgb > 0xffffff { return }
+            if tile {
+                if !cur.manual || cur.tile == .Some(rgb) { return }
+                cur.tile = .Some(rgb)
+                if linked { other.tile = .Some(icon_pair(rgb, dark, true)) }
+            } else {
+                if cur.ink == rgb { return }
+                cur.ink = rgb
+                if linked { other.ink = icon_pair(rgb, dark, false) }
+            }
+        }
+        .Hex { tile, value } => {
+            if icon_rgb(value) is .Some(rgb) {
+                icon_edit(mut s, .Color { tile, rgb })
+            } else {
+                s.icon_editor.invalid = .Some(tile)
+                s.icon_editor.partial = if value.len() <= 16 { value.clone() } else { "" }
+            }
+            return
+        }
+        .CopyPair => {
+            other = IconTone { ink: cur.ink, manual: true, tile: .Some(icon_bg(cur, dark)) }
+            linked = false
+            s.icon_editor.notice = "已原样复制，现可独立调色"
+        }
+        .Swap => {
+            cur = IconTone { ink: icon_bg(cur, dark), manual: true, tile: .Some(cur.ink) }
+            if linked {
+                other = IconTone { ink: icon_pair(cur.ink, dark, false), manual: true,
+                    tile: .Some(icon_pair(icon_bg(cur, dark), dark, true)) }
+            }
+        }
+        .Reset => {
+            cur = icon_tone(IconColors {}, dark)
+            if linked { other = icon_tone(IconColors {}, !dark) }
+        }
+    }
+    let next = IconColors { linked, light: if dark { other } else { cur }, dark: if dark { cur } else { other } }
+    if next == before.colors { return }
+    if !group { icon_history(mut s.icon_editor.undo, before) }
+    s.icon_editor.grouped = sampled
+    s.icon_editor.redo.clear()
+    s.book.icon.colors = next
+    s.dirty = true
+}
