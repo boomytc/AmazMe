@@ -18,7 +18,8 @@ test "web gateway settings panel defaults OFF, displays Tailscale guide and supp
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let p = ui.key("root").child("body").child("settings").child("gateway-panel")
-    assert scene.rect_of(p.child("ts-guide")).is_some()
+    assert scene.rect_of(p.child("ts-box").child("ts-guide")).is_some()
+    assert scene.rect_of(p.child("ts-box").child("copy-ts")).is_some()
     assert scene.rect_of(p.child("pair-box").child("qr-matrix")).is_some()
     assert scene.rect_of(p.child("dev:web-1")).is_some()
     // Pure Blood ISO QR v2-L matrix has exact 25x25 modules with valid finder corners.

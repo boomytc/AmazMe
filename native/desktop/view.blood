@@ -257,6 +257,10 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                 let waiting = has_attention(s)
                 icon_button(mut v, "pending", .Bell, "待处理", if waiting { bloodlineui.Theme { text: t.warning, ..t } } else { t },
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: s.navigation.attention }, navigation(.Attention), "⌘⇧A")
+                if waiting {
+                    v.row("pending-dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 },
+                        style: v.style(ui.Style { radius: 3.0, bg: .Some(bloodlineui.color(t.warning)) }) }) { _ => }
+                }
                 icon_button(mut v, "archive", .Archive, "归档", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL,
                     selected: s.conversation.archive }, chat(.Archive))
                 if s.navigation.attention || s.conversation.archive {
@@ -280,8 +284,9 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
     }) { mut v =>
         if compact {
             v.spacer("traffic-clearance", .Fixed { pt: TRAFFIC_LIGHT_INSET }, .Hug)
-            icon_button(mut v, "nav", .Sidebar, "会话", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Sidebar)
-        } else if s.book.sidebar_collapsed {
+            icon_button(mut v, "nav", .Sidebar, if in_settings(s) { "设置分类" } else { "会话" }, t,
+                bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Sidebar)
+        } else if s.book.sidebar_collapsed && !in_settings(s) {
             let pad = body_padding_for(s, v.width())
             let pin_clear = std.f32.max(0.0, TRAFFIC_LIGHT_INSET + 14.0 + NAV_CONTROL + 10.0 - pad)
             if pin_clear > 0.0 {
@@ -289,7 +294,8 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
             }
         }
         problem_button(s, mut v, t)
-        if s.book.chat { chat_header(s, mut v, t) }
+        if in_settings(s) { settings_nav_header(s, mut v, t) }
+        else if s.book.chat { chat_header(s, mut v, t) }
         else {
             let title = visible_name(project(s.book.folder))
             line(mut v, "title", title, t.text, 15.0, true)
@@ -371,13 +377,17 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     let t = theme_for(s)
     let vw = v.width()
     let compact = vw < BREAKPOINT
-    let show_side = sidebar_shown(s, vw)
+    let in_set = in_settings(s)
+    let show_side = if in_set { !compact || s.nav } else { sidebar_shown(s, vw) }
     let show_right = right_pane_shown(s, vw)
-    let pad = body_padding_for(s, vw)
-    let main_w = std.f32.max(0.0, vw - sidebar_span(s, vw) - right_pane_span(s, vw))
+    let side_span = if in_set { if compact { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 } } else { sidebar_span(s, vw) }
+    let main_w = std.f32.max(0.0, vw - side_span - right_pane_span(s, vw))
+    let pad = if in_set {
+        if compact { 14.0 } else { centered_padding(vw, main_w, 24.0) }
+    } else { body_padding_for(s, vw) }
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
         // When sidebar is collapsed on desktop, pin expand-nav top-left beside macOS traffic lights (x=82, y=9)
-        if !compact && s.book.sidebar_collapsed && s.buffer.is_none() {
+        if !compact && !in_set && s.book.sidebar_collapsed && s.buffer.is_none() {
             v.col("collapsed-nav-pin", ui.Box {
                 w: .Fixed { pt: 0.0 }, h: .Fill
                 style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
@@ -402,7 +412,10 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         else if s.feedback is .Some(item) { feedback_overlay(item, mut v, t) }
         else { hint_overlay(s.hint, mut v, t) }
         if s.buffer is .Some(b) { file_page(s, b, mut v, t); return }
-        if show_side { side(s, mut v, t, compact) }
+        if show_side {
+            if in_set { settings_rail(s, mut v, t, compact) }
+            else { side(s, mut v, t, compact) }
+        }
         if !compact && show_side { bloodlineui.divider(mut v, "edge", t, true) }
         if !compact || !s.nav {
             // Layer 2 full-width Main Content Navigation Bar chrome (paints behind body, zero layout footprint)
@@ -471,6 +484,10 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         v.key(.Char { ch: 'a' }, ui.Mods { cmd: true, shift: true }, navigation(.QuickReview))
         v.key(.Char { ch: 'f' }, cmd, chat(.Search))
         v.key(.Char { ch: ',' }, cmd, chat(.Panel { name: "settings" }))
+        v.key(.Char { ch: '/' }, cmd, control(.OpenShortcutsSettings))
+        if in_settings(s) && !(s.setup.stage is .Confirm) {
+            v.key(.Escape, ui.Mods {}, chat(.Panel { name: "" }))
+        }
         if s.conversation.view is .Some(c) && agent.active(c) && !composing(s.note) {
             v.key(.Char { ch: '.' }, cmd, command(c, "stop"))
         }

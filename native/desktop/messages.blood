@@ -23,6 +23,13 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     if showing_evidence(s) && s.conversation.audit.pending is .Some(q) { return .Some(q.clone()) }
     if s.conversation.due_config <= now { return .Some(agent.Request { op: "config" }) }
     if in_settings(s) && s.usage.pending { return .Some(agent.Request { op: "usage", text: s.usage.period.clone() }) }
+    if in_settings(s) && s.controls.settings_tab == "usage" && s.conversation.archived_due <= now {
+        return .Some(agent.Request { op: "list", expected: "archived", offset: s.conversation.archived_offset })
+    }
+    if !s.book.session.is_empty() && s.controls.right_git_pending &&
+        right_pane_shown(s, s.conversation.viewport) && s.book.right_pane == "changes" {
+        return .Some(agent.Request { op: "inspect", session: s.book.session.clone(), call: "git_status", text: "{}" })
+    }
     if !s.book.session.is_empty() && s.due_view <= now {
         return .Some(chat_page_request(s))
     }
@@ -31,6 +38,12 @@ priv fn chat_request(s: State, now: u64) -> Option<agent.Request> {
     }
     if s.due_list <= now {
         return .Some(agent.Request { op: "list", expected: list_scope(s), offset: s.session_offset })
+    }
+    if s.controls.ui_prefs_pending && !s.controls.ui_prefs_loaded && s.online {
+        return .Some(agent.Request { op: "prefs", text: "ui_prefs" })
+    }
+    if in_settings(s) && s.controls.settings_tab == "providers" && !s.controls.providers_status_loaded && s.online {
+        return .Some(agent.Request { op: "providers_status" })
     }
     // File name lookups wait for a typing pause and yield to due state refreshes.
     completion_request(s, now)
@@ -361,6 +374,10 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
     if req.op == "timeline" { trail_update(mut s, req, revision, move reply); return }
     if req.op == "graph" { graph_received(mut s, req, revision, move reply, now); return }
     if is_control_rpc_op(req.op) { control_rpc_received(mut s, req, move reply); return }
+    if req.op == "inspect" && req.call == "git_status" && !inspecting(s) {
+        right_git_received(mut s, req, move reply)
+        return
+    }
     if workspace_request { inspected(mut s, req, revision, move reply); return }
     if !req.id.is_empty() { acknowledge_chat(mut s, req, reply); return }
     if req.op == "config" {
@@ -368,12 +385,14 @@ priv fn chat_received(mut s: State, req: agent.Request, revision: u64, move repl
         s.conversation.configured = reply.configured
         s.conversation.config_text = reply.message.clone()
         s.conversation.due_config = now + (if reply.configured { 60_000_000_000 } else { 5_000_000_000 })
+        if !s.controls.ui_prefs_loaded { s.controls.ui_prefs_pending = true }
         return
     }
     if revision != s.revision { return }
     if req.op == "list" {
         if req.expected == "archived" {
-            if !s.conversation.archive || req.offset != s.conversation.archived_offset { return }
+            let want_archived = s.conversation.archive || (in_settings(s) && s.controls.settings_tab == "usage")
+            if !want_archived || req.offset != s.conversation.archived_offset { return }
             s.conversation.archived_due = now + (if s.watch_live { 15_000_000_000 } else { 2_500_000_000 })
             if reply.status == "ok" {
                 s.navigation.pending_known = true

@@ -41,35 +41,248 @@ priv fn token_number(n: u64) -> str {
     move out
 }
 
+priv fn format_balance_amount(currency: str, micros: u64) -> str {
+    let sym = if currency == "CNY" { "¥" } else { "$" }
+    let cents = (micros + 5_000) / 10_000
+    let whole = cents / 100
+    let rem = cents % 100
+    let pad = if rem < 10 { "0$rem" } else { "$rem" }
+    "$sym${whole}.$pad"
+}
+
+/// Compact inline usage readout rendered on the General tab when usage data has loaded.
+/// Emits direct children `total` and `unconfirmed` inside `root.body.settings`.
+priv fn usage_inline_summary(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let .Some(u) = s.usage.data else { return }
+    let sum = token_number(u.input + u.output)
+    v.row("total", ui.Box {
+        gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 12.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+            line(mut v, "sum", "${period_label(s.usage.period)}用量 · $sum tokens", t.text, 13.5, true)
+            line(mut v, "io", "输入 ${token_number(u.input)} · 输出 ${token_number(u.output)} · 已核算 ${u.settled} 次", t.muted, 12.0, false)
+        }
+        bloodlineui.action(mut v, "open-usage", "用量与归档 →", t,
+            bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.SelectSettingsTab { tab: "usage" }))
+    }
+    if u.unconfirmed > 0 || u.pending > 0 {
+        let pending = if u.pending > 0 { "   ·   进行中 ${u.pending} 次" } else { "" }
+        let unknown = if u.unconfirmed > 0 { "   ·   待确认 ${u.unconfirmed} 次" } else { "" }
+        let note = "未计入合计$pending$unknown"
+        bloodlineui.text(mut v, "unconfirmed", note, t, bloodlineui.Text { fill: true, size: 12.0, ink: .Some(t.warning) })
+    }
+}
+
+/// Full Usage & Archived Sessions Manager section (`Settings -> 用量与归档`).
 priv fn usage_panel(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let period = s.usage.period
-    bloodlineui.divider(mut v, "ledger-start", t, false)
-    v.row("ledger-title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        line(mut v, "title", "本机实例用量", t.text, bloodlineui.BODY_SIZE, true)
-        icon_button(mut v, "refresh", .Refresh, "刷新用量", t, bloodlineui.Action { height: 30.0, kind: .Ghost, disabled: s.usage.pending || !s.online },
-            Msg.Usage { period: period.clone() })
-    }
-    v.row("periods", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        for key in ["24h", "7d", "30d", "all"] {
-            bloodlineui.action(mut v, key, period_label(key), t, bloodlineui.Action { height: 30.0, selected: key == period },
-                Msg.Usage { period: key.clone() })
+    // 1. Instance Usage Ledger Card
+    v.col("usage-ledger-card", ui.Box {
+        gap: 12.0, pad: ui.Insets.all(16.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.row("ledger-title", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("title-col", ui.Box { gap: 2.0 }) { mut v =>
+                line(mut v, "title", "本机实例用量统计", t.text, 14.0, true)
+                line(mut v, "sub", "按请求开始时间统计本实例已知用量，含归档、子任务与复核", t.muted, 12.0, false)
+            }
+            icon_button(mut v, "refresh", .Refresh, "刷新用量", t,
+                bloodlineui.Action { height: 28.0, kind: .Ghost, disabled: s.usage.pending || !s.online },
+                Msg.Usage { period: period.clone() })
+        }
+        v.row("periods", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            for key in ["24h", "7d", "30d", "all"] {
+                bloodlineui.action(mut v, key, period_label(key), t,
+                    bloodlineui.Action { height: 28.0, selected: key == period },
+                    Msg.Usage { period: key.clone() })
+            }
+        }
+        if !s.online || s.usage.pending || !s.usage.error.is_empty() {
+            let text = if !s.online { "本机服务未连接。" } else if s.usage.pending { "读取中…" } else { s.usage.error.clone() }
+            body_text(mut v, "progress", text, t)
+        } else if s.usage.data is .Some(u) {
+            let sum = token_number(u.input + u.output)
+            let spec = active_model_spec(s.model_picker)
+            let est_cost = providers.estimate_cost_micros(spec, u.input, u.output, 0, 0)
+            v.row("metrics-row", ui.Box { gap: 16.0, align: .Center }) { mut v =>
+                v.col("tok-box", ui.Box { gap: 2.0 }) { mut v =>
+                    v.text_box("total", "$sum tokens", .Fill, .Hug, v.style(ui.Style {
+                        font: tabular_font(20.0, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                    }))
+                    body_text(mut v, "io", "输入 ${token_number(u.input)}   ·   输出 ${token_number(u.output)}   ·   已核算 ${u.settled} 次", t)
+                }
+                v.col("cost-box", ui.Box { w: .Hug, gap: 2.0, align: .End }) { mut v =>
+                    line(mut v, "cost-lbl", "参考估算费用", t.muted, 11.5, false)
+                    v.text_box("cost-val", format_usd_micros(est_cost), .Hug, .Hug, v.style(ui.Style {
+                        font: tabular_font(16.0, true), color: .Some(bloodlineui.color(t.accent)), text_trim: .Cap
+                    }))
+                }
+            }
+            if u.unconfirmed > 0 || u.pending > 0 {
+                let pending = if u.pending > 0 { "   ·   进行中 ${u.pending} 次" } else { "" }
+                let unknown = if u.unconfirmed > 0 { "   ·   待确认 ${u.unconfirmed} 次" } else { "" }
+                let note = "未计入合计$pending$unknown"
+                bloodlineui.text(mut v, "unconfirmed", note, t, bloodlineui.Text { fill: true, size: 12.0, ink: .Some(t.warning) })
+            }
+        }
+        if s.conversation.view is .Some(c) {
+            bloodlineui.divider(mut v, "session-usage-edge", t, false)
+            v.row("session-usage", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.col("su-info", ui.Box { gap: 2.0 }) { mut v =>
+                    line(mut v, "used", "当前会话 · ${chat_title(c)}", t.text, 13.0, true)
+                    let m = s.context_monitor.metrics
+                    body_text(mut v, "usage", "输入 ${token_number(c.input)} · 输出 ${token_number(c.output)} · 估算 ${format_usd_micros(m.session_cost_micros)}", t)
+                }
+                icon_button(mut v, "timeline", .History, "查看用量时间线", t,
+                    bloodlineui.Action { kind: .Ghost, height: 28.0 }, chat(.Panel { name: "timeline" }))
+            }
         }
     }
-    if !s.online || s.usage.pending || !s.usage.error.is_empty() {
-        let text = if !s.online { "本机服务未连接。" } else if s.usage.pending { "读取中…" } else { s.usage.error.clone() }
-        body_text(mut v, "progress", text, t)
-        return
+
+    // 2. Official Provider Balances Card (fetched on-demand when opening Usage, zero background polling)
+    v.col("balances-card", ui.Box {
+        gap: 10.0, pad: ui.Insets.all(16.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.row("bal-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+                line(mut v, "title", "官方供应商余额", t.text, 14.0, true)
+                line(mut v, "sub", "仅在打开本页或手动刷新时直连官方只读接口，后台零轮询", t.muted, 12.0, false)
+            }
+            bloodlineui.action(mut v, "refresh-bal", if s.controls.balance_loading { "查询中…" } else { "刷新余额" }, t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: s.controls.balance_loading || !s.online },
+                control(.RefreshBalances))
+        }
+        if s.controls.balances.is_empty() {
+            body_text(mut v, "empty", "暂未获取到官方余额（支持 DeepSeek、OpenRouter、Moonshot、MiniMax）。点击「刷新余额」按需查询。", t)
+        } else {
+            for bal in s.controls.balances {
+                v.row("bal:${bal.provider}", ui.Box {
+                    gap: 8.0, align: .Center, h: .Fixed { pt: 36.0 }, pad: ui.Insets.xy(10.0, 0.0)
+                    style: v.style(ui.Style {
+                        radius: row_radius(s), squircle: true, corners: .Squircle
+                        bg: .Some(bloodlineui.color(t.page))
+                        border_w: 0.75, border: .Some(glass_hairline(t))
+                    })
+                }) { mut v =>
+                    dot(mut v, if bal.ok { t.success } else { t.warning })
+                    line(mut v, "prov", key_provider_label(bal.provider), t.text, 13.0, true)
+                    if bal.ok {
+                        let avail = format_balance_amount(bal.currency, bal.available_micros)
+                        v.text_box("avail", "可用 $avail", .Hug, .Hug, v.style(ui.Style {
+                            font: tabular_font(13.0, true), color: .Some(bloodlineui.color(t.success)), text_trim: .Cap
+                        }))
+                        if bal.used_micros > 0 {
+                            let used = format_balance_amount(bal.currency, bal.used_micros)
+                            v.text_box("used", "已用 $used", .Hug, .Hug, v.style(ui.Style {
+                                font: tabular_font(12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                            }))
+                        }
+                    } else {
+                        let err = match bal.error {
+                            "unconfigured" => "未配置密钥"
+                            "unsupported" => "暂不支持官方余额接口"
+                            _ => if bal.error.is_empty() { "查询失败" } else { bal.error.clone() }
+                        }
+                        v.text_box("err", err, .Hug, .Hug, v.style(ui.Style {
+                            font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                        }))
+                    }
+                }
+            }
+        }
     }
-    if s.usage.data is .Some(u) {
-        let sum = token_number(u.input + u.output)
-        line(mut v, "total", "$sum tokens", t.text, 18.0, true)
-        hint_for(mut v, "按请求开始时间统计本实例已知用量，含归档、子任务与复核", t)
-        body_text(mut v, "io", "输入 ${token_number(u.input)}    输出 ${token_number(u.output)}    已核算 ${u.settled} 次", t)
-        if u.unconfirmed > 0 || u.pending > 0 {
-            let pending = if u.pending > 0 { "   ·   进行中 ${u.pending} 次" } else { "" }
-            let unknown = if u.unconfirmed > 0 { "   ·   待确认 ${u.unconfirmed} 次" } else { "" }
-            let note = "未计入合计$pending$unknown"
-            bloodlineui.text(mut v, "unconfirmed", note, t, bloodlineui.Text { fill: true, ink: .Some(t.warning) })
+
+    // 3. Codex-style Archived Sessions Manager (search + project filter + grouped restore/delete)
+    archived_manager_view(s, mut v, t)
+}
+
+priv fn archived_manager_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let q = std.text.lower(s.controls.archived_query.trim())
+    let proj_filter = s.controls.archived_project
+    let projects = Vec.new<str>()
+    let matched = Vec.new<agent.Session>()
+    for c in s.conversation.archived_sessions {
+        let seen = for p in projects { if p == c.folder { break true } } else { false }
+        if !seen { projects.push(c.folder.clone()) }
+        if !proj_filter.is_empty() && c.folder != proj_filter { continue }
+        if !q.is_empty() && !std.text.lower(c.title).contains(q) && !std.text.lower(c.folder).contains(q) { continue }
+        matched.push(c.clone())
+    }
+    v.col("archived-manager", ui.Box {
+        gap: 10.0, pad: ui.Insets.all(16.0)
+        style: v.style(glass_inner_card_style(s, t, false))
+    }) { mut v =>
+        v.row("arch-head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+                line(mut v, "title", "已归档会话管理 (${matched.len()} / ${s.conversation.archived_sessions.len()})", t.text, 14.0, true)
+                line(mut v, "sub", "按项目分组检索历史归档，可随时恢复至侧栏或永久删除", t.muted, 12.0, false)
+            }
+            bloodlineui.action(mut v, "refresh-arch", "刷新列表", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0 },
+                chat(.ArchivedPage { offset: s.conversation.archived_offset }))
+        }
+        v.row("arch-search", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            v.field("query", "搜索归档会话标题或项目目录…", s.controls.archived_query,
+                ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+                control(.SearchArchived { query: move value })
+            }
+        }
+        if projects.len() > 1 {
+            v.row("arch-projects", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                bloodlineui.action(mut v, "proj:all", "全部项目", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, selected: proj_filter.is_empty() },
+                    control(.FilterArchivedProject { folder: "" }))
+                for i in 0..std.num.min(projects.len(), 5) {
+                    let p = projects[i]
+                    bloodlineui.action(mut v, "proj:$i", visible_name(project(p)), t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0, selected: proj_filter == p },
+                        control(.FilterArchivedProject { folder: p.clone() }))
+                }
+            }
+        }
+        if matched.is_empty() {
+            body_text(mut v, "empty", if s.conversation.archived_sessions.is_empty() { "当前没有已归档会话。" } else { "没有匹配的归档会话。" }, t)
+        } else {
+            let grouped = Vec.new<str>()
+            for ci in 0..matched.len() {
+                let folder = matched[ci].folder.clone()
+                let seen = for p in grouped { if p == folder { break true } } else { false }
+                if seen { continue }
+                grouped.push(folder.clone())
+                v.col("grp:$folder", ui.Box { gap: 4.0, pad: ui.Insets { top: 6.0 } }) { mut v =>
+                    line(mut v, "proj", visible_name(project_title_for(s, folder)), t.muted, 12.0, true)
+                    for item in matched {
+                        if item.folder != folder { continue }
+                        let title = visible_name(if item.title.trim().is_empty() { project(item.folder) } else { item.title.trim() })
+                        v.row("row:${item.id}", ui.Box {
+                            gap: 8.0, align: .Center, h: .Fixed { pt: 40.0 }, pad: ui.Insets.xy(10.0, 0.0)
+                            style: v.style(ui.Style {
+                                radius: row_radius(s), squircle: true, corners: .Squircle
+                                bg: .Some(bloodlineui.color(t.page))
+                                border_w: 0.75, border: .Some(glass_hairline(t))
+                            })
+                        }) { mut v =>
+                            v.col("meta", ui.Box { gap: 1.0 }) { mut v =>
+                                line(mut v, "name", title, t.text, 13.0, true)
+                                line(mut v, "folder", item.folder, t.muted, 11.0, false)
+                            }
+                            bloodlineui.action(mut v, "restore", "恢复", t,
+                                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || !s.online },
+                                command(item, "restore"))
+                            bloodlineui.action(mut v, "delete", "删除", bloodlineui.Theme { text: t.danger, ..t },
+                                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || !s.online || item.readonly },
+                                confirm_open(ConfirmTarget {
+                                    kind: "delete", name: item.title.clone()
+                                    detail: "永久删除后将移除该归档会话及其全部消息与检查点，此操作无法撤销。"
+                                    confirm_label: "永久删除"
+                                    request: .Some(agent.Request { op: "delete", session: item.id.clone() })
+                                }))
+                        }
+                    }
+                }
+            }
         }
     }
 }

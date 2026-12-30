@@ -272,39 +272,52 @@ test "floating quick reply dock submits short answers preserving draft and route
     assert s2.conversation.panel == "review" && s2.conversation.plan.is_none()
 }
 
-test "slim 3-tab settings wires policy, theme studio 3 axes, gateway lifecycle and cuts scheduler/declarative bloat" {
+test "two-pane liquid glass settings shell wires 9 sections, theme studio ui_prefs persistence, policy and gateway lifecycle" {
     let s = seeded_chat(agent.Session { id: "all-1", folder: "/demo", title: "全量控制", phase: "done", seq: 3 })
     act(mut s, chat(.Panel { name: "settings" }))
-    let scene = ui.Scene.open<Msg>(4096, 1200.0, 1600.0)
+    let scene = ui.Scene.open<Msg>(4096, 1200.0, 1200.0)
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let settings_key = ui.key("root").child("body").child("settings")
-    let tabs_key = ui.key("root").child("body").child("settings-tabs")
+    let rail_nav = ui.key("root").child("settings-rail").child("rail-nav")
 
-    // Verify exactly 3 clean tabs: general / models / security
+    // Verify 2-pane left rail with all 9 restrained sections and ZERO scheduler/automation bloat!
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert scene.rect_of(tabs_key.child("tab:general")).is_some()
-    assert scene.rect_of(tabs_key.child("tab:models")).is_some()
-    assert scene.rect_of(tabs_key.child("tab:security")).is_some()
-    assert scene.rect_of(tabs_key.child("tab:policy")).is_none()
-    assert scene.rect_of(tabs_key.child("tab:remote")).is_none()
+    for sec in ["general", "appearance", "shortcuts", "providers", "agent", "extensions", "workspace", "usage", "remote"] {
+        assert scene.rect_of(rail_nav.child("sec:$sec")).is_some()
+    }
+    assert scene.rect_of(rail_nav.child("sec:scheduler")).is_none()
 
-    // 1. General tab: Theme Studio 3 axes (Palette x Shape x Font)
-    click(mut scene, mut s, settings_key.child("theme-pref").child("t-theme"))
-    assert s.theme_studio.open
+    // 1. Appearance tab: Theme Studio 3 axes (Palette x Shape x Font) + ui_prefs persistence via set_prefs!
+    click(mut scene, mut s, rail_nav.child("sec:appearance"))
+    assert s.controls.settings_tab == "appearance"
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(settings_key.child("theme-modes").child("mode-dark")).is_some()
     click(mut scene, mut s, settings_key.child("theme-studio").child("palette-row").child("pal:ocean"))
     click(mut scene, mut s, settings_key.child("theme-studio").child("shape-font-row").child("font:mono"))
     assert s.theme_studio.palette == "ocean" && theme_for(s).accent != palette(s.book.dark).accent
     assert s.theme_studio.font == "mono" && theme_font(s, 14.0).face == ui.FACE_MONO
-    click(mut scene, mut s, settings_key.child("theme-studio").child("shape-font-row").child("restore"))
+    let saved_ui_rpc = ""
+    for r in s.controls.pending_rpc {
+        if r.op == "set_prefs" && r.expected == "ui_prefs" { saved_ui_rpc = r.text.clone() }
+    }
+    assert saved_ui_rpc.contains("\"palette\":\"ocean\"") && saved_ui_rpc.contains("\"font\":\"mono\"")
+    s.controls.pending_rpc.clear()
+
+    // Restore ui_prefs on fresh launch restores Theme Studio & prediction/voice/git prefs!
+    let fresh = seeded_chat(agent.Session { id: "fresh-1", folder: "/demo", phase: "done", seq: 1 })
+    control_rpc_received(mut fresh, agent.Request { op: "prefs", text: "ui_prefs" }, agent.Reply { status: "ok", content: saved_ui_rpc })
+    assert fresh.controls.ui_prefs_loaded && fresh.theme_studio.palette == "ocean" && fresh.theme_studio.font == "mono"
+
+    click(mut scene, mut s, settings_key.child("theme-studio").child("head").child("restore"))
     assert s.theme_studio.palette == "native" && s.theme_studio.font == "system"
 
-    // 2. Security & Remote tab: Policy + Extensions + Gateway (ZERO scheduler, ZERO declarative_view, ZERO runtime session panels!)
-    click(mut scene, mut s, tabs_key.child("tab:security"))
-    assert s.controls.settings_tab == "security" && s.gateway.open
+    // 2. Agent & Permissions tab: Policy (ZERO scheduler, ZERO declarative_view, ZERO workbench-toggles!)
+    click(mut scene, mut s, rail_nav.child("sec:agent"))
+    assert s.controls.settings_tab == "agent"
+    s.controls.pending_rpc.clear()
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(settings_key.child("scheduler-panel")).is_none()
@@ -320,9 +333,12 @@ test "slim 3-tab settings wires policy, theme studio 3 axes, gateway lifecycle a
     let rp2 = drain_rpc(mut s)
     assert rp2.len() >= 1 && rp2[0].op == "revoke_policy" && s.controls.policy_grant.revoked
 
-    // Real async GatewayOp lifecycle (Start -> Pair -> Devices -> Revoke)
+    // 3. Remote & About tab: Real async GatewayOp lifecycle (Start -> Pair -> Devices -> Revoke)
+    click(mut scene, mut s, rail_nav.child("sec:remote"))
+    assert s.controls.settings_tab == "remote" && s.gateway.open
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(settings_key.child("about-card")).is_some()
     click(mut scene, mut s, settings_key.child("gateway-panel").child("ops").child("toggle"))
     assert s.gateway.pending_ops.len() == 1 && s.gateway.pending_ops[0] is .Start
     let op_start = s.gateway.pending_ops.remove(0) ?? GatewayOp.Start
@@ -347,7 +363,7 @@ test "slim 3-tab settings wires policy, theme studio 3 axes, gateway lifecycle a
     gateway_op_received(mut s, op_rev, true, 0, 18443, "", "", "", [], "")
     assert s.gateway.devices[0].revoked
 
-    // 3. Floating Runner Background Terminals & Swarm overlays work on chat surface!
+    // 4. Floating Runner Background Terminals & Swarm overlays work on chat surface!
     act(mut s, chat(.Panel { name: "" }))
     act(mut s, control(.ToggleBgPanel))
     let rbg1 = drain_rpc(mut s)
@@ -520,7 +536,7 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
     assert scene.rect_of(cmds.child("attach-image")).is_none()
     assert scene.rect_of(cmds.child("goal-toggle")).is_none()
 
-    // 5. Sidebar per-project '+' starts a fresh empty session in that workspace; OpenModelSettings jumps to models tab.
+    // 5. Sidebar per-project '+' starts a fresh empty session in that workspace; OpenModelSettings jumps to providers tab.
     act(mut s, control(.ClosePopovers))
     s.conversation.sessions = [agent.Session { id: "ux-1", folder: "/demo/AmazMe", title: "界面联动验收", phase: "done", seq: 4 }]
     scene.invalidate()
@@ -529,7 +545,7 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
     click(mut scene, mut s, grp.child("new-in-project"))
     assert s.book.session.is_empty() && s.book.folder == "/demo/AmazMe"
     act(mut s, control(.OpenModelSettings))
-    assert in_settings(s) && s.controls.settings_tab == "models"
+    assert in_settings(s) && s.controls.settings_tab == "providers"
 }
 
 test "apple liquid glass token system preserves concentric radii, vibrancy, frost, specular rim and reduced motion" {
@@ -660,4 +676,117 @@ test "running subagents and background processes show zero-clutter trigger, floa
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(body.child("running-tasks-bar")).is_none()
+}
+
+test "providers manager, live probe discovery, balances, extensions_list, shortcuts Cmd+/ and archived manager work end-to-end" {
+    let s = seeded_chat(agent.Session { id: "pm-1", folder: "/demo/AmazMe", title: "多供应商测试", phase: "done", seq: 2 })
+    s.online = true
+    let scene = ui.Scene.open<Msg>(4096, 1280.0, 900.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+
+    // 1. Cmd+/ jumps directly to Settings -> 快捷键 with searchable categorized keycaps!
+    scene.input(mut s, .Key { key: .Char { ch: '/' }, mods: ui.Mods { cmd: true } })
+    assert in_settings(s) && s.controls.settings_tab == "shortcuts"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let settings_key = ui.key("root").child("body").child("settings")
+    assert scene.rect_of(settings_key.child("shortcuts-card").child("sc:0").child("cap")).is_some()
+    act(mut s, control(.SearchShortcuts { query: "Git" }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(settings_key.child("shortcuts-card").child("sc:0")).is_some()
+
+    // 2. Providers Manager: providers_status -> test_provider -> DiscoverModels -> Custom Provider/Model -> Overrides!
+    act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+    assert s.controls.settings_tab == "providers"
+    let has_status_req = for r in s.controls.pending_rpc { if r.op == "providers_status" { break true } } else { false }
+    assert has_status_req
+    control_rpc_received(mut s, agent.Request { op: "providers_status" }, agent.Reply {
+        status: "ok"
+        content: "{\"providers\":[{\"id\":\"deepseek\",\"configured\":true,\"auth_kind\":\"keychain\"},{\"id\":\"ollama\",\"configured\":true,\"auth_kind\":\"none_local\"}]}"
+    })
+    assert provider_is_configured(s, "deepseek") && provider_is_configured(s, "ollama") && !provider_is_configured(s, "openai")
+
+    // Discover local Ollama models via test_provider RPC adds discovered models into prefs.providers!
+    s.controls.pending_rpc.clear()
+    act(mut s, control(.DiscoverModels { provider: "ollama" }))
+    let .Some(probe_req) = next_control_rpc(s) else { assert false; return }
+    assert probe_req.op == "test_provider" && probe_req.model == "ollama"
+    control_rpc_received(mut s, probe_req, agent.Reply {
+        status: "ok", seq: 200
+        content: "{\"provider\":\"ollama\",\"ok\":true,\"status\":200,\"latency_ms\":18,\"error\":\"\",\"models\":[\"qwen2.5-coder:32b\",\"local-coder-next:14b\",\"local-r1-distill:32b\"]}"
+    })
+    let ollama_cfg = provider_config_for(s.model_picker.prefs, "ollama")
+    assert ollama_cfg is .Some(oc) && oc.custom_models.len() == 2 && oc.custom_models[0].id == "local-coder-next:14b"
+
+    // Add custom provider + custom model + override context_window/max_output + reset!
+    act(mut s, control(.EditCustomProviderField { field: "id", value: "team-gw" }))
+    act(mut s, control(.EditCustomProviderField { field: "name", value: "团队网关" }))
+    act(mut s, control(.EditCustomProviderField { field: "url", value: "https://gw.example.com/v1" }))
+    act(mut s, control(.SaveCustomProvider))
+    assert provider_config_for(s.model_picker.prefs, "team-gw").is_some()
+    act(mut s, control(.ToggleAddCustomModel { provider: "team-gw" }))
+    act(mut s, control(.EditCustomModelField { field: "id", value: "my-coder-1" }))
+    act(mut s, control(.EditCustomModelField { field: "ctx", value: "256000" }))
+    act(mut s, control(.EditCustomModelField { field: "out", value: "16384" }))
+    act(mut s, control(.SaveCustomModel { provider: "team-gw" }))
+    assert models_for_provider(s, "team-gw").len() == 1
+    act(mut s, control(.SetGlobalDefaultModel { provider: "team-gw", model_id: "my-coder-1" }))
+    assert s.model_picker.prefs.global_default == "team-gw:my-coder-1"
+    act(mut s, control(.ToggleModelVisibility { provider: "team-gw", model_id: "my-coder-1" }))
+    assert model_is_disabled(s.model_picker.prefs, "team-gw", "my-coder-1")
+    act(mut s, control(.BeginModelOverride { provider: "team-gw", model_id: "my-coder-1" }))
+    act(mut s, control(.EditModelOverrideField { field: "ctx", value: "512000" }))
+    act(mut s, control(.EditModelOverrideField { field: "out", value: "32768" }))
+    act(mut s, control(.SaveModelOverride { provider: "team-gw", model_id: "my-coder-1" }))
+    assert models_for_provider(s, "team-gw")[0].context_window == 512_000
+    act(mut s, control(.ResetModelOverride { provider: "team-gw", model_id: "my-coder-1" }))
+    assert models_for_provider(s, "team-gw")[0].context_window == 256_000
+
+    // 3. Extensions page populates from extensions_list RPC and reveals mcp.json!
+    s.controls.pending_rpc.clear()
+    act(mut s, control(.SelectSettingsTab { tab: "extensions" }))
+    let .Some(ext_req) = next_control_rpc(s) else { assert false; return }
+    assert ext_req.op == "extensions_list"
+    control_rpc_received(mut s, ext_req, agent.Reply {
+        status: "ok", message: "/tmp/amazme/mcp.json"
+        content: "{\"mcp_config_path\":\"/tmp/amazme/mcp.json\",\"mcp_config_exists\":true,\"entries\":[{\"name\":\"git\",\"source\":\"builtin\",\"healthy\":true,\"summary\":\"Git 工具\"},{\"name\":\"local-mcp\",\"source\":\"mcp\",\"healthy\":true,\"summary\":\"MCP 服务\"}]}"
+    })
+    assert s.ext_manager.entries.len() == 2 && s.ext_manager.mcp_config_path == "/tmp/amazme/mcp.json"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, settings_key.child("ext-manager").child("mcp-config").child("reveal-mcp"))
+    assert s.reveal_path == "/tmp/amazme/mcp.json"
+
+    // 4. Usage & Archived Sessions Manager: fetch_balance + project-grouped restore/delete!
+    s.controls.pending_rpc.clear()
+    s.conversation.archived_sessions = [
+        agent.Session { id: "arch-1", folder: "/demo/AmazMe", title: "历史归档重构", archived: true, phase: "done" }
+    ]
+    act(mut s, control(.SelectSettingsTab { tab: "usage" }))
+    let .Some(bal_req) = next_control_rpc(s) else { assert false; return }
+    assert bal_req.op == "fetch_balance" && bal_req.model == "deepseek"
+    control_rpc_received(mut s, bal_req, agent.Reply {
+        status: "ok", seq: 200
+        content: "{\"provider\":\"deepseek\",\"ok\":true,\"currency\":\"CNY\",\"available_micros\":42500000,\"used_micros\":0,\"reset_at\":0,\"fetched_at\":1,\"source_quality\":\"official\",\"error\":\"\"}"
+    })
+    assert s.controls.balances.len() == 1 && format_balance_amount("CNY", s.controls.balances[0].available_micros) == "¥42.50"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let arch = settings_key.child("archived-manager").child("grp:/demo/AmazMe").child("row:arch-1")
+    assert scene.rect_of(arch.child("restore")).is_some() && scene.rect_of(arch.child("delete")).is_some()
+    click(mut scene, mut s, arch.child("delete"))
+    assert s.confirm is .Some(cf) && cf.kind == "delete" && cf.name == "历史归档重构"
+    s.confirm = .None
+
+    // 5. Left Settings Rail live search filters sections cleanly!
+    act(mut s, control(.SearchSettings { query: "二维码" }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let rail_nav = ui.key("root").child("settings-rail").child("rail-nav")
+    assert scene.rect_of(rail_nav.child("sec:remote")).is_some()
+    assert scene.rect_of(rail_nav.child("sec:appearance")).is_none()
 }

@@ -487,6 +487,8 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 if !s.book.session.is_empty() {
                     enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
                     enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
+                    enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
+                    enqueue_control_rpc(mut s, agent.Request { op: "swarm_list", session: s.book.session.clone() })
                 }
             } else {
                 s.book.right_pane = ""
@@ -502,9 +504,12 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 s.book.right_pane = tab.clone()
                 if !s.book.session.is_empty() {
                     if tab == "changes" {
+                        s.controls.right_git_pending = true
                         enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
                     } else if tab == "activity" {
                         enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
+                        enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
+                        enqueue_control_rpc(mut s, agent.Request { op: "swarm_list", session: s.book.session.clone() })
                     }
                 }
             }

@@ -228,49 +228,88 @@ priv fn qr_matrix_view(payload: str, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn gateway_panel_view(gw: GatewayPanelState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    if !gw.open { return }
+priv fn gateway_panel_view(s: State, gw: GatewayPanelState, mut v: ui.View<Msg>, t: bloodlineui.Theme, embedded: bool = false) {
+    if !embedded && !gw.open { return }
     v.col("gateway-panel", ui.Box {
-        gap: 6.0, pad: ui.Insets.all(8.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
+        gap: 10.0, pad: ui.Insets.all(16.0)
+        style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
-        let state_lbl = if gw.enabled { "已开启 (仅监听 127.0.0.1:${gw.port})" } else { "默认关闭 · 零监听端口" }
-        line(mut v, "title", "轻量 Web 漫游网关 · $state_lbl", t.text, 14.0, true)
+        v.row("head", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            dot(mut v, if gw.enabled { t.success } else { t.muted })
+            v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+                let state_lbl = if gw.enabled { "运行中 · 仅监听 127.0.0.1:${gw.port}" } else { "默认关闭 · 零监听端口" }
+                line(mut v, "title", "Web 漫游远程控制", t.text, 14.0, true)
+                line(mut v, "sub", state_lbl, t.muted, 12.0, false)
+            }
+        }
         v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             bloodlineui.action(mut v, "toggle", if gw.enabled { "关闭网关" } else { "开启本地网关 (127.0.0.1)" }, t,
-                bloodlineui.Action { height: 26.0, selected: gw.enabled, disabled: gw.busy }, control(.ToggleGatewayEnabled))
+                bloodlineui.Action { kind: if gw.enabled { .Ghost } else { .Primary }, height: 28.0, selected: gw.enabled, disabled: gw.busy },
+                control(.ToggleGatewayEnabled))
             if gw.enabled {
                 bloodlineui.action(mut v, "pair-ro", "签发只读配对码", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: gw.busy },
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: gw.busy },
                     control(.IssueGatewayPairCode { scope: "readonly" }))
                 bloodlineui.action(mut v, "pair-rw", "签发可审批配对码", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: gw.busy },
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: gw.busy },
                     control(.IssueGatewayPairCode { scope: "approve_and_send" }))
                 bloodlineui.action(mut v, "refresh-devs", "刷新设备", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: gw.busy },
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: gw.busy },
                     control(.RefreshGatewayDevices))
             }
         }
         if !gw.tailscale_cmd.is_empty() {
-            line(mut v, "ts-guide", "Tailscale Serve 推荐命令：${gw.tailscale_cmd}", t.muted, 12.0, false)
-        }
-        if !gw.active_code.is_empty() {
-            v.row("pair-box", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-                qr_matrix_view("?pair=${gw.active_code}", mut v)
-                v.col("pair-meta", ui.Box { gap: 4.0 }) { mut v =>
-                    line(mut v, "pair-code", "120 秒一次性配对码：${gw.active_code}", t.accent, 13.0, true)
-                    line(mut v, "pair-hint", "手机在 Tailscale Serve 地址打开或扫码填入，单次有效。", t.muted, 11.0, false)
-                }
+            v.row("ts-box", ui.Box {
+                gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0)
+                style: v.style(ui.Style {
+                    radius: row_radius(s), squircle: true, corners: .Squircle
+                    bg: .Some(bloodlineui.color(t.page))
+                    border_w: 0.75, border: .Some(glass_hairline(t))
+                })
+            }) { mut v =>
+                v.text_box("ts-guide", gw.tailscale_cmd, .Fill, .Hug, v.style(ui.Style {
+                    font: ui.Font { size_pt: 12.0, face: ui.FACE_MONO }
+                    color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                }))
+                bloodlineui.action(mut v, "copy-ts", "复制命令", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                    control(.CopySettingsText { value: gw.tailscale_cmd.clone() }))
             }
         }
-        for d in gw.devices {
-            let st = if d.revoked { "已吊销" } else { d.scope.clone() }
-            v.row("dev:${d.device_id}", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                line(mut v, "info", "${d.name} (${d.device_id}) · $st", if d.revoked { t.muted } else { t.text }, 12.0, false)
-                if !d.revoked {
-                    bloodlineui.action(mut v, "revoke", "即时吊销", t,
-                        bloodlineui.Action { kind: .Ghost, height: 24.0, disabled: gw.busy },
-                        control(.RevokeGatewayDevice { device_id: d.device_id.clone() }))
+        if !gw.active_code.is_empty() {
+            v.row("pair-box", ui.Box {
+                gap: 14.0, align: .Center, pad: ui.Insets.all(12.0)
+                style: v.style(ui.Style {
+                    radius: row_radius(s), squircle: true, corners: .Squircle
+                    bg: .Some(bloodlineui.color(t.page))
+                    border_w: 0.75, border: .Some(glass_hairline(t))
+                })
+            }) { mut v =>
+                v.col("pair-meta", ui.Box { gap: 4.0 }) { mut v =>
+                    line(mut v, "pair-code", "120 秒一次性配对码：${gw.active_code}", t.accent, 13.5, true)
+                    line(mut v, "pair-hint", "在手机端打开 Tailscale Serve 地址或扫描右侧二维码完成配对，单次有效。", t.muted, 12.0, false)
+                    v.row("pair-ops", ui.Box { gap: 6.0, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                        bloodlineui.action(mut v, "copy-code", "复制配对码", t,
+                            bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                            control(.CopySettingsText { value: gw.active_code.clone() }))
+                    }
+                }
+                qr_matrix_view("?pair=${gw.active_code}", mut v)
+            }
+        }
+        if !gw.devices.is_empty() {
+            bloodlineui.divider(mut v, "devs-edge", t, false)
+            line(mut v, "devs-title", "已配对设备 (${gw.devices.len()})", t.muted, 12.0, true)
+            for d in gw.devices {
+                let st = if d.revoked { "已吊销" } else if d.scope == "approve_and_send" { "可审批与发送" } else { "仅只读" }
+                v.row("dev:${d.device_id}", ui.Box { gap: 8.0, align: .Center, h: .Fixed { pt: 34.0 } }) { mut v =>
+                    dot(mut v, if d.revoked { t.muted } else { t.success })
+                    line(mut v, "info", "${d.name} (${d.device_id}) · $st", if d.revoked { t.muted } else { t.text }, 12.5, !d.revoked)
+                    if !d.revoked {
+                        bloodlineui.action(mut v, "revoke", "即时吊销", bloodlineui.Theme { text: t.danger, ..t },
+                            bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: gw.busy },
+                            control(.RevokeGatewayDevice { device_id: d.device_id.clone() }))
+                    }
                 }
             }
         }

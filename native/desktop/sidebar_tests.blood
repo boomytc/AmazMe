@@ -297,19 +297,50 @@ test "five-tier shell aligns left, main and right 48pt nav bars on one y=48 hair
     }
 
     // 4. Switching right sidebar tabs (overview -> changes -> activity) updates content cleanly
+    assert scene.rect_of(right_pane.child("right-body:overview").child("quick-launcher").child("row-1").child("ql-files")).is_some()
+    assert scene.rect_of(right_pane.child("right-body:overview").child("quick-launcher").child("row-2").child("ql-evidence")).is_some()
+
     click(mut scene, mut s, right_pane.child("right-header").child("rt:changes"))
-    assert s.book.right_pane == "changes"
+    assert s.book.right_pane == "changes" && s.controls.right_git_pending
+    right_git_received(mut s, agent.Request { op: "inspect", session: "s-5tier", call: "git_status" }, agent.Reply {
+        status: "ok", entries: [agent.Inspection { path: "native/desktop/panels.blood", status: " M" }]
+    })
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(right_pane.child("right-body:changes").child("git-changes-card").child("gf:0")).is_some()
     assert scene.rect_of(right_pane.child("right-body:changes").child("checkpoints-card")).is_some()
 
+    s.bg_terminals.jobs = [agent.BgJob { job_id: "bg-r1", sid: "s-5tier", cmd: "blood test", pid: 4040, status: "running", log_tail: "running..." }]
     click(mut scene, mut s, right_pane.child("right-header").child("rt:activity"))
     assert s.book.right_pane == "activity"
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(right_pane.child("right-body:activity").child("usage-card")).is_some()
+    assert scene.rect_of(right_pane.child("right-body:activity").child("subagents-card")).is_some()
+    assert scene.rect_of(right_pane.child("right-body:activity").child("bg-jobs-card").child("bg:bg-r1")).is_some()
 
-    // 5. Close button & Cmd+Shift+\ toggle cleanly; narrow viewport (< 1080pt) auto-hides without crushing main pane
+    // 5. Left Sidebar collapsible pinned section, Inbox unread dot & Archive dock footer link
+    s.conversation.pinned = [agent.Session { id: "p-1", folder: "/demo/AmazMe", title: "置顶任务", phase: "approval", run: "r1", pinned: 1 }]
+    s.navigation.pending_known = true
+    s.navigation.pending_count = 1
+    s.conversation.archive = true
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(nav.child("manage").child("pending-dot")).is_some()
+    let pinned_el = nav.child("chats-0-false").child("pinned")
+    assert scene.rect_of(pinned_el.child("items").child("p-1")).is_some()
+    click(mut scene, mut s, pinned_el.child("header"))
+    assert s.navigation.pinned_collapsed
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(pinned_el.child("items")).is_none()
+    click(mut scene, mut s, nav.child("archived-dock").child("manage-archived"))
+    assert in_settings(s) && s.controls.settings_tab == "usage"
+    act(mut s, chat(.Panel { name: "" }))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+
+    // 6. Close button & Cmd+Shift+\ toggle cleanly; narrow viewport (< 1080pt) auto-hides without crushing main pane
     click(mut scene, mut s, right_pane.child("right-header").child("close-right"))
     assert s.book.right_pane.is_empty()
     scene.invalidate()

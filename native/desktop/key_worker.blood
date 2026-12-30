@@ -1,31 +1,52 @@
 namespace desktop
 
 /// Dedicated one-way secret channel, separate from service/model requests.
-/// Only this worker can write credentials. Only the success bit comes back.
+/// Only this worker can write or delete credentials. Only the success outcome comes back.
 priv struct KeyWrite {
     provider: str = "deepseek"
-    value: str
+    value: str = ""
+    delete: bool = false
+}
+
+priv struct KeyOutcome {
+    provider: str = "deepseek"
+    delete: bool = false
+    ok: bool = false
 }
 
 priv fn queue_key(move value: Option<str>, writes: std.sync.Channel<KeyWrite>, provider: str = "deepseek") -> KeyStage {
     let .Some(text) = move value else { return .Invalid }
     if text.len() > 4096 || !vault.valid(text.trim()) || !vault.valid_provider(provider) { return .Invalid }
-    if writes.try_send(KeyWrite { provider: provider.clone(), value: move text }) is .Ok(_) { .Saving } else { .Failed }
+    if writes.try_send(KeyWrite { provider: provider.clone(), value: move text, delete: false }) is .Ok(_) { .Saving } else { .Failed }
 }
 
-priv fn key_worker(writes: std.sync.Channel<KeyWrite>, results: std.sync.Channel<bool>) needs { std.sys.Process } {
+priv fn queue_key_delete(writes: std.sync.Channel<KeyWrite>, provider: str) -> KeyStage {
+    if !vault.valid_provider(provider) { return .Invalid }
+    if writes.try_send(KeyWrite { provider: provider.clone(), value: "", delete: true }) is .Ok(_) { .Saving } else { .Failed }
+}
+
+priv fn key_worker(writes: std.sync.Channel<KeyWrite>, results: std.sync.Channel<KeyOutcome>) needs { std.sys.Process } {
     loop {
         let item = writes.recv() catch { std.sync.ChannelClosed {} => return }
-        let ok = vault.save_provider(item.provider, item.value.trim())
-        if results.send(ok) is .Err(_) { return }
+        let ok = if item.delete {
+            vault.delete_provider(item.provider)
+        } else {
+            vault.save_provider(item.provider, item.value.trim())
+        }
+        if results.send(KeyOutcome { provider: item.provider.clone(), delete: item.delete, ok }) is .Err(_) { return }
     }
 }
 
 priv fn key_pump(mut s: State, mut runner: ui.app.Runner<ui.app.Main, Msg>, writes: std.sync.Channel<KeyWrite>,
-    results: std.sync.Channel<bool>) needs { ui.WindowHost } {
-    if results.try_recv() is .Ok(saved) {
-        key_result(mut s, saved)
+    results: std.sync.Channel<KeyOutcome>) needs { ui.WindowHost } {
+    if results.try_recv() is .Ok(outcome) {
+        key_outcome_result(mut s, outcome)
         runner.invalidate_all()
+    }
+    if claim_key_delete(mut s) is .Some(prov) {
+        s.setup.stage = queue_key_delete(writes, prov)
+        runner.invalidate_all()
+        return
     }
     if !claim_key_read(mut s) { return }
     let prov = key_provider_slug(s.setup.provider)

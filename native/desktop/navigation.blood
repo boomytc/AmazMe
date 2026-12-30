@@ -5,6 +5,7 @@ priv enum Destination {
     NewInProject { folder: str }
     Fold { folder: str }
     FoldArchived { folder: str }
+    FoldPinned
     Pending { session: str, folder: str, run: str, phase: str }
     Attention, QuickReview, SendPreference { command: bool }
     TaskTrackerPreference { enabled: bool }
@@ -19,6 +20,7 @@ priv struct Reminder { session: str, run: str, phase: str }
 priv struct Navigation {
     collapsed: Vec<str> = []
     archived_collapsed: Vec<str> = []
+    pinned_collapsed: bool = false
     attention: bool = false
     pending_known: bool = false
     pending_count: u64 = 0
@@ -165,6 +167,10 @@ priv fn point_to(mut s: State, item: Destination, mut cmds: ui.Cmds<Msg>) {
         }
         return
     }
+    if item is .FoldPinned {
+        s.navigation.pinned_collapsed = !s.navigation.pinned_collapsed
+        return
+    }
     if composing(s.note) || blocked(s) { return }
     match item {
         .Attention => {
@@ -283,15 +289,31 @@ priv fn chat_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
 }
 
 priv fn pinned_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let expanded = !s.navigation.pinned_collapsed
+    let count = s.conversation.pinned.len()
     v.col("pinned", ui.Box {}) { mut v =>
-        v.row("header", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 28.0 },
-            pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0) }) { mut v =>
-            icons.icon(mut v, "type", .Bookmark, 14.0, t.muted)
-            line(mut v, "title", "固定", t.muted, 12.0, true)
+        let header_st = v.style(ui.Style {
+            radius: row_radius(s), squircle: true, corners: .Squircle
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(glass_hover_bg(t))
+            pressed_bg: .Some(glass_pressed_bg(t))
+        })
+        v.row("header", ui.Box {
+            align: .Center, gap: 6.0, h: .Fixed { pt: 28.0 }
+            pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0), style: header_st
+        }) { mut v =>
+            icons.icon(mut v, "type", .Bookmark, 13.0, t.muted)
+            line(mut v, "title", "置顶 ($count)", t.muted, 12.0, true)
             v.describe_heading()
+            icons.icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 13.0, t.muted)
         }
-        v.col("items", ui.Box { pad: ui.Insets { left: NAV_INDENT } }) { mut v =>
-            for c in s.conversation.pinned { chat_row(s, mut v, t, c, true) }
+        v.on_click(navigation(.FoldPinned))
+        v.describe_label(if expanded { "折叠置顶会话" } else { "展开置顶会话" })
+        v.describe(if expanded { ui.EXPANDED } else { 0u8 }, "")
+        if expanded {
+            v.col("items", ui.Box { pad: ui.Insets { left: NAV_INDENT } }) { mut v =>
+                for c in s.conversation.pinned { chat_row(s, mut v, t, c, true) }
+            }
         }
     }
 }
@@ -473,5 +495,19 @@ priv fn archived_dock(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 }
             }
         }
+        v.row("manage-archived", ui.Box {
+            h: .Fixed { pt: 26.0 }, align: .Center, gap: 6.0
+            pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0)
+            style: v.style(ui.Style {
+                radius: row_radius(s), squircle: true, corners: .Squircle
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(glass_hover_bg(t))
+                pressed_bg: .Some(glass_pressed_bg(t))
+            })
+        }) { mut v =>
+            line(mut v, "label", "在设置中管理全部归档…", t.accent, 12.0, false)
+            icons.icon(mut v, "go", .ChevronRight, 12.0, t.accent)
+        }
+        v.on_click(control(.OpenUsageSettings))
     }
 }

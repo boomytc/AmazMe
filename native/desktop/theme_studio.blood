@@ -83,23 +83,88 @@ priv fn font_label(font: str) -> str {
     }
 }
 
-priv fn theme_studio_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn theme_mode_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str, desc: str,
+    preview_dark: bool, selected: bool)
+{
+    let bg_hex = if preview_dark { 0x141418 } else { 0xf7f7fa }
+    let side_hex = if preview_dark { 0x1d1d22 } else { 0xebebf0 }
+    let line_hex = if preview_dark { 0x3a3a44 } else { 0xd4d4dc }
+    let card_st = v.style(ui.Style {
+        radius: card_radius(s), squircle: true, corners: .Squircle
+        bg: .Some(if selected { glass_accent_fill(t) } else { ui.Color.from_rgb(t.text, if t.dark { 0.04 } else { 0.025 }) })
+        hover_bg: .Some(if selected { glass_accent_fill(t) } else { glass_hover_bg(t) })
+        border_w: if selected { 1.25 } else { 0.75 }
+        border: .Some(if selected { glass_accent_border(t) } else { glass_hairline(t) })
+    })
+    v.col(key, ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: card_st }) { mut v =>
+        // Miniature macOS window thumbnail preview
+        v.row("preview", ui.Box {
+            h: .Fixed { pt: 64.0 }, gap: 0.0
+            style: v.style(ui.Style {
+                radius: 8.0, squircle: true, corners: .Squircle
+                bg: .Some(bloodlineui.color(bg_hex))
+                border_w: 0.75, border: .Some(bloodlineui.color(line_hex))
+            })
+        }) { mut v =>
+            v.col("mini-side", ui.Box {
+                w: .Fixed { pt: 36.0 }, h: .Fill, gap: 4.0, pad: ui.Insets.all(6.0)
+                style: v.style(ui.Style { bg: .Some(bloodlineui.color(side_hex)) })
+            }) { mut v =>
+                v.row("dots", ui.Box { gap: 3.0 }) { mut v =>
+                    dot(mut v, 0xff5f57)
+                    dot(mut v, 0xfebc2e)
+                    dot(mut v, 0x28c840)
+                }
+                v.row("bar1", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(line_hex)) }) }) { _ => }
+                v.row("bar2", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(line_hex)) }) }) { _ => }
+            }
+            v.col("mini-main", ui.Box { h: .Fill, gap: 6.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                v.row("pill", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 8.0 }, style: v.style(ui.Style { radius: 4.0, bg: .Some(bloodlineui.color(t.accent)) }) }) { _ => }
+                v.row("ln1", ui.Box { h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(line_hex)) }) }) { _ => }
+                v.row("ln2", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(line_hex)) }) }) { _ => }
+            }
+        }
+        v.row("meta", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            icons.icon(mut v, "ic", if preview_dark { .Moon } else { .Sun }, 14.0, if selected { t.accent } else { t.muted })
+            line(mut v, "lbl", label, if selected { t.accent } else { t.text }, 13.5, true)
+            if selected { icons.icon(mut v, "ok", .Check, 13.0, t.accent) }
+        }
+        line(mut v, "desc", desc, t.muted, 11.5, false)
+    }
+    v.on_click(control(.SetThemeMode { dark: preview_dark }))
+}
+
+priv fn appearance_mode_cards(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    v.row("theme-modes", ui.Box { gap: 10.0 }) { mut v =>
+        theme_mode_card(s, mut v, t, "mode-light", "浅色外观", "通透明亮的纸面阅读对比度", false, !s.book.dark)
+        theme_mode_card(s, mut v, t, "mode-dark", "深色外观", "低眩光深空玻璃与代码聚焦", true, s.book.dark)
+    }
+}
+
+priv fn theme_studio_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, embedded: bool = false) {
     let ts = s.theme_studio
-    if !ts.open { return }
+    if !embedded && !ts.open { return }
     v.col("theme-studio", ui.Box {
-        gap: 10.0, pad: ui.Insets.all(14.0)
+        gap: 12.0, pad: ui.Insets.all(16.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
         v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            v.text_box("title", "主题工作室", .Hug, .Hug, v.style(ui.Style {
-                font: theme_font(s, 14.0, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
-            }))
-            v.text_box("meta", "${palette_label(ts.palette)} · ${shape_label(ts.shape)} · ${font_label(ts.font)}", .Fill, .Hug, v.style(ui.Style {
-                font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-            }))
+            v.col("title-col", ui.Box { gap: 2.0 }) { mut v =>
+                v.text_box("title", "三轴主题工作室", .Fill, .Hug, v.style(ui.Style {
+                    font: theme_font(s, 14.0, true), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                }))
+                v.text_box("meta", "当前：${palette_label(ts.palette)} · ${shape_label(ts.shape)} · ${font_label(ts.font)}（自动同步）", .Fill, .Hug, v.style(ui.Style {
+                    font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                }))
+            }
+            bloodlineui.action(mut v, "restore", "恢复原生", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.RestoreNativeTheme))
         }
+        bloodlineui.divider(mut v, "ts-div-1", t, false)
         v.row("palette-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            line(mut v, "lbl", "配色", t.muted, 12.0, false)
+            v.text_box("lbl", "强调色", .Fixed { pt: 48.0 }, .Hug, v.style(ui.Style {
+                font: theme_font(s, 12.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+            }))
             for p in BUILTIN_PALETTES {
                 let active = ts.palette == p
                 let swatch = palette_swatch(p, t.dark)
@@ -120,24 +185,41 @@ priv fn theme_studio_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             }
         }
         v.row("shape-font-row", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            line(mut v, "lbl-shape", "形状", t.muted, 12.0, false)
+            v.text_box("lbl-shape", "圆角密度", .Fixed { pt: 48.0 }, .Hug, v.style(ui.Style {
+                font: theme_font(s, 12.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+            }))
             for sh in ["compact", "standard", "relaxed"] {
                 bloodlineui.action(mut v, "shape:$sh", shape_label(sh), t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, selected: ts.shape == sh },
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, selected: ts.shape == sh },
                     control(.SelectThemeAxis { palette: "", shape: sh.clone(), font: "" }))
             }
-            v.spacer("sep", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
-            line(mut v, "lbl-font", "字体", t.muted, 12.0, false)
+            v.spacer("sep", .Fixed { pt: 10.0 }, .Fixed { pt: 1.0 })
+            line(mut v, "lbl-font", "字体", t.muted, 12.5, false)
             for fn_name in ["system", "mono", "humanist"] {
                 bloodlineui.action(mut v, "font:$fn_name", font_label(fn_name), t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0, selected: ts.font == fn_name },
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, selected: ts.font == fn_name },
                     control(.SelectThemeAxis { palette: "", shape: "", font: fn_name.clone() }))
             }
-            v.spacer("sp-end", .Fill, .Fixed { pt: 1.0 })
-            bloodlineui.action(mut v, "restore", "恢复原生", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RestoreNativeTheme))
+        }
+        // Live typography & surface preview strip
+        v.row("preview-strip", ui.Box {
+            gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 10.0)
+            style: v.style(ui.Style {
+                radius: row_radius(s), squircle: true, corners: .Squircle
+                bg: .Some(bloodlineui.color(t.page))
+                border_w: 0.75, border: .Some(glass_hairline(t))
+            })
+        }) { mut v =>
+            dot(mut v, t.accent)
+            v.text_box("sample", "实时预览：AmazMe 原生工作台 · 0123456789 · fn main() -> u8", .Fill, .Hug, v.style(ui.Style {
+                font: theme_font(s, 13.0, false), color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+            }))
+            v.text_box("radius-tag", "r=${card_radius(s).to_u64()}pt", .Hug, .Hug, v.style(ui.Style {
+                font: tabular_font(11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+            }))
         }
         if !ts.custom_palettes.is_empty() {
-            line(mut v, "palettes", "已保存 ${ts.custom_palettes.len()} 套自定义配色（恢复原生时完整保留）", t.muted, 11.0, false)
+            line(mut v, "palettes", "已保存 ${ts.custom_palettes.len()} 套自定义配色（恢复原生时完整保留）", t.muted, 11.5, false)
         }
     }
 }

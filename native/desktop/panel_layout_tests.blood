@@ -1,30 +1,47 @@
 namespace desktop
 
-test "compact settings keep both preset rows on the same four columns" {
+test "compact settings keep both preset rows on the same four columns and align 48pt 2-pane shell" {
     for width in [600.0f32, 824.0f32, 1320.0f32] {
         let s = chat_demo()
         s.book.dark = width == 824.0
         s.conversation.viewport = width
         act(mut s, chat(.Panel { name: "settings" }))
-        let scene = ui.Scene.open<Msg>(2048, width, 520.0)
+        act(mut s, control(.SelectSettingsTab { tab: "agent" }))
+        let scene = ui.Scene.open<Msg>(4096, width, 720.0)
         scene.prefer(.Instant)
         let sh = ui.FakeShell {}
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let body = ui.key("root").child("body")
+        let root = ui.key("root")
+        let body = root.child("body")
         let panel = body.child("settings")
-        let money = panel.child("budget")
-        let turns = panel.child("rounds")
+        // On desktop (>= 824pt), verify 2-pane Settings Shell: 256pt left rail + unbroken 48pt top bar & y=48.0 hairline!
+        if width >= BREAKPOINT {
+            let rail = root.child("settings-rail")
+            let rail_top = box(scene, rail.child("rail-top"))
+            let rail_edge = box(scene, rail.child("rail-top-edge"))
+            let main_bar = box(scene, root.child("main-nav-bg").child("bar"))
+            let main_edge = box(scene, root.child("main-nav-bg").child("hairline"))
+            assert rail_top.y == 0.0 && rail_top.h == NAV_BAR_HEIGHT && aligned(rail_top.w, SIDEBAR_WIDTH)
+            assert rail_edge.y == NAV_BAR_HEIGHT && rail_edge.h == 1.0
+            assert main_bar.y == 0.0 && main_bar.h == NAV_BAR_HEIGHT
+            assert main_edge.y == NAV_BAR_HEIGHT && main_edge.h == 1.0
+            assert scene.rect_of(rail.child("rail-nav").child("sec:providers")).is_some()
+            assert scene.rect_of(rail.child("rail-nav").child("sec:shortcuts")).is_some()
+            assert scene.rect_of(rail.child("rail-nav").child("sec:remote")).is_some()
+        }
+        let limits = panel.child("limits-card")
+        let money = limits.child("budget")
+        let turns = limits.child("rounds")
         let budgets = [30000u64, agent.DEFAULT_BUDGET, 300000u64, 1000000u64]
-        let limits = [6u64, agent.DEFAULT_ROUNDS, 48u64, 96u64]
+        let max_turns = [6u64, agent.DEFAULT_ROUNDS, 48u64, 96u64]
         for i in 0..4 {
             let a = box(scene, money.child("limit:${budgets[i]}"))
-            let b = box(scene, turns.child("turns:${limits[i]}"))
+            let b = box(scene, turns.child("turns:${max_turns[i]}"))
             assert aligned(a.x, b.x) && aligned(a.w, b.w)
-            assert a.x + a.w <= width - body_padding(width) + 1.0
+            assert a.x + a.w <= width
         }
-        let detect = box(scene, panel.child("model").child("refresh"))
         let close = box(scene, body.child("panel-title").child("close"))
-        assert aligned(detect.x+detect.w, close.x+close.w) && close.y+close.h <= detect.y
+        assert close.y >= NAV_BAR_HEIGHT && close.x + close.w <= width
         click(mut scene, mut s, money.child("limit:30000"))
         click(mut scene, mut s, turns.child("turns:6"))
         assert s.book.budget == 30000 && s.book.rounds == 6

@@ -371,7 +371,7 @@ priv fn voice_worker(cmds: std.sync.Channel<VoiceCmd>, events: std.sync.Channel<
 }
 
 priv fn pump(mut s: State, file: str, queries: std.sync.Channel<Query>, responses: std.sync.Channel<Response>,
-    signals: std.sync.Channel<WatchSignal>, writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<bool>,
+    signals: std.sync.Channel<WatchSignal>, writes: std.sync.Channel<KeyWrite>, saved: std.sync.Channel<KeyOutcome>,
     voice_cmds: std.sync.Channel<VoiceCmd>, voice_events: std.sync.Channel<VoiceEvent>) -> u8
     needs { ui.WindowHost, ui.desktop.Host, std.sys.Random, std.sys.Fs, std.sys.ProcSys } {
     let runner = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -497,7 +497,7 @@ priv fn live(mut s: State, file: str) -> u8
     let stop_watch = std.sync.Channel.new<bool>(1)
     let signals = std.sync.Channel.new<WatchSignal>(8)
     let writes = std.sync.Channel.new<KeyWrite>(1)
-    let saved = std.sync.Channel.new<bool>(1)
+    let saved = std.sync.Channel.new<KeyOutcome>(1)
     let voice_cmds = std.sync.Channel.new<VoiceCmd>(4)
     let voice_events = std.sync.Channel.new<VoiceEvent>(16)
     defer voice_cmds.release()
@@ -545,6 +545,10 @@ priv fn snapshot(mut s: State, file: str) -> u8
     if s.book.chat {
         let config = agent.Request { op: "config" }
         chat_received(mut s, config, rev, client.ask(config), 0)
+        let ui_p = agent.Request { op: "prefs", text: "ui_prefs" }
+        chat_received(mut s, ui_p, rev, client.ask(ui_p), 0)
+        let mod_p = agent.Request { op: "prefs" }
+        chat_received(mut s, mod_p, rev, client.ask(mod_p), 0)
         let list = agent.Request { op: "list" }
         chat_received(mut s, list, rev, client.ask(list), 0)
         if !s.book.session.is_empty() {
@@ -570,10 +574,11 @@ priv fn snapshot(mut s: State, file: str) -> u8
     if w.screenshot(file) { 0 } else { 4 }
 }
 
-priv fn launch(opts: Options, file: str) -> u8
+priv fn launch(opts: Options, file: str, root: str) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Unix, std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Random, std.sys.Process, std.sys.ProcSys, std.tasks.Tasks, ui.WindowHost, ui.desktop.Host } {
     let .Some(book) = load_book(file) else { std.sys.Stdio.eprintln("无法读取工作台草稿，已保留原文件。"); return 2 }
     let s = new_state(move book)
+    s.controls.storage_path = root.clone()
     s.width = opts.width.to_f32()
     s.conversation.viewport = s.width
     s.height = opts.height.to_f32()
@@ -607,12 +612,12 @@ pub fn main() -> u8 {
         }
         let dir = std.path.join(root, "desktop")
         let file = std.path.join(dir, "drafts.json")
-        if !opts.snap.is_empty() { return launch(opts, file) }
+        if !opts.snap.is_empty() { return launch(opts, file, root) }
         let lock = std.sys.Fs.try_lock_path(std.path.join(dir, "drafts.lock")) catch { _ => {
             std.sys.Stdio.eprintln("无法取得草稿写入锁。"); return 2
         } }
         let .Some(handle) = move lock else { std.sys.Stdio.eprintln("此实例的工作台已打开。"); return 2 }
         defer handle.release()
-        launch(opts, file)
+        launch(opts, file, root)
     }
 }

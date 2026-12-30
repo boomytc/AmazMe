@@ -2,7 +2,7 @@ namespace desktop
 
 priv fn start_setup(mut s: State) -> Msg {
     if !in_settings(s) { act(mut s, chat(.Panel { name: "settings" })) }
-    act(mut s, .Keychain { action: .Begin })
+    act(mut s, .Keychain { action: .Begin {} })
     assert s.setup.stage is .Confirm && !claim_key_read(mut s)
     .Keychain { action: .Commit { ticket: s.setup.ticket } }
 }
@@ -19,16 +19,17 @@ test "settings remove the composer and disarm stale text, IME, paste and send ev
     s.copy = "copy"
     let original = std.json.encode(s.book)
     act(mut s, chat(.Panel { name: "settings" }))
-    act(mut s, control(.SelectSettingsTab { tab: "models" }))
+    act(mut s, control(.SelectSettingsTab { tab: "providers" }))
     assert in_settings(s) && !can_post(s) && !s.note.focused && !composing(s.note)
     assert s.note.clip.is_none() && s.copy.is_empty() && !s.conversation.searching
-    let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
+    let scene = ui.Scene.open<Msg>(2048, 600.0, 520.0)
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let body = ui.key("root").child("body")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(body.child("composer")).is_none()
-    assert scene.rect_of(body.child("settings").child("credential").child("begin")).is_some()
+    let cred = body.child("settings").child("prov:deepseek").child("drawer").child("credential")
+    assert scene.rect_of(cred.child("begin")).is_some()
     scene.input(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } })
     scene.input(mut s, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
     act(mut s, .Typed { value: "discard-this" })
@@ -49,11 +50,11 @@ test "only the separate confirmation button grants one current clipboard read" {
         s.book.dark = width == 824.0
         s.conversation.configured = width > 600.0
         act(mut s, chat(.Panel { name: "settings" }))
-        act(mut s, control(.SelectSettingsTab { tab: "models" }))
-        let scene = ui.Scene.open<Msg>(1024, width, 520.0)
+        act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+        let scene = ui.Scene.open<Msg>(4096, width, 700.0)
         let sh = ui.FakeShell {}
         scene.prefer(.Instant)
-        let row = ui.key("root").child("body").child("settings").child("credential")
+        let row = ui.key("root").child("body").child("settings").child("prov:deepseek").child("drawer").child("credential")
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let begin = box(scene, row.child("begin"))
         assert !claim_key_read(mut s) && scene.rect_of(row.child("confirm")).is_none()
@@ -63,8 +64,8 @@ test "only the separate confirmation button grants one current clipboard read" {
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let cancel = box(scene, row.child("cancel"))
         let confirm = box(scene, row.child("confirm"))
-        assert confirm.x > begin.x + begin.w && confirm.x + confirm.w <= width && confirm.y + confirm.h <= 520.0
-        assert aligned(confirm.y, cancel.y)
+        assert confirm.x > cancel.x + cancel.w && confirm.x + confirm.w <= width && confirm.y + confirm.h <= 700.0
+        assert aligned(confirm.y, cancel.y) && begin.w > 0.0
         click(mut scene, mut s, row.child("cancel"))
         assert !claim_key_read(mut s) && s.setup.stage is .Idle
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -105,26 +106,49 @@ test "a page change, restart or cancellation invalidates both pending and stale 
     assert !claim_key_read(mut s)
 }
 
-test "credential validation uses an inert private channel, only the result changes status" {
+test "credential validation uses an inert private channel, supports arbitrary providers and keychain delete" {
     let s = chat_demo()
     s.conversation.configured = false
     let original = std.json.encode(s.book)
-    let writes = std.sync.Channel.new<KeyWrite>(1)
+    let writes = std.sync.Channel.new<KeyWrite>(2)
     defer writes.release()
     assert queue_key(.None, writes) is .Invalid
     for bad in ["", "short", "two\nseparate\nlines", "item with spaces", "not-allowed\"characters"] {
         assert queue_key(.Some(bad.clone()), writes) is .Invalid
     }
+    assert queue_key(.Some("synthetic_test_fixture"), writes, "Invalid Provider!") is .Invalid
     assert writes.len() == 0
-    let intent = start_setup(mut s)
-    act(mut s, intent)
+
+    // Save for arbitrary provider (e.g. zai-coding-cn) via generalized KeyAction
+    act(mut s, chat(.Panel { name: "settings" }))
+    act(mut s, .Keychain { action: .Begin { provider: "zai-coding-cn" } })
+    assert s.setup.provider == "zai-coding-cn" && s.setup.stage is .Confirm
+    let commit_zai = Msg.Keychain { action: .Commit { ticket: s.setup.ticket } }
+    act(mut s, commit_zai)
     assert claim_key_read(mut s)
-    s.setup.stage = queue_key(.Some("synthetic_test_fixture"), writes)
+    s.setup.stage = queue_key(.Some("synthetic_test_fixture"), writes, s.setup.provider)
     assert s.setup.stage is .Saving && writes.len() == 1
-    act(mut s, intent)
-    act(mut s, .Keychain { action: .Begin })
+    act(mut s, commit_zai)
+    act(mut s, .Keychain { action: .Begin { provider: "zai-coding-cn" } })
     assert !claim_key_read(mut s) && s.setup.stage is .Saving
-    // No worker or host is started here. Drop the test envelope.
+    assert writes.try_recv() is .Ok(w1) && w1.provider == "zai-coding-cn" && !w1.delete
+    key_outcome_result(mut s, KeyOutcome { provider: "zai-coding-cn", delete: false, ok: true })
+    assert s.setup.stage is .Saved && provider_is_configured(s, "zai-coding-cn")
+
+    // Delete for configured provider dispatches delete envelope without touching clipboard
+    act(mut s, .Keychain { action: .Delete { provider: "zai-coding-cn" } })
+    assert !claim_key_read(mut s)
+    assert claim_key_delete(mut s) == .Some("zai-coding-cn") && claim_key_delete(mut s).is_none()
+    s.setup.stage = queue_key_delete(writes, "zai-coding-cn")
+    assert s.setup.stage is .Saving && writes.try_recv() is .Ok(w2) && w2.provider == "zai-coding-cn" && w2.delete
+    key_outcome_result(mut s, KeyOutcome { provider: "zai-coding-cn", delete: true, ok: true })
+    assert s.setup.stage is .Deleted && !provider_is_configured(s, "zai-coding-cn")
+
+    // DeepSeek save updates conversation.configured & triggers recheck
+    act(mut s, .Keychain { action: .Begin { provider: "deepseek" } })
+    act(mut s, .Keychain { action: .Commit { ticket: s.setup.ticket } })
+    assert claim_key_read(mut s)
+    s.setup.stage = queue_key(.Some("synthetic_test_fixture"), writes, "deepseek")
     assert writes.try_recv() is .Ok(_)
     s.busy = true
     s.conversation.due_config = 42
@@ -136,6 +160,11 @@ test "credential validation uses an inert private channel, only the result chang
     assert s.conversation.configured && !s.setup.recheck && s.conversation.due_config == 0
     assert chat_request(s, 0) is .Some(q) && q.op == "config" && q.text.is_empty()
     assert std.json.encode(s.book) == original && s.note.doc.len() == 0 && s.copy.is_empty()
+
+    // CheckAll queues providers_status RPC
+    act(mut s, .Keychain { action: .CheckAll })
+    assert next_control_rpc(s) is .Some(st_req) && st_req.op == "providers_status"
+
     s.setup.stage = .Saving
     key_result(mut s, false)
     assert s.setup.stage is .Failed && s.conversation.plan.is_none()

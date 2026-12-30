@@ -3,46 +3,50 @@ namespace desktop
 /// The UI retains only a consent state and a one-use ticket. Neither the
 /// desktop's serializable Book nor its event messages have a credential field.
 @derive(Copy)
-priv enum KeyStage { Idle, Confirm, Requested, Saving, Saved, Invalid, Failed }
+priv enum KeyStage { Idle, Confirm, Requested, Saving, Saved, Deleted, Invalid, Failed }
 
-@derive(Copy, Eq)
-priv enum KeyProvider { DeepSeek, OpenAI, Anthropic, Gemini, Custom }
+priv fn key_provider_slug(provider: str) -> str {
+    let trimmed = provider.trim()
+    if trimmed.is_empty() { "deepseek" } else { trimmed }
+}
 
-priv fn key_provider_slug(p: KeyProvider) -> str {
-    match p {
-        .DeepSeek => "deepseek"
-        .OpenAI => "openai"
-        .Anthropic => "anthropic"
-        .Gemini => "gemini"
-        .Custom => "custom"
+priv fn key_provider_label(provider: str) -> str {
+    let slug = key_provider_slug(provider)
+    if providers.provider_preset(slug) is .Some(p) { return p.name.clone() }
+    match slug {
+        "deepseek" => "DeepSeek"
+        "openai" => "OpenAI"
+        "anthropic" => "Anthropic"
+        "gemini" => "Google Gemini"
+        "custom" => "自定义兼容"
+        _ => slug
     }
 }
 
-priv fn key_provider_label(p: KeyProvider) -> str {
-    match p {
-        .DeepSeek => "DeepSeek"
-        .OpenAI => "OpenAI"
-        .Anthropic => "Anthropic"
-        .Gemini => "Gemini"
-        .Custom => "自定义兼容"
-    }
+priv enum KeyAction {
+    Begin { provider: str = "" }
+    Cancel { ticket: u64 }
+    Commit { ticket: u64 }
+    Provider { provider: str }
+    Delete { provider: str }
+    CheckAll
 }
 
-@derive(Copy)
-priv enum KeyAction { Begin, Cancel { ticket: u64 }, Commit { ticket: u64 }, Provider { provider: KeyProvider } }
-
-@derive(Copy)
 priv struct KeySetup {
     stage: KeyStage = .Idle
-    provider: KeyProvider = .DeepSeek
+    provider: str = "deepseek"
     ticket: u64 = 0
     recheck: bool = false
+    deleting: bool = false
+    delete_pending: str = ""
 }
 
 priv fn in_settings(s: State) -> bool { s.book.chat && s.conversation.panel == "settings" }
 
 priv fn reset_consent(mut s: State) {
     if s.setup.stage is .Confirm | .Requested { s.setup.stage = .Idle }
+    s.setup.delete_pending = ""
+    s.setup.deleting = false
 }
 
 priv fn enter_settings(mut s: State) {
@@ -73,17 +77,40 @@ priv fn settings_gate(mut s: State, msg: Msg) -> bool {
 priv fn key_action(mut s: State, action: KeyAction) {
     if !in_settings(s) || s.nav { reset_consent(mut s); return }
     match action {
-        .Provider { provider } => if !(s.setup.stage is .Saving | .Requested) {
-            s.setup.provider = provider
+        .Provider { provider } => if !(s.setup.stage is .Saving | .Requested) && vault.valid_provider(provider) {
+            s.setup.provider = provider.clone()
             s.setup.stage = .Idle
+            s.setup.deleting = false
+            s.setup.delete_pending = ""
         }
-        .Begin => if !(s.setup.stage is .Saving | .Requested | .Confirm) {
+        .Begin { provider } => if !(s.setup.stage is .Saving | .Requested | .Confirm) {
+            if !provider.is_empty() {
+                if !vault.valid_provider(provider) { s.setup.stage = .Invalid; return }
+                s.setup.provider = provider.clone()
+            }
+            s.setup.deleting = false
+            s.setup.delete_pending = ""
             s.setup.ticket += 1
             s.setup.stage = .Confirm
         }
         .Cancel { ticket } => if ticket == s.setup.ticket { reset_consent(mut s) }
         .Commit { ticket } => if ticket == s.setup.ticket && s.setup.stage is .Confirm {
             s.setup.stage = .Requested
+        }
+        .Delete { provider } => if !(s.setup.stage is .Saving | .Requested) {
+            let target = if provider.is_empty() { s.setup.provider.clone() } else { provider.clone() }
+            if !vault.valid_provider(target) || providers.is_local_provider(target) {
+                s.setup.stage = .Invalid
+                return
+            }
+            s.setup.provider = target.clone()
+            s.setup.deleting = true
+            s.setup.delete_pending = target
+            s.setup.stage = .Requested
+        }
+        .CheckAll => {
+            s.controls.providers_status_loaded = false
+            enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
         }
     }
 }
@@ -92,15 +119,51 @@ priv fn key_action(mut s: State, action: KeyAction) {
 /// before any host call, including if a window or text is unavailable.
 priv fn claim_key_read(mut s: State) -> bool {
     if !in_settings(s) || s.nav { reset_consent(mut s); return false }
+    if s.setup.deleting || !s.setup.delete_pending.is_empty() { return false }
     if !(s.setup.stage is .Requested) { return false }
     s.setup.stage = .Failed
     true
 }
 
+/// Called by the live pump to dispatch a pending Keychain delete off the UI thread.
+priv fn claim_key_delete(mut s: State) -> Option<str> {
+    if !in_settings(s) || s.nav { reset_consent(mut s); return .None }
+    if !s.setup.deleting || s.setup.delete_pending.is_empty() || !(s.setup.stage is .Requested) { return .None }
+    let prov = s.setup.delete_pending.clone()
+    s.setup.delete_pending = ""
+    s.setup.stage = .Failed
+    .Some(move prov)
+}
+
 priv fn key_result(mut s: State, success: bool) {
+    let outcome = KeyOutcome { provider: s.setup.provider.clone(), delete: s.setup.deleting, ok: success }
+    key_outcome_result(mut s, outcome)
+}
+
+priv fn key_outcome_result(mut s: State, outcome: KeyOutcome) {
     if !(s.setup.stage is .Saving) { return }
-    s.setup.stage = if success { .Saved } else { .Failed }
-    if success && s.setup.provider == .DeepSeek { s.conversation.configured = true; s.conversation.config_known = true }
+    let prov = key_provider_slug(outcome.provider)
+    s.setup.deleting = false
+    s.setup.delete_pending = ""
+    if outcome.delete {
+        s.setup.stage = if outcome.ok { .Deleted } else { .Failed }
+        if outcome.ok {
+            s.controls.provider_configured.insert(prov.clone(), false)
+            if prov == "deepseek" {
+                s.conversation.configured = false
+                s.conversation.config_known = true
+            }
+        }
+    } else {
+        s.setup.stage = if outcome.ok { .Saved } else { .Failed }
+        if outcome.ok {
+            s.controls.provider_configured.insert(prov.clone(), true)
+            if prov == "deepseek" {
+                s.conversation.configured = true
+                s.conversation.config_known = true
+            }
+        }
+    }
     s.setup.recheck = true
 }
 
@@ -108,52 +171,82 @@ priv fn key_recheck(mut s: State) {
     if s.setup.recheck && !s.busy {
         s.setup.recheck = false
         s.conversation.due_config = 0
+        s.controls.providers_status_loaded = false
     }
 }
 
-priv fn credentials(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn provider_is_configured(s: State, provider: str) -> bool {
+    let slug = key_provider_slug(provider)
+    if providers.is_local_provider(slug) { return true }
+    let found: Option<bool> = try { .Some(s.controls.provider_configured.get(slug)?) } catch { std.NotFound {} => .None }
+    if found is .Some(v) { return v }
+    if slug == "deepseek" { return s.conversation.configured }
+    false
+}
+
+/// Per-provider credential row inside the expanded Provider Accordion drawer.
+/// Preserves the strict 2-step clipboard consent ticket and adds Keychain Delete.
+priv fn provider_credential_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, provider: str, env_hint: str) {
+    let slug = key_provider_slug(provider)
+    let pname = key_provider_label(slug)
+    let local = providers.is_local_provider(slug)
+    if local {
+        v.row("credential", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            icons.icon(mut v, "key", .CheckCircle, 15.0, t.accent)
+            line(mut v, "hint", "本机直连 · 无需 API Key", t.muted, 12.5, false)
+        }
+        return
+    }
+    let configured = provider_is_configured(s, slug)
+    let active_setup = s.setup.provider == slug
     let ticket = s.setup.ticket
-    let confirming = s.setup.stage is .Confirm
+    let confirming = active_setup && (s.setup.stage is .Confirm)
     let saving = s.setup.stage is .Requested | .Saving
-    let pname = key_provider_label(s.setup.provider)
-    v.row("provider-keys", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-        line(mut v, "label", "凭据供应商", t.muted, 13.0, false)
-        for p in [KeyProvider.DeepSeek, KeyProvider.OpenAI, KeyProvider.Anthropic, KeyProvider.Gemini, KeyProvider.Custom] {
-            let slug = key_provider_slug(p)
-            bloodlineui.action(mut v, "prov:$slug", key_provider_label(p), t,
-                bloodlineui.Action { height: 26.0, selected: s.setup.provider == p, disabled: saving },
-                Msg.Keychain { action: .Provider { provider: p } })
+    let copy = if !active_setup { "" } else {
+        match s.setup.stage {
+            .Confirm => "确认后将剪贴板中的 $pname 密钥存入 macOS 钥匙串，覆盖已有密钥。"
+            .Requested | .Saving => if s.setup.deleting { "正在从 macOS 钥匙串移除 $pname 密钥…" } else { "正在写入并核对 $pname 钥匙串条目…" }
+            .Saved => "$pname 密钥已保存，连接未验证。请清理剪贴板。"
+            .Deleted => "已从 macOS 钥匙串清除 $pname 密钥。"
+            .Invalid => "未保存。请复制单行 $pname API Key。"
+            .Failed => "操作未确认，请检查 macOS 钥匙串权限。"
+            .Idle => ""
         }
     }
-    let copy = match s.setup.stage {
-        .Confirm => "确认后将剪贴板中的 $pname 密钥存入 macOS 钥匙串，覆盖已有密钥。"
-        .Requested | .Saving => "正在写入并核对 $pname 钥匙串条目…"
-        .Saved => "$pname 密钥已保存，连接未验证。请清理剪贴板。"
-        .Invalid => "未保存。请复制单行 $pname API Key。"
-        .Failed => "保存未确认，请检查钥匙串权限。"
-        .Idle => ""
-    }
-    let ink = if confirming || s.setup.stage is .Invalid | .Failed { t.warning }
-        else if s.setup.stage is .Saved { t.success } else { t.text }
+    let ink = if confirming || (active_setup && (s.setup.stage is .Invalid | .Failed)) { t.warning }
+        else if active_setup && (s.setup.stage is .Saved | .Deleted) { t.success }
+        else { t.text }
     if !copy.is_empty() {
-        bloodlineui.text(mut v, "key-status", copy, t, bloodlineui.Text { fill: true, ink: .Some(ink) })
+        bloodlineui.text(mut v, "key-status", copy, t, bloodlineui.Text { fill: true, size: 12.0, ink: .Some(ink) })
         v.describe_live_polite()
     }
-    v.row("credential", ui.Box { align: .Center, gap: bloodlineui.SPACE_SM }) { mut v =>
+    v.row("credential", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
         if confirming {
-            bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action {}, Msg.Keychain { action: .Cancel { ticket } })
+            bloodlineui.action(mut v, "cancel", "取消", t,
+                bloodlineui.Action { height: 28.0 }, Msg.Keychain { action: .Cancel { ticket } })
             v.spacer("hint", .Fill, .Fixed { pt: 1.0 })
-            bloodlineui.action(mut v, "confirm", "确认保存", t, bloodlineui.Action { kind: .Primary },
-                Msg.Keychain { action: .Commit { ticket } })
+            bloodlineui.action(mut v, "confirm", "确认保存", t,
+                bloodlineui.Action { kind: .Primary, height: 28.0 }, Msg.Keychain { action: .Commit { ticket } })
             v.describe_click_label("读取当前剪贴板，保存并替换 $pname 密钥")
             v.key(.Escape, ui.Mods {}, Msg.Keychain { action: .Cancel { ticket } })
         } else {
-            let is_ds = s.setup.provider == .DeepSeek
-            let label = if saving { "正在保存…" } else if (is_ds && s.conversation.configured) || s.setup.stage is .Saved { "从剪贴板更换…" } else { "从剪贴板设置…" }
-            icons.icon(mut v, "key", .Key, 16.0, t.muted)
-            bloodlineui.text(mut v, "hint", "$pname API Key", t, bloodlineui.Text { muted: true })
-            bloodlineui.action(mut v, "begin", label, t, bloodlineui.Action { disabled: saving }, Msg.Keychain { action: .Begin })
+            icons.icon(mut v, "key", .Key, 15.0, if configured { t.success } else { t.muted })
+            let status_desc = if configured { "已存入 macOS 钥匙串" }
+                else if !env_hint.is_empty() { "未配置 · 环境变量 $env_hint" }
+                else { "未配置 API Key" }
+            line(mut v, "hint", status_desc, if configured { t.text } else { t.muted }, 12.5, configured)
+            let label = if saving && active_setup {
+                if s.setup.deleting { "正在清除…" } else { "正在保存…" }
+            } else if configured { "从剪贴板更换…" } else { "从剪贴板设置…" }
+            bloodlineui.action(mut v, "begin", label, t,
+                bloodlineui.Action { height: 28.0, disabled: saving },
+                Msg.Keychain { action: .Begin { provider: slug.clone() } })
             hint_for(mut v, "确认后读取剪贴板并保存至 macOS 钥匙串。不会显示密钥或改动剪贴板。", t)
+            if configured {
+                bloodlineui.action(mut v, "delete", "清除密钥", bloodlineui.Theme { text: t.danger, ..t },
+                    bloodlineui.Action { kind: .Ghost, height: 28.0, disabled: saving },
+                    Msg.Keychain { action: .Delete { provider: slug.clone() } })
+            }
         }
     }
 }

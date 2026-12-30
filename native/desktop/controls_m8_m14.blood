@@ -1,9 +1,61 @@
 namespace desktop
 
 priv enum ControlAction {
-    // M8–M14 Settings Tabs, Media Attachments & Input Prediction
+    // M8–M14 Settings Shell, Providers Manager, Media Attachments & Input Prediction
     SelectSettingsTab { tab: str }
     OpenModelSettings
+    OpenShortcutsSettings
+    OpenUsageSettings
+    SearchSettings { query: str }
+    CopySettingsText { value: str }
+    RevealPath { path: str }
+    SetThemeMode { dark: bool }
+    SetFollowupMode { mode: str }
+    ToggleAutoTitle
+    SetTitleModel { model: str }
+    SetPredictionModel { model: str }
+    ToggleVoiceProofread
+    SetGitBranchPrefix { prefix: str }
+    ToggleWorktreeDefault
+    ToggleWorktreeConfirm
+    SetDiffMode { mode: str }
+    SearchShortcuts { query: str }
+    SetShortcutsCategory { category: str }
+    SearchArchived { query: str }
+    FilterArchivedProject { folder: str }
+    // Providers & Models Manager
+    SetProviderGroup { group: str }
+    ToggleProviderOnlyConfigured
+    SearchProviders { query: str }
+    ExpandProvider { provider: str }
+    ToggleProviderEnabled { provider: str }
+    EditProviderBaseUrl { provider: str, url: str }
+    SaveProviderBaseUrl { provider: str }
+    TestProvider { provider: str }
+    DiscoverModels { provider: str }
+    ToggleAddCustomProvider
+    EditCustomProviderField { field: str, value: str }
+    SaveCustomProvider
+    DeleteCustomProvider { provider: str }
+    ToggleModelVisibility { provider: str, model_id: str }
+    SetGlobalDefaultModel { provider: str, model_id: str }
+    BeginModelOverride { provider: str, model_id: str }
+    EditModelOverrideField { field: str, value: str }
+    SaveModelOverride { provider: str, model_id: str }
+    ResetModelOverride { provider: str, model_id: str }
+    ToggleAddCustomModel { provider: str }
+    EditCustomModelField { field: str, value: str }
+    SaveCustomModel { provider: str }
+    DeleteCustomModel { provider: str, model_id: str }
+    ToggleCrossProviderGrant { provider: str }
+    ClearCrossProviderGrants
+    RefreshProvidersStatus
+    RefreshBalances
+    RefreshExtensions
+    SearchExtensions { query: str }
+    // Right Sidebar Inline Git
+    RefreshRightGit
+    OpenFileDiff { path: str, staged: bool }
     PickImage
     RemoveMedia { hash: str }
     OpenLightbox { index: u64 }
@@ -87,8 +139,54 @@ priv enum ControlAction {
     RevokeGatewayDevice { device_id: str }
 }
 
+@derive(std.Json, Eq)
+priv struct UiPrefs {
+    palette: str = "native"
+    shape: str = "standard"
+    font: str = "system"
+    custom_palettes: Vec<CustomPalette> = []
+    prediction_enabled: bool = true
+    voice_proofread: bool = false
+    followup_mode: str = "queue"
+    git_branch_prefix: str = "amazme/"
+    worktree_default: bool = false
+    worktree_confirm_cleanup: bool = true
+    diff_mode: str = "unified"
+}
+
+@derive(std.Json, Eq)
+priv struct ProviderStatusEntry {
+    id: str = ""
+    configured: bool = false
+    auth_kind: str = "keychain"
+}
+
+@derive(std.Json, Eq)
+priv struct ProvidersStatusPayload {
+    providers: Vec<ProviderStatusEntry> = []
+}
+
+@derive(std.Json, Eq)
+priv struct ProviderProbeResult {
+    provider: str = ""
+    ok: bool = false
+    status: u64 = 0
+    latency_ms: u64 = 0
+    error: str = ""
+    models: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+priv struct ExtensionsListPayload {
+    mcp_config_path: str = ""
+    mcp_config_exists: bool = false
+    entries: Vec<ExtensionEntry> = []
+}
+
 priv struct ControlState {
     settings_tab: str = "general"
+    settings_query: str = ""
+    storage_path: str = ""
     policy_open: bool = false
     running_tasks_open: bool = false
     synced_session: str = ""
@@ -100,6 +198,46 @@ priv struct ControlState {
     pending_rpc: Vec<agent.Request> = []
     rpc_seq: u64 = 0
     status_line: str = ""
+    ui_prefs: UiPrefs = UiPrefs {}
+    ui_prefs_loaded: bool = false
+    ui_prefs_pending: bool = false
+    // Providers & Models Manager state
+    provider_group: str = "all"
+    provider_only_configured: bool = false
+    provider_query: str = ""
+    expanded_provider: str = "deepseek"
+    provider_configured: Map<str, bool> = Map.new<str, bool>()
+    provider_probes: Map<str, ProviderProbeResult> = Map.new<str, ProviderProbeResult>()
+    probing_provider: str = ""
+    discover_target: str = ""
+    providers_status_loaded: bool = false
+    provider_url_drafts: Map<str, str> = Map.new<str, str>()
+    adding_custom_provider: bool = false
+    custom_prov_id: str = ""
+    custom_prov_name: str = ""
+    custom_prov_url: str = ""
+    custom_prov_proto: str = "openai_compat"
+    adding_model_for: str = ""
+    custom_model_id: str = ""
+    custom_model_name: str = ""
+    custom_model_ctx: str = "128000"
+    custom_model_out: str = "8192"
+    editing_override_key: str = ""
+    override_ctx_draft: str = ""
+    override_out_draft: str = ""
+    // Live official balances (zero background polling)
+    balances: Vec<providers.BalanceSnapshot> = []
+    balance_loading: bool = false
+    // Shortcuts & Archived Sessions Manager state
+    shortcuts_category: str = "all"
+    shortcuts_query: str = ""
+    archived_query: str = ""
+    archived_project: str = ""
+    // Right Sidebar inline Git status
+    right_git_entries: Vec<agent.Inspection> = []
+    right_git_summary: str = ""
+    right_git_session: str = ""
+    right_git_pending: bool = false
 }
 
 priv fn policy_mode_label(mode: str) -> str {
@@ -185,6 +323,7 @@ priv fn next_control_rpc(s: State) -> Option<agent.Request> {
 priv fn is_control_rpc_op(op: str) -> bool {
     match op {
         "set_model" | "set_prefs" | "prefs" | "usage_detail" | "attach_image" |
+        "providers_status" | "test_provider" | "fetch_balance" | "extensions_list" |
         "policy" | "policy_audit" | "set_policy" | "revoke_policy" |
         "checkpoints" | "rewind" | "session_refs" |
         "bg_jobs" | "bg_read" | "bg_write" | "bg_stop" |
@@ -193,6 +332,113 @@ priv fn is_control_rpc_op(op: str) -> bool {
         "automation_get" | "automation_set" => true
         _ => false
     }
+}
+
+priv fn normalize_settings_tab(tab: str) -> str {
+    match tab {
+        "general" | "appearance" | "shortcuts" | "providers" | "agent" | "extensions" | "workspace" | "usage" | "remote" => tab.clone()
+        "models" => "providers"
+        "security" | "policy" => "agent"
+        _ => "general"
+    }
+}
+
+priv fn ui_prefs_from(s: State) -> UiPrefs {
+    UiPrefs {
+        palette: s.theme_studio.palette.clone()
+        shape: s.theme_studio.shape.clone()
+        font: s.theme_studio.font.clone()
+        custom_palettes: s.theme_studio.custom_palettes.clone()
+        prediction_enabled: s.input_prediction.enabled
+        voice_proofread: s.voice.proofread_enabled
+        followup_mode: s.controls.ui_prefs.followup_mode.clone()
+        git_branch_prefix: s.controls.ui_prefs.git_branch_prefix.clone()
+        worktree_default: s.controls.ui_prefs.worktree_default
+        worktree_confirm_cleanup: s.controls.ui_prefs.worktree_confirm_cleanup
+        diff_mode: s.controls.ui_prefs.diff_mode.clone()
+    }
+}
+
+priv fn apply_ui_prefs(mut s: State, p: UiPrefs) {
+    s.theme_studio.custom_palettes = p.custom_palettes.clone()
+    let _ = select_theme_axis(mut s.theme_studio, p.palette, p.shape, p.font)
+    s.input_prediction.enabled = p.prediction_enabled
+    if !p.prediction_enabled { s.input_prediction.suggestion = "" }
+    s.voice.proofread_enabled = p.voice_proofread
+    s.controls.ui_prefs = p.clone()
+}
+
+priv fn save_ui_prefs(mut s: State) {
+    let snap = ui_prefs_from(s)
+    s.controls.ui_prefs = snap.clone()
+    let id = next_control_id(mut s, "uiprefs")
+    enqueue_control_rpc(mut s, agent.Request {
+        op: "set_prefs", id, expected: "ui_prefs", text: std.json.encode(snap)
+    })
+}
+
+priv fn save_model_prefs(mut s: State, tag: str = "prefs") {
+    s.model_picker.catalog = providers.effective_catalog(s.model_picker.prefs)
+    let pref_id = next_control_id(mut s, tag)
+    enqueue_control_rpc(mut s, agent.Request {
+        op: "set_prefs", id: pref_id, text: std.json.encode(s.model_picker.prefs)
+    })
+}
+
+priv fn ensure_provider_config(mut prefs: providers.ModelPrefs, provider: str) -> u64 {
+    for i in 0..prefs.providers.len() {
+        if prefs.providers[i].id == provider { return i }
+    }
+    let name = key_provider_label(provider)
+    let proto = if providers.provider_preset(provider) is .Some(p) { p.protocol.clone() } else { "openai_compat" }
+    prefs.providers.push(providers.ProviderConfig {
+        id: provider.clone(), name, protocol: proto, enabled: true
+    })
+    prefs.providers.len() - 1
+}
+
+priv fn provider_config_for(prefs: providers.ModelPrefs, provider: str) -> Option<providers.ProviderConfig> {
+    for cfg in prefs.providers {
+        if cfg.id == provider { return .Some(cfg.clone()) }
+    }
+    .None
+}
+
+priv fn provider_is_enabled(prefs: providers.ModelPrefs, provider: str) -> bool {
+    if provider_config_for(prefs, provider) is .Some(cfg) { return cfg.enabled }
+    true
+}
+
+priv fn model_is_disabled(prefs: providers.ModelPrefs, provider: str, model_id: str) -> bool {
+    if provider_config_for(prefs, provider) is .Some(cfg) {
+        for d in cfg.disabled_models { if d == model_id { return true } }
+    }
+    false
+}
+
+priv fn enqueue_balance_fetches(mut s: State) {
+    let candidates = ["deepseek", "openrouter", "moonshot-cn", "minimax-cn"]
+    let queued = false
+    for prov in candidates {
+        if provider_is_configured(s, prov) {
+            enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov.clone() })
+            queued = true
+        }
+    }
+    if queued { s.controls.balance_loading = true }
+}
+
+priv fn right_git_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
+    if req.session != s.book.session { return }
+    s.controls.right_git_pending = false
+    s.controls.right_git_session = req.session.clone()
+    if reply.status != "ok" {
+        s.controls.right_git_entries.clear()
+        s.controls.right_git_summary = ""
+        return
+    }
+    s.controls.right_git_summary = git_summary(reply.entries.view_of())
+    s.controls.right_git_entries = move reply.entries
 }
 
 priv fn decode_opt<T: std.Json>(raw: str) -> Option<T> {
@@ -232,6 +478,10 @@ priv fn reset_controls_for_session(mut s: State) {
     s.controls.swarms.clear()
     s.controls.pending_rpc.clear()
     s.controls.status_line = ""
+    s.controls.right_git_entries.clear()
+    s.controls.right_git_summary = ""
+    s.controls.right_git_session = ""
+    s.controls.right_git_pending = false
     s.model_picker.switching_lock = false
     s.context_monitor.metrics = providers.ContextMetrics {
         context_window: active_model_spec(s.model_picker).context_window
@@ -252,6 +502,10 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
     if !req.session.is_empty() && req.session != s.book.session { return }
     if reply.status != "ok" {
         s.model_picker.switching_lock = false
+        if req.op == "test_provider" { s.controls.probing_provider = ""; s.controls.discover_target = "" }
+        if req.op == "fetch_balance" { s.controls.balance_loading = false }
+        if req.op == "prefs" && req.text == "ui_prefs" { s.controls.ui_prefs_loaded = true }
+        if req.op == "providers_status" { s.controls.providers_status_loaded = true }
         if !reply.message.is_empty() { s.controls.status_line = reply.message.clone() }
         if !s.book.session.is_empty() {
             if req.op == "set_policy" || req.op == "revoke_policy" {
@@ -264,9 +518,96 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
     }
     match req.op {
         "prefs" => {
-            if decode_opt<providers.ModelPrefs>(reply.content) is .Some(p) {
+            if req.text == "ui_prefs" {
+                s.controls.ui_prefs_loaded = true
+                if !reply.content.trim().is_empty() {
+                    if decode_opt<UiPrefs>(reply.content) is .Some(up) {
+                        apply_ui_prefs(mut s, up)
+                    }
+                }
+            } else if decode_opt<providers.ModelPrefs>(reply.content) is .Some(p) {
                 s.model_picker.zdr_required = p.zdr_default
+                s.model_picker.catalog = providers.effective_catalog(p)
                 s.model_picker.prefs = move p
+            }
+        }
+        "providers_status" => {
+            s.controls.providers_status_loaded = true
+            if decode_opt<ProvidersStatusPayload>(reply.content) is .Some(payload) {
+                for entry in payload.providers {
+                    s.controls.provider_configured.insert(entry.id.clone(), entry.configured)
+                    if entry.id == "deepseek" {
+                        s.conversation.configured = entry.configured
+                        s.conversation.config_known = true
+                    }
+                }
+            }
+        }
+        "test_provider" => {
+            let was_discover = !s.controls.discover_target.is_empty() && s.controls.discover_target == req.model
+            s.controls.probing_provider = ""
+            s.controls.discover_target = ""
+            if decode_opt<ProviderProbeResult>(reply.content) is .Some(res) {
+                let pid = if res.provider.is_empty() { req.model.clone() } else { res.provider.clone() }
+                s.controls.provider_probes.insert(pid.clone(), res.clone())
+                if res.ok && was_discover && !res.models.is_empty() {
+                    let idx = ensure_provider_config(mut s.model_picker.prefs, pid)
+                    let proto = if !s.model_picker.prefs.providers[idx].protocol.is_empty() {
+                        s.model_picker.prefs.providers[idx].protocol.clone()
+                    } else if providers.provider_preset(pid) is .Some(pr) {
+                        pr.protocol.clone()
+                    } else { "openai_compat" }
+                    let added = 0u64
+                    for mid in res.models {
+                        let m_trim = mid.trim()
+                        if m_trim.is_empty() { continue }
+                        let exists_builtin = for bm in providers.builtin_catalog() {
+                            if bm.provider == pid && bm.id == m_trim { break true }
+                        } else { false }
+                        let exists_custom = for cm in s.model_picker.prefs.providers[idx].custom_models {
+                            if cm.id == m_trim { break true }
+                        } else { false }
+                        if !exists_builtin && !exists_custom {
+                            s.model_picker.prefs.providers[idx].custom_models.push(providers.ModelSpec {
+                                id: m_trim.clone(), name: m_trim.clone(), provider: pid.clone(), protocol: proto.clone()
+                                context_window: 128_000, max_output: 8_192, source_quality: "discovered"
+                            })
+                            added += 1
+                        }
+                    }
+                    if added > 0 {
+                        save_model_prefs(mut s, "disc")
+                        s.controls.status_line = "已发现并添加 $added 个模型"
+                    } else {
+                        s.controls.status_line = "已探测到 ${res.models.len()} 个模型（均已在列表中）"
+                    }
+                } else if res.ok {
+                    s.controls.status_line = "连接成功 · HTTP ${res.status} (${res.latency_ms}ms)"
+                } else if !res.error.is_empty() {
+                    s.controls.status_line = "连接失败：${res.error}"
+                }
+            }
+        }
+        "fetch_balance" => {
+            s.controls.balance_loading = false
+            if decode_opt<providers.BalanceSnapshot>(reply.content) is .Some(snap) {
+                let updated = for i in 0..s.controls.balances.len() {
+                    if s.controls.balances[i].provider == snap.provider {
+                        s.controls.balances[i] = snap.clone()
+                        break true
+                    }
+                } else { false }
+                if !updated { s.controls.balances.push(snap.clone()) }
+                let now_ms = std.perf.now_ns() / 1_000_000
+                let _ = providers.begin_balance_fetch(mut s.context_monitor.quota, snap.provider, "default", now_ms)
+                providers.finish_balance_fetch(mut s.context_monitor.quota, snap.provider, reply.seq, snap, now_ms)
+            }
+        }
+        "extensions_list" => {
+            if decode_opt<ExtensionsListPayload>(reply.content) is .Some(payload) {
+                s.ext_manager.entries = move payload.entries
+                s.ext_manager.mcp_config_path = if !payload.mcp_config_path.is_empty() { payload.mcp_config_path } else { reply.message.clone() }
+                s.ext_manager.mcp_config_exists = payload.mcp_config_exists
             }
         }
         "set_model" => {
@@ -275,7 +616,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             s.due_view = 0
         }
         "set_prefs" => {
-            s.controls.status_line = "模型偏好已同步"
+            s.controls.status_line = if req.expected == "ui_prefs" { "界面偏好已同步" } else { "模型偏好已同步" }
         }
         "attach_image" => {
             s.controls.status_line = "已附带媒体文件 (${s.media_preview.items.len()})"
@@ -473,15 +814,371 @@ priv fn queue_set_model_rpc(mut s: State) {
 priv fn control_action(mut s: State, action: ControlAction) {
     match action {
         .SelectSettingsTab { tab } => {
-            let normalized = if tab == "policy" || tab == "remote" { "security" } else { tab.clone() }
+            let normalized = normalize_settings_tab(tab)
             s.controls.settings_tab = normalized.clone()
-            if normalized == "security" { s.gateway.open = true }
+            s.nav = false
+            match normalized {
+                "providers" => {
+                    enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
+                    enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+                }
+                "appearance" => { s.theme_studio.open = true }
+                "agent" => {
+                    if !s.book.session.is_empty() {
+                        enqueue_control_rpc(mut s, agent.Request { op: "policy", session: s.book.session.clone() })
+                        enqueue_control_rpc(mut s, agent.Request { op: "policy_audit", session: s.book.session.clone() })
+                    }
+                }
+                "extensions" => {
+                    s.ext_manager.open = true
+                    enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+                }
+                "usage" => {
+                    let period = s.usage.period.clone()
+                    load_usage(mut s, period)
+                    s.conversation.archived_due = 0
+                    enqueue_balance_fetches(mut s)
+                }
+                "remote" => {
+                    s.gateway.open = true
+                    if s.gateway.enabled && !s.gateway.admin_token.is_empty() && !s.gateway.busy {
+                        s.gateway.pending_ops.push(.Devices { port: s.gateway.port, token: s.gateway.admin_token.clone() })
+                    }
+                }
+                _ => {}
+            }
         }
         .OpenModelSettings => {
-            s.controls.settings_tab = "models"
+            s.controls.settings_tab = "providers"
             s.conversation.panel = "settings"
             s.nav = false
             enter_settings(mut s)
+            enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
+            enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+        }
+        .OpenShortcutsSettings => {
+            s.controls.settings_tab = "shortcuts"
+            s.conversation.panel = "settings"
+            s.nav = false
+            enter_settings(mut s)
+        }
+        .OpenUsageSettings => {
+            s.controls.settings_tab = "usage"
+            s.conversation.panel = "settings"
+            s.conversation.archive = false
+            s.nav = false
+            enter_settings(mut s)
+            s.conversation.archived_due = 0
+            enqueue_balance_fetches(mut s)
+        }
+        .SearchSettings { query } => { s.controls.settings_query = query.clone() }
+        .CopySettingsText { value } => {
+            if !value.is_empty() {
+                s.copy = value.clone()
+                s.controls.status_line = "已复制到剪贴板"
+            }
+        }
+        .RevealPath { path } => {
+            if !path.is_empty() { s.reveal_path = path.clone() }
+        }
+        .SetThemeMode { dark } => {
+            if s.book.dark != dark {
+                s.book.dark = dark
+                s.dirty = true
+            }
+        }
+        .SetFollowupMode { mode } => {
+            if mode == "queue" || mode == "steer" {
+                s.controls.ui_prefs.followup_mode = mode.clone()
+                save_ui_prefs(mut s)
+            }
+        }
+        .ToggleAutoTitle => {
+            s.model_picker.prefs.title_model = if s.model_picker.prefs.title_model == "off" { "" } else { "off" }
+            save_model_prefs(mut s, "title")
+        }
+        .SetTitleModel { model } => {
+            s.model_picker.prefs.title_model = model.clone()
+            save_model_prefs(mut s, "title")
+        }
+        .SetPredictionModel { model } => {
+            s.model_picker.prefs.prediction_model = model.clone()
+            save_model_prefs(mut s, "predm")
+        }
+        .ToggleVoiceProofread => {
+            s.voice.proofread_enabled = !s.voice.proofread_enabled
+            save_ui_prefs(mut s)
+        }
+        .SetGitBranchPrefix { prefix } => {
+            s.controls.ui_prefs.git_branch_prefix = prefix.clone()
+            save_ui_prefs(mut s)
+        }
+        .ToggleWorktreeDefault => {
+            s.controls.ui_prefs.worktree_default = !s.controls.ui_prefs.worktree_default
+            save_ui_prefs(mut s)
+        }
+        .ToggleWorktreeConfirm => {
+            s.controls.ui_prefs.worktree_confirm_cleanup = !s.controls.ui_prefs.worktree_confirm_cleanup
+            save_ui_prefs(mut s)
+        }
+        .SetDiffMode { mode } => {
+            if mode == "unified" || mode == "compact" {
+                s.controls.ui_prefs.diff_mode = mode.clone()
+                save_ui_prefs(mut s)
+            }
+        }
+        .SearchShortcuts { query } => { s.controls.shortcuts_query = query.clone() }
+        .SetShortcutsCategory { category } => { s.controls.shortcuts_category = category.clone() }
+        .SearchArchived { query } => { s.controls.archived_query = query.clone() }
+        .FilterArchivedProject { folder } => {
+            s.controls.archived_project = if s.controls.archived_project == folder { "" } else { folder.clone() }
+        }
+        .SetProviderGroup { group } => { s.controls.provider_group = group.clone() }
+        .ToggleProviderOnlyConfigured => { s.controls.provider_only_configured = !s.controls.provider_only_configured }
+        .SearchProviders { query } => { s.controls.provider_query = query.clone() }
+        .ExpandProvider { provider } => {
+            if s.controls.expanded_provider == provider {
+                s.controls.expanded_provider = ""
+            } else {
+                s.controls.expanded_provider = provider.clone()
+                if vault.valid_provider(provider) {
+                    s.setup.provider = provider.clone()
+                    if s.setup.stage is .Confirm | .Invalid | .Failed { s.setup.stage = .Idle }
+                }
+            }
+        }
+        .ToggleProviderEnabled { provider } => {
+            if !vault.valid_provider(provider) { return }
+            let idx = ensure_provider_config(mut s.model_picker.prefs, provider)
+            s.model_picker.prefs.providers[idx].enabled = !s.model_picker.prefs.providers[idx].enabled
+            save_model_prefs(mut s, "pen")
+        }
+        .EditProviderBaseUrl { provider, url } => {
+            s.controls.provider_url_drafts.insert(provider.clone(), url.clone())
+        }
+        .SaveProviderBaseUrl { provider } => {
+            if !vault.valid_provider(provider) { return }
+            let url = (s.controls.provider_url_drafts.get(provider) ?? "").trim()
+            let idx = ensure_provider_config(mut s.model_picker.prefs, provider)
+            s.model_picker.prefs.providers[idx].base_url = url.clone()
+            save_model_prefs(mut s, "purl")
+        }
+        .TestProvider { provider } => {
+            if !vault.valid_provider(provider) { return }
+            let draft_url = (s.controls.provider_url_drafts.get(provider) ?? "").trim()
+            let base_url = if !draft_url.is_empty() { draft_url }
+                else if provider_config_for(s.model_picker.prefs, provider) is .Some(cfg) { cfg.base_url }
+                else { "" }
+            let proto = if provider_config_for(s.model_picker.prefs, provider) is .Some(cfg) && !cfg.protocol.is_empty() { cfg.protocol }
+                else if providers.provider_preset(provider) is .Some(p) { p.protocol }
+                else { "openai_compat" }
+            s.controls.probing_provider = provider.clone()
+            s.controls.discover_target = ""
+            let body = "{\"base_url\":${std.json.encode(base_url)},\"protocol\":${std.json.encode(proto)}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "test_provider", model: provider.clone(), text: move body })
+        }
+        .DiscoverModels { provider } => {
+            if !vault.valid_provider(provider) { return }
+            let draft_url = (s.controls.provider_url_drafts.get(provider) ?? "").trim()
+            let base_url = if !draft_url.is_empty() { draft_url }
+                else if provider_config_for(s.model_picker.prefs, provider) is .Some(cfg) { cfg.base_url }
+                else { "" }
+            let proto = if provider_config_for(s.model_picker.prefs, provider) is .Some(cfg) && !cfg.protocol.is_empty() { cfg.protocol }
+                else if providers.provider_preset(provider) is .Some(p) { p.protocol }
+                else { "openai_compat" }
+            s.controls.probing_provider = provider.clone()
+            s.controls.discover_target = provider.clone()
+            let body = "{\"base_url\":${std.json.encode(base_url)},\"protocol\":${std.json.encode(proto)}}"
+            enqueue_control_rpc(mut s, agent.Request { op: "test_provider", model: provider.clone(), text: move body })
+        }
+        .ToggleAddCustomProvider => {
+            s.controls.adding_custom_provider = !s.controls.adding_custom_provider
+        }
+        .EditCustomProviderField { field, value } => {
+            match field {
+                "id" => s.controls.custom_prov_id = value.clone()
+                "name" => s.controls.custom_prov_name = value.clone()
+                "url" => s.controls.custom_prov_url = value.clone()
+                "protocol" => s.controls.custom_prov_proto = value.clone()
+                _ => {}
+            }
+        }
+        .SaveCustomProvider => {
+            let pid = std.text.lower(s.controls.custom_prov_id.trim())
+            let pname = s.controls.custom_prov_name.trim()
+            let purl = s.controls.custom_prov_url.trim()
+            if !vault.valid_provider(pid) || purl.is_empty() {
+                s.controls.status_line = "请填写合法的小写供应商标识（如 custom-gw）及 Base URL。"
+                return
+            }
+            let idx = ensure_provider_config(mut s.model_picker.prefs, pid)
+            s.model_picker.prefs.providers[idx].name = if pname.is_empty() { pid.clone() } else { pname }
+            s.model_picker.prefs.providers[idx].base_url = purl
+            s.model_picker.prefs.providers[idx].protocol = if s.controls.custom_prov_proto.is_empty() { "openai_compat" } else { s.controls.custom_prov_proto.clone() }
+            s.model_picker.prefs.providers[idx].enabled = true
+            s.controls.adding_custom_provider = false
+            s.controls.expanded_provider = pid.clone()
+            s.controls.custom_prov_id = ""
+            s.controls.custom_prov_name = ""
+            s.controls.custom_prov_url = ""
+            save_model_prefs(mut s, "cprov")
+        }
+        .DeleteCustomProvider { provider } => {
+            if providers.provider_preset(provider).is_some() { return }
+            s.model_picker.prefs.providers.retain(|c: providers.ProviderConfig| -> bool { c.id != provider })
+            if s.controls.expanded_provider == provider { s.controls.expanded_provider = "deepseek" }
+            save_model_prefs(mut s, "dprov")
+        }
+        .ToggleModelVisibility { provider, model_id } => {
+            if !vault.valid_provider(provider) || model_id.is_empty() { return }
+            let idx = ensure_provider_config(mut s.model_picker.prefs, provider)
+            let was_disabled = for d in s.model_picker.prefs.providers[idx].disabled_models {
+                if d == model_id { break true }
+            } else { false }
+            if was_disabled {
+                s.model_picker.prefs.providers[idx].disabled_models.retain(|d: str| -> bool { d != model_id })
+            } else {
+                s.model_picker.prefs.providers[idx].disabled_models.push(model_id.clone())
+            }
+            save_model_prefs(mut s, "mvis")
+        }
+        .SetGlobalDefaultModel { provider, model_id } => {
+            if provider.is_empty() || model_id.is_empty() { return }
+            s.model_picker.prefs.global_default = "$provider:$model_id"
+            save_model_prefs(mut s, "gdef")
+        }
+        .BeginModelOverride { provider, model_id } => {
+            let key = "$provider:$model_id"
+            if s.controls.editing_override_key == key {
+                s.controls.editing_override_key = ""
+                return
+            }
+            s.controls.editing_override_key = key
+            let ctx = 128_000u64
+            let out_t = 8_192u64
+            for m in s.model_picker.catalog {
+                if m.provider == provider && m.id == model_id {
+                    ctx = m.context_window
+                    out_t = m.max_output
+                    break
+                }
+            }
+            s.controls.override_ctx_draft = "$ctx"
+            s.controls.override_out_draft = "$out_t"
+        }
+        .EditModelOverrideField { field, value } => {
+            if field == "ctx" { s.controls.override_ctx_draft = value.clone() }
+            else if field == "out" { s.controls.override_out_draft = value.clone() }
+        }
+        .SaveModelOverride { provider, model_id } => {
+            let ctx = std.num.parse_u64(s.controls.override_ctx_draft.trim()) ?? 0
+            let out_t = std.num.parse_u64(s.controls.override_out_draft.trim()) ?? 0
+            let ov = providers.ModelOverride { model_id: model_id.clone(), context_window: ctx, max_output: out_t }
+            if !providers.validate_override(ov) {
+                s.controls.status_line = "上下文上限必须 >= 最大输出，且均大于 0。"
+                return
+            }
+            let idx = ensure_provider_config(mut s.model_picker.prefs, provider)
+            s.model_picker.prefs.providers[idx].overrides.retain(|o: providers.ModelOverride| -> bool { o.model_id != model_id })
+            s.model_picker.prefs.providers[idx].overrides.push(move ov)
+            s.controls.editing_override_key = ""
+            save_model_prefs(mut s, "mov")
+        }
+        .ResetModelOverride { provider, model_id } => {
+            if provider_config_for(s.model_picker.prefs, provider).is_some() {
+                let idx = ensure_provider_config(mut s.model_picker.prefs, provider)
+                s.model_picker.prefs.providers[idx].overrides.retain(|o: providers.ModelOverride| -> bool { o.model_id != model_id })
+                s.controls.editing_override_key = ""
+                save_model_prefs(mut s, "rmov")
+            }
+        }
+        .ToggleAddCustomModel { provider } => {
+            if s.controls.adding_model_for == provider {
+                s.controls.adding_model_for = ""
+            } else {
+                s.controls.adding_model_for = provider.clone()
+                s.controls.custom_model_id = ""
+                s.controls.custom_model_name = ""
+                s.controls.custom_model_ctx = "128000"
+                s.controls.custom_model_out = "8192"
+            }
+        }
+        .EditCustomModelField { field, value } => {
+            match field {
+                "id" => s.controls.custom_model_id = value.clone()
+                "name" => s.controls.custom_model_name = value.clone()
+                "ctx" => s.controls.custom_model_ctx = value.clone()
+                "out" => s.controls.custom_model_out = value.clone()
+                _ => {}
+            }
+        }
+        .SaveCustomModel { provider } => {
+            let mid = s.controls.custom_model_id.trim()
+            if mid.is_empty() || !vault.valid_provider(provider) { return }
+            let mname = s.controls.custom_model_name.trim()
+            let ctx = std.num.parse_u64(s.controls.custom_model_ctx.trim()) ?? 128_000
+            let out_t = std.num.parse_u64(s.controls.custom_model_out.trim()) ?? 8_192
+            let safe_ctx = if ctx > 0 { ctx } else { 128_000 }
+            let safe_out = if out_t > 0 && out_t <= safe_ctx { out_t } else { std.num.min(8_192u64, safe_ctx) }
+            let idx = ensure_provider_config(mut s.model_picker.prefs, provider)
+            let proto = if !s.model_picker.prefs.providers[idx].protocol.is_empty() {
+                s.model_picker.prefs.providers[idx].protocol.clone()
+            } else if providers.provider_preset(provider) is .Some(p) { p.protocol } else { "openai_compat" }
+            s.model_picker.prefs.providers[idx].custom_models.retain(|m: providers.ModelSpec| -> bool { m.id != mid })
+            s.model_picker.prefs.providers[idx].custom_models.push(providers.ModelSpec {
+                id: mid.clone(), name: if mname.is_empty() { mid } else { mname }
+                provider: provider.clone(), protocol: proto, context_window: safe_ctx, max_output: safe_out
+                source_quality: "custom"
+            })
+            s.controls.adding_model_for = ""
+            save_model_prefs(mut s, "cmod")
+        }
+        .DeleteCustomModel { provider, model_id } => {
+            if provider_config_for(s.model_picker.prefs, provider).is_some() {
+                let idx = ensure_provider_config(mut s.model_picker.prefs, provider)
+                s.model_picker.prefs.providers[idx].custom_models.retain(|m: providers.ModelSpec| -> bool { m.id != model_id })
+                save_model_prefs(mut s, "dmod")
+            }
+        }
+        .ToggleCrossProviderGrant { provider } => {
+            let exists = for g in s.model_picker.prefs.cross_provider_grants {
+                if g == provider { break true }
+            } else { false }
+            if exists {
+                s.model_picker.prefs.cross_provider_grants.retain(|g: str| -> bool { g != provider })
+            } else {
+                s.model_picker.prefs.cross_provider_grants.push(provider.clone())
+            }
+            save_model_prefs(mut s, "xprov")
+        }
+        .ClearCrossProviderGrants => {
+            s.model_picker.prefs.cross_provider_grants.clear()
+            save_model_prefs(mut s, "xclr")
+        }
+        .RefreshProvidersStatus => {
+            s.controls.providers_status_loaded = false
+            enqueue_control_rpc(mut s, agent.Request { op: "providers_status" })
+        }
+        .RefreshBalances => {
+            enqueue_balance_fetches(mut s)
+        }
+        .RefreshExtensions => {
+            enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
+        }
+        .SearchExtensions { query } => {
+            s.ext_manager.query = query.clone()
+        }
+        .RefreshRightGit => {
+            if !s.book.session.is_empty() {
+                s.controls.right_git_pending = true
+            }
+        }
+        .OpenFileDiff { path, staged } => {
+            if !s.book.session.is_empty() && !path.is_empty() {
+                open_inspector(mut s, "git_status")
+                s.inspector.preview = Preview { op: "git_diff", path: path.clone(), staged, deleted: false }
+                load_preview(mut s)
+            }
         }
         .PickImage => {
             if begin_file_pick(mut s.file_picker, "single_file") {
@@ -517,6 +1214,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .TogglePrediction => {
             s.input_prediction.enabled = !s.input_prediction.enabled
             if !s.input_prediction.enabled { s.input_prediction.suggestion = "" }
+            save_ui_prefs(mut s)
         }
         .ToggleVoice => {
             if composing(s.note) { return }
@@ -653,6 +1351,10 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 recompute_context_window(mut s)
                 if !s.book.session.is_empty() {
                     enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
+                }
+                let prov = s.model_picker.selected_provider.clone()
+                if providers.balance_endpoint(prov).is_some() && provider_is_configured(s, prov) {
+                    enqueue_control_rpc(mut s, agent.Request { op: "fetch_balance", model: prov })
                 }
             }
         }
@@ -967,9 +1669,14 @@ priv fn control_action(mut s: State, action: ControlAction) {
         }
         .ToggleThemeStudio => s.theme_studio.open = !s.theme_studio.open
         .SelectThemeAxis { palette, shape, font } => {
-            let _ = select_theme_axis(mut s.theme_studio, palette, shape, font)
+            if select_theme_axis(mut s.theme_studio, palette, shape, font) {
+                save_ui_prefs(mut s)
+            }
         }
-        .RestoreNativeTheme => restore_native_theme(mut s.theme_studio)
+        .RestoreNativeTheme => {
+            restore_native_theme(mut s.theme_studio)
+            save_ui_prefs(mut s)
+        }
         .ToggleExtManager => {
             if s.ext_manager.open {
                 let (saved_draft, saved_scroll) = close_extension_manager(mut s.ext_manager)
@@ -977,6 +1684,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 s.conversation.scroll = saved_scroll
             } else {
                 open_extension_manager(mut s.ext_manager, s.note.doc.to_str(), s.conversation.scroll)
+                enqueue_control_rpc(mut s, agent.Request { op: "extensions_list", session: s.book.session.clone() })
             }
         }
         .FilterExtSource { source } => s.ext_manager.source_filter = source.clone()
@@ -1091,7 +1799,9 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, f
             for m in ["readonly", "ask_each", "workspace_auto", "isolated_auto"] {
                 let active = g.mode == m && !g.revoked
                 v.row("mode:$m", ui.Box {
-                    h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                    h: if floating { .Fixed { pt: 32.0 } } else { .Hug }
+                    gap: 8.0, align: .Center
+                    pad: if floating { ui.Insets.xy(10.0, 0.0) } else { ui.Insets.xy(12.0, 10.0) }
                     style: v.style(ui.Style {
                         overlay: floating, radius: row_r, squircle: true, corners: .Squircle
                         bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
@@ -1101,7 +1811,14 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, f
                         border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
                     })
                 }) { mut v =>
-                    line(mut v, "name", policy_mode_label(m), if active { t.accent } else { t.text }, 13.0, active)
+                    if floating {
+                        line(mut v, "name", policy_mode_label(m), if active { t.accent } else { t.text }, 13.0, active)
+                    } else {
+                        v.col("copy", ui.Box { gap: 2.0 }) { mut v =>
+                            line(mut v, "name", policy_mode_label(m), if active { t.accent } else { t.text }, 13.5, true)
+                            line(mut v, "detail", policy_mode_desc(m), t.muted, 12.0, false)
+                        }
+                    }
                     if active { icons.icon(mut v, "check", .Check, 13.0, t.accent) }
                 }
                 v.on_click(control(.SetPolicyMode { mode: m.clone() }))
