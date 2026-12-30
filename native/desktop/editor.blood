@@ -222,7 +222,7 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
     let rows = note_lines(presented, width)
     let current = line_for(rows.view_of(), visible.caret)
     let top = editor_top(current, rows.len())
-    let font = ui.Font { size_pt: 14.0, face: ui.FACE_MONO }
+    let font = editor_font()
     let field = ""
     let visual_caret = 0u64
     for i in top..std.num.min(top + EDITOR_ROWS, rows.len()) {

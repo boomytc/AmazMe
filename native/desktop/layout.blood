@@ -20,8 +20,8 @@ priv const NAV_PAD: f32 = 10.0
 priv const NAV_INDENT: f32 = 16.0
 priv const STATUS_HEIGHT: f32 = 30.0
 priv const COMPOSER_PAD: f32 = 8.0
-priv const EDITOR_INSET: f32 = 5.0
-priv const EDITOR_LINE: f32 = 16.0
+priv const EDITOR_INSET: f32 = 3.0
+priv const EDITOR_LINE: f32 = 20.0
 priv const EDITOR_ROWS: u64 = 4
 priv const TRAFFIC_LIGHT_INSET: f32 = 68.0
 
@@ -96,6 +96,11 @@ priv fn needs_status(s: State, c: agent.Session) -> bool {
         (reading_history(s) && !s.conversation.history.held) || s.offset != 0 ||
         (c.phase == "queued" && !c.detail.is_empty()) || (c.phase == "idle" && !c.goal.is_empty()) ||
         ((!s.conversation.tail || s.more) && (c.queued > 0 || !c.drafts.is_empty()) && agent.active(c))
+}
+
+// Set the native line advance explicitly so the final row fits the same viewport as the caret.
+priv fn editor_font() -> ui.Font {
+    ui.Font { size_pt: 14.0, face: ui.FACE_MONO, line_height: EDITOR_LINE }
 }
 
 priv fn editor_height(lines: u64) -> f32 {

@@ -133,6 +133,10 @@ test "editing fills the window at every breakpoint with separate controls and st
         let bounds = box(scene, field)
         assert aligned(bounds.x, PAGE_PAD) && aligned(bounds.y, BUFFER_TOP)
         assert bounds.h >= 330.0 && aligned(bounds.w, width - 2.0 * PAGE_PAD)
+        let visible = buffer_lines(520.0).to_f32()
+        let room = bounds.h - 2.0 * BUFFER_INSET
+        assert visible * editor_font().line_height <= room
+        assert (visible + 1.0) * editor_font().line_height > room
         let proposal = box(scene, page.child("actions").child("preview"))
         assert proposal.y >= bounds.y + bounds.h && proposal.y + proposal.h < 520.0
         assert scene.rect_of(ui.key("root").child("body").child("composer")).is_none()

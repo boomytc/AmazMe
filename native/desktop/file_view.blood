@@ -21,7 +21,7 @@ priv fn buffer_field(b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let first = buffer_top(b, rows.len(), current, n)
     let last = std.num.min(first + n, rows.len())
     let end = rows.len().saturating_sub(n)
-    let font = ui.Font { size_pt: 14.0, face: ui.FACE_MONO }
+    let font = editor_font()
     let shown = ""
     let visual_at = 0u64
     for i in first..last {
@@ -30,17 +30,17 @@ priv fn buffer_field(b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if i == current { visual_at = shown.len() + code_text(text[row.start..cursor_at.caret].clone()).len() }
         shown.push(code_text(text[row.start..row.end].clone()))
         if !b.field.focused || b.confirm { continue }
-        let y = BUFFER_INSET + (i - first).to_f32() * BUFFER_LINE
+        let y = BUFFER_INSET + (i - first).to_f32() * EDITOR_LINE
         let low = std.num.max(row.start, cursor_at.start())
         let high = std.num.min(row.end, cursor_at.end())
         if high > low {
             let x = BUFFER_INSET + v.measure_text(code_text(text[row.start..low].clone()), font)
             let w = v.measure_text(code_text(text[low..high].clone()), font)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: BUFFER_LINE }, fill: bloodlineui.color(t.accent_soft) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h: EDITOR_LINE }, fill: bloodlineui.color(t.accent_soft) })
         }
         if i == current {
             let x = BUFFER_INSET + v.measure_text(code_text(text[row.start..cursor_at.caret].clone()), font)
-            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 1.5, h: BUFFER_LINE }, fill: bloodlineui.color(t.accent) })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 1.5, h: EDITOR_LINE }, fill: bloodlineui.color(t.accent) })
         }
     }
     let style = v.style(ui.Style { font, color: .Some(bloodlineui.color(t.text)), pad: ui.Insets.xy(BUFFER_INSET, BUFFER_INSET),
@@ -66,7 +66,7 @@ priv fn buffer_field(b: FileBuffer, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             .Move if b.field.drag => .Point { at: buffer_hit(text, rows.view_of(), first, event.x, event.y), extend: true }
             .Cancel | .Up { .. } if b.field.drag => .Release
             .Wheel { dy, .. } => {
-                let steps = std.f32.max(1.0, dy.abs() / BUFFER_LINE).to_u64()
+                let steps = std.f32.max(1.0, dy.abs() / EDITOR_LINE).to_u64()
                 .Wheel { top: if dy < 0.0 { first.saturating_sub(steps) } else { std.num.min(end, first + steps) } }
             }
             .Focus => .Focus

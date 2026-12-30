@@ -3,10 +3,9 @@ namespace desktop
 priv const PAGE_PAD: f32 = 24.0
 priv const BUFFER_INSET: f32 = 14.0
 priv const BUFFER_TOP: f32 = 88.0
-priv const BUFFER_LINE: f32 = 16.0
 
 priv fn file_width(width: f32) -> f32 { std.f32.max(40.0, width - 2.0 * (PAGE_PAD + BUFFER_INSET)) }
-priv fn buffer_lines(height: f32) -> u64 { std.f32.max(3.0, (height - BUFFER_TOP - 80.0 - 2.0 * BUFFER_INSET) / BUFFER_LINE).to_u64() }
+priv fn buffer_lines(height: f32) -> u64 { std.f32.max(3.0, (height - BUFFER_TOP - 80.0 - 2.0 * BUFFER_INSET) / EDITOR_LINE).to_u64() }
 priv fn code_text(text: str) -> str { std.text.replace(text, "\t", "    ") }
 
 // Visual offsets always refer to the original document, including literal
@@ -46,7 +45,7 @@ priv fn file_rows(text: str, width: f32) -> Vec<LineRange> {
 }
 
 priv fn buffer_hit(text: str, rows: [LineRange], top: u64, x: f32, y: f32) -> u64 {
-    let row = rows[std.num.min(rows.len() - 1, top + std.f32.max(0.0, (y - BUFFER_INSET) / BUFFER_LINE).to_u64())]
+    let row = rows[std.num.min(rows.len() - 1, top + std.f32.max(0.0, (y - BUFFER_INSET) / EDITOR_LINE).to_u64())]
     let at = row.start
     let pos = BUFFER_INSET
     while at < row.end {
@@ -96,8 +95,8 @@ priv fn file_cursor(b: FileBuffer, info: ui.WindowInfo, window: ui.Window) -> ui
     let top = buffer_top(b, rows.len(), index, buffer_lines(info.h))
     if index < top || index >= top + buffer_lines(info.h) { return ui.ImeCursor.inactive() }
     let x = PAGE_PAD + BUFFER_INSET + window.measure_text(code_text(doc[rows[index].start..sel.caret].clone()), 14.0, ui.FACE_MONO, "")
-    let y = BUFFER_TOP + BUFFER_INSET + (index - top).to_f32() * BUFFER_LINE
+    let y = BUFFER_TOP + BUFFER_INSET + (index - top).to_f32() * EDITOR_LINE
     let bytes = std.bytes.of_str(doc)
-    ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, BUFFER_LINE),
+    ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, EDITOR_LINE),
         ui.edit_utf16(bytes, 0, doc.len(), sel.start()), ui.edit_utf16(bytes, 0, doc.len(), sel.end()))
 }
