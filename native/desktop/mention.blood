@@ -89,6 +89,65 @@ priv fn mention_path(folder: str, path: str) -> bool {
     true
 }
 
+priv const MAX_SESSION_MENTIONS: u64 = 5
+
+priv fn find_mention_session(s: State, sid: str) -> Option<agent.Session> {
+    if sid.is_empty() || sid == s.book.session { return .None }
+    for c in s.conversation.pinned {
+        if c.id == sid && !c.archived { return .Some(c.clone()) }
+    }
+    for c in s.conversation.sessions {
+        if c.id == sid && !c.archived { return .Some(c.clone()) }
+    }
+    .None
+}
+
+priv fn score_session_mention(c: agent.Session, query: str) -> u64 {
+    let q = std.text.lower(query.trim())
+    if q.is_empty() { return 1 }
+    let title = std.text.lower(chat_title(c))
+    let id = std.text.lower(c.id)
+    let proj = std.text.lower(project(c.folder))
+    if title == q || id == q { return 4 }
+    if title.starts_with(q) || id.starts_with(q) { return 3 }
+    if title.contains(q) || id.contains(q) || proj.contains(q) { return 2 }
+    0
+}
+
+priv fn matching_session_mentions(s: State, query: str) -> Vec<Completion> {
+    let seen = Map.new<str, bool>()
+    let hits = Vec.new<(u64, u64, Completion)>()
+    for list in [s.conversation.pinned.view_of(), s.conversation.sessions.view_of()] {
+        for c in list {
+            if c.id.is_empty() || c.id == s.book.session || c.archived { continue }
+            if seen.lookup(c.id).is_some() { continue }
+            seen.insert(c.id.clone(), true)
+            let rank = score_session_mention(c, query)
+            if rank == 0 { continue }
+            let title = visible_name(chat_title(c))
+            hits.push((rank, c.updated, Completion {
+                name: "session:${c.id}"
+                label: "会话 · $title"
+                kind: "会话"
+                shortcut: short(c.id, 12)
+                rank
+            }))
+        }
+    }
+    hits.sort_by { a, b =>
+        if a.0 > b.0 { .Less }
+        else if a.0 < b.0 { .Greater }
+        else if a.1 > b.1 { .Less }
+        else if a.1 < b.1 { .Greater }
+        else { std.bytes.cmp(a.2.name, b.2.name) }
+    }
+    let out = Vec.new<Completion>()
+    for i in 0..std.num.min(hits.len(), MAX_SESSION_MENTIONS) {
+        out.push(hits[i].2.clone())
+    }
+    move out
+}
+
 priv fn mention_reply(mut s: State, req: agent.Request, revision: u64, reply: agent.Reply, now: u64) {
     if revision != s.revision || !same_composer(s) || !s.slash.mention || !s.slash.loading ||
         s.slash.generation != s.book.generation || !(mention_request(s) is .Some(current) && current == req) { return }
@@ -99,8 +158,9 @@ priv fn mention_reply(mut s: State, req: agent.Request, revision: u64, reply: ag
     if s.slash.failure { s.next_mention = now + 1_000_000_000; return }
     s.slash.partial = reply.more
     let query = std.text.ascii_lower_str(s.slash.query)
+    let files = Vec.new<Completion>()
     for item in reply.entries {
-        if s.slash.rows.len() == 300 { s.slash.partial = true; break }
+        if files.len() == 300 { s.slash.partial = true; break }
         if item.kind != "file" || !mention_path(s.book.folder, item.path) { continue }
         let name = project(item.path)
         let folded = std.text.ascii_lower_str(name)
@@ -109,18 +169,39 @@ priv fn mention_reply(mut s: State, req: agent.Request, revision: u64, reply: ag
             else if folded.starts_with(query) || path.starts_with(query) { 2u64 }
             else if folded.contains(query) { 1u64 } else { 0u64 }
         let parent = item.path[0..item.path.len() - name.len()].clone()
-        s.slash.rows.push(Completion { name: item.path.clone(), label: visible_name(parent), kind: "文件", rank })
+        files.push(Completion { name: item.path.clone(), label: visible_name(parent), kind: "文件", rank })
     }
-    s.slash.rows.sort_by { a, b =>
+    files.sort_by { a, b =>
         if a.rank > b.rank { .Less } else if a.rank < b.rank { .Greater } else { std.bytes.cmp(a.name, b.name) }
+    }
+    s.slash.rows = move files
+    for sr in matching_session_mentions(s, s.slash.query) {
+        s.slash.rows.push(sr.clone())
     }
 }
 
 priv fn pick_mention(mut s: State, path: str, mut cmds: ui.Cmds<Msg>) {
-    if !mention_path(s.book.folder, path) || !mention_bound(s.book) { return }
     let start = s.slash.start
     let end = s.slash.caret
-    let value = reference_path(path)
+    let value = ""
+    if path.starts_with("session:") {
+        let sid = path[8..path.len()]
+        let .Some(target) = find_mention_session(s, sid) else { return }
+        value = "@session:${target.id}"
+        if !s.book.session.is_empty() {
+            let exists = for r in s.rewind.session_refs { if r.target_sid == target.id { break true } } else { false }
+            if !exists {
+                s.rewind.session_refs.push(agent.SessionRef {
+                    sid: s.book.session.clone()
+                    target_sid: target.id.clone()
+                    target_title: chat_title(target)
+                })
+            }
+        }
+    } else {
+        if !mention_path(s.book.folder, path) || !mention_bound(s.book) { return }
+        value = reference_path(path)
+    }
     if end == s.note.doc.len() { value.push(" ") }
     if s.note.doc.len() - (end - start) + value.len() > PROMPT_BYTES {
         s.notice = "草稿过长，无法插入路径。"

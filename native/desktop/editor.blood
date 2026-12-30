@@ -244,9 +244,24 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w: 1.5, h: EDITOR_LINE }, fill: bloodlineui.color(t.accent) })
         }
     }
-    let base = bloodlineui.field_style(mut v, t, false)
-    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font, color: .Some(bloodlineui.color(if presented.is_empty() { t.muted } else { t.text })),
-        border_w: 0.0, pad: ui.Insets { left: bloodlineui.CONTROL_INSET, right: 4.0, top: EDITOR_INSET, bottom: EDITOR_INSET }, ..v.lookup_style(base) })
+    let focus_border = if e.focused { glass_accent_border(t) } else { ui.Color.clear() }
+    let style = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(ui.Color.clear())
+        border: .Some(focus_border)
+        hover_border: .Some(focus_border)
+        pressed_border: .Some(focus_border)
+        border_w: if e.focused { 1.0 } else { 0.0 }
+        radius: 10.0, squircle: true, corners: .Squircle
+        font
+        color: .Some(bloodlineui.color(if presented.is_empty() { t.muted } else { t.text }))
+        caret_ink: .Some(bloodlineui.color(t.accent))
+        shadow_blur: if e.focused { 6.0 } else { 0.0 }
+        shadow_dy: if e.focused { 1.0 } else { 0.0 }
+        shadow_alpha: if e.focused { if t.dark { 0.14 } else { 0.04 } } else { 0.0 }
+        pad: ui.Insets { left: bloodlineui.CONTROL_INSET, right: 4.0, top: EDITOR_INSET, bottom: EDITOR_INSET }
+    })
     let selection_at = cursor(visual_caret)
     v.platform_field_with_hint("note", label, hint, field, selection_at, e.doc.rev(), true,
         ui.FieldSpec { h: .Fixed { pt: editor_height(rows.len()) }, style })

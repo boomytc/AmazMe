@@ -26,6 +26,7 @@ priv struct Completion {
     name: str
     label: str
     kind: str = "命令"
+    shortcut: str = ""
     rank: u64 = 0
 }
 
@@ -98,16 +99,23 @@ priv fn candidates(mut menu: Slash, bound: bool) {
     let list = Vec.new<Completion>()
     if menu.start == 0 {
         list.push(Completion { name: "/skills", label: if bound { "浏览技能与模板" } else { "建立空会话并浏览技能与模板" } })
-        list.push(Completion { name: "/history", label: "搜索会话原文" })
+        list.push(Completion { name: "/history", label: "搜索会话原文", shortcut: "⌘⌥F" })
         list.push(Completion { name: "/plan", label: "编写只读任务计划" })
+        list.push(Completion { name: "/model", label: "切换模型与服务商" })
+        list.push(Completion { name: "/thinking", label: "调整思考强度" })
+        list.push(Completion { name: "/settings", label: "打开偏好设置", shortcut: "⌘," })
+        list.push(Completion { name: "/new", label: "新建空白对话", shortcut: "⌘N" })
+        list.push(Completion { name: "/clear", label: "清空当前草稿" })
         if bound {
             list.push(Completion { name: "/goal", label: "填写目标与验收条件" })
             list.push(Completion { name: "/files", label: "浏览项目文件" })
             list.push(Completion { name: "/changes", label: "查看文件更改" })
             list.push(Completion { name: "/delegate", label: "填写只读子任务" })
-            list.push(Completion { name: "/timeline", label: "查看运行时间线" })
-            list.push(Completion { name: "/branches", label: "查看分支" })
+            list.push(Completion { name: "/timeline", label: "查看运行时间线", shortcut: "⌘⇧T" })
+            list.push(Completion { name: "/branches", label: "查看分支", shortcut: "⌘B" })
             list.push(Completion { name: "/compact", label: "填写上下文摘要" })
+            list.push(Completion { name: "/rewind", label: "打开检查点回溯", shortcut: "Esc×2" })
+            list.push(Completion { name: "/archive", label: "归档当前会话" })
         }
     }
     let first_skill = true

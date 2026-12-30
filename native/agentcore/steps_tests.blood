@@ -52,3 +52,20 @@ test "read-only participants and reviewers reject forged progress calls without 
         assert out.len() == 2 && out[1].call_id == "skip" && out[1].text.contains("Refused")
     }
 }
+
+test "set_model accepts xhigh thinking effort and rejects unknown levels" {
+    let s = State { view: agent.Session { id: "s1", seq: 1, branch: "main", phase: "idle" } }
+    let out = Vec.new<agent.Message>()
+    let ok = decide(mut s, agent.Request {
+        op: "set_model", id: "m1", session: "s1", branch: "main"
+        model: "openai:gpt-5.4", expected: "xhigh", text: "fast:on|zdr:on"
+    }, "1:1", 10, mut out)
+    assert ok == "ok" && s.view.provider == "openai" && s.view.model == "gpt-5.4"
+    assert s.view.thinking == "xhigh" && s.view.fast_mode && s.view.zdr
+
+    let bad = decide(mut s, agent.Request {
+        op: "set_model", id: "m2", session: "s1", branch: "main"
+        model: "openai:gpt-5.4", expected: "ultra"
+    }, "1:1", 11, mut out)
+    assert bad == "invalid" && s.view.thinking == "xhigh"
+}

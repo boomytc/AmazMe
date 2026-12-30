@@ -104,3 +104,141 @@ test "input prediction respects IME, menu, non-empty composer and dismiss state"
     let fenced = "结论如下：\n```amazme-view\n{\"kind\":\"kanban\",\"title\":\"任务板\",\"items\":[{\"label\":\"API\",\"status\":\"done\"}]}\n```\n完成。"
     assert extract_declarative_spec(fenced) is .Some(sp) && sp.kind == "kanban" && sp.items.len() == 1
 }
+
+test "model picker uses effective catalog, fuzzy search, xhigh effort, reset pill and manage-providers link" {
+    assert thinking_label("off") == "关闭" && thinking_label("minimal") == "极低"
+    assert thinking_label("xhigh") == "超高" && thinking_label("max") == "极限"
+    assert provider_display_name("zai-coding-cn") == "智谱 GLM (CN)"
+    assert provider_group_badge("zai-coding-cn") == "国内"
+    assert provider_group_badge("ollama") == "本机"
+
+    let picker = ModelPickerState {}
+    picker.prefs.providers.push(providers.ProviderConfig {
+        id: "openai", enabled: true, disabled_models: ["gpt-4.1"]
+        custom_models: [providers.ModelSpec {
+            id: "gpt-custom-lab", name: "GPT Custom Lab", provider: "openai", protocol: "openai_responses"
+            context_window: 512_000, supports_reasoning: true, thinking_levels: ["off", "high", "xhigh"]
+        }]
+    })
+    picker.prefs.providers.push(providers.ProviderConfig { id: "groq", enabled: false })
+    let eff = effective_picker_catalog(picker)
+    let has_custom = for m in eff { if m.id == "gpt-custom-lab" { break true } } else { false }
+    let has_disabled = for m in eff { if m.id == "gpt-4.1" || m.provider == "groq" { break true } } else { false }
+    assert has_custom && !has_disabled
+
+    // Pi Roam fuzzy sub-sequence & provider/query searches across 19 providers.
+    for q in ["snnt", "gpt54", "anthropic/opus", "glm", "kimi", "ollama"] {
+        picker.query = q.clone()
+        assert !filtered_models(picker).is_empty()
+    }
+    picker.query = "gpt54"
+    assert filtered_models(picker)[0].id.starts_with("gpt-5.4")
+    picker.query = ""
+
+    // Layer 1 xhigh step + 恢复自动 reset pill + Layer 2 管理供应商… footer action.
+    let s = seeded_chat(agent.Session { id: "m8-xhigh", folder: "/demo", title: "模型扩展测试", phase: "done", seq: 2 })
+    s.model_picker = picker
+    assert pick_model(mut s.model_picker, "openai", "gpt-5.4")
+    set_thinking_level(mut s.model_picker, "xhigh")
+    assert s.model_picker.selected_thinking == "xhigh" && model_pill_label(s.model_picker).contains("超高")
+    s.model_picker.open = true
+    s.model_picker.layer = "effort"
+
+    let scene = ui.Scene.open<Msg>(4096, 1120.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let mp = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("model-picker")
+    assert scene.rect_of(mp.child("thinking-section").child("thinking-bar").child("lvl:xhigh")).is_some()
+    let reset_pill = mp.child("thinking-section").child("thinking-head").child("reset-thinking")
+    assert scene.rect_of(reset_pill).is_some()
+    click(mut scene, mut s, reset_pill)
+    assert s.model_picker.selected_thinking == "off"
+
+    act(mut s, control(.OpenModelCatalog))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let manage = mp.child("foot").child("manage-providers")
+    assert scene.rect_of(manage).is_some()
+    click(mut scene, mut s, manage)
+    assert in_settings(s) && s.controls.settings_tab == "models"
+}
+
+test "context monitor renders fixed USD cost, currency balances with usage bar and graceful empty state" {
+    assert format_usd_cost(0, false) == "—"
+    assert format_usd_cost(0, true) == "$0.00"
+    assert format_usd_cost(1200, true) == "<$0.01"
+    assert format_usd_cost(2_500_000, true) == "$2.50"
+    assert format_currency_micros("USD", 12_345_000) == "$12.35"
+    assert format_currency_micros("CNY", 8_500_000) == "¥8.50"
+
+    let s = seeded_chat(agent.Session { id: "cm-bal", folder: "/demo", title: "余额测试", phase: "done", seq: 2 })
+    s.context_monitor.open = true
+    s.context_monitor.quota.visible = true
+    let scene = ui.Scene.open<Msg>(4096, 1200.0, 820.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let cm = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("context-monitor")
+    assert scene.rect_of(cm.child("quota-empty")).is_some()
+
+    s.context_monitor.quota.entries.push(providers.BalanceEntry {
+        provider: "openrouter"
+        snapshot: providers.BalanceSnapshot {
+            provider: "openrouter", ok: true, currency: "USD"
+            available_micros: 15_000_000, used_micros: 5_000_000, source_quality: "official"
+        }
+    })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let qrow = cm.child("quota-section").child("quota:openrouter")
+    assert scene.rect_of(qrow.child("head").child("source")).is_some()
+    assert scene.rect_of(qrow.child("usage-bar").child("used")).is_some()
+    assert scene.rect_of(qrow.child("usage-bar").child("avail")).is_some()
+}
+
+test "empty bound session renders greeting with interactive model pill and welcome shows recent workspaces" {
+    // 1. Welcome state (!selected) renders Recent Workspaces quick-pick card and switches on click.
+    let w = chat_demo()
+    w.book.folder = ""
+    w.conversation.sessions = [
+        agent.Session { id: "r1", folder: "/work/alpha", title: "Alpha 任务", phase: "done", seq: 2 }
+        agent.Session { id: "r2", folder: "/work/beta", title: "Beta 排查", phase: "done", seq: 1 }
+    ]
+    let scene = ui.Scene.open<Msg>(4096, 1080.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(w, mut sh, ui.OutlineText {})
+    let recent = ui.key("root").child("body").child("welcome").child("recent-workspaces")
+    assert scene.rect_of(recent.child("recent:0")).is_some()
+    assert scene.rect_of(recent.child("recent:1")).is_some()
+    click(mut scene, mut w, recent.child("recent:1"))
+    assert w.book.folder == "/work/beta" && w.book.session == "r2"
+
+    // 2. Bound brand-new empty idle session renders greeting (no blank void), interactive workspace pill opens Model Picker, and first message hides greeting!
+    let empty_sess = agent.Session { id: "empty-1", folder: "/demo/app", title: "新会话", phase: "idle", seq: 1 }
+    let s = seeded_chat(empty_sess.clone())
+    assert is_empty_session(s, empty_sess)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let welcome = ui.key("root").child("body").child("welcome")
+    assert scene.rect_of(welcome).is_some()
+    assert scene.rect_of(welcome.child("actions").child("row-1").child("draft")).is_some()
+    click(mut scene, mut s, welcome.child("intro").child("workspace-pill"))
+    assert s.model_picker.open
+    act(mut s, control(.ClosePopovers))
+
+    // First message transitions cleanly from greeting to dialogue.
+    install_chat(mut s, agent.Reply {
+        status: "ok"
+        view: .Some(agent.Session { phase: "done", turn: 1, seq: 2, ..empty_sess.clone() })
+        messages: [agent.Message { seq: 1, role: "user", text: "你好" }]
+    })
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(ui.key("root").child("body").child("welcome")).is_none()
+    assert scene.rect_of(ui.key("root").child("body").child("dialogue")).is_some()
+}

@@ -544,7 +544,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             }
             if !req.expected.is_empty() {
                 match req.expected {
-                    "off" | "minimal" | "low" | "medium" | "high" | "max" => s.view.thinking = req.expected.clone()
+                    "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => s.view.thinking = req.expected.clone()
                     _ => return "invalid"
                 }
             }

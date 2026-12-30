@@ -12,15 +12,28 @@ priv fn menu_count(s: State, height: f32, width: f32) -> u64 {
 
 priv fn menu_size(s: State, height: f32, width: f32) -> f32 { MENU_CHROME + menu_count(s, height, width).to_f32() * PICK_HEIGHT }
 
+priv fn mention_detail_text(s: State) -> str {
+    let menu = s.slash
+    let count = menu.rows.len()
+    if menu.loading { return "正在查找文件…" }
+    if menu.failure { return if s.online { "请重新选择项目目录" } else { "无法查找项目文件" } }
+    if count == 0 { return "未找到文件或会话，按 Esc 保留原文" }
+    let has_files = false
+    let has_sessions = false
+    for r in menu.rows {
+        if r.kind == "会话" { has_sessions = true } else { has_files = true }
+    }
+    if has_files && has_sessions { return if menu.partial { "部分文件与会话引用" } else { "项目文件 · 会话引用" } }
+    if has_sessions { return "会话引用" }
+    if menu.partial { "部分文件 · 可继续输入" } else { "项目文件" }
+}
+
 priv fn completion_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     v.spacer("help-inset", .Fixed { pt: bloodlineui.SPACE_XS }, .Hug)
     let menu = s.slash
     let count = menu.rows.len()
     let detail = if menu.mention {
-        if menu.loading { "正在查找文件…" }
-        else if menu.failure { if s.online { "请重新选择项目目录" } else { "无法查找项目文件" } }
-        else if count == 0 { "未找到文件，按 Esc 保留原文" }
-        else if menu.partial { "部分文件 · 可继续输入" } else { "项目文件" }
+        mention_detail_text(s)
     } else if menu.loading { "正在读取技能与模板…" } else if menu.failure { "暂时无法读取技能与模板" }
         else if count == 0 { if s.book.session.is_empty() { "输入 /skills 浏览技能与模板" } else { "没有匹配项，按 Esc 保留原文" } }
         else if menu.partial { "仅列出部分技能与模板" } else if menu.start > 0 { "技能会移到开头" }
@@ -35,35 +48,79 @@ priv fn completion_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme)
     if s.slash.index < s.slash.rows.len() {
         let row = s.slash.rows[s.slash.index]
         let open = row.kind == "命令"
+        let is_session = row.kind == "会话"
         icon_button(mut v, "select", if open { .Forward } else { .Check }, if open { "打开" } else { "填入" }, t,
             bloodlineui.Action { kind: .Primary }, Msg.Complete { generation: s.slash.generation, name: row.name.clone() },
-            if s.slash.mention { "仅插入路径 · Tab" } else { "方向键选择，Tab 确认" })
+            if is_session { "插入会话引用 · Tab" } else if s.slash.mention { "仅插入路径 · Tab" } else { "方向键选择，Tab 确认" })
+    }
+}
+
+priv fn kind_badge_ink(kind: str, selected: bool, t: bloodlineui.Theme) -> u32 {
+    if selected { return t.accent }
+    match kind {
+        "技能" => t.accent
+        "模板" => t.success
+        "会话" => t.warning
+        _ => t.muted
     }
 }
 
 priv fn completion_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Completion, selected: bool, generation: u64) {
     let file = row.kind == "文件"
-    let room = content_width(v.width()) - (if file { 72.0 } else { 118.0 })
-    let name_font = ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_MONO }
+    let session = row.kind == "会话"
+    let has_shortcut = !row.shortcut.is_empty() && !file
+    let shortcut_slot = if has_shortcut { 46.0f32 } else { 0.0f32 }
+    let badge_slot = if file { 0.0f32 } else if session { 64.0f32 } else { 44.0f32 }
+    let room = std.f32.max(140.0, content_width(v.width()) - 64.0 - shortcut_slot - badge_slot)
+    let name_font = if session { ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_MEDIUM } }
+        else { ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_MONO } }
     let label_font = ui.Font { size_pt: bloodlineui.META_SIZE, face: ui.FACE_REGULAR }
-    let width = if file && row.label.is_empty() { room } else { std.f32.min(room * 0.55, 300.0) }
-    let name = nav_label(mut v, if file { visible_name(project(row.name)) } else { row.name.clone() }, width, name_font)
-    let label = nav_label(mut v, row.label, room - width, label_font)
+    let display_name = if file { visible_name(project(row.name)) }
+        else if session { row.label.clone() }
+        else { row.name.clone() }
+    let display_desc = if session { "" } else { row.label.clone() }
+    let width = if (file && display_desc.is_empty()) || session { room } else { std.f32.min(room * 0.48, 260.0) }
+    let name = nav_label(mut v, display_name, width, name_font)
+    let label = if display_desc.is_empty() { "" } else { nav_label(mut v, display_desc, std.f32.max(24.0, room - width), label_font) }
     let style = v.style(ui.Style {
         bg: .Some(bloodlineui.color(if selected { t.accent_soft } else { t.panel }))
         hover_bg: .Some(bloodlineui.color(if selected { t.accent_soft } else { t.raised }))
         radius: bloodlineui.CONTROL_RADIUS, clip_children: true
     })
     v.row("option:${row.name}", ui.Box {
-        h: .Fixed { pt: PICK_HEIGHT }, gap: bloodlineui.SPACE_MD, align: .Center
+        h: .Fixed { pt: PICK_HEIGHT }, gap: bloodlineui.SPACE_SM, align: .Center
         pad: ui.Insets.xy(bloodlineui.SPACE_MD, 0.0), style
     }) { mut v =>
-        v.text_box("name", name, .Fixed { pt: width }, .Hug, v.style(ui.Style {
+        if session {
+            icons.icon(mut v, "glyph", .Chat, 13.0, if selected { t.accent } else { t.warning })
+        }
+        v.text_box("name", name, if session { .Fill } else { .Fixed { pt: width } }, .Hug, v.style(ui.Style {
             color: .Some(bloodlineui.color(if selected { t.accent } else { t.text })), font: name_font, text_trim: .Cap
         }))
-        line(mut v, "description", label, t.muted, bloodlineui.META_SIZE, false)
+        if !session {
+            line(mut v, "description", label, t.muted, bloodlineui.META_SIZE, false)
+        }
+        if has_shortcut {
+            v.text_box("shortcut", row.shortcut, .Hug, .Hug, v.style(ui.Style {
+                font: tabular_font(11.0, false)
+                color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+            }))
+        }
         if !file {
-            bloodlineui.text(mut v, "kind", row.kind, t, bloodlineui.Text { size: 12.0, ink: .Some(if selected { t.accent } else { t.muted }) })
+            let ink = kind_badge_ink(row.kind, selected, t)
+            let badge_label = if session { "会话引用" } else { row.kind.clone() }
+            v.row("kind", ui.Box {
+                w: .Hug, h: .Fixed { pt: 19.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0)
+                style: v.style(ui.Style {
+                    radius: 5.0, squircle: true, corners: .Squircle
+                    bg: .Some(ui.Color.from_rgb(ink, if t.dark { 0.16 } else { 0.10 }))
+                })
+            }) { mut v =>
+                v.text_box("t", badge_label, .Hug, .Hug, v.style(ui.Style {
+                    font: ui.Font { size_pt: 10.5, face: ui.FACE_MEDIUM }
+                    color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+                }))
+            }
         }
     }
     v.on_click(Msg.Complete { generation, name: row.name.clone() })
@@ -71,6 +128,8 @@ priv fn completion_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Completio
         let path = visible_name(row.name)
         v.describe_click_label("插入路径 $path")
         hint_for(mut v, path, t, "option:${row.name}")
+    } else if session {
+        v.describe_click_label("引用 ${row.label}")
     } else { v.describe_click_label("${row.kind} ${row.name} ${row.label}") }
 }
 

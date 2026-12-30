@@ -176,3 +176,45 @@ test "slash menu is reachable by keyboard and mouse, and leaves room for the edi
         assert scene.rect_of(body.child("slash")).is_none()
     }
 }
+
+test "quick slash commands wire model, thinking, settings, new, archive, rewind and clear with shortcuts" {
+    let s = slash_state()
+    act(mut s, .Typed { value: "/model" })
+    assert completing(s) && s.slash.rows[0].name == "/model"
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.model_picker.open && s.model_picker.layer == "catalog" && s.note.doc.text().is_empty()
+    act(mut s, control(.ClosePopovers))
+
+    act(mut s, .Typed { value: "/thinking" })
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.model_picker.open && s.model_picker.layer == "effort"
+    act(mut s, control(.ClosePopovers))
+
+    act(mut s, .Typed { value: "/rewind" })
+    assert s.slash.rows[0].shortcut == "Esc×2"
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.rewind.open
+    act(mut s, control(.ClosePopovers))
+
+    act(mut s, .Typed { value: "/archive" })
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.confirm is .Some(t) && t.kind == "archive" && s.conversation.plan.is_none()
+    s.confirm = .None
+
+    act(mut s, .Typed { value: " 待清除草稿" })
+    act(mut s, .Position { at: 0, extend: false })
+    act(mut s, .Typed { value: "/clear" })
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.note.doc.text().is_empty()
+
+    act(mut s, .Typed { value: "/settings" })
+    assert s.slash.rows[0].shortcut == "⌘,"
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert in_settings(s)
+    act(mut s, chat(.Panel { name: "" }))
+
+    act(mut s, .Typed { value: "/new" })
+    assert s.slash.rows[0].shortcut == "⌘N"
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.book.session.is_empty() && s.book.folder == "/demo"
+}

@@ -44,6 +44,50 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
         "/history" => lookup_action(mut s, .Open, mut cmds)
         "/timeline" => chat_action(mut s, .Panel { name: "timeline" })
         "/branches" => chat_action(mut s, .Panel { name: "branches" })
+        "/model" => {
+            control_action(mut s, .ToggleModelPicker)
+            control_action(mut s, .OpenModelCatalog)
+        }
+        "/thinking" => {
+            control_action(mut s, .ToggleModelPicker)
+        }
+        "/settings" => {
+            chat_action(mut s, .Panel { name: "settings" })
+            if in_settings(s) { enter_settings(mut s) }
+        }
+        "/new" => {
+            if !composing(s.note) && !blocked(s) {
+                chat_action(mut s, .SearchDone)
+                s.navigation.attention = false
+                s.conversation.archive = false
+                s.conversation.panel = ""
+                s.session_offset = 0
+                s.due_list = 0
+                let folder = s.book.folder.clone()
+                navigate(mut s, "", folder)
+                if !s.book.folder.is_empty() { cmds.focus(field) }
+            }
+        }
+        "/archive" => {
+            if s.conversation.view is .Some(c) && !c.archived && !c.readonly && !agent.active(c) {
+                s.confirm = .Some(ConfirmTarget {
+                    kind: "archive"
+                    name: chat_title(c)
+                    confirm_label: "归档"
+                    request: .Some(agent.Request { op: "archive", session: c.id.clone(), branch: c.branch.clone() })
+                })
+            }
+        }
+        "/rewind" => {
+            control_action(mut s, .ToggleRewindPanel)
+        }
+        "/clear" => {
+            let focused = s.note.focused
+            s.note = editor("")
+            s.note.focused = focused
+            remember(mut s)
+            cmds.focus(field)
+        }
         "/goal" | "/plan" | "/delegate" | "/compact" => {
             let next = if name == "/delegate" { "child" } else { name[1..name.len()].clone() }
             set_intent(mut s, next, 0)

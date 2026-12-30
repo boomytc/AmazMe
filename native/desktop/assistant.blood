@@ -253,6 +253,24 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
 }
 
+priv fn is_empty_session(s: State, c: agent.Session) -> bool {
+    !s.book.folder.is_empty() &&
+        s.conversation.messages.is_empty() &&
+        s.conversation.feed.rows.is_empty() &&
+        !agent.active(c) &&
+        !c.archived &&
+        !c.readonly &&
+        !needs_status(s, c) &&
+        c.phase == "idle" &&
+        c.turn == 0 &&
+        c.used == 0 &&
+        c.preview.is_empty() &&
+        c.reasoning_preview.is_empty() &&
+        c.steps.is_empty() &&
+        c.pending.is_none() &&
+        c.question.is_none()
+}
+
 priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if inspecting(s) { workspace(s, mut v, t); return }
     if s.conversation.panel == "settings" { settings(s, mut v, t); return }
@@ -273,6 +291,11 @@ priv fn conversation(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
         if s.book.intent == "answer" { question_form(s, mut v, t, c); return }
         if s.book.intent == "plan" { task_editor(s, mut v, t); return }
         if s.book.intent == "integrate" { integration_form(s, mut v, t, c); return }
+        if is_empty_session(s, c) {
+            if completing(s) { v.spacer("above-slash", .Fill, .Fill) }
+            else { greeting(s, mut v, t) }
+            return
+        }
         dialogue(s, mut v, t, c)
     } else { greeting(s, mut v, t) }
 }

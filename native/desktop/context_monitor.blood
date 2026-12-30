@@ -53,6 +53,38 @@ priv fn format_usd_micros(micros: u64) -> str {
     "$prefix${dollars}.$pad"
 }
 
+priv fn format_usd_cost(micros: u64, has_usage: bool) -> str {
+    if micros == 0 {
+        let zero = "$0.00"
+        return if has_usage { zero } else { "—" }
+    }
+    format_usd_micros(micros)
+}
+
+priv fn format_currency_micros(currency: str, micros: u64) -> str {
+    let cents = (micros + 5_000) / 10_000
+    let whole = cents / 100
+    let rem = cents % 100
+    let pad = if rem < 10 { "0$rem" } else { "$rem" }
+    match currency {
+        "USD" => {
+            let p = "$"
+            "$p${whole}.$pad"
+        }
+        "CNY" => "¥${whole}.$pad"
+        "EUR" => "€${whole}.$pad"
+        _ => "$currency ${whole}.$pad"
+    }
+}
+
+priv fn balance_source_badge(quality: str) -> str {
+    match quality {
+        "official" => "官方"
+        "estimated" => "估算"
+        _ => quality.clone()
+    }
+}
+
 priv fn context_tooltip(mon: ContextMonitorState) -> str {
     let pct = mon.metrics.fill_bps / 100
     let left = 100u64.saturating_sub(pct)
@@ -104,7 +136,7 @@ priv fn breakdown_row_3col(mut v: ui.View<Msg>, key: str, dot_ink: u32, label: s
             overlay: true, font: tabular_font(12.0, false), text_align: .Some(.Right)
             color: .Some(bloodlineui.color(if amount == 0 { t.muted } else { t.text })), text_trim: .Cap
         }))
-        v.text_box("cost", format_usd_micros(cost_micros), .Fixed { pt: 68.0 }, .Hug, v.style(ui.Style {
+        v.text_box("cost", format_usd_cost(cost_micros, amount > 0), .Fixed { pt: 68.0 }, .Hug, v.style(ui.Style {
             overlay: true, font: tabular_font(12.0, false), text_align: .Some(.Right)
             color: .Some(bloodlineui.color(if cost_micros == 0 { t.muted } else { t.text })), text_trim: .Cap
         }))
@@ -278,9 +310,10 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                     w: .Fill, gap: 5.0, pad: ui.Insets.all(10.0), style: inner_st
                 }) { mut v =>
                     line(mut v, "lbl", "会话费用", t.muted, 11.5, false)
-                    v.text_box("val", format_usd_micros(m.session_cost_micros), .Fill, .Hug, v.style(ui.Style {
+                    let has_sess_usage = m.session_input > 0 || m.session_output > 0
+                    v.text_box("val", format_usd_cost(m.session_cost_micros, has_sess_usage), .Fill, .Hug, v.style(ui.Style {
                         overlay: true, font: tabular_font(18.0, true)
-                        color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                        color: .Some(bloodlineui.color(if m.session_cost_micros == 0 && !has_sess_usage { t.muted } else { t.text })), text_trim: .Cap
                     }))
                     let has_cost = m.session_cost_micros > 0
                     ratio_stack_bar(mut v, "cost-stack", sw, [
@@ -336,9 +369,9 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                         overlay: true, font: tabular_font(12.0, true), text_align: .Some(.Right)
                         color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
                     }))
-                    v.text_box("cost", format_usd_micros(c_sum), .Fixed { pt: 68.0 }, .Hug, v.style(ui.Style {
+                    v.text_box("cost", format_usd_cost(c_sum, b_total > 0), .Fixed { pt: 68.0 }, .Hug, v.style(ui.Style {
                         overlay: true, font: tabular_font(12.0, true), text_align: .Some(.Right)
-                        color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                        color: .Some(bloodlineui.color(if c_sum == 0 { t.muted } else { t.text })), text_trim: .Cap
                     }))
                 }
             }
@@ -390,19 +423,93 @@ priv fn context_monitor_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
                     color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                 }))
             }
-            for e in mon.quota.entries {
-                if e.snapshot.ok {
-                    v.row("quota:${e.provider}", ui.Box {
-                        h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
-                        style: inner_st
-                    }) { mut v =>
-                        dot(mut v, t.success)
-                        line(mut v, "name", "${provider_display_name(e.provider)} 官方余额", t.text, 12.0, false)
-                        v.text_box("bal", "${e.snapshot.currency} ${e.snapshot.available_micros / 1_000_000}", .Hug, .Hug, v.style(ui.Style {
-                            overlay: true, font: tabular_font(12.0, true)
-                            color: .Some(bloodlineui.color(t.success)), text_trim: .Cap
-                        }))
+            if !mon.quota.entries.is_empty() {
+                v.col("quota-section", ui.Box { gap: 6.0 }) { mut v =>
+                    for e in mon.quota.entries {
+                        let snap = e.snapshot
+                        let status_ink = if e.in_flight { t.accent }
+                            else if snap.ok { t.success }
+                            else { t.warning }
+                        let src_badge = balance_source_badge(snap.source_quality)
+                        let total_micros = snap.available_micros.saturating_add(snap.used_micros)
+                        let qbar_w = std.f32.max(120.0, bar_w - 20.0)
+                        v.col("quota:${e.provider}", ui.Box {
+                            gap: 5.0, pad: ui.Insets.xy(10.0, 8.0), style: inner_st
+                        }) { mut v =>
+                            v.row("head", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                                dot(mut v, status_ink)
+                                line(mut v, "name", "${provider_display_name(e.provider)} 账户余额", t.text, 12.0, true)
+                                if !src_badge.is_empty() {
+                                    v.row("source", ui.Box {
+                                        w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(5.0, 0.0)
+                                        style: v.style(ui.Style {
+                                            overlay: true, radius: 5.0, squircle: true, corners: .Squircle
+                                            bg: .Some(ui.Color.from_rgb(status_ink, if t.dark { 0.16 } else { 0.11 }))
+                                        })
+                                    }) { mut v =>
+                                        v.text_box("t", src_badge, .Hug, .Hug, v.style(ui.Style {
+                                            overlay: true, font: ui.Font { size_pt: 10.5, face: ui.FACE_MEDIUM }
+                                            color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
+                                        }))
+                                    }
+                                }
+                                let bal_text = if e.in_flight { "查询中…" }
+                                    else if snap.ok { format_currency_micros(snap.currency, snap.available_micros) }
+                                    else { "暂不可用" }
+                                v.text_box("bal", bal_text, .Hug, .Hug, v.style(ui.Style {
+                                    overlay: true, font: tabular_font(12.5, true)
+                                    color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
+                                }))
+                            }
+                            if snap.ok && snap.used_micros > 0 && total_micros > 0 {
+                                let used_w = std.f32.max(3.0, qbar_w * (snap.used_micros.to_f32() / total_micros.to_f32()))
+                                let avail_w = std.f32.max(0.0, qbar_w - used_w)
+                                v.row("usage-bar", ui.Box {
+                                    w: .Fixed { pt: qbar_w }, h: .Fixed { pt: 4.0 }, gap: 1.0
+                                    style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.raised)) })
+                                }) { mut v =>
+                                    v.row("used", ui.Box {
+                                        w: .Fixed { pt: used_w }, h: .Fixed { pt: 4.0 }
+                                        style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.accent)) })
+                                    }) { mut _v => {} }
+                                    if avail_w >= 3.0 {
+                                        v.row("avail", ui.Box {
+                                            w: .Fixed { pt: avail_w }, h: .Fixed { pt: 4.0 }
+                                            style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.success)) })
+                                        }) { mut _v => {} }
+                                    }
+                                }
+                                v.row("sub", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                                    v.text_box("used-lbl", "已用 ${format_currency_micros(snap.currency, snap.used_micros)}",
+                                        .Fill, .Hug, v.style(ui.Style {
+                                            overlay: true, font: tabular_font(11.0, false)
+                                            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                                        }))
+                                    v.text_box("avail-lbl", "可用 ${format_currency_micros(snap.currency, snap.available_micros)}",
+                                        .Hug, .Hug, v.style(ui.Style {
+                                            overlay: true, font: tabular_font(11.0, false)
+                                            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                                        }))
+                                }
+                            } else if !snap.ok && !snap.error.is_empty() {
+                                line(mut v, "err", snap.error, t.muted, 11.0, false)
+                            }
+                        }
                     }
+                }
+            } else if providers.balance_endpoint(spec.provider).is_some() {
+                v.row("quota-empty", ui.Box {
+                    h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: inner_st
+                }) { mut v =>
+                    dot(mut v, t.muted)
+                    line(mut v, "hint", "${provider_display_name(spec.provider)} 支持官方余额查询 · 刷新用量获取", t.muted, 11.5, false)
+                }
+            } else if providers.is_local_provider(spec.provider) {
+                v.row("quota-local", ui.Box {
+                    h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0), style: inner_st
+                }) { mut v =>
+                    dot(mut v, t.success)
+                    line(mut v, "hint", "${provider_display_name(spec.provider)} · 本机推理零外部费用", t.muted, 11.5, false)
                 }
             }
         }
