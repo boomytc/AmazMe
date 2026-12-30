@@ -1,9 +1,10 @@
 namespace desktop
 
-priv const REQUEST_ROW: f32 = 21.0
-priv const REQUEST_PAD: f32 = 9.0
+priv const REQUEST_ROW: f32 = 22.0
+priv const REQUEST_PAD: f32 = 10.0
 priv const REQUEST_PREVIEW: u64 = 7
 priv const MESSAGE_ACTIONS: f32 = 68.0
+priv const FOOTER_HEIGHT: f32 = 28.0
 
 priv struct MessageActions {
     text: str
@@ -20,7 +21,7 @@ priv struct Bubble {
 }
 
 priv fn bubble_limit(width: f32) -> f32 {
-    std.f32.min(760.0, std.f32.min(width * 0.80, width - MESSAGE_INSET - 100.0))
+    std.f32.min(680.0, std.f32.min(width * 0.72, width - MESSAGE_INSET - 72.0))
 }
 
 priv fn request_segment(mut feed: Transcript, m: agent.Message, width: f32, expanded: str) {
@@ -37,20 +38,9 @@ priv fn request_segment(mut feed: Transcript, m: agent.Message, width: f32, expa
     let height = 2.0 * REQUEST_PAD + REQUEST_ROW * shown.to_f32()
     segment(mut feed, Segment { kind: "request", height, key, bubble: .Some(move bubble),
         message: .Some(MessageActions { text: m.text.clone(), seq: m.seq }) })
-}
-
-// A table or ordered list can be the whole reply. In that case its
-// Markdown button already copies every byte, including the final newline.
-priv fn copies_message(doc: Document, head: Segment) -> bool {
-    if head.key.is_empty() || head.key != doc.token { return false }
-    if head.kind == "list" || head.kind == "list-quote" {
-        if head.seq >= doc.lists.len() { return false }
-        let group = doc.lists[head.seq]
-        return group.ordered && group.start == 0 && group.end == doc.source.len()
-    }
-    if head.seq >= doc.parts.len() { return false }
-    let part = doc.parts[head.seq]
-    (part.code || part.table.is_some()) && part.body == doc.source
+    gap(mut feed, 3.0)
+    segment(mut feed, Segment { kind: "user-footer", height: FOOTER_HEIGHT,
+        message: .Some(MessageActions { text: m.text.clone(), seq: m.seq }) })
 }
 
 priv fn assistant_segments(mut feed: Transcript, doc: Document, m: agent.Message, width: f32) {
@@ -58,52 +48,95 @@ priv fn assistant_segments(mut feed: Transcript, doc: Document, m: agent.Message
     let at = feed.rows.len()
     append_markdown(mut feed, doc, width, false, true)
     if feed.rows.len() <= at { return }
-    let text = if copies_message(doc, feed.rows[at]) { "" } else { m.text.clone() }
-    feed.rows[at].message = .Some(MessageActions { text, seq: if m.calls.is_empty() { m.seq } else { 0 } })
+    gap(mut feed, 4.0)
+    let meta = if !m.reasoning.is_empty() { "含思考过程" } else { "" }
+    segment(mut feed, Segment { kind: "turn-footer", height: FOOTER_HEIGHT, raw: meta,
+        message: .Some(MessageActions { text: m.text.clone(), seq: if m.calls.is_empty() { m.seq } else { 0 } }) })
 }
 
-priv fn listen_message(mut v: ui.View<Msg>, row: Segment) {
-    if row.message.is_none() && !(row.kind == "code" && !row.key.is_empty()) { return }
-    // Keep wheel and selection available to the parent, without changing
-    // geometry or focus order when a pointer enters or leaves the message.
-    v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move _event => .Pass }
-}
-
-priv fn message_actions(mut v: ui.View<Msg>, row: Segment, t: bloodlineui.Theme, can_fork: bool, hint: HintState,
-    owner: ui.Id) {
-    let .Some(action) = row.message else { return }
-    let focus = hint.keyboard && (hint.owner == v.scope_id().child("copy-message") || hint.owner == v.scope_id().child("fork"))
-    let visible = focus || v.hover_within(owner)
-    let style = bloodlineui.Action { kind: .Ghost, height: 27.0 }
-    let quiet = bloodlineui.Theme { text: t.muted, ..t }
-    if can_fork && action.seq > 0 {
-        icon_button(mut v, "fork", .Fork, "从这里分支", quiet, style,
-            chat(.Intent { name: "fork", at: action.seq }), "", visible)
+priv fn ghost_action_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol, label: str,
+    t: bloodlineui.Theme, move action: Msg, hint: str = "") {
+    let owner = v.scope_id().child(key)
+    let style = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(bloodlineui.color(t.raised))
+        pressed_bg: .Some(bloodlineui.color(t.border))
+        color: .Some(bloodlineui.color(t.muted))
+        hover_color: .Some(bloodlineui.color(t.text))
+        pressed_color: .Some(bloodlineui.color(t.text))
+        radius: 6.0, focus_for: owner
+    })
+    let ink = v.style(ui.Style {
+        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+        color: .Some(bloodlineui.color(t.muted))
+        hover_color: .Some(bloodlineui.color(t.text))
+        inherit_hover: true, text_trim: .Cap
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center,
+        pad: ui.Insets.xy(7.0, 0.0), style }) { mut v =>
+        icons.icon(mut v, "glyph", symbol, 13.0, t.muted)
+        v.text_box("label", label, .Hug, .Hug, ink)
+        v.decorative()
     }
-    if action.text.is_empty() { return }
-    icon_button(mut v, "copy-message", .CopyMessage, "复制消息", quiet, style,
-        Msg.Copy { value: action.text.clone() }, "", visible)
+    v.on_click(move action)
+    v.describe(0, "")
+    v.describe_label(label)
+    hint_target(mut v, owner, label, hint)
+}
+
+priv fn turn_footer_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme,
+    can_fork: bool, right_align: bool) {
+    let .Some(action) = row.message else {
+        v.spacer(key, .Fill, .Fixed { pt: row.height })
+        return
+    }
+    let pad = if right_align { ui.Insets { left: MESSAGE_INSET, right: MESSAGE_INSET } }
+        else { ui.Insets { left: MESSAGE_INSET - 7.0, right: MESSAGE_INSET } }
+    v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 4.0, align: .Center, pad }) { mut v =>
+        if right_align { v.spacer("space", .Fill, .Hug) }
+        if !action.text.is_empty() {
+            ghost_action_button(mut v, "copy-message", .Copy, "复制", t,
+                Msg.Copy { value: action.text.clone() }, "复制消息")
+        }
+        if can_fork && action.seq > 0 {
+            ghost_action_button(mut v, "fork", .Fork, "从此分支", t,
+                chat(.Intent { name: "fork", at: action.seq }), "从这里创建分支")
+            ghost_action_button(mut v, "rewind", .Rewind, "回退到此", t,
+                control(.ToggleRewindPanel), "打开回退时间线")
+        }
+        if !right_align && !row.raw.is_empty() {
+            v.spacer("meta-space", .Fill, .Hug)
+            v.text_box("meta", row.raw, .Hug, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 11.5, face: ui.FACE_REGULAR }
+                color: .Some(bloodlineui.color(t.muted).scale_alpha(0.8)), text_trim: .Cap
+            }))
+            v.decorative()
+        }
+    }
 }
 
 priv fn request_row(mut v: ui.View<Msg>, key: str, row: Segment, bubble: Bubble, t: bloodlineui.Theme,
-    branchable: bool, offset: f32, hint: HintState) {
+    offset: f32) {
     let font = ui.Font { size_pt: 14.0 }
     let limit = bubble_limit(content_width(v.width()))
     let n = bubble.lines.len()
-    let w = if n > REQUEST_PREVIEW { limit } else { 42.0f32 }
+    let w = if n > REQUEST_PREVIEW { limit } else { 48.0f32 }
     if n <= REQUEST_PREVIEW {
-        for text in bubble.lines { w = std.f32.max(w, v.measure_text(text, font).ceil() + 30.0) }
+        for text in bubble.lines { w = std.f32.max(w, v.measure_text(text, font).ceil() + 32.0) }
     }
     let first = std.num.min(n, (std.f32.max(0.0, offset - bubble.y - REQUEST_PAD) / REQUEST_ROW).to_u64())
     let last = std.num.min(n, first + (v.height() / REQUEST_ROW).to_u64() + 3)
-    let parent = v.scope_id().child(key)
+    let fill = if t.dark {
+        bloodlineui.color(t.raised).mix_srgb(bloodlineui.color(t.accent_soft), 0.28)
+    } else {
+        bloodlineui.color(t.accent_soft).mix_srgb(bloodlineui.color(t.raised), 0.48)
+    }
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 6.0, pad: ui.Insets { right: MESSAGE_INSET } }) { mut v =>
         v.spacer("space", .Fill, .Hug)
-        let align = std.f32.min(row.height - 33.0, std.f32.max(0.0, offset - bubble.y) + 6.0)
-        v.col("rail", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { top: align } }) { mut v =>
-            v.row("actions", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-                message_actions(mut v, row, t, branchable, hint, parent)
-                if bubble.count > REQUEST_PREVIEW {
+        if bubble.count > REQUEST_PREVIEW {
+            let align = std.f32.min(row.height - 33.0, std.f32.max(0.0, offset - bubble.y) + 6.0)
+            v.col("rail", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { top: align } }) { mut v =>
+                v.row("actions", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
                     let open = bubble.count == n
                     icon_button(mut v, "fold", if open { .ChevronUp } else { .ChevronDown },
                         if open { "收起消息" } else { "展开全文" }, t, bloodlineui.Action { height: 27.0, kind: .Ghost },
@@ -112,11 +145,11 @@ priv fn request_row(mut v: ui.View<Msg>, key: str, row: Segment, bubble: Bubble,
             }
         }
         let style = v.style(ui.Style {
-            radius: 16.0
-            bg: .Some(bloodlineui.color(if t.dark { t.page } else { t.raised }))
-            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+            radius: 18.0, squircle: true
+            bg: .Some(fill)
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border).scale_alpha(0.75))
         })
-        v.col("bubble", ui.Box { h: .Fill, w: .Fixed { pt: std.f32.min(limit, w) }, pad: ui.Insets.xy(14.0, REQUEST_PAD), style }) { mut v =>
+        v.col("bubble", ui.Box { h: .Fill, w: .Fixed { pt: std.f32.min(limit, w) }, pad: ui.Insets.xy(15.0, REQUEST_PAD), style }) { mut v =>
             if first != 0 { v.spacer("above", .Fill, .Fixed { pt: first.to_f32() * REQUEST_ROW }) }
             let ink = v.style(ui.Style { font, text_trim: .Cap, color: .Some(bloodlineui.color(t.text)) })
             for i in first..last {
@@ -124,5 +157,4 @@ priv fn request_row(mut v: ui.View<Msg>, key: str, row: Segment, bubble: Bubble,
             }
         }
     }
-    listen_message(mut v, row)
 }

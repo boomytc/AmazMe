@@ -1,17 +1,35 @@
 namespace desktop
 
 priv fn phase_label(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
-    let title = if s.conversation.stale { "同步中" } else { chat_phase(c) }
+    let thinking = !s.conversation.stale && agent.active(c) && !needs_attention(c) &&
+        !c.reasoning_preview.is_empty() && c.preview.is_empty()
+    let title = if s.conversation.stale { "同步中" } else if thinking { "正在思考" } else { chat_phase(c) }
     let verified = c.verified && !c.archived && c.phase == "done" && !s.conversation.stale
+    let running_live = !s.conversation.stale && agent.active(c) && !needs_attention(c)
     let ink = if s.conversation.stale { t.muted } else { chat_ink(c, t) }
     let style = if verified {
-        v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.raised)), radius: 6.0, focus_for: v.scope_id().child("activity") })
+        v.style(ui.Style {
+            bg: .Some(bloodlineui.color(t.success).scale_alpha(if t.dark { 0.14 } else { 0.10 }))
+            hover_bg: .Some(bloodlineui.color(t.success).scale_alpha(if t.dark { 0.22 } else { 0.16 }))
+            border_w: 1.0, border: .Some(bloodlineui.color(t.success).scale_alpha(0.28))
+            radius: 999.0, focus_for: v.scope_id().child("activity")
+        })
+    } else if running_live {
+        v.style(ui.Style {
+            bg: .Some(bloodlineui.color(t.accent_soft).scale_alpha(if t.dark { 0.55 } else { 0.65 }))
+            radius: 999.0
+        })
     } else { v.style(ui.Style {}) }
-    v.row("activity", ui.Box { w: .Hug, h: .Fixed { pt: STATUS_HEIGHT }, gap: 5.0, align: .Center, style }) { mut v =>
-        if verified { icons.icon(mut v, "check", .CheckCircle, 16.0, ink) }
-        else if agent.active(c) && !needs_attention(c) { icons.icon(mut v, "busy", .Busy, 15.0, ink) }
+    let h = if verified || running_live { 24.0f32 } else { STATUS_HEIGHT }
+    let pad = if verified { ui.Insets.xy(8.0, 0.0) } else if running_live { ui.Insets.xy(7.0, 0.0) } else { ui.Insets {} }
+    v.row("activity", ui.Box { w: .Hug, h: .Fixed { pt: h }, gap: 5.0, align: .Center, pad, style }) { mut v =>
+        if verified { icons.icon(mut v, "check", .CheckCircle, 14.0, ink) }
+        else if running_live { icons.icon(mut v, "busy", .Busy, 13.5, ink) }
         else { dot(mut v, ink) }
-        bloodlineui.text(mut v, "phase", title, t, bloodlineui.Text { size: 13.0, ink: .Some(ink) })
+        v.text_box("phase", title, .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 12.5, face: if verified || running_live { ui.FACE_MEDIUM } else { ui.FACE_REGULAR } }
+            color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+        }))
         v.describe_live_polite()
     }
     if verified {
@@ -66,15 +84,18 @@ priv fn inline_activity(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: 
 priv fn attention_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     let urgent = c.phase == "approval" || c.phase == "unknown" || c.phase == "question"
     let has_goal = !urgent && !c.goal.is_empty() && !c.verified && !(c.phase == "queued" && !c.detail.is_empty())
+    let bg = if urgent {
+        bloodlineui.color(t.warning).scale_alpha(if t.dark { 0.10 } else { 0.06 })
+    } else { bloodlineui.color(t.page) }
     v.row("status", ui.Box {
         h: .Fixed { pt: STATUS_HEIGHT }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
         style: v.style(ui.Style {
-            radius: 8.0, bg: .Some(bloodlineui.color(t.page))
-            border_w: 1.0, border: .Some(bloodlineui.color(if urgent { t.warning } else { t.border }))
+            radius: 8.0, bg: .Some(bg)
+            border_w: 1.0, border: .Some(bloodlineui.color(if urgent { t.warning } else { t.border }).scale_alpha(if urgent { 0.55 } else { 0.8 }))
         })
     }) { mut v =>
         phase_label(s, mut v, t, c)
-        if has_goal { icons.icon(mut v, "goal-icon", .Target, 14.0, t.accent) }
+        if has_goal { icons.icon(mut v, "goal-icon", .Target, 13.5, t.muted) }
         let status = if (c.phase == "approval" || c.phase == "unknown") && c.pending is .Some(p) {
             let (_, item) = tool_heading(p)
             item

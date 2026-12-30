@@ -2,6 +2,8 @@ namespace desktop
 
 priv const STEP_HEIGHT: f32 = 27.0
 priv const STEP_MARGIN: f32 = 7.0
+priv const PROGRESS_HEADER: f32 = 34.0
+priv const PROGRESS_DIVIDER: f32 = 1.0
 
 priv struct TrackerTimer {
     session: str = ""
@@ -98,8 +100,24 @@ priv fn progress_size(s: State) -> u64 {
     0
 }
 
-priv fn progress_segment(mut feed: Transcript, rows: u64, run: str) {
-    segment(mut feed, Segment { kind: "steps", key: run.clone(), height: 2.0 * STEP_MARGIN + rows.to_f32() * STEP_HEIGHT })
+priv fn progress_counts(s: State, c: agent.Session) -> (u64, u64) {
+    if agent.has_steps(c) {
+        let done = 0u64
+        for step in c.steps { if step.status == "completed" { done += 1 } }
+        return (done, c.steps.len())
+    }
+    if s.conversation.board.graph is .Some(g) && live_graph(c, g) {
+        let done = 0u64
+        for node in g.nodes { if node.phase == "done" { done += 1 } }
+        return (done, g.nodes.len())
+    }
+    (0, 0)
+}
+
+priv fn progress_segment(mut feed: Transcript, rows: u64, run: str, collapsed: bool = false) {
+    let height = if collapsed { 2.0 * STEP_MARGIN + PROGRESS_HEADER }
+        else { 2.0 * STEP_MARGIN + PROGRESS_HEADER + PROGRESS_DIVIDER + rows.to_f32() * STEP_HEIGHT }
+    segment(mut feed, Segment { kind: "steps", key: run.clone(), height })
     gap(mut feed, bloodlineui.SPACE_SM)
 }
 
@@ -163,7 +181,7 @@ priv fn progress_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Progress, r
         else { v.describe(0, description) }
         if !row.elapsed.is_empty() {
             v.text_box("elapsed", row.elapsed, .Hug, .Hug, v.style(ui.Style {
-                font: ui.Font { size_pt: 12.0, face: ui.FACE_MONO }
+                font: ui.Font { size_pt: 12.0, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
                 color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
             v.decorative()
@@ -178,16 +196,69 @@ priv fn progress_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Progress, r
     hint_for(mut v, description, t, key)
 }
 
-priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64) {
+priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, offset: f32 = 0.0) {
     let key = "row:$index"
     let .Some(c) = s.conversation.view else { return }
     if c.run != row.key || progress_size(s) == 0 { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
     let elapsed = tracker_elapsed_label(s, c)
+    let (done, total) = progress_counts(s, c)
+    let collapsed = s.conversation.expanded == "progress:card"
+    let complete = total > 0 && done == total
+    let track_w = 64.0f32
+    let fill_w = if total > 0 { track_w * done.to_f32() / total.to_f32() } else { 0.0f32 }
     v.col(key, ui.Box { h: .Fixed { pt: row.height },
         pad: ui.Insets.xy(10.0, STEP_MARGIN), style: v.style(ui.Style {
             radius: 12.0, bg: .Some(bloodlineui.color(t.page))
             border_w: 1.0, border: .Some(bloodlineui.color(t.border))
         }) }) { mut v =>
+        let head_id = v.scope_id().child("header")
+        let head_style = v.style(ui.Style {
+            radius: 8.0, hover_bg: .Some(bloodlineui.color(t.raised))
+            pressed_bg: .Some(bloodlineui.color(t.border)), focus_for: head_id
+        })
+        v.row("header", ui.Box { h: .Fixed { pt: PROGRESS_HEADER }, align: .Center, gap: 8.0,
+            pad: ui.Insets.xy(7.0, 0.0), style: head_style }) { mut v =>
+            icons.icon(mut v, "icon", if complete { .CheckCircle } else { .ListCheck }, 16.0,
+                if complete { t.success } else { t.accent })
+            v.text_box("title", "任务进度", .Hug, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }
+                color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+            }))
+            v.decorative()
+            v.row("badge", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center,
+                pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style {
+                    radius: 999.0, bg: .Some(bloodlineui.color(t.raised))
+                }) }) { mut v =>
+                v.text_box("count", "$done/$total", .Hug, .Hug, v.style(ui.Style {
+                    font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
+                    color: .Some(bloodlineui.color(if complete { t.success } else { t.muted })), text_trim: .Cap
+                }))
+                v.decorative()
+            }
+            v.row("meter", ui.Box { w: .Fixed { pt: track_w }, h: .Fixed { pt: 5.0 },
+                style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(t.raised)), clip_children: true }) }) { mut v =>
+                if fill_w > 0.0 {
+                    v.row("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill,
+                        style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(if complete { t.success } else { t.accent })) }) }) { mut _v => {} }
+                }
+            }
+            v.spacer("space", .Fill, .Hug)
+            if !elapsed.is_empty() {
+                v.text_box("elapsed", elapsed, .Hug, .Hug, v.style(ui.Style {
+                    font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
+                    color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                }))
+                v.decorative()
+            }
+            icons.icon(mut v, "chevron", if collapsed { .ChevronRight } else { .ChevronDown }, 14.0, t.muted)
+        }
+        v.on_click(chat(.Expand { id: "progress:card", part: "", y: offset }))
+        v.describe(if collapsed { 0u8 } else { ui.EXPANDED }, "$done/$total")
+        v.describe_label("任务进度")
+        hint_for(mut v, if collapsed { "展开任务进度" } else { "收起任务进度" }, t, "header")
+        if collapsed { return }
+        v.row("divider", ui.Box { h: .Fixed { pt: PROGRESS_DIVIDER },
+            style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.border).scale_alpha(0.6)) }) }) { mut _v => {} }
         if agent.has_steps(c) {
             let stamped = false
             for i in 0..c.steps.len() {

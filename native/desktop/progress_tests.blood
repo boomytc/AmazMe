@@ -23,7 +23,9 @@ priv fn progress_index(feed: Transcript) -> u64 {
 
 priv fn displayed_tools(s: State) -> Vec<str> {
     let keys: Vec<str> = []
-    for row in s.conversation.feed.rows { if row.kind == "tool" { keys.push(row.key.clone()) } }
+    for row in s.conversation.feed.rows {
+        if row.kind == "tool" || row.kind == "tool-group" { keys.push(row.key.clone()) }
+    }
     move keys
 }
 
@@ -49,15 +51,18 @@ test "the latest progress replaces recorded calls, pending work never appears as
     msgs.push(agent.Message { role: "tool", run: "r", seq: 5, call_id: "b", text: "file" })
     msgs.push(agent.Message { role: "tool", run: "r", seq: 6, call_id: "c", text: "Plan unchanged." })
     install_chat(mut s, agent.Reply { view: .Some(move next), messages: msgs.clone() })
-    assert displayed_tools(s) == ["call:3:b", "call:3:c", "call:3:d"]
+    // 3 visible calls (b, c, d) collapse into toolgroup:3; expanding exposes all three.
+    assert displayed_tools(s) == ["toolgroup:3"]
+    act(mut s, chat(.Expand { id: "toolgroup:3", part: "", y: 0.0 }))
+    assert displayed_tools(s) == ["toolgroup:3", "toolgroup:3|call:3:b", "toolgroup:3|call:3:c", "toolgroup:3|call:3:d"]
     msgs[4].text = agent.STEPS_RECORDED
     install_chat(mut s, agent.Reply { view: .Some(agent.Session { phase: "done", seq: 8, ..c.clone() }), messages: msgs.clone() })
-    assert displayed_tools(s) == ["call:3:b", "call:3:d"]
+    assert displayed_tools(s) == ["toolgroup:3", "toolgroup:3|call:3:b", "toolgroup:3|call:3:d"]
     install_chat(mut s, agent.Reply { view: .Some(agent.Session { run: "other", seq: 9, ..c.clone() }), messages: msgs.clone() })
-    assert progress_size(s) == 0 && displayed_tools(s).len() == 4
+    assert progress_size(s) == 0 && displayed_tools(s).len() == 5
 }
 
-test "the checklist replaces graph boilerplate, uses a narrow fixed row and opens only the live task" {
+test "the checklist replaces graph boilerplate, supports collapsing via header and opens only the live task" {
     let c = agent.Session { id: "s", folder: "/demo", phase: "waiting", seq: 6, run: "run", plan: "run" }
     let s = seeded_chat(c.clone())
     let rows: Vec<agent.Message> = [agent.Message { role: "user", run: "run", seq: 2, text: "只读任务计划\n[a] 检查" },
@@ -75,6 +80,8 @@ test "the checklist replaces graph boilerplate, uses a narrow fixed row and open
     chat_received(mut s, req, rev, response.clone(), 10)
     assert progress_size(s) == 3 && graph_query(s, 11).is_none() && graph_query(s, 600_000_000).is_some()
     assert progress_index(s.conversation.feed) == 0 && s.conversation.feed.rows.len() == 2 && displayed_tools(s).is_empty()
+    let expected_open_h = 2.0 * STEP_MARGIN + PROGRESS_HEADER + PROGRESS_DIVIDER + 3.0 * STEP_HEIGHT
+    let expected_closed_h = 2.0 * STEP_MARGIN + PROGRESS_HEADER
     for width in [600.0f32, 824.0f32, 1180.0f32] {
         let scene = ui.Scene.open<Msg>(2048, width, 520.0)
         defer scene.close()
@@ -85,16 +92,26 @@ test "the checklist replaces graph boilerplate, uses a narrow fixed row and open
         let group = body.child("dialogue").child("row:0")
         let outline = box(scene, group)
         let input = box(scene, body.child("composer"))
-        assert aligned(outline.w, input.w) && aligned(outline.x, input.x) && outline.h == 95.0
+        assert aligned(outline.w, input.w) && aligned(outline.x, input.x) && outline.h == expected_open_h
+        assert scene.rect_of(group.child("header").child("badge")).is_some()
+        assert scene.rect_of(group.child("header").child("meter")).is_some()
         for i in 0..3u64 {
             let id = group.child("step:$i")
             let rect = box(scene, id)
             let icon = box(scene, id.child("mark"))
             let title = box(scene, id.child("title"))
-            assert rect.h == STEP_HEIGHT && rect.y == outline.y + STEP_MARGIN + i.to_f32() * STEP_HEIGHT
+            assert rect.h == STEP_HEIGHT && rect.y == outline.y + STEP_MARGIN + PROGRESS_HEADER + PROGRESS_DIVIDER + i.to_f32() * STEP_HEIGHT
             assert aligned(icon.y + icon.h/2.0, title.y + title.h/2.0)
-            assert aligned(icon.x, outline.x + MESSAGE_INSET)
+            assert aligned(icon.x, outline.x + 17.0)
         }
+        // Collapse and expand the task tracker via its header.
+        click(mut scene, mut s, group.child("header"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.conversation.expanded == "progress:card" && box(scene, group).h == expected_closed_h
+        assert scene.rect_of(group.child("step:0")).is_none()
+        click(mut scene, mut s, group.child("header"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert s.conversation.expanded.is_empty() && box(scene, group).h == expected_open_h
         act(mut s, chat(.OpenTask { key: "c", run: "old" }))
         assert !showing_graph(s)
         click(mut scene, mut s, group.child("step:2"))

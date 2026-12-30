@@ -12,7 +12,15 @@ priv fn bubble_chat(width: f32, message: str) -> State {
     move s
 }
 
-test "messages align with composer insets, actions follow pointer and keyboard without shifting text" {
+priv fn find_row(feed: Transcript, kind: str, origin: u64 = 0) -> u64 {
+    for i in 0..feed.rows.len() {
+        let r = feed.rows[i]
+        if r.kind == kind && (origin == 0 || r.origin == origin) { return i }
+    }
+    feed.rows.len()
+}
+
+test "user pill and unboxed assistant prose align cleanly with turn-end ghost footer actions" {
     for width in [600.0f32, 824.0f32, 1180.0f32] {
         let text = "核对修改\n再运行检查"
         let s = bubble_chat(width, text)
@@ -29,28 +37,39 @@ test "messages align with composer insets, actions follow pointer and keyboard w
         let bounds = box(scene, bubble)
         assert bounds.h == REQUEST_ROW * 2.0 + 2.0 * REQUEST_PAD && bounds.w <= bubble_limit(content_width(width))
         assert aligned(bounds.x + bounds.w, input.x + input.w - MESSAGE_INSET)
-        let actions = request.child("rail").child("actions")
-        let copy = actions.child("copy-message")
-        let fork = actions.child("fork")
-        assert scene.rect_of(copy.child("glyph")).is_none()
-        assert sidebar_button(scene, copy, "复制消息")
-        hover_control(mut scene, mut s, bubble.child("line:0"))
-        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        assert scene.rect_of(copy.child("glyph")).is_some() && box(scene, bubble) == bounds
-        click(mut scene, mut s, copy)
+        let user_footer_idx = find_row(s.conversation.feed, "user-footer", 11)
+        assert user_footer_idx < s.conversation.feed.rows.len()
+        let user_footer = list.child("row:$user_footer_idx")
+        let user_copy = user_footer.child("copy-message")
+        let user_fork = user_footer.child("fork")
+        let user_rewind = user_footer.child("rewind")
+        assert scene.rect_of(user_copy).is_some() && scene.rect_of(user_fork).is_some() && scene.rect_of(user_rewind).is_some()
+        click(mut scene, mut s, user_copy)
         assert s.copy == text && s.note.clip.is_none() && s.conversation.plan.is_none()
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let answer = list.child("row:4")
+        let answer_idx = find_row(s.conversation.feed, "body", 12)
+        let answer = list.child("row:$answer_idx")
         let label = box(scene, answer.child("text"))
         assert aligned(label.x, input.x + MESSAGE_INSET)
-        hover_control(mut scene, mut s, answer.child("text"))
+        let turn_footer_idx = find_row(s.conversation.feed, "turn-footer", 12)
+        assert turn_footer_idx > answer_idx && turn_footer_idx < s.conversation.feed.rows.len()
+        let turn_footer = list.child("row:$turn_footer_idx")
+        let reply_copy = turn_footer.child("copy-message")
+        let reply_fork = turn_footer.child("fork")
+        let reply_rewind = turn_footer.child("rewind")
+        assert scene.rect_of(reply_copy).is_some() && scene.rect_of(reply_fork).is_some() && scene.rect_of(reply_rewind).is_some()
+        hover_control(mut scene, mut s, reply_copy)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let another = answer.child("copy-message")
-        assert scene.rect_of(copy.child("glyph")).is_none() && scene.rect_of(another.child("glyph")).is_some()
         assert box(scene, answer.child("text")) == label
-        scene.input(mut s, .Focus { id: fork })
+        click(mut scene, mut s, reply_copy)
+        assert s.copy == "回复正文"
+        click(mut scene, mut s, reply_rewind)
+        assert s.rewind.open
+        click(mut scene, mut s, reply_rewind)
+        assert !s.rewind.open
+        scene.input(mut s, .Focus { id: user_fork })
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        assert scene.rect_of(fork.child("glyph")).is_some() && s.hint.keyboard && s.hint.text == "从这里分支"
+        assert s.hint.keyboard && s.hint.text.contains("从此分支")
         scene.input(mut s, .Key { key: .Enter })
         assert s.book.fork_at == 11 && s.book.intent == "fork" && s.conversation.plan.is_none()
     }
@@ -68,7 +87,10 @@ test "large messages unfold without allocating one control per line and copy ret
     let item = list.child("row:0")
     let shown = item.child("bubble")
     let actions = item.child("rail").child("actions")
+    let user_footer_idx = find_row(s.conversation.feed, "user-footer", 11)
     assert box(scene, shown).h == REQUEST_PREVIEW.to_f32() * REQUEST_ROW + 2.0 * REQUEST_PAD
+    click(mut scene, mut s, list.child("row:$user_footer_idx").child("copy-message"))
+    assert s.copy == body
     click(mut scene, mut s, actions.child("fold"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert s.conversation.expanded == "request:11" && box(scene, shown).h >= 12000.0
@@ -79,10 +101,60 @@ test "large messages unfold without allocating one control per line and copy ret
     assert scene.rect_of(shown.child("line:0")).is_none() && scene.rect_of(shown.child("line:201")).is_some()
     let fold = box(scene, actions.child("fold"))
     assert fold.y >= rect.y && fold.y + fold.h <= rect.y + rect.h
-    click(mut scene, mut s, actions.child("copy-message"))
-    assert s.copy == body
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, actions.child("fold"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert s.conversation.expanded.is_empty() && s.conversation.feed.total < 260.0
+    assert s.conversation.expanded.is_empty() && s.conversation.feed.total < 320.0
+}
+
+test "live reasoning preview streams above the answer and persisted reasoning toggles cleanly" {
+    let s = chat_demo()
+    s.book.session = "think"
+    s.conversation.viewport = 824.0
+    let live = agent.Session {
+        id: "think", folder: "/demo", title: "思考测试", phase: "generating", run: "r1", seq: 5
+        reasoning_preview: "第一步：检查接口契约\n第二步：确认边界条件"
+        preview: "这是正在流式输出的正文。"
+    }
+    install_chat(mut s, agent.Reply { view: .Some(move live), messages: [
+        agent.Message { seq: 4, role: "user", text: "帮我检查一下" }
+    ] })
+    let live_head = find_row(s.conversation.feed, "thinking-head")
+    let live_body = find_row(s.conversation.feed, "thinking-body")
+    let stream_hint = find_row(s.conversation.feed, "streaming")
+    assert live_head < s.conversation.feed.rows.len()
+    assert s.conversation.feed.rows[live_head].label == "正在思考" && s.conversation.feed.rows[live_head].pages == 1
+    assert live_body > live_head && live_body < stream_hint && stream_hint < s.conversation.feed.rows.len()
+    let scene = ui.Scene.open<Msg>(1536, 824.0, 620.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let list = ui.key("root").child("body").child("dialogue")
+    assert scene.rect_of(list.child("row:$live_head").child("toggle")).is_some()
+    click(mut scene, mut s, list.child("row:$live_head").child("toggle"))
+    assert s.conversation.expanded == "reasoning:live"
+    assert find_row(s.conversation.feed, "thinking-body") == s.conversation.feed.rows.len()
+
+    let done = agent.Session { id: "think", folder: "/demo", title: "思考测试", phase: "done", run: "r1", seq: 6 }
+    install_chat(mut s, agent.Reply { view: .Some(move done), messages: [
+        agent.Message { seq: 4, role: "user", text: "帮我检查一下" },
+        agent.Message { seq: 6, role: "assistant", run: "r1", reasoning: "先核对依赖，再输出结论。", text: "检查已完成。" }
+    ] })
+    let persisted_head = find_row(s.conversation.feed, "thinking-head", 6)
+    assert persisted_head < s.conversation.feed.rows.len()
+    assert s.conversation.feed.rows[persisted_head].key == "reasoning:6"
+    assert s.conversation.feed.rows[persisted_head].label == "思考过程"
+    assert find_row(s.conversation.feed, "thinking-body", 6) == s.conversation.feed.rows.len()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, list.child("row:$persisted_head").child("toggle"))
+    assert s.conversation.expanded == "reasoning:6"
+    let expanded_body = find_row(s.conversation.feed, "thinking-body", 6)
+    assert expanded_body < s.conversation.feed.rows.len()
+    assert s.conversation.feed.rows[expanded_body].label.contains("先核对依赖")
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, list.child("row:$persisted_head").child("toggle"))
+    assert s.conversation.expanded.is_empty()
+    assert find_row(s.conversation.feed, "thinking-body", 6) == s.conversation.feed.rows.len()
 }

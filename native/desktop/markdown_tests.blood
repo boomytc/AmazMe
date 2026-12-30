@@ -50,7 +50,7 @@ test "native table headers and values align in light and dark windows and copy o
         let top = list.child("row:1")
         let toolbar = top.child("rail").child("actions")
         assert scene.rect_of(toolbar.child("copy-message")).is_none()
-        assert scene.rect_of(toolbar.child("fork")).is_some()
+        assert scene.rect_of(toolbar.child("fork")).is_none()
         let header = top.child("fields")
         let row = list.child("row:2")
         let h1 = box(scene, header.child("cell:0"))
@@ -65,7 +65,7 @@ test "native table headers and values align in light and dark windows and copy o
         let action = toolbar.child("copy")
         assert box(scene, action).x > box(scene, toolbar.child("tsv")).x
         assert aligned(box(scene, action).y + 13.5, h1.y + h1.h/2.0)
-        assert !s.conversation.feed.rows[1].cells.is_empty() && s.conversation.feed.rows[1].height == 30.0
+        assert !s.conversation.feed.rows[1].cells.is_empty() && s.conversation.feed.rows[1].height == 32.0
         assert s.conversation.feed.rows[1].label == "2 行 · 3 列"
         assert scene.rect_of(top.child("count")).is_none() && scene.rect_of(action.child("glyph")).is_none()
         assert sidebar_button(scene, action, "复制表格") && sidebar_button(scene, toolbar.child("tsv"), "复制 TSV")
@@ -163,7 +163,7 @@ test "once a streaming row is valid again it reflows without carrying stale span
     let draft = Transcript {}
     append_markdown(mut draft, document(current), 446.0, true)
     assert draft.rows.len() == 2 && draft.rows[0].cells[1].label == "内容"
-    assert draft.rows[1].cells[1].label == "中文|信息" && draft.total == 60.0
+    assert draft.rows[1].cells[1].label == "中文|信息" && draft.total == 62.0
     let clipped = document("名字 | 内容\n:--- | ---:\n临时 | abc\\")
     assert clipped.parts[0].body.ends_with("abc\\")
     let list = "1. 父项\n   1. 子项\n   1. 子项二\n1. 另一个父项\n"
@@ -172,7 +172,7 @@ test "once a streaming row is valid again it reflows without carrying stale span
     assert markdown_selection(profile, profile.token, 0, "list") == .Some(list.clone())
 }
 
-test "fenced code keeps the language in its copy tip and preserves source beyond a wrapped first line" {
+test "fenced code renders a styled header bar with language badge and always-accessible copy button" {
     let word = std.text.repeat("W", 81)
     let snippet = "\t测试 = $word\n\t下一行\n"
     let text = "~~~blood\n$snippet~~~\n\n---\n\n结束"
@@ -180,13 +180,16 @@ test "fenced code keeps the language in its copy tip and preserves source beyond
         let s = reading(text)
         rebuild_feed(mut s, width)
         let f = s.conversation.feed
-        assert f.rows[1].kind == "code" && f.rows[1].raw == "blood" && f.rows[1].height == 28.0
-        assert f.rows[1].label.starts_with("    测试") && f.rows[1].key.len() == 64
+        assert f.rows[1].decor == "code-head" && f.rows[1].label == "blood" && f.rows[1].raw == "blood"
+        assert f.rows[1].height == CODE_HEAD_HEIGHT && f.rows[1].key.len() == 64
+        assert f.rows[2].kind == "code" && f.rows[2].label.starts_with("    测试")
         let changed = reading("~~~blood\n下一个版本\n~~~")
         copy_tool(mut changed, "md:code:0:${f.rows[1].key}")
         assert changed.copy.is_empty()
         let rule = for i in 0..f.rows.len() { if f.rows[i].kind == "rule" { break i } } else { assert false; return }
-        assert f.rows[rule].height == 5.0 && f.rows[rule].label.is_empty()
+        assert f.rows[rule].height == 12.0 && f.rows[rule].label.is_empty()
+        let footer = find_row(f, "turn-footer", 5)
+        assert footer < f.rows.len()
         let scene = ui.Scene.open<Msg>(1024, width, 580.0)
         defer scene.close()
         scene.prefer(.Instant)
@@ -194,30 +197,34 @@ test "fenced code keeps the language in its copy tip and preserves source beyond
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let head = pick_row_id(1)
         let copy = head.child("copy")
-        let code = box(scene, head.child("text"))
-        assert code.x + code.w <= box(scene, copy).x
-        assert box(scene, copy).x + 27.0 <= box(scene, head.child("fork")).x
-        assert scene.rect_of(copy.child("glyph")).is_none() && sidebar_button(scene, copy, "复制代码")
+        let lang = box(scene, head.child("lang"))
+        assert lang.x + lang.w < box(scene, copy).x
+        // Copy button in code header is always visible without requiring hover.
+        assert scene.rect_of(copy.child("glyph")).is_some() && sidebar_button(scene, copy, "复制代码")
         hover_control(mut scene, mut s, copy)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        assert scene.rect_of(copy.child("glyph")).is_some() && box(scene, head.child("text")) == code
         assert s.hint.text.contains("blood") && scene.rect_of(pick_row_id(rule).child("rule")).is_some()
         click(mut scene, mut s, copy)
         assert s.copy == snippet && !blocked(s)
-        click(mut scene, mut s, head.child("copy-message"))
+        click(mut scene, mut s, pick_row_id(footer).child("copy-message"))
         assert s.copy == text && !blocked(s)
     }
+    // Language-less fenced code falls back to "代码" badge.
+    let plain_code = reading("~~~\nlet a = 1\n~~~")
+    assert plain_code.conversation.feed.rows[1].decor == "code-head" && plain_code.conversation.feed.rows[1].label == "代码"
 }
 
-test "a partial first block never displaces the complete original" {
+test "turn-end footer retains the complete original message regardless of first block type" {
     for block in ["1. 列表\n1. 第二项", "项目 | 值\n---|---\n阶段 | 已完成"] {
         let source = "$block\n\n附上备注。"
         let s = reading(source)
         rebuild_feed(mut s, 824.0)
-        let row = s.conversation.feed.rows[1]
-        assert !row.key.is_empty() && row.message is .Some(action) && action.text == source
+        let footer = find_row(s.conversation.feed, "turn-footer", 5)
+        assert footer < s.conversation.feed.rows.len()
+        assert s.conversation.feed.rows[footer].message is .Some(action) && action.text == source
         let prefix = reading("\n$block")
         rebuild_feed(mut prefix, 824.0)
-        assert prefix.conversation.feed.rows[1].message is .Some(m) && m.text == "\n$block"
+        let pfooter = find_row(prefix.conversation.feed, "turn-footer", 5)
+        assert prefix.conversation.feed.rows[pfooter].message is .Some(m) && m.text == "\n$block"
     }
 }

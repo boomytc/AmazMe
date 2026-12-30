@@ -26,7 +26,10 @@ test "reply selection follows native mixed runs and code across paragraphs in ei
         let row = pick_row_id(1).child("text")
         let a = box(scene, row.child("run:1"))
         let chip = box(scene, row.child("run:3").child("code"))
-        let b = box(scene, pick_row_id(5).child("text"))
+        let code_end = for i in 0..s.conversation.feed.rows.len() {
+            if s.conversation.feed.rows[i].label == "第二行" { break i }
+        } else { assert false; return }
+        let b = box(scene, pick_row_id(code_end).child("text"))
         let x = win.measure_text("版", 14.0, ui.FACE_BOLD, "")
         let end = win.measure_text("第二", 13.0, ui.FACE_MONO, "")
         reply_drag(mut scene, mut s, a, x, chip, win.measure_text("abc", 13.0, ui.FACE_MONO, ""))
@@ -42,7 +45,8 @@ test "reply selection follows native mixed runs and code across paragraphs in ei
         pick_cmd_c(mut scene, mut s, win)
         assert s.copy == "本 和 abc.toml。👩‍💻\n\n    第一行\n\n第二"
         let _ = scene.step_host(s, mut win)
-        click(mut scene, mut s, pick_row_id(1).child("copy-message"))
+        let footer = find_row(s.conversation.feed, "turn-footer", 5)
+        click(mut scene, mut s, pick_row_id(footer).child("copy-message"))
         assert s.copy == raw && s.pick.origin == 0 && s.conversation.plan.is_none()
     }
 }

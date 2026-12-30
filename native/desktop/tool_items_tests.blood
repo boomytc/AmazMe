@@ -45,21 +45,69 @@ test "one tool row retains both payloads, result first, and never treats a rejec
 }
 
 test "out-of-order results cannot cross run or message boundaries, even with reused call IDs" {
-    let a = agent.Call { name: "read", id: "x", arguments: "{}" }
-    let b = agent.Call { name: "list", id: "y", arguments: "{}" }
+    let a = agent.Call { name: "read", id: "x", arguments: "{\"path\":\"a.blood\"}" }
+    let b = agent.Call { name: "list", id: "y", arguments: "{\"path\":\".\"}" }
     let r = agent.Message { seq: 2, role: "tool", run: "a", call_id: "y", text: "directory" }
     let x = agent.Message { seq: 3, role: "tool", run: "a", call_id: "x", text: "one" }
     let y = agent.Message { seq: 4, role: "assistant", run: "b", calls: [a.clone()] }
     let z = agent.Message { seq: 5, role: "tool", run: "b", call_id: "x", text: "two" }
     let s = grouped_tools([a.clone(), b], [r, x.clone(), y, z.clone()])
+    // Run "a" has 2 calls -> collapsed into one tool-group row; run "b" has 1 call -> separate single tool row.
+    assert s.conversation.feed.rows[0].kind == "tool-group" && s.conversation.feed.rows[0].key == "toolgroup:1"
+    assert s.conversation.feed.rows[0].label == "已读取 1 个文件 · 检索 1 处"
+    assert s.conversation.feed.rows[2].kind == "tool" && s.conversation.feed.rows[2].peer == "result:5"
+    assert s.conversation.feed.rows[2].key == "call:4:x"
+    // Expanding toolgroup:1 reveals the paired out-of-order receipts strictly scoped to run "a".
+    act(mut s, chat(.Expand { id: "toolgroup:1", part: "", y: 0.0 }))
     let rows = s.conversation.feed.rows
-    assert rows.len() == 5 && rows[0].peer == "result:3" && rows[1].peer == "result:2"
-    assert rows[3].peer == "result:5" && rows[3].key == "call:4:x"
+    assert rows[1].kind == "tool" && rows[1].peer == "result:3"
+    assert rows[2].kind == "tool" && rows[2].peer == "result:2"
+    assert rows[4].kind == "tool" && rows[4].peer == "result:5" && rows[4].key == "call:4:x"
     let other = grouped_tools([a.clone()], [z.clone()])
     assert other.conversation.feed.rows[0].peer.is_empty()
     assert other.conversation.feed.rows[2].key == "result:5"
     let stale = grouped_tools([a.clone()], [agent.Message { seq: 2, role: "user", text: "next" }, x])
     assert stale.conversation.feed.rows[0].peer.is_empty()
+}
+
+test "consecutive multi-step tool calls collapse into a work-summary row and expand cleanly" {
+    let c1 = agent.Call { id: "c1", name: "read", arguments: "{\"path\":\"a.blood\"}" }
+    let c2 = agent.Call { id: "c2", name: "read", arguments: "{\"path\":\"b.blood\"}" }
+    let c3 = agent.Call { id: "c3", name: "bash", arguments: "{\"cmd\":\"git status\"}" }
+    let s = grouped_tools([c1, c2], [
+        agent.Message { seq: 2, role: "tool", run: "a", call_id: "c1", text: "file-a" },
+        agent.Message { seq: 3, role: "tool", run: "a", call_id: "c2", text: "file-b" },
+        agent.Message { seq: 4, role: "assistant", run: "a", calls: [c3] },
+        agent.Message { seq: 5, role: "tool", run: "a", call_id: "c3", text: "clean" }
+    ])
+    assert s.conversation.feed.rows.len() == 2
+    assert s.conversation.feed.rows[0].kind == "tool-group"
+    assert s.conversation.feed.rows[0].label == "已读取 2 个文件 · 执行 1 条命令"
+    let scene = ui.Scene.open<Msg>(1024, 680.0, 560.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    scene.prefer(.Instant)
+    let list = ui.key("root").child("body").child("dialogue")
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    // Expand the group summary row.
+    click(mut scene, mut s, list.child("row:0").child("toggle"))
+    assert s.conversation.expanded == "toolgroup:1" && s.conversation.feed.rows.len() == 5
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    // Click child 3 (bash) -> expands payload while keeping the group open.
+    click(mut scene, mut s, list.child("row:3").child("toggle"))
+    assert s.conversation.expanded == "toolgroup:1|call:4:c3"
+    assert s.conversation.feed.rows[5].label == "clean"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    // Click child 3 again -> closes payload only, group stays expanded.
+    click(mut scene, mut s, list.child("row:3").child("toggle"))
+    assert s.conversation.expanded == "toolgroup:1" && s.conversation.feed.rows.len() == 5
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
+    // Click group header -> collapses whole group.
+    click(mut scene, mut s, list.child("row:0").child("toggle"))
+    assert s.conversation.expanded.is_empty() && s.conversation.feed.rows.len() == 2
 }
 
 test "an arriving receipt preserves the open argument page, with both tabs bounded and copyable" {

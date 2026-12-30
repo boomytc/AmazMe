@@ -1,5 +1,12 @@
 namespace desktop
 
+priv const BODY_ROW: f32 = 24.0
+priv const HEADING_ROW: f32 = 30.0
+priv const CODE_ROW: f32 = 21.0
+priv const CODE_HEAD_HEIGHT: f32 = 32.0
+priv const TURN_GAP: f32 = 16.0
+priv const LIVE_THINKING_LINES: u64 = 10
+
 /// Each row has a known height. Scrolling realizes only the visible window,
 /// while copy actions retain the original, unwrapped message or code.
 priv struct Segment {
@@ -17,12 +24,13 @@ priv struct Segment {
     runs: Vec<InlineSpan> = []
     gutter: f32 = 0.0
     kind: str
+    decor: str = ""
     label: str = ""
     key: str = ""
     raw: str = ""
     seq: u64 = 0
     pages: u64 = 0
-    height: f32 = 22.0
+    height: f32 = BODY_ROW
 }
 
 priv struct Transcript {
@@ -98,16 +106,16 @@ priv fn prose_columns(text: str, start: u64, room: f32, marks: [InlineSpan], bas
     std.num.max(1u64, if styled { columns } else { std.num.min(plain_limit, columns) })
 }
 
-priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, actions: bool = false,
-    marks: [InlineSpan] = [], selectable: bool = false, copy_code: bool = false) {
+priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, _actions: bool = false,
+    marks: [InlineSpan] = [], selectable: bool = false, _copy_code: bool = false) {
     let next_mark = 0u64
     feed.blocks += 1
     if value.is_empty() { return }
     let code = kind == "code"
     let title = kind == "heading"
-    let height = if code { 20.0f32 } else if title { 28.0f32 } else { 23.0f32 }
-    let room = width - 2.0 * MESSAGE_INSET - 2.0
-    let first = actions
+    let quote = kind == "quote"
+    let height = if code { CODE_ROW } else if title { HEADING_ROW } else { BODY_ROW }
+    let room = width - 2.0 * MESSAGE_INSET - 2.0 - (if quote { 14.0f32 } else { 0.0f32 })
     let start = 0u64
     while start < value.len() {
         let end = line_end(value, start)
@@ -117,58 +125,126 @@ priv fn plain_rows(mut feed: Transcript, value: str, width: f32, kind: str, acti
             // Preserve source indentation exactly. Prose uses the same
             // punctuation-aware line breaks as tables and list items.
             let origin = start + at
-            let code_head = copy_code && origin == 0
-            let available = (if first { room - MESSAGE_ACTIONS } else { room }) - (if code_head { 34.0f32 } else { 0.0f32 })
             while next_mark < marks.len && marks[next_mark].end <= origin { next_mark += 1 }
             let tail = marks[next_mark..marks.len]
             let styled = true
             let label = if code {
-                let columns = std.f32.max(1.0, available / 8.1).to_u64()
+                let columns = std.f32.max(1.0, room / 8.1).to_u64()
                 let from = at
                 let split = ui.tokens.wrap_break(text, at, text.len(), columns)
                 at = if split.next <= at { text.len() } else { split.next }
                 text[from..at].clone()
             } else {
-                let limit = prose_columns(text, at, if title { available / 1.20 } else { available }, tail, start, mut styled)
+                let limit = prose_columns(text, at, if title { room / 1.20 } else { room }, tail, start, mut styled)
                 if styled && tail.len > 0 { prose_line(text, limit, mut at, start, tail, room) }
                 else { reading_line(text, limit, mut at) }
             }
             let runs = if styled && tail.len > 0 { line_spans(tail, origin, label) } else { [] }
             segment(mut feed, Segment { block: feed.blocks, source_at: origin, kind: kind.clone(), label: move label, runs: move runs,
-                selectable, hard_break: at >= text.len() && end < value.len(), height: if first || code_head { 28.0 } else { height } })
-            first = false
+                selectable, hard_break: at >= text.len() && end < value.len(), height })
             if at >= text.len() { break }
         }
         start = end + 1
     }
 }
 
-priv fn code_rows(mut feed: Transcript, doc: Document, index: u64, width: f32, selectable: bool, actions: bool) {
+priv fn code_rows(mut feed: Transcript, doc: Document, index: u64, width: f32, selectable: bool) {
     let part = doc.parts[index]
+    let lang = visible_name(short(part.language.trim(), 96))
+    let badge = if lang.is_empty() { "代码" } else { lang.clone() }
+    // Keep kind == "gap" so cross-block reply selection and scroll anchors
+    // skip the decorative code header while render_row draws the full bar.
+    segment(mut feed, Segment { kind: "gap", decor: "code-head", key: doc.token.clone(), seq: index,
+        raw: move lang, label: move badge, height: CODE_HEAD_HEIGHT })
     let first = feed.rows.len()
-    plain_rows(mut feed, std.text.replace(part.body, "\t", "    "), width, "code", actions, [], selectable, true)
+    plain_rows(mut feed, std.text.replace(part.body, "\t", "    "), width, "code", false, [], selectable)
     if first == feed.rows.len() {
-        segment(mut feed, Segment { kind: "code", block: feed.blocks, height: if actions { 28.0 } else { 20.0 } })
+        segment(mut feed, Segment { kind: "code", decor: "code-last", block: feed.blocks, height: 24.0 })
+    } else {
+        let last = feed.rows.len() - 1
+        feed.rows[last].decor = "code-last"
+        let delta = 24.0 - feed.rows[last].height
+        if delta > 0.0 {
+            feed.rows[last].height = 24.0
+            feed.heights[last] = 24 * 64
+            feed.total += delta
+        }
+    }
+    gap(mut feed, 10.0)
+}
+
+priv fn reasoning_summary(text: str) -> str {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return "" }
+    let lines = 1u64
+    let chars = 0u64
+    let at = 0u64
+    while at < trimmed.len() {
+        let b = trimmed.byte(at)
+        if b == '\n' { lines += 1; at += 1; continue }
+        let next = std.text.cluster_at(trimmed, at).end
+        if next <= at { break }
+        if b != ' ' && b != '\r' && b != '\t' { chars += 1 }
+        at = next
+    }
+    "${lines} 行 · ${chars} 字"
+}
+
+priv fn thinking_segments(mut feed: Transcript, key: str, title: str, text: str, width: f32, open: bool, live: bool) {
+    let trimmed = text.trim()
+    if trimmed.is_empty() { return }
+    let summary = reasoning_summary(trimmed)
+    let live_flag = if live { 1u64 } else { 0u64 }
+    segment(mut feed, Segment { kind: "thinking-head", key: key.clone(), label: title.clone(),
+        raw: move summary, pages: live_flag, height: 30.0 })
+    if !open {
+        gap(mut feed, 4.0)
         return
     }
-    feed.rows[first].seq = index
-    feed.rows[first].key = doc.token.clone()
-    feed.rows[first].raw = visible_name(short(part.language, 96))
-    gap(mut feed, 6.0)
+    let room = std.f32.max(120.0, width - 2.0 * MESSAGE_INSET - 26.0)
+    let lines: Vec<str> = []
+    let start = 0u64
+    while start < trimmed.len() {
+        let end = line_end(trimmed, start)
+        let slice = trimmed[start..end]
+        let at = 0u64
+        loop {
+            let styled = true
+            let limit = prose_columns(slice, at, room, [], start, mut styled)
+            lines.push(reading_line(slice, limit, mut at))
+            if at >= slice.len() { break }
+        }
+        start = end + 1
+    }
+    let from = if live && lines.len() > LIVE_THINKING_LINES { lines.len() - LIVE_THINKING_LINES } else { 0u64 }
+    if from > 0 {
+        segment(mut feed, Segment { kind: "thinking-body", label: "…", pages: live_flag, height: 18.0 })
+    }
+    for i in from..lines.len() {
+        let decor = if i + 1 == lines.len() { "thinking-last" } else { "" }
+        segment(mut feed, Segment { kind: "thinking-body", decor, label: lines[i].clone(),
+            pages: live_flag, height: if i + 1 == lines.len() { 23.0 } else { 20.0 } })
+    }
+    gap(mut feed, 8.0)
 }
 
 priv fn append_markdown(mut feed: Transcript, doc: Document, width: f32, live: bool = false, actions: bool = false) {
     let selectable = actions && !live
     for i in 0..doc.parts.len() {
         let part = doc.parts[i]
-        if i > 0 { gap(mut feed, if part.list_id != 0 && doc.parts[i-1].list_id != 0 { 3.0 } else { 6.0 }) }
+        if i > 0 {
+            let space = if part.heading { 12.0f32 }
+                else if part.list_id != 0 && doc.parts[i-1].list_id != 0 { 4.0f32 }
+                else { 8.0f32 }
+            gap(mut feed, space)
+        }
         if part.table is .Some(table) { table_rows(mut feed, part, table, doc, i, width, live) }
-        else if part.list_id > 0 { list_rows(mut feed, doc, i, width, actions && i == 0) }
-        else if part.code { code_rows(mut feed, doc, i, width, selectable, actions && i == 0) }
-        else if part.rule { segment(mut feed, Segment { kind: "rule", height: if actions && i == 0 { 28.0 } else { 5.0 } }) }
+        else if part.list_id > 0 { list_rows(mut feed, doc, i, width) }
+        else if part.code { code_rows(mut feed, doc, i, width, selectable) }
+        else if part.rule { segment(mut feed, Segment { kind: "rule", height: 12.0 }) }
         else {
             let kind = if part.heading { "heading" } else if part.muted { "quote" } else { "body" }
-            plain_rows(mut feed, part.body, width, kind, actions && i == 0, part.spans.view_of(), selectable)
+            plain_rows(mut feed, part.body, width, kind, false, part.spans.view_of(), selectable)
         }
     }
 }
@@ -197,6 +273,29 @@ priv fn copy_tool(mut s: State, key: str) {
     }
 }
 
+priv fn collect_message_tools(s: State, chat: Conversation, i: u64, rows: u64, tasks: bool, run: str,
+    mut used: Vec<bool>, mut out: Vec<ToolCallItem>) {
+    let m = chat.messages[i]
+    let current = !reading_history(s) && !m.run.is_empty() && m.role == "assistant" &&
+        chat.view is .Some(c) && c.run == m.run && agent.active(c)
+    let waiting = false
+    for p in m.calls {
+        let receipt = paired_result(chat.messages.view_of(), i, p.id)
+        if current && receipt.is_none() {
+            if waiting { continue }
+            waiting = true
+            if p.name == "update_plan" { continue }
+        }
+        if rows > 0 && !tasks && m.run == run && p.name == "update_plan" &&
+            receipt is .Some(j) && chat.messages[j].text == agent.STEPS_RECORDED {
+            used[j] = true
+            continue
+        }
+        if receipt is .Some(j) { used[j] = true }
+        out.push(ToolCallItem { msg_index: i, msg_seq: m.seq, call: p.clone(), receipt })
+    }
+}
+
 priv fn rebuild_feed(mut s: State, width: f32) {
     if !s.inspector.resources.selected.is_empty() && s.inspector.resources.width != width {
         format_resource(mut s.inspector.resources, width)
@@ -211,6 +310,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
     let rows = progress_size(s)
     let run = if rows > 0 && chat.view is .Some(c) { c.run.clone() } else { "" }
     let tasks = rows > 0 && chat.view is .Some(c) && current_graph(c)
+    let progress_collapsed = chat.expanded == "progress:card"
     let insert_at = chat.messages.len()
     if rows > 0 {
         for i in 0..chat.messages.len() {
@@ -225,7 +325,7 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         }
     }
     for i in 0..chat.messages.len() {
-        if i == insert_at { progress_segment(mut feed, rows, run) }
+        if i == insert_at { progress_segment(mut feed, rows, run, progress_collapsed) }
         if used[i] { continue }
         let m = chat.messages[i]
         // The generated plan and its dispatch repeat the same names. The
@@ -237,6 +337,10 @@ priv fn rebuild_feed(mut s: State, width: f32) {
         if m.role == "tool" {
             standalone_result(mut feed, chat, m, available)
         } else {
+            if m.role == "assistant" && !m.reasoning.is_empty() {
+                let rkey = "reasoning:${m.seq}"
+                thinking_segments(mut feed, rkey, "思考过程", m.reasoning, available, chat.expanded == rkey, false)
+            }
             if !m.text.is_empty() {
                 if m.role == "user" { request_segment(mut feed, m, available, chat.expanded) }
                 else if m.role == "assistant" && i < chat.documents.len() {
@@ -248,39 +352,45 @@ priv fn rebuild_feed(mut s: State, width: f32) {
                         label: who, raw: m.text.clone(), height: 30.0 })
                     plain_rows(mut feed, m.text, available, "body")
                 }
-                gap(mut feed, 8.0)
             }
-            let current = !reading_history(s) && !m.run.is_empty() && m.role == "assistant" &&
-                chat.view is .Some(c) && c.run == m.run && agent.active(c)
-            let waiting = false
-            for p in m.calls {
-                let receipt = paired_result(chat.messages.view_of(), i, p.id)
-                if current && receipt.is_none() {
-                    if waiting { continue }
-                    waiting = true
-                    if p.name == "update_plan" { continue }
+            if !m.calls.is_empty() {
+                if !m.text.is_empty() { gap(mut feed, 6.0) }
+                let items: Vec<ToolCallItem> = []
+                collect_message_tools(s, chat, i, rows, tasks, run, mut used, mut items)
+                // Group consecutive tool-only assistant steps in the same run into one calm disclosure.
+                if !m.run.is_empty() && !items.is_empty() {
+                    let k = i + 1
+                    while k < chat.messages.len() {
+                        if k == insert_at { break }
+                        if used[k] { k += 1; continue }
+                        let next = chat.messages[k]
+                        if next.role == "assistant" && next.run == m.run && next.text.is_empty() &&
+                            next.reasoning.is_empty() && !next.calls.is_empty() {
+                            used[k] = true
+                            collect_message_tools(s, chat, k, rows, tasks, run, mut used, mut items)
+                            k += 1
+                            continue
+                        }
+                        break
+                    }
                 }
-                if rows > 0 && !tasks && m.run == run && p.name == "update_plan" &&
-                    receipt is .Some(j) && chat.messages[j].text == agent.STEPS_RECORDED {
-                    used[j] = true
-                    continue
-                }
-                tool_call(mut feed, chat, i, p, available, mut used)
+                emit_tool_items(mut feed, chat, items.view_of(), available)
             }
         }
         if feed.rows.len() > prior {
             for j in prior..feed.rows.len() { feed.rows[j].origin = m.seq }
-            gap(mut feed, 4.0)
+            let spacing = if m.role == "tool" || (m.text.is_empty() && !m.calls.is_empty()) { 8.0f32 } else { TURN_GAP }
+            gap(mut feed, spacing)
         }
     }
-    if rows > 0 && insert_at == chat.messages.len() { progress_segment(mut feed, rows, run) }
+    if rows > 0 && insert_at == chat.messages.len() { progress_segment(mut feed, rows, run, progress_collapsed) }
     if !reading_history(s) && chat.view is .Some(c) {
         if !reports.is_empty() {
             for report in reports {
                 if reports.len() > 1 { plain_rows(mut feed, report.title, available, "heading") }
                 let doc = chat.documents[report.index]
                 assistant_segments(mut feed, doc, agent.Message { text: doc.source.clone() }, available)
-                gap(mut feed, bloodlineui.SPACE_SM)
+                gap(mut feed, TURN_GAP)
             }
         } else if c.phase == "done" && c.turn == 0 && !c.detail.is_empty() {
             plain_rows(mut feed, c.detail, available, "body")
@@ -290,13 +400,20 @@ priv fn rebuild_feed(mut s: State, width: f32) {
             gap(mut feed, 8.0)
         }
         if !c.context_note.is_empty() { plain_rows(mut feed, c.context_note, available, "warning"); gap(mut feed, 6.0) }
-        if !chat.preview.source.is_empty() && agent.active(c) && !agent.is_paused(c) {
-            feed.blocks = 0
-            feed.stream = c.run.clone()
-            if !chat.messages.is_empty() { feed.stream_after = chat.messages[chat.messages.len()-1].seq }
-            feed.first_live = feed.rows.len()
-            append_markdown(mut feed, chat.preview, available, true)
-            feed.after_live = feed.rows.len()
+        if agent.active(c) && !agent.is_paused(c) {
+            if !c.reasoning_preview.is_empty() {
+                thinking_segments(mut feed, "reasoning:live", "正在思考", c.reasoning_preview,
+                    available, chat.expanded != "reasoning:live", true)
+            }
+            if !chat.preview.source.is_empty() {
+                feed.blocks = 0
+                feed.stream = c.run.clone()
+                if !chat.messages.is_empty() { feed.stream_after = chat.messages[chat.messages.len()-1].seq }
+                feed.first_live = feed.rows.len()
+                append_markdown(mut feed, chat.preview, available, true)
+                feed.after_live = feed.rows.len()
+                segment(mut feed, Segment { kind: "streaming", label: "正在输出", height: 24.0 })
+            }
         }
         if !c.detail.is_empty() && (c.phase == "failed" || c.phase == "limited" || c.phase == "unknown" || c.phase == "interrupted" || c.phase == "stopped") {
             gap(mut feed, 8.0)
@@ -308,20 +425,150 @@ priv fn rebuild_feed(mut s: State, width: f32) {
     restore_mark(mut s.conversation, move mark)
 }
 
+priv fn render_code_head(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
+    let style = v.style(ui.Style {
+        bg: .Some(bloodlineui.color(t.raised))
+        radii: .Some(ui.CornerRadii.new(10.0, 10.0, 0.0, 0.0))
+        border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+    })
+    v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 8.0, align: .Center,
+        pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style }) { mut v =>
+        icons.icon(mut v, "lang-icon", .Code, 13.0, t.muted)
+        v.text_box("lang", row.label, .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+        }))
+        v.decorative()
+        v.spacer("space", .Fill, .Hug)
+        if !row.key.is_empty() {
+            let copy_id = v.scope_id().child("copy")
+            let btn = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(bloodlineui.color(t.panel))
+                pressed_bg: .Some(bloodlineui.color(t.border))
+                radius: 6.0, focus_for: copy_id
+            })
+            let label_st = v.style(ui.Style {
+                font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                color: .Some(bloodlineui.color(t.muted))
+                hover_color: .Some(bloodlineui.color(t.text))
+                inherit_hover: true, text_trim: .Cap
+            })
+            v.row("copy", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center,
+                pad: ui.Insets.xy(8.0, 0.0), style: btn }) { mut v =>
+                icons.icon(mut v, "glyph", .Copy, 12.5, t.muted)
+                v.text_box("label", "复制", .Hug, .Hug, label_st)
+                v.decorative()
+            }
+            v.on_click(chat(.CopyTool { key: "md:code:${row.seq}:${row.key}" }))
+            v.describe(0, "")
+            v.describe_label("复制代码")
+            hint_target(mut v, copy_id, "复制代码", row.raw)
+        }
+    }
+}
+
+priv fn render_thinking_head(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme,
+    expanded: str, offset: f32) {
+    let live = row.pages > 0
+    let open = if live { expanded != row.key } else { expanded == row.key }
+    v.row(key, ui.Box { h: .Fixed { pt: row.height }, align: .Center,
+        pad: ui.Insets.xy(MESSAGE_INSET, 2.0) }) { mut v =>
+        let toggle = v.scope_id().child("toggle")
+        let bg_color = if live {
+            bloodlineui.color(t.accent_soft).mix_srgb(bloodlineui.color(t.page), if t.dark { 0.65 } else { 0.55 })
+        } else { bloodlineui.color(t.page) }
+        let style = v.style(ui.Style {
+            bg: .Some(bg_color)
+            hover_bg: .Some(bloodlineui.color(t.raised))
+            pressed_bg: .Some(bloodlineui.color(t.border))
+            border_w: 1.0, border: .Some(bloodlineui.color(if open { t.border } else { t.border }).scale_alpha(0.75))
+            radius: 8.0, focus_for: toggle
+        })
+        v.row("toggle", ui.Box { w: .Hug, h: .Fill, gap: 6.0, align: .Center,
+            pad: ui.Insets.xy(10.0, 0.0), style }) { mut v =>
+            icons.icon(mut v, "icon", if live { .Busy } else { .Layers }, 13.5, if live { t.accent } else { t.muted })
+            v.text_box("title", row.label, .Hug, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM }
+                color: .Some(bloodlineui.color(if live { t.text } else { t.muted }))
+                hover_color: .Some(bloodlineui.color(t.text))
+                inherit_hover: true, text_trim: .Cap
+            }))
+            v.decorative()
+            if !row.raw.is_empty() {
+                v.text_box("meta", "· ${row.raw}", .Hug, .Hug, v.style(ui.Style {
+                    font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
+                    color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                }))
+                v.decorative()
+            }
+            icons.icon(mut v, "chevron", if open { .ChevronDown } else { .ChevronRight }, 13.0, t.muted)
+        }
+        v.on_click(chat(.Expand { id: row.key.clone(), part: "", y: offset }))
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, row.raw)
+        v.describe_label(row.label)
+        hint_for(mut v, if open { "收起思考过程" } else { "展开思考过程" }, t, "toggle")
+    }
+}
+
+priv fn render_thinking_body(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
+    let live = row.pages > 0
+    let bar_ink = bloodlineui.color(if live { t.accent } else { t.border }).scale_alpha(if live { 0.55 } else { 0.85 })
+    let surf = bloodlineui.color(t.page).scale_alpha(0.65)
+    let radii: Option<ui.CornerRadii> = if row.decor == "thinking-last" { .Some(ui.CornerRadii.new(0.0, 0.0, 6.0, 6.0)) } else { .None }
+    v.row(key, ui.Box { h: .Fixed { pt: row.height }, align: .Center,
+        pad: ui.Insets { left: MESSAGE_INSET + 4.0, right: MESSAGE_INSET } }) { mut v =>
+        v.row("card", ui.Box { h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 0.0, right: 10.0 },
+            style: v.style(ui.Style { bg: .Some(surf), radii }) }) { mut v =>
+            v.row("bar", ui.Box { w: .Fixed { pt: 2.5 }, h: .Fill,
+                style: v.style(ui.Style { bg: .Some(bar_ink), radius: 1.25 }) }) { mut _v => {} }
+            v.text_box("text", row.label, .Fill, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR }
+                color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+            }))
+        }
+    }
+}
+
+priv fn render_streaming_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
+    v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 6.0, align: .Center,
+        pad: ui.Insets.xy(MESSAGE_INSET, 0.0) }) { mut v =>
+        icons.icon(mut v, "pulse", .FilledDot, 6.0, t.accent)
+        v.text_box("hint", "${row.label}…", .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR }
+            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+        }))
+        v.describe_live_polite()
+    }
+}
+
 priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, index: u64, expanded: str, branchable: bool, offset: f32,
     hint: HintState = HintState {}, pick: ReplyPick = ReplyPick {}) {
     let key = "row:$index"
-    if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, branchable, offset, hint); return }
+    if row.decor == "code-head" { render_code_head(mut v, key, row, t); return }
+    if row.bubble is .Some(b) { request_row(mut v, key, row, b, t, offset); return }
     if row.kind == "gap" { v.spacer(key, .Fill, .Fixed { pt: row.height }); return }
+    if row.kind == "turn-footer" { turn_footer_row(mut v, key, row, t, branchable, false); return }
+    if row.kind == "user-footer" { turn_footer_row(mut v, key, row, t, branchable, true); return }
+    if row.kind == "thinking-head" { render_thinking_head(mut v, key, row, t, expanded, offset); return }
+    if row.kind == "thinking-body" { render_thinking_body(mut v, key, row, t); return }
+    if row.kind == "streaming" { render_streaming_row(mut v, key, row, t); return }
+    if row.kind == "tool-group" { tool_group_row(mut v, key, row, t, expanded, offset); return }
     if row.kind == "tool" { tool_row(mut v, key, row, t, expanded == row.key, offset); return }
-    if !row.cells.is_empty() { render_cells(mut v, key, row, t, branchable, hint); return }
-    if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t, branchable, hint); return }
-    if row.kind == "grid-raw" { render_raw_table(mut v, key, row, t, branchable, hint); return }
+    if !row.cells.is_empty() { render_cells(mut v, key, row, t, hint); return }
+    if row.kind == "list" || row.kind == "list-quote" { render_marker(mut v, key, row, t, hint); return }
+    if row.kind == "grid-raw" { render_raw_table(mut v, key, row, t); return }
     let code = row.kind == "code" || row.kind == "payload"
+    let quote = row.kind == "quote"
     let band = pick_band(pick, index, row)
     let background = if code { t.page } else { t.panel }
+    let row_style = if code {
+        let radii: Option<ui.CornerRadii> = if row.decor == "code-last" { .Some(ui.CornerRadii.new(0.0, 0.0, 10.0, 10.0)) } else { .None }
+        v.style(ui.Style { bg: .Some(bloodlineui.color(background)), radii,
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border).scale_alpha(0.55)) })
+    } else { v.style(ui.Style { bg: .Some(bloodlineui.color(background)) }) }
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 6.0, align: .Center,
-        pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style: v.style(ui.Style { bg: .Some(bloodlineui.color(background)) }) }) { mut v =>
+        pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style: row_style }) { mut v =>
         if row.kind == "rule" { bloodlineui.divider(mut v, "rule", t, false) }
         else if row.kind == "author" {
             line(mut v, "role", row.label, t.text, 14.0, true)
@@ -347,7 +594,12 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
         } else if !row.runs.is_empty() {
             inline_line(mut v, row, t, band)
         } else {
-            let ink = if row.kind == "warning" { t.warning } else if row.kind == "quote" { t.muted } else { t.text }
+            if quote {
+                v.row("quote-bar", ui.Box { w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 16.0 },
+                    style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.border)), radius: 1.25 }) }) { mut _v => {} }
+                v.spacer("quote-pad", .Fixed { pt: 4.0 }, .Hug)
+            }
+            let ink = if row.kind == "warning" { t.warning } else if quote { t.muted } else { t.text }
             let font = text_face(row)
             if band.right > band.left {
                 paint_pick(mut v, t, band, row.height, v.measure_text(row.label, font))
@@ -355,14 +607,7 @@ priv fn render_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment, inde
             v.text_box("text", row.label, .Fill, .Hug, v.style(ui.Style { font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap }))
         }
         if selectable_text(row) { pick_input(mut v, index, pick) }
-        if row.kind == "code" && !row.key.is_empty() {
-            let reveal = v.hover_within(v.scope_id()) || (hint.keyboard && hint.owner == v.scope_id().child("copy"))
-            icon_button(mut v, "copy", .Copy, "复制代码", t, bloodlineui.Action { kind: .Ghost, height: 27.0 },
-                chat(.CopyTool { key: "md:code:${row.seq}:${row.key}" }), row.raw, reveal)
-        }
-        message_actions(mut v, row, t, branchable, hint, v.scope_id())
     }
-    listen_message(mut v, row)
 }
 
 /// Reserve only visible controls. The virtual list and actual viewport must agree.
@@ -397,7 +642,7 @@ priv fn dialogue(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
     v.list("dialogue", ui.Box { h: .Fill }, at) { mut v =>
         for i in at.first..at.end {
             let row = feed.rows[i]
-            if row.kind == "steps" { progress_block(s, mut v, t, row, i) }
+            if row.kind == "steps" { progress_block(s, mut v, t, row, i, offset) }
             else { render_row(mut v, t, row, i, state.expanded, fork, offset, s.hint, s.pick) }
         }
     }

@@ -95,7 +95,7 @@ priv fn table_lines(mut feed: Transcript, fields: [CellRun], header: bool, odd: 
             if offsets[i] <= field.label.len() { more = true }
         }
         let kind = if header { "grid-head" } else if odd { "grid-odd" } else { "grid-even" }
-        let height = if start && !more { 30.0f32 } else { 23.0f32 }
+        let height = if header { 32.0f32 } else if start && !more { 30.0f32 } else { 24.0f32 }
         segment(mut feed, Segment { kind, cells: move cells, height, block: feed.blocks, source_at: record })
         start = false
         if !more { return true }
@@ -165,14 +165,17 @@ priv fn table_rows(mut feed: Transcript, part: Part, table: MarkdownGrid, doc: D
     feed.rows[before].key = doc.token.clone()
     feed.rows[before].seq = i
     feed.rows[before].label = move label
-    if feed.rows[before].height < 30.0 {
-        feed.total += 30.0 - feed.rows[before].height
-        feed.rows[before].height = 30.0
-        feed.heights[before] = 30 * 64
+    let last = feed.rows.len() - 1
+    if last == before { feed.rows[last].decor = "grid-only" }
+    else { feed.rows[last].decor = "grid-last" }
+    if feed.rows[before].height < 32.0 {
+        feed.total += 32.0 - feed.rows[before].height
+        feed.rows[before].height = 32.0
+        feed.heights[before] = 32 * 64
     }
 }
 
-priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32, actions: bool = false) {
+priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32) {
     let part = doc.parts[i]
     let index = part.list_id - 1
     let group = doc.lists[index]
@@ -186,45 +189,53 @@ priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32, actio
     loop {
         let first = at == 0
         let copy = group.ordered && i == group.first && first
-        let needed = if first && actions { MESSAGE_ACTIONS } else { 0.0f32 }
-        let available = width - needed - 2.0 * MESSAGE_INSET - gutter - 10.0 - (if copy { 34.0f32 } else { 0.0f32 })
+        let available = width - 2.0 * MESSAGE_INSET - gutter - 10.0 - (if copy { 34.0f32 } else { 0.0f32 })
         let columns = std.f32.max(2.0, available/unit).to_u64()
         let source_at = at
         let text = reading_line(value, columns, mut at)
         segment(mut feed, Segment { block: feed.blocks, source_at,
             kind: if part.muted { "list-quote" } else { "list" },
             label: move text, raw: if first { part.marker.clone() } else { "" },
-            key: if copy { doc.token.clone() } else { "" }, seq: index, gutter, height: if copy || (first && actions) { 28.0 } else { 23.0 }
+            key: if copy { doc.token.clone() } else { "" }, seq: index, gutter, height: if copy { 28.0 } else { BODY_ROW }
         })
         if at >= value.len() { break }
     }
 }
 
 priv fn cell_fields(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, paper: u32) {
+    let radii: Option<ui.CornerRadii> = if row.decor == "grid-only" { .Some(ui.CornerRadii.new(8.0, 8.0, 8.0, 8.0)) }
+        else if row.kind == "grid-head" { .Some(ui.CornerRadii.new(8.0, 8.0, 0.0, 0.0)) }
+        else if row.decor == "grid-last" { .Some(ui.CornerRadii.new(0.0, 0.0, 8.0, 8.0)) }
+        else { .None }
+    let header = row.kind == "grid-head"
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: TABLE_GAP, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0),
-        style: v.style(ui.Style { bg: .Some(bloodlineui.color(paper)) })
+        style: v.style(ui.Style {
+            bg: .Some(bloodlineui.color(paper)), radii
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border).scale_alpha(if header { 0.85 } else { 0.55 }))
+        })
     }) { mut v =>
         for i in 0..row.cells.len() {
             let field = row.cells[i]
-            let font = ui.Font { size_pt: 13.5, face: if field.strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+            let font = ui.Font { size_pt: if header { 13.0 } else { 13.5 },
+                face: if field.strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
+            let ink = if header { t.text } else if field.strong { t.muted } else { t.text }
             let style = v.style(ui.Style { font, text_trim: .Cap, text_align: .Some(field.align),
-                color: .Some(bloodlineui.color(if field.strong { t.accent } else { t.text })) })
+                color: .Some(bloodlineui.color(ink)) })
             v.text_box("cell:$i", field.label, .Fixed { pt: field.width }, .Hug, style)
         }
     }
 }
 
-priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, branchable: bool, hint: HintState) {
-    let paper = if row.kind == "grid-head" { t.accent_soft } else if row.kind == "grid-odd" { t.page } else { t.panel }
+priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, hint: HintState) {
+    let paper = if row.kind == "grid-head" { t.raised } else if row.kind == "grid-odd" { t.page } else { t.panel }
     if row.key.is_empty() { cell_fields(mut v, key, row, t, paper); return }
     let owner = v.scope_id().child(key)
     v.stack(key, ui.Box { h: .Fixed { pt: row.height } }) { mut v =>
         cell_fields(mut v, "fields", row, t, paper)
         v.row("rail", ui.Box { h: .Fill, justify: .End, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0) }) { mut v =>
             let tray = v.scope_id().child("actions")
-            let focused = hint.keyboard && (hint.owner == tray.child("copy") || hint.owner == tray.child("tsv") ||
-                hint.owner == tray.child("fork") || hint.owner == tray.child("copy-message"))
+            let focused = hint.keyboard && (hint.owner == tray.child("copy") || hint.owner == tray.child("tsv"))
             let reveal = focused || v.hover_within(owner)
             let style = v.style(ui.Style { radius: bloodlineui.CONTROL_RADIUS,
                 bg: .Some(if reveal { bloodlineui.color(paper) } else { ui.Color.clear() }), transition: .Snap })
@@ -236,14 +247,13 @@ priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui
                 icon_button(mut v, "copy", .Copy, "复制表格", t, action,
                     chat(.CopyTool { key: "md:table:${row.seq}:${row.key}" }), "Markdown  ·  ${row.label}", reveal)
                 v.describe_click_label("复制表格 Markdown 原文")
-                message_actions(mut v, row, t, branchable, hint, owner)
             }
         }
     }
     v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move _event => .Pass }
 }
 
-priv fn render_raw_table(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, branchable: bool, hint: HintState) {
+priv fn render_raw_table(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: 4.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
     }) { mut v =>
@@ -251,12 +261,10 @@ priv fn render_raw_table(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodli
         icon_button(mut v, "copy", .Copy, "复制表格", t, bloodlineui.Action { kind: .Ghost, height: 28.0 },
             chat(.CopyTool { key: "md:table:${row.seq}:${row.key}" }), "Markdown")
         v.describe_click_label("复制表格 Markdown 原文")
-        message_actions(mut v, row, t, branchable, hint, v.scope_id())
     }
-    listen_message(mut v, row)
 }
 
-priv fn render_marker(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, branchable: bool, hint: HintState) {
+priv fn render_marker(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, hint: HintState) {
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: 6.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
     }) { mut v =>
@@ -286,8 +294,6 @@ priv fn render_marker(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineu
                 chat(.CopyTool { key: "md:list:${row.seq}:${row.key}" }), "Markdown", visible)
             v.describe_click_label("复制有序列表 Markdown 原文")
         }
-        message_actions(mut v, row, t, branchable, hint, v.scope_id())
     }
     if !row.key.is_empty() { v.on_input_masked(ui.InputMask.of(.Move).with(.Leave)) { move _event => .Pass } }
-    else { listen_message(mut v, row) }
 }

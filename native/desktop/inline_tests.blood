@@ -33,7 +33,7 @@ test "a code run survives soft wraps, newlines, mixed scripts, emoji, repeated s
         assert f.rows.len() > 8 && f.heights.len() == f.rows.len()
         for i in 0..f.rows.len() {
             let row = f.rows[i]
-            assert row.height == (if i == 0 { 28.0f32 } else { 23.0f32 })
+            assert row.height == BODY_ROW
             assert row.kind == "body" && !row.label.starts_with("。") && row.runs.len() <= INLINE_MAX
             let at = 0u64
             for run in row.runs {
@@ -44,11 +44,11 @@ test "a code run survives soft wraps, newlines, mixed scripts, emoji, repeated s
             assert at == row.label.len()
         }
         assert collected == token
-        assert f.total == 28.0 + (f.rows.len()-1).to_f32()*23.0
+        assert f.total == f.rows.len().to_f32() * BODY_ROW
     }
 }
 
-test "one line has one accessible name and unchanged hover actions which copy the exact Markdown" {
+test "one line has one accessible name and turn-end footer copies the exact Markdown without shifting text" {
     let raw = "普通 **加粗** 与 \u{60}run()\u{60}，见 [帮助](https://example.test)。"
     for width in [600.0f32, 824.0f32, 1180.0f32] {
         let s = reading(raw)
@@ -59,7 +59,8 @@ test "one line has one accessible name and unchanged hover actions which copy th
         scene.prefer(.Instant)
         let sh = ui.FakeShell {}
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let id = ui.key("root").child("body").child("dialogue").child("row:1")
+        let list = ui.key("root").child("body").child("dialogue")
+        let id = list.child("row:1")
         let text = id.child("text")
         let row = s.conversation.feed.rows[1]
         let label = box(scene, text)
@@ -71,14 +72,14 @@ test "one line has one accessible name and unchanged hover actions which copy th
         assert scene.a11y.curr.name_bytes()[at..at+ax.label_len.to_u64()] == std.bytes.of_str(row.label)
         assert scene.a11y.node(text.child("run:0")).is_none()
         let right = box(scene, text.child("run:${row.runs.len()-1}"))
-        let fork = box(scene, id.child("fork"))
-        assert right.x + right.w <= fork.x && fork.x + fork.w <= width - body_padding(width)
+        assert right.x + right.w <= width - body_padding(width)
+        let footer_idx = find_row(s.conversation.feed, "turn-footer", 5)
+        let footer = list.child("row:$footer_idx")
         assert s.copy.is_empty() && s.conversation.plan.is_none()
-        hover_control(mut scene, mut s, text)
+        hover_control(mut scene, mut s, footer.child("copy-message"))
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert label == box(scene, text) && chip == box(scene, text.child("run:3"))
-        assert scene.rect_of(id.child("copy-message").child("glyph")).is_some()
-        click(mut scene, mut s, id.child("copy-message"))
+        click(mut scene, mut s, footer.child("copy-message"))
         assert s.copy == raw && s.note.clip.is_none() && s.conversation.plan.is_none() && s.book.outgoing.is_none()
     }
 }
