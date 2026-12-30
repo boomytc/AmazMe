@@ -456,7 +456,7 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
     if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() { return }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: '\\' }, cmd, .ToggleSidebar)
-    v.key(.Char { ch: '\\' }, ui.Mods { cmd: true, shift: true }, .ToggleRightPane)
+    if right_pane_available(s, vw) { v.key(.Char { ch: '\\' }, ui.Mods { cmd: true, shift: true }, .ToggleRightPane) }
     v.key(.Char { ch: 'o' }, cmd, .Pick)
     v.key(.Char { ch: 'n' }, cmd, .New)
     v.key(.Char { ch: 'r' }, cmd, if inspecting(s) { browse(.Refresh) } else { .Refresh })

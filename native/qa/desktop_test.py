@@ -152,6 +152,12 @@ def titlebar(bindir):
             ui.act("press", "展开右侧边栏")
             ui.visible("概览", "变更")
             ui.check_titlebar("收起侧栏", "工作区", "概览", "变更", "活动", "收起右侧边栏")
+            assert ui.labels().count("收起右侧边栏") == 1
+            assert "快捷工具" not in ui.labels()
+            ui.act("press", "收起右侧边栏")
+            until(lambda: "概览" not in ui.labels(), "one right sidebar toggle")
+            ui.act("press", "展开右侧边栏")
+            ui.visible("概览")
             ui.act("press", "收起侧栏")
             ui.visible("展开侧栏")
             ui.check_titlebar("展开侧栏", "工作区", "概览")

@@ -4,23 +4,28 @@ namespace desktop
 /// not move the session's working head or the current editor document.
 priv fn branch_identity(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     let compact = v.width() < BREAKPOINT
-    let room = std.f32.min(164.0, content_width(v.width()) * (if compact { 0.18f32 } else { 0.23f32 }))
+    let room = std.f32.min(164.0, content_width_for(s, v.width()) * (if compact { 0.18f32 } else { 0.23f32 }))
     let font = ui.Font { size_pt: 14.0, face: ui.FACE_MEDIUM }
-    let folder = nav_label(mut v, visible_name(project(c.folder)), room, font)
-    let active = s.conversation.panel == "branches"
-    let ink = if active { t.accent } else { t.muted }
+    let welcome = chat_welcome(s)
+    let folder = nav_label(mut v, visible_name(if welcome { c.branch.clone() } else { project(c.folder) }), room, font)
+    if s.conversation.panel == "branches" {
+        bloodlineui.text(mut v, "branch-name", folder, t, bloodlineui.Text { size: 14.0, strong: true })
+        return
+    }
+    let ink = t.muted
     let st = v.style(ui.Style { hover_bg: .Some(bloodlineui.color(t.page)), radius: 5.0, focus_for: v.scope_id().child("branch") })
     v.row("branch", ui.Box { w: .Hug, h: .Fixed { pt: NAV_CONTROL }, style: st, gap: 6.0, align: .Center }) { mut v =>
+        if welcome { icons.icon(mut v, "branch-icon", .Branch, 14.0, t.muted) }
         v.text_box("folder", folder, .Hug, .Hug, v.style(ui.Style { color: .Some(bloodlineui.color(t.text)), font, text_trim: .Cap }))
-        let named = !c.branch.is_empty() && c.branch != "main"
-        icons.icon(mut v, "tree", if named { .Branch } else if active { .ChevronUp } else { .ChevronDown }, 14.0, ink)
-        if named && !compact && content_width(v.width()) > 680.0 {
+        let named = !welcome && !c.branch.is_empty() && c.branch != "main"
+        icons.icon(mut v, "tree", if named { .Branch } else { .ChevronDown }, 14.0, ink)
+        if named && !compact && content_width_for(s, v.width()) > 680.0 {
             let text = nav_label(mut v, visible_name(c.branch), 105.0, ui.Font { size_pt: 13.0 })
             bloodlineui.text(mut v, "name", text, t, bloodlineui.Text { size: 13.0, ink: .Some(ink) })
         }
     }
     v.on_click(chat(.Panel { name: "branches" }))
-    v.describe(if active { ui.EXPANDED } else { 0u8 }, "对话分支 ${c.branch}，项目 ${c.folder}")
+    v.describe(0u8, "对话分支 ${c.branch}，项目 ${c.folder}")
     v.describe_click_label("查看或切换分支")
     hint_for(mut v, "${visible_name(c.folder)}  ·  ${visible_name(c.branch)}  ⌘B", t, "branch")
 }

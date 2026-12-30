@@ -497,45 +497,8 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 rebuild_feed(mut s, w)
             }
         }
-        .ToggleRightPane => if s.book.chat && !composing(s.note) {
-            if s.book.right_pane.is_empty() {
-                s.book.right_pane = "overview"
-                if !s.book.session.is_empty() {
-                    enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
-                    enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
-                    enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
-                    enqueue_control_rpc(mut s, agent.Request { op: "swarm_list", session: s.book.session.clone() })
-                }
-            } else {
-                s.book.right_pane = ""
-            }
-            s.dirty = true
-            let w = s.conversation.viewport
-            rebuild_feed(mut s, w)
-        }
-        .SetRightPane { tab } => if s.book.chat && !composing(s.note) {
-            if tab.is_empty() {
-                s.book.right_pane = ""
-            } else if s.book.right_pane == tab {
-                // Clicking the already-active tab keeps the inspector open instead of collapsing it unexpectedly.
-                return
-            } else {
-                s.book.right_pane = tab.clone()
-                if !s.book.session.is_empty() {
-                    if tab == "changes" {
-                        s.controls.right_git_pending = true
-                        enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
-                    } else if tab == "activity" {
-                        enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
-                        enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })
-                        enqueue_control_rpc(mut s, agent.Request { op: "swarm_list", session: s.book.session.clone() })
-                    }
-                }
-            }
-            s.dirty = true
-            let w = s.conversation.viewport
-            rebuild_feed(mut s, w)
-        }
+        .ToggleRightPane => set_right_pane(mut s, if s.book.right_pane.is_empty() { "overview" } else { "" })
+        .SetRightPane { tab } => set_right_pane(mut s, tab)
         .Refresh => {
             if save_failed(s) { s.safety.due = 0; return }
             if s.book.chat && reading_history(s) { latest_chat(mut s) }

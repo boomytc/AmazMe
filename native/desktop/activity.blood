@@ -5,6 +5,10 @@ priv fn live_activity(c: agent.Session) -> bool {
         c.phase != "approval" && c.phase != "question"
 }
 
+priv fn verified_link(s: State, c: agent.Session) -> bool {
+    c.verified && !c.archived && c.phase == "done" && !s.conversation.stale
+}
+
 priv fn phase_label(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     let running_live = !s.conversation.stale && live_activity(c)
     let thinking = running_live && !c.reasoning_preview.is_empty() && c.preview.is_empty()
@@ -15,7 +19,7 @@ priv fn phase_label(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agen
         else if calling { "调用工具" }
         else if streaming { "正在输出" }
         else { chat_phase(c) }
-    let verified = c.verified && !c.archived && c.phase == "done" && !s.conversation.stale
+    let verified = verified_link(s, c)
     let ink = if s.conversation.stale { t.muted }
         else if thinking { thinking_accent(t) }
         else { chat_ink(c, t) }

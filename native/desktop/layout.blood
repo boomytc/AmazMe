@@ -35,9 +35,13 @@ priv fn sidebar_span(s: State, width: f32) -> f32 {
     if width < BREAKPOINT || s.book.sidebar_collapsed { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 }
 }
 
+priv fn right_pane_available(s: State, width: f32) -> bool {
+    s.book.chat && width >= RIGHT_BREAKPOINT && s.conversation.panel.is_empty() &&
+        !finding_text(s) && s.buffer.is_none()
+}
+
 priv fn right_pane_shown(s: State, width: f32) -> bool {
-    s.book.chat && !s.book.right_pane.is_empty() && width >= RIGHT_BREAKPOINT &&
-        !in_settings(s) && !inspecting(s) && !finding_text(s) && s.buffer.is_none()
+    !s.book.right_pane.is_empty() && right_pane_available(s, width)
 }
 
 priv fn right_pane_span(s: State, width: f32) -> f32 {

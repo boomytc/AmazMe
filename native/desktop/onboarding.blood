@@ -133,10 +133,18 @@ priv fn recent_workspaces_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.The
     }
 }
 
+priv fn needs_model_setup(s: State) -> bool {
+    (s.conversation.config_known || s.controls.providers_status_loaded) && !any_provider_ready(s)
+}
+
+priv fn shows_git_starter(s: State) -> bool {
+    chat_welcome(s) && !s.book.folder.is_empty() && !needs_model_setup(s)
+}
+
 priv fn greeting(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let selected = !s.book.folder.is_empty()
     let loading = !s.book.session.is_empty() && s.conversation.view.is_none()
-    let setup = (s.conversation.config_known || s.controls.providers_status_loaded) && !any_provider_ready(s)
+    let setup = needs_model_setup(s)
     let rad = card_radius(s)
     let card_w = content_width_for(s, v.width())
     let title = if loading { "正在恢复对话…" } else if !selected { "选择一个项目开始" }

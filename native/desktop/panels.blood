@@ -13,20 +13,19 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             for item in [("overview", "概览"), ("changes", "变更"), ("activity", "活动")] {
                 let active = tab == item.0
                 v.row("rt:${item.0}", ui.Box {
-                    w: .Hug, h: .Fixed { pt: NAV_CONTROL }, align: .Center, justify: .Center
+                    w: .Fill, h: .Fixed { pt: NAV_CONTROL }, align: .Center, justify: .Center
                     pad: ui.Insets.xy(10.0, 0.0)
                     style: v.style(ui.Style {
                         radius: row_radius(s), squircle: true, corners: .Squircle
-                        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
-                        hover_bg: .Some(if active { glass_accent_fill(t) } else { glass_hover_bg(t) })
+                        bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
                         pressed_bg: .Some(glass_pressed_bg(t))
-                        border_w: if active { 0.75 } else { 0.0 }
-                        border: .Some(if active { glass_accent_border(t) } else { ui.Color.clear() })
                         focus_for: v.scope_id().child("rt:${item.0}")
                     })
                 }) { mut v =>
-                    v.text_box("lbl", item.1, .Hug, .Hug, v.style(ui.Style {
-                        font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM }
+                    v.text_box("lbl", item.1, .Fill, .Fixed { pt: 24.0 }, v.style(ui.Style {
+                        bg: .Some(if active { glass_accent_fill(t) } else { ui.Color.clear() })
+                        radius: row_radius(s), text_align: .Some(.Center)
+                        font: ui.Font { size_pt: 13.0, face: if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR } }
                         color: .Some(bloodlineui.color(if active { t.accent } else { t.muted })), text_trim: .Cap
                     }))
                 }
@@ -34,9 +33,6 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                 v.describe_label(item.1)
                 v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
             }
-            v.spacer("space", .Fill, .Hug)
-            icon_button(mut v, "close-right", .Close, "收起右侧边栏", t,
-                bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.ToggleRightPane, "⌘⇧\\")
         }
         bloodlineui.divider(mut v, "right-top-edge", t, false)
         v.scroll("right-body:$tab", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
@@ -49,91 +45,60 @@ priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
 }
 
-priv fn quick_launch_tile(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, sym: icons.Symbol,
-    label: str, disabled: bool, move msg: Msg)
-{
-    let surface = ui.Color.from_rgb(t.text, if t.dark { 0.01 } else { 0.035 })
-    let st = v.style(ui.Style {
-        radius: row_radius(s), squircle: true, corners: .Squircle
-        bg: .Some(surface)
-        hover_bg: .Some(if disabled { surface } else { glass_hover_bg(t) })
-        pressed_bg: .Some(if disabled { surface } else { glass_pressed_bg(t) })
-    })
-    v.row(key, ui.Box {
-        w: .Fill, h: .Fixed { pt: 36.0 }, gap: 7.0, align: .Center, justify: .Center
-        pad: ui.Insets.xy(10.0, 0.0), style: st
-    }) { mut v =>
-        icons.icon(mut v, "ic", sym, 14.0, if disabled { t.muted } else { t.accent })
-        v.text_box("lbl", label, .Hug, .Hug, v.style(ui.Style {
-            font: theme_font(s, 12.5, false)
-            color: .Some(bloodlineui.color(if disabled { t.muted } else { t.text })), text_trim: .Cap
+priv fn overview_value(mut v: ui.View<Msg>, t: bloodlineui.Theme, key: str, label: str, value: str) {
+    let font = ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM }
+    let shown = nav_label(mut v, visible_name(value), RIGHT_SIDEBAR_WIDTH - 144.0, font)
+    v.row(key, ui.Box { align: .Center, h: .Fixed { pt: 26.0 }, gap: 10.0 }) { mut v =>
+        line(mut v, "label", label, t.muted, 12.5, false)
+        v.text_box("value", shown, .Hug, .Hug, v.style(ui.Style {
+            font, color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
         }))
     }
-    if !disabled { v.on_click(move msg) }
-    v.describe_label(label)
-}
-
-priv fn overview_title(mut v: ui.View<Msg>, title: str, t: bloodlineui.Theme) {
-    let room = RIGHT_SIDEBAR_WIDTH - 2.0 * (12.0 + 12.0)
-    let label = nav_label(mut v, title, room, ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD })
-    section(mut v, "title", label, t)
-    if label != title { hint_for(mut v, title, t, "title") }
+    if shown != value { hint_for(mut v, visible_name(value), t, key) }
 }
 
 priv fn right_overview_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    let no_folder = blocked(s) || s.book.folder.is_empty()
-    if s.conversation.view is .Some(c) {
-        let disabled = blocked(s) || c.readonly || agent.active(c) || c.phase == "unknown" || !s.online || c.archived
-        v.col("session-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-            overview_title(mut v, chat_title(c), t)
-            body_text(mut v, "meta", "${chat_phase(c)} · 分支 ${visible_name(c.branch)}", t)
-            line(mut v, "folder", ui.tokens.fit(c.folder, 34, .Middle), t.muted, 11.5, false)
-            hint_for(mut v, c.folder, t)
-            v.row("ops", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                icon_button(mut v, "pin", .Bookmark, if c.pinned != 0 { "取消置顶" } else { "置顶会话" }, t,
-                    bloodlineui.Action { height: NAV_CONTROL, kind: .Ghost, selected: c.pinned != 0, disabled: blocked(s) || !s.online || c.archived },
-                    command(c, if c.pinned != 0 { "unpin" } else { "pin" }))
-                icon_button(mut v, "rename", .Edit, "重命名", t,
-                    bloodlineui.Action { height: NAV_CONTROL, kind: .Ghost, disabled }, chat(.Intent { name: "rename" }))
-                icon_button(mut v, "timeline", .History, "时间线", t,
-                    bloodlineui.Action { height: NAV_CONTROL, kind: .Ghost }, chat(.Panel { name: "timeline" }))
-                icon_button(mut v, "details", .More, "完整会话管理", t,
-                    bloodlineui.Action { height: NAV_CONTROL, kind: .Ghost }, chat(.Panel { name: "details" }))
-            }
+    let card = v.style(glass_inner_card_style(s, t, false))
+    v.col("workspace-card", ui.Box { gap: 6.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            icons.icon(mut v, "folder", .FolderOpen, 16.0, t.muted)
+            let title = if s.book.folder.is_empty() { "尚未选择工作区" } else { "工作区位置" }
+            line(mut v, "title", title, t.text, 14.0, true)
+            v.describe_heading()
         }
-    } else {
-        v.col("empty-card", ui.Box { gap: 4.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-            overview_title(mut v, if s.book.folder.is_empty() { "未选择工作区" } else { visible_name(project(s.book.folder)) }, t)
-            body_text(mut v, "hint", "发送首条消息开始会话", t)
+        if !s.book.folder.is_empty() {
+            let path = visible_name(s.book.folder)
+            let shown = nav_label(mut v, path, RIGHT_SIDEBAR_WIDTH - 54.0, ui.Font { size_pt: 12.0 })
+            line(mut v, "path", shown, t.muted, 12.0, false)
+            if path != shown { hint_for(mut v, path, t, "path") }
         }
     }
-    // 2x2 Quick-Launcher Grid (Pi Roam-inspired calm action strip)
-    v.col("quick-launcher", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-        section(mut v, "ql-title", "快捷工具", t)
-        v.row("row-1", ui.Box { gap: 6.0 }) { mut v =>
-            quick_launch_tile(s, mut v, t, "ql-files", .FolderCode, "文件树", no_folder, browse(.Open { tab: "list" }))
-            quick_launch_tile(s, mut v, t, "ql-git", .Diff, "Git 差异", no_folder, browse(.Open { tab: "git_status" }))
-        }
-        v.row("row-2", ui.Box { gap: 6.0 }) { mut v =>
-            quick_launch_tile(s, mut v, t, "ql-term", .Terminal, "终端", s.book.session.is_empty(), control(.ToggleBgPanel))
-            quick_launch_tile(s, mut v, t, "ql-evidence", .ListCheck, "验收记录", blocked(s) || s.book.session.is_empty(), evidence(.Open))
-        }
+    if s.book.folder.is_empty() { return }
+    v.col("session-card", ui.Box { gap: 4.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+        if s.conversation.view is .Some(c) {
+            section(mut v, "heading", "会话概况", t)
+            overview_value(mut v, t, "phase", "状态", chat_phase(c))
+            overview_value(mut v, t, "branch", "对话分支", c.branch)
+            overview_value(mut v, t, "turn", "已进行", "${c.turn} 轮")
+            overview_value(mut v, t, "used", "累计用量", "${format_tokens_compact(c.used)} tokens")
+        } else if s.book.session.is_empty() {
+            section(mut v, "heading", "新对话设置", t)
+            overview_value(mut v, t, "budget", "预算", "${format_tokens_compact(s.book.budget)} tokens")
+            overview_value(mut v, t, "rounds", "轮次上限", "${s.book.rounds} 轮")
+            overview_value(mut v, t, "send", "发送快捷键", if s.book.command_enter { "⌘ Return" } else { "Return" })
+        } else { line(mut v, "loading", "正在恢复对话…", t.muted, 13.0, false) }
     }
-    if s.conversation.view is .Some(c) {
-        let disabled = blocked(s) || c.readonly || agent.active(c) || c.phase == "unknown" || !s.online || c.archived
-        if !c.goal.is_empty() || c.verified {
-            v.col("goal-card", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-                v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                    line(mut v, "title", if c.verified { "目标已复核" } else { "当前目标" }, if c.verified { t.success } else { t.text }, 13.5, true)
+    if s.conversation.view is .Some(c) && (!c.goal.is_empty() || !c.evidence.is_empty() || c.verified) {
+        v.col("goal-card", ui.Box { gap: 8.0, pad: ui.Insets.all(14.0), style: card }) { mut v =>
+            v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                line(mut v, "title", if c.verified { "目标已复核" } else { "当前目标" }, if c.verified { t.success } else { t.text }, 13.5, true)
+                if !verified_link(s, c) {
                     icon_button(mut v, "reviews", .ListCheck, "验收记录", t,
                         bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) }, evidence(.Open))
                 }
-                if !c.goal.is_empty() { body_text(mut v, "text", c.goal, t) }
             }
-        }
-        v.col("branch-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-            section(mut v, "branch-title", "对话分支", t)
-            branch_controls(mut v, t, c, s.conversation.branches.view_of(), disabled)
+            if !c.goal.is_empty() { body_text(mut v, "text", c.goal, t) }
+            overview_value(mut v, t, "proofs", "工具回执", "${c.evidence.len()} 份")
         }
     }
 }
@@ -145,22 +110,29 @@ priv fn git_status_ink(status: str, t: bloodlineui.Theme) -> u32 {
 }
 
 priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    // 1. Inline Live Git Changed Files Card
+    if s.book.session.is_empty() {
+        if s.book.folder.is_empty() { line(mut v, "empty", "选择工作区后可查看变更", t.muted, 13.0, false) }
+        else if shows_git_starter(s) { line(mut v, "empty", "开始对话后，这里将显示文件变更和检查点", t.muted, 13.0, false) }
+        else {
+            icon_pill(mut v, "open-git", .Diff, "查看 Git 变更", t, bloodlineui.Action { disabled: blocked(s) },
+                browse(.Open { tab: "git_status" }))
+        }
+        return
+    }
     v.col("git-changes-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
         v.row("git-head", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
             line(mut v, "title", "Git 变更 (${s.controls.right_git_entries.len()})", t.text, 13.5, true)
             icon_button(mut v, "refresh-git", .Refresh, "刷新 Git 状态", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.session.is_empty() },
                 control(.RefreshRightGit))
-            icon_button(mut v, "open-files", .FolderCode, "文件树", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
-                browse(.Open { tab: "list" }))
             icon_button(mut v, "open-history", .History, "变更历史", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
                 browse(.Open { tab: "changes" }))
-            icon_button(mut v, "open-git", .Diff, "打开完整 Git 视图", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
-                browse(.Open { tab: "git_status" }))
+            if !shows_git_starter(s) {
+                icon_button(mut v, "open-git", .Diff, "打开完整 Git 视图", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.folder.is_empty() },
+                    browse(.Open { tab: "git_status" }))
+            }
         }
         if !s.controls.right_git_summary.is_empty() {
             body_text(mut v, "summary", s.controls.right_git_summary, t)
@@ -234,6 +206,10 @@ priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if s.book.session.is_empty() {
+        line(mut v, "empty", "开始对话后可查看用量和后台任务", t.muted, 13.0, false)
+        return
+    }
     let m = s.context_monitor.metrics
     // 1. Context & Cost Ring Card
     v.col("usage-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
@@ -256,12 +232,6 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
                 font: tabular_font(12.0, true)
                 color: .Some(bloodlineui.color(context_ring_ink(s.context_monitor, t))), text_trim: .Cap
             }))
-            icon_button(mut v, "compact", .Compress, "一键压缩上下文", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: blocked(s) || s.book.session.is_empty() },
-                control(.CompactContext), "保留最近轮次与改动文件")
-            icon_button(mut v, "timeline", .History, "完整时间线", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: s.conversation.view.is_none() },
-                chat(.Panel { name: "timeline" }))
         }
         let active_win = active_model_spec(s.model_picker).context_window
         let display_win = if active_win > 0 { active_win } else { m.context_window }
@@ -315,6 +285,10 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
     v.col("bg-jobs-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
         v.row("bg-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             line(mut v, "title", "后台终端 ($bg_n / ${s.bg_terminals.jobs.len()})", t.text, 13.5, true)
+            if ext_enabled(s, "amazme.background-runner") {
+                icon_button(mut v, "open-bg", .Terminal, "管理后台终端", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleBgPanel))
+            }
             icon_button(mut v, "refresh-bg", .Refresh, "刷新后台任务", t,
                 bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: s.book.session.is_empty() },
                 control(.RefreshBgJobs))
@@ -344,25 +318,6 @@ priv fn right_activity_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) 
                     }
                 }
             }
-        }
-    }
-    // 4. Runtime Policy Card
-    v.col("runtime-card", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-        section(mut v, "rt-title", "运行策略", t)
-        v.row("model-line", ui.Box { gap: 5.0, align: .Center }) { mut v =>
-            icons.icon(mut v, "m-ic", .Layers, 13.0, t.muted)
-            line(mut v, "val", model_pill_text(s.model_picker), t.muted, 12.0, false)
-            if s.model_picker.fast_mode && active_model_spec(s.model_picker).fast_eligible {
-                icons.icon(mut v, "fast", .Bolt, 12.0, t.accent)
-            }
-        }
-        v.row("policy-line", ui.Box { gap: 5.0, align: .Center }) { mut v =>
-            icons.icon(mut v, "p-ic", .Shield, 13.0, t.muted)
-            line(mut v, "val", policy_mode_label(s.controls.policy_grant.mode), t.muted, 12.0, false)
-        }
-        v.row("goal-line", ui.Box { gap: 5.0, align: .Center }) { mut v =>
-            icons.icon(mut v, "g-ic", .Target, 13.0, if s.book.goal_mode { t.accent } else { t.muted })
-            line(mut v, "val", if s.book.goal_mode { "目标验证：开" } else { "目标验证：关" }, if s.book.goal_mode { t.accent } else { t.muted }, 12.0, false)
         }
     }
 }
@@ -1573,7 +1528,7 @@ priv fn settings_remote_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
     }
 }
 
-/// Slim Session Details: Session info, Worktree, Compact, Branches.
+/// Session operations and worktree management. Branches live in the title bar.
 priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Session) {
     let disabled = blocked(s) || c.readonly || agent.active(c) || c.phase == "unknown" || !s.online || c.archived
     let can_delete = !blocked(s) && !c.readonly && !agent.active(c) && c.phase != "unknown" && s.online
@@ -1632,14 +1587,10 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
                 icon_pill(mut v, "open", .Branch, "隔离开发", t, bloodlineui.Action { height: 30.0, disabled: blocked(s) }, author_cmd(.Open))
             }
         }
-        if !c.parent.is_empty() {
+        if !c.parent.is_empty() && !c.readonly {
             icon_button(mut v, "parent", .Back, "返回父会话", t, bloodlineui.Action { disabled: blocked(s) },
                 Msg.Visit { session: c.parent.clone(), folder: c.folder.clone() })
         }
-        bloodlineui.divider(mut v, "branches-edge", t, false)
-        section(mut v, "branch-title", "对话分支", t)
-        hint_for(mut v, "可从消息或当前末尾创建分支，项目文件保持原状", t)
-        branch_controls(mut v, t, c, s.conversation.branches.view_of(), disabled)
         if c.queued > 0 || !c.drafts.is_empty() {
             v.row("returned", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                 line(mut v, "title", "消息队列", t.text, 14.0, true)

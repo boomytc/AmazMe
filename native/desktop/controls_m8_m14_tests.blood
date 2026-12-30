@@ -541,12 +541,17 @@ test "floating policy popover, 2-layer model picker keyboard nav, context overvi
 
     // 5. Sidebar per-project '+' starts a fresh empty session in that workspace; OpenModelSettings jumps to providers tab.
     act(mut s, control(.ClosePopovers))
-    s.conversation.sessions = [agent.Session { id: "ux-1", folder: "/demo/AmazMe", title: "界面联动验收", phase: "done", seq: 4 }]
+    s.conversation.sessions = [
+        agent.Session { id: "ux-1", folder: "/demo/AmazMe", title: "界面联动验收", phase: "done", seq: 4 }
+        agent.Session { id: "ux-2", folder: "/demo/Other", title: "其他项目", phase: "done", seq: 1 }
+    ]
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let grp = ui.key("root").child("nav").child("chats-0-false").child("project:/demo/AmazMe").child("header")
-    click(mut scene, mut s, grp.child("new-in-project"))
-    assert s.book.session.is_empty() && s.book.folder == "/demo/AmazMe"
+    assert scene.rect_of(grp.child("new-in-project")).is_none()
+    let other = ui.key("root").child("nav").child("chats-0-false").child("project:/demo/Other").child("header")
+    click(mut scene, mut s, other.child("new-in-project"))
+    assert s.book.session.is_empty() && s.book.folder == "/demo/Other"
     act(mut s, control(.OpenModelSettings))
     assert in_settings(s) && s.controls.settings_tab == "providers"
 }

@@ -286,15 +286,18 @@ test "left, main and right controls share the traffic light center and a continu
     let b_left = box(scene, nav.child("top").child("new"))
     let b_main = box(scene, header.child("right-sidebar"))
     let b_right_tab = box(scene, right_pane.child("right-header").child("rt:overview"))
-    let b_right_close = box(scene, right_pane.child("right-header").child("close-right"))
-    for b in [b_left, b_main, b_right_tab, b_right_close] {
+    assert scene.rect_of(right_pane.child("right-header").child("close-right")).is_none()
+    for b in [b_left, b_main, b_right_tab] {
         assert aligned(b.y, HEADER_TOP) && aligned(b.h, NAV_CONTROL)
         assert aligned(b.y + b.h / 2.0, TRAFFIC_LIGHT_CENTER_Y)
     }
 
     // 4. Switching right sidebar tabs (overview -> changes -> activity) updates content cleanly
-    assert scene.rect_of(right_pane.child("right-body:overview").child("quick-launcher").child("row-1").child("ql-files")).is_some()
-    assert scene.rect_of(right_pane.child("right-body:overview").child("quick-launcher").child("row-2").child("ql-evidence")).is_some()
+    let overview = right_pane.child("right-body:overview")
+    assert scene.rect_of(overview.child("quick-launcher")).is_none()
+    assert scene.rect_of(overview.child("session-card").child("ops")).is_none()
+    assert scene.rect_of(overview.child("session-card").child("branch")).is_some()
+    assert scene.rect_of(overview.child("branch-card")).is_none()
 
     click(mut scene, mut s, right_pane.child("right-header").child("rt:changes"))
     assert s.book.right_pane == "changes" && s.controls.right_git_pending
@@ -337,7 +340,7 @@ test "left, main and right controls share the traffic light center and a continu
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
 
     // 6. Close button & Cmd+Shift+\ toggle cleanly; narrow viewport (< 1080pt) auto-hides without crushing main pane
-    click(mut scene, mut s, right_pane.child("right-header").child("close-right"))
+    click(mut scene, mut s, header.child("right-sidebar"))
     assert s.book.right_pane.is_empty()
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -350,4 +353,41 @@ test "left, main and right controls share the traffic light center and a continu
     narrow.prefer(.Instant)
     let _ = narrow.step_outline(s, mut sh, ui.OutlineText {})
     assert narrow.rect_of(right_pane).is_none()
+}
+
+test "right pane yields to full pages, restores the selected tab and does not duplicate verified evidence" {
+    let s = seeded_dialogue_chat(agent.Session {
+        id: "visible", folder: "/demo", title: "核验", phase: "done", verified: true, goal: "完成检查", seq: 2
+    })
+    s.conversation.viewport = 1280.0
+    let scene = ui.Scene.open<Msg>(4096, 1280.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root")
+    let header = root.child("body").child("header")
+    let pane = root.child("right-pane")
+    act(mut s, .ToggleRightPane)
+    assert s.controls.pending_rpc.is_empty()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(header.child("activity")).is_some()
+    let goal = pane.child("right-body:overview").child("goal-card")
+    assert scene.rect_of(goal).is_some() && scene.rect_of(goal.child("reviews")).is_none()
+    click(mut scene, mut s, pane.child("right-header").child("rt:activity"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.controls.pending_rpc.len() == 3
+    assert scene.rect_of(pane.child("right-body:activity").child("usage-card").child("head").child("timeline")).is_none()
+    click(mut scene, mut s, header.child("details"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert s.conversation.panel == "details" && s.book.right_pane == "activity"
+    assert scene.rect_of(pane).is_none() && scene.rect_of(header.child("right-sidebar")).is_none()
+    assert scene.rect_of(header.child("details")).is_none()
+    assert scene.rect_of(root.child("body").child("details:visible").child("branches")).is_none()
+    click(mut scene, mut s, root.child("body").child("panel-title").child("close"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(pane.child("right-body:activity")).is_some()
+    click(mut scene, mut s, header.child("project").child("branch"))
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(pane).is_none() && scene.rect_of(header.child("project").child("branch")).is_none()
+    assert scene.rect_of(root.child("body").child("branches:visible").child("branches")).is_some()
 }

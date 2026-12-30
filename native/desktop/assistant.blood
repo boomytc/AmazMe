@@ -102,10 +102,10 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if !s.book.folder.is_empty() {
         icon_button(mut v, "files", .FolderCode, "工作区", t, bloodlineui.Action { selected: inspecting(s), disabled: blocked(s), ..icon }, browse(.Open {}))
     }
-    if s.conversation.view.is_some() {
-        icon_button(mut v, "details", .More, "会话管理", t, bloodlineui.Action { selected: s.conversation.panel == "details", ..icon }, chat(.Panel { name: "details" }))
+    if s.conversation.view.is_some() && s.conversation.panel != "details" {
+        icon_button(mut v, "details", .More, "会话管理", t, icon, chat(.Panel { name: "details" }))
     }
-    if v.width() >= RIGHT_BREAKPOINT {
+    if right_pane_available(s, v.width()) {
         let right_open = !s.book.right_pane.is_empty()
         icon_button(mut v, "right-sidebar", .Layers, if right_open { "收起右侧边栏" } else { "展开右侧边栏" }, t,
             bloodlineui.Action { selected: right_open, ..icon }, Msg.ToggleRightPane, "⌘⇧\\")
@@ -286,7 +286,9 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             chat(.Queue { run: c.run.clone(), steer: false }))
     }
     if s.conversation.view is .Some(c) && c.archived {
-        bloodlineui.action(mut v, "restore", "恢复会话", t, bloodlineui.Action { disabled: pending || !s.online }, command(c, "restore"))
+        if s.conversation.panel != "details" {
+            bloodlineui.action(mut v, "restore", "恢复会话", t, bloodlineui.Action { disabled: pending || !s.online }, command(c, "restore"))
+        }
     } else {
         let action = if active && s.conversation.view is .Some(c) { command(c, "stop") } else { Msg.Start }
         let disabled = if active { pending || in_ime || !s.online } else { !can_post(s) }
