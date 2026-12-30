@@ -252,3 +252,30 @@ test "turn-end footer retains the complete original message regardless of first 
         assert prefix.conversation.feed.rows[pfooter].message is .Some(m) && m.text == "\n$block"
     }
 }
+
+test "wrapped table cell lines suppress inter-row dividers and close only on the last visual line of each record" {
+    let raw = "| 函数 | 说明 |\n| --- | --- |\n| greet(name) | 返回 Hello, {name}!，类型注解为 str -> str，并保持原始格式输出给调用方用于验证长单元格换行效果。 |\n| bye() | 结束 |"
+    let feed = Transcript {}
+    append_markdown(mut feed, document(raw), 460.0)
+    // Header (record 0) draws its closing rule.
+    assert feed.rows[0].kind == "grid-head" && table_row_draws_rule(feed.rows[0])
+    // Record 1 wraps into >= 2 visual lines: only its final visual line draws a row divider.
+    let rec1: Vec<u64> = []
+    for i in 0..feed.rows.len() {
+        if feed.rows[i].source_at == 1 && !feed.rows[i].cells.is_empty() { rec1.push(i) }
+    }
+    assert rec1.len() >= 2
+    for j in 0..rec1.len() {
+        let row = feed.rows[rec1[j]]
+        if j == 0 {
+            assert row.decor == "grid-first" && !table_row_draws_rule(row) && row.height == TABLE_WRAP_EDGE
+        } else if j + 1 < rec1.len() {
+            assert row.decor == "grid-mid" && !table_row_draws_rule(row) && row.height == TABLE_WRAP_ROW
+        } else {
+            assert row.decor == "grid-end" && table_row_draws_rule(row) && row.height == TABLE_WRAP_EDGE
+        }
+    }
+    // Final record (record 2) has no trailing divider after the table.
+    let last = feed.rows[feed.rows.len() - 1]
+    assert last.source_at == 2 && !table_row_draws_rule(last)
+}

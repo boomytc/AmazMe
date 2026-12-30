@@ -4,7 +4,8 @@ priv const TABLE_GAP: f32 = 16.0
 priv const TABLE_MIN: f32 = 70.0
 priv const TABLE_HEAD_ROW: f32 = 38.0
 priv const TABLE_DATA_ROW: f32 = 40.0
-priv const TABLE_WRAP_ROW: f32 = 26.0
+priv const TABLE_WRAP_EDGE: f32 = 30.0
+priv const TABLE_WRAP_ROW: f32 = 22.0
 
 priv struct CellRun {
     width: f32
@@ -98,8 +99,14 @@ priv fn table_lines(mut feed: Transcript, fields: [CellRun], header: bool, odd: 
             if offsets[i] <= field.label.len() { more = true }
         }
         let kind = if header { "grid-head" } else if odd { "grid-odd" } else { "grid-even" }
-        let height = if header { TABLE_HEAD_ROW } else if start && !more { TABLE_DATA_ROW } else { TABLE_WRAP_ROW }
-        let decor = if more { "grid-cont" } else { "" }
+        let single = start && !more
+        let decor = if single { "grid-single" }
+            else if start { "grid-first" }
+            else if more { "grid-mid" }
+            else { "grid-end" }
+        let height = if single { if header { TABLE_HEAD_ROW } else { TABLE_DATA_ROW } }
+            else if start || !more { TABLE_WRAP_EDGE }
+            else { TABLE_WRAP_ROW }
         segment(mut feed, Segment { kind, decor, cells: move cells, height, block: feed.blocks, source_at: record })
         start = false
         if !more { return true }
@@ -171,11 +178,13 @@ priv fn table_rows(mut feed: Transcript, part: Part, table: MarkdownGrid, doc: D
     feed.rows[before].label = move label
     let last = feed.rows.len() - 1
     if last == before { feed.rows[last].decor = "grid-only" }
+    else if feed.rows[last].decor == "grid-end" { feed.rows[last].decor = "grid-last-end" }
     else { feed.rows[last].decor = "grid-last" }
-    if feed.rows[before].height < TABLE_HEAD_ROW {
-        feed.total += TABLE_HEAD_ROW - feed.rows[before].height
-        feed.rows[before].height = TABLE_HEAD_ROW
-        feed.heights[before] = (TABLE_HEAD_ROW * 64.0).to_i64()
+    let head_min = if feed.rows[before].decor == "grid-first" { 32.0f32 } else { TABLE_HEAD_ROW }
+    if feed.rows[before].height < head_min {
+        feed.total += head_min - feed.rows[before].height
+        feed.rows[before].height = head_min
+        feed.heights[before] = (head_min * 64.0).to_i64()
     }
 }
 
@@ -206,19 +215,29 @@ priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32) {
     }
 }
 
+priv fn table_row_draws_rule(row: Segment) -> bool {
+    row.decor != "grid-first" && row.decor != "grid-mid" &&
+        row.decor != "grid-last" && row.decor != "grid-last-end" && row.decor != "grid-only"
+}
+
 priv fn cell_fields(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, card_w: f32) {
     let header = row.kind == "grid-head"
-    let draw_rule = row.decor != "grid-cont" && row.decor != "grid-last" && row.decor != "grid-only"
+    let draw_rule = table_row_draws_rule(row)
     let rule_w = std.f32.max(0.0, card_w - 2.0 * MESSAGE_INSET)
     let rule_color = if header {
         ui.Color.from_rgb(t.text, if t.dark { 0.16 } else { 0.14 })
     } else {
         ui.Color.from_rgb(t.text, if t.dark { 0.08 } else { 0.07 })
     }
+    let pad = if row.decor == "grid-first" {
+        ui.Insets { left: MESSAGE_INSET, right: MESSAGE_INSET, top: 8.0, bottom: 0.0 }
+    } else if row.decor == "grid-end" || row.decor == "grid-last-end" {
+        ui.Insets { left: MESSAGE_INSET, right: MESSAGE_INSET, top: 0.0, bottom: 8.0 }
+    } else { ui.Insets.xy(MESSAGE_INSET, 0.0) }
     // Open editorial table directly on canvas: no boxed frame, no vertical lines,
-    // clean horizontal hairline below header and between records.
+    // clean horizontal hairline below header and strictly after the last visual line of each record.
     v.row(key, ui.Box {
-        h: .Fixed { pt: row.height }, gap: TABLE_GAP, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0),
+        h: .Fixed { pt: row.height }, gap: TABLE_GAP, align: .Center, pad,
         style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) })
     }) { mut v =>
         if draw_rule && rule_w > 0.0 {
