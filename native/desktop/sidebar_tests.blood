@@ -33,17 +33,19 @@ test "sidebar shares its title band, keeps native window controls clear and need
         let header = box(scene, top)
         let group = nav.child("chats-0-false").child("project:/demo/AmazMe")
         let band = box(scene, group.child("header"))
-        assert header.h == HEADER_HEIGHT && header.y == TITLE_INSET
-        assert band.y == header.y + header.h + 6.0 && band.h == 34.0
+        assert header.h == HEADER_HEIGHT && header.y == HEADER_TOP
+        assert header.y + header.h <= 48.0
+        assert band.y == header.y + header.h + 6.0 && band.h == 32.0
         assert scene.rect_of(nav.child("device")).is_none() && scene.rect_of(top.child("brand")).is_none()
         let ax = scene.a11y.curr.name_bytes()
         assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("本机已连接")) == ax.len()
         for k in ["pick", "find", "new"] {
             let button = box(scene, top.child(k))
-            assert button.y >= 32.0 && button.w == NAV_CONTROL && button.h == NAV_CONTROL
+            assert button.y >= HEADER_TOP && button.w == NAV_CONTROL && button.h == NAV_CONTROL
             assert aligned(button.y + button.h/2.0, header.y + header.h/2.0)
         }
-        if s.nav { assert box(scene, top.child("back")).y >= 32.0 }
+        if s.nav { assert box(scene, top.child("back")).y >= HEADER_TOP }
+        else { assert sidebar_button(scene, top.child("collapse-nav"), "收起侧栏") }
         assert sidebar_button(scene, top.child("pick"), "打开项目")
         assert sidebar_button(scene, top.child("find"), "搜索")
         assert sidebar_button(scene, top.child("new"), "新建对话")
@@ -113,4 +115,92 @@ test "project and chat names cannot masquerade as the new conversation or settin
     assert sidebar_button(scene, folder.child("items").child("a"), "会话，新建对话")
     assert sidebar_button(scene, nav.child("top").child("new"), "新建对话")
     assert sidebar_button(scene, nav.child("manage").child("prefs"), "设置")
+}
+
+test "sidebar collapse toggle and right-click context menus operate on non-active sessions and project groups" {
+    let active = agent.Session { id: "s-active", folder: "/demo/AmazMe", title: "当前会话", phase: "done", seq: 4 }
+    let other = agent.Session { id: "s-other", folder: "/demo/AmazMe", title: "非当前会话", phase: "done", seq: 2 }
+    let s = seeded_chat(active.clone())
+    s.online = true
+    s.conversation.sessions = [active.clone(), other.clone()]
+    s.conversation.viewport = 1280.0
+    let scene = ui.Scene.open<Msg>(2048, 1280.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+
+    // 1. Sidebar collapse toggle (Cmd+\) collapses sidebar & shows expand-nav in header while keeping reading column centered.
+    assert scene.rect_of(ui.key("root").child("nav")).is_some()
+    scene.input(mut s, .Key { key: .Char { ch: '\\' }, mods: ui.Mods { cmd: true } })
+    assert s.book.sidebar_collapsed
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(ui.key("root").child("nav")).is_none()
+    assert scene.rect_of(ui.key("root").child("body").child("header").child("expand-nav")).is_some()
+    let collapsed_comp = box(scene, ui.key("root").child("body").child("composer"))
+    assert collapsed_comp.w >= 760.0 && collapsed_comp.w <= 800.0
+    click(mut scene, mut s, ui.key("root").child("body").child("header").child("expand-nav"))
+    assert !s.book.sidebar_collapsed
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+
+    // 2. Hover + click '⋯' on NON-ACTIVE sidebar session row opens floating context menu -> Pin works without failing matches_view!
+    let other_row = ui.key("root").child("nav").child("chats-0-false").child("project:/demo/AmazMe").child("items").child("s-other")
+    hover_control(mut scene, mut s, other_row)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(other_row.child("more")).is_some()
+    click(mut scene, mut s, other_row.child("more"))
+    assert s.context_menu.open
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let menu = ui.key("root").child("context-menu-host").child("backdrop").child("anchor").child("menu")
+    assert scene.rect_of(menu.child("item:pin")).is_some()
+    assert scene.rect_of(menu.child("item:delete")).is_some()
+    click(mut scene, mut s, menu.child("item:pin"))
+    assert !s.context_menu.open
+    assert s.conversation.plan is .Some(pin_req) && pin_req.op == "pin" && pin_req.session == "s-other"
+    assert s.book.session == "s-active"
+    s.conversation.plan = .None
+
+    // 3. Context menu on non-active session -> Delete opens confirm_dialog -> Accept queues backend "delete" op & ack removes it without switching active session!
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    hover_control(mut scene, mut s, other_row)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, other_row.child("more"))
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, menu.child("item:delete"))
+    assert s.confirm is .Some(cf) && cf.kind == "delete" && cf.name == "非当前会话"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, ui.key("root").child("confirm-host").child("confirm").child("card").child("actions").child("accept"))
+    let .Some(del_req) = s.conversation.plan.clone() else { assert false; return }
+    assert del_req.op == "delete" && del_req.session == "s-other"
+    s.conversation.plan = .None
+    submit_agent(mut s, move del_req, "del-1", "", "")
+    let .Some(out) = s.book.outgoing.clone() else { assert false; return }
+    acknowledge_chat(mut s, out.request, agent.Reply { status: "ok" })
+    assert s.book.session == "s-active" && s.conversation.sessions.len() == 1 && s.conversation.sessions[0].id == "s-active"
+
+    // 4. Deleting the CURRENTLY ACTIVE session navigates away cleanly!
+    let active_del = agent.Request { op: "delete", id: "del-active", session: "s-active" }
+    s.book.outgoing = .Some(Outgoing { request: active_del.clone(), generation: s.book.generation })
+    acknowledge_chat(mut s, active_del, agent.Reply { status: "ok" })
+    assert s.book.session.is_empty() && s.conversation.sessions.is_empty()
+
+    // 5. Project Group Header '⋯' menu -> "在访达中显示" sets s.reveal_path!
+    s.conversation.sessions = [active.clone()]
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let proj_more = ui.key("root").child("nav").child("chats-0-false").child("project:/demo/AmazMe").child("header").child("more")
+    click(mut scene, mut s, proj_more)
+    assert s.context_menu.open
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, menu.child("item:reveal"))
+    assert s.reveal_path == "/demo/AmazMe" && !s.context_menu.open
 }

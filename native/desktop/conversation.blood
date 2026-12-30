@@ -28,7 +28,7 @@ priv enum ChatCmd {
     Queue { run: str, steer: bool }
     Command { request: agent.Request }
     Review { session: str, run: str, call: str, seal: str }
-    UseGoal, Archive, ArchivedPage { offset: u64 }, Search, SearchDone, SearchFocus, SearchBlur
+    ToggleGoalMode, Archive, ArchivedPage { offset: u64 }, Search, SearchDone, SearchFocus, SearchBlur
     Find { value: str }
     PreviewPage { index: u64 }
     History { older: bool }
@@ -164,6 +164,15 @@ priv fn change_mode(mut s: State) {
 
 priv fn set_intent(mut s: State, name: str, at: u64) {
     s.conversation.panel = ""
+    if name == "goal" {
+        s.book.goal_mode = true
+        s.book.intent = "send"
+        s.book.fork_at = 0
+        s.dirty = true
+        s.focus_on_open = true
+        s.notice = ""
+        return
+    }
     if s.book.intent != name || s.book.fork_at != at {
         s.book.intent = name.clone()
         s.book.fork_at = at
@@ -212,7 +221,6 @@ priv fn start_input(mut s: State) {
     let text = s.note.doc.to_str()
     let session = s.book.session.clone()
     if s.book.intent == "rename" && text.len() > 512 { s.notice = "会话名称最多 512 字节。"; return }
-    if s.book.intent == "goal" && text.len() > 8192 { s.notice = "目标最多 8,192 字节。"; return }
     let req = match s.book.intent {
         "integrate" => agent.Request { op: "integrate", session: session.clone(), branch: s.book.branch.clone(),
             expected: s.book.author.clone(), text: text.trim() }
@@ -234,7 +242,7 @@ priv fn start_input(mut s: State) {
             let .Some(p) = c.pending else { return }
             agent.Request { op: "resolve", session: session.clone(), expected: c.run.clone(), call: p.id.clone(), seal: p.seal.clone(), text: text.clone() }
         }
-        "goal" | "compact" => agent.Request { op: s.book.intent.clone(), session: session.clone(), text: text.clone() }
+        "compact" => agent.Request { op: "compact", session: session.clone(), text: text.clone() }
         "child" => agent.Request { op: "delegate", session: session.clone(), text: text.clone(), budget: s.book.budget, rounds: s.book.rounds }
         "send" => agent.Request { op: "send", session: session.clone(), text: text.clone(),
             branch: s.book.branch.clone(),
@@ -245,11 +253,44 @@ priv fn start_input(mut s: State) {
     s.conversation.plan = .Some(agent.from_branch(move req, s.book.branch))
 }
 
+priv fn sidebar_scoped_op(op: str) -> bool {
+    op == "pin" || op == "unpin" || op == "archive" || op == "restore" || op == "delete" || op == "rename"
+}
+
+priv fn find_sidebar_session(s: State, id: str) -> Option<agent.Session> {
+    if id.is_empty() { return .None }
+    if s.conversation.view is .Some(c) && c.id == id { return .Some(c.clone()) }
+    for row in s.conversation.pinned { if row.id == id { return .Some(row.clone()) } }
+    for row in s.conversation.sessions { if row.id == id { return .Some(row.clone()) } }
+    for row in s.conversation.archived_sessions { if row.id == id { return .Some(row.clone()) } }
+    .None
+}
+
+priv fn matches_sidebar_op(c: agent.Session, req: agent.Request) -> bool {
+    if req.session != c.id || req.op.is_empty() || !req.id.is_empty() { return false }
+    if req.op == "delete" {
+        return !c.readonly && !agent.active(c) && c.phase != "unknown" &&
+            req.text.is_empty() && req.folder.is_empty() && req.call.is_empty() && req.seal.is_empty()
+    }
+    if c.archived { return req.op == "restore" && !agent.active(c) }
+    match req.op {
+        "pin" => c.pinned == 0
+        "unpin" => c.pinned != 0
+        "archive" => !agent.active(c) && c.phase != "unknown"
+        "rename" => !c.readonly && !agent.active(c) && c.phase != "unknown" && !req.title.trim().is_empty() && req.title.len() <= 512
+        _ => false
+    }
+}
+
 /// Every destructive or billable action carries the identity shown on its button.
 /// Matching only the verb could authorize a newer request after reconnect.
 priv fn matches_view(c: agent.Session, req: agent.Request, reviewed: str) -> bool {
     if req.session != c.id || req.op.is_empty() || !req.id.is_empty() || !agent.matches_branch(req, c.branch) { return false }
     if c.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" && req.op != "pin" && req.op != "unpin" { return false }
+    if req.op == "delete" {
+        return !c.readonly && !agent.active(c) && c.phase != "unknown" &&
+            req.text.is_empty() && req.folder.is_empty() && req.call.is_empty() && req.seal.is_empty()
+    }
     if c.archived { return req.op == "restore" }
     match req.op {
         "pin" => c.pinned == 0
@@ -262,6 +303,7 @@ priv fn matches_view(c: agent.Session, req: agent.Request, reviewed: str) -> boo
             c.pending is .Some(p) && p.id == req.call && !p.seal.is_empty() && p.seal == req.seal &&
             (req.op == "deny" || reviewed == p.seal)
         "goal" => !c.goal.is_empty() && req.text.is_empty() && !agent.active(c) && c.phase != "unknown"
+        "auto_compact" => !agent.active(c) && c.phase != "unknown"
         "archive" | "switch" => !agent.active(c) && c.phase != "unknown"
         _ => false
     }
@@ -274,12 +316,9 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         .Author { item } => author_action(mut s, item)
         .Inbox { action } => inbox_action(mut s, action)
         .Evidence { action } => evidence_action(mut s, action)
-        .UseGoal => if writable(s) && !running(s) && s.book.intent == "send" &&
-            !std.text.trim(s.note.doc.text()).is_empty() && !(s.conversation.view is .Some(c) && (c.phase == "unknown" || !c.goal.is_empty())) {
-            if s.note.doc.len() > 8192 { s.notice = "目标最多 8,192 字节。"; return }
-            s.conversation.submitted_generation = s.book.generation
-            s.conversation.plan = .Some(agent.Request { op: "goal", session: s.book.session.clone(),
-                branch: s.book.branch.clone(), text: s.note.doc.to_str() })
+        .ToggleGoalMode => if !blocked(s) && !composing(s.note) {
+            s.book.goal_mode = !s.book.goal_mode
+            s.dirty = true
         }
         .Search => if !composing(s.note) {
             s.nav = s.conversation.viewport < BREAKPOINT
@@ -393,9 +432,14 @@ priv fn chat_action(mut s: State, cmd: ChatCmd) {
         }
         .Command { request } => {
             if showing_inbox(s) && request.op != "stop" { return }
-            if !s.online || blocked(s) || composing(s.note) || s.conversation.stale { return }
-            if s.conversation.view is .Some(c) && matches_view(c, request, s.conversation.reviewing) {
+            if !s.online || blocked(s) || composing(s.note) { return }
+            if !s.conversation.stale && s.conversation.view is .Some(c) && matches_view(c, request, s.conversation.reviewing) {
                 if request.op == "approve" && !(c.pending is .Some(p) && current_review(s, c, p)) { return }
+                s.conversation.plan = .Some(request.clone())
+                return
+            }
+            if sidebar_scoped_op(request.op) && find_sidebar_session(s, request.session) is .Some(target) &&
+                matches_sidebar_op(target, request) {
                 s.conversation.plan = .Some(request.clone())
             }
         }
@@ -428,8 +472,9 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
         let first_line = std.text.trim(req.text)
         let title = if just_open { project(s.book.folder) } else if req.op == "plan" { "只读任务计划" }
             else { short(first_line[0..line_end(first_line, 0)].clone(), 120) }
+        let goal_text = if req.op == "send" && s.book.goal_mode { short(first_line, 8192) } else { "" }
         let create = agent.Request { op: "create", session: session_id.clone(), id: create_id.clone(), title: move title,
-            model: agent.MODEL, folder: s.book.folder.clone()
+            model: agent.MODEL, folder: s.book.folder.clone(), goal: move goal_text
             expected: if s.book.folder == s.book.selection.folder { s.book.selection.root.clone() } else { "" } }
         req.session = session_id.clone()
         s.book.session = session_id.clone()
@@ -441,6 +486,12 @@ priv fn submit_agent(mut s: State, move req: agent.Request, id: str, session_id:
         s.book.outgoing = .Some(Outgoing { request: move create, then_send: if just_open { .None } else { .Some(move req) },
             generation, key: next_key.clone(), previous: key.clone() })
         s.revision += 1
+    } else if req.op == "send" && s.conversation.view is .Some(c) && (s.book.goal_mode && c.goal.is_empty() || !s.book.goal_mode && !c.goal.is_empty()) {
+        let goal_req = agent.Request {
+            op: "goal", id: "$id-goal", session: req.session.clone(), branch: req.branch.clone()
+            text: if s.book.goal_mode { short(std.text.trim(req.text), 8192) } else { "" }
+        }
+        s.book.outgoing = .Some(Outgoing { request: move goal_req, then_send: .Some(move req), generation, key: key.clone() })
     } else {
         s.book.outgoing = .Some(Outgoing { request: move req, generation, key: key.clone() })
     }

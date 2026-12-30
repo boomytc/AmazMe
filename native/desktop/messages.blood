@@ -48,6 +48,53 @@ priv fn problem(reply: agent.Reply) -> str {
     }
 }
 
+priv fn apply_sidebar_ack(mut s: State, req: agent.Request, reply: agent.Reply) {
+    let sid = req.session
+    match req.op {
+        "delete" => {
+            s.conversation.sessions.retain(|row: agent.Session| -> bool { row.id != sid })
+            s.conversation.pinned.retain(|row: agent.Session| -> bool { row.id != sid })
+            s.conversation.archived_sessions.retain(|row: agent.Session| -> bool { row.id != sid })
+            s.navigation.matches.retain(|row: agent.Session| -> bool { row.id != sid })
+        }
+        "archive" => {
+            s.conversation.sessions.retain(|row: agent.Session| -> bool { row.id != sid })
+            s.conversation.pinned.retain(|row: agent.Session| -> bool { row.id != sid })
+            s.navigation.matches.retain(|row: agent.Session| -> bool { row.id != sid })
+        }
+        "restore" => {
+            s.conversation.archived_sessions.retain(|row: agent.Session| -> bool { row.id != sid })
+        }
+        "pin" => {
+            if reply.view is .Some(v) && v.id == sid {
+                for row in mut s.conversation.sessions {
+                    if row.id == sid { row.pinned = v.pinned; row.seq = v.seq }
+                }
+                let exists = for row in s.conversation.pinned { if row.id == sid { break true } } else { false }
+                if !exists {
+                    let next = Vec.new<agent.Session>()
+                    next.push(v.clone())
+                    for row in s.conversation.pinned { next.push(row.clone()) }
+                    s.conversation.pinned = move next
+                }
+            }
+        }
+        "unpin" => {
+            s.conversation.pinned.retain(|row: agent.Session| -> bool { row.id != sid })
+            for row in mut s.conversation.sessions {
+                if row.id == sid { row.pinned = 0 }
+            }
+        }
+        "rename" => {
+            if !req.title.is_empty() {
+                for row in mut s.conversation.sessions { if row.id == sid { row.title = req.title.clone() } }
+                for row in mut s.conversation.pinned { if row.id == sid { row.title = req.title.clone() } }
+            }
+        }
+        _ => {}
+    }
+}
+
 priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     let .Some(p) = s.book.outgoing.clone() else { return }
     if req != p.request { return }
@@ -98,7 +145,10 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
         navigate(mut s, req.session, "")
         return
     }
-    if req.session != s.book.session { return }
+    if req.session != s.book.session {
+        apply_sidebar_ack(mut s, req, reply)
+        return
+    }
     if req.op == "unregister" {
         if inspecting(s) && s.inspector.tab == "artifacts" { pick_tab(mut s, "artifacts") }
         confirm_action(mut s, .Unregistered, std.perf.now_ns())
@@ -124,7 +174,8 @@ priv fn acknowledge_chat(mut s: State, req: agent.Request, reply: agent.Reply) {
     s.conversation.history = HistoryPages {}
     s.offset = 0
     s.revision += 1
-    if req.op == "archive" || req.op == "restore" {
+    if req.op == "archive" || req.op == "restore" || req.op == "delete" {
+        apply_sidebar_ack(mut s, req, reply)
         let folder = s.book.folder.clone()
         navigate(mut s, "", folder)
     }

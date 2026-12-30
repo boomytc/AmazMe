@@ -20,8 +20,10 @@ test "workspace glyphs share centers and hits across both themes at and around t
         let original = box(scene, open)
         let commands = body.child("composer").child("commands")
         let send = box(scene, commands.child("start"))
-        let skills = box(scene, commands.child("skills"))
-        assert aligned(send.y, skills.y) && aligned(send.h, skills.h)
+        let attach = box(scene, commands.child("attach-image"))
+        assert aligned(send.y, attach.y) && aligned(send.h, attach.h)
+        assert scene.rect_of(commands.child("skills")).is_none()
+        assert scene.rect_of(commands.child("plan")).is_none()
         assert send.x + send.w <= width - body_padding(width) && send.y + send.h < 520.0
         if width >= BREAKPOINT {
             let nav = ui.key("root").child("nav")
@@ -71,9 +73,10 @@ test "tooltips do not authorize or cancel credential reads or escape the file ed
     let shell = ui.FakeShell {}
     scene.prefer(.Instant)
     let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
-    hover_control(mut scene, mut s, ui.key("root").child("body").child("header").child("switch"))
+    hover_control(mut scene, mut s, ui.key("root").child("body").child("panel-title").child("close"))
     let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
-    assert s.hint.text == "本地检查" && s.setup.ticket == ticket && s.setup.stage is .Confirm
+    assert s.hint.text == "返回对话" && s.setup.ticket == ticket && s.setup.stage is .Confirm
+    assert scene.rect_of(ui.key("root").child("body").child("header").child("switch")).is_none()
     act(mut s, .Tick)
     assert !claim_key_read(mut s) && std.json.encode(s.book) == before
     let file = read_buffer("保留草稿")

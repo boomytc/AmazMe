@@ -20,6 +20,13 @@ priv fn context_ring_label(mon: ContextMonitorState) -> str {
     "${pct}%"
 }
 
+priv fn context_ring_ink(mon: ContextMonitorState, t: bloodlineui.Theme) -> u32 {
+    if mon.metrics.fill_bps >= 9_000 { t.danger }
+    else if mon.metrics.warning { t.warning }
+    else if mon.metrics.fill_bps > 0 { t.accent }
+    else { t.muted }
+}
+
 priv fn format_tokens_compact(n: u64) -> str {
     if n >= 1_000_000 {
         let whole = n / 1_000_000
@@ -54,18 +61,59 @@ priv fn context_tooltip(mon: ContextMonitorState) -> str {
     "上下文窗口 · ${pct}% 已用（剩余 ${left}%）· $used / $total"
 }
 
-priv fn breakdown_row(mut v: ui.View<Msg>, key: str, dot_ink: u32, label: str, amount: u64, t: bloodlineui.Theme) {
+/// Quiet 18x18 circular progress ring trigger inside the composer footer (no noisy `0%` text).
+priv fn context_ring_trigger(mon: ContextMonitorState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    let fill_bps = std.num.min(mon.metrics.fill_bps, 10_000)
+    let frac = fill_bps.to_f32() / 10_000.0
+    let ring_color = bloodlineui.color(context_ring_ink(mon, t))
+    let track_color = bloodlineui.color(t.border)
+    let btn_st = v.style(ui.Style {
+        radius: bloodlineui.CONTROL_RADIUS
+        bg: .Some(if mon.open { bloodlineui.color(t.raised) } else { ui.Color.clear() })
+        hover_bg: .Some(bloodlineui.color(t.raised))
+        pressed_bg: .Some(bloodlineui.color(t.border))
+        border_w: if mon.open { 1.0 } else { 0.0 }
+        border: .Some(bloodlineui.color(if mon.open { t.border } else { t.panel }))
+        focus_for: v.scope_id().child("ctx-ring")
+    })
+    v.row("ctx-ring", ui.Box {
+        w: .Fixed { pt: bloodlineui.CONTROL_HEIGHT }, h: .Fixed { pt: bloodlineui.CONTROL_HEIGHT }, align: .Center, justify: .Center, style: btn_st
+    }) { mut v =>
+        v.canvas_static("ring-canvas", ui.Size { w: 18.0, h: 18.0 }) { mut c =>
+            let center = ui.canvas.Pt.new(9.0, 9.0)
+            let tau = 6.2831853f32
+            let start = -1.5707963f32
+            c.arc(center, 6.5, 0.0, tau, ui.canvas.StrokeStyle { width: 2.0, ink: track_color })
+            if fill_bps > 0 {
+                let sweep = std.f32.max(0.28, frac * tau)
+                c.arc(center, 6.5, start, start + sweep, ui.canvas.StrokeStyle { width: 2.2, ink: ring_color })
+            }
+        }
+    }
+    v.on_click(control(.ToggleContextMonitor))
+    v.describe_label("上下文用量 ${context_ring_label(mon)}")
+    v.describe(ui.SELECTABLE | (if mon.open { ui.SELECTED } else { 0u8 }), context_tooltip(mon))
+    hint_for(mut v, context_tooltip(mon), t, "ctx-ring")
+}
+
+priv fn breakdown_row_3col(mut v: ui.View<Msg>, key: str, dot_ink: u32, label: str, amount: u64, cost_micros: u64, t: bloodlineui.Theme) {
     v.row(key, ui.Box { h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center }) { mut v =>
         dot(mut v, dot_ink)
         line(mut v, "lbl", label, t.text, 12.0, false)
-        bloodlineui.text(mut v, "val", if amount == 0 { "—" } else { token_number(amount) }, t,
-            bloodlineui.Text { size: 12.0, mono: true, muted: amount == 0 })
+        v.text_box("val", if amount == 0 { "—" } else { token_number(amount) }, .Fixed { pt: 88.0 }, .Hug, v.style(ui.Style {
+            overlay: true, font: tabular_font(12.0, false), text_align: .Some(.Right)
+            color: .Some(bloodlineui.color(if amount == 0 { t.muted } else { t.text })), text_trim: .Cap
+        }))
+        v.text_box("cost", format_usd_micros(cost_micros), .Fixed { pt: 68.0 }, .Hug, v.style(ui.Style {
+            overlay: true, font: tabular_font(12.0, false), text_align: .Some(.Right)
+            color: .Some(bloodlineui.color(if cost_micros == 0 { t.muted } else { t.text })), text_trim: .Cap
+        }))
     }
 }
 
 priv fn scope_tile(mut v: ui.View<Msg>, key: str, label: str, total: u64, active: bool, t: bloodlineui.Theme, scope_id: str) {
     let st = v.style(ui.Style {
-        radius: 8.0
+        overlay: true, radius: 9.0
         bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.page }))
         hover_bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.raised }))
         border_w: 1.0, border: .Some(bloodlineui.color(if active { t.accent } else { t.border }))
@@ -73,18 +121,48 @@ priv fn scope_tile(mut v: ui.View<Msg>, key: str, label: str, total: u64, active
     v.col(key, ui.Box { w: .Fill, gap: 2.0, pad: ui.Insets.xy(10.0, 7.0), style: st }) { mut v =>
         bloodlineui.text(mut v, "lbl", label, t,
             bloodlineui.Text { size: 11.0, strong: active, ink: .Some(if active { t.accent } else { t.muted }) })
-        bloodlineui.text(mut v, "num", format_tokens_compact(total), t,
-            bloodlineui.Text { size: 14.0, strong: true, mono: true, ink: .Some(if active { t.accent } else { t.text }) })
+        v.text_box("num", format_tokens_compact(total), .Fill, .Hug, v.style(ui.Style {
+            overlay: true, font: tabular_font(14.0, true)
+            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
+        }))
     }
     v.on_click(control(.SelectContextScope { scope: scope_id.clone() }))
 }
 
-priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn ratio_stack_bar(mut v: ui.View<Msg>, key: str, width: f32,
+    segs: [(str, u64, u32); 4], t: bloodlineui.Theme)
+{
+    let total = segs[0].1 + segs[1].1 + segs[2].1 + segs[3].1
+    v.row(key, ui.Box {
+        w: .Fixed { pt: width }, h: .Fixed { pt: 5.0 }, gap: 1.0
+        style: v.style(ui.Style { overlay: true, radius: 2.5, bg: .Some(bloodlineui.color(t.raised)) })
+    }) { mut v =>
+        if total > 0 {
+            for seg in segs {
+                if seg.1 == 0 { continue }
+                let seg_w = std.f32.max(3.0, width * (seg.1.to_f32() / total.to_f32()))
+                v.row(seg.0, ui.Box {
+                    w: .Fixed { pt: seg_w }, h: .Fixed { pt: 5.0 }
+                    style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(seg.2)) })
+                }) { mut _v => {} }
+            }
+        }
+    }
+}
+
+priv fn context_monitor_card_width(vw: f32) -> f32 {
+    std.f32.min(428.0, std.f32.max(310.0, vw - 24.0))
+}
+
+priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: bloodlineui.Theme,
+    spec: providers.ModelSpec = providers.ModelSpec {})
+{
     let m = mon.metrics
     let warn = m.warning
     let pct = m.fill_bps / 100
     let hit_pct = m.cache_hit_bps / 100
-    let card_w = std.f32.min(460.0, std.f32.max(320.0, content_width(v.width())))
+    let card_w = context_monitor_card_width(v.width())
+    let surface = popover_surface(t)
     let bar_w = card_w - 28.0
     let fill_w = if m.fill_bps == 0 { 0.0f32 }
         else { std.f32.max(4.0, bar_w * (std.num.min(m.fill_bps, 10_000).to_f32() / 10_000.0)) }
@@ -92,120 +170,139 @@ priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
     let cache_write_ink = t.accent
     let uncached_ink = t.warning
     let output_ink: u32 = if t.dark { 0xa78bfa } else { 0x6d28d9 }
+    let fill_ink = context_ring_ink(mon, t)
 
     v.col("context-monitor", ui.Box {
         w: .Fixed { pt: card_w }, gap: 10.0, pad: ui.Insets.all(14.0)
         style: v.style(ui.Style {
-            radius: 14.0, bg: .Some(bloodlineui.color(t.panel))
+            overlay: true, blocks_input: true, radius: 16.0
+            bg: .Some(bloodlineui.color(surface))
             border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-            shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: if t.dark { 0.36 } else { 0.14 }
+            shadow_blur: 28.0, shadow_dy: 10.0, shadow_alpha: if t.dark { 0.46 } else { 0.18 }
         })
     }) { mut v =>
-        // 1. Header with percentage badge, compact footer toggle, compress & refresh
+        v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
+        // 1. Header: 上下文 + % badge + 精简 toggle + one-click 压缩 (auto_compact) + refresh + close
         v.row("ring-bar", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            line(mut v, "title", "上下文窗口", t.text, 14.0, true)
+            line(mut v, "title", "上下文", t.text, 14.0, true)
             v.row("badge", ui.Box {
                 h: .Fixed { pt: 22.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0)
                 style: v.style(ui.Style {
-                    radius: 11.0
+                    overlay: true, radius: 11.0
                     bg: .Some(bloodlineui.color(if warn { t.raised } else { t.accent_soft }))
                 })
             }) { mut v =>
                 let label = if warn { "${context_ring_label(mon)} · 偏高" } else { context_ring_label(mon) }
-                bloodlineui.text(mut v, "ring", label, t,
-                    bloodlineui.Text { size: 11.5, strong: true, ink: .Some(if warn { t.warning } else { t.accent }) })
+                v.text_box("ring", label, .Hug, .Hug, v.style(ui.Style {
+                    overlay: true, font: tabular_font(11.5, true)
+                    color: .Some(bloodlineui.color(if warn { t.warning } else { t.accent })), text_trim: .Cap
+                }))
             }
             v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
             bloodlineui.action(mut v, "compact-toggle", if mon.compact_composer { "精简: 开" } else { "精简" }, t,
-                bloodlineui.Action { kind: .Ghost, height: 24.0, selected: mon.compact_composer },
+                bloodlineui.Action { kind: .Ghost, height: 26.0, selected: mon.compact_composer },
                 control(.ToggleCompactComposer))
             hint_for(mut v, "精简输入栏：收起次要工具按钮", t)
             bloodlineui.action(mut v, "compact", "压缩", t,
-                bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.CompactContext))
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.CompactContext))
+            hint_for(mut v, "一键自动压缩上下文并保留最近轮次与改动文件", t)
             icon_button(mut v, "refresh", .Refresh, "刷新用量", t,
-                bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.RefreshContext))
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshContext))
             icon_button(mut v, "close", .Close, "关闭", t,
-                bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.ToggleContextMonitor))
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
         }
-        // 2. Context occupancy bar
-        v.col("meter-wrap", ui.Box { gap: 4.0 }) { mut v =>
-            v.row("track", ui.Box {
-                w: .Fixed { pt: bar_w }, h: .Fixed { pt: 6.0 }
-                style: v.style(ui.Style { radius: 3.0, bg: .Some(bloodlineui.color(t.raised)) })
-            }) { mut v =>
-                if fill_w > 0.0 {
-                    v.row("fill", ui.Box {
-                        w: .Fixed { pt: fill_w }, h: .Fixed { pt: 6.0 }
-                        style: v.style(ui.Style {
-                            radius: 3.0
-                            bg: .Some(bloodlineui.color(if warn { t.warning } else { t.accent }))
-                        })
-                    }) { mut _v => {} }
+        // 2. Quarter-notched context occupancy bar (25% / 50% / 75% notch marks)
+        v.col("meter-wrap", ui.Box { gap: 5.0 }) { mut v =>
+            v.stack("track-stack", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 8.0 } }) { mut v =>
+                v.row("track", ui.Box {
+                    w: .Fixed { pt: bar_w }, h: .Fixed { pt: 8.0 }
+                    style: v.style(ui.Style { overlay: true, radius: 4.0, bg: .Some(bloodlineui.color(t.raised)) })
+                }) { mut v =>
+                    if fill_w > 0.0 {
+                        v.row("fill", ui.Box {
+                            w: .Fixed { pt: fill_w }, h: .Fixed { pt: 8.0 }
+                            style: v.style(ui.Style { overlay: true, radius: 4.0, bg: .Some(bloodlineui.color(fill_ink)) })
+                        }) { mut _v => {} }
+                    }
+                }
+                v.row("notches", ui.Box { w: .Fixed { pt: bar_w }, h: .Fixed { pt: 8.0 } }) { mut v =>
+                    for q in 0..4u64 {
+                        v.spacer("q:$q", .Fill, .Fixed { pt: 8.0 })
+                        if q < 3 {
+                            v.row("n:$q", ui.Box {
+                                w: .Fixed { pt: 1.5 }, h: .Fixed { pt: 8.0 }
+                                style: v.style(ui.Style { overlay: true, bg: .Some(bloodlineui.color(surface)) })
+                            }) { mut _v => {} }
+                        }
+                    }
                 }
             }
             v.row("meta", ui.Box { align: .Center }) { mut v =>
-                line(mut v, "ctx", "已用 ${token_number(m.context_tokens)} / ${token_number(m.context_window)} tokens", t.muted, 11.5, false)
-                bloodlineui.text(mut v, "left", "剩余 ${100u64.saturating_sub(pct)}%", t,
-                    bloodlineui.Text { size: 11.5, muted: true })
+                let rem = m.context_window.saturating_sub(m.context_tokens)
+                v.text_box("ctx", "已使用 ${format_tokens_compact(m.context_tokens)} · 剩余 ${format_tokens_compact(rem)} / ${format_tokens_compact(m.context_window)}",
+                    .Fill, .Hug, v.style(ui.Style {
+                        overlay: true, font: tabular_font(11.5, false)
+                        color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    }))
+                v.text_box("left", "${100u64.saturating_sub(pct)}%", .Hug, .Hug, v.style(ui.Style {
+                    overlay: true, font: tabular_font(11.5, false)
+                    color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                }))
             }
         }
         if mon.open {
-            // 3. Two KPI cards: Cache Hit Rate + Session Cost (inspired by pi-roam-plugins figures.tsx)
+            // 3. Two side-by-side KPI cards: Cache Hit Rate + Session Cost (both with 4-color stacked ratio bars)
+            let sw = std.f32.max(80.0, (bar_w - 8.0) / 2.0 - 20.0)
+            let sess_uncached = m.session_input.saturating_sub(m.session_cache_read)
+            let sess_cr_cost = m.session_cache_read.saturating_mul(spec.cache_read_micros) / 1_000_000
+            let sess_cw_cost = m.session_cache_write.saturating_mul(spec.cache_write_micros) / 1_000_000
+            let sess_in_cost = sess_uncached.saturating_mul(spec.input_price_micros) / 1_000_000
+            let sess_out_cost = m.session_output.saturating_mul(spec.output_price_micros) / 1_000_000
             v.row("kpi-cards", ui.Box { gap: 8.0 }) { mut v =>
                 let hit_ink = if m.session_input == 0 { t.muted }
                     else if hit_pct >= 80 { t.success }
                     else if hit_pct < 40 { t.warning }
                     else { t.accent }
                 v.col("cache-card", ui.Box {
-                    w: .Fill, gap: 4.0, pad: ui.Insets.all(10.0)
+                    w: .Fill, gap: 5.0, pad: ui.Insets.all(10.0)
                     style: v.style(ui.Style {
-                        radius: 10.0, bg: .Some(bloodlineui.color(t.page))
+                        overlay: true, radius: 11.0, bg: .Some(bloodlineui.color(t.page))
                         border_w: 1.0, border: .Some(bloodlineui.color(t.border))
                     })
                 }) { mut v =>
                     line(mut v, "lbl", "缓存命中率", t.muted, 11.5, false)
-                    bloodlineui.text(mut v, "val", if m.session_input == 0 { "—" } else { "${hit_pct}%" }, t,
-                        bloodlineui.Text { size: 18.0, strong: true, mono: true, ink: .Some(hit_ink) })
-                    // 4-color stacked ratio bar
-                    let uncached = m.session_input.saturating_sub(m.session_cache_read)
-                    let stack_total = m.session_cache_read + m.session_cache_write + uncached + m.session_output
-                    let sw = std.f32.max(80.0, (bar_w - 8.0) / 2.0 - 20.0)
-                    v.row("stack", ui.Box {
-                        w: .Fixed { pt: sw }, h: .Fixed { pt: 5.0 }, gap: 1.0
-                        style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(t.raised)) })
-                    }) { mut v =>
-                        if stack_total > 0 {
-                            let segs: [(str, u64, u32); 4] = [
-                                ("cr", m.session_cache_read, cache_read_ink),
-                                ("cw", m.session_cache_write, cache_write_ink),
-                                ("in", uncached, uncached_ink),
-                                ("out", m.session_output, output_ink)
-                            ]
-                            for seg in segs {
-                                if seg.1 == 0 { continue }
-                                let seg_w = std.f32.max(3.0, sw * (seg.1.to_f32() / stack_total.to_f32()))
-                                v.row(seg.0, ui.Box {
-                                    w: .Fixed { pt: seg_w }, h: .Fixed { pt: 5.0 }
-                                    style: v.style(ui.Style { radius: 2.0, bg: .Some(bloodlineui.color(seg.2)) })
-                                }) { mut _v => {} }
-                            }
-                        }
-                    }
+                    v.text_box("val", if m.session_input == 0 { "—" } else { "${hit_pct}%" }, .Fill, .Hug, v.style(ui.Style {
+                        overlay: true, font: tabular_font(18.0, true)
+                        color: .Some(bloodlineui.color(hit_ink)), text_trim: .Cap
+                    }))
+                    ratio_stack_bar(mut v, "stack", sw, [
+                        ("cr", m.session_cache_read, cache_read_ink),
+                        ("cw", m.session_cache_write, cache_write_ink),
+                        ("in", sess_uncached, uncached_ink),
+                        ("out", m.session_output, output_ink)
+                    ], t)
                 }
                 v.col("cost-card", ui.Box {
-                    w: .Fill, gap: 4.0, pad: ui.Insets.all(10.0)
+                    w: .Fill, gap: 5.0, pad: ui.Insets.all(10.0)
                     style: v.style(ui.Style {
-                        radius: 10.0, bg: .Some(bloodlineui.color(t.page))
+                        overlay: true, radius: 11.0, bg: .Some(bloodlineui.color(t.page))
                         border_w: 1.0, border: .Some(bloodlineui.color(t.border))
                     })
                 }) { mut v =>
-                    line(mut v, "lbl", "会话费用 · 全局累计", t.muted, 11.5, false)
-                    bloodlineui.text(mut v, "val", format_usd_micros(m.session_cost_micros), t,
-                        bloodlineui.Text { size: 18.0, strong: true, mono: true })
-                    line(mut v, "global", "全部会话 ${format_tokens_compact(mon.global_tokens)} tokens", t.muted, 11.0, false)
+                    line(mut v, "lbl", "会话费用", t.muted, 11.5, false)
+                    v.text_box("val", format_usd_micros(m.session_cost_micros), .Fill, .Hug, v.style(ui.Style {
+                        overlay: true, font: tabular_font(18.0, true)
+                        color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                    }))
+                    ratio_stack_bar(mut v, "cost-stack", sw, [
+                        ("cr", if sess_cr_cost > 0 { sess_cr_cost } else { m.session_cache_read }, cache_read_ink),
+                        ("cw", if sess_cw_cost > 0 { sess_cw_cost } else { m.session_cache_write }, cache_write_ink),
+                        ("in", if sess_in_cost > 0 { sess_in_cost } else { sess_uncached }, uncached_ink),
+                        ("out", if sess_out_cost > 0 { sess_out_cost } else { m.session_output }, output_ink)
+                    ], t)
                 }
             }
-            // 4. Interactive 3-scope selector (Context / This Turn / Session)
+            // 4. Interactive 3-scope segmented switcher with tabular digits
             let scope = if mon.scope.is_empty() { "context" } else { mon.scope.clone() }
             let turn_total = m.turn_input + m.turn_output
             let sess_total = m.session_input + m.session_output
@@ -214,92 +311,115 @@ priv fn context_monitor_view(mon: ContextMonitorState, mut v: ui.View<Msg>, t: b
                 scope_tile(mut v, "sc:turn", "本轮用量", turn_total, scope == "turn", t, "turn")
                 scope_tile(mut v, "sc:session", "会话累计", sess_total, scope == "session", t, "session")
             }
-            let scope_note = match scope {
-                "turn" => "本轮自最近一次人工输入后入档的请求（含子智能体）"
-                "session" => "当前会话累计模型与工具账本（按主对话与具名子代理去重）"
-                _ => "当前对话上下文窗口占用（压缩后按新摘要重置估算）"
-            }
-            line(mut v, "scope-note", scope_note, t.muted, 11.0, false)
-            // 5. Token breakdown table linked to active scope
+            // 5. 3-column Token + Cost breakdown table
             let (b_cr, b_cw, b_in, b_out, b_total) = match scope {
                 "turn" => (m.turn_cache_read, m.turn_cache_write, m.turn_input.saturating_sub(m.turn_cache_read), m.turn_output, turn_total)
-                "session" => (m.session_cache_read, m.session_cache_write, m.session_input.saturating_sub(m.session_cache_read), m.session_output, sess_total)
+                "session" => (m.session_cache_read, m.session_cache_write, sess_uncached, m.session_output, sess_total)
                 _ => (m.turn_cache_read, m.turn_cache_write, m.context_tokens.saturating_sub(m.turn_cache_read + m.turn_output), m.turn_output, m.context_tokens)
             }
+            let c_cr = b_cr.saturating_mul(spec.cache_read_micros) / 1_000_000
+            let c_cw = b_cw.saturating_mul(spec.cache_write_micros) / 1_000_000
+            let c_in = b_in.saturating_mul(spec.input_price_micros) / 1_000_000
+            let c_out = b_out.saturating_mul(spec.output_price_micros) / 1_000_000
+            let c_sum = if scope == "session" && m.session_cost_micros > 0 { m.session_cost_micros } else { c_cr + c_cw + c_in + c_out }
             v.col("breakdown", ui.Box {
                 gap: 2.0, pad: ui.Insets.xy(10.0, 8.0)
                 style: v.style(ui.Style {
-                    radius: 10.0, bg: .Some(bloodlineui.color(t.page))
+                    overlay: true, radius: 11.0, bg: .Some(bloodlineui.color(t.page))
                     border_w: 1.0, border: .Some(bloodlineui.color(t.border))
                 })
             }) { mut v =>
-                breakdown_row(mut v, "r-cr", cache_read_ink, "缓存读取", b_cr, t)
-                breakdown_row(mut v, "r-cw", cache_write_ink, "缓存写入", b_cw, t)
-                breakdown_row(mut v, "r-in", uncached_ink, "未缓存输入", b_in, t)
-                breakdown_row(mut v, "r-out", output_ink, "模型输出", b_out, t)
+                v.row("col-head", ui.Box { h: .Fixed { pt: 18.0 }, gap: 8.0, align: .Center }) { mut v =>
+                    line(mut v, "h-kind", "Token 构成", t.muted, 11.0, true)
+                    v.text_box("h-num", "数量", .Fixed { pt: 88.0 }, .Hug, v.style(ui.Style {
+                        overlay: true, font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM }, text_align: .Some(.Right)
+                        color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    }))
+                    v.text_box("h-cost", "费用", .Fixed { pt: 68.0 }, .Hug, v.style(ui.Style {
+                        overlay: true, font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM }, text_align: .Some(.Right)
+                        color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    }))
+                }
+                breakdown_row_3col(mut v, "r-cr", cache_read_ink, "缓存读取", b_cr, c_cr, t)
+                breakdown_row_3col(mut v, "r-cw", cache_write_ink, "缓存写入", b_cw, c_cw, t)
+                breakdown_row_3col(mut v, "r-in", uncached_ink, "未缓存输入", b_in, c_in, t)
+                breakdown_row_3col(mut v, "r-out", output_ink, "模型输出", b_out, c_out, t)
                 bloodlineui.divider(mut v, "sum-edge", t, false)
-                v.row("sum", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+                v.row("sum", ui.Box { h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center }) { mut v =>
                     line(mut v, "lbl", "合计", t.text, 12.0, true)
-                    bloodlineui.text(mut v, "val", token_number(b_total), t,
-                        bloodlineui.Text { size: 12.0, strong: true, mono: true })
+                    v.text_box("val", token_number(b_total), .Fixed { pt: 88.0 }, .Hug, v.style(ui.Style {
+                        overlay: true, font: tabular_font(12.0, true), text_align: .Some(.Right)
+                        color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                    }))
+                    v.text_box("cost", format_usd_micros(c_sum), .Fixed { pt: 68.0 }, .Hug, v.style(ui.Style {
+                        overlay: true, font: tabular_font(12.0, true), text_align: .Some(.Right)
+                        color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+                    }))
                 }
             }
-            // 6. Generation speed 7-bar sparkline + official provider quota slot
-            if !m.recent_tps_tenths.is_empty() {
-                let count = m.recent_tps_tenths.len()
-                let last = m.recent_tps_tenths[count - 1]
-                let sum_tps = 0u64
-                let max_tps = 900u64
-                for v_tps in m.recent_tps_tenths {
-                    sum_tps += v_tps
-                    if v_tps > max_tps { max_tps = v_tps }
-                }
-                let avg = sum_tps / count
-                v.row("rate-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    bloodlineui.text(mut v, "lbl", "生成速率", t, bloodlineui.Text { size: 11.5, muted: true })
-                    v.row("spark", ui.Box { gap: 3.0, align: .End, h: .Fixed { pt: 18.0 } }) { mut v =>
-                        let pad_empty = 7u64.saturating_sub(count)
-                        for idx in 0..7u64 {
-                            if idx < pad_empty {
-                                v.row("s:$idx", ui.Box {
-                                    w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 4.0 }
-                                    style: v.style(ui.Style { radius: 2.0, bg: .Some(bloodlineui.color(t.raised)) })
-                                }) { mut _v => {} }
-                            } else {
-                                let val = m.recent_tps_tenths[idx - pad_empty]
-                                let bar_h = std.f32.max(5.0, 18.0 * (val.to_f32() / max_tps.to_f32()))
-                                let slow = val < 500
-                                v.row("s:$idx", ui.Box {
-                                    w: .Fixed { pt: 5.0 }, h: .Fixed { pt: bar_h }
-                                    style: v.style(ui.Style {
-                                        radius: 2.0
-                                        bg: .Some(bloodlineui.color(if slow { t.warning } else { t.accent }))
-                                    })
-                                }) { mut _v => {} }
-                            }
+            // 6. 7-bar generation speed sparkline + global summary
+            let count = m.recent_tps_tenths.len()
+            let last = if count > 0 { m.recent_tps_tenths[count - 1] } else { 0u64 }
+            let sum_tps = 0u64
+            let max_tps = 900u64
+            for v_tps in m.recent_tps_tenths {
+                sum_tps += v_tps
+                if v_tps > max_tps { max_tps = v_tps }
+            }
+            let avg = if count > 0 { sum_tps / count } else { 0u64 }
+            v.row("rate-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                bloodlineui.text(mut v, "lbl", "速率", t, bloodlineui.Text { size: 11.5, muted: true })
+                v.row("spark", ui.Box { gap: 3.0, align: .End, h: .Fixed { pt: 18.0 } }) { mut v =>
+                    let take = std.num.min(count, 7u64)
+                    let start_idx = count - take
+                    let pad_empty = 7u64 - take
+                    for idx in 0..7u64 {
+                        if idx < pad_empty {
+                            v.row("s:$idx", ui.Box {
+                                w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 4.0 }
+                                style: v.style(ui.Style { overlay: true, radius: 2.0, bg: .Some(bloodlineui.color(t.raised)) })
+                            }) { mut _v => {} }
+                        } else {
+                            let val = m.recent_tps_tenths[start_idx + (idx - pad_empty)]
+                            let bar_h = std.f32.max(5.0, 18.0 * (val.to_f32() / max_tps.to_f32()))
+                            let slow = val < 500
+                            v.row("s:$idx", ui.Box {
+                                w: .Fixed { pt: 5.0 }, h: .Fixed { pt: bar_h }
+                                style: v.style(ui.Style {
+                                    overlay: true, radius: 2.0
+                                    bg: .Some(bloodlineui.color(if slow { t.warning } else { t.accent }))
+                                })
+                            }) { mut _v => {} }
                         }
                     }
-                    let slow_last = last < 500
-                    bloodlineui.text(mut v, "last", "${last / 10}.${last % 10} tok/s", t,
-                        bloodlineui.Text { size: 12.0, strong: true, mono: true, ink: .Some(if slow_last { t.warning } else { t.text }) })
-                    v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-                    bloodlineui.text(mut v, "avg", "均值 ${avg / 10}.${avg % 10} tok/s", t,
-                        bloodlineui.Text { size: 11.5, mono: true, muted: true })
                 }
+                let slow_last = last > 0 && last < 500
+                v.text_box("last", if count == 0 { "—" } else { "${last / 10}.${last % 10} tok/s" }, .Hug, .Hug, v.style(ui.Style {
+                    overlay: true, font: tabular_font(12.0, true)
+                    color: .Some(bloodlineui.color(if count == 0 { t.muted } else if slow_last { t.warning } else { t.text })), text_trim: .Cap
+                }))
+                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                let right_meta = if count > 0 { "均值 ${avg / 10}.${avg % 10} tok/s" } else { "全局 ${format_tokens_compact(mon.global_tokens)}" }
+                v.text_box("avg", right_meta, .Hug, .Hug, v.style(ui.Style {
+                    overlay: true, font: tabular_font(11.5, false)
+                    color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                }))
             }
             for e in mon.quota.entries {
                 if e.snapshot.ok {
                     v.row("quota:${e.provider}", ui.Box {
                         h: .Fixed { pt: 26.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
                         style: v.style(ui.Style {
-                            radius: 8.0, bg: .Some(bloodlineui.color(t.page))
+                            overlay: true, radius: 8.0, bg: .Some(bloodlineui.color(t.page))
                             border_w: 1.0, border: .Some(bloodlineui.color(t.border))
                         })
                     }) { mut v =>
                         dot(mut v, t.success)
                         line(mut v, "name", "${provider_display_name(e.provider)} 官方余额", t.text, 12.0, false)
-                        bloodlineui.text(mut v, "bal", "${e.snapshot.currency} ${e.snapshot.available_micros / 1_000_000}", t,
-                            bloodlineui.Text { size: 12.0, strong: true, mono: true, ink: .Some(t.success) })
+                        v.text_box("bal", "${e.snapshot.currency} ${e.snapshot.available_micros / 1_000_000}", .Hug, .Hug, v.style(ui.Style {
+                            overlay: true, font: tabular_font(12.0, true)
+                            color: .Some(bloodlineui.color(t.success)), text_trim: .Cap
+                        }))
                     }
                 }
             }

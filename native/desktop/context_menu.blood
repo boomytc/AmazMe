@@ -1,0 +1,286 @@
+namespace desktop
+
+priv enum ContextMenuTarget {
+    Session {
+        id: str
+        folder: str
+        title: str
+        branch: str
+        pinned: bool
+        archived: bool
+        busy: bool
+        readonly: bool
+    }
+    Project {
+        folder: str
+        name: str
+        expanded: bool
+    }
+}
+
+priv struct ContextMenuItem {
+    id: str
+    label: str
+    icon: icons.Symbol
+    danger: bool = false
+    disabled: bool = false
+    divider_before: bool = false
+}
+
+priv struct ContextMenuState {
+    open: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    cursor: u64 = 0
+    target: Option<ContextMenuTarget> = .None
+}
+
+priv enum ContextMenuAction {
+    Open { target: ContextMenuTarget, x: f32, y: f32 }
+    Close
+    Step { delta: i64 }
+    Choose { id: str }
+    ConfirmCursor
+}
+
+priv fn context_menu_msg(move action: ContextMenuAction) -> Msg {
+    .ContextMenu { action: move action }
+}
+
+priv fn context_menu_items(target: ContextMenuTarget) -> Vec<ContextMenuItem> {
+    let items = Vec.new<ContextMenuItem>()
+    match target {
+        .Session { pinned, archived, busy, readonly, .. } => {
+            items.push(ContextMenuItem {
+                id: "pin", label: if pinned { "取消置顶" } else { "置顶" }
+                icon: .Bookmark, disabled: archived
+            })
+            items.push(ContextMenuItem {
+                id: "rename", label: "重命名"
+                icon: .Edit, disabled: busy || archived || readonly
+            })
+            items.push(ContextMenuItem {
+                id: "fork", label: "新建分支"
+                icon: .Fork, disabled: busy || archived || readonly
+            })
+            items.push(ContextMenuItem {
+                id: "archive", label: if archived { "恢复" } else { "归档" }
+                icon: if archived { .Restore } else { .Archive }
+                disabled: busy, divider_before: true
+            })
+            items.push(ContextMenuItem {
+                id: "delete", label: "删除…"
+                icon: .Trash, danger: true, disabled: busy || readonly
+            })
+        }
+        .Project { expanded, .. } => {
+            items.push(ContextMenuItem { id: "new", label: "新建会话", icon: .NewChat })
+            items.push(ContextMenuItem { id: "reveal", label: "在访达中显示", icon: .FolderOpen })
+            items.push(ContextMenuItem {
+                id: "fold", label: if expanded { "折叠" } else { "展开" }
+                icon: if expanded { .ChevronDown } else { .ChevronRight }
+                divider_before: true
+            })
+            items.push(ContextMenuItem { id: "copy-path", label: "复制路径", icon: .Copy })
+        }
+    }
+    move items
+}
+
+priv fn first_enabled_menu_index(items: [ContextMenuItem]) -> u64 {
+    for i in 0..items.len() {
+        if !items[i].disabled { return i }
+    }
+    0
+}
+
+priv fn step_menu_cursor(items: [ContextMenuItem], current: u64, delta: i64) -> u64 {
+    if items.is_empty() { return 0 }
+    let n = items.len().to_i64()
+    let pos = current.to_i64()
+    for _ in 0..items.len() {
+        pos = (pos + delta + n) % n
+        if !items[pos.to_u64()].disabled { return pos.to_u64() }
+    }
+    current
+}
+
+priv fn close_context_menu(mut s: State) {
+    s.context_menu = ContextMenuState {}
+}
+
+priv fn execute_context_menu_item(mut s: State, target: ContextMenuTarget, id: str, mut cmds: ui.Cmds<Msg>) {
+    close_context_menu(mut s)
+    match target {
+        .Session { id: sid, folder, title, branch, pinned, archived, busy, readonly } => {
+            match id {
+                "pin" => if !archived {
+                    chat_action(mut s, .Command { request: agent.Request {
+                        op: if pinned { "unpin" } else { "pin" }, session: sid.clone()
+                    } })
+                }
+                "rename" => if !busy && !archived && !readonly {
+                    if s.book.session != sid { navigate(mut s, sid, folder) }
+                    set_intent(mut s, "rename", 0)
+                    cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+                }
+                "fork" => if !busy && !archived && !readonly {
+                    if s.book.session != sid { navigate(mut s, sid, folder) }
+                    set_intent(mut s, "fork", 0)
+                    cmds.focus(ui.key("root").child("body").child("composer").child("note"))
+                }
+                "archive" => if !busy {
+                    if archived {
+                        chat_action(mut s, .Command { request: agent.Request {
+                            op: "restore", session: sid.clone(), branch: branch.clone()
+                        } })
+                    } else {
+                        handle_confirm(mut s, .Open { target: ConfirmTarget {
+                            kind: "archive", name: title.clone()
+                            detail: "归档后会话将移至归档区，历史记录保留，可随时恢复。"
+                            confirm_label: "归档会话"
+                            request: .Some(agent.Request { op: "archive", session: sid.clone(), branch: branch.clone() })
+                        } })
+                    }
+                }
+                "delete" => if !busy && !readonly {
+                    handle_confirm(mut s, .Open { target: ConfirmTarget {
+                        kind: "delete", name: title.clone()
+                        detail: "永久删除后将移除该会话及其全部消息与检查点，此操作无法撤销。"
+                        confirm_label: "永久删除"
+                        request: .Some(agent.Request { op: "delete", session: sid.clone() })
+                    } })
+                }
+                _ => {}
+            }
+        }
+        .Project { folder, .. } => {
+            match id {
+                "new" => point_to(mut s, .NewInProject { folder: folder.clone() }, mut cmds)
+                "reveal" => s.reveal_path = folder.clone()
+                "fold" => point_to(mut s, .Fold { folder: folder.clone() }, mut cmds)
+                "copy-path" => s.copy = folder.clone()
+                _ => {}
+            }
+        }
+    }
+}
+
+priv fn handle_context_menu(mut s: State, action: ContextMenuAction, mut cmds: ui.Cmds<Msg>) {
+    match action {
+        .Open { target, x, y } => {
+            if blocked(s) || composing(s.note) { return }
+            close_composer_popovers(mut s)
+            let ax = if x == 0.0 && y == 0.0 && s.hint.anchor.w > 0.0 { s.hint.anchor.x + 24.0 } else { x }
+            let ay = if x == 0.0 && y == 0.0 && s.hint.anchor.h > 0.0 { s.hint.anchor.y + s.hint.anchor.h } else { y }
+            s.hint = HintState {}
+            let items = context_menu_items(target)
+            s.context_menu = ContextMenuState {
+                open: true, x: ax, y: ay
+                cursor: first_enabled_menu_index(items.view_of())
+                target: .Some(target.clone())
+            }
+        }
+        .Close => close_context_menu(mut s)
+        .Step { delta } => {
+            let .Some(target) = s.context_menu.target.clone() else { return }
+            let items = context_menu_items(target)
+            s.context_menu.cursor = step_menu_cursor(items.view_of(), s.context_menu.cursor, delta)
+        }
+        .Choose { id } => {
+            let .Some(target) = s.context_menu.target.clone() else { return }
+            let items = context_menu_items(target)
+            for it in items {
+                if it.id == id && !it.disabled {
+                    execute_context_menu_item(mut s, target, id, mut cmds)
+                    return
+                }
+            }
+        }
+        .ConfirmCursor => {
+            let .Some(target) = s.context_menu.target.clone() else { return }
+            let items = context_menu_items(target)
+            if s.context_menu.cursor < items.len() {
+                let it = items[s.context_menu.cursor]
+                if !it.disabled { execute_context_menu_item(mut s, target, it.id, mut cmds) }
+            }
+        }
+    }
+}
+
+priv fn context_menu_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !s.context_menu.open { return }
+    let .Some(target) = s.context_menu.target else { return }
+    let items = context_menu_items(target)
+    if items.is_empty() { return }
+    let vw = v.width()
+    let vh = v.height()
+    let menu_w = std.f32.min(204.0, vw - 16.0)
+    let dividers = 0u64
+    for it in items { if it.divider_before { dividers += 1 } }
+    let menu_h = 12.0 + items.len().to_f32() * 30.0 + dividers.to_f32() * 9.0
+    let x = std.f32.max(8.0, std.f32.min(vw - menu_w - 8.0, s.context_menu.x))
+    let y = std.f32.max(8.0, std.f32.min(vh - menu_h - 8.0, s.context_menu.y))
+    let host_st = v.style(ui.Style { overlay: true, transition: .Snap })
+    let scrim_st = v.style(ui.Style {
+        overlay: true, blocks_input: true, transition: .Snap, bg: .Some(ui.Color.clear())
+    })
+    let card_st = v.style(ui.Style {
+        overlay: true, blocks_input: true, transition: .Snap, radius: 12.0
+        bg: .Some(bloodlineui.color(popover_surface(t)))
+        border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+        shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: if t.dark { 0.48 } else { 0.18 }
+    })
+    v.col("context-menu-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host_st }) { mut v =>
+        v.stack("backdrop", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: host_st }) { mut v =>
+            v.row("scrim", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: scrim_st }) { mut _v => {} }
+            v.on_click(context_menu_msg(.Close))
+            v.on_right_click(context_menu_msg(.Close))
+            v.col("anchor", ui.Box {
+                w: .Fixed { pt: vw }, h: .Fixed { pt: vh }
+                pad: ui.Insets { left: x, top: y }
+                style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
+            }) { mut v =>
+                v.col("menu", ui.Box {
+                    w: .Fixed { pt: menu_w }, gap: 2.0, pad: ui.Insets.all(5.0), style: card_st
+                }) { mut v =>
+                    v.key(.Escape, ui.Mods {}, context_menu_msg(.Close))
+                    v.key(.Up, ui.Mods {}, context_menu_msg(.Step { delta: -1 }))
+                    v.key(.Down, ui.Mods {}, context_menu_msg(.Step { delta: 1 }))
+                    v.key(.Enter, ui.Mods {}, context_menu_msg(.ConfirmCursor))
+                    for i in 0..items.len() {
+                        let it = items[i]
+                        if it.divider_before {
+                            v.row("div:${it.id}", ui.Box { pad: ui.Insets.xy(6.0, 3.0) }) { mut v =>
+                                bloodlineui.divider(mut v, "line", t, false)
+                            }
+                        }
+                        let selected = i == s.context_menu.cursor && !it.disabled
+                        let ink = if it.disabled { t.muted } else if it.danger { t.danger } else { t.text }
+                        let row_st = v.style(ui.Style {
+                            overlay: true, radius: 7.0
+                            bg: .Some(bloodlineui.color(if selected { t.raised } else { popover_surface(t) }))
+                            hover_bg: .Some(bloodlineui.color(if it.disabled { popover_surface(t) } else { t.raised }))
+                            pressed_bg: .Some(bloodlineui.color(if it.disabled { popover_surface(t) } else { t.border }))
+                        })
+                        v.row("item:${it.id}", ui.Box {
+                            h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center
+                            pad: ui.Insets.xy(8.0, 0.0), style: row_st
+                        }) { mut v =>
+                            icons.icon(mut v, "icon", it.icon, 14.0, ink)
+                            v.text_box("label", it.label, .Fill, .Hug, v.style(ui.Style {
+                                overlay: true
+                                font: theme_font(s, 13.0, false)
+                                color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+                            }))
+                            v.decorative()
+                        }
+                        if !it.disabled { v.on_click(context_menu_msg(.Choose { id: it.id.clone() })) }
+                        v.describe_label(it.label)
+                        v.describe(if it.disabled { ui.DISABLED } else { 0u8 }, "")
+                    }
+                }
+            }
+        }
+    }
+}

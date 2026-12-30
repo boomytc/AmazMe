@@ -24,16 +24,17 @@ test "multi-display scaling, high-contrast WCAG accessibility, VoiceOver landmar
 
     // 4. Full offscreen VoiceOver accessibility tree check across narrow & wide displays!
     let s = seeded_chat(agent.Session { id: "a11y-1", folder: "/demo", title: "无障碍验证", phase: "done", seq: 2 })
-    s.declarative = DeclarativeSpec { kind: "acceptance_report", title: "综合验收", items: [ViewMetric { label: "M15", value: 100, max_value: 100, status: "pass" }] }
     act(mut s, chat(.Panel { name: "settings" }))
-    act(mut s, control(.SelectSettingsTab { tab: "policy" }))
+    act(mut s, control(.SelectSettingsTab { tab: "security" }))
     for dims in [(640.0f32, 520.0f32), (1280.0f32, 800.0f32)] {
         let scene = ui.Scene.open<Msg>(2048, dims.0, dims.1)
         defer scene.close()
         scene.prefer(.Instant)
         let sh = ui.FakeShell {}
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let heading = ui.key("root").child("body").child("settings").child("decl-view").child("header").child("heading")
+        let heading = ui.key("root").child("body").child("panel-title").child("label")
         assert scene.rect_of(heading).is_some()
+        assert scene.rect_of(ui.key("root").child("body").child("settings").child("policy-panel")).is_some()
+        assert scene.rect_of(ui.key("root").child("body").child("settings").child("decl-view")).is_none()
     }
 }

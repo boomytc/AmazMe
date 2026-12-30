@@ -1,7 +1,7 @@
 namespace desktop
 
 test "branch sensitive edits retain their visible source across reconnect and a rejected cross-client switch" {
-    for intent in ["compact", "goal", "child", "fork", "rename", "send"] {
+    for intent in ["compact", "child", "fork", "rename", "send"] {
         let c = agent.Session { id: "a", folder: "/demo", phase: "idle", branch: "old", seq: 3 }
         let s = seeded_chat(c.clone())
         act(mut s, chat(.Intent { name: intent.clone() }))
@@ -354,23 +354,25 @@ test "a long change request at minimum size scrolls separately and never treats 
     assert s.conversation.plan is .Some(req) && req.op == "deny" && req.expected == c.run
 }
 
-test "create a goal before a paid run, and use Cmd N to keep the original conversation draft" {
+test "goal mode toggle attaches goal verification on send, and Cmd N keeps the original conversation draft" {
     let s = chat_demo()
+    act(mut s, chat(.ToggleGoalMode))
+    assert s.book.goal_mode
     act(mut s, .Typed { value: "实现筛选并通过测试" })
-    act(mut s, chat(.UseGoal))
+    act(mut s, .Start)
     let .Some(plan) = s.conversation.plan.clone() else { assert false; return }
-    assert plan.op == "goal"
+    assert plan.op == "send"
     s.conversation.plan = .None
-    submit_agent(mut s, move plan, "goal", "s", "create")
+    submit_agent(mut s, move plan, "send-1", "s", "create")
     s.dirty = false
     let .Some(create) = chat_request(s, 0) else { assert false; return }
-    assert create.op == "create" && create.title == "实现筛选并通过测试"
+    assert create.op == "create" && create.title == "实现筛选并通过测试" && create.goal == "实现筛选并通过测试"
     chat_received(mut s, create, 1, agent.Reply { status: "ok" }, 1)
     s.dirty = false
-    let .Some(goal) = chat_request(s, 1) else { assert false; return }
-    assert goal.op == "goal" && goal.text == create.title
-    chat_received(mut s, goal, 1, agent.Reply { status: "ok" }, 2)
-    let c = agent.Session { id: "s", folder: "/demo", goal: goal.text.clone() }
+    let .Some(sent) = chat_request(s, 1) else { assert false; return }
+    assert sent.op == "send" && sent.text == create.title
+    chat_received(mut s, sent, 1, agent.Reply { status: "ok" }, 2)
+    let c = agent.Session { id: "s", folder: "/demo", goal: create.goal.clone() }
     install_chat(mut s, agent.Reply { status: "ok", view: .Some(move c) })
     assert s.book.outgoing.is_none() && !running(s) && s.note.doc.len() == 0
     act(mut s, .Typed { value: "未发的下一条消息" })

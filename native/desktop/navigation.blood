@@ -273,9 +273,13 @@ priv fn chat_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.S
     let context = chat_phase(c)
     if !c.branch.is_empty() && c.branch != "main" { context.push("  ·  ${visible_name(c.branch)}") }
     if filtering(s) || show_project { context.push("  ·  ${visible_name(project_title_for(s, c.folder))}") }
-    session_row(s, mut v, t, SidebarRow { id: c.id.clone(), folder: c.folder.clone(), title: move title,
-        subtitle: move context, ink: chat_ink(c, t), pending: needs_attention(c), run: c.run.clone(),
-        phase: c.phase.clone(), member: !c.parent.is_empty(), draft: session_has_draft(s, c.id) })
+    session_row(s, mut v, t, SidebarRow {
+        id: c.id.clone(), folder: c.folder.clone(), title: move title, subtitle: move context
+        ink: chat_ink(c, t), branch: c.branch.clone(), pending: needs_attention(c)
+        run: c.run.clone(), phase: c.phase.clone(), member: !c.parent.is_empty()
+        draft: session_has_draft(s, c.id), pinned: c.pinned != 0, archived: c.archived
+        busy: agent.active(c) || c.phase == "unknown", readonly: c.readonly, updated: c.updated
+    })
 }
 
 priv fn pinned_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
@@ -297,40 +301,56 @@ priv fn project_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, folde
     let expanded = !folded(s, folder)
     let name = visible_name(project_title_for(s, folder))
     let font = ui.Font { size_pt: bloodlineui.BODY_SIZE, face: ui.FACE_SEMIBOLD }
-    let room = nav_space(v.width()) - 2.0 * NAV_CONTROL - 2.0 * bloodlineui.SPACE_SM - 16.0 - 6.0
+    let room = nav_space(v.width()) - 3.0 * 24.0 - 2.0 * bloodlineui.SPACE_SM - 16.0 - 12.0
     let group = nav_label(mut v, name, std.f32.max(36.0, room - 2.0), font)
     let waiting = for c in s.conversation.sessions {
         if !shown_pinned(s, c.id) && c.folder == folder && needs_attention(c) { break true }
     } else { false }
     let current = active && !expanded
+    let proj_menu = ContextMenuTarget.Project { folder: folder.clone(), name: name.clone(), expanded }
+    let header_st = v.style(ui.Style {
+        radius: 8.0
+        bg: .Some(bloodlineui.color(if current { t.raised } else { t.page }))
+        hover_bg: .Some(bloodlineui.color(t.raised))
+        border_w: if current { 1.0 } else { 0.0 }
+        border: .Some(bloodlineui.color(if current { t.border } else { t.page }))
+    })
     v.col("project:$folder", ui.Box {}) { mut v =>
-        v.row("header", ui.Box { align: .Center, h: .Fixed { pt: 34.0 } }) { mut v =>
+        v.row("header", ui.Box {
+            align: .Center, h: .Fixed { pt: 32.0 }, gap: 2.0
+            pad: ui.Insets { left: bloodlineui.SPACE_SM, right: 4.0 }, style: header_st
+        }) { mut v =>
             let ink = if current { t.accent } else { t.text }
-            let st = v.style(ui.Style { radius: bloodlineui.CONTROL_RADIUS, focus_for: v.scope_id().child("open"),
-                bg: .Some(bloodlineui.color(if current { t.accent_soft } else { t.page })),
-                hover_bg: .Some(bloodlineui.color(t.raised)), pressed_bg: .Some(bloodlineui.color(t.border)) })
-            v.row("open", ui.Box { align: .Center, gap: 6.0, h: .Fill,
-                pad: ui.Insets.xy(bloodlineui.SPACE_SM, 0.0), style: st }) { mut v =>
+            let open_st = v.style(ui.Style {
+                radius: 6.0, focus_for: v.scope_id().child("open")
+                bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear())
+            })
+            v.row("open", ui.Box { align: .Center, gap: 6.0, h: .Fill, style: open_st }) { mut v =>
                 icons.icon(mut v, "type", if waiting && !expanded { .Bell } else if expanded { .FolderOpen } else { .Folder },
-                    16.0, if waiting && !expanded { t.warning } else if active { t.accent } else { t.muted })
+                    15.0, if waiting && !expanded { t.warning } else if active { t.text } else { t.muted })
                 v.text_box("title", group, .Fill, .Fill, v.style(ui.Style {
                     font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
                 }))
                 v.decorative()
             }
-            if !blocked(s) { v.on_click(navigation(.Project { folder: folder.clone() })) }
+            if !blocked(s) {
+                v.on_click(navigation(.Project { folder: folder.clone() }))
+                v.on_right_click(context_menu_msg(.Open { target: proj_menu.clone(), x: 0.0, y: 0.0 }))
+            }
             v.describe_label("项目，$name")
             v.describe(ui.SELECTABLE | (if current { ui.SELECTED } else { 0u8 }) |
                 (if blocked(s) { ui.DISABLED } else { 0u8 }), visible_name(folder))
             let hint = if waiting { "待处理  ·  ${visible_name(folder)}" } else { visible_name(folder) }
             hint_for(mut v, hint, t, "open")
+            let inset_btn = bloodlineui.Action { height: 24.0, kind: .Ghost, disabled: blocked(s) }
             icon_button(mut v, "new-in-project", .PlusSmall, "在 $name 中新建对话", t,
-                bloodlineui.Action { height: NAV_CONTROL, kind: .Ghost, disabled: blocked(s) },
-                navigation(.NewInProject { folder: folder.clone() }))
+                inset_btn, navigation(.NewInProject { folder: folder.clone() }))
+            icon_button(mut v, "more", .More, "项目操作，$name", t,
+                inset_btn, context_menu_msg(.Open { target: proj_menu.clone(), x: 0.0, y: 0.0 }))
             let toggle = navigation(.Fold { folder: folder.clone() })
             let label = if expanded { "折叠 $name" } else { "展开 $name" }
             icon_button(mut v, "toggle", if expanded { .ChevronDown } else { .ChevronRight }, label, t,
-                bloodlineui.Action { height: NAV_CONTROL, kind: .Ghost }, toggle.clone())
+                bloodlineui.Action { height: 24.0, kind: .Ghost }, toggle.clone())
             v.describe(if expanded { ui.EXPANDED } else { 0u8 }, "")
             v.on_key(if expanded { .Left } else { .Right }, ui.Mods {}, move toggle)
         }

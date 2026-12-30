@@ -172,6 +172,7 @@ priv fn note_hit(value: str, lines: [LineRange], top: u64, x: f32, y: f32) -> u6
 }
 
 priv fn draft_width(width: f32) -> f32 { content_width(width) - 2.0 * MESSAGE_INSET }
+priv fn draft_width_for(s: State, width: f32) -> f32 { content_width_for(s, width) - 2.0 * MESSAGE_INSET }
 
 priv fn editor_display(e: Editor) -> str {
     if !composing(e) { return e.doc.to_str() }
@@ -204,17 +205,17 @@ priv fn input_cursor(s: State, info: ui.WindowInfo, window: ui.Window) -> ui.Ime
     let selection = s.note.selected
     let value = editor_display(s.note)
     let caret = editor_selection(s.note).caret
-    let rows = note_lines(value, draft_width(info.w))
+    let rows = note_lines(value, draft_width_for(s, info.w))
     let current = line_for(rows.view_of(), caret)
     let top = editor_top(current, rows.len())
-    let x = body_origin(info.w) + MESSAGE_INSET +
+    let x = body_origin_for(s, info.w) + MESSAGE_INSET +
         window.measure_text(value[rows[current].start..caret], 14.0, ui.FACE_MONO, "")
     let y = info.h - BODY_BOTTOM - input_height(rows.len()) + editor_y(current - top)
     ui.ImeCursor.at(ui.Rect.new(x, y, 1.5, EDITOR_LINE),
         ui.edit_utf16(bytes, 0, doc.len(), selection.start()), ui.edit_utf16(bytes, 0, doc.len(), selection.end()))
 }
 
-priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, label: str, hint: str, menu: bool = false) {
+priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f32, label: str, hint: str, menu: bool = false, predict: bool = false) {
     let editing = composing(e)
     let presented = editor_display(e)
     let visible = editor_selection(e)
@@ -258,7 +259,8 @@ priv fn draw_note(e: Editor, mut v: ui.View<Msg>, t: bloodlineui.Theme, width: f
             .Move if e.drag => .Send(.Position { at: note_hit(presented, rows.view_of(), top, ev.x, ev.y), extend: true })
             .Up { .. } | .Cancel if e.drag => .Send(.Release)
             .Key { key: .Escape, .. } if editing => .Send(.CancelMark)
-            .Key { key, repeat } if menu && (key is .Tab | .Escape) && !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.opt =>
+            .Key { key, repeat } if (menu && (key is .Tab | .Escape) || predict && (key is .Tab | .Right | .Escape)) &&
+                !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.opt =>
                 if repeat { .Take } else { .Send(.Edit { key, mods: ev.mods }) }
             .Key { key: .Space, .. } if editing => .Take
             _ => note_input(move ev)

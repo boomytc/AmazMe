@@ -2,35 +2,78 @@ namespace desktop
 
 // All heights here are in logical points. The same geometry drives the list,
 // editor, native IME candidate rectangle and completion menu.
-// NSWindow tracks title-bar drags in the top 32 points, including transparent pixels.
-priv const TITLE_INSET: f32 = 32.0
-priv const HEADER_HEIGHT: f32 = 32.0
+// macOS traffic lights occupy x=12..70 at the top-left; sidebar and header
+// respect clearance while keeping a calm 48pt top chrome bar.
+priv const TITLE_INSET: f32 = 24.0
+priv const HEADER_TOP: f32 = 12.0
+priv const HEADER_HEIGHT: f32 = 30.0
 priv const BODY_BOTTOM: f32 = 12.0
 priv const MESSAGE_INSET: f32 = 16.0
-priv const SIDEBAR_WIDTH: f32 = 238.0
+priv const SIDEBAR_WIDTH: f32 = 256.0
+priv const READING_MAX_WIDTH: f32 = 780.0
 priv const BREAKPOINT: f32 = 824.0
-priv const NAV_CONTROL: f32 = 32.0
+priv const NAV_CONTROL: f32 = 30.0
 priv const NAV_PAD: f32 = 10.0
-priv const NAV_INDENT: f32 = 18.0
+priv const NAV_INDENT: f32 = 16.0
 priv const STATUS_HEIGHT: f32 = 30.0
 priv const COMPOSER_PAD: f32 = 8.0
 priv const EDITOR_INSET: f32 = 5.0
 priv const EDITOR_LINE: f32 = 16.0
 priv const EDITOR_ROWS: u64 = 4
+priv const TRAFFIC_LIGHT_INSET: f32 = 68.0
 
-priv fn body_gap(height: f32) -> f32 { if height < 640.0 { 6.0 } else { 8.0 } }
-priv fn body_padding(width: f32) -> f32 { if width < BREAKPOINT { 14.0 } else { 20.0 } }
+priv fn body_gap(height: f32) -> f32 { if height < 640.0 { 6.0 } else { 6.0 } }
+
+priv fn sidebar_shown(s: State, width: f32) -> bool {
+    if width < BREAKPOINT { s.nav } else { !s.book.sidebar_collapsed }
+}
+
+priv fn sidebar_span(s: State, width: f32) -> f32 {
+    if width < BREAKPOINT || s.book.sidebar_collapsed { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 }
+}
+
+priv fn reading_cap(width: f32) -> f32 {
+    // Center standard desktop windows at 780pt; widen gently on ultrawide (>= 1460pt) so 10-column tables stay tabular.
+    if width >= 1460.0 { 880.0 } else { READING_MAX_WIDTH }
+}
+
+priv fn centered_padding(width: f32, canvas: f32, min_pad: f32) -> f32 {
+    let cap = reading_cap(width)
+    if canvas > cap + 2.0 * min_pad {
+        ((canvas - cap) / 2.0).floor()
+    } else {
+        min_pad
+    }
+}
+
+priv fn body_padding(width: f32) -> f32 {
+    if width < BREAKPOINT { return 14.0 }
+    centered_padding(width, width - SIDEBAR_WIDTH - 1.0, 20.0)
+}
+
+priv fn body_padding_for(s: State, width: f32) -> f32 {
+    if width < BREAKPOINT { return 14.0 }
+    centered_padding(width, width - sidebar_span(s, width), 20.0)
+}
 
 priv fn body_origin(width: f32) -> f32 {
     body_padding(width) + (if width < BREAKPOINT { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 })
 }
 
+priv fn body_origin_for(s: State, width: f32) -> f32 {
+    body_padding_for(s, width) + sidebar_span(s, width)
+}
+
 priv fn content_width(width: f32) -> f32 { width - body_origin(width) - body_padding(width) }
+
+priv fn content_width_for(s: State, width: f32) -> f32 {
+    width - body_origin_for(s, width) - body_padding_for(s, width)
+}
 
 priv fn body_room(s: State, height: f32) -> f32 {
     let gap = body_gap(height)
     let error = if s.notice.is_empty() && !save_failed(s) { 0.0f32 } else { bloodlineui.CONTROL_HEIGHT + gap }
-    height - TITLE_INSET - HEADER_HEIGHT - BODY_BOTTOM - 1.0 - 2.0 * gap - error
+    height - HEADER_TOP - HEADER_HEIGHT - BODY_BOTTOM - 1.0 - 2.0 * gap - error
 }
 
 priv fn needs_status(s: State, c: agent.Session) -> bool {
@@ -52,26 +95,62 @@ priv fn input_height(lines: u64) -> f32 {
 
 priv fn composer_height(s: State, width: f32) -> f32 {
     if s.book.chat && s.conversation.view is .Some(c) && c.readonly { return bloodlineui.CONTROL_HEIGHT }
-    let rows = note_lines(editor_display(s.note), draft_width(width))
+    let rows = note_lines(editor_display(s.note), draft_width_for(s, width))
     input_height(rows.len())
+}
+
+/// Apply the Theme Studio `font` axis (`system` | `mono` | `humanist`) cleanly to UI typography.
+priv fn theme_font(s: State, size_pt: f32, strong: bool = false, tabular: bool = false) -> ui.Font {
+    let base_face = if strong { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    match s.theme_studio.font {
+        "mono" => ui.Font {
+            size_pt
+            face: if tabular { ui.FACE_TABULAR_MONO } else { ui.FACE_MONO }
+            tabular_digits: tabular
+        }
+        "humanist" => ui.Font {
+            size_pt
+            face: if tabular { ui.FACE_TABULAR_MONO } else if strong { ui.FACE_MEDIUM } else { ui.FACE_LIGHT }
+            letter_spacing: if tabular { 0.0 } else { 0.25 }
+            line_height: size_pt * 1.46
+            tabular_digits: tabular
+        }
+        _ => ui.Font {
+            size_pt
+            face: if tabular { ui.FACE_TABULAR_MONO } else { base_face }
+            tabular_digits: tabular
+        }
+    }
+}
+
+priv fn tabular_font(size_pt: f32, strong: bool = false) -> ui.Font {
+    ui.Font {
+        size_pt
+        face: if strong { ui.FACE_SEMIBOLD } else { ui.FACE_TABULAR_MONO }
+        tabular_digits: true
+    }
 }
 
 priv fn palette(dark: bool) -> bloodlineui.Theme {
     let base = bloodlineui.theme(dark)
     if !dark {
         return bloodlineui.Theme {
-            page: 0xf5f5f7, panel: 0xffffff, raised: 0xededf1, border: 0xe2e2e8
+            page: 0xf6f6f8, panel: 0xffffff, raised: 0xebebf0, border: 0xe2e2e8
             text: 0x18181b, muted: 0x6c6c75, accent: 0x2563eb, accent_soft: 0xe8effd
             success: 0x15803d, warning: 0xc2610c, danger: 0xdc2626
             ..base
         }
     }
     bloodlineui.Theme {
-        page: 0x18181b, panel: 0x111113, raised: 0x242429, border: 0x2e2e35
+        page: 0x1b1b1f, panel: 0x121215, raised: 0x26262c, border: 0x2f2f37
         text: 0xf2f2f5, muted: 0x9b9ba5, accent: 0x60a5fa, accent_soft: 0x1e2c44
         success: 0x4ade80, warning: 0xfbbf24, danger: 0xf87171
         ..base
     }
+}
+
+priv fn popover_surface(t: bloodlineui.Theme) -> u32 {
+    if t.dark { 0x1f1f24 } else { 0xffffff }
 }
 
 priv fn card_radius(s: State) -> f32 {

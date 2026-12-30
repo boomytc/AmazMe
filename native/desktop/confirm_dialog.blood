@@ -71,7 +71,9 @@ priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             v.key(.Escape, ui.Mods {}, .Confirm { action: .Cancel })
             v.col("card", ui.Box { w: .Fixed { pt: std.f32.min(440.0, v.width() - 32.0) }, gap: 14.0, pad: ui.Insets.all(20.0), style: panel }) { mut v =>
                 v.row("head", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-                    icons.icon(mut v, "warning", .AlertTriangle, 20.0, t.warning)
+                    let is_delete = target.kind == "delete"
+                    icons.icon(mut v, "warning", if is_delete { .Trash } else { .AlertTriangle }, 20.0,
+                        if is_delete { t.danger } else { t.warning })
                     line(mut v, "title", title, t.text, 16.0, true)
                     v.describe_heading()
                     v.describe_live_polite()

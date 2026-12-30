@@ -12,14 +12,12 @@ test "swarm panel renders collapsible card, heterogeneous members, repair counts
     })
     s.swarm_panel.posts.push(agent.SwarmPost { id: 1, swarm_id: "sw1", sender: "rev-1", channel: "@author-1", kind: "changes", body: "请补充边界测试" })
 
-    act(mut s, chat(.Panel { name: "settings" }))
-    act(mut s, control(.SelectSettingsTab { tab: "policy" }))
     let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let p = ui.key("root").child("body").child("settings").child("swarm-panel")
+    let p = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("swarm-panel")
     assert scene.rect_of(p.child("header")).is_some()
     assert scene.rect_of(p.child("member:author-1")).is_some()
     assert scene.rect_of(p.child("post:1")).is_some()

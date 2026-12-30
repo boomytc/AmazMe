@@ -102,11 +102,12 @@ test "the native drag region stays clear and a resting conversation uses no stat
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert scene.rect_of(body.child("status")).is_none()
         let strip = box(scene, head)
+        assert strip.y == HEADER_TOP && strip.y + strip.h <= 48.0
         let title = box(scene, head.child("project").child("title"))
         assert title.w > 45.0 && title.y + title.h <= strip.y + strip.h
         for button in ["timeline", "files", "details"] {
             let hit = box(scene, head.child(button))
-            assert hit.y >= 32.0 && hit.x + hit.w <= strip.x + strip.w
+            assert hit.y >= HEADER_TOP && hit.x + hit.w <= strip.x + strip.w
             assert aligned(hit.y + hit.h / 2.0, title.y + title.h / 2.0)
         }
         let initial = box(scene, input)
@@ -180,7 +181,7 @@ test "running controls and verified goals fit the title strip and preserve the r
         let edge = label.x + label.w
         for name in ["activity", "older", "pause", "timeline", "files", "details"] {
             let hit = box(scene, head.child(name))
-            assert hit.y >= 32.0 && hit.x >= edge && aligned(label.y + label.h/2.0, hit.y + hit.h/2.0)
+            assert hit.y >= HEADER_TOP && hit.x >= edge && aligned(label.y + label.h/2.0, hit.y + hit.h/2.0)
             edge = hit.x + hit.w
         }
         assert edge <= w - body_padding(w) + 0.5
@@ -196,4 +197,34 @@ test "running controls and verified goals fit the title strip and preserve the r
         click(mut scene, mut s, body.child("review-head").child("back"))
         assert s.conversation.panel.is_empty() && s.focus_on_open && s.note.doc.text() == "下一条"
     }
+}
+
+test "wide windows center the reading column at 760-800pt and Tab accepts input prediction in note" {
+    let c = agent.Session { id: "wide-1", folder: "/demo", title: "宽屏居中", phase: "done", seq: 2 }
+    let s = seeded_chat(c.clone())
+    install_chat(mut s, agent.Reply {
+        status: "ok", view: .Some(move c)
+        messages: [
+            agent.Message { seq: 1, role: "user", text: "验证宽屏居中" }
+            agent.Message { seq: 2, role: "assistant", text: "正文与输入栏保持 780pt 居中。" }
+        ]
+    })
+    s.input_prediction.enabled = true
+    s.input_prediction.suggestion = "运行离线回归测试"
+    let scene = ui.Scene.open<Msg>(2048, 1440.0, 820.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let body = ui.key("root").child("body")
+    let comp = box(scene, body.child("composer"))
+    let list = box(scene, body.child("dialogue"))
+    assert comp.w >= 760.0 && comp.w <= 800.0
+    assert aligned(comp.x, list.x) && aligned(comp.w, list.w)
+    // Focusing note and pressing Tab accepts active input prediction!
+    let note = body.child("composer").child("note")
+    click(mut scene, mut s, note)
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    scene.input(mut s, .Key { key: .Tab })
+    assert s.note.doc.text() == "运行离线回归测试" && s.input_prediction.suggestion.is_empty()
 }

@@ -41,7 +41,7 @@ test "review history connects the actual check, tool receipt and recorded file w
     scene.prefer(.Instant)
     let body = ui.key("root").child("body")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, body.child("details:demo").child("goal-title").child("reviews"))
+    click(mut scene, mut s, body.child("details:demo").child("goal-summary").child("reviews"))
     assert showing_evidence(s) && !can_post(s)
     let .Some(list) = chat_request(s, 0) else { assert false; return }
     assert list.op == "reviews" && list.session == "demo" && list.branch.is_empty() && list.id.is_empty()

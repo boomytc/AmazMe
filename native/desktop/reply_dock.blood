@@ -66,10 +66,17 @@ priv fn reply_dock_view(dock: ReplyDockState, mut v: ui.View<Msg>, t: bloodlineu
     if !dock.open || dock.items.is_empty() { return }
     let idx = std.num.min(dock.selected, dock.items.len() - 1)
     let cur = dock.items[idx]
+    let card_w = std.f32.min(368.0, std.f32.max(280.0, v.width() - 24.0))
     v.col("reply-dock", ui.Box {
-        gap: 6.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
+        w: .Fixed { pt: card_w }, gap: 8.0, pad: ui.Insets.all(14.0)
+        style: v.style(ui.Style {
+            overlay: true, blocks_input: true, radius: 16.0
+            bg: .Some(bloodlineui.color(popover_surface(t)))
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+            shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if t.dark { 0.44 } else { 0.16 }
+        })
     }) { mut v =>
+        v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             let tag = if cur.kind == "approval" { "待审批 (${idx + 1}/${dock.items.len()})" } else { "待答复 (${idx + 1}/${dock.items.len()})" }
             line(mut v, "tag", tag, t.accent, 12.0, true)

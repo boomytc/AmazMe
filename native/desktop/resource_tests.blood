@@ -39,7 +39,7 @@ test "the skill browser previews inert Markdown and only prepends the selected c
     let sh = ui.FakeShell {}
     let body = ui.key("root").child("body")
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, body.child("composer").child("commands").child("skills"))
+    scene.input(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true, shift: true } })
     let .Some(list) = chat_request(s, 0) else { assert false; return }
     assert list.op == "resources" && list.id.is_empty() && list.session == "s"
     inspected_reply(mut s, catalog_items())

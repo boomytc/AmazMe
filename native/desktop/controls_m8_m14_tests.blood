@@ -13,7 +13,8 @@ priv fn drain_rpc(mut s: State) -> Vec<agent.Request> {
                     context_tokens: 105_000, context_window: 128_000
                     turn_input: 1200, turn_output: 300, turn_cache_read: 600
                     session_input: 5000, session_output: 1000, session_cache_read: 2500
-                    global_tokens: 99_000, recent_tps_tenths: [315]
+                    session_cost_micros: 125_000
+                    global_tokens: 99_000, recent_tps_tenths: [315, 620, 740]
                 })
             }
             "set_policy" | "policy" => agent.Reply { status: "ok", content: req.text.clone() }
@@ -67,14 +68,6 @@ priv fn drain_rpc(mut s: State) -> Vec<agent.Request> {
             "swarm_cancel" => agent.Reply {
                 status: "ok", content: std.json.encode(agent.SwarmRun { swarm_id: "sw-ui-1", sid: req.session.clone(), status: "cancelled" })
             }
-            "schedules" => {
-                let items: Vec<agent.ScheduleJob> = [agent.ScheduleJob {
-                    id: "cron-1", sid: req.session.clone(), kind: "cron", expr: "0 * * * *", payload: "巡检"
-                }]
-                agent.Reply { status: "ok", content: std.json.encode(items) }
-            }
-            "schedule_save" | "schedule_delete" => agent.Reply { status: "ok", content: "cron-1" }
-            "automation_get" | "automation_set" => agent.Reply { status: "ok", content: req.text.clone() }
             _ => agent.Reply { status: "ok" }
         }
         chat_received(mut s, req, s.revision, move reply, 0)
@@ -83,9 +76,25 @@ priv fn drain_rpc(mut s: State) -> Vec<agent.Request> {
     move out
 }
 
-test "bottom-bar model picker and context ring trigger real async service RPCs via scene clicks" {
-    let s = seeded_chat(agent.Session { id: "ctl-s1", folder: "/demo", title: "交互测试", phase: "done", seq: 2 })
-    let scene = ui.Scene.open<Msg>(2048, 1120.0, 760.0)
+priv fn popover_anchor() -> ui.Id {
+    ui.key("root").child("popover-host").child("backdrop").child("anchor")
+}
+
+priv fn seeded_dialogue_chat(c: agent.Session) -> State {
+    let s = seeded_chat(c.clone())
+    install_chat(mut s, agent.Reply {
+        status: "ok", view: .Some(c.clone())
+        messages: [
+            agent.Message { seq: 1, role: "user", text: "检查浮动弹层布局" }
+            agent.Message { seq: 2, role: "assistant", text: "已核对布局不会挤压对话区。" }
+        ]
+    })
+    move s
+}
+
+test "floating 2-layer model picker and SVG-ring context monitor never shrink dialogue and wire auto_compact" {
+    let s = seeded_dialogue_chat(agent.Session { id: "ctl-s1", folder: "/demo", title: "交互测试", phase: "done", seq: 2 })
+    let scene = ui.Scene.open<Msg>(4096, 1200.0, 760.0)
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
@@ -93,44 +102,96 @@ test "bottom-bar model picker and context ring trigger real async service RPCs v
 
     let body = ui.key("root").child("body")
     let cmds = body.child("composer").child("commands")
+    let base_dialogue = box(scene, body.child("dialogue"))
+    // Verify decluttered composer bar: Goal toggle & SVG ring present; skills, plan, use-goal & status-bar GONE!
+    assert scene.rect_of(cmds.child("goal-toggle")).is_some()
+    assert scene.rect_of(cmds.child("ctx-ring").child("ring-canvas")).is_some()
+    assert scene.rect_of(cmds.child("skills")).is_none()
+    assert scene.rect_of(cmds.child("plan")).is_none()
+    assert scene.rect_of(cmds.child("use-goal")).is_none()
+    assert scene.rect_of(body.child("control-status-bar")).is_none()
 
-    // 1. Click bottom-bar model pill -> opens Model·Thinking popover and requests prefs RPC.
+    // 1. Click bottom-bar model pill -> opens floating Layer 1 (effort) popover; dialogue height NEVER shrinks!
     click(mut scene, mut s, cmds.child("model"))
-    assert s.model_picker.open
+    assert s.model_picker.open && s.model_picker.layer == "effort"
     let r1 = drain_rpc(mut s)
     assert r1.len() == 1 && r1[0].op == "prefs"
 
+    scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let mp = body.child("model-picker")
+    assert aligned(box(scene, body.child("dialogue")).h, base_dialogue.h)
+    let mp = popover_anchor().child("model-picker")
     assert scene.rect_of(mp).is_some()
-    // Click OpenAI GPT-5 inside popover -> triggers set_model + set_prefs RPCs!
-    click(mut scene, mut s, mp.child("results").child("item:openai:gpt-5").child("name"))
+    assert scene.rect_of(body.child("model-picker")).is_none()
+
+    // Click Model Name > drill-down -> enters Layer 2 catalog!
+    click(mut scene, mut s, mp.child("header").child("open-catalog"))
+    assert s.model_picker.layer == "catalog"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert aligned(box(scene, body.child("dialogue")).h, base_dialogue.h)
+    // Click OpenAI GPT-5 unified row inside Layer 2 catalog -> triggers set_model + set_prefs RPCs and returns cleanly to Layer 1!
+    click(mut scene, mut s, mp.child("results").child("item:openai:gpt-5"))
     let r2 = drain_rpc(mut s)
     assert r2.len() == 2 && r2[0].op == "set_model" && r2[0].model == "openai:gpt-5" && r2[1].op == "set_prefs"
-    assert s.model_picker.selected_model == "gpt-5" && !s.model_picker.switching_lock
+    assert s.model_picker.selected_model == "gpt-5" && !s.model_picker.switching_lock && s.model_picker.layer == "effort"
 
-    // Click thinking level + fast mode -> triggers set_model RPC with fast flag!
+    // Layer 1 thinking effort click saves immediately WITHOUT closing popover!
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, mp.child("thinking-section").child("thinking-bar").child("lvl:high"))
+    assert s.model_picker.open && s.model_picker.selected_thinking == "high"
+    let r_th = drain_rpc(mut s)
+    assert r_th.len() == 2 && r_th[0].op == "set_model" && r_th[0].expected == "high"
+
+    // Layer 1 Fast toggle -> triggers set_model RPC with fast flag!
+    scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, mp.child("header").child("fast-badge"))
     let r3 = drain_rpc(mut s)
     assert r3.len() == 2 && r3[0].op == "set_model" && r3[0].text.contains("fast") && s.model_picker.fast_mode
 
-    // 2. Click bottom-bar context ring -> closes model picker, opens breakdown, fetches usage_detail RPC!
+    // Click outside on transparent scrim -> closes floating popover!
+    let scrim = ui.key("root").child("popover-host").child("backdrop").child("scrim")
+    scene.input(mut s, .Down { x: 100.0, y: 100.0 })
+    scene.input(mut s, .Up { x: 100.0, y: 100.0 })
+    assert !s.model_picker.open && scene.rect_of(scrim).is_some()
+
+    // 2. Click bottom-bar SVG context ring -> opens floating right-anchored 428pt card, fetches usage_detail RPC, never shrinks dialogue!
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, cmds.child("ctx-ring"))
     assert !s.model_picker.open && s.context_monitor.open && s.context_monitor.quota.visible
     let r4 = drain_rpc(mut s)
     assert r4.len() == 1 && r4[0].op == "usage_detail"
     assert s.context_monitor.metrics.warning && s.context_monitor.global_tokens == 99_000
     assert context_ring_label(s.context_monitor) == "82%"
+
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert aligned(box(scene, body.child("dialogue")).h, base_dialogue.h)
+    let cm = popover_anchor().child("context-monitor")
+    assert aligned(box(scene, cm).w, 428.0)
+    assert scene.rect_of(cm.child("meter-wrap").child("track-stack").child("notches")).is_some()
+    assert scene.rect_of(cm.child("kpi-cards").child("cache-card").child("stack")).is_some()
+    assert scene.rect_of(cm.child("kpi-cards").child("cost-card").child("cost-stack")).is_some()
+    assert scene.rect_of(cm.child("breakdown").child("r-cr").child("cost")).is_some()
+    assert scene.rect_of(cm.child("rate-row").child("spark").child("s:6")).is_some()
+
+    // One-click 压缩 dispatches backend "auto_compact" op!
+    click(mut scene, mut s, cm.child("ring-bar").child("compact"))
+    assert !s.context_monitor.open
+    assert s.conversation.plan is .Some(ac) && ac.op == "auto_compact" && ac.session == "ctl-s1"
 }
 
-test "double-Esc opens rewind timeline and triggers checkpoints/rewind RPCs without stealing IME or modals" {
-    let s = seeded_chat(agent.Session { id: "rw-live", folder: "/demo", title: "双Esc测试", phase: "done", seq: 2 })
+test "double-Esc opens floating rewind timeline and triggers checkpoints/rewind RPCs without stealing IME or modals" {
+    let s = seeded_dialogue_chat(agent.Session { id: "rw-live", folder: "/demo", title: "双Esc测试", phase: "done", seq: 2 })
     let scene = ui.Scene.open<Msg>(2048, 1120.0, 760.0)
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let base_h = box(scene, ui.key("root").child("body").child("dialogue")).h
 
     // IME preedit active must NOT open rewind on Escape.
     s.note.marked = "zhongwen"
@@ -150,7 +211,7 @@ test "double-Esc opens rewind timeline and triggers checkpoints/rewind RPCs with
     assert !s.rewind.open
     s.confirm = .None
 
-    // Double-Esc cleanly opens Rewind Timeline and enqueues checkpoints + session_refs RPCs!
+    // Double-Esc cleanly opens floating Rewind Timeline without shrinking dialogue!
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     scene.input(mut s, .Key { key: .Escape })
@@ -164,7 +225,8 @@ test "double-Esc opens rewind timeline and triggers checkpoints/rewind RPCs with
     // Click per-turn undo button -> triggers rewind RPC!
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let rp = ui.key("root").child("body").child("rewind-panel")
+    assert aligned(box(scene, ui.key("root").child("body").child("dialogue")).h, base_h)
+    let rp = popover_anchor().child("rewind-panel")
     click(mut scene, mut s, rp.child("turn:2").child("actions").child("undo-btn"))
     let r2 = drain_rpc(mut s)
     assert r2.len() >= 1 && r2[0].op == "rewind" && r2[0].at == 2
@@ -174,7 +236,7 @@ test "double-Esc opens rewind timeline and triggers checkpoints/rewind RPCs with
     assert !s.rewind.open
 }
 
-test "quick reply dock submits short answers preserving draft and routes approvals to native form" {
+test "floating quick reply dock submits short answers preserving draft and routes approvals to native form" {
     let q = agent.Question { at: 4, call: "q-dock", text: "选择构建方式？", options: ["离线", "增量"] }
     let s = seeded_chat(agent.Session { id: "dk-1", folder: "/demo", phase: "question", run: "run-1", question: .Some(q) })
     sync_controls_with_session(mut s, s.conversation.view ?? agent.Session {})
@@ -187,7 +249,7 @@ test "quick reply dock submits short answers preserving draft and routes approva
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
 
-    let dock = ui.key("root").child("body").child("reply-dock")
+    let dock = popover_anchor().child("reply-dock")
     click(mut scene, mut s, dock.child("quick-options").child("opt:1"))
     assert s.note.doc.text() == "保留用户输入草稿"
     assert s.conversation.plan is .Some(req) && req.op == "answer" && req.text == "增量"
@@ -207,97 +269,57 @@ test "quick reply dock submits short answers preserving draft and routes approva
     assert s2.conversation.panel == "review" && s2.conversation.plan.is_none()
 }
 
-test "policy, runner bg terminals, swarm, scheduler, theme studio, declarative view and gateway clicks wire RPCs" {
+test "slim 3-tab settings wires policy, theme studio 3 axes, gateway lifecycle and cuts scheduler/declarative bloat" {
     let s = seeded_chat(agent.Session { id: "all-1", folder: "/demo", title: "全量控制", phase: "done", seq: 3 })
     act(mut s, chat(.Panel { name: "settings" }))
-    let scene = ui.Scene.open<Msg>(4096, 1200.0, 2200.0)
+    let scene = ui.Scene.open<Msg>(4096, 1200.0, 1600.0)
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let settings_key = ui.key("root").child("body").child("settings")
     let tabs_key = ui.key("root").child("body").child("settings-tabs")
 
-    // Switch to Policy tab via real tab click
+    // Verify exactly 3 clean tabs: general / models / security
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, tabs_key.child("tab:policy"))
-    assert s.controls.settings_tab == "policy"
-    scene.invalidate()
+    assert scene.rect_of(tabs_key.child("tab:general")).is_some()
+    assert scene.rect_of(tabs_key.child("tab:models")).is_some()
+    assert scene.rect_of(tabs_key.child("tab:security")).is_some()
+    assert scene.rect_of(tabs_key.child("tab:policy")).is_none()
+    assert scene.rect_of(tabs_key.child("tab:remote")).is_none()
 
-    // 1. Policy mode switcher + Revoke
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("policy-panel").child("modes").child("mode:workspace_auto"))
-    let rp1 = drain_rpc(mut s)
-    assert rp1.len() >= 1 && rp1[0].op == "set_policy" && s.controls.policy_grant.mode == "workspace_auto"
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("policy-panel").child("modes").child("revoke"))
-    let rp2 = drain_rpc(mut s)
-    assert rp2.len() >= 1 && rp2[0].op == "revoke_policy" && s.controls.policy_grant.revoked
-
-    // 2. Runner Background Terminals panel
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("workbench-toggles").child("t-bg"))
-    let rbg1 = drain_rpc(mut s)
-    assert rbg1.len() == 1 && rbg1[0].op == "bg_jobs" && s.bg_terminals.jobs.len() == 1
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("bg-terminals").child("job:bg-1").child("ops").child("read"))
-    let rbg2 = drain_rpc(mut s)
-    assert rbg2.len() == 1 && rbg2[0].op == "bg_read" && s.bg_terminals.jobs[0].log_tail == "live output 42"
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("bg-terminals").child("job:bg-1").child("ops").child("stop"))
-    let rbg3 = drain_rpc(mut s)
-    assert rbg3.len() >= 1 && rbg3[0].op == "bg_stop" && rbg3[0].call == "bg-1"
-
-    // 3. Swarm panel + cascade cancel
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("workbench-toggles").child("t-swarm"))
-    let rsw1 = drain_rpc(mut s)
-    assert rsw1.len() == 2 && rsw1[0].op == "swarm_list" && rsw1[1].op == "swarm_board"
-    assert s.swarm_panel.run.is_some() && s.swarm_panel.posts.len() == 1
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("swarm-panel").child("ops").child("cancel"))
-    let rsw2 = drain_rpc(mut s)
-    assert rsw2.len() == 1 && rsw2[0].op == "swarm_cancel" && s.swarm_panel.run is .Some(sr) && sr.status == "cancelled"
-
-    // 4. Scheduler & Automation shield
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("scheduler-panel").child("actions").child("add"))
-    let rsc1 = drain_rpc(mut s)
-    assert rsc1.len() >= 1 && rsc1[0].op == "schedule_save" && s.controls.schedules.len() == 1
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("scheduler-panel").child("actions").child("shield-task"))
-    let rsc2 = drain_rpc(mut s)
-    assert rsc2.len() == 1 && rsc2[0].op == "automation_set" && s.controls.automation.shield == "task_auth"
-
-    // 5. Declarative View (Policy tab) + Theme Studio (General tab) + Gateway (Remote tab)
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, settings_key.child("workbench-toggles").child("t-decl"))
-    assert s.declarative.kind == "acceptance_report"
-    click(mut scene, mut s, tabs_key.child("tab:general"))
-    scene.invalidate()
-    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    // 1. General tab: Theme Studio 3 axes (Palette x Shape x Font)
     click(mut scene, mut s, settings_key.child("prediction-pref").child("t-theme"))
     assert s.theme_studio.open
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, settings_key.child("theme-studio").child("palette-row").child("pal:ocean"))
+    click(mut scene, mut s, settings_key.child("theme-studio").child("shape-font-row").child("font:mono"))
     assert s.theme_studio.palette == "ocean" && theme_for(s).accent != palette(s.book.dark).accent
+    assert s.theme_studio.font == "mono" && theme_font(s, 14.0).face == ui.FACE_MONO
     click(mut scene, mut s, settings_key.child("theme-studio").child("shape-font-row").child("restore"))
-    assert s.theme_studio.palette == "native" && theme_for(s).accent == palette(s.book.dark).accent
+    assert s.theme_studio.palette == "native" && s.theme_studio.font == "system"
 
-    click(mut scene, mut s, tabs_key.child("tab:remote"))
-    assert s.gateway.open
+    // 2. Security & Remote tab: Policy + Extensions + Gateway (ZERO scheduler, ZERO declarative_view, ZERO runtime session panels!)
+    click(mut scene, mut s, tabs_key.child("tab:security"))
+    assert s.controls.settings_tab == "security" && s.gateway.open
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    // Real async GatewayOp lifecycle (Start -> Pair -> Devices -> Revoke -> Stop)
+    assert scene.rect_of(settings_key.child("scheduler-panel")).is_none()
+    assert scene.rect_of(settings_key.child("decl-view")).is_none()
+    assert scene.rect_of(settings_key.child("workbench-toggles")).is_none()
+
+    click(mut scene, mut s, settings_key.child("policy-panel").child("modes").child("mode:workspace_auto"))
+    let rp1 = drain_rpc(mut s)
+    assert rp1.len() >= 1 && rp1[0].op == "set_policy" && s.controls.policy_grant.mode == "workspace_auto"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, settings_key.child("policy-panel").child("modes").child("ops").child("revoke"))
+    let rp2 = drain_rpc(mut s)
+    assert rp2.len() >= 1 && rp2[0].op == "revoke_policy" && s.controls.policy_grant.revoked
+
+    // Real async GatewayOp lifecycle (Start -> Pair -> Devices -> Revoke)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, settings_key.child("gateway-panel").child("ops").child("toggle"))
     assert s.gateway.pending_ops.len() == 1 && s.gateway.pending_ops[0] is .Start
     let op_start = s.gateway.pending_ops.remove(0) ?? GatewayOp.Start
@@ -322,15 +344,39 @@ test "policy, runner bg terminals, swarm, scheduler, theme studio, declarative v
     gateway_op_received(mut s, op_rev, true, 0, 18443, "", "", "", [], "")
     assert s.gateway.devices[0].revoked
 
+    // 3. Floating Runner Background Terminals & Swarm overlays work on chat surface!
+    act(mut s, chat(.Panel { name: "" }))
+    act(mut s, control(.ToggleBgPanel))
+    let rbg1 = drain_rpc(mut s)
+    assert rbg1.len() == 1 && rbg1[0].op == "bg_jobs" && s.bg_terminals.jobs.len() == 1
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, popover_anchor().child("bg-terminals").child("job:bg-1").child("ops").child("read"))
+    let rbg2 = drain_rpc(mut s)
+    assert rbg2.len() == 1 && rbg2[0].op == "bg_read" && s.bg_terminals.jobs[0].log_tail == "live output 42"
+    click(mut scene, mut s, popover_anchor().child("bg-terminals").child("job:bg-1").child("ops").child("stop"))
+    let rbg3 = drain_rpc(mut s)
+    assert rbg3.len() >= 1 && rbg3[0].op == "bg_stop" && rbg3[0].call == "bg-1"
+    act(mut s, control(.ClosePopovers))
+
+    act(mut s, control(.ToggleSwarmPanel))
+    let rsw1 = drain_rpc(mut s)
+    assert rsw1.len() == 2 && rsw1[0].op == "swarm_list" && rsw1[1].op == "swarm_board"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, popover_anchor().child("swarm-panel").child("ops").child("cancel"))
+    let rsw2 = drain_rpc(mut s)
+    assert rsw2.len() == 1 && rsw2[0].op == "swarm_cancel" && s.swarm_panel.run is .Some(sr) && sr.status == "cancelled"
+
     // Session switch clears stale controls and discards late replies from previous session!
-    s.controls.schedules.push(agent.ScheduleJob { id: "old-sched", sid: "all-1" })
+    s.controls.policy_audits.push(policy.AuditRecord { sid: "all-1", action: "x", decision: "allow" })
     navigate(mut s, "all-2", "/demo")
-    assert s.controls.schedules.is_empty() && s.controls.policy_audits.is_empty() && s.bg_terminals.jobs.is_empty()
-    let stale_sched = agent.Request { op: "schedules", session: "all-1" }
-    control_rpc_received(mut s, stale_sched, agent.Reply {
-        status: "ok", content: "[{\"id\":\"leaked\",\"sid\":\"all-1\"}]"
+    assert s.controls.policy_audits.is_empty() && s.bg_terminals.jobs.is_empty()
+    let stale_pol = agent.Request { op: "policy_audit", session: "all-1" }
+    control_rpc_received(mut s, stale_pol, agent.Reply {
+        status: "ok", content: "[{\"sid\":\"all-1\",\"action\":\"leaked\"}]"
     })
-    assert s.controls.schedules.is_empty()
+    assert s.controls.policy_audits.is_empty()
 
     // Rejected set_policy re-fetches authoritative policy instead of staying stuck on optimistic mode!
     let fail_pol = agent.Request { op: "set_policy", id: "fp1", session: "all-2" }
@@ -370,21 +416,20 @@ test "ToggleZdr persists zdr_default in ModelPrefs and emits expected thinking a
     assert s2.model_picker.zdr_required && s2.model_picker.prefs.zdr_default
 }
 
-test "model picker, context overview, policy pill and sidebar per-project quick new keep live state linked" {
+test "floating policy popover, 2-layer model picker keyboard nav, context overview and goal toggle stay linked" {
     assert format_usd_micros(0) == "—"
     assert format_usd_micros(1200) == "<$0.01"
     assert format_usd_micros(125_000) == "$0.13"
 
-    let s = seeded_chat(agent.Session {
+    let s = seeded_dialogue_chat(agent.Session {
         id: "ux-1", folder: "/demo/AmazMe", title: "界面联动验收", phase: "done", seq: 4
         input: 64_000, output: 12_000, used: 76_000
     })
-    // Live context fill synchronizes immediately on session install without opening popover.
     sync_controls_with_session(mut s, s.conversation.view ?? agent.Session {})
     assert s.context_monitor.metrics.context_tokens == 76_000
     assert s.context_monitor.metrics.fill_bps > 5000
 
-    let scene = ui.Scene.open<Msg>(2048, 1200.0, 780.0)
+    let scene = ui.Scene.open<Msg>(4096, 1200.0, 780.0)
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
@@ -392,24 +437,47 @@ test "model picker, context overview, policy pill and sidebar per-project quick 
 
     let body = ui.key("root").child("body")
     let cmds = body.child("composer").child("commands")
+    let base_h = box(scene, body.child("dialogue")).h
 
-    // 1. Composer Policy Shield pill opens inline policy switcher mutually exclusively.
+    // 1. Goal toggle pill toggles cleanly in place.
+    click(mut scene, mut s, cmds.child("goal-toggle"))
+    assert s.book.goal_mode
+    click(mut scene, mut s, cmds.child("goal-toggle"))
+    assert !s.book.goal_mode
+
+    // 2. Composer Policy pill opens floating policy switcher mutually exclusively without shrinking dialogue.
     click(mut scene, mut s, cmds.child("policy-pill"))
     assert s.controls.policy_open && !s.model_picker.open && !s.context_monitor.open
+    scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, body.child("policy-panel").child("modes").child("mode:workspace_auto"))
+    assert aligned(box(scene, body.child("dialogue")).h, base_h)
+    click(mut scene, mut s, popover_anchor().child("policy-panel").child("modes").child("mode:workspace_auto"))
     assert s.controls.policy_grant.mode == "workspace_auto"
 
-    // 2. Opening Model Picker closes Policy popover; layered Esc exits edit -> query -> close.
+    // 3. Clicking outside Policy scrim dismisses it; then clicking Model opens Layer 1; layered Esc exits edit -> query -> catalog -> close!
     click(mut scene, mut s, cmds.child("model"))
-    assert s.model_picker.open && !s.controls.policy_open
+    assert !s.controls.policy_open && !s.model_picker.open
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, cmds.child("model"))
+    assert s.model_picker.open && !s.controls.policy_open && s.model_picker.layer == "effort"
+    act(mut s, control(.OpenModelCatalog))
+    assert s.model_picker.layer == "catalog"
+    // Keyboard Down + Enter selects next model and returns cleanly to Layer 1!
+    act(mut s, control(.StepModelCursor { delta: 1 }))
+    assert s.model_picker.cursor == 1
+    act(mut s, control(.ConfirmModelCursor))
+    assert s.model_picker.layer == "effort"
+    let _ = drain_rpc(mut s)
     act(mut s, control(.ToggleModelEditFavorites))
     act(mut s, control(.SearchModels { query: "claude" }))
     assert s.model_picker.edit_favorites && s.model_picker.query == "claude"
     act(mut s, control(.RewindEscape))
     assert !s.model_picker.edit_favorites && s.model_picker.open
     act(mut s, control(.RewindEscape))
-    assert s.model_picker.query.is_empty() && s.model_picker.open
+    assert s.model_picker.query.is_empty() && s.model_picker.open && s.model_picker.layer == "catalog"
+    act(mut s, control(.RewindEscape))
+    assert s.model_picker.layer == "effort" && s.model_picker.open
     // Switching to a 1M-window model immediately recalculates context fill percentage!
     let before_bps = s.context_monitor.metrics.fill_bps
     act(mut s, control(.SelectModel { provider: "gemini", model_id: "gemini-2.5-pro" }))
@@ -418,18 +486,22 @@ test "model picker, context overview, policy pill and sidebar per-project quick 
     act(mut s, control(.RewindEscape))
     assert !s.model_picker.open
 
-    // 3. Context Overview popover switches 3 scopes and toggles compact composer mode.
+    // 4. Floating Context Monitor switches 3 scopes and toggles compact composer mode.
     click(mut scene, mut s, cmds.child("ctx-ring"))
     assert s.context_monitor.open && !s.model_picker.open
+    scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    click(mut scene, mut s, body.child("context-monitor").child("scopes").child("sc:turn"))
+    click(mut scene, mut s, popover_anchor().child("context-monitor").child("scopes").child("sc:turn"))
     assert s.context_monitor.scope == "turn"
-    click(mut scene, mut s, body.child("context-monitor").child("ring-bar").child("compact-toggle"))
+    click(mut scene, mut s, popover_anchor().child("context-monitor").child("ring-bar").child("compact-toggle"))
     assert s.context_monitor.compact_composer
+    scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(cmds.child("attach-image")).is_none()
+    assert scene.rect_of(cmds.child("goal-toggle")).is_none()
 
-    // 4. Sidebar per-project '+' starts a fresh empty session in that workspace; OpenModelSettings jumps to models tab.
+    // 5. Sidebar per-project '+' starts a fresh empty session in that workspace; OpenModelSettings jumps to models tab.
+    act(mut s, control(.ClosePopovers))
     s.conversation.sessions = [agent.Session { id: "ux-1", folder: "/demo/AmazMe", title: "界面联动验收", phase: "done", seq: 4 }]
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})

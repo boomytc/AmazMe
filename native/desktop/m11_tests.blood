@@ -10,13 +10,11 @@ test "assistant background terminal panel renders isolated jobs and supports tak
     assert takeover_bg_job(mut s.bg_terminals, "srv-1") && s.bg_terminals.taken_over_job == "srv-1"
     assert !takeover_bg_job(mut s.bg_terminals, "missing")
 
-    act(mut s, chat(.Panel { name: "settings" }))
-    act(mut s, control(.SelectSettingsTab { tab: "policy" }))
     let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    let panel = ui.key("root").child("body").child("settings").child("bg-terminals")
+    let panel = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("bg-terminals")
     assert scene.rect_of(panel.child("job:srv-1").child("head")).is_some()
 }

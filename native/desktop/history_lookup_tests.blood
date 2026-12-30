@@ -155,7 +155,7 @@ test "read-only history can return to review without affecting approval or speci
     assert s.conversation.panel == "review" && s.conversation.reviewing == "hold"
     assert s.conversation.plan.is_none() && s.book.outgoing.is_none()
     let other = lookup_demo()
-    for name in ["answer", "integrate", "handoff", "goal", "resolve"] {
+    for name in ["answer", "integrate", "handoff", "resolve"] {
         other.book.intent = name.clone()
         assert !quote_warning(other, "引用").is_empty()
     }

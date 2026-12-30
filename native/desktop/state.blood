@@ -33,6 +33,8 @@ priv struct Book {
     rounds: u64 = agent.DEFAULT_ROUNDS
     outgoing: Option<Outgoing> = .None
     dark: bool = false
+    sidebar_collapsed: bool = false
+    goal_mode: bool = false
     command_enter: bool = false
     task_tracker: bool = true
     reduced_motion: bool = false
@@ -44,6 +46,7 @@ priv struct Book {
 
 priv enum Msg {
     Control { action: ControlAction }
+    ContextMenu { action: ContextMenuAction }
     PickText { index: u64, action: PickAction }
     Draft { action: DraftAction }
     Confirm { action: ConfirmAction }
@@ -58,7 +61,7 @@ priv enum Msg {
     Navigate { item: Destination }
     Detach { key: str, generation: u64 }
     RestartService, ChangeMode, Chat { cmd: ChatCmd }, Browse { action: Browse }
-    Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, New,
+    Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, ToggleSidebar, New,
     Visit { session: str, folder: str }
     Page { offset: u64 }, Sessions { offset: u64 }, Filter, Inspect { path: str }, Copy { value: str }
     Edit { key: ui.KeyIn, mods: ui.Mods }
@@ -90,6 +93,8 @@ priv struct State {
     voice: VoiceInputState = VoiceInputState {}
     gateway: GatewayPanelState = GatewayPanelState {}
     controls: ControlState = ControlState {}
+    context_menu: ContextMenuState = ContextMenuState {}
+    reveal_path: str = ""
     book: Book
     conversation: Conversation = Conversation {}
     navigation: Navigation = Navigation {}
@@ -383,6 +388,10 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if msg is .Confirm { action } { handle_confirm(mut s, action); return }
     if s.confirm.is_some() && !finishing_input(msg) { return }
+    if msg is .ContextMenu { action } { handle_context_menu(mut s, action, mut cmds); return }
+    if s.context_menu.open && !(msg is .Tick | .Hint { .. } | .Focus | .Blur | .Release) {
+        close_context_menu(mut s)
+    }
     if msg is .PickText { index, action } { pick_action(mut s, index, action); return }
     if msg is .Hint { event } { update_hint(mut s.hint, event); return }
     // The UI can deliver a delayed field focus immediately after a pointer
@@ -400,7 +409,7 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let edit_at = s.note.selected.start()
     let planned = s.conversation.plan.is_some()
     match msg {
-        .Draft { .. } | .Confirm { .. } | .Connection { .. } | .PickText { .. } => {}
+        .Draft { .. } | .Confirm { .. } | .Connection { .. } | .PickText { .. } | .ContextMenu { .. } => {}
         .Hint { .. } => {}
         .Control { action } => control_action(mut s, action)
         .Complete { name, generation } => slash_pick(mut s, generation, name, mut cmds)
@@ -461,6 +470,16 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .Theme => { s.book.dark = !s.book.dark; s.dirty = true }
         .Sidebar => s.nav = !s.nav
+        .ToggleSidebar => {
+            if s.conversation.viewport < BREAKPOINT {
+                s.nav = !s.nav
+            } else {
+                s.book.sidebar_collapsed = !s.book.sidebar_collapsed
+                s.dirty = true
+                let w = s.conversation.viewport
+                rebuild_feed(mut s, w)
+            }
+        }
         .Refresh => {
             if save_failed(s) { s.safety.due = 0; return }
             if s.book.chat && reading_history(s) { latest_chat(mut s) }

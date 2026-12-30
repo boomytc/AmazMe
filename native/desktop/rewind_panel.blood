@@ -37,10 +37,17 @@ priv fn select_rewind_mode(mut rw: RewindTimelineState, mode: str) -> bool {
 
 priv fn rewind_panel_view(rw: RewindTimelineState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if !rw.open && rw.checkpoints.is_empty() && rw.session_refs.is_empty() { return }
+    let card_w = std.f32.min(440.0, std.f32.max(300.0, v.width() - 24.0))
     v.col("rewind-panel", ui.Box {
-        gap: 8.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
+        w: .Fixed { pt: card_w }, gap: 8.0, pad: ui.Insets.all(14.0)
+        style: v.style(ui.Style {
+            overlay: true, blocks_input: true, radius: 16.0
+            bg: .Some(bloodlineui.color(popover_surface(t)))
+            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+            shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if t.dark { 0.44 } else { 0.16 }
+        })
     }) { mut v =>
+        v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         if rw.open {
             line(mut v, "title", "回退时间线 · 模式: ${rw.mode}", t.text, 14.0, true)
             v.row("modes", ui.Box { gap: 6.0, align: .Center }) { mut v =>

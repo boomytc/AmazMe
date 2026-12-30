@@ -20,7 +20,12 @@ priv enum ControlAction {
     VoiceCopy
     VoiceDiscard
     // M8 Model · Thinking Popover & Context/Quota Monitor
+    ClosePopovers
     ToggleModelPicker
+    OpenModelCatalog
+    CloseModelCatalog
+    StepModelCursor { delta: i64 }
+    ConfirmModelCursor
     SearchModels { query: str }
     SetModelTab { tab: str }
     ToggleModelEditFavorites
@@ -61,15 +66,10 @@ priv enum ControlAction {
     RefreshSwarm
     CancelSwarm { swarm_id: str }
     OpenSwarmIntegrate
-    // M13 Automation / Scheduler / Theme Studio / Declarative View / Extensions
-    RefreshSchedules
-    AddDefaultSchedule
-    DeleteSchedule { id: str }
-    SetAutomationShield { shield: str }
+    // M13 Theme Studio & Extensions
     ToggleThemeStudio
     SelectThemeAxis { palette: str, shape: str, font: str }
     RestoreNativeTheme
-    SelectDeclarativeKind { kind: str }
     ToggleExtManager
     FilterExtSource { source: str }
     ToggleExtErrors
@@ -136,7 +136,9 @@ priv fn recompute_context_window(mut s: State) {
 
 priv fn close_composer_popovers(mut s: State) {
     s.model_picker.open = false
+    s.model_picker.layer = "effort"
     s.model_picker.edit_favorites = false
+    s.model_picker.query = ""
     s.context_monitor.open = false
     s.context_monitor.quota.visible = false
     s.controls.policy_open = false
@@ -455,8 +457,9 @@ priv fn queue_set_model_rpc(mut s: State) {
 priv fn control_action(mut s: State, action: ControlAction) {
     match action {
         .SelectSettingsTab { tab } => {
-            s.controls.settings_tab = tab.clone()
-            if tab == "remote" { s.gateway.open = true }
+            let normalized = if tab == "policy" || tab == "remote" { "security" } else { tab.clone() }
+            s.controls.settings_tab = normalized.clone()
+            if normalized == "security" { s.gateway.open = true }
         }
         .OpenModelSettings => {
             s.controls.settings_tab = "models"
@@ -526,28 +529,76 @@ priv fn control_action(mut s: State, action: ControlAction) {
             s.voice.manual_edit_conflict = false
             s.voice.status_hint = ""
         }
+        .ClosePopovers => {
+            close_composer_popovers(mut s)
+            s.focus_on_open = true
+        }
         .ToggleModelPicker => {
             let opening = !s.model_picker.open
             close_composer_popovers(mut s)
             s.model_picker.open = opening
+            s.model_picker.layer = "effort"
+            s.model_picker.cursor = 0
             if opening {
                 enqueue_control_rpc(mut s, agent.Request { op: "prefs" })
             }
         }
+        .OpenModelCatalog => {
+            s.model_picker.open = true
+            s.model_picker.layer = "catalog"
+            s.model_picker.cursor = 0
+        }
+        .CloseModelCatalog => {
+            s.model_picker.layer = "effort"
+            s.model_picker.edit_favorites = false
+            s.model_picker.query = ""
+            s.model_picker.cursor = 0
+        }
+        .StepModelCursor { delta } => {
+            let items = filtered_models(s.model_picker)
+            if items.is_empty() { s.model_picker.cursor = 0; return }
+            let n = items.len().to_i64()
+            s.model_picker.cursor = ((s.model_picker.cursor.to_i64() + delta + n) % n).to_u64()
+        }
+        .ConfirmModelCursor => {
+            let items = filtered_models(s.model_picker)
+            if s.model_picker.cursor < items.len() {
+                let m = items[s.model_picker.cursor]
+                if s.model_picker.edit_favorites {
+                    let _ = providers.toggle_favorite(mut s.model_picker.prefs, s.model_picker.account_key, "${m.provider}:${m.id}")
+                    let pref_id = next_control_id(mut s, "fav")
+                    enqueue_control_rpc(mut s, agent.Request {
+                        op: "set_prefs", id: pref_id, text: std.json.encode(s.model_picker.prefs)
+                    })
+                } else if pick_model(mut s.model_picker, m.provider, m.id) {
+                    s.model_picker.layer = "effort"
+                    s.model_picker.query = ""
+                    recompute_context_window(mut s)
+                    queue_set_model_rpc(mut s)
+                }
+            }
+        }
         .SearchModels { query } => {
             s.model_picker.query = query.clone()
+            s.model_picker.cursor = 0
+            if !query.is_empty() { s.model_picker.layer = "catalog" }
             if query.is_empty() { s.model_picker.provider_filter = "" }
         }
         .SetModelTab { tab } => {
             s.model_picker.view_tab = tab.clone()
             s.model_picker.edit_favorites = false
             s.model_picker.query = ""
+            s.model_picker.cursor = 0
         }
         .ToggleModelEditFavorites => {
             s.model_picker.edit_favorites = !s.model_picker.edit_favorites
+            if s.model_picker.edit_favorites { s.model_picker.layer = "catalog" }
         }
         .SelectModel { provider, model_id } => {
             if pick_model(mut s.model_picker, provider, model_id) {
+                s.model_picker.layer = "effort"
+                s.model_picker.query = ""
+                s.model_picker.cursor = 0
                 recompute_context_window(mut s)
                 queue_set_model_rpc(mut s)
             }
@@ -604,7 +655,13 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .CompactContext => {
             s.context_monitor.open = false
             s.context_monitor.quota.visible = false
-            set_intent(mut s, "compact", 0)
+            if s.conversation.view is .Some(c) && !agent.active(c) && !c.archived && !c.readonly && c.phase != "unknown" {
+                chat_action(mut s, .Command { request: agent.Request {
+                    op: "auto_compact", session: c.id.clone(), branch: c.branch.clone()
+                } })
+            } else {
+                set_intent(mut s, "compact", 0)
+            }
         }
         .ToggleReplyDock => {
             let opening = !s.reply_dock.open
@@ -700,7 +757,9 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.model_picker.open {
                 if s.model_picker.edit_favorites { s.model_picker.edit_favorites = false; return }
                 if !s.model_picker.query.is_empty() { s.model_picker.query = ""; return }
+                if s.model_picker.layer == "catalog" { s.model_picker.layer = "effort"; return }
                 s.model_picker.open = false
+                s.focus_on_open = true
                 return
             }
             if s.context_monitor.open { toggle_context_monitor(mut s.context_monitor); return }
@@ -782,66 +841,11 @@ priv fn control_action(mut s: State, action: ControlAction) {
         .OpenSwarmIntegrate => {
             if !s.book.session.is_empty() { s.conversation.panel = "authors" }
         }
-        .RefreshSchedules => {
-            if !s.book.session.is_empty() {
-                enqueue_control_rpc(mut s, agent.Request { op: "schedules", session: s.book.session.clone() })
-                enqueue_control_rpc(mut s, agent.Request { op: "automation_get", session: s.book.session.clone() })
-            }
-        }
-        .AddDefaultSchedule => {
-            if !s.book.session.is_empty() {
-                let jid = next_control_id(mut s, "cron")
-                let job = agent.ScheduleJob {
-                    id: jid.clone(), sid: s.book.session.clone(), kind: "cron", expr: "0 * * * *"
-                    miss_policy: "skip", dedup_key: jid.clone(), enabled: true, payload: "定期核查当前工作区状态"
-                }
-                enqueue_control_rpc(mut s, agent.Request {
-                    op: "schedule_save", id: next_control_id(mut s, "ss"), session: s.book.session.clone()
-                    text: std.json.encode(job)
-                })
-            }
-        }
-        .DeleteSchedule { id } => {
-            if !s.book.session.is_empty() && !id.is_empty() {
-                enqueue_control_rpc(mut s, agent.Request {
-                    op: "schedule_delete", id: next_control_id(mut s, "sd"), session: s.book.session.clone(), call: id.clone()
-                })
-            }
-        }
-        .SetAutomationShield { shield } => {
-            let rec = agent.AutomationRecord {
-                sid: s.book.session.clone(), shield: shield.clone()
-                phase: if s.controls.automation.phase.is_empty() { "before_dispatch" } else { s.controls.automation.phase.clone() }
-                last_action: "shield:$shield"
-            }
-            s.controls.automation = rec.clone()
-            if !s.book.session.is_empty() {
-                enqueue_control_rpc(mut s, agent.Request {
-                    op: "automation_set", id: next_control_id(mut s, "auto"), session: s.book.session.clone()
-                    text: std.json.encode(rec)
-                })
-            }
-        }
         .ToggleThemeStudio => s.theme_studio.open = !s.theme_studio.open
         .SelectThemeAxis { palette, shape, font } => {
             let _ = select_theme_axis(mut s.theme_studio, palette, shape, font)
         }
         .RestoreNativeTheme => restore_native_theme(mut s.theme_studio)
-        .SelectDeclarativeKind { kind } => {
-            if kind.is_empty() {
-                s.declarative = DeclarativeSpec {}
-            } else {
-                s.declarative = DeclarativeSpec {
-                    kind: kind.clone(), title: "声明式工作台视图 ($kind)"
-                    items: [
-                        ViewMetric { label: "权限审计", value: s.controls.policy_audits.len(), max_value: 64, status: "pass" }
-                        ViewMetric { label: "检查点", value: s.rewind.checkpoints.len(), max_value: 32, status: "pass" }
-                        ViewMetric { label: "定时任务", value: s.controls.schedules.len(), max_value: 16, status: "pass" }
-                    ]
-                    notes: ["纯 BloodlineUI 原生渲染，零外部脚本"]
-                }
-            }
-        }
         .ToggleExtManager => {
             if s.ext_manager.open {
                 let (saved_draft, saved_scroll) = close_extension_manager(mut s.ext_manager)
@@ -936,38 +940,63 @@ priv fn gateway_op_received(mut s: State, op: GatewayOp, ok: bool, pid: u32, por
     }
 }
 
-priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, floating: bool = false) {
     let g = s.controls.policy_grant
     let rev = if g.revoked { " · 已撤销" } else { "" }
-    v.col("policy-panel", ui.Box {
-        gap: 8.0, pad: ui.Insets.all(14.0)
-        style: v.style(ui.Style {
-            radius: 12.0, bg: .Some(bloodlineui.color(t.page))
+    let card_w = std.f32.min(340.0, std.f32.max(280.0, v.width() - 24.0))
+    let bg = if floating { popover_surface(t) } else { t.page }
+    let st = if floating {
+        v.style(ui.Style {
+            overlay: true, blocks_input: true, radius: 16.0
+            bg: .Some(bloodlineui.color(bg)), border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+            shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if t.dark { 0.44 } else { 0.16 }
+        })
+    } else {
+        v.style(ui.Style {
+            radius: card_radius(s), bg: .Some(bloodlineui.color(bg))
             border_w: 1.0, border: .Some(bloodlineui.color(t.border))
         })
+    }
+    v.col("policy-panel", ui.Box {
+        w: if floating { .Fixed { pt: card_w } } else { .Fill }, gap: 8.0, pad: ui.Insets.all(14.0), style: st
     }) { mut v =>
+        if floating { v.key(.Escape, ui.Mods {}, control(.ClosePopovers)) }
         v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            icons.icon(mut v, "shield", .Shield, 16.0, if g.revoked { t.warning } else { t.accent })
-            line(mut v, "title", "自治权限策略 · ${policy_mode_label(g.mode)}$rev", t.text, 14.0, true)
-            if s.controls.policy_open && !in_settings(s) {
+            icons.icon(mut v, "shield", .Shield, 15.0, if g.revoked { t.warning } else { t.accent })
+            line(mut v, "title", "权限策略 · ${policy_mode_label(g.mode)}$rev", t.text, 13.5, true)
+            if floating {
                 icon_button(mut v, "close", .Close, "关闭", t,
-                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.TogglePolicyPopover))
+                    bloodlineui.Action { kind: .Ghost, height: 24.0 }, control(.ClosePopovers))
             }
         }
         line(mut v, "desc", policy_mode_desc(g.mode), t.muted, 12.0, false)
-        v.row("modes", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.col("modes", ui.Box { gap: 4.0 }) { mut v =>
             for m in ["readonly", "ask_each", "workspace_auto", "isolated_auto"] {
-                bloodlineui.action(mut v, "mode:$m", policy_mode_label(m), t,
-                    bloodlineui.Action { height: 28.0, selected: g.mode == m && !g.revoked },
-                    control(.SetPolicyMode { mode: m.clone() }))
+                let active = g.mode == m && !g.revoked
+                v.row("mode:$m", ui.Box {
+                    h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
+                    style: v.style(ui.Style {
+                        overlay: floating, radius: 8.0
+                        bg: .Some(bloodlineui.color(if active { t.accent_soft } else { bg }))
+                        hover_bg: .Some(bloodlineui.color(if active { t.accent_soft } else { t.raised }))
+                        border_w: if active { 1.0 } else { 0.0 }
+                        border: .Some(bloodlineui.color(if active { t.accent } else { t.border }))
+                    })
+                }) { mut v =>
+                    line(mut v, "name", policy_mode_label(m), if active { t.accent } else { t.text }, 13.0, active)
+                    if active { icons.icon(mut v, "check", .Check, 13.0, t.accent) }
+                }
+                v.on_click(control(.SetPolicyMode { mode: m.clone() }))
             }
-            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            bloodlineui.action(mut v, "revoke", "即时撤销", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.RevokePolicy))
-            bloodlineui.action(mut v, "refresh", "刷新审计", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.RefreshPolicy))
+            v.row("ops", ui.Box { gap: 6.0, align: .Center, pad: ui.Insets { top: 4.0 } }) { mut v =>
+                bloodlineui.action(mut v, "revoke", "即时撤销", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RevokePolicy))
+                v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
+                bloodlineui.action(mut v, "refresh", "刷新审计", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshPolicy))
+            }
         }
-        let shown = std.num.min(s.controls.policy_audits.len(), 5)
+        let shown = std.num.min(s.controls.policy_audits.len(), 3)
         for i in 0..shown {
             let a = s.controls.policy_audits[i]
             let dec = if a.decision == "deny" { "拦截" } else { "放行" }
@@ -977,60 +1006,65 @@ priv fn policy_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
 }
 
-priv fn scheduler_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    v.col("scheduler-panel", ui.Box {
-        gap: 8.0, pad: ui.Insets.all(14.0)
-        style: v.style(ui.Style {
-            radius: 12.0, bg: .Some(bloodlineui.color(t.page))
-            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
-        })
-    }) { mut v =>
-        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            icons.icon(mut v, "clock", .Clock, 16.0, t.accent)
-            line(mut v, "title", "定时调度与自动化护盾 (${s.controls.schedules.len()} 项任务)", t.text, 14.0, true)
-        }
-        v.row("actions", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-            bloodlineui.action(mut v, "add", "新增整点巡检", t, bloodlineui.Action { height: 28.0 }, control(.AddDefaultSchedule))
-            bloodlineui.action(mut v, "refresh", "刷新调度", t, bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.RefreshSchedules))
-            v.spacer("sp", .Fill, .Fixed { pt: 1.0 })
-            bloodlineui.action(mut v, "shield-each", "逐步确认", t,
-                bloodlineui.Action { height: 28.0, selected: s.controls.automation.shield != "task_auth" },
-                control(.SetAutomationShield { shield: "confirm_each" }))
-            bloodlineui.action(mut v, "shield-task", "任务级授权", t,
-                bloodlineui.Action { height: 28.0, selected: s.controls.automation.shield == "task_auth" },
-                control(.SetAutomationShield { shield: "task_auth" }))
-        }
-        for job in s.controls.schedules {
-            v.row("sched:${job.id}", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                line(mut v, "info", "[${job.kind}] ${job.expr} · ${short(job.payload, 40)}", t.text, 12.0, false)
-                bloodlineui.action(mut v, "del", "删除", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
-                    control(.DeleteSchedule { id: job.id.clone() }))
-            }
-        }
-    }
-}
-
-priv fn workbench_popovers(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    if !s.controls.status_line.is_empty() {
-        v.row("control-status-bar", ui.Box {
-            h: .Fixed { pt: 24.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0)
-            style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.accent_soft)) })
-        }) { mut v =>
-            dot(mut v, t.accent)
-            line(mut v, "control-status", s.controls.status_line, t.accent, 12.0, false)
-        }
-    }
+priv fn composer_inline_strips(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     media_preview_strip(s.media_preview, mut v, t)
     voice_bar_view(s.voice, mut v, t)
     prediction_bar_view(s, mut v, t)
+}
+
+priv fn has_open_popover(s: State) -> bool {
+    if !s.book.chat || in_settings(s) || inspecting(s) || completing(s) || finding_text(s) ||
+        s.buffer.is_some() || s.confirm.is_some() || connection_alert(s) || s.safety.closing { return false }
+    s.model_picker.open || s.context_monitor.open || s.controls.policy_open ||
+        (s.reply_dock.open && !s.reply_dock.items.is_empty()) ||
+        s.rewind.open || s.bg_terminals.open || (s.swarm_panel.expanded && s.swarm_panel.run.is_some())
+}
+
+/// Root zero-width floating overlay host for all composer popovers.
+/// Opening any popover NEVER displaces or shrinks `dialogue` or `welcome`.
+priv fn popover_overlay(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+    if !has_open_popover(s) { return }
+    let vw = v.width()
+    let vh = v.height()
+    let col_left = body_origin_for(s, vw)
+    let col_right = col_left + content_width_for(s, vw)
+    let right_aligned = s.context_monitor.open || (s.reply_dock.open && !s.reply_dock.items.is_empty())
+    let card_w = if s.model_picker.open { model_picker_card_width(vw) }
+        else if s.context_monitor.open { context_monitor_card_width(vw) }
+        else if s.controls.policy_open { std.f32.min(340.0, std.f32.max(280.0, vw - 24.0)) }
+        else if s.reply_dock.open { std.f32.min(368.0, std.f32.max(280.0, vw - 24.0)) }
+        else { std.f32.min(440.0, std.f32.max(300.0, vw - 24.0)) }
+    let raw_x = if right_aligned { col_right - card_w }
+        else if s.controls.policy_open { col_left + 120.0 }
+        else { col_left }
+    let anchor_x = std.f32.max(12.0, std.f32.min(vw - card_w - 12.0, raw_x))
+    let bottom_y = BODY_BOTTOM + composer_height(s, vw) + 8.0
+    let host_st = v.style(ui.Style { overlay: true, transition: .Snap })
+    let scrim_st = v.style(ui.Style {
+        overlay: true, blocks_input: true, transition: .Snap, bg: .Some(ui.Color.clear())
+    })
     let scope_label = if s.book.session.is_empty() { "新建会话" }
         else if s.conversation.view is .Some(c) && !c.parent.is_empty() { "子任务会话" }
         else { "主对话" }
-    if s.model_picker.open { model_picker_view(s.model_picker, mut v, t, scope_label) }
-    if s.context_monitor.open { context_monitor_view(s.context_monitor, mut v, t) }
-    if s.controls.policy_open { policy_panel_view(s, mut v, t) }
-    if s.reply_dock.open && !s.reply_dock.items.is_empty() { reply_dock_view(s.reply_dock, mut v, t) }
-    if s.rewind.open { rewind_panel_view(s.rewind, mut v, t) }
-    if s.bg_terminals.open { bg_terminal_view(s.bg_terminals, mut v, t) }
-    if s.swarm_panel.expanded && s.swarm_panel.run.is_some() { swarm_panel_view(s.swarm_panel, mut v, t) }
+    v.col("popover-host", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, style: host_st }) { mut v =>
+        v.stack("backdrop", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: host_st }) { mut v =>
+            v.row("scrim", ui.Box { w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, style: scrim_st }) { mut v =>
+                v.key(.Escape, ui.Mods {}, control(.RewindEscape))
+            }
+            v.on_click(control(.ClosePopovers))
+            v.col("anchor", ui.Box {
+                w: .Fixed { pt: vw }, h: .Fixed { pt: vh }, justify: .End
+                pad: ui.Insets { left: anchor_x, bottom: bottom_y, top: HEADER_TOP + HEADER_HEIGHT + 8.0 }
+                style: v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })
+            }) { mut v =>
+                if s.model_picker.open { model_picker_view(s.model_picker, mut v, t, scope_label) }
+                else if s.context_monitor.open { context_monitor_view(s.context_monitor, mut v, t, active_model_spec(s.model_picker)) }
+                else if s.controls.policy_open { policy_panel_view(s, mut v, t, true) }
+                else if s.reply_dock.open && !s.reply_dock.items.is_empty() { reply_dock_view(s.reply_dock, mut v, t) }
+                else if s.rewind.open { rewind_panel_view(s.rewind, mut v, t) }
+                else if s.bg_terminals.open { bg_terminal_view(s.bg_terminals, mut v, t) }
+                else if s.swarm_panel.expanded && s.swarm_panel.run.is_some() { swarm_panel_view(s.swarm_panel, mut v, t) }
+            }
+        }
+    }
 }

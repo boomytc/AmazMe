@@ -88,13 +88,16 @@ test "slash navigation opens only the chosen surface and uses separate intent dr
     act(mut s, .Start)
     assert !blocked(s)
     act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
-    assert s.book.intent == "goal" && !blocked(s) && s.note.doc.len() == 0
-    act(mut s, .Typed { value: "未提交目标" })
+    assert s.book.goal_mode && s.book.intent == "send" && !blocked(s) && s.note.doc.len() == 0
+    act(mut s, .Typed { value: "/compact" })
+    act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
+    assert s.book.intent == "compact" && !blocked(s) && s.note.doc.len() == 0
+    act(mut s, .Typed { value: "未提交摘要" })
     act(mut s, chat(.Intent { name: "send" }))
     assert s.note.doc.len() == 0 && !blocked(s)
-    act(mut s, .Typed { value: "/goal" })
+    act(mut s, .Typed { value: "/compact" })
     act(mut s, .Edit { key: .Tab, mods: ui.Mods {} })
-    assert s.note.doc.text() == "未提交目标" && !blocked(s)
+    assert s.note.doc.text() == "未提交摘要" && !blocked(s)
     let fresh = chat_demo()
     act(mut fresh, .Typed { value: "/skills" })
     assert completing(fresh) && !blocked(fresh) && completion_request(fresh).is_none()

@@ -11,13 +11,16 @@ test "declarative views, orthogonal theme studio, extension manager and offline 
         notes: ["零外部脚本依赖"]
     }
 
-    // 2. Orthogonal 3-axis Theme Studio preserves custom palettes on restore native!
+    // 2. Orthogonal 3-axis Theme Studio (palette x shape x font) preserves custom palettes on restore native!
     s.theme_studio.open = true
     s.theme_studio.custom_palettes.push(CustomPalette { name: "midnight-gold", accent: 0xffb300 })
     assert select_theme_axis(mut s.theme_studio, "midnight-gold", "compact", "mono")
+    assert theme_font(s, 14.0).face == ui.FACE_MONO
+    assert select_theme_axis(mut s.theme_studio, "", "", "humanist")
+    assert theme_font(s, 14.0).letter_spacing > 0.0
     assert !select_theme_axis(mut s.theme_studio, "unknown-palette", "", "")
     restore_native_theme(mut s.theme_studio)
-    assert s.theme_studio.palette == "native" && s.theme_studio.shape == "standard" && s.theme_studio.custom_palettes.len() == 1
+    assert s.theme_studio.palette == "native" && s.theme_studio.shape == "standard" && s.theme_studio.font == "system" && s.theme_studio.custom_palettes.len() == 1
 
     // 3. Unified Extension Manager filters and preserves draft + scroll position on round-trip!
     s.ext_manager.entries = [
@@ -46,7 +49,7 @@ test "declarative views, orthogonal theme studio, extension manager and offline 
     act(mut s, control(.VoiceDiscard))
     assert s.voice.pending_candidate.is_empty() && !s.voice.manual_edit_conflict
 
-    // Render all M13 views offscreen via BloodlineUI Scene across General & Policy tabs!
+    // Render Theme Studio (General tab) & Extension Manager (Security tab) — decluttered Settings has NO decl-view or scheduler-panel!
     act(mut s, chat(.Panel { name: "settings" }))
     let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
     defer scene.close()
@@ -55,10 +58,11 @@ test "declarative views, orthogonal theme studio, extension manager and offline 
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let body = ui.key("root").child("body").child("settings")
     assert scene.rect_of(body.child("theme-studio")).is_some()
-    act(mut s, control(.SelectSettingsTab { tab: "policy" }))
+    act(mut s, control(.SelectSettingsTab { tab: "security" }))
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-    assert scene.rect_of(body.child("decl-view")).is_some()
+    assert scene.rect_of(body.child("decl-view")).is_none()
+    assert scene.rect_of(body.child("scheduler-panel")).is_none()
     assert scene.rect_of(body.child("ext-manager")).is_some()
 
     let (restored_draft, restored_scroll) = close_extension_manager(mut s.ext_manager)
