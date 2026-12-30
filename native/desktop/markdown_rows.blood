@@ -95,7 +95,7 @@ priv fn table_lines(mut feed: Transcript, fields: [CellRun], header: bool, odd: 
             if offsets[i] <= field.label.len() { more = true }
         }
         let kind = if header { "grid-head" } else if odd { "grid-odd" } else { "grid-even" }
-        let height = if header { 32.0f32 } else if start && !more { 30.0f32 } else { 24.0f32 }
+        let height = if header { 34.0f32 } else if start && !more { 30.0f32 } else { 24.0f32 }
         segment(mut feed, Segment { kind, cells: move cells, height, block: feed.blocks, source_at: record })
         start = false
         if !more { return true }
@@ -168,10 +168,10 @@ priv fn table_rows(mut feed: Transcript, part: Part, table: MarkdownGrid, doc: D
     let last = feed.rows.len() - 1
     if last == before { feed.rows[last].decor = "grid-only" }
     else { feed.rows[last].decor = "grid-last" }
-    if feed.rows[before].height < 32.0 {
-        feed.total += 32.0 - feed.rows[before].height
-        feed.rows[before].height = 32.0
-        feed.heights[before] = 32 * 64
+    if feed.rows[before].height < 34.0 {
+        feed.total += 34.0 - feed.rows[before].height
+        feed.rows[before].height = 34.0
+        feed.heights[before] = 34 * 64
     }
 }
 
@@ -202,17 +202,25 @@ priv fn list_rows(mut feed: Transcript, doc: Document, i: u64, width: f32) {
     }
 }
 
+priv fn table_head_surface(t: bloodlineui.Theme) -> u32 {
+    if t.dark { 0x1c1c23 } else { 0xf0f1f5 }
+}
+
 priv fn cell_fields(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, paper: u32) {
-    let radii: Option<ui.CornerRadii> = if row.decor == "grid-only" { .Some(ui.CornerRadii.new(8.0, 8.0, 8.0, 8.0)) }
-        else if row.kind == "grid-head" { .Some(ui.CornerRadii.new(8.0, 8.0, 0.0, 0.0)) }
-        else if row.decor == "grid-last" { .Some(ui.CornerRadii.new(0.0, 0.0, 8.0, 8.0)) }
+    let radii: Option<ui.CornerRadii> = if row.decor == "grid-only" { .Some(ui.CornerRadii.new(10.0, 10.0, 10.0, 10.0)) }
+        else if row.kind == "grid-head" { .Some(ui.CornerRadii.new(10.0, 10.0, 0.0, 0.0)) }
+        else if row.decor == "grid-last" { .Some(ui.CornerRadii.new(0.0, 0.0, 10.0, 10.0)) }
         else { .None }
     let header = row.kind == "grid-head"
+    let rounded = radii.is_some()
+    let bg_color = if header { bloodlineui.color(table_head_surface(t)) }
+        else if row.kind == "grid-odd" { ui.Color.from_rgb(t.text, if t.dark { 0.03 } else { 0.025 }) }
+        else { bloodlineui.color(paper) }
     v.row(key, ui.Box {
         h: .Fixed { pt: row.height }, gap: TABLE_GAP, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0),
         style: v.style(ui.Style {
-            bg: .Some(bloodlineui.color(paper)), radii
-            border_w: 1.0, border: .Some(bloodlineui.color(t.border).scale_alpha(if header { 0.85 } else { 0.55 }))
+            bg: .Some(bg_color), radii, squircle: rounded, corners: .Squircle
+            border_w: 0.75, border: .Some(glass_hairline(t))
         })
     }) { mut v =>
         for i in 0..row.cells.len() {
@@ -228,7 +236,7 @@ priv fn cell_fields(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.
 }
 
 priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, hint: HintState) {
-    let paper = if row.kind == "grid-head" { t.raised } else if row.kind == "grid-odd" { t.page } else { t.panel }
+    let paper = if row.kind == "grid-head" { table_head_surface(t) } else if row.kind == "grid-odd" { t.page } else { t.panel }
     if row.key.is_empty() { cell_fields(mut v, key, row, t, paper); return }
     let owner = v.scope_id().child(key)
     v.stack(key, ui.Box { h: .Fixed { pt: row.height } }) { mut v =>
@@ -237,10 +245,10 @@ priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui
             let tray = v.scope_id().child("actions")
             let focused = hint.keyboard && (hint.owner == tray.child("copy") || hint.owner == tray.child("tsv"))
             let reveal = focused || v.hover_within(owner)
-            let style = v.style(ui.Style { radius: bloodlineui.CONTROL_RADIUS,
+            let style = v.style(ui.Style { radius: 7.0, squircle: true, corners: .Squircle,
                 bg: .Some(if reveal { bloodlineui.color(paper) } else { ui.Color.clear() }), transition: .Snap })
-            v.row("actions", ui.Box { w: .Hug, h: .Fill, gap: 3.0, pad: ui.Insets { left: 5.0 }, align: .Center, style }) { mut v =>
-                let action = bloodlineui.Action { kind: .Ghost, height: 27.0 }
+            v.row("actions", ui.Box { w: .Hug, h: .Fill, gap: 4.0, pad: ui.Insets { left: 6.0 }, align: .Center, style }) { mut v =>
+                let action = bloodlineui.Action { kind: .Ghost, height: 26.0 }
                 icon_button(mut v, "tsv", .Grid, "复制 TSV", t, action,
                     chat(.CopyTool { key: "md:tsv:${row.seq}:${row.key}" }), row.label, reveal)
                 v.describe_click_label("复制表格为制表符分隔文本")
@@ -255,10 +263,16 @@ priv fn render_cells(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui
 
 priv fn render_raw_table(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme) {
     v.row(key, ui.Box {
-        h: .Fixed { pt: row.height }, gap: 4.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
+        h: .Fixed { pt: row.height }, gap: 6.0, align: .Center, pad: ui.Insets.xy(MESSAGE_INSET, 0.0)
+        style: v.style(ui.Style {
+            bg: .Some(bloodlineui.color(table_head_surface(t)))
+            radii: .Some(ui.CornerRadii.new(8.0, 8.0, 0.0, 0.0))
+            squircle: true, corners: .Squircle
+            border_w: 0.75, border: .Some(glass_hairline(t))
+        })
     }) { mut v =>
-        line(mut v, "fallback", row.label, t.muted, 13.0, false)
-        icon_button(mut v, "copy", .Copy, "复制表格", t, bloodlineui.Action { kind: .Ghost, height: 28.0 },
+        line(mut v, "fallback", row.label, t.muted, 12.5, false)
+        icon_button(mut v, "copy", .Copy, "复制表格", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
             chat(.CopyTool { key: "md:table:${row.seq}:${row.key}" }), "Markdown")
         v.describe_click_label("复制表格 Markdown 原文")
     }

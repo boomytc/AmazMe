@@ -17,7 +17,7 @@ test "one tool row retains both payloads, result first, and never treats a rejec
         [agent.Message { seq: 2, role: "tool", run: "a", call_id: "foo", text: denial.clone() }])
     assert s.conversation.feed.rows.len() == 2
     let top = s.conversation.feed.rows[0]
-    assert top.label == "编辑    中文.md" && top.glyph == .Edit && top.peer == "result:2"
+    assert top.label == "编辑    中文.md" && top.glyph == .Edit && top.peer == "result:2" && top.pages == TOOL_STATUS_ERROR
     let scene = ui.Scene.open<Msg>(1024, 600.0, 520.0)
     defer scene.close()
     let shell = ui.FakeShell {}
@@ -81,7 +81,7 @@ test "consecutive multi-step tool calls collapse into a work-summary row and exp
         agent.Message { seq: 5, role: "tool", run: "a", call_id: "c3", text: "clean" }
     ])
     assert s.conversation.feed.rows.len() == 2
-    assert s.conversation.feed.rows[0].kind == "tool-group"
+    assert s.conversation.feed.rows[0].kind == "tool-group" && s.conversation.feed.rows[0].pages == TOOL_STATUS_DONE
     assert s.conversation.feed.rows[0].label == "已读取 2 个文件 · 执行 1 条命令"
     let scene = ui.Scene.open<Msg>(1024, 680.0, 560.0)
     defer scene.close()
@@ -108,6 +108,19 @@ test "consecutive multi-step tool calls collapse into a work-summary row and exp
     // Click group header -> collapses whole group.
     click(mut scene, mut s, list.child("row:0").child("toggle"))
     assert s.conversation.expanded.is_empty() && s.conversation.feed.rows.len() == 2
+
+    // Pending and failed tool calls surface explicit semantic status states on both rows and groups.
+    let err_group = grouped_tools([
+        agent.Call { id: "a", name: "read", arguments: "{\"path\":\"x.blood\"}" },
+        agent.Call { id: "b", name: "bash", arguments: "{\"cmd\":\"false\"}" }
+    ], [
+        agent.Message { seq: 2, role: "tool", run: "a", call_id: "a", text: "ok" },
+        agent.Message { seq: 3, role: "tool", run: "a", call_id: "b", text: "Error: exit code 1" }
+    ])
+    assert err_group.conversation.feed.rows[0].kind == "tool-group"
+    assert err_group.conversation.feed.rows[0].pages == TOOL_STATUS_ERROR
+    let running_single = grouped_tools([agent.Call { id: "r", name: "bash", arguments: "{}" }], [])
+    assert running_single.conversation.feed.rows[0].pages == TOOL_STATUS_RUNNING
 }
 
 test "an arriving receipt preserves the open argument page, with both tabs bounded and copyable" {

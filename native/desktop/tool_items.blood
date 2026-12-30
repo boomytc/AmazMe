@@ -1,5 +1,9 @@
 namespace desktop
 
+priv const TOOL_STATUS_RUNNING: u64 = 0
+priv const TOOL_STATUS_DONE: u64 = 1
+priv const TOOL_STATUS_ERROR: u64 = 2
+
 priv struct ToolCallItem {
     msg_index: u64
     msg_seq: u64
@@ -17,6 +21,19 @@ priv fn paired_result(messages: [agent.Message], i: u64, id: str) -> Option<u64>
         if receipt.call_id == id { return .Some(j) }
     }
     .None
+}
+
+priv fn tool_receipt_failed(text: str) -> bool {
+    let head = std.text.trim(text)
+    head.starts_with("Tool refused") || head.starts_with("Error:") || head.starts_with("error:") ||
+        head.starts_with("错误") || head.starts_with("失败") || head.starts_with("拒绝") ||
+        head.starts_with("已拒绝") || head.starts_with("Command failed")
+}
+
+priv fn tool_item_status(state: Conversation, item: ToolCallItem) -> u64 {
+    let .Some(j) = item.receipt else { return TOOL_STATUS_RUNNING }
+    if j < state.messages.len() && tool_receipt_failed(state.messages[j].text) { return TOOL_STATUS_ERROR }
+    TOOL_STATUS_DONE
 }
 
 priv fn tool_field(call: agent.Call, name: str) -> str {
@@ -89,8 +106,12 @@ priv fn tool_payload(mut feed: Transcript, key: str, peer: str, text: str, width
     let index = std.num.min(page, count - 1)
     segment(mut feed, Segment { kind: "payload", label: "${text.len()} 字节", key: key.clone(),
         peer: peer.clone(), seq: index, pages: count, height: 36.0 })
+    let before = feed.rows.len()
     let body = std.text.replace(page_text(text, index), "\t", "    ")
     plain_rows(mut feed, body, width, "code")
+    if feed.rows.len() > before {
+        feed.rows[feed.rows.len() - 1].decor = "code-last"
+    }
     gap(mut feed, 6.0)
 }
 
@@ -98,11 +119,12 @@ priv fn emit_single_tool(mut feed: Transcript, state: Conversation, item: ToolCa
     let raw_key = "call:${item.msg_seq}:${item.call.id}"
     let expand_key = if group_key.is_empty() { raw_key.clone() } else { "$group_key|$raw_key" }
     let peer = if item.receipt is .Some(j) { "result:${state.messages[j].seq}" } else { "" }
+    let status = tool_item_status(state, item)
     let (glyph, label) = tool_heading(item.call)
     let is_child = !group_key.is_empty()
     segment(mut feed, Segment { kind: "tool", decor: if is_child { "tool-child" } else { "" },
         label: move label, glyph, key: expand_key.clone(), peer: peer.clone(),
-        raw: group_key.clone(), height: if is_child { 30.0 } else { 32.0 } })
+        raw: group_key.clone(), pages: status, height: if is_child { 30.0 } else { 32.0 } })
     if state.expanded != expand_key { return }
     if item.receipt is .Some(j) && state.tool_part == peer {
         tool_payload(mut feed, peer, raw_key, state.messages[j].text, width, state.tool_page)
@@ -120,11 +142,14 @@ priv fn emit_tool_items(mut feed: Transcript, state: Conversation, items: [ToolC
     let group_key = "toolgroup:${items[0].msg_seq}"
     let prefix = "$group_key|"
     let open = state.expanded == group_key || state.expanded.starts_with(prefix)
-    let all_done = for item in items {
-        if item.receipt.is_none() { break false }
-    } else { true }
+    let group_status = TOOL_STATUS_DONE
+    for item in items {
+        let st = tool_item_status(state, item)
+        if st == TOOL_STATUS_ERROR { group_status = TOOL_STATUS_ERROR; break }
+        if st == TOOL_STATUS_RUNNING { group_status = TOOL_STATUS_RUNNING }
+    }
     segment(mut feed, Segment { kind: "tool-group", label: tool_group_summary(items),
-        key: group_key.clone(), seq: items.len, pages: if all_done { 1 } else { 0 }, height: 32.0 })
+        key: group_key.clone(), seq: items.len, pages: group_status, height: 32.0 })
     if !open { return }
     for item in items {
         emit_single_tool(mut feed, state, item, width, group_key)
@@ -135,8 +160,9 @@ priv fn standalone_result(mut feed: Transcript, state: Conversation, m: agent.Me
     let key = "result:${m.seq}"
     let label = if m.call_id.is_empty() { "工具输出" } else { "工具输出 · ${visible_name(short(m.call_id, 64))}" }
     let meta = "${m.text.len()} B"
+    let status = if tool_receipt_failed(m.text) { TOOL_STATUS_ERROR } else { TOOL_STATUS_DONE }
     segment(mut feed, Segment { kind: "tool", glyph: .FileText, label: move label, raw: move meta,
-        key: key.clone(), height: 32.0 })
+        key: key.clone(), pages: status, height: 32.0 })
     if state.expanded == key { tool_payload(mut feed, key, "", m.text, width, state.tool_page) }
 }
 
@@ -155,29 +181,56 @@ priv fn choose_tool_page(mut s: State, key: str, index: u64) {
     }
 }
 
+priv fn tool_status_pill(mut v: ui.View<Msg>, t: bloodlineui.Theme, status: u64, is_group: bool) {
+    let (ink, text): (u32, str) = if status == TOOL_STATUS_ERROR {
+        (t.danger, if is_group { "有失败" } else { "失败" })
+    } else if status == TOOL_STATUS_DONE {
+        (t.success, "已完成")
+    } else {
+        (t.accent, "执行中")
+    }
+    v.row("status-pill", ui.Box { w: .Hug, h: .Fixed { pt: 19.0 }, gap: 4.0, align: .Center,
+        pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style {
+            radius: 999.0, bg: .Some(ui.Color.from_rgb(ink, if t.dark { 0.16 } else { 0.10 }))
+        }) }) { mut v =>
+        dot(mut v, ink)
+        v.text_box("state", text, .Hug, .Hug, v.style(ui.Style {
+            font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM }
+            color: .Some(bloodlineui.color(ink)), text_trim: .Cap
+        }))
+        v.decorative()
+    }
+}
+
 priv fn tool_group_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, expanded: str, offset: f32) {
     let prefix = "${row.key}|"
     let open = expanded == row.key || expanded.starts_with(prefix)
-    let all_done = row.pages > 0
+    let status = row.pages
+    let icon_sym: icons.Symbol = if status == TOOL_STATUS_ERROR { .AlertTriangle }
+        else if status == TOOL_STATUS_RUNNING { .Busy }
+        else { .Layers }
+    let icon_ink = if status == TOOL_STATUS_ERROR { t.danger }
+        else if status == TOOL_STATUS_RUNNING { t.accent }
+        else { t.muted }
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, align: .Center,
         pad: ui.Insets.xy(0.0, 2.0) }) { mut v =>
         let style = v.style(ui.Style {
-            bg: .Some(bloodlineui.color(t.page))
-            hover_bg: .Some(bloodlineui.color(t.raised))
-            pressed_bg: .Some(bloodlineui.color(t.border))
-            border_w: 1.0, border: .Some(bloodlineui.color(if open { t.accent } else { t.border }).scale_alpha(0.85))
-            radius: 8.0, focus_for: v.scope_id().child("toggle")
+            bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.05 } else { 0.035 }))
+            hover_bg: .Some(glass_hover_bg(t))
+            pressed_bg: .Some(glass_pressed_bg(t))
+            border_w: 0.75, border: .Some(if open { glass_accent_border(t) } else { glass_hairline(t) })
+            radius: 9.0, squircle: true, corners: .Squircle, focus_for: v.scope_id().child("toggle")
         })
         v.row("toggle", ui.Box { w: .Hug, h: .Fill, gap: 7.0, align: .Center,
             pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style }) { mut v =>
-            icons.icon(mut v, "icon", if all_done { .Layers } else { .Busy }, 14.0, if all_done { t.muted } else { t.accent })
-            let label = nav_label(mut v, row.label, content_width(v.width()) - 2.0 * MESSAGE_INSET - 74.0, ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM })
+            icons.icon(mut v, "icon", icon_sym, 14.0, icon_ink)
+            let label = nav_label(mut v, row.label, content_width(v.width()) - 2.0 * MESSAGE_INSET - 128.0, ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM })
             v.text_box("title", label, .Hug, .Hug, v.style(ui.Style {
                 font: ui.Font { size_pt: 12.5, face: ui.FACE_MEDIUM }
                 color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
             }))
             v.decorative()
-            dot(mut v, if all_done { t.success } else { t.accent })
+            tool_status_pill(mut v, t, status, true)
             icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, 13.5, t.muted)
         }
         let target = if open { expanded.clone() } else { row.key.clone() }
@@ -191,32 +244,37 @@ priv fn tool_group_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodline
 // A direct child of a virtual list is an AXRow. The interactive content
 // lives one level inside so it has its own keyboard and AXPress target.
 priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.Theme, open: bool, offset: f32) {
-    let has_receipt = !row.peer.is_empty()
+    let status = row.pages
     let is_child = row.decor == "tool-child"
     let outer_pad = if is_child { ui.Insets { left: 16.0, right: 0.0, top: 2.0, bottom: 2.0 } }
         else { ui.Insets.xy(0.0, 2.0) }
+    let icon_ink = if status == TOOL_STATUS_ERROR { t.danger }
+        else if status == TOOL_STATUS_DONE { t.accent }
+        else { t.muted }
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, pad: outer_pad }) { mut v =>
         let style = v.style(ui.Style {
-            bg: .Some(bloodlineui.color(t.page))
-            hover_bg: .Some(bloodlineui.color(t.raised)), pressed_bg: .Some(bloodlineui.color(t.border))
-            border_w: 1.0, border: .Some(bloodlineui.color(if open { t.accent } else { t.border }).scale_alpha(0.85))
-            radius: 8.0, focus_for: v.scope_id().child("toggle")
+            bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.05 } else { 0.035 }))
+            hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
+            border_w: 0.75, border: .Some(if open { glass_accent_border(t) } else { glass_hairline(t) })
+            radius: 9.0, squircle: true, corners: .Squircle, focus_for: v.scope_id().child("toggle")
         })
         let meta = if !is_child && !row.raw.is_empty() { row.raw.clone() } else { "" }
-        let reserve = 74.0 + (if is_child { 16.0 } else { 0.0 }) + (if meta.is_empty() { 0.0 } else { 64.0 })
+        let reserve = 132.0 + (if is_child { 16.0 } else { 0.0 }) + (if meta.is_empty() { 0.0 } else { 64.0 })
         v.row("toggle", ui.Box { align: .Center, h: .Fill, gap: 7.0, pad: ui.Insets.xy(MESSAGE_INSET, 0.0), style }) { mut v =>
-            icons.icon(mut v, "tool", row.glyph, 14.0, if has_receipt { t.accent } else { t.muted })
-            let label = nav_label(mut v, row.label, content_width(v.width()) - 2.0 * MESSAGE_INSET - reserve, ui.Font { size_pt: 13.0 })
-            line(mut v, "title", label, t.text, 13.0, false)
+            icons.icon(mut v, "tool", row.glyph, 14.0, icon_ink)
+            let label = nav_label(mut v, row.label, content_width(v.width()) - 2.0 * MESSAGE_INSET - reserve, ui.Font { size_pt: 12.5, face: ui.FACE_MONO })
+            v.text_box("title", label, .Fill, .Hug, v.style(ui.Style {
+                font: ui.Font { size_pt: 12.5, face: ui.FACE_MONO }
+                color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
+            }))
             v.decorative()
             if !meta.is_empty() {
                 v.text_box("meta", meta, .Hug, .Hug, v.style(ui.Style {
-                    font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
-                    color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                    font: tabular_font(11.5), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                 }))
                 v.decorative()
             }
-            if has_receipt { dot(mut v, t.success) }
+            tool_status_pill(mut v, t, status, false)
             icons.icon(mut v, "arrow", if open { .ChevronDown } else { .ChevronRight }, 13.5, t.muted)
         }
         if open && is_child {
@@ -235,8 +293,8 @@ priv fn tool_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlineui.The
 priv fn tool_tabs(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Segment) {
     if row.peer.is_empty() { return }
     let args = row.key.starts_with("call:")
-    bloodlineui.action(mut v, "input", "参数", t, bloodlineui.Action { kind: .Ghost, height: 28.0, selected: args },
+    bloodlineui.action(mut v, "input", "参数", t, bloodlineui.Action { kind: .Ghost, height: 24.0, selected: args },
         chat(.ToolPage { key: if args { row.key.clone() } else { row.peer.clone() }, index: 0 }))
-    bloodlineui.action(mut v, "result", "回执", t, bloodlineui.Action { kind: .Ghost, height: 28.0, selected: !args },
+    bloodlineui.action(mut v, "result", "回执", t, bloodlineui.Action { kind: .Ghost, height: 24.0, selected: !args },
         chat(.ToolPage { key: if args { row.peer.clone() } else { row.key.clone() }, index: 0 }))
 }

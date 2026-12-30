@@ -157,4 +157,15 @@ test "live reasoning preview streams above the answer and persisted reasoning to
     click(mut scene, mut s, list.child("row:$persisted_head").child("toggle"))
     assert s.conversation.expanded.is_empty()
     assert find_row(s.conversation.feed, "thinking-body", 6) == s.conversation.feed.rows.len()
+    // Thinking zone uses a distinct violet/indigo accent separate from primary accent in both themes.
+    for dark in [false, true] {
+        let t = palette(dark)
+        assert thinking_accent(t) != t.accent && thinking_accent(t) != t.muted
+    }
+    // Persisted assistant turn with reasoning shows subtle reasoning metadata pill in the turn footer.
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let footer_idx = find_row(s.conversation.feed, "turn-footer", 6)
+    assert footer_idx < s.conversation.feed.rows.len() && s.conversation.feed.rows[footer_idx].raw == "含思考过程"
+    assert scene.rect_of(list.child("row:$footer_idx").child("meta-pill")).is_some()
 }

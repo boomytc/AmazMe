@@ -159,15 +159,15 @@ priv fn graph_row(n: agent.Node) -> Progress {
         task: n.key.clone(), warning: glyph == .AlertTriangle }
 }
 
-priv fn progress_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Progress, run: str, index: u64) {
+priv fn progress_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Progress, run: str, index: u64, radius: f32) {
     let key = "step:$index"
     let job = !row.task.is_empty()
     let ink = if row.warning { t.warning }
         else if row.glyph == .CheckCircle { t.success }
         else if row.glyph == .Busy { t.accent }
         else { t.muted }
-    let style = v.style(ui.Style { radius: 6.0,
-        hover_bg: if job { .Some(bloodlineui.color(t.raised)) } else { .None },
+    let style = v.style(ui.Style { radius, squircle: true, corners: .Squircle,
+        hover_bg: if job { .Some(glass_hover_bg(t)) } else { .None },
         focus_for: if job { v.scope_id().child(key) } else { ui.Id.none() }
     })
     let name = if job { "后台任务" } else { "助手报告" }
@@ -175,13 +175,13 @@ priv fn progress_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Progress, r
         else { "$name · ${row.status} · ${row.elapsed} · ${row.title}" }
     v.row(key, ui.Box { h: .Fixed { pt: STEP_HEIGHT }, align: .Center, gap: 10.0, style,
         pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
-        icons.icon(mut v, "mark", row.glyph, 18.0, ink)
-        line(mut v, "title", row.title, if row.muted { t.muted } else { t.text }, 14.0, false)
+        icons.icon(mut v, "mark", row.glyph, 17.0, ink)
+        line(mut v, "title", row.title, if row.muted { t.muted } else { t.text }, 13.5, false)
         if job { v.decorative() }
         else { v.describe(0, description) }
         if !row.elapsed.is_empty() {
             v.text_box("elapsed", row.elapsed, .Hug, .Hug, v.style(ui.Style {
-                font: ui.Font { size_pt: 12.0, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
+                font: tabular_font(11.5)
                 color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
             v.decorative()
@@ -206,20 +206,24 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
     let complete = total > 0 && done == total
     let track_w = 64.0f32
     let fill_w = if total > 0 { track_w * done.to_f32() / total.to_f32() } else { 0.0f32 }
+    let outer_r = card_radius(s)
+    let inner_r = row_radius(s)
+    let badge_ink = if complete { t.success } else { t.accent }
     v.col(key, ui.Box { h: .Fixed { pt: row.height },
         pad: ui.Insets.xy(10.0, STEP_MARGIN), style: v.style(ui.Style {
-            radius: 12.0, bg: .Some(bloodlineui.color(t.page))
-            border_w: 1.0, border: .Some(bloodlineui.color(t.border))
+            radius: outer_r, squircle: true, corners: .Squircle
+            bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.045 } else { 0.03 }))
+            border_w: 0.75, border: .Some(glass_hairline(t))
         }) }) { mut v =>
         let head_id = v.scope_id().child("header")
         let head_style = v.style(ui.Style {
-            radius: 8.0, hover_bg: .Some(bloodlineui.color(t.raised))
-            pressed_bg: .Some(bloodlineui.color(t.border)), focus_for: head_id
+            radius: inner_r, squircle: true, corners: .Squircle
+            hover_bg: .Some(glass_hover_bg(t))
+            pressed_bg: .Some(glass_pressed_bg(t)), focus_for: head_id
         })
         v.row("header", ui.Box { h: .Fixed { pt: PROGRESS_HEADER }, align: .Center, gap: 8.0,
             pad: ui.Insets.xy(7.0, 0.0), style: head_style }) { mut v =>
-            icons.icon(mut v, "icon", if complete { .CheckCircle } else { .ListCheck }, 16.0,
-                if complete { t.success } else { t.accent })
+            icons.icon(mut v, "icon", if complete { .CheckCircle } else { .ListCheck }, 16.0, badge_ink)
             v.text_box("title", "任务进度", .Hug, .Hug, v.style(ui.Style {
                 font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }
                 color: .Some(bloodlineui.color(t.text)), text_trim: .Cap
@@ -227,25 +231,27 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
             v.decorative()
             v.row("badge", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center,
                 pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style {
-                    radius: 999.0, bg: .Some(bloodlineui.color(t.raised))
+                    radius: 999.0, bg: .Some(ui.Color.from_rgb(badge_ink, if t.dark { 0.16 } else { 0.10 }))
                 }) }) { mut v =>
                 v.text_box("count", "$done/$total", .Hug, .Hug, v.style(ui.Style {
-                    font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
-                    color: .Some(bloodlineui.color(if complete { t.success } else { t.muted })), text_trim: .Cap
+                    font: tabular_font(11.5)
+                    color: .Some(bloodlineui.color(badge_ink)), text_trim: .Cap
                 }))
                 v.decorative()
             }
             v.row("meter", ui.Box { w: .Fixed { pt: track_w }, h: .Fixed { pt: 5.0 },
-                style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(t.raised)), clip_children: true }) }) { mut v =>
+                style: v.style(ui.Style {
+                    radius: 2.5, bg: .Some(ui.Color.from_rgb(t.text, if t.dark { 0.10 } else { 0.08 })), clip_children: true
+                }) }) { mut v =>
                 if fill_w > 0.0 {
                     v.row("fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fill,
-                        style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(if complete { t.success } else { t.accent })) }) }) { mut _v => {} }
+                        style: v.style(ui.Style { radius: 2.5, bg: .Some(bloodlineui.color(badge_ink)) }) }) { mut _v => {} }
                 }
             }
             v.spacer("space", .Fill, .Hug)
             if !elapsed.is_empty() {
                 v.text_box("elapsed", elapsed, .Hug, .Hug, v.style(ui.Style {
-                    font: ui.Font { size_pt: 11.5, face: ui.FACE_TABULAR_MONO, tabular_digits: true }
+                    font: tabular_font(11.5)
                     color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
                 }))
                 v.decorative()
@@ -258,7 +264,7 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
         hint_for(mut v, if collapsed { "展开任务进度" } else { "收起任务进度" }, t, "header")
         if collapsed { return }
         v.row("divider", ui.Box { h: .Fixed { pt: PROGRESS_DIVIDER },
-            style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.border).scale_alpha(0.6)) }) }) { mut _v => {} }
+            style: v.style(ui.Style { bg: .Some(glass_hairline(t)) }) }) { mut _v => {} }
         if agent.has_steps(c) {
             let stamped = false
             for i in 0..c.steps.len() {
@@ -267,7 +273,7 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
                     item.elapsed = elapsed.clone()
                     stamped = true
                 }
-                progress_row(mut v, t, item, c.run, i)
+                progress_row(mut v, t, item, c.run, i, inner_r)
             }
         } else if s.conversation.board.graph is .Some(g) && live_graph(c, g) {
             let stamped = false
@@ -277,7 +283,7 @@ priv fn progress_block(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row:
                     item.elapsed = elapsed.clone()
                     stamped = true
                 }
-                progress_row(mut v, t, item, c.run, i)
+                progress_row(mut v, t, item, c.run, i, inner_r)
             }
         }
     }

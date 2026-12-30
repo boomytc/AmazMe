@@ -64,8 +64,8 @@ test "native table headers and values align in light and dark windows and copy o
         assert aligned(h1.x, body_origin(width)+MESSAGE_INSET) && c.x+c.w <= width-body_padding(width)
         let action = toolbar.child("copy")
         assert box(scene, action).x > box(scene, toolbar.child("tsv")).x
-        assert aligned(box(scene, action).y + 13.5, h1.y + h1.h/2.0)
-        assert !s.conversation.feed.rows[1].cells.is_empty() && s.conversation.feed.rows[1].height == 32.0
+        assert aligned(box(scene, action).y + 13.0, h1.y + h1.h/2.0)
+        assert !s.conversation.feed.rows[1].cells.is_empty() && s.conversation.feed.rows[1].height == 34.0
         assert s.conversation.feed.rows[1].label == "2 行 · 3 列"
         assert scene.rect_of(top.child("count")).is_none() && scene.rect_of(action.child("glyph")).is_none()
         assert sidebar_button(scene, action, "复制表格") && sidebar_button(scene, toolbar.child("tsv"), "复制 TSV")
@@ -163,7 +163,7 @@ test "once a streaming row is valid again it reflows without carrying stale span
     let draft = Transcript {}
     append_markdown(mut draft, document(current), 446.0, true)
     assert draft.rows.len() == 2 && draft.rows[0].cells[1].label == "内容"
-    assert draft.rows[1].cells[1].label == "中文|信息" && draft.total == 62.0
+    assert draft.rows[1].cells[1].label == "中文|信息" && draft.total == 64.0
     let clipped = document("名字 | 内容\n:--- | ---:\n临时 | abc\\")
     assert clipped.parts[0].body.ends_with("abc\\")
     let list = "1. 父项\n   1. 子项\n   1. 子项二\n1. 另一个父项\n"
@@ -197,10 +197,16 @@ test "fenced code renders a styled header bar with language badge and always-acc
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let head = pick_row_id(1)
         let copy = head.child("copy")
-        let lang = box(scene, head.child("lang"))
-        assert lang.x + lang.w < box(scene, copy).x
+        let lang = box(scene, head.child("lang-pill").child("lang"))
+        let lines = box(scene, head.child("lines"))
+        assert f.rows[1].peer == "2 行"
+        assert lang.x + lang.w < lines.x && lines.x + lines.w < box(scene, copy).x
         // Copy button in code header is always visible without requiring hover.
         assert scene.rect_of(copy.child("glyph")).is_some() && sidebar_button(scene, copy, "复制代码")
+        for dark in [false, true] {
+            let t = palette(dark)
+            assert code_surface(t) != t.panel && code_header_surface(t) != code_surface(t)
+        }
         hover_control(mut scene, mut s, copy)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert s.hint.text.contains("blood") && scene.rect_of(pick_row_id(rule).child("rule")).is_some()

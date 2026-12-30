@@ -4,7 +4,8 @@ priv const REQUEST_ROW: f32 = 22.0
 priv const REQUEST_PAD: f32 = 10.0
 priv const REQUEST_PREVIEW: u64 = 7
 priv const MESSAGE_ACTIONS: f32 = 68.0
-priv const FOOTER_HEIGHT: f32 = 28.0
+priv const FOOTER_HEIGHT: f32 = 30.0
+priv const USER_FOOTER_HEIGHT: f32 = 28.0
 
 priv struct MessageActions {
     text: str
@@ -39,7 +40,7 @@ priv fn request_segment(mut feed: Transcript, m: agent.Message, width: f32, expa
     segment(mut feed, Segment { kind: "request", height, key, bubble: .Some(move bubble),
         message: .Some(MessageActions { text: m.text.clone(), seq: m.seq }) })
     gap(mut feed, 3.0)
-    segment(mut feed, Segment { kind: "user-footer", height: FOOTER_HEIGHT,
+    segment(mut feed, Segment { kind: "user-footer", height: USER_FOOTER_HEIGHT,
         message: .Some(MessageActions { text: m.text.clone(), seq: m.seq }) })
 }
 
@@ -48,7 +49,7 @@ priv fn assistant_segments(mut feed: Transcript, doc: Document, m: agent.Message
     let at = feed.rows.len()
     append_markdown(mut feed, doc, width, false, true)
     if feed.rows.len() <= at { return }
-    gap(mut feed, 4.0)
+    gap(mut feed, 5.0)
     let meta = if !m.reasoning.is_empty() { "含思考过程" } else { "" }
     segment(mut feed, Segment { kind: "turn-footer", height: FOOTER_HEIGHT, raw: meta,
         message: .Some(MessageActions { text: m.text.clone(), seq: if m.calls.is_empty() { m.seq } else { 0 } }) })
@@ -59,12 +60,12 @@ priv fn ghost_action_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol,
     let owner = v.scope_id().child(key)
     let style = v.style(ui.Style {
         bg: .Some(ui.Color.clear())
-        hover_bg: .Some(bloodlineui.color(t.raised))
-        pressed_bg: .Some(bloodlineui.color(t.border))
+        hover_bg: .Some(glass_hover_bg(t))
+        pressed_bg: .Some(glass_pressed_bg(t))
         color: .Some(bloodlineui.color(t.muted))
         hover_color: .Some(bloodlineui.color(t.text))
         pressed_color: .Some(bloodlineui.color(t.text))
-        radius: 6.0, focus_for: owner
+        radius: 7.0, squircle: true, corners: .Squircle, focus_for: owner
     })
     let ink = v.style(ui.Style {
         font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
@@ -72,8 +73,8 @@ priv fn ghost_action_button(mut v: ui.View<Msg>, key: str, symbol: icons.Symbol,
         hover_color: .Some(bloodlineui.color(t.text))
         inherit_hover: true, text_trim: .Cap
     })
-    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center,
-        pad: ui.Insets.xy(7.0, 0.0), style }) { mut v =>
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: 26.0 }, gap: 5.0, align: .Center,
+        pad: ui.Insets.xy(8.0, 0.0), style }) { mut v =>
         icons.icon(mut v, "glyph", symbol, 13.0, t.muted)
         v.text_box("label", label, .Hug, .Hug, ink)
         v.decorative()
@@ -91,12 +92,13 @@ priv fn turn_footer_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlin
         return
     }
     let pad = if right_align { ui.Insets { left: MESSAGE_INSET, right: MESSAGE_INSET } }
-        else { ui.Insets { left: MESSAGE_INSET - 7.0, right: MESSAGE_INSET } }
+        else { ui.Insets { left: MESSAGE_INSET - 8.0, right: MESSAGE_INSET } }
+    let copy_label = if right_align { "复制" } else { "复制全文" }
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 4.0, align: .Center, pad }) { mut v =>
         if right_align { v.spacer("space", .Fill, .Hug) }
         if !action.text.is_empty() {
-            ghost_action_button(mut v, "copy-message", .Copy, "复制", t,
-                Msg.Copy { value: action.text.clone() }, "复制消息")
+            ghost_action_button(mut v, "copy-message", .Copy, copy_label, t,
+                Msg.Copy { value: action.text.clone() }, if right_align { "复制提问" } else { "复制完整回复" })
         }
         if can_fork && action.seq > 0 {
             ghost_action_button(mut v, "fork", .Fork, "从此分支", t,
@@ -106,11 +108,18 @@ priv fn turn_footer_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlin
         }
         if !right_align && !row.raw.is_empty() {
             v.spacer("meta-space", .Fill, .Hug)
-            v.text_box("meta", row.raw, .Hug, .Hug, v.style(ui.Style {
-                font: ui.Font { size_pt: 11.5, face: ui.FACE_REGULAR }
-                color: .Some(bloodlineui.color(t.muted).scale_alpha(0.8)), text_trim: .Cap
-            }))
-            v.decorative()
+            let think_hex: u32 = if t.dark { 0xa78bfa } else { 0x6d28d9 }
+            v.row("meta-pill", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, gap: 5.0, align: .Center,
+                pad: ui.Insets.xy(8.0, 0.0), style: v.style(ui.Style {
+                    radius: 999.0, bg: .Some(ui.Color.from_rgb(think_hex, if t.dark { 0.12 } else { 0.07 }))
+                }) }) { mut v =>
+                dot(mut v, think_hex)
+                v.text_box("meta", row.raw, .Hug, .Hug, v.style(ui.Style {
+                    font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM }
+                    color: .Some(ui.Color.from_rgb(think_hex, if t.dark { 0.92 } else { 0.88 })), text_trim: .Cap
+                }))
+                v.decorative()
+            }
         }
     }
 }
@@ -127,10 +136,11 @@ priv fn request_row(mut v: ui.View<Msg>, key: str, row: Segment, bubble: Bubble,
     let first = std.num.min(n, (std.f32.max(0.0, offset - bubble.y - REQUEST_PAD) / REQUEST_ROW).to_u64())
     let last = std.num.min(n, first + (v.height() / REQUEST_ROW).to_u64() + 3)
     let fill = if t.dark {
-        bloodlineui.color(t.raised).mix_srgb(bloodlineui.color(t.accent_soft), 0.28)
+        bloodlineui.color(t.raised).mix_srgb(bloodlineui.color(t.accent_soft), 0.34)
     } else {
-        bloodlineui.color(t.accent_soft).mix_srgb(bloodlineui.color(t.raised), 0.48)
+        bloodlineui.color(t.accent_soft).mix_srgb(bloodlineui.color(t.raised), 0.36)
     }
+    let edge = ui.Color.from_rgb(t.accent, if t.dark { 0.28 } else { 0.20 })
     v.row(key, ui.Box { h: .Fixed { pt: row.height }, gap: 6.0, pad: ui.Insets { right: MESSAGE_INSET } }) { mut v =>
         v.spacer("space", .Fill, .Hug)
         if bubble.count > REQUEST_PREVIEW {
@@ -145,9 +155,9 @@ priv fn request_row(mut v: ui.View<Msg>, key: str, row: Segment, bubble: Bubble,
             }
         }
         let style = v.style(ui.Style {
-            radius: 18.0, squircle: true
+            radius: 18.0, squircle: true, corners: .Squircle
             bg: .Some(fill)
-            border_w: 1.0, border: .Some(bloodlineui.color(t.border).scale_alpha(0.75))
+            border_w: 1.0, border: .Some(edge)
         })
         v.col("bubble", ui.Box { h: .Fill, w: .Fixed { pt: std.f32.min(limit, w) }, pad: ui.Insets.xy(15.0, REQUEST_PAD), style }) { mut v =>
             if first != 0 { v.spacer("above", .Fill, .Fixed { pt: first.to_f32() * REQUEST_ROW }) }
