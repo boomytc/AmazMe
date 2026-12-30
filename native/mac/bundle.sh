@@ -18,7 +18,7 @@ plutil -lint "$here/entitlements.plist"
 cp "$here/Info.plist" "$app/Contents/Info.plist"
 
 # Beijing time (Asia/Shanghai) YY.MMDD.R release version convention.
-release_ver="${AMAZME_VERSION:-$(TZ=Asia/Shanghai date '+%y.%m%d').1}"
+release_ver="$(/bin/bash "$here/build_version.sh" "$bin")"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $release_ver" "$app/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $release_ver" "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"

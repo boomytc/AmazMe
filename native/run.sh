@@ -105,6 +105,7 @@ case "$action" in
             build_all
             if [[ "$action" == build ]]; then "$here/mac/bundle.sh" "$bin"; fi
             if [[ "$action" == test ]]; then
+                /bin/bash qa/build_version_test.sh
                 /usr/bin/python3 -B qa/service_test.py "$bin"
                 /usr/bin/python3 -B qa/profile_test.py "$bin"
                 /usr/bin/python3 -B qa/browse_test.py "$bin"
