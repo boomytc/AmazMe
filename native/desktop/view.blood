@@ -211,7 +211,6 @@ priv fn check_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
     v.col("nav", ui.Box { w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: 0.0,
         style: v.style(glass_sidebar_style(t)) }) { mut v =>
-        // Layer 1 Top Navigation Bar (48pt, exact pixel match with Main & Right Nav Bars)
         v.row("top", ui.Box {
             align: .Center, gap: bloodlineui.SPACE_XS, h: .Fixed { pt: NAV_BAR_HEIGHT }
             pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: HEADER_TOP, bottom: HEADER_TOP }
@@ -278,7 +277,6 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
 }
 
 priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
-    // Layer 2 Main Content Navigation Bar (48pt, controls centered at y=9..39 matching Left & Right Nav Bars)
     v.row("header", ui.Box {
         align: .Center, h: .Fixed { pt: NAV_BAR_HEIGHT }, gap: 5.0
         pad: ui.Insets.xy(0.0, HEADER_TOP)
@@ -317,7 +315,6 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
             icon_button(mut v, "retry", .Retry, "重试", t, bloodlineui.Action { kind: .Ghost }, Msg.Refresh)
         }
     }
-    // 1pt structural spacer matching body_room math; full edge-to-edge hairline is painted at y=48.0 across the main pane.
     v.spacer("line", .Fill, .Fixed { pt: 1.0 })
 }
 
@@ -387,7 +384,6 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         if compact { 14.0 } else { centered_padding(vw, main_w, 24.0) }
     } else { body_padding_for(s, vw) }
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
-        // When sidebar is collapsed on desktop, pin expand-nav top-left beside macOS traffic lights (x=82, y=9)
         if !compact && !in_set && s.book.sidebar_collapsed && s.buffer.is_none() {
             v.col("collapsed-nav-pin", ui.Box {
                 w: .Fixed { pt: 0.0 }, h: .Fill

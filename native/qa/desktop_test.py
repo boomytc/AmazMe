@@ -40,6 +40,16 @@ class Workbench:
         assert row["pid"] == self.proc.pid
         return row
 
+    def check_titlebar(self, *buttons):
+        rows = json.loads(self.act("geometry"))["ax"]
+        lights = [float(r["midY"]) for r in rows if r.get("subrole") in
+                  ("AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton")]
+        assert len(lights) == 3, lights
+        for name in buttons:
+            centers = [float(r["midY"]) for r in rows if r["role"] == "AXButton" and
+                       (r.get("title") or r.get("value")) == name]
+            assert centers and all(abs(y - light) <= 0.5 for y in centers for light in lights), (name, centers, lights)
+
     def labels(self):
         # Highlighted lines expose one AXGroup description for the whole
         # line. Keep control descriptions (hints) out of visible text checks.
@@ -130,6 +140,22 @@ class Workbench:
         until(lambda: self.drafts() == [note], "saved multiline note")
         assert not self.lab.ask("list")["sessions"]
         return note
+
+
+def titlebar(bindir):
+    with Lab(bindir) as lab:
+        ui = Workbench(lab)
+        with ui.open("--folder", lab.folder, "--width", "1120", isolated=True):
+            ui.check_titlebar("收起侧栏", "打开项目", "工作区", "展开右侧边栏")
+            ui.act("press", "展开右侧边栏")
+            ui.visible("概览", "变更")
+            ui.check_titlebar("收起侧栏", "工作区", "概览", "变更", "活动", "收起右侧边栏")
+            ui.act("press", "收起侧栏")
+            ui.visible("展开侧栏")
+            ui.check_titlebar("展开侧栏", "工作区", "概览")
+        with ui.open("--folder", lab.folder, "--width", "600", "--dark", isolated=True):
+            ui.check_titlebar("会话", "工作区")
+    print("ok • navigation centers match native window buttons across sidebar states and compact mode")
 
 
 def main(bindir):
@@ -784,6 +810,7 @@ def icon_appearance(bindir):
 
 
 if __name__ == "__main__":
+    titlebar(Path(sys.argv[1]))
     icon_appearance(Path(sys.argv[1]))
     main(Path(sys.argv[1]))
     workspace(Path(sys.argv[1]))

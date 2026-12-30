@@ -2,11 +2,12 @@ namespace desktop
 
 // All heights here are in logical points. The same geometry drives the list,
 // editor, native IME candidate rectangle and completion menu.
-// macOS traffic lights occupy x=12..70 at the top-left; sidebar and header
-// respect clearance while keeping a calm 48pt top chrome bar.
+// Standard macOS window buttons are centered 16pt below the top edge.
+priv const TRAFFIC_LIGHT_CENTER_Y: f32 = 16.0
+priv const NAV_CONTROL: f32 = 30.0
+priv const NAV_BAR_HEIGHT: f32 = TRAFFIC_LIGHT_CENTER_Y * 2.0
+priv const HEADER_TOP: f32 = TRAFFIC_LIGHT_CENTER_Y - NAV_CONTROL / 2.0
 priv const TITLE_INSET: f32 = 24.0
-priv const NAV_BAR_HEIGHT: f32 = 48.0
-priv const HEADER_TOP: f32 = 9.0
 priv const HEADER_HEIGHT: f32 = 30.0
 priv const BODY_BOTTOM: f32 = 12.0
 priv const MESSAGE_INSET: f32 = 16.0
@@ -15,7 +16,6 @@ priv const RIGHT_SIDEBAR_WIDTH: f32 = 320.0
 priv const RIGHT_BREAKPOINT: f32 = 1080.0
 priv const READING_MAX_WIDTH: f32 = 780.0
 priv const BREAKPOINT: f32 = 824.0
-priv const NAV_CONTROL: f32 = 30.0
 priv const NAV_PAD: f32 = 10.0
 priv const NAV_INDENT: f32 = 16.0
 priv const STATUS_HEIGHT: f32 = 30.0

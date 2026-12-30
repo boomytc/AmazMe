@@ -1,6 +1,6 @@
 namespace desktop
 
-test "compact settings keep both preset rows on the same four columns and align 48pt 2-pane shell" {
+test "compact settings keep both preset rows on the same four columns and align both settings panes" {
     for width in [600.0f32, 824.0f32, 1320.0f32] {
         let s = chat_demo()
         s.book.dark = width == 824.0
@@ -14,7 +14,6 @@ test "compact settings keep both preset rows on the same four columns and align 
         let root = ui.key("root")
         let body = root.child("body")
         let panel = body.child("settings")
-        // On desktop (>= 824pt), verify 2-pane Settings Shell: 256pt left rail + unbroken 48pt top bar & y=48.0 hairline!
         if width >= BREAKPOINT {
             let rail = root.child("settings-rail")
             let rail_top = box(scene, rail.child("rail-top"))

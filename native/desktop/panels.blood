@@ -1,14 +1,11 @@
 namespace desktop
 
-/// Layer 4 Docked Right Sidebar Pane with dedicated 48pt Right Sidebar Navigation Bar
-/// pixel-aligned on y=0..48 with Left Sidebar Nav Bar and Main Content Nav Bar.
 priv fn right_sidebar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let tab = if s.book.right_pane.is_empty() { "overview" } else { s.book.right_pane.clone() }
     v.col("right-pane", ui.Box {
         w: .Fixed { pt: RIGHT_SIDEBAR_WIDTH }, h: .Fill, gap: 0.0
         style: v.style(glass_right_sidebar_style(t))
     }) { mut v =>
-        // Dedicated 48pt Right Sidebar Navigation Bar (controls centered y=9..39, bottom hairline at y=48.0)
         v.row("right-header", ui.Box {
             align: .Center, gap: 4.0, h: .Fixed { pt: NAV_BAR_HEIGHT }
             pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: HEADER_TOP, bottom: HEADER_TOP }
@@ -478,7 +475,6 @@ priv fn settings_rail_item(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, 
     v.describe(ui.SELECTABLE | (if selected { ui.SELECTED } else { 0u8 }), "")
 }
 
-/// 256pt macOS Liquid Glass Left Settings Rail preserving 48pt top nav bar & y=48.0 bottom hairline.
 priv fn settings_rail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
     let active_tab = normalize_settings_tab(s.controls.settings_tab)
     let q = s.controls.settings_query
@@ -486,7 +482,6 @@ priv fn settings_rail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compa
         w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: 0.0
         style: v.style(glass_sidebar_style(t))
     }) { mut v =>
-        // 48pt Top Bar (pixel-aligned with main pane nav bar at y=0..48; single close control lives in detail header)
         v.row("rail-top", ui.Box {
             align: .Center, gap: 6.0, h: .Fixed { pt: NAV_BAR_HEIGHT }
             pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: HEADER_TOP, bottom: HEADER_TOP }
@@ -553,7 +548,6 @@ priv fn settings_rail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compa
     }
 }
 
-/// 48pt Settings Top Navigation Bar content rendered inside `header` when `in_settings(s)`.
 priv fn settings_nav_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let tab = normalize_settings_tab(s.controls.settings_tab)
     line(mut v, "breadcrumb", "设置  /  ${settings_section_title(tab)}", t.muted, 13.0, false)

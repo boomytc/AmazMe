@@ -1,7 +1,7 @@
 // macOS foreground QA for one launched test binary. No Accessibility prompts,
 // clipboard, input-source switching, System Events or global event posting.
 // swiftc native/qa/window.swift -o "$TMPDIR/window"
-// window PID ABSOLUTE_BINARY activate|wait|number|info|close|latency
+// window PID ABSOLUTE_BINARY activate|wait|number|info|geometry|close|latency
 // window PID ABSOLUTE_BINARY ctrl-c|select-all|tab|cmd-return|cmd-dot|cmd-w|cmd-q|escape|return|shift-return|space
 // window PID ABSOLUTE_BINARY press 'Button title'
 // window PID ABSOLUTE_BINARY type 'Unicode text'  OR  keys 'pinyin'
@@ -83,6 +83,17 @@ private func summary(_ item: AXUIElement) -> [String: String] {
     for (name, key) in [("title", kAXTitleAttribute), ("description", kAXDescriptionAttribute), ("value", kAXValueAttribute)] {
         if let s = attribute(item, key) as? String, !s.isEmpty { row[name] = String(s.prefix(180)) }
     }
+    if action == "geometry", role == kAXButtonRole,
+       let pos = attribute(item, kAXPositionAttribute), let size = attribute(item, kAXSizeAttribute),
+       CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() {
+        var point = CGPoint.zero
+        var extent = CGSize.zero
+        if AXValueGetValue(pos as! AXValue, .cgPoint, &point),
+           AXValueGetValue(size as! AXValue, .cgSize, &extent) {
+            row["subrole"] = attribute(item, kAXSubroleAttribute) as? String
+            row["midY"] = String(Double(point.y + extent.height / 2))
+        }
+    }
     return row
 }
 
@@ -157,7 +168,7 @@ private func send(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String = 
 
 switch action {
 case "wait", "number": print(windowID)
-case "info": info()
+case "info", "geometry": info()
 case "activate":
     verifyIdentity()
     if !active() {

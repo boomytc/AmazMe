@@ -34,7 +34,7 @@ test "sidebar shares its title band, keeps native window controls clear and need
         let group = nav.child("chats-0-false").child("project:/demo/AmazMe")
         let band = box(scene, group.child("header"))
         assert header.h == NAV_BAR_HEIGHT && header.y == 0.0
-        assert header.y + header.h == 48.0
+        assert header.y + header.h / 2.0 == TRAFFIC_LIGHT_CENTER_Y
         let top_edge = box(scene, nav.child("top-edge"))
         assert top_edge.y == NAV_BAR_HEIGHT && top_edge.h == 1.0
         assert band.y == top_edge.y + top_edge.h + 6.0 && band.h == 32.0
@@ -164,7 +164,6 @@ test "sidebar collapse toggle and right-click context menus operate on non-activ
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let menu = ui.key("root").child("context-menu-host").child("backdrop").child("anchor").child("menu")
     let menu_box = box(scene, menu)
-    // Context menu anchors below the 48pt nav bar (never at (8,8) over macOS traffic lights)
     assert menu_box.y >= NAV_BAR_HEIGHT + 4.0 && menu_box.x >= 8.0
     assert scene.rect_of(menu.child("item:pin")).is_some()
     assert scene.rect_of(menu.child("item:delete")).is_some()
@@ -216,7 +215,6 @@ test "sidebar collapse toggle and right-click context menus operate on non-activ
     click(mut scene, mut s, menu.child("item:reveal"))
     assert s.reveal_path == "/demo/AmazMe" && !s.context_menu.open
 
-    // 6. Explicit pointer coords anchor at exact pointer, and (0,0)/(8,8) clamps below 48pt nav bar (y >= 52pt)!
     let test_target = ContextMenuTarget.Session {
         id: "s-active", folder: "/demo/AmazMe", title: "当前会话", branch: "main"
         pinned: false, archived: false, busy: false, readonly: false
@@ -234,7 +232,7 @@ test "sidebar collapse toggle and right-click context menus operate on non-activ
     act(mut s, context_menu_msg(.Close))
 }
 
-test "five-tier shell aligns left, main and right 48pt nav bars on one y=48 hairline and toggles right sidebar cleanly" {
+test "left, main and right controls share the traffic light center and a continuous divider" {
     let active = agent.Session { id: "s-5tier", folder: "/demo/AmazMe", title: "五层布局校验", phase: "done", seq: 4, branch: "main" }
     let s = seeded_chat(active.clone())
     s.online = true
@@ -271,7 +269,6 @@ test "five-tier shell aligns left, main and right 48pt nav bars on one y=48 hair
     let v_left = box(scene, root.child("edge"))
     let v_right = box(scene, root.child("right-edge"))
 
-    // 1. All 3 navigation bars share identical y=0..48 geometry and unbroken y=48.0 bottom hairline
     assert left_nav.y == 0.0 && left_nav.h == NAV_BAR_HEIGHT
     assert main_bar.y == 0.0 && main_bar.h == NAV_BAR_HEIGHT
     assert main_head.y == 0.0 && main_head.h == NAV_BAR_HEIGHT
@@ -286,14 +283,13 @@ test "five-tier shell aligns left, main and right 48pt nav bars on one y=48 hair
     assert aligned(main_bar.x + main_bar.w, v_right.x) && aligned(v_right.w, 1.0)
     assert aligned(right_nav.x, v_right.x + 1.0) && aligned(right_nav.x + right_nav.w, 1280.0)
 
-    // 3. Controls across all 3 navigation bars share exact y=9..39 (midpoint y=24.0)
     let b_left = box(scene, nav.child("top").child("new"))
     let b_main = box(scene, header.child("right-sidebar"))
     let b_right_tab = box(scene, right_pane.child("right-header").child("rt:overview"))
     let b_right_close = box(scene, right_pane.child("right-header").child("close-right"))
     for b in [b_left, b_main, b_right_tab, b_right_close] {
         assert aligned(b.y, HEADER_TOP) && aligned(b.h, NAV_CONTROL)
-        assert aligned(b.y + b.h / 2.0, NAV_BAR_HEIGHT / 2.0)
+        assert aligned(b.y + b.h / 2.0, TRAFFIC_LIGHT_CENTER_Y)
     }
 
     // 4. Switching right sidebar tabs (overview -> changes -> activity) updates content cleanly
