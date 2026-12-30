@@ -196,3 +196,43 @@ test "MCP is absent by default and aliases are visible only to an authorized mai
     w.review = true
     assert build(w, "") == build_with_mcp(w, "", ["local_docs"])
 }
+
+test "normalize applies system prompt, byte budgeting, orphan pairing and line-safe tool truncation for all models" {
+    let multiline = ""
+    for i in 0..900 { multiline.push("row-$i: 0123456789abcdefghijklmnopqrstuvwxyz\n") }
+    let huge_old = std.text.repeat("x", 250_000)
+    for model_id in ["gpt-5", "claude-sonnet-4-5", "gemini-2.5-pro", "deepseek-reasoner", "qwen2.5-coder:32b"] {
+        let w = agent.Work {
+            model: model_id.clone(), run: "cur", goal: "核对多模型归一化"
+            messages: [
+                user("evicted-turn"),
+                agent.Message { role: "assistant", text: huge_old.clone() },
+                agent.Message { role: "tool", call_id: "orphan", text: "PRIVATE_ORPHAN" },
+                user("kept-turn"),
+                agent.Message {
+                    run: "cur", role: "assistant", reasoning: "思考步骤",
+                    calls: [call("c1"), call("c2")]
+                },
+                agent.Message { run: "cur", role: "tool", call_id: "c1", text: multiline.clone() },
+                agent.Message { run: "old", role: "tool", call_id: "c2", text: "PRIVATE_CROSS_RUN" }
+            ]
+        }
+        let .Some(norm) = normalize(w, "Follow workspace rules.") else { assert false; return }
+        assert norm.system.contains("You are AmazMe, a coding assistant using $model_id")
+        assert norm.system.contains("Follow workspace rules.")
+        assert norm.system.contains("核对多模型归一化")
+        assert norm.messages.len() == 4
+        assert norm.messages[0].text == "kept-turn"
+        assert norm.messages[1].calls[0].preview.is_empty() && norm.messages[1].calls[0].seal.is_empty()
+        let t1 = norm.messages[2].text
+        assert t1.contains("[Current run tool_call_id=\"c1\"]")
+        assert t1.contains("Tool output truncated: omitted ")
+        assert t1.len() <= TOOL_BYTES + 64
+        for row in t1.lines() {
+            if row.is_empty() || row.starts_with("[Current run") || row.starts_with("[Tool output truncated:") { continue }
+            assert row.starts_with("row-") && row.ends_with("0123456789abcdefghijklmnopqrstuvwxyz")
+        }
+        assert norm.messages[3].text.contains("Outcome unknown")
+        assert !std.json.encode(norm).contains("PRIVATE_") && !std.json.encode(norm).contains("evicted-turn")
+    }
+}

@@ -243,3 +243,37 @@ data: {"type":"response.completed","response":{"usage":{"input_tokens":10,"outpu
     assert dec.ok && dec.finish == "tool_calls" && dec.calls.len() == 1
     assert dec.calls[0].id == "call_9" && dec.calls[0].name == "read"
 }
+
+test "anthropic and gemini coalesce consecutive user turns and deepseek-reasoner preserves reasoning_content" {
+    let turns: Vec<TurnInput> = [
+        TurnInput { role: "user", text: "[AmazMe notice]" }
+        TurnInput { role: "user", text: "Earlier summary:\nfoo" }
+        TurnInput { role: "user", text: "continue" }
+        TurnInput { role: "assistant", text: "ok", reasoning: "step1" }
+        TurnInput { role: "user", text: "next" }
+    ]
+    let cat = builtin_catalog()
+    // Anthropic merges the 3 consecutive user turns into 1 user turn -> total 3 alternating messages!
+    let ant = encode_request(RequestOptions { model: cat[6].clone(), system: "AmazMe system", messages: turns.clone() })
+    assert ant.ok
+    let amsgs = std.json.Cursor.new(ant.body).field("messages")?
+    let ac = 0u64
+    let prev = ""
+    while amsgs.next_elem()? is .Some(m) {
+        let r = m.field("role")?.as_str()?
+        assert r != prev
+        prev = r.clone()
+        ac += 1
+    }
+    assert ac == 3
+    // Gemini merges the 3 consecutive user turns into 1 user content -> total 3 alternating turns!
+    let gem = encode_request(RequestOptions { model: cat[8].clone(), system: "AmazMe system", messages: turns.clone() })
+    assert gem.ok
+    let gmsgs = std.json.Cursor.new(gem.body).field("contents")?
+    let gc = 0u64
+    while gmsgs.next_elem()? is .Some(_) { gc += 1 }
+    assert gc == 3
+    // DeepSeek Reasoner encodes thinking + reasoning_content + system prompt cleanly.
+    let dsr = encode_request(RequestOptions { model: cat[2].clone(), system: "AmazMe system", messages: turns, thinking: "high" })
+    assert dsr.ok && dsr.body.contains("\"model\":\"deepseek-reasoner\"") && dsr.body.contains("\"reasoning_content\":\"step1\"")
+}

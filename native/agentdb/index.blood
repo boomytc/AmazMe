@@ -7,6 +7,7 @@ priv fn summary(s: agentcore.State) -> agent.Session {
     v.pending = .None
     v.question = .None
     v.preview = ""
+    v.reasoning_preview = ""
     v.drafts.clear()
     v.steps.clear()
     v.steps_run = ""

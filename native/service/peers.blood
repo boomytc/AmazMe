@@ -119,7 +119,7 @@ priv fn remote_op_allowed(scope: str, op: str) -> bool {
     match op {
         "approve" | "deny" | "stop" | "pause" | "resume" | "answer" | "resolve" | "revoke_policy" => true
         "send" | "steer" | "followup" | "withdraw" | "retry" | "create" | "rename" |
-        "fork" | "switch" | "pin" | "unpin" | "compact" | "goal" |
+        "fork" | "switch" | "pin" | "unpin" | "compact" | "auto_compact" | "goal" |
         "set_model" | "set_prefs" | "automation_set" => scope == "approve_and_send"
         _ => false
     }

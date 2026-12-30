@@ -23,8 +23,8 @@ pub fn matches_branch(req: Request, active: str) -> bool {
 pub fn mutates(op: str) -> bool {
     match op {
         "create" | "send" | "delegate" | "steer" | "followup" | "withdraw" | "stop" | "retry" | "answer" | "pause" | "resume" |
-        "approve" | "deny" | "resolve" | "goal" | "compact" | "rename" |
-        "fork" | "switch" | "archive" | "restore" | "pin" | "unpin" | "take" | "undo" | "handoff" => true
+        "approve" | "deny" | "resolve" | "goal" | "compact" | "auto_compact" | "rename" |
+        "fork" | "switch" | "archive" | "restore" | "delete" | "pin" | "unpin" | "take" | "undo" | "handoff" => true
         "plan" | "cancel_task" | "unregister" | "isolate" | "integrate" | "revise" |
         "set_model" | "set_prefs" | "attach_image" | "set_policy" | "revoke_policy" |
         "save_checkpoint" | "rewind" | "add_session_ref" | "bg_save" | "bg_write" | "bg_stop" |
@@ -43,7 +43,7 @@ test "read queries never wake workers or require a mutation id" {
         assert !mutates(name)
     }
     assert mutates("withdraw") && mutates("resume") && mutates("pause") && mutates("integrate") && mutates("send")
-    assert mutates("pin") && mutates("unpin") && mutates("set_model") && mutates("set_prefs") && mutates("attach_image")
+    assert mutates("pin") && mutates("unpin") && mutates("delete") && mutates("auto_compact") && mutates("set_model") && mutates("set_prefs") && mutates("attach_image")
     assert mutates("set_policy") && mutates("revoke_policy") && mutates("save_checkpoint") && mutates("rewind") && mutates("add_session_ref")
     assert mutates("bg_save") && mutates("bg_write") && mutates("bg_stop")
     assert mutates("swarm_create") && mutates("swarm_post") && mutates("swarm_review") && mutates("swarm_cancel")

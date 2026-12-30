@@ -321,8 +321,8 @@ def scenario(lab, server):
     assert [m["call_id"] for m in rows if m["role"] == "tool"] == ["start", "file", "finish"]
     assert rows[-1]["role"] == "assistant" and rows[-1]["text"] == PREFIX + marker
     assert final["seq"] > live["seq"]
-    for value in (tls.TOKEN, PRIVATE):
-        assert value not in json.dumps([live, final])
+    assert tls.TOKEN not in json.dumps([live, final])
+    assert any(m.get("role") == "assistant" and m.get("reasoning") == PRIVATE for m in rows), rows
     lab.crash()
     lab.start()
     assert lab.agent(*cmd) == ack

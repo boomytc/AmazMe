@@ -1,0 +1,308 @@
+namespace agentdb
+
+priv fn table_count(mut db: bsqlite.Database, table: str, sid: str) -> u64
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT COUNT(*) FROM $table WHERE sid=?", [text(sid)])?
+    integer(rows, 0, 0)?
+}
+
+priv fn take_at(mut d: Store, at: u64, auto_compact: bool = false) -> agent.Work needs { std.sys.Fs } fails { bsqlite.Error } {
+    let .Some(w) = claim(mut d, at, auto_compact)? else { fail .NotFound }
+    move w
+}
+
+test "reasoning streams live via partial, persists bounded in show, and stays stripped from session_refs" {
+    provide { std.sys.MemFs } {
+        let d = open("/reasoning.db")?
+        defer close(move d)
+        start_session(mut d, "s1")?
+        start_session(mut d, "s2")?
+        let _ = send(mut d, "s1", "r1", "分析架构")?
+        let w = take(mut d, "model")?
+        assert partial(mut d, w, "", 5, "先看核心模块")?
+        let live1 = show_one(mut d, "s1")?
+        assert live1.reasoning_preview == "先看核心模块" && live1.preview.is_empty()
+        // Monotonic check: shorter reasoning is ignored, longer extends cleanly.
+        assert partial(mut d, w, "结论", 6, "先看核心模块，再查边界")?
+        let live2 = show_one(mut d, "s1")?
+        assert live2.reasoning_preview == "先看核心模块，再查边界" && live2.preview == "结论"
+        // Session list summary never leaks live reasoning preview.
+        let listed = request(mut d, agent.Request { op: "list" }, 7)?
+        for item in listed.sessions {
+            assert item.reasoning_preview.is_empty() && item.preview.is_empty()
+        }
+        // Complete with long reasoning (> 32 KiB) to verify safe UTF-8 bounding in show().
+        let long_reason = "思考起点_${std.text.repeat("思", 12000)}_思考终点"
+        let res = agent.Result {
+            text: "最终结论", reasoning: long_reason.clone(), usage_known: true, input: 40, output: 20
+        }
+        assert complete(mut d, w, res, 8)?
+        let done = request(mut d, agent.Request { op: "show", session: "s1" }, 9)?
+        let .Some(v) = done.view else { assert false; return }
+        assert v.phase == "done" && v.reasoning_preview.is_empty() && v.preview.is_empty()
+        assert done.messages.len() == 2
+        let ans = done.messages[1]
+        assert ans.reasoning.starts_with("思考起点_") && ans.reasoning.contains("[思考过程已截断]")
+        assert ans.reasoning.len() < 33_000
+        // session_refs read/recent/search must STILL strip reasoning unconditionally!
+        let ref_body = std.json.encode(agent.SessionRef { target_sid: "s1", excerpts: ["摘要"] })
+        assert request(mut d, agent.Request { op: "add_session_ref", session: "s2", id: "ref1", text: ref_body }, 10)?.status == "ok"
+        let recent = request(mut d, agent.Request { op: "session_recent", session: "s2", expected: "s1" }, 11)?
+        assert recent.status == "ok" && !recent.messages.is_empty()
+        for m in recent.messages { assert m.reasoning.is_empty() }
+        let read_ref = request(mut d, agent.Request { op: "session_read", session: "s2", expected: "s1" }, 12)?
+        for m in read_ref.messages { assert m.reasoning.is_empty() }
+    }
+}
+
+test "transient errors retry with bounded backoff, abort immediately on stop/pause, and fail after limit" {
+    provide { std.sys.MemFs } {
+        let d = open("/retry.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r1", "检查状态")?
+        let w1 = take_at(mut d, 10_000)?
+        assert complete(mut d, w1, agent.Result {
+            failed: true, error_code: "rate_limit", detail: "模型请求过于频繁，请稍后重试。", usage_known: true
+        }, 10_100)?
+        let after1 = show_one(mut d, "s")?
+        assert after1.phase == "queued" && after1.detail.contains("1/2")
+        assert next_retry_due(mut d)? == .Some(11_100)
+        // Before backoff deadline, claim returns None.
+        assert claim(mut d, 10_900)?.is_none()
+        // At deadline, retry 1 is claimed.
+        let w2 = take_at(mut d, 11_100)?
+        assert w2.kind == "model" && w2.attempt > w1.attempt
+        assert complete(mut d, w2, agent.Result {
+            failed: true, error_code: "overloaded", detail: "模型服务当前繁忙，请稍后重试。", usage_known: true
+        }, 11_200)?
+        assert next_retry_due(mut d)? == .Some(13_700)
+        assert claim(mut d, 13_600)?.is_none()
+        let w3 = take_at(mut d, 13_700)?
+        // Third transient failure exceeds MAX_MODEL_RETRIES (2) -> terminal failed.
+        assert complete(mut d, w3, agent.Result {
+            failed: true, error_code: "rate_limit", detail: "模型请求过于频繁，请稍后重试。", usage_known: true
+        }, 13_800)?
+        let failed = show_one(mut d, "s")?
+        assert failed.phase == "failed" && next_retry_due(mut d)?.is_none()
+
+        // Stop during backoff immediately aborts retry!
+        let _ = send(mut d, "s", "r2", "再试一次")?
+        let w4 = take_at(mut d, 20_000)?
+        assert complete(mut d, w4, agent.Result {
+            failed: true, error_code: "overloaded", detail: "繁忙", usage_known: true
+        }, 20_100)?
+        assert next_retry_due(mut d)? == .Some(21_100)
+        assert request(mut d, agent.Request { op: "stop", session: "s", id: "st1", expected: "r2" }, 20_200)?.status == "ok"
+        assert show_one(mut d, "s")?.phase == "stopped"
+        assert next_retry_due(mut d)?.is_none() && claim(mut d, 30_000)?.is_none()
+
+        // Pause during backoff parks cleanly and does not dispatch until resumed!
+        let _ = send(mut d, "s", "r3", "第三次")?
+        let w5 = take_at(mut d, 40_000)?
+        assert complete(mut d, w5, agent.Result {
+            failed: true, error_code: "truncated", detail: "中断", usage_known: true
+        }, 40_100)?
+        assert request(mut d, agent.Request { op: "pause", session: "s", id: "p1", expected: "r3" }, 40_200)?.status == "ok"
+        assert show_one(mut d, "s")?.phase == "paused"
+        assert claim(mut d, 50_000)?.is_none()
+    }
+}
+
+test "length finish recovers gracefully with preserved partial text or truncated tool-call error results" {
+    provide { std.sys.MemFs } {
+        let d = open("/length.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let _ = send(mut d, "s", "r1", "生成大文件")?
+        let w1 = take_at(mut d, 100)?
+        assert partial(mut d, w1, "前半部分内容", 110, "思考中")?
+        // Case A: length truncation without finalized tool calls -> preserves preview + injects continuation guidance.
+        assert complete(mut d, w1, agent.Result {
+            failed: true, error_code: "length", detail: "生成达到长度上限", usage_known: true, input: 100, output: 200
+        }, 120)?
+        assert show_one(mut d, "s")?.phase == "queued"
+        let w2 = take_at(mut d, 130)?
+        assert w2.kind == "model"
+        assert w2.messages.len() >= 3
+        assert w2.messages[w2.messages.len() - 2].role == "assistant"
+        assert w2.messages[w2.messages.len() - 2].text == "前半部分内容"
+        assert w2.messages[w2.messages.len() - 1].role == "user"
+        assert w2.messages[w2.messages.len() - 1].text.contains("output length limit")
+        // Case B: length truncation with partial tool calls -> injects explicit truncation tool result per call.
+        assert complete(mut d, w2, agent.Result {
+            failed: true, error_code: "length", detail: "生成达到长度上限", usage_known: true, input: 120, output: 180
+            calls: [agent.Call { id: "trunc-1", name: "write", arguments: "{\"path\":\"a.txt\"}" }]
+        }, 140)?
+        let w3 = take_at(mut d, 150)?
+        assert w3.kind == "model"
+        let last_msg = w3.messages[w3.messages.len() - 1]
+        assert last_msg.role == "tool" && last_msg.call_id == "trunc-1" && last_msg.text.contains("truncated")
+        // Succeeds on continuation!
+        assert complete(mut d, w3, answer("已完成拆分写入"), 160)?
+        assert show_one(mut d, "s")?.phase == "done"
+    }
+}
+
+test "auto_compact summarizes older turns while preserving recent turns, touched files and manual compact" {
+    provide { std.sys.MemFs } {
+        let d = open("/compact.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        // Turn 1: read a file + edit another file.
+        let _ = send(mut d, "s", "t1", "检查并修改配置")?
+        let m1 = take(mut d, "model")?
+        let c1 = agent.Result {
+            calls: [
+                agent.Call { id: "rd1", name: "read", arguments: "{\"path\":\"src/config.blood\"}" }
+                agent.Call { id: "ed1", name: "edit", arguments: "{\"path\":\"src/main.blood\",\"old_text\":\"a\",\"new_text\":\"b\"}" }
+            ]
+            usage_known: true, input: 50, output: 20
+        }
+        assert complete(mut d, m1, c1, 5)?
+        let t_rd = take(mut d, "tool")?
+        assert complete(mut d, t_rd, agent.Result { text: "config body" }, 6)?
+        let t_prep = take(mut d, "prepare")?
+        let snap = agent.Snapshot { path: "src/main.blood", previous: digest("a"), before: "a", after: "b" }
+        assert complete(mut d, t_prep, agent.Result { preview: "diff", seal: "seal1", snapshot: .Some(snap.clone()) }, 7)?
+        let v_app = show_one(mut d, "s")?
+        let .Some(pend) = v_app.pending else { assert false; return }
+        assert request(mut d, agent.Request {
+            op: "approve", session: "s", id: "ap1", expected: "t1", call: pend.id, seal: pend.seal
+        }, 8)?.status == "ok"
+        let t_ed = take(mut d, "tool")?
+        assert complete(mut d, t_ed, agent.Result { text: "edited ok", snapshot: .Some(snap.clone()), seal: digest("b") }, 9)?
+        let m2 = take(mut d, "model")?
+        assert complete(mut d, m2, answer("已更新 src/main.blood"), 10)?
+
+        // Turn 2: recent turn that should be preserved verbatim after auto_compact.
+        let _ = send(mut d, "s", "t2", "下一步检查日志模块")?
+        let m3 = take(mut d, "model")?
+        // Refused while busy!
+        assert request(mut d, agent.Request { op: "auto_compact", session: "s", id: "ac-busy" }, 11)?.status == "conflict"
+        assert complete(mut d, m3, answer("日志模块在 src/log.blood"), 12)?
+
+        // Trigger explicit auto_compact when idle/done!
+        assert request(mut d, agent.Request { op: "auto_compact", session: "s", id: "ac1", text: "重点保留文件改动" }, 13)?.status == "ok"
+        let cw = take_at(mut d, 14)?
+        assert cw.kind == "compact" && cw.messages.len() == 1
+        assert cw.messages[0].text.contains("src/config.blood") && cw.messages[0].text.contains("src/main.blood")
+        assert cw.messages[0].text.contains("重点保留文件改动")
+        assert complete(mut d, cw, agent.Result { text: "摘要：已完成配置核对与 main.blood 修改。", usage_known: true, input: 100, output: 30 }, 15)?
+        let after = show_one(mut d, "s")?
+        assert after.phase == "done" && after.context_note.contains("自动压缩")
+
+        // Next user turn sees [summary + touched files, kept Turn 2 verbatim, Turn 3]!
+        let _ = send(mut d, "s", "t3", "继续重构日志")?
+        let m4 = take_at(mut d, 16)?
+        assert m4.kind == "model" && m4.messages.len() == 4
+        assert m4.messages[0].text.contains("摘要：已完成配置核对与 main.blood 修改。")
+        assert m4.messages[0].text.contains("<read-files>\nsrc/config.blood\n</read-files>")
+        assert m4.messages[0].text.contains("<modified-files>\nsrc/main.blood\n</modified-files>")
+        assert m4.messages[1].text == "下一步检查日志模块"
+        assert m4.messages[2].text == "日志模块在 src/log.blood"
+        assert m4.messages[3].text == "继续重构日志"
+        assert complete(mut d, m4, answer("好的"), 17)?
+
+        // Usage ledger recorded compaction reset cleanly.
+        let ud = request(mut d, agent.Request { op: "usage_detail", session: "s" }, 18)?
+        assert ud.status == "ok" && ud.usage_detail.is_some()
+    }
+}
+
+test "pre-overflow protection triggers automatic model compaction before hitting hard CONTEXT_BYTES wall" {
+    provide { std.sys.MemFs } {
+        let d = open("/preoverflow.db")?
+        defer close(move d)
+        start_session(mut d, "s")?
+        let big = std.text.repeat("历史记录行内容\n", 2500)
+        // Build 3 older completed turns totaling > PRE_COMPACT_BYTES (144 KiB).
+        for i in 0..3 {
+            let _ = send(mut d, "s", "old-$i", "旧任务 $i")?
+            let w = take_at(mut d, 10 + i * 2, true)?
+            assert w.kind == "model"
+            assert complete(mut d, w, agent.Result { text: "结果 $i\n$big", usage_known: true, input: 100, output: 50 }, 11 + i * 2)?
+        }
+        // Start a new turn: claim(..., true) must automatically schedule compaction first!
+        let _ = send(mut d, "s", "new-turn", "请继续收尾")?
+        let cw = take_at(mut d, 100, true)?
+        assert cw.kind == "compact"
+        assert complete(mut d, cw, agent.Result { text: "已总结前三轮旧任务进度。", usage_known: true, input: 200, output: 40 }, 105)?
+        // Immediately resumes the user's actual model turn with compacted context!
+        let mw = take_at(mut d, 110, true)?
+        assert mw.kind == "model"
+        assert mw.messages[0].text.contains("已总结前三轮旧任务进度。")
+        assert mw.messages[mw.messages.len() - 1].text == "请继续收尾"
+        assert complete(mut d, mw, answer("收尾完成"), 115)?
+        assert show_one(mut d, "s")?.phase == "done"
+    }
+}
+
+test "transactional delete refuses busy sessions, allows idle/done/archived, and cascades all session tables" {
+    provide { std.sys.MemFs } {
+        {
+            let d = open("/delete.db")?
+            defer close(move d)
+            start_session(mut d, "victim")?
+            start_session(mut d, "keeper")?
+            // Run one completed turn + populate dependent tables across the schema.
+            let _ = send(mut d, "victim", "r1", "初始化")?
+            // Refused while queued/busy!
+            assert request(mut d, agent.Request { op: "delete", session: "victim", id: "del-busy-1" }, 3)?.status == "conflict"
+            let w = take(mut d, "model")?
+            // Refused while generating!
+            assert request(mut d, agent.Request { op: "delete", session: "victim", id: "del-busy-2" }, 4)?.status == "conflict"
+            assert complete(mut d, w, answer("完成"), 5)?
+            // Populate attachments, policy, checkpoints, session_refs (both directions!), bg_jobs, swarm, schedules, automation!
+            let att = std.json.encode(agent.ImageAttachment { hash: "h-del-1", mime: "image/png", name: "a.png", bytes: 128, width: 10, height: 10 })
+            assert request(mut d, agent.Request { op: "attach_image", session: "victim", id: "att1", text: att }, 6)?.status == "ok"
+            let pol = std.json.encode(policy.PolicyGrant { mode: "workspace_auto", allowed_roots: ["/demo"] })
+            assert request(mut d, agent.Request { op: "set_policy", session: "victim", id: "pol1", text: pol }, 7)?.status == "ok"
+            let cp = std.json.encode(agent.Checkpoint { turn: 1, start_tree: "aaa", end_tree: "bbb" })
+            assert request(mut d, agent.Request { op: "save_checkpoint", session: "victim", id: "cp1", text: cp }, 8)?.status == "ok"
+            let r_out = std.json.encode(agent.SessionRef { target_sid: "keeper", excerpts: ["out"] })
+            assert request(mut d, agent.Request { op: "add_session_ref", session: "victim", id: "rf1", text: r_out }, 9)?.status == "ok"
+            let r_in = std.json.encode(agent.SessionRef { target_sid: "victim", excerpts: ["in"] })
+            assert request(mut d, agent.Request { op: "add_session_ref", session: "keeper", id: "rf2", text: r_in }, 10)?.status == "ok"
+            let bg = std.json.encode(agent.BgJob { job_id: "bg-del-1", cmd: "echo hi", cwd: "/demo", status: "exited" })
+            assert request(mut d, agent.Request { op: "bg_save", session: "victim", id: "bg1", text: bg }, 11)?.status == "ok"
+            let sw = std.json.encode(agent.SwarmRun {
+                swarm_id: "sw-del-1", goal_id: "g", status: "running"
+                members: [
+                    agent.SwarmMember { name: "alice", role: "writer", writes: true, worktree: "/demo/.wt/a", reviewer: "bob" }
+                    agent.SwarmMember { name: "bob", role: "reviewer", writes: false }
+                ]
+            })
+            assert request(mut d, agent.Request { op: "swarm_create", session: "victim", id: "sw1", text: sw }, 12)?.status == "ok"
+            let sp = std.json.encode(agent.SwarmPost { swarm_id: "sw-del-1", sender: "alice", channel: "@bob", body: "done" })
+            assert request(mut d, agent.Request { op: "swarm_post", session: "victim", id: "sp1", text: sp }, 12)?.status == "ok"
+            let sch = std.json.encode(agent.ScheduleJob { id: "sch-del-1", kind: "once", next_at: 99999, enabled: true, payload: "hi" })
+            assert request(mut d, agent.Request { op: "schedule_save", session: "victim", id: "sc1", text: sch }, 13)?.status == "ok"
+            let auto = std.json.encode(agent.AutomationRecord { shield: "confirm_each", phase: "before_dispatch" })
+            assert request(mut d, agent.Request { op: "automation_set", session: "victim", id: "au1", text: auto }, 14)?.status == "ok"
+
+            // Archive first, then verify archived sessions CAN be permanently deleted!
+            assert request(mut d, agent.Request { op: "archive", session: "victim", id: "ar1" }, 15)?.status == "ok"
+            assert request(mut d, agent.Request { op: "delete", session: "victim", id: "del-ok" }, 16)?.status == "ok"
+            assert request(mut d, agent.Request { op: "show", session: "victim" }, 17)?.status == "missing"
+
+            // Verify zero leftover rows in every session-scoped table!
+            for tbl in ["sessions", "session_index", "events", "activity", "commands", "branches", "messages", "history",
+                "context_marks", "ready", "attempts", "usage_ledger", "attachments", "policy_grants", "policy_audit",
+                "checkpoints", "session_refs", "bg_jobs", "swarm_runs", "schedules", "automation_state"] {
+                assert table_count(mut d.db, tbl, "victim")? == 0
+            }
+            let incoming = d.db.query_params("SELECT COUNT(*) FROM session_refs WHERE target_sid=?", [text("victim")])?
+            assert integer(incoming, 0, 0)? == 0
+            let board_left = d.db.query_params("SELECT COUNT(*) FROM swarm_board WHERE swarm_id=?", [text("sw-del-1")])?
+            assert integer(board_left, 0, 0)? == 0
+            // Unrelated session stays completely intact!
+            assert show_one(mut d, "keeper")?.id == "keeper"
+        }
+        // Reopening the database passes full recovery and session_index integrity checks!
+        let d = open("/delete.db", 20)?
+        defer close(move d)
+        let listed = request(mut d, agent.Request { op: "list" }, 21)?
+        assert listed.sessions.len() == 1 && listed.sessions[0].id == "keeper"
+    }
+}

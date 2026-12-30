@@ -1,5 +1,7 @@
 namespace agentdb
 
+priv const TRANSCRIPT_REASONING_BYTES: u64 = 32_768
+
 priv fn exists(mut db: bsqlite.Database, id: str, branch: str) -> bool
     needs { std.sys.Fs } fails { bsqlite.Error } {
     !db.query_params("SELECT 1 FROM branches WHERE sid=? AND name=?", [text(id),text(branch)])?.is_empty()
@@ -129,7 +131,10 @@ priv fn show(mut db: bsqlite.Database, req: agent.Request)
     reply.more = rows.len() > n
     for i in 0..n {
         let message = decode<agent.Message>(cell(rows, n - 1 - i, 0)?)?
-        message.reasoning = ""
+        if message.reasoning.len() > TRANSCRIPT_REASONING_BYTES {
+            let end = message.reasoning.floor_char_boundary(TRANSCRIPT_REASONING_BYTES)
+            message.reasoning = "${message.reasoning[0..end]}\n[思考过程已截断]"
+        }
         if v.review && message.role == "user" { message.text = "独立验收的内部指令已隐藏，请在父会话查看验收记录。" }
         reply.messages.push(move message)
     }

@@ -67,3 +67,83 @@ pub fn source_excerpt(path: str, version: str, raw: str, page_first: u64, select
     let info = "预览第 $page_first–$page_last 行$following  ·  摘录第 $first–$last 行（$range）"
     .Some(Excerpt { first, last, page_last, clipped, partial_line, text: "$title\n$info\n$body" })
 }
+
+priv fn ceil_utf8(raw: [u8], pos: u64) -> u64 {
+    let i = std.num.min(pos, raw.len)
+    while i < raw.len && (raw[i] & 0xC0u8) == 0x80u8 { i += 1 }
+    i
+}
+
+priv fn count_lines(raw: [u8], from: u64, to: u64) -> u64 {
+    if to <= from { return 0 }
+    let lines = 0u64
+    for i in from..to {
+        if raw[i] == 10u8 { lines += 1 }
+    }
+    if lines == 0 { 1 } else { lines }
+}
+
+/// Line-safe and UTF-8-safe head/tail truncation for tool outputs.
+/// Preserves complete lines whenever possible and falls back to UTF-8 code-point
+/// boundaries for single oversized lines.
+pub fn truncate_tool_output(value: str, limit: u64, short_marker: bool = false) -> str {
+    if value.len() <= limit { return value.clone() }
+    let raw = std.bytes.of_str(value)
+    let reserve = if short_marker { 96u64 } else { 112u64 }
+    let budget = if limit > reserve { limit - reserve } else { limit / 2 }
+    let head_budget = budget * 3 / 4
+    let tail_budget = budget - head_budget
+
+    let raw_head = value.floor_char_boundary(std.num.min(head_budget, value.len()))
+    let lead = raw_head
+    if raw_head < raw.len() && raw[raw_head] != 10u8 {
+        let i = raw_head
+        while i > 0 {
+            i -= 1
+            if raw[i] == 10u8 {
+                if i > 0 { lead = i }
+                break
+            }
+        }
+    }
+
+    let raw_tail = ceil_utf8(raw, value.len().saturating_sub(tail_budget))
+    let tail = raw_tail
+    if raw_tail > 0 && raw[raw_tail - 1] != 10u8 {
+        let nl = std.bytes.find_byte(raw, raw_tail, raw.len(), 10u8)
+        if nl + 1 < raw.len() { tail = nl + 1 }
+    }
+
+    if tail <= lead {
+        lead = raw_head
+        tail = std.num.max(raw_tail, lead)
+    }
+    let omitted_bytes = tail.saturating_sub(lead)
+    let omitted_lines = count_lines(raw, lead, tail)
+    let notice = if short_marker {
+        "[Output shortened: omitted $omitted_lines lines / $omitted_bytes bytes. Request a narrower range.]"
+    } else {
+        "[Tool output truncated: omitted $omitted_lines lines / $omitted_bytes bytes. Request a narrower range.]"
+    }
+    "${value[0..lead]}\n$notice\n${value[tail..value.len()]}"
+}
+
+test "truncate_tool_output preserves line boundaries for multiline text and UTF-8 boundaries for single-line blobs" {
+    let lines = ""
+    for i in 0..80 { lines.push("line-$i: abcdefghijklmnopqrstuvwxyz\n") }
+    let cut = truncate_tool_output(lines, 512, false)
+    assert cut.len() <= 512
+    assert cut.starts_with("line-0: abcdefghijklmnopqrstuvwxyz\n")
+    assert cut.ends_with("line-79: abcdefghijklmnopqrstuvwxyz\n")
+    assert cut.contains("Tool output truncated: omitted ")
+    // Every kept line must remain complete (no mid-line slicing).
+    for row in cut.lines() {
+        if row.is_empty() || row.starts_with("[Tool output truncated:") { continue }
+        assert row.starts_with("line-") && row.ends_with("abcdefghijklmnopqrstuvwxyz")
+    }
+    // Single gigantic UTF-8 line falls back cleanly on code-point boundaries.
+    let blob = "HEAD_${std.text.repeat("📝", 200)}_TAIL"
+    let single = truncate_tool_output(blob, 256, true)
+    assert single.len() <= 256 && single.starts_with("HEAD_📝") && single.ends_with("📝_TAIL")
+    assert single.contains("Output shortened:")
+}

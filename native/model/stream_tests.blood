@@ -121,3 +121,15 @@ test "results over the durable field cap and ambiguous argument keys cannot be e
         assert refused
     }
 }
+
+test "deepseek-reasoner/chat pass validation and 5xx/529 HTTP statuses map to overloaded" {
+    let tail = "\"stream\":true,\"stream_options\":{\"include_usage\":true},\"messages\":[{\"role\":\"user\",\"content\":\"test\"}]}"
+    validate_body("{\"model\":\"deepseek-reasoner\",$tail", "deepseek")?
+    validate_body("{\"model\":\"deepseek-chat\",$tail", "deepseek")?
+    assert error_code(.Http, 429) == "rate_limit"
+    assert error_code(.Http, 500) == "overloaded"
+    assert error_code(.Http, 502) == "overloaded"
+    assert error_code(.Http, 503) == "overloaded"
+    assert error_code(.Http, 529) == "overloaded"
+    assert error_code(.Http, 401) == "auth"
+}

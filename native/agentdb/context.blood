@@ -4,6 +4,8 @@ namespace agentdb
 // call group, a deterministic notice and the user instructions it protects.
 priv const WINDOW_ROWS: u64 = 448
 priv const TOOL_LIMIT: u64 = 24_576
+priv const COMPACT_KEEP_BYTES: u64 = 49_152
+priv const COMPACT_PROMPT_BYTES: u64 = 110_000
 priv const NOTICE: str = "[AmazMe: Some prior messages or tool output were omitted to fit context. Check current state before acting. Never repeat an operation solely because its result is missing.]"
 
 priv struct Window {
@@ -13,11 +15,15 @@ priv struct Window {
     overflow: bool = false
 }
 
+priv struct CompactPlan {
+    messages: Vec<agent.Message> = []
+    keep_from: u64 = 0
+    files_block: str = ""
+}
+
 priv fn tool_excerpt(mut m: agent.Message, limit: u64) {
     if m.role != "tool" || m.text.len() <= limit { return }
-    let start = m.text.floor_char_boundary((limit - 96) * 3 / 4)
-    let end = m.text.floor_char_boundary(m.text.len() - (limit - 96) / 4)
-    m.text = "${m.text[0..start]}\n[Output shortened. Request a narrower range.]\n${m.text[end..m.text.len()]}"
+    m.text = agent.truncate_tool_output(m.text, limit, true)
 }
 
 priv fn as_input(mut m: agent.Message) {
@@ -44,11 +50,31 @@ priv fn read_window(mut db: bsqlite.Database, v: agent.Session)
             before = m.seq
             if m.role == "interrupted" { continue }
             let summary = m.role == "summary"
+            let keep_from = if summary { m.keep_from } else { 0u64 }
+            let summary_seq = m.seq
             let tool = m.role == "tool"
             as_input(mut m)
             if tool && m.text.len() > TOOL_LIMIT {
                 w.shortened = true
                 tool_excerpt(mut m, TOOL_LIMIT)
+            }
+            if summary && keep_from > 0 && keep_from < summary_seq {
+                let kept_rows = db.query_params("""
+                    SELECT m.body FROM history h JOIN messages m ON h.sid=m.sid AND h.seq=m.seq
+                    WHERE h.sid=? AND h.branch=? AND h.seq>=? AND h.seq<? ORDER BY h.seq DESC
+                    """, [text(v.id), text(v.branch), num(keep_from), num(summary_seq)])?
+                for ki in 0..kept_rows.len() {
+                    let km = decode<agent.Message>(cell(kept_rows, ki, 0)?)?
+                    if km.role == "interrupted" || km.role == "summary" { continue }
+                    let ktool = km.role == "tool"
+                    as_input(mut km)
+                    if ktool && km.text.len() > TOOL_LIMIT {
+                        w.shortened = true
+                        tool_excerpt(mut km, TOOL_LIMIT)
+                    }
+                    w.bytes += std.json.encode(km).len() + 1
+                    w.reverse.push(move km)
+                }
             }
             w.bytes += std.json.encode(m).len() + 1
             w.reverse.push(move m)
@@ -164,12 +190,193 @@ priv fn fit(w: Window, required: Vec<agent.Message>, task_start: u64) -> Vec<age
     // fell outside the suffix are reinserted in their original sequence.
     let n = tail.len()
     while n > 0 && tail[n-1].seq < task_start && tail[n-1].role != "user" { n -= 1 }
+    let in_tail = Set.new<u64>()
+    for i in 0..n {
+        if tail[i].seq != 0 { let _ = in_tail.insert(tail[i].seq) }
+    }
     let result = Vec.new<agent.Message>()
     for m in required {
-        if n == 0 || m.seq < tail[n-1].seq { result.push(m.clone()) }
+        if !in_tail.contains(m.seq) && (n == 0 || m.seq < tail[n-1].seq || m.seq == 0) {
+            result.push(m.clone())
+        }
     }
     for i in 0..n { result.push(tail[n-1-i].clone()) }
     move result
+}
+
+priv fn push_unique_path(mut list: Vec<str>, path: str) {
+    let trimmed = path.trim()
+    if trimmed.is_empty() || trimmed.len() > 512 || list.len() >= 48 || list.contains(trimmed) { return }
+    list.push(trimmed.clone())
+}
+
+priv fn extract_touched_files(messages: [agent.Message]) -> str {
+    let read_files = Vec.new<str>()
+    let modified_files = Vec.new<str>()
+    for m in messages {
+        for c in m.calls {
+            let .Some(path) = json_str_field(c.arguments, "path") else { continue }
+            match c.name {
+                "write" | "edit" | "revise" => push_unique_path(mut modified_files, path)
+                "read" | "git_diff" | "list" => push_unique_path(mut read_files, path)
+                _ => {}
+            }
+        }
+    }
+    let read_only = Vec.new<str>()
+    for p in read_files {
+        if !modified_files.contains(p) { read_only.push(p.clone()) }
+    }
+    let out = ""
+    if !read_only.is_empty() {
+        out.push("<read-files>\n")
+        for p in read_only { out.push("$p\n") }
+        out.push("</read-files>")
+    }
+    if !modified_files.is_empty() {
+        if !out.is_empty() { out.push("\n") }
+        out.push("<modified-files>\n")
+        for p in modified_files { out.push("$p\n") }
+        out.push("</modified-files>")
+    }
+    move out
+}
+
+priv fn format_compact_transcript(older: [agent.Message], prior_summary: str, files_block: str, guidance: str) -> str {
+    let body = "Summarize the following older conversation turns into a concise structured handoff.\n"
+    if !guidance.is_empty() {
+        body.push("Focus instructions: $guidance\n")
+    }
+    if !prior_summary.is_empty() {
+        body.push("\n[Previous Summary]\n$prior_summary\n")
+    }
+    body.push("\n[Older Turns]\n")
+    for m in older {
+        if body.len() >= COMPACT_PROMPT_BYTES {
+            body.push("\n[Earlier transcript excerpt truncated at compaction budget.]\n")
+            break
+        }
+        let chunk = match m.role {
+            "user" | "guidance" => "User: ${agent.truncate_tool_output(m.text, 4096, true)}\n"
+            "assistant" | "proposal" | "dispatch" => {
+                let line = "Assistant: ${agent.truncate_tool_output(m.text, 4096, true)}"
+                if !m.calls.is_empty() {
+                    line.push(" [tools:")
+                    for c in m.calls { line.push(" ${c.name}") }
+                    line.push("]")
+                }
+                "$line\n"
+            }
+            "tool" => "Tool(${m.call_id}): ${agent.truncate_tool_output(m.text, 2048, true)}\n"
+            _ => ""
+        }
+        if !chunk.is_empty() {
+            if body.len() + chunk.len() > COMPACT_PROMPT_BYTES {
+                let room = COMPACT_PROMPT_BYTES.saturating_sub(body.len())
+                if room > 128 {
+                    let end = chunk.floor_char_boundary(room)
+                    body.push(chunk[0..end])
+                }
+                body.push("\n[Earlier transcript excerpt truncated at compaction budget.]\n")
+                break
+            }
+            body.push(chunk)
+        }
+    }
+    if !files_block.is_empty() {
+        body.push("\n[Touched Files]\n$files_block\n")
+    }
+    move body
+}
+
+priv fn build_compact_plan(mut db: bsqlite.Database, s: agentcore.State, pre_overflow: bool)
+    -> Option<CompactPlan> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let v = s.view
+    let latest = db.query_params("""
+        SELECT a.seq FROM context_marks a JOIN history h ON h.sid=a.sid AND h.seq=a.seq
+        WHERE a.sid=? AND a.role='summary' AND h.branch=? ORDER BY a.seq DESC LIMIT 1
+        """, [text(v.id), text(v.branch)])?
+    let after_seq = if latest.is_empty() { 0u64 } else { integer(latest, 0, 0)? }
+    let prior_summary = ""
+    let kept_start = 0u64
+    if after_seq > 0 {
+        let srow = db.query_params("SELECT body FROM messages WHERE sid=? AND seq=?", [text(v.id), num(after_seq)])?
+        if !srow.is_empty() {
+            let sm = decode<agent.Message>(cell(srow, 0, 0)?)?
+            prior_summary = sm.text.clone()
+            kept_start = sm.keep_from
+        }
+    }
+    let rows = if kept_start > 0 && kept_start < after_seq {
+        db.query_params("""
+            SELECT m.body FROM history h JOIN messages m ON h.sid=m.sid AND h.seq=m.seq
+            WHERE h.sid=? AND h.branch=? AND ((h.seq>=? AND h.seq<?) OR h.seq>?) ORDER BY h.seq ASC LIMIT 1024
+            """, [text(v.id), text(v.branch), num(kept_start), num(after_seq), num(after_seq)])?
+    } else {
+        db.query_params("""
+            SELECT m.body FROM history h JOIN messages m ON h.sid=m.sid AND h.seq=m.seq
+            WHERE h.sid=? AND h.branch=? AND h.seq>? ORDER BY h.seq ASC LIMIT 1024
+            """, [text(v.id), text(v.branch), num(after_seq)])?
+    }
+    let all = Vec.new<agent.Message>()
+    let total_bytes = prior_summary.len()
+    let turn_starts = Vec.new<u64>()
+    for i in 0..rows.len() {
+        let m = decode<agent.Message>(cell(rows, i, 0)?)?
+        if m.role == "interrupted" || m.role == "summary" { continue }
+        total_bytes += std.json.encode(m).len() + 1
+        if m.role == "user" { turn_starts.push(all.len()) }
+        all.push(move m)
+    }
+    if all.is_empty() { return .None }
+    if pre_overflow {
+        if total_bytes < agentcore.PRE_COMPACT_BYTES || turn_starts.len() < 2 { return .None }
+        // Never trigger pre-overflow compaction if there are no older turns before the current task.
+        let older_turns = 0u64
+        for idx in turn_starts {
+            if all[idx].seq < s.task_start { older_turns += 1 }
+        }
+        if older_turns == 0 { return .None }
+    }
+    // Keep recent complete turns up to COMPACT_KEEP_BYTES while summarizing older turns.
+    let split_idx = all.len()
+    let keep_from = 0u64
+    if turn_starts.len() >= 2 {
+        let suffix_bytes = 0u64
+        let chosen = turn_starts[turn_starts.len() - 1]
+        let t = turn_starts.len()
+        while t > 0 {
+            t -= 1
+            let start = turn_starts[t]
+            let end = if t + 1 < turn_starts.len() { turn_starts[t + 1] } else { all.len() }
+            let turn_bytes = 0u64
+            for k in start..end { turn_bytes += std.json.encode(all[k]).len() + 1 }
+            if start == 0 { break }
+            if pre_overflow && all[start].seq >= s.task_start {
+                suffix_bytes += turn_bytes
+                chosen = start
+                continue
+            }
+            if suffix_bytes + turn_bytes <= COMPACT_KEEP_BYTES {
+                suffix_bytes += turn_bytes
+                chosen = start
+            } else {
+                break
+            }
+        }
+        if chosen > 0 {
+            split_idx = chosen
+            keep_from = all[chosen].seq
+        }
+    }
+    if split_idx == 0 { return .None }
+    let older = all.view_of()[0..split_idx]
+    let files_block = extract_touched_files(older)
+    let prompt_text = format_compact_transcript(older, prior_summary, files_block, s.compact_guidance)
+    .Some(CompactPlan {
+        messages: [agent.Message { role: "user", text: move prompt_text, run: v.run.clone() }]
+        keep_from, files_block: move files_block
+    })
 }
 
 priv fn context(mut db: bsqlite.Database, mut s: agentcore.State)

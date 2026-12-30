@@ -37,6 +37,14 @@ pub struct State {
     pub revision: bool = false
     pub graph: agent.Graph = agent.Graph {}
     pub reports: Vec<str> = []
+    pub model_retries: u64 = 0
+    pub retry_after: u64 = 0
+    pub length_recoveries: u64 = 0
+    pub auto_compacted: bool = false
+    pub compact_resume: bool = false
+    pub compact_keep_seq: u64 = 0
+    pub compact_files: str = ""
+    pub compact_guidance: str = ""
 }
 
 pub fn identifier(id: str) -> bool {
@@ -125,6 +133,7 @@ priv fn end(mut s: State, mut out: Vec<agent.Message>, phase: str, detail: str) 
     s.view.question = .None
     s.view.pending = .None
     s.view.preview = ""
+    s.view.reasoning_preview = ""
     s.calls.clear()
     s.seen.clear()
     s.candidate = ""
@@ -133,6 +142,13 @@ priv fn end(mut s: State, mut out: Vec<agent.Message>, phase: str, detail: str) 
     s.verify_index = 0
     s.cursor = 0
     s.interruptions = 0
+    s.model_retries = 0
+    s.retry_after = 0
+    s.length_recoveries = 0
+    s.compact_resume = false
+    s.compact_keep_seq = 0
+    s.compact_files = ""
+    s.compact_guidance = ""
     s.next = ""
 }
 
@@ -228,6 +244,15 @@ priv fn begin(mut s: State, req: agent.Request, mut out: Vec<agent.Message>) {
     s.transfer = .None
     s.view.context_note = ""
     s.view.context_bytes = 0
+    s.view.reasoning_preview = ""
+    s.model_retries = 0
+    s.retry_after = 0
+    s.length_recoveries = 0
+    s.auto_compacted = false
+    s.compact_resume = false
+    s.compact_keep_seq = 0
+    s.compact_files = ""
+    s.compact_guidance = ""
     bind_run(mut s.view, req.id)
     s.view.used = 0
     s.view.reserved = 0
@@ -295,7 +320,7 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         return "ok"
     }
     if s.view.seq == 0 { return "missing" }
-    if s.view.archived && req.op != "restore" { return "conflict" }
+    if s.view.archived && req.op != "restore" && req.op != "delete" { return "conflict" }
     if s.view.readonly && req.op != "stop" && req.op != "archive" && req.op != "restore" && req.op != "pin" && req.op != "unpin" {
         return "denied"
     }
@@ -373,6 +398,10 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
         "stop" => {
             if !agent.active(s.view) || req.expected != s.view.run { return "conflict" }
             s.view.pause_id = ""
+            s.retry_after = 0
+            s.model_retries = 0
+            s.length_recoveries = 0
+            s.compact_resume = false
             if s.view.phase == "generating" { s.view.usage_known = false }
             if s.next == "plan" {
                 stop_plan(mut s, now, mut out)
@@ -443,6 +472,45 @@ pub fn decide(mut s: State, req: agent.Request, root: str, now: u64, mut out: Ve
             emit(mut s, mut out, agent.Message { role: "summary", text: req.text.clone() })
             s.task_start = s.view.seq
             s.objective = req.text.clone()
+        }
+        "auto_compact" => {
+            if busy { return "conflict" }
+            s.review_round = 0
+            s.graph = agent.Graph {}
+            s.reports.clear()
+            s.undo = 0
+            s.revision = false
+            s.transfer = .None
+            s.view.context_note = ""
+            s.view.context_bytes = 0
+            s.view.preview = ""
+            s.view.reasoning_preview = ""
+            s.model_retries = 0
+            s.retry_after = 0
+            s.length_recoveries = 0
+            s.auto_compacted = true
+            s.compact_resume = false
+            s.compact_keep_seq = 0
+            s.compact_files = ""
+            s.compact_guidance = req.text.trim().clone()
+            bind_run(mut s.view, req.id)
+            s.view.used = 0
+            s.view.reserved = 0
+            s.view.turn = 0
+            invalidate(mut s)
+            s.view.rejections = 0
+            s.delegates = 0
+            s.view.children.clear()
+            s.view.budget = if req.budget == 0 { agent.DEFAULT_BUDGET } else { req.budget }
+            s.view.rounds = if req.rounds == 0 { 4 } else { req.rounds }
+            queue(mut s, "compact")
+            s.view.detail = "正在自动压缩上下文摘要…"
+        }
+        "delete" => {
+            if busy { return "conflict" }
+            if !req.text.is_empty() || !req.folder.is_empty() || !req.call.is_empty() || !req.seal.is_empty() {
+                return "invalid"
+            }
         }
         "goal" => {
             if busy { return "conflict" }

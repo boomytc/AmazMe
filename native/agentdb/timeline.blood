@@ -54,7 +54,7 @@ priv fn attempt_info(mut db: bsqlite.Database, sid: str, id: u64, mut item: agen
     item.state = cell(rows, 0, 3)?
     item.started = integer(rows, 0, 4)?
     item.ended = integer(rows, 0, 5)?
-    item.usage_known = item.work != "model" || integer(rows, 0, 6)? == 1
+    item.usage_known = (item.work != "model" && item.work != "compact") || integer(rows, 0, 6)? == 1
     item.input = integer(rows, 0, 7)?
     item.output = integer(rows, 0, 8)?
 }
@@ -74,7 +74,7 @@ priv fn freeze(mut db: bsqlite.Database, s: agentcore.State, kind: str, link: Ev
         item.work = if s.next == "verify" { "tool" } else { s.next.clone() }
         item.started = v.updated
         item.state = "running"
-        item.usage_known = item.work != "model"
+        item.usage_known = item.work != "model" && item.work != "compact"
     } else if link.attempt != 0 {
         attempt_info(mut db, v.id, link.attempt, mut item)?
         item.tool = link.tool.clone()

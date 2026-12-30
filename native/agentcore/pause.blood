@@ -9,6 +9,7 @@ priv fn checkpoint(mut s: State) {
         // A final answer, a question, approval or uncertain write has its
         // own mandatory handling. A resume token cannot replace any of it.
         s.view.pause_id = ""
+    s.retry_after = 0
         return
     }
     let grant = writing(s)
@@ -26,7 +27,7 @@ priv fn resumable(s: State) -> bool {
     if manual(s) || !s.graph.run.is_empty() || !s.waiting.is_empty() ||
         s.view.readonly || s.view.archived || s.view.rounds == 0 || !identifier(s.view.run) { return false }
     match s.next {
-        "model" => s.calls.is_empty()
+        "model" | "compact" => s.calls.is_empty()
         "prepare" | "tool" | "delegate" | "review" | "verify" => s.cursor < s.calls.len()
         _ => false
     }
@@ -51,6 +52,7 @@ priv fn control_pause(mut s: State, req: agent.Request, mut out: Vec<agent.Messa
         if !req.call.is_empty() || !req.text.is_empty() { return "invalid" }
         if !agent.can_pause(s.view) { return "conflict" }
         s.view.pause_id = req.id.clone()
+        s.retry_after = 0
         if in_flight(s) { s.view.detail = "已申请暂停，等待当前步骤返回。" }
         checkpoint(mut s)
         return "ok"
@@ -58,6 +60,7 @@ priv fn control_pause(mut s: State, req: agent.Request, mut out: Vec<agent.Messa
     if !agent.is_paused(s.view) || !valid_pause(s) || req.call != s.view.pause_id { return "conflict" }
     if !req.text.is_empty() && (req.text.trim().is_empty() || req.text.contains("\0")) { return "invalid" }
     s.view.pause_id = ""
+    s.retry_after = 0
     if req.text.is_empty() {
         let step = s.next.clone()
         queue(mut s, step)

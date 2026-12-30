@@ -29,7 +29,9 @@ priv fn validate_body(body: str, protocol: str = "deepseek") fails { std.json.Ba
     validate_object(doc)?
     match protocol {
         "deepseek" => {
-            if doc.field("model")?.as_str()? != MODEL || !doc.field("stream")?.as_bool()? { fail .Input }
+            let model_name = doc.field("model")?.as_str()?
+            let allowed = model_name == MODEL || model_name == "deepseek-chat" || model_name == "deepseek-reasoner"
+            if !allowed || !doc.field("stream")?.as_bool()? { fail .Input }
             let options = doc.field("stream_options")?
             validate_object(options)?
             if !options.field("include_usage")?.as_bool()? { fail .Input }

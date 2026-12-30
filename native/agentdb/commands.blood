@@ -35,6 +35,42 @@ pub fn receipt(mut store: Store, req: agent.Request)
     replay(mut store.db, req)?
 }
 
+/// Transactional cascade delete of a session and every row referencing it across
+/// all session-scoped SQLite tables in strict foreign-key dependency order.
+priv fn delete_session_tx(mut db: bsqlite.Database, sid: str)
+    needs { std.sys.Fs } fails { bsqlite.Error } {
+    let p = text(sid)
+    let _ = db.exec_params("DELETE FROM swarm_board WHERE swarm_id IN (SELECT swarm_id FROM swarm_runs WHERE sid=?)", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM swarm_runs WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM schedules WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM automation_state WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM attachments WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM usage_ledger WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM plans WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM reviews WHERE sid=? OR reviewer=?", [p.clone(), p.clone()])?
+    let _ = db.exec_params("DELETE FROM policy_grants WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM policy_audit WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM activity WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM context_marks WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM intents WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM artifacts WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM snapshots WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM changes WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM bg_jobs WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM checkpoints WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM session_refs WHERE sid=? OR target_sid=?", [p.clone(), p.clone()])?
+    let _ = db.exec_params("DELETE FROM history WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM messages WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM branches WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM events WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM commands WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM ready WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM attempts WHERE sid=?", [p.clone()])?
+    let _ = db.exec_params("DELETE FROM session_index WHERE sid=?", [p.clone()])?
+    let n = db.exec_params("DELETE FROM sessions WHERE sid=?", [move p])?
+    if n != 1 { fail .Corrupt }
+}
+
 priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str, expansion: Option<str>)
     -> agent.Reply needs { std.sys.Fs } fails { bsqlite.Error } {
     if replay(mut db, req)? is .Some(prior) { return prior.clone() }
@@ -80,6 +116,10 @@ priv fn submit(mut db: bsqlite.Database, req: agent.Request, now: u64, root: str
         if !reason.is_empty() { return agent.Reply { status: "invalid", message: reason.clone() } }
     }
     if decision != "ok" { return refusal(decision) }
+    if req.op == "delete" {
+        delete_session_tx(mut db, req.session)?
+        return agent.Reply { status: "ok", attention: attention_count(mut db)? }
+    }
     if req.op == "create" {
         state.view.ancestors = dir_lineage(state.view.folder, state.view.root)
     }

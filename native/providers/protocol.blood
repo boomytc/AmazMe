@@ -154,6 +154,70 @@ priv fn gemini_type(kind: str) -> str {
     }
 }
 
+priv fn write_checks_items(mut out: std.json.Writer, gemini: bool) {
+    let obj_t = if gemini { "OBJECT" } else { "object" }
+    let str_t = if gemini { "STRING" } else { "string" }
+    let arr_t = if gemini { "ARRAY" } else { "array" }
+    out.key("items")
+    out.begin_object()
+    out.field_str("type", obj_t)
+    if !gemini { out.field_bool("additionalProperties", false) }
+    out.key("properties")
+    out.begin_object()
+    out.field_object("check") { mut f => f.field_str("type", str_t) }
+    out.key("proof")
+    out.begin_object()
+    out.field_str("type", str_t)
+    out.key("enum")
+    out.begin_array()
+    out.str("result")
+    out.str("answer")
+    out.end_array()
+    out.end_object()
+    out.key("sources")
+    out.begin_object()
+    out.field_str("type", arr_t)
+    out.field_object("items") { mut item => item.field_str("type", str_t) }
+    out.end_object()
+    out.end_object()
+    out.key("required")
+    out.begin_array()
+    out.str("check")
+    out.str("proof")
+    out.str("sources")
+    out.end_array()
+    out.end_object()
+}
+
+priv fn write_steps_items(mut out: std.json.Writer, gemini: bool) {
+    let obj_t = if gemini { "OBJECT" } else { "object" }
+    let str_t = if gemini { "STRING" } else { "string" }
+    out.key("items")
+    out.begin_object()
+    out.field_str("type", obj_t)
+    if !gemini { out.field_bool("additionalProperties", false) }
+    out.key("properties")
+    out.begin_object()
+    out.field_object("title") { mut f => f.field_str("type", str_t) }
+    out.key("status")
+    out.begin_object()
+    out.field_str("type", str_t)
+    out.key("enum")
+    out.begin_array()
+    out.str("pending")
+    out.str("in_progress")
+    out.str("completed")
+    out.end_array()
+    out.end_object()
+    out.end_object()
+    out.key("required")
+    out.begin_array()
+    out.str("title")
+    out.str("status")
+    out.end_array()
+    out.end_object()
+}
+
 priv fn write_tool_schema(mut out: std.json.Writer, params: [ToolParam], gemini: bool) {
     out.begin_object()
     out.field_str("type", if gemini { "OBJECT" } else { "object" })
@@ -166,7 +230,9 @@ priv fn write_tool_schema(mut out: std.json.Writer, params: [ToolParam], gemini:
         out.field_str("type", if gemini { gemini_type(p.kind) } else { p.kind.clone() })
         if !p.description.is_empty() { out.field_str("description", p.description) }
         if p.kind == "array" {
-            out.field_object("items") { mut item => item.field_str("type", if gemini { "STRING" } else { "string" }) }
+            if p.name == "checks" { write_checks_items(mut out, gemini) }
+            else if p.name == "steps" { write_steps_items(mut out, gemini) }
+            else { out.field_object("items") { mut item => item.field_str("type", if gemini { "STRING" } else { "string" }) } }
         }
         if !p.enum_values.is_empty() {
             out.key("enum")
@@ -277,7 +343,7 @@ priv fn encode_openai_chat(opts: RequestOptions, url: str, move headers: Vec<Key
         } else {
             out.field_str("content", m.text)
         }
-        if m.role == "assistant" && !m.reasoning.is_empty() {
+        if m.role == "assistant" && (opts.model.protocol == "deepseek" || !m.reasoning.is_empty()) {
             out.field_str("reasoning_content", m.reasoning)
         }
         if m.role == "tool" && !m.call_id.is_empty() {
@@ -446,28 +512,56 @@ priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPa
     let idx = 0u64
     while idx < opts.messages.len() {
         let m = opts.messages[idx]
-        if m.role == "tool" {
-            // Merge consecutive tool_result items into a single user message so roles strictly alternate.
+        if m.role == "tool" || m.role != "assistant" {
+            // Merge consecutive tool_result and user items into one user turn so roles strictly alternate.
             out.begin_object()
             out.field_str("role", "user")
             out.key("content")
             out.begin_array()
-            while idx < opts.messages.len() && opts.messages[idx].role == "tool" {
-                let tm = opts.messages[idx]
-                out.begin_object()
-                out.field_str("type", "tool_result")
-                out.field_str("tool_use_id", tm.call_id)
-                out.field_str("content", tm.text)
-                out.end_object()
+            let wrote_block = false
+            while idx < opts.messages.len() && opts.messages[idx].role != "assistant" {
+                let um = opts.messages[idx]
+                if um.role == "tool" {
+                    out.begin_object()
+                    out.field_str("type", "tool_result")
+                    out.field_str("tool_use_id", um.call_id)
+                    out.field_str("content", um.text)
+                    out.end_object()
+                    wrote_block = true
+                } else {
+                    if !um.text.is_empty() {
+                        out.begin_object()
+                        out.field_str("type", "text")
+                        out.field_str("text", um.text)
+                        out.end_object()
+                        wrote_block = true
+                    }
+                    for img in um.images {
+                        out.begin_object()
+                        out.field_str("type", "image")
+                        out.field_object("source") { mut f =>
+                            f.field_str("type", "base64")
+                            f.field_str("media_type", img.mime)
+                            f.field_str("data", img.base64_data)
+                        }
+                        out.end_object()
+                        wrote_block = true
+                    }
+                }
                 idx += 1
+            }
+            if !wrote_block {
+                out.begin_object()
+                out.field_str("type", "text")
+                out.field_str("text", " ")
+                out.end_object()
             }
             out.end_array()
             out.end_object()
             continue
         }
-        let role = if m.role == "assistant" { "assistant" } else { "user" }
         out.begin_object()
-        out.field_str("role", role)
+        out.field_str("role", "assistant")
         out.key("content")
         out.begin_array()
         let wrote_block = false
@@ -478,27 +572,14 @@ priv fn encode_anthropic(opts: RequestOptions, url: str, move headers: Vec<KeyPa
             out.end_object()
             wrote_block = true
         }
-        for img in m.images {
+        for c in m.calls {
             out.begin_object()
-            out.field_str("type", "image")
-            out.field_object("source") { mut f =>
-                f.field_str("type", "base64")
-                f.field_str("media_type", img.mime)
-                f.field_str("data", img.base64_data)
-            }
+            out.field_str("type", "tool_use")
+            out.field_str("id", c.id)
+            out.field_str("name", c.name)
+            write_raw_object(mut out, "input", c.arguments)
             out.end_object()
             wrote_block = true
-        }
-        if m.role == "assistant" {
-            for c in m.calls {
-                out.begin_object()
-                out.field_str("type", "tool_use")
-                out.field_str("id", c.id)
-                out.field_str("name", c.name)
-                write_raw_object(mut out, "input", c.arguments)
-                out.end_object()
-                wrote_block = true
-            }
         }
         if !wrote_block {
             out.begin_object()
@@ -555,30 +636,45 @@ priv fn encode_gemini(opts: RequestOptions, url: str, move headers: Vec<KeyPair>
     let idx = 0u64
     while idx < opts.messages.len() {
         let m = opts.messages[idx]
-        if m.role == "tool" {
-            // Group consecutive functionResponse parts into one user turn so roles alternate cleanly.
+        if m.role != "assistant" {
+            // Group consecutive user / functionResponse parts into one user turn so roles alternate cleanly.
             out.begin_object()
             out.field_str("role", "user")
             out.key("parts")
             out.begin_array()
-            while idx < opts.messages.len() && opts.messages[idx].role == "tool" {
-                let tm = opts.messages[idx]
-                let fn_name = call_names.lookup(tm.call_id) ?? (if tm.call_id.is_empty() { "tool" } else { tm.call_id.clone() })
-                out.begin_object()
-                out.field_object("functionResponse") { mut f =>
-                    f.field_str("name", fn_name)
-                    f.field_object("response") { mut r => r.field_str("result", tm.text) }
+            while idx < opts.messages.len() && opts.messages[idx].role != "assistant" {
+                let um = opts.messages[idx]
+                if um.role == "tool" {
+                    let fn_name = call_names.lookup(um.call_id) ?? (if um.call_id.is_empty() { "tool" } else { um.call_id.clone() })
+                    out.begin_object()
+                    out.field_object("functionResponse") { mut f =>
+                        f.field_str("name", fn_name)
+                        f.field_object("response") { mut r => r.field_str("result", um.text) }
+                    }
+                    out.end_object()
+                } else {
+                    if !um.text.is_empty() {
+                        out.begin_object()
+                        out.field_str("text", um.text)
+                        out.end_object()
+                    }
+                    for img in um.images {
+                        out.begin_object()
+                        out.field_object("inlineData") { mut f =>
+                            f.field_str("mimeType", img.mime)
+                            f.field_str("data", img.base64_data)
+                        }
+                        out.end_object()
+                    }
                 }
-                out.end_object()
                 idx += 1
             }
             out.end_array()
             out.end_object()
             continue
         }
-        let role = if m.role == "assistant" { "model" } else { "user" }
         out.begin_object()
-        out.field_str("role", role)
+        out.field_str("role", "model")
         out.key("parts")
         out.begin_array()
         if !m.text.is_empty() {
@@ -586,24 +682,14 @@ priv fn encode_gemini(opts: RequestOptions, url: str, move headers: Vec<KeyPair>
             out.field_str("text", m.text)
             out.end_object()
         }
-        for img in m.images {
+        for c in m.calls {
+            call_names.insert(c.id.clone(), c.name.clone())
             out.begin_object()
-            out.field_object("inlineData") { mut f =>
-                f.field_str("mimeType", img.mime)
-                f.field_str("data", img.base64_data)
+            out.field_object("functionCall") { mut f =>
+                f.field_str("name", c.name)
+                write_raw_object(mut f, "args", c.arguments)
             }
             out.end_object()
-        }
-        if m.role == "assistant" {
-            for c in m.calls {
-                call_names.insert(c.id.clone(), c.name.clone())
-                out.begin_object()
-                out.field_object("functionCall") { mut f =>
-                    f.field_str("name", c.name)
-                    write_raw_object(mut f, "args", c.arguments)
-                }
-                out.end_object()
-            }
         }
         out.end_array()
         out.end_object()

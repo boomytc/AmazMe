@@ -29,3 +29,25 @@ test "an executor must exit successfully with exactly one complete final frame" 
         assert worker_state("{\"failed\":true,\"uncertain\":true}\n")? is .Finished
     }
 }
+
+test "model stream frames accumulate reasoning previews and preserve structured error codes" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live } {
+        let cmd = std.sys.command("/usr/bin/true")
+        let options = std.sys.SpawnOptions.piped()
+        options.own_group = true
+        let child = std.sys.spawn_io(cmd, options)?
+        let now = std.sys.Clock.now()
+        let job = Attempt {
+            child: move child, sending: std.bytes.Bytes.new(), work: agent.Work { kind: "model" }, time: now, last: now
+        }
+        defer dispose_step(move job)
+        assert accept_line(mut job, "{\"kind\":\"reasoning\",\"text\":\"分析\"}")
+        assert accept_line(mut job, "{\"kind\":\"reasoning\",\"text\":\"步骤\"}")
+        assert accept_line(mut job, "{\"kind\":\"text\",\"text\":\"答案\"}")
+        assert job.reasoning_preview.to_str()? == "分析步骤"
+        assert job.preview.to_str()? == "答案"
+        assert accept_line(mut job, "{\"kind\":\"error\",\"code\":\"length\",\"status\":200,\"usage\":true,\"prompt\":10,\"completion\":5}")
+        let .Some(res) = job.result.clone() else { assert false; return }
+        assert res.failed && res.error_code == "length" && res.input == 10 && res.output == 5
+    }
+}

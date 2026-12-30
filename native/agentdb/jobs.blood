@@ -75,13 +75,14 @@ priv fn blocked(mut db: bsqlite.Database, v: agent.Session)
     false
 }
 
-priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option<agent.Work>
+priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool, auto_compact: bool = false) -> Option<agent.Work>
     needs { std.sys.Fs } fails { bsqlite.Error } {
     let queue = db.query("SELECT sid FROM ready ORDER BY rowid")?
     for i in 0..queue.len() {
         let id = cell(queue, i, 0)?
         let s = load(mut db, id)?
         if s.view.phase != "queued" || s.view.archived { fail .Corrupt }
+        if (s.next == "model" || s.next == "compact") && s.retry_after > now { continue }
         let write = agentcore.writing(s)
         if write && blocked(mut db, s.view)? {
             if s.view.detail.is_empty() {
@@ -107,7 +108,22 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
             s.view.updated = now
             persist(mut db, watermark, s, "steered", inputs)?
         }
-        let messages = if s.next == "model" { context(mut db, mut s)? } else { Vec.new<agent.Message>() }
+        let messages = Vec.new<agent.Message>()
+        if s.next == "model" {
+            if auto_compact && !s.view.readonly && !s.view.review && !s.auto_compacted {
+                if build_compact_plan(mut db, s, true)? is .Some(plan) {
+                    agentcore.start_auto_compact(mut s, plan.keep_from, plan.files_block)
+                    messages = move plan.messages
+                }
+            }
+            if s.next == "model" { messages = context(mut db, mut s)? }
+        } else if s.next == "compact" {
+            if build_compact_plan(mut db, s, false)? is .Some(plan) {
+                s.compact_keep_seq = plan.keep_from
+                s.compact_files = plan.files_block
+                messages = move plan.messages
+            }
+        }
         let before = s.view.seq
         let reserved = s.view.reserved
         let out = Vec.new<agent.Message>()
@@ -129,10 +145,10 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
         if write { merge_lineage(mut s.view.ancestors, s.view.folder, s.view.root) }
         let claim = agentcore.claim(mut s, move messages, now, mut out)
         persist(mut db, before, s, "claim", out)?
-        if claim.is_none() && s.view.readonly {
+        if claim.is_none() && (s.view.readonly || s.view.phase == "queued") {
             // A locally rejected child (e.g. its context no longer fits)
-            // may make its parent runnable without any external wakeup.
-            deliver(mut db, s, out)?
+            // may make its parent runnable, and a skipped compact falls back to model.
+            if s.view.readonly { deliver(mut db, s, out)? }
             rescan = true
         }
         if claim is .Some(w) {
@@ -149,17 +165,32 @@ priv fn next_job(mut db: bsqlite.Database, now: u64, mut rescan: bool) -> Option
     .None
 }
 
-pub fn claim(mut store: Store, now: u64)
+pub fn claim(mut store: Store, now: u64, auto_compact: bool = false)
     -> Option<agent.Work> needs { std.sys.Fs } fails { bsqlite.Error } {
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> Option<agent.Work> {
         let rescan = true
         while rescan {
             rescan = false
-            let found = next_job(mut db, now, mut rescan)?
+            let found = next_job(mut db, now, mut rescan, auto_compact)?
             if found.is_some() { return move found }
         }
         .None
     })?
+}
+
+pub fn next_retry_due(mut store: Store) -> Option<u64> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = store.db.query("SELECT sid FROM ready ORDER BY rowid")?
+    let soonest = Option.None<u64>
+    for i in 0..rows.len() {
+        let s = load(mut store.db, cell(rows, i, 0)?)?
+        if (s.next == "model" || s.next == "compact") && s.retry_after > 0 {
+            soonest = match soonest {
+                .None => .Some(s.retry_after)
+                .Some(prev) => .Some(std.num.min(prev, s.retry_after))
+            }
+        }
+    }
+    soonest
 }
 
 pub fn active(mut store: Store, work: agent.Work)
@@ -167,12 +198,12 @@ pub fn active(mut store: Store, work: agent.Work)
     agentcore.owns(load(mut store.db, work.session)?, work)
 }
 
-pub fn partial(mut store: Store, work: agent.Work, value: str, now: u64)
+pub fn partial(mut store: Store, work: agent.Work, value: str, now: u64, reasoning: str = "")
     -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
     store.db.transaction_immediate(|mut db: bsqlite.Database| -> bool {
         let s = load(mut db, work.session)?
         let before = s.view.seq
-        if !agentcore.partial(mut s, work, value, now) { return false }
+        if !agentcore.partial(mut s, work, value, now, reasoning) { return false }
         if before != s.view.seq { persist(mut db, before, s, "partial", [])? }
         true
     })?
@@ -231,20 +262,22 @@ priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u6
     let s = load(mut db, w.session)?
     let before = s.view.seq
     let ongoing = cell(rows, 0, 0)? == "running"
-    let bill = w.kind == "model" && integer(rows, 0, 2)? == 0 && r.usage_known
+    let is_model = w.kind == "model" || w.kind == "compact"
+    let bill = is_model && integer(rows, 0, 2)? == 0 && r.usage_known
     let started = integer(rows, 0, 3)?
     if !ongoing && !bill { return false }
     let link = if ongoing { event_link(s) } else { EventLink { attempt: w.attempt } }
-    if w.kind == "model" {
+    if is_model {
         agentcore.account(mut s, w.run, integer(rows, 0, 1)?, r)
         if bill {
             let _ = db.exec_params("UPDATE attempts SET billed=1,input=?,output=? WHERE sid=? AND attempt=?",
                 [num(r.input),num(r.output),text(w.session),num(w.attempt)])?
             let prov = if w.provider.is_empty() { "deepseek" } else { w.provider.clone() }
             let role = if s.view.readonly { "subagent" } else { "main" }
+            let ctx_tokens = if w.kind == "compact" { r.output } else { r.input + r.output }
             record_usage_tx(mut db, w.session, w.attempt, w.run, s.view.turn, prov, w.model, role,
-                r.input + r.output, r.input, r.output, r.cached, r.cache_write,
-                now.saturating_sub(started), 0, false, now)?
+                ctx_tokens, r.input, r.output, r.cached, r.cache_write,
+                now.saturating_sub(started), 0, w.kind == "compact", now)?
         }
     }
     let out = Vec.new<agent.Message>()
@@ -290,7 +323,7 @@ priv fn settle(mut db: bsqlite.Database, w: agent.Work, r: agent.Result, now: u6
 priv fn reconcile(mut db: bsqlite.Database, mut s: agentcore.State) needs { std.sys.Fs } fails { bsqlite.Error } {
     if s.view.usage_known || !s.unbilled_children.is_empty() { return }
     let missing = db.query_params("""
-        SELECT 1 FROM attempts WHERE sid=? AND kind='model' AND phase!='running' AND billed=0 LIMIT 1
+        SELECT 1 FROM attempts WHERE sid=? AND kind IN ('model','compact') AND phase!='running' AND billed=0 LIMIT 1
         """, [text(s.view.id)])?
     s.view.usage_known = missing.is_empty()
 }

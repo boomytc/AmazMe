@@ -1,7 +1,20 @@
 namespace agentcore
 
 pub const CONTEXT_BYTES: u64 = 196_608
+pub const PRE_COMPACT_BYTES: u64 = 147_456
 pub const PREVIEW_BYTES: u64 = 131_072
+pub const MAX_MODEL_RETRIES: u64 = 2
+pub const MAX_LENGTH_RECOVERIES: u64 = 2
+
+pub fn start_auto_compact(mut s: State, keep_seq: u64, files_block: str) {
+    s.next = "compact"
+    s.compact_resume = true
+    s.auto_compacted = true
+    s.compact_keep_seq = keep_seq
+    s.compact_files = files_block.clone()
+    s.compact_guidance = ""
+    s.view.detail = "上下文接近上限，正在自动压缩较早历史…"
+}
 
 /// One dispatch per session. The global per-session watermark also serves as
 /// the attempt ID, so a replayed worker cannot accidentally advance a retry.
@@ -23,23 +36,46 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
         readonly: s.view.readonly, review: s.view.review
     }
     w.checkout = s.author.clone()
-    if s.next == "model" {
+    if s.next == "model" || s.next == "compact" {
+        let compacting = s.next == "compact"
+        s.retry_after = 0
         if messages.is_empty() {
+            if compacting {
+                if s.compact_resume {
+                    s.compact_resume = false
+                    s.compact_keep_seq = 0
+                    s.compact_files = ""
+                    s.auto_compacted = true
+                    queue(mut s, "model")
+                } else {
+                    end(mut s, mut out, "done", "当前没有可压缩的历史记录。")
+                }
+                return .None
+            }
             end(mut s, mut out, "limited", "上下文超过安全范围。请先提供摘要，再继续。")
             return .None
         }
         let room = remaining(s.view)
-        if room == 0 || s.view.turn >= s.view.rounds {
+        if room == 0 || (!compacting && s.view.turn >= s.view.rounds) {
+            if compacting && s.compact_resume {
+                s.compact_resume = false
+                s.compact_keep_seq = 0
+                s.compact_files = ""
+                s.auto_compacted = true
+                queue(mut s, "model")
+                return .None
+            }
             end(mut s, mut out, "limited", "已达到本次任务的轮次或用量上限。")
             return .None
         }
-        w.max_output = std.num.min(room, 8192)
+        w.max_output = std.num.min(room, if compacting { 2048u64 } else { 8192u64 })
         // Providers count tokens differently. Reserve against the serialized
         // request plus the output cap and reconcile with authoritative usage.
         let estimate = std.json.encode(messages).len() + w.goal.len() + w.max_output + 1024
         s.view.reserved += std.num.min(room, estimate)
-        s.view.turn += 1
+        if !compacting { s.view.turn += 1 }
         s.view.phase = "generating"
+        if compacting { s.view.detail = "正在自动压缩上下文摘要…" }
         w.messages = move messages
     } else if s.next == "verify" {
         w.kind = "tool"
@@ -76,12 +112,19 @@ pub fn claim(mut s: State, move messages: Vec<agent.Message>, now: u64, mut out:
     .Some(move w)
 }
 
-pub fn partial(mut s: State, w: agent.Work, text: str, now: u64) -> bool {
-    if !owns(s, w) || w.kind != "model" || text.len() > PREVIEW_BYTES { return false }
+pub fn partial(mut s: State, w: agent.Work, text: str, now: u64, reasoning: str = "") -> bool {
+    if !owns(s, w) || (w.kind != "model" && w.kind != "compact") ||
+        text.len() > PREVIEW_BYTES || reasoning.len() > PREVIEW_BYTES { return false }
+    let changed = false
     if text.starts_with(s.view.preview) && text.len() > s.view.preview.len() {
         s.view.preview = text.clone()
-        tick(mut s, now)
+        changed = true
     }
+    if reasoning.starts_with(s.view.reasoning_preview) && reasoning.len() > s.view.reasoning_preview.len() {
+        s.view.reasoning_preview = reasoning.clone()
+        changed = true
+    }
+    if changed { tick(mut s, now) }
     true
 }
 
@@ -114,8 +157,72 @@ priv fn valid_calls(s: State, calls: Vec<agent.Call>) -> bool {
     true
 }
 
-priv fn model_answer(mut s: State, r: agent.Result, mut out: Vec<agent.Message>) {
+priv fn is_transient_error(code: str) -> bool {
+    match code {
+        "rate_limit" | "overloaded" | "insufficient_system_resource" | "timeout" | "transport" | "truncated" => true
+        _ => false
+    }
+}
+
+priv fn retry_backoff_ms(attempt_num: u64) -> u64 {
+    if attempt_num <= 1 { 1000u64 } else { 2500u64 }
+}
+
+priv fn try_transient_retry(mut s: State, r: agent.Result, now: u64, kind: str) -> bool {
+    if !is_transient_error(r.error_code) || s.model_retries >= MAX_MODEL_RETRIES { return false }
+    if remaining(s.view) == 0 { return false }
+    if kind == "model" && r.output == 0 && s.view.turn > 0 { s.view.turn -= 1 }
+    if kind == "model" && s.view.turn >= s.view.rounds { return false }
+    s.model_retries += 1
+    s.retry_after = now.saturating_add(retry_backoff_ms(s.model_retries))
+    s.view.preview = ""
+    s.view.reasoning_preview = ""
+    queue(mut s, kind)
+    s.view.detail = "模型请求遇到临时错误 (${r.error_code})，正在自动重试 (${s.model_retries}/$MAX_MODEL_RETRIES)…"
+    true
+}
+
+priv fn model_answer(mut s: State, r: agent.Result, now: u64, mut out: Vec<agent.Message>) {
     if r.failed {
+        if try_transient_retry(mut s, r, now, "model") { return }
+        if r.error_code == "length" && s.length_recoveries < MAX_LENGTH_RECOVERIES &&
+            remaining(s.view) > 0 && s.view.turn < s.view.rounds {
+            s.length_recoveries += 1
+            s.model_retries = 0
+            s.retry_after = 0
+            let partial_text = if !r.text.is_empty() { r.text.clone() } else { s.view.preview.clone() }
+            let partial_reasoning = if !r.reasoning.is_empty() { r.reasoning.clone() } else { s.view.reasoning_preview.clone() }
+            s.view.preview = ""
+            s.view.reasoning_preview = ""
+            if !r.calls.is_empty() && valid_calls(s, r.calls) &&
+                partial_text.len() <= PREVIEW_BYTES && partial_reasoning.len() <= PREVIEW_BYTES {
+                emit(mut s, mut out, agent.Message {
+                    role: "assistant", text: partial_text, reasoning: partial_reasoning, calls: r.calls.clone()
+                })
+                for c in r.calls { s.seen.push(c.id.clone()) }
+                s.calls = r.calls.clone()
+                s.cursor = 0
+                while s.cursor < s.calls.len() {
+                    report_tool(mut s, mut out, "Tool call truncated due to output length limit. Split large arguments or edits into smaller steps and retry.")
+                }
+            } else {
+                if !partial_text.trim().is_empty() && partial_text.len() <= PREVIEW_BYTES &&
+                    partial_reasoning.len() <= PREVIEW_BYTES {
+                    emit(mut s, mut out, agent.Message {
+                        role: "assistant", text: partial_text, reasoning: partial_reasoning
+                    })
+                }
+                emit(mut s, mut out, agent.Message {
+                    role: "guidance"
+                    text: "Your previous response or tool call was truncated because it reached the output length limit. Continue concisely from where you stopped, or break large tool arguments into smaller steps."
+                })
+            }
+            advance(mut s, mut out, false)
+            if s.view.phase == "queued" {
+                s.view.detail = "输出达到长度上限，正在自动恢复续写 (${s.length_recoveries}/$MAX_LENGTH_RECOVERIES)…"
+            }
+            return
+        }
         let err = if r.detail.is_empty() { "模型请求失败。" } else { r.detail.clone() }
         end(mut s, mut out, "failed", err)
         return
@@ -126,6 +233,10 @@ priv fn model_answer(mut s: State, r: agent.Result, mut out: Vec<agent.Message>)
         return
     }
     s.view.preview = ""
+    s.view.reasoning_preview = ""
+    s.model_retries = 0
+    s.retry_after = 0
+    s.length_recoveries = 0
     let missing_proof = !s.view.readonly && !s.view.goal.is_empty() && r.calls.is_empty()
     emit(mut s, mut out, agent.Message {
         role: if missing_proof { "proposal" } else { "assistant" }
@@ -142,13 +253,76 @@ priv fn model_answer(mut s: State, r: agent.Result, mut out: Vec<agent.Message>)
     advance(mut s, mut out, r.calls.is_empty() && !missing_proof)
 }
 
+priv fn compact_answer(mut s: State, r: agent.Result, now: u64, mut out: Vec<agent.Message>) {
+    if r.failed {
+        if try_transient_retry(mut s, r, now, "compact") { return }
+        s.view.preview = ""
+        s.view.reasoning_preview = ""
+        if s.compact_resume {
+            s.compact_resume = false
+            s.compact_keep_seq = 0
+            s.compact_files = ""
+            s.compact_guidance = ""
+            s.model_retries = 0
+            s.retry_after = 0
+            queue(mut s, "model")
+            s.view.detail = "自动压缩未完成，继续使用裁剪上下文。"
+            return
+        }
+        let err = if r.detail.is_empty() { "自动压缩摘要生成失败。" } else { r.detail.clone() }
+        end(mut s, mut out, "failed", err)
+        return
+    }
+    let body = r.text.trim()
+    if body.is_empty() || body.len() > PREVIEW_BYTES {
+        s.view.preview = ""
+        s.view.reasoning_preview = ""
+        if s.compact_resume {
+            s.compact_resume = false
+            s.compact_keep_seq = 0
+            s.compact_files = ""
+            s.compact_guidance = ""
+            queue(mut s, "model")
+            return
+        }
+        end(mut s, mut out, "failed", "自动压缩返回内容为空或超限。")
+        return
+    }
+    let final_summary = body.clone()
+    if !s.compact_files.is_empty() && !final_summary.contains("<read-files>") && !final_summary.contains("<modified-files>") {
+        final_summary.push("\n\n${s.compact_files}")
+    }
+    s.view.preview = ""
+    s.view.reasoning_preview = ""
+    s.model_retries = 0
+    s.retry_after = 0
+    let keep = s.compact_keep_seq
+    emit(mut s, mut out, agent.Message { role: "summary", text: final_summary.clone(), keep_from: keep })
+    s.view.context_note = "已自动压缩较早上下文并保留近期对话与文件记录。"
+    s.view.context_bytes = 0
+    if s.compact_resume {
+        s.compact_resume = false
+        s.compact_keep_seq = 0
+        s.compact_files = ""
+        s.compact_guidance = ""
+        queue(mut s, "model")
+        s.view.detail = "上下文压缩完成，继续执行。"
+    } else {
+        s.task_start = s.view.seq
+        s.objective = final_summary
+        end(mut s, mut out, "done", "已完成上下文自动压缩。")
+    }
+}
+
 pub fn complete(mut s: State, w: agent.Work, r: agent.Result, now: u64, mut out: Vec<agent.Message>) -> bool {
     if !owns(s, w) { return false }
     tick(mut s, now)
     s.interruptions = 0
     let preview_seal = agent.approval_seal(w, r)
     if s.next == "model" {
-        model_answer(mut s, r, mut out)
+        model_answer(mut s, r, now, mut out)
+    } else if s.next == "compact" {
+        compact_answer(mut s, r, now, mut out)
     } else if s.next == "verify" {
         verify_result(mut s, r, mut out)
     } else if s.next == "prepare" && !s.steer.is_empty() {
@@ -230,7 +404,7 @@ pub fn interrupt(mut s: State, now: u64, mut out: Vec<agent.Message>) {
     tick(mut s, now)
     if writing(s) {
         uncertain(mut s)
-    } else if s.next == "model" {
+    } else if s.next == "model" || s.next == "compact" {
         s.view.usage_known = false
         end(mut s, mut out, "interrupted", "模型连接中断，用量待确认。请手动重试。")
     } else if s.interruptions >= 2 {

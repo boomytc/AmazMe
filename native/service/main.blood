@@ -32,6 +32,16 @@ priv fn run_loop(listener: std.os.Fd, ep: wire.Endpoint, mut db: journal.Store, 
             }
             due_ms = agentdb.next_schedule_due(mut a.db)?
         }
+        if agentdb.next_retry_due(mut a.db)? is .Some(retry_ms) {
+            if wall() >= retry_ms {
+                a.wake = true
+            } else {
+                due_ms = match due_ms {
+                    .None => .Some(retry_ms)
+                    .Some(prev) => .Some(std.num.min(prev, retry_ms))
+                }
+            }
+        }
         let idle = !control.schedule && watchers_idle(peers.view_of()) && jobs.is_empty() && !a.wake && !a.check && a.steps.is_empty() && a.bg_waits.is_empty()
         if idle && due_ms is .Some(target_ms) {
             let now_ms = wall()

@@ -107,31 +107,55 @@ priv fn assistant(mut out: std.json.Writer, msg: agent.Message) {
     out.end_object()
 }
 
-priv fn tool_result(mut out: std.json.Writer, id: str, value: str, label: str) {
-    out.begin_object()
-    out.field_str("role", "tool")
-    out.field_str("tool_call_id", id)
-    if value.len() <= TOOL_BYTES {
-        out.field_str("content", "$label$value")
-    } else {
-        let lead = value.floor_char_boundary(TOOL_BYTES * 3 / 4)
-        let tail = value.floor_char_boundary(value.len() - TOOL_BYTES / 4)
-        out.field_str("content", "$label${value[0..lead]}\n[Tool output truncated by ${tail-lead} bytes. Request a narrower range.]\n${value[tail..value.len()]}")
-    }
-    out.end_object()
+@derive(std.Json, Eq)
+pub struct NormalizedPrompt {
+    pub system: str = ""
+    pub messages: Vec<agent.Message> = []
 }
 
-priv fn transcript(mut out: std.json.Writer, history: [agent.Message], work: agent.Work) {
+/// System prompt for model-assisted compaction. Tool calls are disabled.
+pub fn compact_system_prompt(work: agent.Work) -> str {
+    let goal_line = if work.goal.is_empty() { "" } else { "\nActive goal: ${std.json.encode(work.goal)}" }
+    """
+    You are a conversation compactor for AmazMe. Produce a concise, factual handoff summary of the older conversation turns below so work can continue seamlessly.
+    Preserve:
+    1. User goal, requirements, and constraints
+    2. Completed work, verified facts, and key decisions
+    3. Open tasks, blockers, and concrete next steps
+    4. Exact file paths, symbol names, commands, and error messages mentioned
+    Do not call tools. Do not invent unverified facts. Reply in the user's language with concise structured markdown.${goal_line}
+    """
+}
+
+priv fn truncate_tool_text(value: str, label: str) -> str {
+    if value.len() <= TOOL_BYTES { return "$label$value" }
+    let body = agent.truncate_tool_output(value, TOOL_BYTES, false)
+    "$label$body"
+}
+
+priv fn sanitize_calls(calls: [agent.Call]) -> Vec<agent.Call> {
+    let out = Vec.with_capacity<agent.Call>(calls.len)
+    for c in calls {
+        out.push(agent.Call { id: c.id.clone(), name: c.name.clone(), arguments: c.arguments.clone() })
+    }
+    move out
+}
+
+priv fn normalize_transcript(history: [agent.Message], work: agent.Work) -> Vec<agent.Message> {
+    let out = Vec.new<agent.Message>()
     let i = 0u64
     while i < history.len {
         let msg = history[i]
         i += 1
         match msg.role {
-            "user" => text_message(mut out, "user", msg.text)
-            "summary" => text_message(mut out, "user", "Earlier user-provided summary:\n${msg.text}")
+            "user" => out.push(agent.Message { role: "user", text: msg.text.clone() })
+            "summary" => out.push(agent.Message { role: "user", text: "Earlier user-provided summary:\n${msg.text}" })
             "assistant" => {
                 if !valid(msg.calls.view_of()) || (msg.text.is_empty() && msg.calls.is_empty()) { continue }
-                assistant(mut out, msg)
+                out.push(agent.Message {
+                    role: "assistant", text: msg.text.clone(), reasoning: msg.reasoning.clone()
+                    calls: sanitize_calls(msg.calls.view_of())
+                })
                 if msg.calls.is_empty() { continue }
                 let start = i
                 while i < history.len && history[i].role == "tool" { i += 1 }
@@ -152,14 +176,48 @@ priv fn transcript(mut out: std.json.Writer, history: [agent.Message], work: age
                         } else if work.goal.is_empty() || work.readonly || work.review { "" }
                             else if msg.run != work.run { "[Earlier run. Not valid evidence.]\n" }
                             else { "[Current run tool_call_id=${std.json.encode(call.id)}]\n" }
-                        tool_result(mut out, call.id, history[at].text, label)
+                        out.push(agent.Message {
+                            role: "tool", call_id: call.id.clone(), text: truncate_tool_text(history[at].text, label)
+                        })
                     } else {
-                        tool_result(mut out, call.id, "No confirmed result for this call. Outcome unknown. Do not repeat a side effect.", "")
+                        out.push(agent.Message {
+                            role: "tool", call_id: call.id.clone()
+                            text: "No confirmed result for this call. Outcome unknown. Do not repeat a side effect."
+                        })
                     }
                 }
             }
             // Orphan tool output, interrupted previews and untrusted role
             // labels cannot turn into messages by themselves.
+            _ => {}
+        }
+    }
+    move out
+}
+
+/// Shared provider-agnostic prompt normalization: AmazMe system prompt,
+/// UTF-8 bounded AGENTS.md, first_user byte-budgeting, line-safe tool
+/// truncation, and strict tool_call/tool_result correlation.
+pub fn normalize(work: agent.Work, instructions: str) -> Option<NormalizedPrompt> {
+    let start = first_user(work.messages.view_of())
+    if start == work.messages.len() || work.goal.len() > RULES_BYTES { return .None }
+    let messages = normalize_transcript(work.messages.view_of()[start..work.messages.len()], work)
+    if messages.is_empty() { return .None }
+    .Some(NormalizedPrompt { system: system_prompt(work, instructions), messages: move messages })
+}
+
+priv fn write_normalized(mut out: std.json.Writer, messages: [agent.Message]) {
+    for msg in messages {
+        match msg.role {
+            "user" => text_message(mut out, "user", msg.text)
+            "assistant" => assistant(mut out, msg)
+            "tool" => {
+                out.begin_object()
+                out.field_str("role", "tool")
+                out.field_str("tool_call_id", msg.call_id)
+                out.field_str("content", msg.text)
+                out.end_object()
+            }
             _ => {}
         }
     }
@@ -186,8 +244,8 @@ pub fn build_with_runner(work: agent.Work, instructions: str, aliases: [str]) ->
 }
 
 priv fn request(work: agent.Work, instructions: str, mode: str, aliases: [str], include_runner: bool = false) -> str {
-    let start = first_user(work.messages.view_of())
-    if work.model != agent.MODEL || start == work.messages.len() || work.goal.len() > RULES_BYTES { return "" }
+    if work.model != agent.MODEL { return "" }
+    let .Some(norm) = normalize(work, instructions) else { return "" }
     let out = std.json.Writer.new()
     out.begin_object()
     out.field_str("model", work.model)
@@ -197,8 +255,8 @@ priv fn request(work: agent.Work, instructions: str, mode: str, aliases: [str], 
     out.field_object("thinking") { mut fields => fields.field_str("type", mode) }
     out.key("messages")
     out.begin_array()
-    text_message(mut out, "system", system_prompt(work, instructions))
-    transcript(mut out, work.messages.view_of()[start..work.messages.len()], work)
+    text_message(mut out, "system", norm.system)
+    write_normalized(mut out, norm.messages.view_of())
     out.end_array()
     tools(mut out, work, aliases, include_runner)
     out.end_object()
