@@ -34,7 +34,7 @@ priv enum ControlAction {
     SaveProviderBaseUrl { provider: str }
     TestProvider { provider: str }
     DiscoverModels { provider: str }
-    ToggleAddCustomProvider
+    ShowProviderForm { show: bool }
     EditCustomProviderField { field: str, value: str }
     SaveCustomProvider
     DeleteCustomProvider { provider: str }
@@ -1103,8 +1103,8 @@ priv fn control_action(mut s: State, action: ControlAction) {
             let body = "{\"base_url\":${std.json.encode(base_url)},\"protocol\":${std.json.encode(proto)}}"
             enqueue_control_rpc(mut s, agent.Request { op: "test_provider", model: provider.clone(), text: move body })
         }
-        .ToggleAddCustomProvider => {
-            s.controls.adding_custom_provider = !s.controls.adding_custom_provider
+        .ShowProviderForm { show } => {
+            s.controls.adding_custom_provider = show
         }
         .EditCustomProviderField { field, value } => {
             match field {

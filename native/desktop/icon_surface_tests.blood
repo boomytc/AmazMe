@@ -74,7 +74,7 @@ test "tooltips do not authorize or cancel credential reads or escape the file ed
     let shell = ui.FakeShell {}
     scene.prefer(.Instant)
     let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
-    hover_control(mut scene, mut s, ui.key("root").child("body").child("panel-title").child("close"))
+    hover_control(mut scene, mut s, ui.key("root").child("body").child("header").child("close"))
     let _ = scene.step_outline(s, mut shell, ui.OutlineText {})
     assert s.hint.text == "返回对话" && s.setup.ticket == ticket && s.setup.stage is .Confirm
     assert scene.rect_of(ui.key("root").child("body").child("header").child("switch")).is_none()

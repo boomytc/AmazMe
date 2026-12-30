@@ -39,8 +39,8 @@ test "compact settings keep both preset rows on the same four columns and align 
             assert aligned(a.x, b.x) && aligned(a.w, b.w)
             assert a.x + a.w <= width
         }
-        let close = box(scene, body.child("panel-title").child("close"))
-        assert close.y >= NAV_BAR_HEIGHT && close.x + close.w <= width
+        let close = box(scene, body.child("header").child("close"))
+        assert aligned(close.y + close.h / 2.0, TRAFFIC_LIGHT_CENTER_Y) && close.x + close.w <= width
         click(mut scene, mut s, money.child("limit:30000"))
         click(mut scene, mut s, turns.child("turns:6"))
         assert s.book.budget == 30000 && s.book.rounds == 6
@@ -72,5 +72,46 @@ test "session toolbar keeps its actions aligned and preserves unsent drafts" {
         click(mut scene, mut s, row.child("timeline"))
         assert s.conversation.panel == "timeline" && s.note.doc.text() == "保留的草稿"
         assert s.conversation.plan.is_none() && s.book.outgoing.is_none() && s.note.clip.is_none()
+    }
+}
+
+test "provider disclosure and enable switch have independent hits, with a single add and cancel route" {
+    for width in [600.0f32, 824.0f32, 1280.0f32] {
+        let s = chat_demo()
+        s.conversation.viewport = width
+        let scene = ui.Scene.open<Msg>(4096, width, 610.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        act(mut s, chat(.Panel { name: "settings" }))
+        let body = ui.key("root").child("body")
+        let header = body.child("header")
+        let settings = body.child("settings")
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(body.child("panel-title")).is_none()
+        assert scene.rect_of(settings.child("model").child("go-providers")).is_some() == (width < BREAKPOINT)
+        act(mut s, control(.SelectSettingsTab { tab: "providers" }))
+        s.controls.expanded_provider = ""
+        scene.invalidate()
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let row = settings.child("prov:deepseek").child("head")
+        let disclosure = row.child("disclosure")
+        assert sidebar_button(scene, disclosure, "展开 DeepSeek")
+        assert scene.rect_of(row.child("expand")).is_none()
+        click(mut scene, mut s, disclosure.child("chevron"))
+        assert s.controls.expanded_provider == "deepseek"
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let enabled = provider_is_enabled(s.model_picker.prefs, "deepseek")
+        click(mut scene, mut s, row.child("enable"))
+        assert provider_is_enabled(s.model_picker.prefs, "deepseek") != enabled && s.controls.expanded_provider == "deepseek"
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        click(mut scene, mut s, header.child("add-custom-prov"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        let form = settings.child("add-custom-provider-card")
+        assert scene.rect_of(form).is_some() && scene.rect_of(header.child("add-custom-prov")).is_none()
+        assert box(scene, form.child("r2").child("cp-url")).w > 300.0
+        click(mut scene, mut s, form.child("head").child("cancel"))
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(form).is_none() && scene.rect_of(header.child("add-custom-prov")).is_some()
     }
 }

@@ -561,6 +561,9 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
             editing(mut s, key, mods)
         }
     }
+    if msg is .Control { action: .ShowProviderForm { show: true } } {
+        cmds.focus(ui.key("root").child("body").child("settings").child("add-custom-provider-card").child("r1").child("cp-id"))
+    }
     if s.model_picker.open && msg is .Control { action: .StepModelCursor { .. } } {
         let items = picker_filtered_models(s)
         if s.model_picker.cursor < items.len() {

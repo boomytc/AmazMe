@@ -410,6 +410,15 @@ priv fn settings_rail_matches(query: str, tab: str) -> bool {
     std.text.lower(settings_section_title(tab)).contains(q) || settings_section_keywords(tab).contains(q)
 }
 
+priv fn settings_search_style(mut v: ui.View<Msg>, t: bloodlineui.Theme, query: str) -> ui.StyleId {
+    v.style(ui.Style {
+        radius: 9.0, bg: .Some(bloodlineui.color(t.panel).mix_srgb(bloodlineui.color(t.raised), if t.dark { 0.8 } else { 0.55 }))
+        border_w: 0.75, border: .Some(glass_hairline(t)), hover_border: .Some(glass_accent_border(t))
+        font: ui.Font { size_pt: 13.0 }, color: .Some(bloodlineui.color(if query.is_empty() { t.muted } else { t.text }))
+        caret_ink: .Some(bloodlineui.color(t.accent)), pad: ui.Insets.xy(11.0, 6.0)
+    })
+}
+
 priv fn settings_rail_item(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, tab: str, sym: icons.Symbol, active_tab: str) {
     let selected = active_tab == tab
     let title = settings_section_title(tab)
@@ -462,8 +471,8 @@ priv fn settings_rail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compa
         v.row("settings-search", ui.Box {
             align: .Center, pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 10.0, bottom: 6.0 }
         }) { mut v =>
-            v.field("query", "搜索设置…", q,
-                ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+            v.field("query", "搜索设置", q,
+                ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: settings_search_style(mut v, t, q) }) { move value =>
                 control(.SearchSettings { query: move value })
             }
         }
@@ -512,14 +521,23 @@ priv fn settings_rail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compa
     }
 }
 
+priv fn settings_link_needed(s: State, width: f32, tab: str) -> bool {
+    width < BREAKPOINT || !settings_rail_matches(s.controls.settings_query, tab)
+}
+
 priv fn settings_nav_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let tab = normalize_settings_tab(s.controls.settings_tab)
-    line(mut v, "breadcrumb", "设置  /  ${settings_section_title(tab)}", t.muted, 13.0, false)
-    if tab == "providers" {
-        icon_button(mut v, "add-custom-prov", .Plus, "添加自定义供应商", t,
-            bloodlineui.Action { kind: .Primary, height: NAV_CONTROL },
-            control(.ToggleAddCustomProvider))
+    let app_icon = tab == "appearance" && s.icon_editor.editing
+    line(mut v, "label", if app_icon { "图标外观" } else { settings_section_title(tab) }, t.text, 15.0, true)
+    v.describe_heading()
+    hint_for(mut v, settings_section_subtitle(tab), t, "label")
+    if tab == "providers" && !s.controls.adding_custom_provider {
+        icon_pill(mut v, "add-custom-prov", .Plus, "添加供应商", bloodlineui.Theme { text: t.accent, ..t },
+            bloodlineui.Action { kind: .Ghost, height: 28.0 },
+            control(.ShowProviderForm { show: true }), "添加自定义供应商")
     }
+    icon_button(mut v, "close", .Close, "返回对话", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL },
+        chat(.Panel { name: "" }))
 }
 
 priv fn settings_group_label(mut v: ui.View<Msg>, key: str, label: str, t: bloodlineui.Theme) {
@@ -537,15 +555,6 @@ priv fn settings_row_divider(mut v: ui.View<Msg>, key: str, t: bloodlineui.Theme
 /// Full-window macOS InsetGrouped 2-Pane Settings Detail Canvas.
 priv fn settings(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let tab = normalize_settings_tab(s.controls.settings_tab)
-    // Calm Page Header (22pt H1 + Close button keeping `panel-title.label` & `panel-title.close` contracts)
-    v.row("panel-title", ui.Box { gap: 10.0, align: .Center, pad: ui.Insets { top: 6.0 } }) { mut v =>
-        let app_icon = tab == "appearance" && s.icon_editor.editing
-        line(mut v, "label", if app_icon { "图标外观" } else { settings_section_title(tab) }, t.text, 22.0, true)
-        v.describe_heading()
-        hint_for(mut v, settings_section_subtitle(tab), t, "label")
-        icon_button(mut v, "close", .Close, "返回对话", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL },
-            chat(.Panel { name: "" }))
-    }
     if !s.controls.status_line.is_empty() {
         v.row("settings-toast", ui.Box {
             gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 7.0)
@@ -594,8 +603,10 @@ priv fn settings_general_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Them
                 font: theme_font(s, 12.0, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
         }
-        icon_button(mut v, "go-providers", .Sliders, "管理供应商与模型", t,
-            bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.SelectSettingsTab { tab: "providers" }))
+        if settings_link_needed(s, v.width(), "providers") {
+            icon_button(mut v, "go-providers", .Sliders, "管理供应商与模型", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.SelectSettingsTab { tab: "providers" }))
+        }
         icon_button(mut v, "refresh", .Refresh, "重新检测服务状态", t,
             bloodlineui.Action { kind: .Ghost, height: 28.0 }, Msg.Refresh)
     }
@@ -754,9 +765,11 @@ priv fn settings_appearance_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.T
             style: v.style(glass_inner_card_style(s, t, false))
         }) { mut v =>
             body_text(mut v, "hint", "「主题工作室」模块已在扩展与技能中停用。", t)
-            bloodlineui.action(mut v, "manage-ext", "前往启用…", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0 },
-                control(.SelectSettingsTab { tab: "extensions" }))
+            if settings_link_needed(s, v.width(), "extensions") {
+                bloodlineui.action(mut v, "manage-ext", "前往启用…", t,
+                    bloodlineui.Action { kind: .Ghost, height: 28.0 },
+                    control(.SelectSettingsTab { tab: "extensions" }))
+            }
         }
     }
 }
@@ -952,51 +965,42 @@ priv fn provider_accordion_card(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
         gap: 0.0, pad: ui.Insets.all(0.0)
         style: v.style(glass_inner_card_style(s, t, false))
     }) { mut v =>
-        // Collapsed 56pt Header Row — clicking title, meta, or status badge toggles expansion cleanly with zero dead zones.
         v.row("head", ui.Box {
-            h: .Fixed { pt: 56.0 }, gap: 10.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0)
-            style: v.style(ui.Style {
-                radius: inner_card_radius(s), squircle: true, corners: .Squircle
-                bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t))
-            })
+            h: .Fixed { pt: 58.0 }, gap: 10.0, align: .Center, pad: ui.Insets { right: 16.0 }
         }) { mut v =>
-            v.col("title-col", ui.Box { w: .Fill, h: .Fill, gap: 2.0, justify: .Center }) { mut v =>
-                v.row("name-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    v.text_box("name", p.name, .Hug, .Hug, v.style(ui.Style {
+            v.row("disclosure", ui.Box {
+                w: .Fill, h: .Fill, gap: 10.0, align: .Center, pad: ui.Insets { left: 14.0, right: 6.0 }
+                style: v.style(ui.Style {
+                    radius: inner_card_radius(s), squircle: true, corners: .Squircle
+                    bg: .Some(ui.Color.clear()), hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
+                    focus_for: v.scope_id().child("disclosure")
+                })
+            }) { mut v =>
+                icons.icon(mut v, "chevron", if expanded { .ChevronDown } else { .ChevronRight }, 14.0, t.muted)
+                v.col("title-col", ui.Box { w: .Fill, gap: 4.0, justify: .Center }) { mut v =>
+                    v.text_box("name", p.name, .Fill, .Hug, v.style(ui.Style {
                         font: theme_font(s, 14.0, true), color: .Some(bloodlineui.color(if enabled { t.text } else { t.muted })), text_trim: .Cap
                     }))
-                    if !host_badge.is_empty() {
-                        v.text_box("host", host_badge, .Hug, .Hug, v.style(ui.Style {
-                            font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }
-                            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                        }))
-                    }
+                    let proto = provider_protocol_label(p.protocol)
+                    let meta = provider_group_label(p.group)
+                    if !proto.is_empty() && proto != p.name { meta.push(" · $proto") }
+                    if !host_badge.is_empty() { meta.push(" · $host_badge") }
+                    line(mut v, "meta", meta, t.muted, 12.0, false)
                 }
-                v.row("meta-row", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                    v.text_box("grp", provider_group_label(p.group), .Hug, .Hug, v.style(ui.Style {
-                        font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                    }))
-                    v.text_box("proto", provider_protocol_label(p.protocol), .Hug, .Hug, v.style(ui.Style {
-                        font: theme_font(s, 11.5, false), color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
+                v.row("status-badge", ui.Box { w: .Hug, h: .Fill, gap: 5.0, align: .Center }) { mut v =>
+                    dot(mut v, status_ink)
+                    v.text_box("status", status_lbl, .Hug, .Hug, v.style(ui.Style {
+                        font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
+                        color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
                     }))
                 }
+                v.decorative()
             }
             v.on_click(control(.ExpandProvider { provider: pid.clone() }))
             v.describe_label(if expanded { "收起 ${p.name}" } else { "展开 ${p.name}" })
-            v.row("status-badge", ui.Box { w: .Hug, h: .Fill, gap: 5.0, align: .Center }) { mut v =>
-                dot(mut v, status_ink)
-                v.text_box("status", status_lbl, .Hug, .Hug, v.style(ui.Style {
-                    font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
-                    color: .Some(bloodlineui.color(status_ink)), text_trim: .Cap
-                }))
-            }
-            v.on_click(control(.ExpandProvider { provider: pid.clone() }))
-            toggle_switch(mut v, "enable", enabled, p.name, t,
-                control(.ToggleProviderEnabled { provider: pid.clone() }))
-            icon_button(mut v, "expand", if expanded { .ChevronUp } else { .ChevronDown },
-                if expanded { "收起 ${p.name}" } else { "展开 ${p.name}" }, t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0 },
-                control(.ExpandProvider { provider: pid.clone() }))
+            v.describe(if expanded { ui.EXPANDED } else { 0u8 }, status_lbl)
+            v.on_key(if expanded { .Left } else { .Right }, ui.Mods {}, control(.ExpandProvider { provider: pid.clone() }))
+            toggle_switch(mut v, "enable", enabled, p.name, t, control(.ToggleProviderEnabled { provider: pid.clone() }))
         }
         // Expanded Detail Drawer (shares parent card's Liquid Glass surface so no square tinted corners bleed past the squircle border).
         if expanded {
@@ -1203,7 +1207,7 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             v.row("head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 line(mut v, "title", "添加自定义供应商", t.text, 13.5, true)
                 icon_button(mut v, "cancel", .Close, "取消", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleAddCustomProvider))
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ShowProviderForm { show: false }))
             }
             v.row("r1", ui.Box { gap: 8.0 }) { mut v =>
                 v.field("cp-id", "标识 ID（小写，如 custom-gw）", s.controls.custom_prov_id,
@@ -1220,11 +1224,14 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
                     ui.FieldSpec { h: .Fixed { pt: 30.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
                     control(.EditCustomProviderField { field: "url", value: move value })
                 }
+            }
+            v.row("protocol", ui.Box { gap: 6.0, align: .Center }) { mut v =>
                 for proto in ["openai_compat", "anthropic", "gemini"] {
                     bloodlineui.action(mut v, "proto:$proto", provider_protocol_label(proto), t,
                         bloodlineui.Action { kind: .Ghost, height: 28.0, selected: s.controls.custom_prov_proto == proto },
                         control(.EditCustomProviderField { field: "protocol", value: proto.clone() }))
                 }
+                v.spacer("space", .Fill, .Hug)
                 bloodlineui.action(mut v, "save-cp", "保存供应商", t,
                     bloodlineui.Action { kind: .Primary, height: 28.0 }, control(.SaveCustomProvider))
             }
@@ -1246,8 +1253,8 @@ priv fn settings_providers_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Th
             control(.ToggleProviderOnlyConfigured))
     }
     v.row("prov-search", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-        v.field("query", "搜索供应商、域名或模型 ID（如 deepseek、glm、ollama）…", s.controls.provider_query,
-            ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
+        v.field("query", "搜索供应商、域名或模型 ID", s.controls.provider_query,
+            ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: settings_search_style(mut v, t, s.controls.provider_query) }) { move value =>
             control(.SearchProviders { query: move value })
         }
         icon_button(mut v, "check-all", .Key, "核验钥匙串密钥状态", t,
@@ -1492,9 +1499,11 @@ priv fn settings_remote_page(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
             style: v.style(glass_inner_card_style(s, t, false))
         }) { mut v =>
             body_text(mut v, "hint", "「Web 漫游网关」模块已在扩展与技能中停用。", t)
-            bloodlineui.action(mut v, "manage-ext", "前往启用…", t,
-                bloodlineui.Action { kind: .Ghost, height: 28.0 },
-                control(.SelectSettingsTab { tab: "extensions" }))
+            if settings_link_needed(s, v.width(), "extensions") {
+                bloodlineui.action(mut v, "manage-ext", "前往启用…", t,
+                    bloodlineui.Action { kind: .Ghost, height: 28.0 },
+                    control(.SelectSettingsTab { tab: "extensions" }))
+            }
         }
     }
 

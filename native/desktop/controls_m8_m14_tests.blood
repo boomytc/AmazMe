@@ -857,12 +857,12 @@ test "liquid glass optical calibration, whole-row provider accordion, active rig
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let settings_key = ui.key("root").child("body").child("settings")
-    click(mut scene, mut s, settings_key.child("prov:openai").child("head").child("title-col"))
+    click(mut scene, mut s, settings_key.child("prov:openai").child("head").child("disclosure").child("title-col"))
     assert s.controls.expanded_provider == "openai"
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert scene.rect_of(settings_key.child("prov:openai").child("drawer")).is_some()
-    click(mut scene, mut s, settings_key.child("prov:openai").child("head").child("title-col"))
+    click(mut scene, mut s, settings_key.child("prov:openai").child("head").child("disclosure").child("title-col"))
     assert s.controls.expanded_provider.is_empty()
 }
 
@@ -934,7 +934,7 @@ test "narrow layout lint gate, hugging keycaps, non-overlay frost budget, scrim 
         defer scene.close()
         scene.prefer(.Instant)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let badge = ui.key("root").child("body").child("settings").child("prov:deepseek").child("head").child("status-badge")
+        let badge = ui.key("root").child("body").child("settings").child("prov:deepseek").child("head").child("disclosure").child("status-badge")
         click(mut scene, mut s, badge)
         assert s.controls.expanded_provider.is_empty()
     }

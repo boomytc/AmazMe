@@ -63,8 +63,10 @@ priv fn usage_inline_summary(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme
             line(mut v, "sum", "${period_label(s.usage.period)}用量 · $sum tokens", t.text, 13.5, true)
             line(mut v, "io", "输入 ${token_number(u.input)} · 输出 ${token_number(u.output)} · 已核算 ${u.settled} 次", t.muted, 12.0, false)
         }
-        icon_button(mut v, "open-usage", .ChevronRight, "打开用量与归档", t,
-            bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.SelectSettingsTab { tab: "usage" }))
+        if settings_link_needed(s, v.width(), "usage") {
+            icon_button(mut v, "open-usage", .ChevronRight, "打开用量与归档", t,
+                bloodlineui.Action { kind: .Ghost, height: 28.0 }, control(.SelectSettingsTab { tab: "usage" }))
+        }
     }
     if u.unconfirmed > 0 || u.pending > 0 {
         let pending = if u.pending > 0 { "   ·   进行中 ${u.pending} 次" } else { "" }

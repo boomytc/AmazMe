@@ -32,7 +32,7 @@ test "multi-display scaling, high-contrast WCAG accessibility, VoiceOver landmar
         scene.prefer(.Instant)
         let sh = ui.FakeShell {}
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
-        let heading = ui.key("root").child("body").child("panel-title").child("label")
+        let heading = ui.key("root").child("body").child("header").child("label")
         assert scene.rect_of(heading).is_some()
         assert scene.rect_of(ui.key("root").child("body").child("settings").child("policy-panel")).is_some()
         assert scene.rect_of(ui.key("root").child("body").child("settings").child("decl-view")).is_none()

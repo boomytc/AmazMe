@@ -39,7 +39,7 @@ test "settings remove the composer and disarm stale text, IME, paste and send ev
     act(mut s, .Tick)
     assert s.note.clip.is_none() && !s.note.focused && !composing(s.note) && s.conversation.plan.is_none()
     assert std.json.encode(s.book) == original && s.note.doc.text() == "保留任务"
-    click(mut scene, mut s, body.child("panel-title").child("close"))
+    click(mut scene, mut s, body.child("header").child("close"))
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert !in_settings(s) && can_post(s) && scene.rect_of(body.child("composer")).is_some()
 }
