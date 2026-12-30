@@ -89,11 +89,16 @@ test "manual delegation, denial and a failed child all reach the requester witho
         let d = open("/team.db")?
         defer close(move d)
         start_session(mut d, "manual")?
+        let select = agent.Request {
+            op: "set_model", id: "local", session: "manual", model: "ollama:reason:8b", expected: "high", text: "fast:on|zdr:on"
+        }
+        assert request(mut d, select, 2)?.status == "ok"
         let cmd = agent.Request { op: "delegate", id: "d", session: "manual", text: "Review it" }
         let ack = request(mut d, cmd, 2)?
         assert ack.status == "ok" && request(mut d, cmd, 3)? == ack
         let w = take(mut d, "model")?
         assert w.readonly && w.messages[0].text == "Review it"
+        assert w.provider == "ollama" && w.model == "reason:8b" && w.thinking == "high" && w.fast_mode && w.zdr
         let failed = agent.Result { failed: true, detail: "provider unavailable", usage_known: true }
         assert complete(mut d, w, failed, 5)?
         let parent = take(mut d, "model")?

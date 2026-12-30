@@ -204,11 +204,11 @@ priv fn can_post(s: State) -> bool {
     }
     if s.conversation.view is .Some(c) && (agent.active(c) || c.phase == "unknown") { return false }
     if s.book.intent == "handoff" { return !s.book.session.is_empty() && branch_warning(s, branch_name(s.book)).is_empty() }
-    if s.book.intent == "plan" { return s.conversation.configured && plan_request(s).is_some() }
+    if s.book.intent == "plan" { return model_send_ready(s) && plan_request(s).is_some() }
     if s.book.intent == "integrate" {
         return s.conversation.view is .Some(c) && c.origin.is_empty() && c.authors.contains(s.book.author) && source_file(s.note.doc.text())
     }
-    if s.book.intent == "send" || s.book.intent == "child" { return s.conversation.configured }
+    if s.book.intent == "send" || s.book.intent == "child" { return model_send_ready(s) }
     !s.book.session.is_empty()
 }
 

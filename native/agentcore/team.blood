@@ -127,9 +127,10 @@ priv fn child(mut s: State, id: str, a: Assignment, amount: u64, review: bool) -
     let turns = if a.rounds == 0 { 6u64 } else { a.rounds }
     let v = agent.Session {
         id: id.clone(), title, parent: s.view.id.clone(), review, readonly: true
-        folder: s.view.folder.clone(), root: s.view.root.clone(), model: s.view.model.clone()
+        folder: s.view.folder.clone(), root: s.view.root.clone()
         run: id.clone(), budget: amount, rounds: std.num.min(turns, s.view.rounds), updated: s.view.updated
     }
+    agent.copy_model(mut v, s.view)
     let member = State { view: move v, author: s.author.clone(), owner_run: s.view.run.clone() }
     let messages = Vec.new<agent.Message>()
     emit(mut member, mut messages, agent.Message { role: "user", text: a.task.clone() })

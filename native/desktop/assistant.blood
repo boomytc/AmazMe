@@ -251,7 +251,7 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: 
         }
         if followup { room -= bloodlineui.action_width(mut v, "插话") + bloodlineui.action_width(mut v, "排队") + gap * 2.0 }
         if !hint.is_empty() { room -= v.measure_text(hint, ui.Font { size_pt: 12.5 }).ceil() }
-        let model_ready = !picker_unconfigured(s)
+        let model_ready = !needs_model_choice(s)
         let spec = active_model_spec(s.model_picker)
         let model_lbl = if model_ready { spec.name.clone() } else { "选择模型" }
         let effort = if model_ready && spec.thinking_levels.len() > 1 { s.model_picker.selected_thinking.clone() } else { "" }

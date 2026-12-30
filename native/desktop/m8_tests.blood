@@ -369,3 +369,61 @@ test "a new conversation freezes the picker in its durable creation and waits fo
     acknowledge_chat(mut reopened, req, agent.Reply { status: "ok", view: .Some(move session) })
     assert reopened.book.outgoing is .Some(p) && p.request.op == "send" && p.request.id == "send"
 }
+
+test "draft resolution honors project defaults and manual selection without leaking into another project" {
+    let s = chat_demo()
+    s.controls.provider_configured.insert("deepseek", true)
+    s.controls.provider_configured.insert("openai", true)
+    s.controls.providers_status_loaded = true
+    s.model_picker.prefs = providers.ModelPrefs {
+        global_default: "deepseek:deepseek-flash"
+        local_memory: "openai:gpt-5.4"
+        project_defaults: [providers.KeyPair { key: "/demo", value: "deepseek:deepseek-v4-pro" }]
+    }
+    providers.remember_thinking(mut s.model_picker.prefs, "deepseek-v4-pro", "high")
+    resolve_draft_model(mut s)
+    assert s.model_picker.selected_model == "deepseek-v4-pro" && s.model_picker.selected_thinking == "high"
+    assert s.model_picker.prefs.local_memory == "openai:gpt-5.4"
+    act(mut s, control(.SelectModel { provider: "deepseek", model_id: "deepseek-flash" }))
+    act(mut s, control(.SelectThinking { level: "low" }))
+    let stale = providers.ModelPrefs { local_memory: "openai:gpt-5.4" }
+    control_rpc_received(mut s, agent.Request { op: "prefs" }, agent.Reply { status: "ok", content: std.json.encode(stale) })
+    resolve_draft_model(mut s)
+    assert s.model_picker.selected_model == "deepseek-flash" && s.model_picker.selected_thinking == "low"
+    assert s.model_picker.prefs.local_memory == "deepseek:deepseek-flash"
+    navigate(mut s, "", "/other")
+    assert !s.model_picker.draft_override && s.model_picker.selected_model == "deepseek-flash"
+    assert s.model_picker.selected_thinking == "low" && !s.controls.pending_rpc.is_empty()
+    navigate(mut s, "", "/demo")
+    assert s.model_picker.selected_model == "deepseek-v4-pro"
+    s.controls.provider_configured.insert("deepseek", false)
+    resolve_draft_model(mut s)
+    assert s.model_picker.selected_provider == "openai" && model_send_ready(s)
+    assert s.model_picker.prefs.local_memory == "deepseek:deepseek-flash"
+}
+
+test "only the final session model receipt re-enables sending and a failed change preserves the draft" {
+    let base = agent.Session { id: "sel", folder: "/demo", phase: "done", seq: 2 }
+    let s = seeded_dialogue_chat(base.clone())
+    s.controls.providers_status_loaded = true
+    s.controls.provider_configured.insert("deepseek", true)
+    act(mut s, .Typed { value: "核对当前改动" })
+    assert can_post(s)
+    act(mut s, control(.SelectThinking { level: "low" }))
+    act(mut s, control(.SelectThinking { level: "max" }))
+    let queued = s.controls.pending_rpc.clone()
+    assert queued.len() == 4 && queued[0].op == "set_model" && queued[2].op == "set_model"
+    let first = agent.Session { thinking: "low", seq: 3, ..base.clone() }
+    control_rpc_received(mut s, queued[0], agent.Reply { status: "ok", view: .Some(move first) })
+    control_rpc_received(mut s, queued[1], agent.Reply { status: "invalid" })
+    assert s.model_picker.switching_lock && !can_post(s) && s.model_picker.selected_thinking == "max"
+    act(mut s, .Start)
+    assert s.conversation.plan.is_none()
+    let failed = s.clone()
+    control_rpc_received(mut failed, queued[2], agent.Reply { status: "conflict" })
+    assert failed.model_picker.selected_thinking == "low" && !failed.model_picker.switching_lock
+    assert !failed.notice.is_empty() && draft_for(failed.book) == "核对当前改动"
+    let last = agent.Session { thinking: "max", seq: 4, ..base.clone() }
+    control_rpc_received(mut s, queued[2], agent.Reply { status: "ok", view: .Some(move last) })
+    assert can_post(s) && s.model_picker.selected_thinking == "max"
+}

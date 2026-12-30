@@ -1251,13 +1251,17 @@ test "configured-only model picker, startup providers_status, hugging theme swat
         assert scene.rect_of(mp.child("results").child("empty-unconfigured")).is_some()
         assert scene.rect_of(mp.child("thinking-section")).is_none()
 
-        // Now receive providers_status with ONLY OpenAI configured (not DeepSeek):
-        // active model auto-reconciles to OpenAI and any_provider_ready(s) becomes true!
+        // Do not silently route an existing conversation to a different provider.
         control_rpc_received(mut s, agent.Request { op: "providers_status" }, agent.Reply {
             status: "ok"
             content: "{\"providers\":[{\"id\":\"deepseek\",\"configured\":false,\"auth_kind\":\"keychain\"},{\"id\":\"openai\",\"configured\":true,\"auth_kind\":\"keychain\"}]}"
         })
-        assert any_provider_ready(s)
+        assert any_provider_ready(s) && needs_model_choice(s)
+        assert s.model_picker.selected_provider == "deepseek"
+        let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+        assert scene.rect_of(mp.child("search-row").child("back-effort")).is_none()
+        act(mut s, .New)
+        assert !needs_model_choice(s) && model_send_ready(s)
         assert s.model_picker.selected_provider == "openai"
         assert !s.model_picker.selected_model.is_empty()
         for m in picker_visible_catalog(s) {

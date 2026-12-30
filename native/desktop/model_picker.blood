@@ -18,6 +18,7 @@ priv struct ModelPickerState {
     fast_mode: bool = false
     zdr_required: bool = false
     switching_lock: bool = false
+    draft_override: bool = false
 }
 
 priv fn effective_picker_catalog(picker: ModelPickerState) -> Vec<providers.ModelSpec> {
@@ -52,15 +53,22 @@ priv fn active_model_spec(picker: ModelPickerState) -> providers.ModelSpec {
     providers.ModelSpec { id: picker.selected_model.clone(), name: picker.selected_model.clone(), provider: picker.selected_provider.clone() }
 }
 
+priv fn use_picker_spec(mut picker: ModelPickerState, spec: providers.ModelSpec) {
+    picker.selected_provider = spec.provider.clone()
+    picker.selected_model = spec.id.clone()
+    picker.selected_thinking = providers.remembered_thinking(picker.prefs, spec.id, spec.thinking_levels.view_of())
+    if !spec.fast_eligible { picker.fast_mode = false }
+}
+
 priv fn pick_model(mut picker: ModelPickerState, provider: str, model_id: str) -> bool {
     if picker.switching_lock { return false }
-    picker.selected_provider = provider.clone()
-    picker.selected_model = model_id.clone()
-    let spec = active_model_spec(picker)
-    picker.selected_thinking = providers.remembered_thinking(picker.prefs, model_id, spec.thinking_levels.view_of())
-    picker.prefs.local_memory = "$provider:$model_id"
-    if !spec.fast_eligible { picker.fast_mode = false }
-    true
+    for spec in effective_picker_catalog(picker) {
+        if spec.provider != provider || spec.id != model_id { continue }
+        use_picker_spec(mut picker, spec)
+        picker.prefs.local_memory = "$provider:$model_id"
+        return true
+    }
+    false
 }
 
 priv fn set_thinking_level(mut picker: ModelPickerState, level: str) {
@@ -151,8 +159,49 @@ priv fn any_provider_ready(s: State) -> bool {
     s.conversation.configured
 }
 
+priv fn needs_model_choice(s: State) -> bool {
+    if !s.controls.providers_status_loaded { return false }
+    let p = s.model_picker
+    if !picker_provider_ready(s, p.selected_provider) { return true }
+    for m in effective_picker_catalog(p) {
+        if m.provider == p.selected_provider && m.id == p.selected_model { return false }
+    }
+    true
+}
+
+priv fn model_send_ready(s: State) -> bool {
+    if s.model_picker.switching_lock || s.controls.model_prefs_pending || needs_model_choice(s) { return false }
+    if s.controls.providers_status_loaded { return true }
+    !s.controls.providers_status_pending && s.model_picker.selected_provider == "deepseek" && s.conversation.configured
+}
+
+// Resolve a fresh draft without changing the provider of an existing conversation
+// or recording a fallback as a manual choice.
+priv fn resolve_draft_model(mut s: State) {
+    if !s.book.chat || !s.book.session.is_empty() || !s.controls.providers_status_loaded { return }
+    if s.model_picker.draft_override && !needs_model_choice(s) { return }
+    let available = picker_visible_catalog(s)
+    if available.is_empty() { return }
+    let prefs = s.model_picker.prefs
+    let target = providers.resolve_new_session_model("", s.book.folder, prefs)
+    let index = for name in [target, prefs.local_memory.clone(), prefs.global_default.clone()] {
+        if name.is_empty() { continue }
+        let (provider, id) = providers.split_model_ref(name)
+        let found = for i in 0..available.len() {
+            if available[i].provider == provider && available[i].id == id { break i }
+        } else { available.len() }
+        if found < available.len() { break found }
+    } else { 0u64 }
+    let chosen = available[index]
+    use_picker_spec(mut s.model_picker, chosen)
+    s.model_picker.draft_override = false
+    s.model_picker.fast_mode = chosen.fast_eligible && s.model_picker.prefs.fast_default
+    s.model_picker.zdr_required = s.model_picker.prefs.zdr_default
+    recompute_context_window(mut s)
+}
+
 priv fn composer_model_pill_text(s: State) -> str {
-    if s.controls.providers_status_loaded && picker_visible_catalog(s).is_empty() {
+    if needs_model_choice(s) {
         return "选择模型"
     }
     model_pill_text(s.model_picker)
@@ -245,7 +294,7 @@ priv fn focus_picker(s: State, mut cmds: ui.Cmds<Msg>) {
     let picker = picker_id()
     if picker_unconfigured(s) {
         cmds.focus(picker.child("results").child("empty-unconfigured").child("open-providers"))
-    } else if s.model_picker.layer == "catalog" {
+    } else if s.model_picker.layer == "catalog" || needs_model_choice(s) {
         cmds.focus(picker.child("search-row").child("box").child("search"))
     } else if active_model_spec(s.model_picker).thinking_levels.len() > 1 {
         cmds.focus(picker.child("thinking-section").child("thinking-bar").child("slider"))
@@ -276,12 +325,14 @@ priv fn picker_tab(mut v: ui.View<Msg>, key: str, name: str, count: u64, active:
     v.describe(ui.SELECTABLE | (if active { ui.SELECTED } else { 0u8 }), "")
 }
 
-priv fn catalog_header(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodlineui.Theme, favorites: u64, total: u64) {
+priv fn catalog_header(picker: ModelPickerState, mut v: ui.View<Msg>, t: bloodlineui.Theme, favorites: u64, total: u64, can_go_back: bool) {
     v.row("search-row", ui.Box {
         align: .Center, gap: 4.0, pad: ui.Insets { top: 10.0, left: 7.0, right: 10.0 }
     }) { mut v =>
         let icon = bloodlineui.Action { kind: .Ghost, height: 32.0 }
-        icon_button(mut v, "back-effort", .ChevronLeft, "返回思考强度", t, icon, control(.CloseModelCatalog))
+        if can_go_back {
+            icon_button(mut v, "back-effort", .ChevronLeft, "返回思考强度", t, icon, control(.CloseModelCatalog))
+        }
         v.row("box", ui.Box {
             w: .Fill, h: .Fixed { pt: 36.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 11.0, right: 2.0 }
             style: v.style(ui.Style {
@@ -385,7 +436,7 @@ priv fn model_catalog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, catal
     v.key(.Down, ui.Mods {}, control(.StepModelCursor { delta: 1 }))
     v.key(.Enter, ui.Mods {}, control(.ConfirmModelCursor))
     let fav_n = picker_favorite_count(s)
-    catalog_header(picker, mut v, t, fav_n, catalog.len())
+    catalog_header(picker, mut v, t, fav_n, catalog.len(), !needs_model_choice(s))
     let items = filter_models_from(picker, catalog)
     let searching = !picker.query.trim().is_empty()
     let max_h = std.f32.min(v.height() * 0.78, v.height() - NAV_BAR_HEIGHT - MODEL_POPOVER_BOTTOM - 10.0)
@@ -441,7 +492,7 @@ priv fn model_picker_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, s
     let picker = s.model_picker
     let catalog = picker_visible_catalog(s)
     let card_w = model_picker_card_width(v.width())
-    let in_catalog = (s.controls.providers_status_loaded && catalog.is_empty()) ||
+    let in_catalog = needs_model_choice(s) ||
         picker.layer == "catalog" || !picker.query.is_empty() || picker.edit_favorites
     let style = solid_popover_style(s, t, if in_catalog { 0.0 } else { 0.025 })
     v.col("model-picker", ui.Box {

@@ -21,6 +21,14 @@ pub fn session_model(s: Session) -> ModelSelection {
     }
 }
 
+pub fn copy_model(mut target: Session, source: Session) {
+    target.provider = source.provider.clone()
+    target.model = source.model.clone()
+    target.thinking = source.thinking.clone()
+    target.fast_mode = source.fast_mode
+    target.zdr = source.zdr
+}
+
 @derive(std.Json, Eq)
 pub struct Request {
     /// Only create may carry an initial selection. Older requests use the session defaults.

@@ -406,6 +406,7 @@ priv fn save_ui_prefs(mut s: State) {
 
 priv fn save_model_prefs(mut s: State, tag: str = "prefs") {
     s.model_picker.catalog = providers.effective_catalog(s.model_picker.prefs)
+    resolve_draft_model(mut s)
     let pref_id = next_control_id(mut s, tag)
     enqueue_control_rpc(mut s, agent.Request {
         op: "set_prefs", id: pref_id, text: std.json.encode(s.model_picker.prefs)
@@ -525,13 +526,16 @@ priv fn reset_controls_for_session(mut s: State) {
     s.controls.policy_audits.clear()
     s.controls.schedules.clear()
     s.controls.automation = agent.AutomationRecord {}
-    s.controls.pending_rpc.clear()
+    s.controls.pending_rpc.retain(|r: agent.Request| -> bool { r.op == "set_prefs" || r.op == "set_model" })
     s.controls.status_line = ""
     s.controls.right_git_entries.clear()
     s.controls.right_git_summary = ""
     s.controls.right_git_error = ""
     s.controls.right_git_pending = false
-    s.model_picker.switching_lock = false
+    s.model_picker.switching_lock = pending_model_switch(s)
+    s.model_picker.draft_override = false
+    close_composer_popovers(mut s)
+    resolve_draft_model(mut s)
     s.context_monitor.metrics = providers.ContextMetrics {
         context_window: active_model_spec(s.model_picker).context_window
     }
@@ -540,6 +544,13 @@ priv fn reset_controls_for_session(mut s: State) {
     s.bg_terminals = BgTerminalPanel {}
     s.swarm_panel = SwarmPanelState {}
     s.dismissed_question = .None
+}
+
+priv fn pending_model_switch(s: State) -> bool {
+    for req in s.controls.pending_rpc {
+        if req.op == "set_model" && req.session == s.book.session { return true }
+    }
+    false
 }
 
 priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent.Reply) {
@@ -559,7 +570,14 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         if req.op == "swarm_cancel" || req.op == "bg_stop" {
             s.notice = "停止请求未成功，请刷新任务状态后重试。"
         }
-        s.model_picker.switching_lock = false
+        if req.op == "set_model" {
+            s.model_picker.switching_lock = pending_model_switch(s)
+            if !s.model_picker.switching_lock {
+                if s.conversation.view is .Some(c) { apply_session_model(mut s.model_picker, c) }
+                s.notice = "切换模型失败，请核对当前选择。"
+                s.due_view = 0
+            }
+        }
         if req.op == "test_provider" { s.controls.probing_provider = ""; s.controls.discover_target = "" }
         if req.op == "fetch_balance" { s.controls.balance_loading = false }
         if req.op == "prefs" && req.text == "ui_prefs" { s.controls.ui_prefs_loaded = true; s.controls.ui_prefs_pending = false }
@@ -598,10 +616,17 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             } else {
                 s.controls.model_prefs_loaded = true
                 s.controls.model_prefs_pending = false
+                for pending in s.controls.pending_rpc {
+                    if pending.op == "set_prefs" && pending.expected.is_empty() { return }
+                }
                 if decode_opt<providers.ModelPrefs>(reply.content) is .Some(p) {
-                    s.model_picker.zdr_required = p.zdr_default
                     s.model_picker.catalog = providers.effective_catalog(p)
                     s.model_picker.prefs = move p
+                    if !s.model_picker.switching_lock {
+                        s.model_picker.zdr_required = s.model_picker.prefs.zdr_default ||
+                            (s.conversation.view is .Some(c) && c.zdr)
+                    }
+                    resolve_draft_model(mut s)
                 }
             }
         }
@@ -617,22 +642,7 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
                     }
                 }
             }
-            if !s.model_picker.switching_lock && !picker_provider_ready(s, s.model_picker.selected_provider) {
-                let vis = picker_visible_catalog(s)
-                if !vis.is_empty() {
-                    let (def_p, def_m) = providers.split_model_ref(s.model_picker.prefs.global_default)
-                    let picked = for m in vis {
-                        if m.provider == def_p && m.id == def_m {
-                            let _ = pick_model(mut s.model_picker, m.provider, m.id)
-                            break true
-                        }
-                    } else { false }
-                    if !picked {
-                        let _ = pick_model(mut s.model_picker, vis[0].provider, vis[0].id)
-                    }
-                    recompute_context_window(mut s)
-                }
-            }
+            resolve_draft_model(mut s)
         }
         "test_provider" => {
             let was_discover = !s.controls.discover_target.is_empty() && s.controls.discover_target == req.model
@@ -712,8 +722,18 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
             }
         }
         "set_model" => {
-            s.model_picker.switching_lock = false
-            s.controls.status_line = "已切换至 ${model_pill_label(s.model_picker)}"
+            // Keep the last acknowledged choice for a later refusal. Leave the history cursor untouched.
+            if reply.view is .Some(v) && v.id == s.book.session && s.conversation.view is .Some(c) &&
+                v.id == c.id && v.branch == c.branch && v.seq >= c.seq {
+                let confirmed = c.clone()
+                agent.copy_model(mut confirmed, v)
+                s.conversation.view = .Some(move confirmed)
+            }
+            s.model_picker.switching_lock = pending_model_switch(s)
+            if !s.model_picker.switching_lock {
+                if reply.view.is_some() && s.conversation.view is .Some(c) { apply_session_model(mut s.model_picker, c) }
+                s.controls.status_line = "已切换至 ${model_pill_label(s.model_picker)}"
+            }
             s.due_view = 0
         }
         "set_prefs" => {
@@ -867,15 +887,16 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
     }
 }
 
-/// Synchronize M8–M14 interactive control state from the latest active session snapshot.
+priv fn apply_session_model(mut picker: ModelPickerState, c: agent.Session) {
+    if !c.provider.is_empty() { picker.selected_provider = c.provider.clone() }
+    if !c.model.is_empty() { picker.selected_model = c.model.clone() }
+    if !c.thinking.is_empty() { picker.selected_thinking = c.thinking.clone() }
+    picker.fast_mode = c.fast_mode
+    picker.zdr_required = c.zdr || picker.prefs.zdr_default
+}
+
 priv fn sync_controls_with_session(mut s: State, c: agent.Session) {
-    if !s.model_picker.open && !s.model_picker.switching_lock {
-        if !c.provider.is_empty() { s.model_picker.selected_provider = c.provider.clone() }
-        if !c.model.is_empty() { s.model_picker.selected_model = c.model.clone() }
-        if !c.thinking.is_empty() { s.model_picker.selected_thinking = c.thinking.clone() }
-        s.model_picker.fast_mode = c.fast_mode
-        s.model_picker.zdr_required = c.zdr || s.model_picker.prefs.zdr_default
-    }
+    if !s.model_picker.open && !s.model_picker.switching_lock { apply_session_model(mut s.model_picker, c) }
     if s.dismissed_question != c.question { s.dismissed_question = .None }
     s.context_monitor.metrics.session_input = c.input
     s.context_monitor.metrics.session_output = c.output
@@ -896,12 +917,17 @@ priv fn queue_set_model_rpc(mut s: State) {
         let fast = if choice.fast_mode { "fast:on" } else { "fast:off" }
         let zdr = if choice.zdr { "zdr:on" } else { "zdr:off" }
         let id = next_control_id(mut s, "model")
-        s.model_picker.switching_lock = true
         enqueue_control_rpc(mut s, agent.Request {
             op: "set_model", id, session: s.book.session.clone()
             model: "${choice.provider}:${choice.model}", expected: choice.thinking.clone(), text: "$fast|$zdr"
         })
-    }
+        s.model_picker.switching_lock = pending_model_switch(s)
+        if !s.model_picker.switching_lock {
+            if s.conversation.view is .Some(c) { apply_session_model(mut s.model_picker, c) }
+            s.notice = "暂时无法切换模型，请稍后重试。"
+            return
+        }
+    } else { s.model_picker.draft_override = true }
     let pref_id = next_control_id(mut s, "prefs")
     enqueue_control_rpc(mut s, agent.Request {
         op: "set_prefs", id: pref_id, text: std.json.encode(s.model_picker.prefs)
@@ -1381,7 +1407,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
             let opening = !s.model_picker.open
             close_composer_popovers(mut s)
             s.model_picker.open = opening
-            s.model_picker.layer = if opening && s.controls.providers_status_loaded && picker_visible_catalog(s).is_empty() {
+            s.model_picker.layer = if opening && needs_model_choice(s) {
                 "catalog"
             } else { "effort" }
             s.model_picker.cursor = 0
@@ -1593,7 +1619,7 @@ priv fn control_action(mut s: State, action: ControlAction) {
                 if s.model_picker.preview.is_some() { s.model_picker.preview = .None; return }
                 if s.model_picker.edit_favorites { s.model_picker.edit_favorites = false; return }
                 if !s.model_picker.query.is_empty() { s.model_picker.query = ""; return }
-                if s.model_picker.layer == "catalog" && !picker_unconfigured(s) { s.model_picker.layer = "effort"; return }
+                if s.model_picker.layer == "catalog" && !needs_model_choice(s) { s.model_picker.layer = "effort"; return }
                 s.model_picker.open = false
                 s.focus_on_open = true
                 return
