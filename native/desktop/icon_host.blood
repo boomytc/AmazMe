@@ -30,7 +30,8 @@ priv fn export_icon(p: IconPrefs, kind: IconExport) -> str needs { ui.desktop.Ho
     "图标已导出"
 }
 
-priv fn icon_pump(mut s: State, mut prev: IconOutput) -> bool needs { ui.desktop.Host, std.sys.Fs, IconHost } {
+priv fn icon_pump(mut s: State, mut prev: IconOutput, mut runner: ui.app.Runner<ui.app.Main, Msg>) -> bool
+    needs { ui.desktop.Host, ui.WindowHost, std.sys.Fs, IconHost } {
     let changed = false
     if !in_settings(s) || s.controls.settings_tab != "appearance" || !s.icon_editor.editing {
         s.icon_editor.editing = false
@@ -59,6 +60,7 @@ priv fn icon_pump(mut s: State, mut prev: IconOutput) -> bool needs { ui.desktop
     if s.icon_editor.export is .Some(kind) {
         s.icon_editor.export = .None
         s.icon_editor.notice = export_icon(p, kind)
+        refocus_after_panel(mut runner)
         changed = true
     }
     let tone = icon_tone(p.colors, s.book.dark)

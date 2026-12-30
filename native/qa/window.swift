@@ -3,7 +3,7 @@
 // swiftc native/qa/window.swift -o "$TMPDIR/window"
 // window PID ABSOLUTE_BINARY activate|wait|number|info|geometry|close|latency
 // window PID ABSOLUTE_BINARY ctrl-c|select-all|tab|cmd-return|cmd-dot|cmd-w|cmd-q|escape|return|shift-return|space
-// window PID ABSOLUTE_BINARY press 'Button title'
+// window PID ABSOLUTE_BINARY press 'Button title'  OR  cancel-panel 'Dialog title'
 // window PID ABSOLUTE_BINARY type 'Unicode text'  OR  keys 'pinyin'
 import AppKit
 import ApplicationServices
@@ -22,7 +22,7 @@ guard args.count == 4 || args.count == 5, let pid = pid_t(args[1]), pid > 1,
 }
 private let expected = URL(fileURLWithPath: args[2]).resolvingSymlinksInPath().path
 private let action = args[3]
-guard (action == "type" || action == "keys" || action == "press") == (args.count == 5) else { stop("unexpected arguments") }
+guard (action == "type" || action == "keys" || action == "press" || action == "cancel-panel") == (args.count == 5) else { stop("unexpected arguments") }
 
 private func verifyIdentity() {
     var bytes = [UInt8](repeating: 0, count: 4096)
@@ -182,7 +182,7 @@ case "activate":
     while !active(), ProcessInfo.processInfo.systemUptime < until { pause(0.05) }
     requireFocus()
     print(windowID)
-case "press":
+case "press", "cancel-panel":
     var matches: [AXUIElement] = []
     func search(_ item: AXUIElement, _ depth: Int) {
         guard depth <= 12 else { return }
@@ -190,14 +190,21 @@ case "press":
             // BloodlineUI rows can carry their accessible name as a value.
             let title = attribute(item, kAXTitleAttribute) as? String
             let name = title ?? (attribute(item, kAXValueAttribute) as? String)
-            if name == args[4] { matches.append(item) }
+            if action == "cancel-panel" {
+                let identifier = attribute(item, kAXIdentifierAttribute) as? String
+                if identifier == "NSNavCancelButton" || name == "Cancel" || name == "取消" { matches.append(item) }
+            } else if name == args[4] { matches.append(item) }
         }
         for child in attribute(item, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
             search(child, depth + 1)
         }
     }
     guard let window = element(ax, kAXFocusedWindowAttribute) else { stop("no focused window") }
-    search(window, 0)
+    if action == "cancel-panel" {
+        guard attribute(window, kAXTitleAttribute) as? String == args[4] else { stop("unexpected panel title") }
+        if let cancel = element(window, kAXCancelButtonAttribute) { matches.append(cancel) }
+    }
+    if matches.isEmpty { search(window, 0) }
     guard matches.count == 1, let button = matches.first,
           (attribute(button, kAXEnabledAttribute) as? Bool) != false else { stop("no unique enabled button") }
     requireFocus()

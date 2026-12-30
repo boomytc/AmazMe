@@ -226,6 +226,50 @@ def main(bindir):
         print("ok • reconnected window matched ctl, stale stop rejected, current worker reaped", flush=True)
 
 
+def picker_panels(bindir):
+    with Lab(bindir) as lab:
+        parent = lab.root / ("Projects-" + lab.root.name)
+        parent.mkdir()
+        lab.folder.rename(parent / "Orchard")
+        lab.folder = parent / "Orchard"
+        marker = "Sibling-" + lab.root.name
+        (parent / marker).mkdir()
+        ui = Workbench(lab)
+        first = "切换工作区，当前 Orchard"
+        draft = "保留草稿"
+        with ui.open("--folder", lab.folder, isolated=True):
+            ui.visible(first)
+            ui.act("type", draft)
+            until(lambda: ui.drafts() == [draft], "initial workspace draft")
+            for trigger, title, extra in [(first, "打开项目", "继续"), ("附带图片", "选择图片附件", "补充")]:
+                ui.act("press", trigger)
+                ui.visible(title)
+                ui.act("cancel-panel", title)
+                ui.visible(first)
+                until(lambda: ui.note() == draft, "composer focus after cancellation")
+                ui.act("type", extra)
+                draft += extra
+                until(lambda: ui.drafts() == [draft], "typing resumed without clicking")
+            ui.act("press", first)
+            # Never confirm a chooser unless it shows the unique private fixture.
+            ui.visible("打开项目", marker)
+            ui.act("press", "选择目录")
+            ui.visible("切换工作区，当前 " + parent.name)
+            until(lambda: Path(json.loads(ui.book.read_text())["folder"]).resolve() == parent, "chosen workspace persisted")
+            until(lambda: ui.info().get("focused", {}).get("description") == "对话输入", "new workspace focused")
+            assert ui.drafts() == [draft] and not ui.note()
+            ui.act("type", "第二个项目")
+            until(lambda: sorted(ui.drafts()) == sorted([draft, "第二个项目"]), "independent workspace drafts")
+        with ui.open("--folder", lab.folder, isolated=True):
+            ui.visible(first)
+            until(lambda: ui.note() == draft, "original workspace draft restored")
+        with ui.open("--folder", parent, isolated=True):
+            ui.visible("切换工作区，当前 " + parent.name)
+            until(lambda: ui.note() == "第二个项目", "picker and launch path share a draft")
+            assert not lab.agent("list")["sessions"]
+    print("ok • directory and image picker cancellation, workspace selection, keyboard focus and isolated drafts")
+
+
 def workspace(bindir):
     with Lab(bindir) as lab:
         prepare_catalog(lab)
@@ -571,6 +615,10 @@ def draft_failure(bindir):
                         ui.visible("尚未保存，已保留窗口")
                         continue
                     if action == "close":
+                        ui.act("press", "另存并关闭…")
+                        ui.visible("另存全部草稿")
+                        ui.act("cancel-panel", "另存全部草稿")
+                        ui.visible("尚未保存，已保留窗口", "继续编辑")
                         ui.act("escape")
                     else:
                         ui.act("press", "继续编辑")
@@ -919,6 +967,10 @@ def icon_appearance(bindir):
                     ui.visible(label)
                     ui.act("press", label)
                 if first:
+                    ui.visible("回环 · 暖橙", "菜单栏")
+                    ui.act("press", "菜单栏")
+                    ui.visible("导出图标")
+                    ui.act("cancel-panel", "导出图标")
                     ui.visible("回环 · 暖橙")
                     ui.act("press", "回环 · 暖橙")
                     ui.visible("#E26422 / #FFF5ED", "#FF995C / #33231E")
@@ -945,6 +997,7 @@ if __name__ == "__main__":
     titlebar(Path(sys.argv[1]))
     icon_appearance(Path(sys.argv[1]))
     main(Path(sys.argv[1]))
+    picker_panels(Path(sys.argv[1]))
     workspace(Path(sys.argv[1]))
     navigation(Path(sys.argv[1]))
     rejected_directive(Path(sys.argv[1]))
