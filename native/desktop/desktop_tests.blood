@@ -166,7 +166,7 @@ test "native window chrome, shared row columns and composer keep their alignment
         let root = ui.key("root")
         let body = root.child("body")
         let header = box(scene, body.child("header"))
-        assert header.y >= HEADER_TOP && header.h == HEADER_HEIGHT
+        assert header.y == 0.0 && header.h == NAV_BAR_HEIGHT
         if width < BREAKPOINT { assert box(scene, body.child("header").child("nav")).y >= HEADER_TOP }
         if width >= 824.0 {
             let nav = box(scene, root.child("nav").child("top"))

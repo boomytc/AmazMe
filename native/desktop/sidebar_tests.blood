@@ -33,9 +33,11 @@ test "sidebar shares its title band, keeps native window controls clear and need
         let header = box(scene, top)
         let group = nav.child("chats-0-false").child("project:/demo/AmazMe")
         let band = box(scene, group.child("header"))
-        assert header.h == HEADER_HEIGHT && header.y == HEADER_TOP
-        assert header.y + header.h <= 48.0
-        assert band.y == header.y + header.h + 6.0 && band.h == 32.0
+        assert header.h == NAV_BAR_HEIGHT && header.y == 0.0
+        assert header.y + header.h == 48.0
+        let top_edge = box(scene, nav.child("top-edge"))
+        assert top_edge.y == NAV_BAR_HEIGHT && top_edge.h == 1.0
+        assert band.y == top_edge.y + top_edge.h + 6.0 && band.h == 32.0
         assert scene.rect_of(nav.child("device")).is_none() && scene.rect_of(top.child("brand")).is_none()
         let ax = scene.a11y.curr.name_bytes()
         assert std.bytes.find(ax, 0, ax.len(), std.bytes.of_str("本机已连接")) == ax.len()
@@ -51,7 +53,9 @@ test "sidebar shares its title band, keeps native window controls clear and need
         assert sidebar_button(scene, top.child("new"), "新建对话")
         let manage = nav.child("manage")
         assert sidebar_button(scene, manage.child("pending"), "待处理") && sidebar_button(scene, manage.child("prefs"), "设置")
-        assert box(scene, manage).h == NAV_CONTROL
+        assert box(scene, nav.child("manage-edge")).h == 1.0
+        assert box(scene, manage).h == NAV_CONTROL + 14.0
+        assert aligned(box(scene, manage.child("prefs")).y + NAV_CONTROL / 2.0, box(scene, manage).y + box(scene, manage).h / 2.0)
         click(mut scene, mut s, top.child("find"))
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         let search = nav.child("search")
@@ -203,4 +207,95 @@ test "sidebar collapse toggle and right-click context menus operate on non-activ
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     click(mut scene, mut s, menu.child("item:reveal"))
     assert s.reveal_path == "/demo/AmazMe" && !s.context_menu.open
+}
+
+test "five-tier shell aligns left, main and right 48pt nav bars on one y=48 hairline and toggles right sidebar cleanly" {
+    let active = agent.Session { id: "s-5tier", folder: "/demo/AmazMe", title: "五层布局校验", phase: "done", seq: 4, branch: "main" }
+    let s = seeded_chat(active.clone())
+    s.online = true
+    s.conversation.sessions = [active.clone()]
+    s.conversation.viewport = 1280.0
+    s.rewind.checkpoints = [agent.Checkpoint { turn: 2, files: [agent.TurnFileChange { path: "native/desktop/view.blood", added: 8, removed: 2 }] }]
+    let scene = ui.Scene.open<Msg>(2048, 1280.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+
+    let root = ui.key("root")
+    let nav = root.child("nav")
+    let body = root.child("body")
+    let header = body.child("header")
+    assert scene.rect_of(root.child("right-pane")).is_none()
+    assert scene.rect_of(header.child("right-sidebar")).is_some()
+
+    // Open docked Right Sidebar via top nav bar button
+    click(mut scene, mut s, header.child("right-sidebar"))
+    assert s.book.right_pane == "overview"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+
+    let left_nav = box(scene, nav.child("top"))
+    let left_edge = box(scene, nav.child("top-edge"))
+    let main_bar = box(scene, root.child("main-nav-bg").child("bar"))
+    let main_edge = box(scene, root.child("main-nav-bg").child("hairline"))
+    let main_head = box(scene, header)
+    let right_pane = root.child("right-pane")
+    let right_nav = box(scene, right_pane.child("right-header"))
+    let right_edge = box(scene, right_pane.child("right-top-edge"))
+    let v_left = box(scene, root.child("edge"))
+    let v_right = box(scene, root.child("right-edge"))
+
+    // 1. All 3 navigation bars share identical y=0..48 geometry and unbroken y=48.0 bottom hairline
+    assert left_nav.y == 0.0 && left_nav.h == NAV_BAR_HEIGHT
+    assert main_bar.y == 0.0 && main_bar.h == NAV_BAR_HEIGHT
+    assert main_head.y == 0.0 && main_head.h == NAV_BAR_HEIGHT
+    assert right_nav.y == 0.0 && right_nav.h == NAV_BAR_HEIGHT
+    assert left_edge.y == NAV_BAR_HEIGHT && left_edge.h == 1.0 && aligned(left_edge.w, SIDEBAR_WIDTH)
+    assert main_edge.y == NAV_BAR_HEIGHT && main_edge.h == 1.0
+    assert right_edge.y == NAV_BAR_HEIGHT && right_edge.h == 1.0 && aligned(right_edge.w, RIGHT_SIDEBAR_WIDTH)
+
+    // 2. Seamless horizontal partitioning: Left (256) | 1pt | Main | 1pt | Right (320) == 1280
+    assert aligned(left_nav.x, 0.0) && aligned(v_left.x, SIDEBAR_WIDTH) && aligned(v_left.w, 1.0)
+    assert aligned(main_bar.x, SIDEBAR_WIDTH + 1.0)
+    assert aligned(main_bar.x + main_bar.w, v_right.x) && aligned(v_right.w, 1.0)
+    assert aligned(right_nav.x, v_right.x + 1.0) && aligned(right_nav.x + right_nav.w, 1280.0)
+
+    // 3. Controls across all 3 navigation bars share exact y=9..39 (midpoint y=24.0)
+    let b_left = box(scene, nav.child("top").child("new"))
+    let b_main = box(scene, header.child("right-sidebar"))
+    let b_right_tab = box(scene, right_pane.child("right-header").child("rt:overview"))
+    let b_right_close = box(scene, right_pane.child("right-header").child("close-right"))
+    for b in [b_left, b_main, b_right_tab, b_right_close] {
+        assert aligned(b.y, HEADER_TOP) && aligned(b.h, NAV_CONTROL)
+        assert aligned(b.y + b.h / 2.0, NAV_BAR_HEIGHT / 2.0)
+    }
+
+    // 4. Switching right sidebar tabs (overview -> changes -> activity) updates content cleanly
+    click(mut scene, mut s, right_pane.child("right-header").child("rt:changes"))
+    assert s.book.right_pane == "changes"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(right_pane.child("right-body:changes").child("checkpoints-card")).is_some()
+
+    click(mut scene, mut s, right_pane.child("right-header").child("rt:activity"))
+    assert s.book.right_pane == "activity"
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(right_pane.child("right-body:activity").child("usage-card")).is_some()
+
+    // 5. Close button & Cmd+Shift+\ toggle cleanly; narrow viewport (< 1080pt) auto-hides without crushing main pane
+    click(mut scene, mut s, right_pane.child("right-header").child("close-right"))
+    assert s.book.right_pane.is_empty()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(right_pane).is_none()
+
+    scene.input(mut s, .Key { key: .Char { ch: '\\' }, mods: ui.Mods { cmd: true, shift: true } })
+    assert s.book.right_pane == "overview"
+    let narrow = ui.Scene.open<Msg>(2048, 960.0, 720.0)
+    defer narrow.close()
+    narrow.prefer(.Instant)
+    let _ = narrow.step_outline(s, mut sh, ui.OutlineText {})
+    assert narrow.rect_of(right_pane).is_none()
 }

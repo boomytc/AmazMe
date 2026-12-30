@@ -545,3 +545,99 @@ test "apple liquid glass token system preserves concentric radii, vibrancy, fros
     let calm_menu = glass_menu_style(s, t)
     assert !calm_menu.animate && !calm_menu.fade_enter && calm_menu.enter_dy == 0.0
 }
+
+test "running subagents and background processes show zero-clutter trigger, floating popover and per-row stop" {
+    let parent = agent.Session { id: "rt-1", folder: "/demo/AmazMe", title: "主会话", phase: "done", seq: 4 }
+    let s = seeded_dialogue_chat(parent.clone())
+    s.online = true
+    s.conversation.sessions = [parent.clone()]
+    let scene = ui.Scene.open<Msg>(4096, 1200.0, 760.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+
+    let body = ui.key("root").child("body")
+    // 1. Zero clutter when nothing is running
+    assert running_tasks_count(s) == 0
+    assert scene.rect_of(body.child("running-tasks-bar")).is_none()
+
+    // 2. Seed 2 active swarm workers + 1 active child subagent + 1 running bg process
+    s.swarm_panel.run = .Some(agent.SwarmRun {
+        swarm_id: "sw-live", sid: "rt-1", status: "running"
+        members: [
+            agent.SwarmMember { name: "author-1", status: "running" }
+            agent.SwarmMember { name: "verifier-1", status: "working" }
+            agent.SwarmMember { name: "done-1", status: "done" }
+        ]
+    })
+    s.conversation.sessions.push(agent.Session {
+        id: "child-1", folder: "/demo/AmazMe", title: "子任务检查", parent: "rt-1", phase: "generating", run: "run-c1"
+    })
+    s.bg_terminals.jobs = [
+        agent.BgJob { job_id: "bg-7", sid: "rt-1", cmd: "blood test", pid: 8821, status: "running" }
+        agent.BgJob { job_id: "bg-old", sid: "rt-1", cmd: "echo ok", pid: 1001, status: "stopped" }
+    ]
+    assert running_subagents_count(s) == 3 && running_bg_jobs_count(s) == 1
+    assert running_tasks_label(s) == "3 个子智能体 · 1 个后台进程运行中"
+
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    let trigger = body.child("running-tasks-bar").child("running-tasks-trigger")
+    assert scene.rect_of(trigger).is_some()
+    assert aligned(box(scene, trigger).x, box(scene, body.child("composer")).x)
+    // Sidebar active session row shows activity icon when subagents/processes run
+    let active_row = ui.key("root").child("nav").child("chats-0-false").child("project:/demo/AmazMe").child("items").child("rt-1")
+    assert scene.rect_of(active_row.child("state").child("running-tasks-icon")).is_some()
+
+    // 3. Clicking contextual trigger opens floating Liquid Glass popover WITHOUT shrinking dialogue
+    let dialogue_before = box(scene, body.child("dialogue")).h
+    click(mut scene, mut s, trigger)
+    assert s.controls.running_tasks_open
+    // Clear initial refresh RPCs queued on open so we can assert exact stop RPCs cleanly
+    s.controls.pending_rpc.clear()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert aligned(box(scene, body.child("dialogue")).h, dialogue_before)
+    let pop = popover_anchor().child("running-tasks-popover")
+    assert scene.rect_of(pop).is_some()
+    assert scene.rect_of(pop.child("head").child("stop-all")).is_some()
+    assert scene.rect_of(pop.child("sub:swarm:author-1").child("stop")).is_some()
+    assert scene.rect_of(pop.child("sub:swarm:verifier-1").child("stop")).is_some()
+    assert scene.rect_of(pop.child("sub:child:child-1").child("stop")).is_some()
+    assert scene.rect_of(pop.child("bg:bg-7").child("stop")).is_some()
+
+    // 4a. Per-row circular Stop button stops specific swarm worker
+    click(mut scene, mut s, pop.child("sub:swarm:author-1").child("stop"))
+    assert running_subagents_count(s) == 2
+    assert next_control_rpc(s) is .Some(sw_req) && sw_req.op == "swarm_cancel" && sw_req.call == "sw-live" && sw_req.text == "author-1"
+    s.controls.pending_rpc.clear()
+
+    // 4b. Per-row circular Stop button stops specific child subagent session
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, pop.child("sub:child:child-1").child("stop"))
+    assert running_subagents_count(s) == 1
+    assert s.conversation.plan is .Some(ch_req) && ch_req.op == "stop" && ch_req.session == "child-1" && ch_req.expected == "run-c1"
+    s.conversation.plan = .None
+
+    // 4c. Per-row circular Stop button stops specific background command process
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, pop.child("bg:bg-7").child("stop"))
+    let .Some(bg_req) = next_control_rpc(s) else { assert false; return }
+    assert bg_req.op == "bg_stop" && bg_req.call == "bg-7"
+    control_rpc_received(mut s, bg_req, agent.Reply { status: "ok", content: "bg-7" })
+    assert running_bg_jobs_count(s) == 0
+
+    // 5. Stop-all clears remaining tasks, closes popover and restores zero-clutter state
+    s.bg_terminals.jobs[0].status = "running"
+    s.controls.pending_rpc.clear()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, pop.child("head").child("stop-all"))
+    assert running_tasks_count(s) == 0 && !s.controls.running_tasks_open
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(body.child("running-tasks-bar")).is_none()
+}

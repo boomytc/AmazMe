@@ -61,7 +61,8 @@ priv fn pager(mut v: ui.View<Msg>, offset: u64, more: bool, sessions: bool, t: b
     if offset == 0 && !more { return }
     let back = offset.saturating_sub(page)
     let next = offset + page
-    v.row("pager", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+    let pad = if sessions { ui.Insets.xy(NAV_PAD, 4.0) } else { ui.Insets {} }
+    v.row("pager", ui.Box { align: .Center, gap: 6.0, pad }) { mut v =>
         icon_button(mut v, "previous", .ChevronLeft, "上一页", t, bloodlineui.Action { kind: .Ghost, disabled: offset == 0 },
             if sessions { .Sessions { offset: back } } else { .Page { offset: back } })
         let label = "第 ${offset / page + 1} 页"
@@ -118,7 +119,8 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
     let time_font = tabular_font(11.0, false)
     let badge_width = if badge.is_empty() { 0.0f32 } else { std.f32.max(26.0, v.measure_text(badge, label_font).ceil()) + gap }
     let indent = if s.book.chat && !filtering(s) { NAV_INDENT } else { 0.0f32 }
-    let state = row.member || (!row.phase.is_empty() && row.phase != "done" && row.phase != "idle" && !row.pending)
+    let active_tasks = active && s.book.chat && running_tasks_count(s) > 0
+    let state = row.member || active_tasks || (!row.phase.is_empty() && row.phase != "done" && row.phase != "idle" && !row.pending)
     let show_age = s.book.chat && !state && badge.is_empty() && row.updated > 0 && !hovered
     let age_text = if show_age { relative_age_label(row.updated) } else { "" }
     let age_width = if age_text.is_empty() { 0.0f32 } else { std.f32.max(18.0, v.measure_text(age_text, time_font).ceil()) + gap }
@@ -144,7 +146,9 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
         }
         if state {
             v.row("state", ui.Box { w: .Fixed { pt: dot_slot }, h: .Fill, justify: .Center, align: .Center }) { mut v =>
-                if row.member { icons.icon(mut v, "member-icon", .User, dot_slot, row.ink) }
+                if active_tasks {
+                    icons.icon(mut v, "running-tasks-icon", if running_subagents_count(s) > 0 { .Team } else { .Terminal }, 13.0, t.accent)
+                } else if row.member { icons.icon(mut v, "member-icon", .User, dot_slot, row.ink) }
                 else { dot(mut v, row.ink) }
             }
         }
@@ -190,7 +194,7 @@ priv fn session_row(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, row: Si
 }
 
 priv fn check_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    v.scroll("list-${s.session_offset}", ui.Box { h: .Fill }) { mut v =>
+    v.scroll("list-${s.session_offset}", ui.Box { h: .Fill, pad: ui.Insets.xy(NAV_PAD, 6.0) }) { mut v =>
         if s.sessions.is_empty() {
             v.col("empty", ui.Box { pad: ui.Insets.xy(8.0, 8.0) }) { mut v =>
                 bloodlineui.text(mut v, "message", "暂无检查记录", t, bloodlineui.Text { size: 13.0, muted: true, fill: true })
@@ -207,10 +211,13 @@ priv fn check_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 }
 
 priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
-    v.col("nav", ui.Box { w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: 6.0,
-        pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: HEADER_TOP, bottom: NAV_PAD },
+    v.col("nav", ui.Box { w: if compact { .Fill } else { .Fixed { pt: SIDEBAR_WIDTH } }, h: .Fill, gap: 0.0,
         style: v.style(glass_sidebar_style(t)) }) { mut v =>
-        v.row("top", ui.Box { align: .Center, gap: bloodlineui.SPACE_XS, h: .Fixed { pt: HEADER_HEIGHT } }) { mut v =>
+        // Layer 1 Top Navigation Bar (48pt, exact pixel match with Main & Right Nav Bars)
+        v.row("top", ui.Box {
+            align: .Center, gap: bloodlineui.SPACE_XS, h: .Fixed { pt: NAV_BAR_HEIGHT }
+            pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: HEADER_TOP, bottom: HEADER_TOP }
+        }) { mut v =>
             v.spacer("traffic-clearance", .Fixed { pt: TRAFFIC_LIGHT_INSET }, .Hug)
             if compact {
                 icon_button(mut v, "back", .Back, if s.book.chat { "返回对话" } else { "返回检查" }, t,
@@ -233,6 +240,7 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, disabled: blocked(s) || s.book.session.is_empty() }, Msg.New, "⌘N")
             }
         }
+        bloodlineui.divider(mut v, "top-edge", t, false)
         if s.book.chat {
             if s.conversation.searching { search_field(s, mut v, t) }
             chat_sessions(s, mut v, t)
@@ -244,7 +252,11 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
             archived_dock(s, mut v, t)
         }
         if s.book.chat {
-            v.row("manage", ui.Box { gap: bloodlineui.SPACE_XS, align: .Center }) { mut v =>
+            bloodlineui.divider(mut v, "manage-edge", t, false)
+            v.row("manage", ui.Box {
+                gap: bloodlineui.SPACE_XS, align: .Center, h: .Fixed { pt: NAV_CONTROL + 14.0 }
+                pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 7.0, bottom: 7.0 }
+            }) { mut v =>
                 let waiting = has_attention(s)
                 icon_button(mut v, "pending", .Bell, "待处理", if waiting { bloodlineui.Theme { text: t.warning, ..t } } else { t },
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: s.navigation.attention }, navigation(.Attention), "⌘⇧A")
@@ -257,14 +269,18 @@ priv fn side(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool)
                     if s.book.dark { "切换浅色主题" } else { "切换深色主题" }, t,
                     bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Theme)
                 icon_button(mut v, "prefs", .Settings, "设置", t,
-                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, chat(.Panel { name: "settings" }), "⌘,")
+                    bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL, selected: in_settings(s) }, chat(.Panel { name: "settings" }), "⌘,")
             }
         }
     }
 }
 
 priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bool) {
-    v.row("header", ui.Box { align: .Center, h: .Fixed { pt: HEADER_HEIGHT }, gap: 5.0 }) { mut v =>
+    // Layer 2 Main Content Navigation Bar (48pt, controls centered at y=9..39 matching Left & Right Nav Bars)
+    v.row("header", ui.Box {
+        align: .Center, h: .Fixed { pt: NAV_BAR_HEIGHT }, gap: 5.0
+        pad: ui.Insets.xy(0.0, HEADER_TOP)
+    }) { mut v =>
         if compact {
             v.spacer("traffic-clearance", .Fixed { pt: TRAFFIC_LIGHT_INSET }, .Hug)
             icon_button(mut v, "nav", .Sidebar, "会话", t, bloodlineui.Action { kind: .Ghost, height: NAV_CONTROL }, Msg.Sidebar)
@@ -294,7 +310,8 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, compact: bo
             icon_button(mut v, "retry", .Retry, "重试", t, bloodlineui.Action { kind: .Ghost }, Msg.Refresh)
         }
     }
-    bloodlineui.divider(mut v, "line", t, false)
+    // 1pt structural spacer matching body_room math; full edge-to-edge hairline is painted at y=48.0 across the main pane.
+    v.spacer("line", .Fill, .Fixed { pt: 1.0 })
 }
 
 priv fn welcome(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
@@ -352,9 +369,12 @@ priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
 
 priv fn workbench(s: State, mut v: ui.View<Msg>) {
     let t = theme_for(s)
-    let compact = v.width() < BREAKPOINT
-    let show_side = sidebar_shown(s, v.width())
-    let pad = body_padding_for(s, v.width())
+    let vw = v.width()
+    let compact = vw < BREAKPOINT
+    let show_side = sidebar_shown(s, vw)
+    let show_right = right_pane_shown(s, vw)
+    let pad = body_padding_for(s, vw)
+    let main_w = std.f32.max(0.0, vw - sidebar_span(s, vw) - right_pane_span(s, vw))
     v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.panel)) }) }) { mut v =>
         qa_index_overlay(s, mut v, t)
         popover_overlay(s, mut v, t)
@@ -368,7 +388,22 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
         if show_side { side(s, mut v, t, compact) }
         if !compact && show_side { bloodlineui.divider(mut v, "edge", t, true) }
         if !compact || !s.nav {
-            v.col("body", ui.Box { h: .Fill, gap: body_gap(v.height()), pad: ui.Insets { left: pad, right: pad, top: HEADER_TOP, bottom: BODY_BOTTOM } }) { mut v =>
+            // Layer 2 full-width Main Content Navigation Bar chrome (paints behind body, zero layout footprint)
+            if main_w > 0.0 {
+                v.col("main-nav-bg", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, gap: 0.0 }) { mut v =>
+                    v.row("bar", ui.Box {
+                        w: .Fixed { pt: main_w }, h: .Fixed { pt: NAV_BAR_HEIGHT }
+                        style: v.style(ui.Style { bg: .Some(main_nav_bar_color(t)) })
+                    }) { _ => }
+                    v.decorative()
+                    v.row("hairline", ui.Box {
+                        w: .Fixed { pt: main_w }, h: .Fixed { pt: 1.0 }
+                        style: v.style(ui.Style { bg: .Some(bloodlineui.color(t.border)) })
+                    }) { _ => }
+                    v.decorative()
+                }
+            }
+            v.col("body", ui.Box { h: .Fill, gap: body_gap(v.height()), pad: ui.Insets { left: pad, right: pad, top: 0.0, bottom: BODY_BOTTOM } }) { mut v =>
                 toolbar(s, mut v, t, compact)
                 if finding_text(s) { lookup_panel(s, mut v, t); return }
                 if s.book.chat {
@@ -383,10 +418,15 @@ priv fn workbench(s: State, mut v: ui.View<Msg>) {
                     s.conversation.panel != "authors" && !in_settings(s) && !showing_evidence(s) { composer(s, mut v, t) }
             }
         }
+        if show_right {
+            bloodlineui.divider(mut v, "right-edge", t, true)
+            right_sidebar(s, mut v, t)
+        }
     }
     if s.buffer.is_some() || connection_alert(s) || s.safety.closing || s.confirm.is_some() { return }
     let cmd = ui.Mods { cmd: true }
     v.key(.Char { ch: '\\' }, cmd, .ToggleSidebar)
+    v.key(.Char { ch: '\\' }, ui.Mods { cmd: true, shift: true }, .ToggleRightPane)
     v.key(.Char { ch: 'o' }, cmd, .Pick)
     v.key(.Char { ch: 'n' }, cmd, .New)
     v.key(.Char { ch: 'r' }, cmd, if inspecting(s) { browse(.Refresh) } else { .Refresh })

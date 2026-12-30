@@ -1,7 +1,7 @@
 namespace desktop
 
 priv fn search_field(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
-    v.row("search", ui.Box { align: .Center, gap: 2.0 }) { mut v =>
+    v.row("search", ui.Box { align: .Center, gap: 2.0, pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 6.0 } }) { mut v =>
         v.field("query", "会话或目录", s.conversation.query,
             ui.FieldSpec { h: .Fixed { pt: 34.0 }, style: bloodlineui.field_style(mut v, t, false) }) { move value =>
             chat(.Find { value: move value })

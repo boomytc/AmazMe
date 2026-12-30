@@ -34,6 +34,7 @@ priv struct Book {
     outgoing: Option<Outgoing> = .None
     dark: bool = false
     sidebar_collapsed: bool = false
+    right_pane: str = ""
     goal_mode: bool = false
     command_enter: bool = false
     task_tracker: bool = true
@@ -61,7 +62,7 @@ priv enum Msg {
     Navigate { item: Destination }
     Detach { key: str, generation: u64 }
     RestartService, ChangeMode, Chat { cmd: ChatCmd }, Browse { action: Browse }
-    Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, ToggleSidebar, New,
+    Tick, Focus, Blur, CancelMark, Release, Pick, Start, Stop { session: str, run: str }, Refresh, Theme, Sidebar, ToggleSidebar, ToggleRightPane, SetRightPane { tab: str }, New,
     Visit { session: str, folder: str }
     Page { offset: u64 }, Sessions { offset: u64 }, Filter, Inspect { path: str }, Copy { value: str }
     Edit { key: ui.KeyIn, mods: ui.Mods }
@@ -479,6 +480,37 @@ priv fn dispatch(mut s: State, msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 let w = s.conversation.viewport
                 rebuild_feed(mut s, w)
             }
+        }
+        .ToggleRightPane => if s.book.chat && !composing(s.note) {
+            if s.book.right_pane.is_empty() {
+                s.book.right_pane = "overview"
+                if !s.book.session.is_empty() {
+                    enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
+                    enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
+                }
+            } else {
+                s.book.right_pane = ""
+            }
+            s.dirty = true
+            let w = s.conversation.viewport
+            rebuild_feed(mut s, w)
+        }
+        .SetRightPane { tab } => if s.book.chat && !composing(s.note) {
+            if tab.is_empty() || s.book.right_pane == tab {
+                s.book.right_pane = ""
+            } else {
+                s.book.right_pane = tab.clone()
+                if !s.book.session.is_empty() {
+                    if tab == "changes" {
+                        enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
+                    } else if tab == "activity" {
+                        enqueue_control_rpc(mut s, agent.Request { op: "usage_detail", session: s.book.session.clone() })
+                    }
+                }
+            }
+            s.dirty = true
+            let w = s.conversation.viewport
+            rebuild_feed(mut s, w)
         }
         .Refresh => {
             if save_failed(s) { s.safety.due = 0; return }

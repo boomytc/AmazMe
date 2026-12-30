@@ -254,7 +254,7 @@ priv fn start_input(mut s: State) {
 }
 
 priv fn sidebar_scoped_op(op: str) -> bool {
-    op == "pin" || op == "unpin" || op == "archive" || op == "restore" || op == "delete" || op == "rename"
+    op == "pin" || op == "unpin" || op == "archive" || op == "restore" || op == "delete" || op == "rename" || op == "stop"
 }
 
 priv fn find_sidebar_session(s: State, id: str) -> Option<agent.Session> {
@@ -276,6 +276,7 @@ priv fn matches_sidebar_op(c: agent.Session, req: agent.Request) -> bool {
     match req.op {
         "pin" => c.pinned == 0
         "unpin" => c.pinned != 0
+        "stop" => agent.active(c) && req.expected == c.run
         "archive" => !agent.active(c) && c.phase != "unknown"
         "rename" => !c.readonly && !agent.active(c) && c.phase != "unknown" && !req.title.trim().is_empty() && req.title.len() <= 512
         _ => false

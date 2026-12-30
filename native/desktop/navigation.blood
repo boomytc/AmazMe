@@ -424,7 +424,7 @@ priv fn archived_group(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, fold
 
 priv fn archived_dock(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let scroll_h = archived_dock_height(v.height())
-    v.col("archived-dock", ui.Box { gap: 4.0, pad: ui.Insets { top: 6.0 },
+    v.col("archived-dock", ui.Box { gap: 4.0, pad: ui.Insets { left: NAV_PAD, right: NAV_PAD, top: 6.0 },
         style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) }) { mut v =>
         bloodlineui.divider(mut v, "edge", t, false)
         v.row("header", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 26.0 },

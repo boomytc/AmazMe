@@ -5,11 +5,14 @@ namespace desktop
 // macOS traffic lights occupy x=12..70 at the top-left; sidebar and header
 // respect clearance while keeping a calm 48pt top chrome bar.
 priv const TITLE_INSET: f32 = 24.0
-priv const HEADER_TOP: f32 = 12.0
+priv const NAV_BAR_HEIGHT: f32 = 48.0
+priv const HEADER_TOP: f32 = 9.0
 priv const HEADER_HEIGHT: f32 = 30.0
 priv const BODY_BOTTOM: f32 = 12.0
 priv const MESSAGE_INSET: f32 = 16.0
 priv const SIDEBAR_WIDTH: f32 = 256.0
+priv const RIGHT_SIDEBAR_WIDTH: f32 = 320.0
+priv const RIGHT_BREAKPOINT: f32 = 1080.0
 priv const READING_MAX_WIDTH: f32 = 780.0
 priv const BREAKPOINT: f32 = 824.0
 priv const NAV_CONTROL: f32 = 30.0
@@ -30,6 +33,15 @@ priv fn sidebar_shown(s: State, width: f32) -> bool {
 
 priv fn sidebar_span(s: State, width: f32) -> f32 {
     if width < BREAKPOINT || s.book.sidebar_collapsed { 0.0f32 } else { SIDEBAR_WIDTH + 1.0 }
+}
+
+priv fn right_pane_shown(s: State, width: f32) -> bool {
+    s.book.chat && !s.book.right_pane.is_empty() && width >= RIGHT_BREAKPOINT &&
+        !in_settings(s) && !inspecting(s) && !finding_text(s) && s.buffer.is_none()
+}
+
+priv fn right_pane_span(s: State, width: f32) -> f32 {
+    if right_pane_shown(s, width) { RIGHT_SIDEBAR_WIDTH + 1.0 } else { 0.0f32 }
 }
 
 priv fn reading_cap(width: f32) -> f32 {
@@ -53,7 +65,8 @@ priv fn body_padding(width: f32) -> f32 {
 
 priv fn body_padding_for(s: State, width: f32) -> f32 {
     if width < BREAKPOINT { return 14.0 }
-    centered_padding(width, width - sidebar_span(s, width), 20.0)
+    let avail = width - sidebar_span(s, width) - right_pane_span(s, width)
+    centered_padding(width, avail, 20.0)
 }
 
 priv fn body_origin(width: f32) -> f32 {
@@ -67,13 +80,13 @@ priv fn body_origin_for(s: State, width: f32) -> f32 {
 priv fn content_width(width: f32) -> f32 { width - body_origin(width) - body_padding(width) }
 
 priv fn content_width_for(s: State, width: f32) -> f32 {
-    width - body_origin_for(s, width) - body_padding_for(s, width)
+    width - sidebar_span(s, width) - right_pane_span(s, width) - 2.0 * body_padding_for(s, width)
 }
 
 priv fn body_room(s: State, height: f32) -> f32 {
     let gap = body_gap(height)
     let error = if s.notice.is_empty() && !save_failed(s) { 0.0f32 } else { bloodlineui.CONTROL_HEIGHT + gap }
-    height - HEADER_TOP - HEADER_HEIGHT - BODY_BOTTOM - 1.0 - 2.0 * gap - error
+    height - NAV_BAR_HEIGHT - BODY_BOTTOM - 1.0 - 2.0 * gap - error
 }
 
 priv fn needs_status(s: State, c: agent.Session) -> bool {
@@ -336,12 +349,25 @@ priv fn glass_composer_style(s: State, t: bloodlineui.Theme, focused: bool) -> u
     }
 }
 
-/// Calm macOS native vibrant sidebar surface.
+/// Calm macOS native vibrant Left Sidebar surface (Layer 1).
 priv fn glass_sidebar_style(t: bloodlineui.Theme) -> ui.Style {
     ui.Style {
         vibrancy: true
-        bg: .Some(ui.Color.from_rgb(t.page, if t.dark { 0.88 } else { 0.90 }))
+        bg: .Some(ui.Color.from_rgb(if t.dark { 0x17171b } else { 0xf3f3f6 }, if t.dark { 0.90 } else { 0.92 }))
     }
+}
+
+/// Calm translucent Right Sidebar / Inspector surface (Layer 4, matching sidebar tonal family).
+priv fn glass_right_sidebar_style(t: bloodlineui.Theme) -> ui.Style {
+    ui.Style {
+        vibrancy: true
+        bg: .Some(ui.Color.from_rgb(if t.dark { 0x18181d } else { 0xf5f5f8 }, if t.dark { 0.92 } else { 0.94 }))
+    }
+}
+
+/// Subtle translucent fill for the full-width Main Content Top Navigation Bar (Layer 2).
+priv fn main_nav_bar_color(t: bloodlineui.Theme) -> ui.Color {
+    ui.Color.from_rgb(if t.dark { 0x151519 } else { 0xfafafc }, if t.dark { 0.92 } else { 0.94 })
 }
 
 /// Recessed concentric inner card surface for sections inside Liquid Glass popovers & settings.

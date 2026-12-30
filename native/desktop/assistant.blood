@@ -47,7 +47,8 @@ priv fn chat_title(c: agent.Session) -> str {
 
 priv fn chat_sessions(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let key = if filtering(s) { "matches:${s.navigation.attention}:${s.conversation.query}" } else { "chats-${s.session_offset}-false" }
-    v.scroll(key, ui.Box { h: .Fill, gap: if filtering(s) { 0.0 } else { bloodlineui.SPACE_XS } }) { mut v =>
+    v.scroll(key, ui.Box { h: .Fill, gap: if filtering(s) { 0.0 } else { bloodlineui.SPACE_XS },
+        pad: ui.Insets.xy(NAV_PAD, 6.0) }) { mut v =>
         if s.session_more && filtering(s) { body_text(mut v, "limit", "显示前 128 条，请缩小搜索范围。", t) }
         if s.conversation.sessions.is_empty() && filtering(s) {
             body_text(mut v, "miss", if s.due_list == 0 { "搜索中…" } else if s.navigation.attention { "暂无待处理会话" } else { "未找到匹配会话" }, t)
@@ -96,13 +97,18 @@ priv fn chat_header(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             icon_button(mut v, "graph", .Graph, "任务图", t, icon, chat(.Panel { name: "graph" }))
         }
         let usage = if c.used > 0 { "⌘⇧T  ·  ${c.used} tokens  ·  第 ${c.turn} 轮" } else { "⌘⇧T" }
-        icon_button(mut v, "timeline", .Clock, "时间线", t, icon, chat(.Panel { name: "timeline" }), usage)
+        icon_button(mut v, "timeline", .Clock, "时间线", t, bloodlineui.Action { selected: showing_trail(s), ..icon }, chat(.Panel { name: "timeline" }), usage)
     }
     if !s.book.folder.is_empty() {
-        icon_button(mut v, "files", .FolderCode, "工作区", t, bloodlineui.Action { disabled: blocked(s), ..icon }, browse(.Open {}))
+        icon_button(mut v, "files", .FolderCode, "工作区", t, bloodlineui.Action { selected: inspecting(s), disabled: blocked(s), ..icon }, browse(.Open {}))
     }
     if s.conversation.view.is_some() {
         icon_button(mut v, "details", .More, "会话管理", t, bloodlineui.Action { selected: s.conversation.panel == "details", ..icon }, chat(.Panel { name: "details" }))
+    }
+    if v.width() >= RIGHT_BREAKPOINT {
+        let right_open = !s.book.right_pane.is_empty()
+        icon_button(mut v, "right-sidebar", .Layers, if right_open { "收起右侧边栏" } else { "展开右侧边栏" }, t,
+            bloodlineui.Action { selected: right_open, ..icon }, Msg.ToggleRightPane, "⌘⇧\\")
     }
 }
 

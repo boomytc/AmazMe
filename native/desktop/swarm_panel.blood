@@ -6,13 +6,15 @@ priv struct SwarmPanelState {
     posts: Vec<agent.SwarmPost> = []
 }
 
-priv fn swarm_panel_view(panel: SwarmPanelState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn swarm_panel_view(s: State, panel: SwarmPanelState, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let .Some(run) = panel.run else { return }
+    let card_w = std.f32.min(440.0, std.f32.max(300.0, v.width() - 24.0))
     let header = if run.status == "running" { "协作中 (${run.members.len()} 名成员)" } else { "协作记录 · ${run.status}" }
     v.col("swarm-panel", ui.Box {
-        gap: 6.0, pad: ui.Insets.all(10.0)
-        style: v.style(ui.Style { radius: 8.0, bg: .Some(bloodlineui.color(t.panel)), border_w: 1.0, border: .Some(bloodlineui.color(t.border)) })
+        w: .Fixed { pt: card_w }, gap: 8.0, pad: ui.Insets.all(14.0)
+        style: v.style(glass_popover_style(s, t, popover_radius(s)))
     }) { mut v =>
+        v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
         line(mut v, "header", header, t.text, 14.0, true)
         v.on_click(control(.ToggleSwarmPanel))
         v.row("ops", ui.Box { gap: 6.0, align: .Center }) { mut v =>
@@ -21,18 +23,29 @@ priv fn swarm_panel_view(panel: SwarmPanelState, mut v: ui.View<Msg>, t: bloodli
             bloodlineui.action(mut v, "refresh", "刷新", t, bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.RefreshSwarm))
             bloodlineui.action(mut v, "integrate", "多文件整合", t, bloodlineui.Action { height: 26.0 }, control(.OpenSwarmIntegrate))
             if run.status == "running" {
-                bloodlineui.action(mut v, "cancel", "级联取消", t, bloodlineui.Action { kind: .Ghost, height: 26.0 },
+                bloodlineui.action(mut v, "cancel", "全部取消", bloodlineui.Theme { text: t.danger, ..t },
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 },
                     control(.CancelSwarm { swarm_id: run.swarm_id.clone() }))
             }
         }
         if panel.expanded {
             for m in run.members {
-                let perm = if m.writes { "独立 worktree" } else { "强制只读" }
+                let perm = if m.writes { "独立 worktree" } else { "只读" }
                 let rep = if m.repairs > 0 { " · 返工 ${m.repairs}/${agent.SWARM_MAX_REPAIRS}" } else { "" }
-                line(mut v, "member:${m.name}", "${m.name} (${m.model_ref}) · $perm · ${m.status}$rep", t.text, 12.0, false)
+                let active = swarm_member_active(m.status)
+                v.row("member:${m.name}", ui.Box {
+                    h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(8.0, 0.0)
+                    style: v.style(ui.Style {
+                        overlay: true, radius: row_radius(s), squircle: true, corners: .Squircle
+                        bg: .Some(if active { glass_pill_bg(t, true) } else { ui.Color.clear() })
+                    })
+                }) { mut v =>
+                    line(mut v, "text", "${m.name} (${m.model_ref}) · $perm · ${m.status}$rep",
+                        if active { t.text } else { t.muted }, 12.0, active)
+                }
             }
             for post in panel.posts {
-                line(mut v, "post:${post.id}", "[${post.channel}] ${post.sender}: ${post.body}", t.muted, 11.0, false)
+                line(mut v, "post:${post.id}", "[${post.channel}] ${post.sender}: ${post.body}", t.muted, 11.5, false)
             }
         }
     }
