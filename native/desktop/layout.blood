@@ -293,7 +293,7 @@ priv fn glass_rim_edge(t: bloodlineui.Theme) -> ui.Color {
     if t.dark { ui.Color.from_rgb(0xffffff, 0.22) } else { ui.Color.from_rgb(t.text, 0.14) }
 }
 
-/// Unified Apple Liquid Glass surface for floating composer popovers (Model Picker, Context Monitor, Policy, Reply Dock, Rewind).
+/// Unified Apple Liquid Glass surface for floating composer popovers (Context Monitor, Policy, Reply Dock).
 priv fn glass_popover_style(s: State, t: bloodlineui.Theme, radius: f32, enter_dy: f32 = 6.0) -> ui.Style {
     let calm = reduced_motion(s)
     ui.Style {
@@ -375,7 +375,7 @@ priv fn glass_slash_style(s: State, t: bloodlineui.Theme) -> ui.Style {
     }
 }
 
-/// Unified recessed segmented track container (used by Thinking bar, Rewind modes, Settings segmented controls).
+/// Unified recessed segmented track container (used by Settings segmented controls).
 priv fn glass_segmented_track_style(s: State, t: bloodlineui.Theme, overlay: bool = false) -> ui.Style {
     ui.Style {
         overlay

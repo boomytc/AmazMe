@@ -31,7 +31,7 @@ priv fn drain_rpc(mut s: State) -> Vec<agent.Request> {
             }
             "checkpoints" => {
                 let items: Vec<agent.Checkpoint> = [agent.Checkpoint {
-                    sid: req.session.clone(), turn: 2, start_tree: "aaa", end_tree: "bbb"
+                    sid: req.session.clone(), turn: 2, start_tree: "aaa", end_tree: "bbb", created: 900, previewed_at: 1000
                     files: [agent.TurnFileChange { path: "src/main.blood", added: 3, removed: 1 }]
                     diff_preview: "--- a/src/main.blood\n+++ b/src/main.blood\n+let ok = true"
                 }]
@@ -228,18 +228,38 @@ test "double-Esc opens floating rewind timeline and triggers checkpoints/rewind 
     assert r1.len() == 2 && r1[0].op == "checkpoints" && r1[1].op == "session_refs"
     assert s.rewind.checkpoints.len() == 1
 
-    // Click per-turn undo button -> triggers rewind RPC!
+    // A row opens the diff. The only write path is accepting that exact review.
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     assert aligned(box(scene, ui.key("root").child("body").child("dialogue")).h, base_h)
     let rp = popover_anchor().child("rewind-panel")
-    click(mut scene, mut s, rp.child("turn:2").child("actions").child("undo-btn"))
+    assert scene.rect_of(rp.child("modes")).is_none()
+    click(mut scene, mut s, rp.child("list").child("turn:2"))
+    assert s.rewind.selected_turn == 2 && next_control_rpc(s).is_none()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(rp.child("preview:2").child("diff")).is_some()
+    let restore = rp.child("actions").child("restore")
+    click(mut scene, mut s, restore)
+    assert s.confirm is .Some(t) && t.kind == "rewind" && !t.detail.contains("移除") && next_control_rpc(s).is_none()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    assert scene.rect_of(rp).is_none()
+    let actions = ui.key("root").child("confirm-host").child("confirm").child("card").child("actions")
+    click(mut scene, mut s, actions.child("cancel"))
+    assert s.confirm.is_none() && s.rewind.open && s.rewind.selected_turn == 2 && next_control_rpc(s).is_none()
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, restore)
+    scene.invalidate()
+    let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
+    click(mut scene, mut s, actions.child("accept"))
+    act(mut s, .Confirm { action: .Accept })
+    assert s.controls.pending_rpc.len() == 1 && s.confirm.is_none() && !s.rewind.open
     let r2 = drain_rpc(mut s)
-    assert r2.len() >= 1 && r2[0].op == "rewind" && r2[0].at == 2
-
-    // Esc again closes Rewind Timeline.
-    scene.input(mut s, .Key { key: .Escape })
-    assert !s.rewind.open
+    assert r2.len() == 2 && r2[0].op == "rewind" && r2[1].op == "checkpoints"
+    assert r2[0] == agent.rewind_request(s.rewind.checkpoints[0], r2[0].id) && !r2[0].id.is_empty()
+    assert s.feedback is .Some(flash) && flash.action == .FilesRestored
 }
 
 test "floating quick reply dock submits short answers preserving draft and routes approvals to native form" {
@@ -847,7 +867,7 @@ test "liquid glass optical calibration, whole-row provider accordion, active rig
     assert seg_track.radius > seg_item.radius
 
     // 2. Localization helpers never leak raw internal enum identifiers.
-    assert rewind_mode_label("both") == "对话与代码" && rewind_mode_label("code_only") == "仅代码"
+    assert confirm_title("rewind", "第 2 轮") == "恢复第 2 轮的文件？"
     assert swarm_status_label("running") == "运行中" && swarm_status_label("changes_requested") == "待修改"
     assert provider_protocol_label("openai_compat") == "OpenAI 兼容"
 

@@ -50,8 +50,7 @@ priv fn assistant_segments(mut feed: Transcript, doc: Document, m: agent.Message
     append_markdown(mut feed, doc, width, false, true)
     if feed.rows.len() <= at { return }
     gap(mut feed, 6.0)
-    let meta = if !m.reasoning.is_empty() { "含思考过程" } else { "" }
-    segment(mut feed, Segment { kind: "turn-footer", height: FOOTER_HEIGHT, raw: meta,
+    segment(mut feed, Segment { kind: "turn-footer", height: FOOTER_HEIGHT,
         message: .Some(MessageActions { text: m.text.clone(), seq: if m.calls.is_empty() { m.seq } else { 0 } }) })
 }
 
@@ -91,23 +90,6 @@ priv fn turn_footer_row(mut v: ui.View<Msg>, key: str, row: Segment, t: bloodlin
         if can_fork && action.seq > 0 {
             ghost_icon_action(mut v, "fork", .Fork, "从此分支", t,
                 chat(.Intent { name: "fork", at: action.seq }), "从这里创建分支")
-            ghost_icon_action(mut v, "rewind", .Rewind, "回退到此", t,
-                control(.ToggleRewindPanel), "打开回退时间线")
-        }
-        if !right_align && !row.raw.is_empty() {
-            v.spacer("meta-gap", .Fixed { pt: 6.0 }, .Hug)
-            let think_hex: u32 = if t.dark { 0xa78bfa } else { 0x6d28d9 }
-            v.row("meta-pill", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, gap: 5.0, align: .Center,
-                pad: ui.Insets.xy(7.0, 0.0), style: v.style(ui.Style {
-                    radius: 999.0, bg: .Some(ui.Color.from_rgb(think_hex, if t.dark { 0.12 } else { 0.07 }))
-                }) }) { mut v =>
-                dot(mut v, think_hex)
-                v.text_box("meta", row.raw, .Hug, .Hug, v.style(ui.Style {
-                    font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM }
-                    color: .Some(ui.Color.from_rgb(think_hex, if t.dark { 0.92 } else { 0.88 })), text_trim: .Cap
-                }))
-                v.decorative()
-            }
         }
     }
 }

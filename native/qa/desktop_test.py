@@ -749,14 +749,25 @@ def task_controls(bindir):
 
 def interactive_controls(bindir):
     """Real foreground macOS window clicks & double-Esc driving live async service RPCs (M8–M14)."""
+    from rewind_test import git, snapshot_tree
+
     with Lab(bindir) as lab:
-        assert lab.ask("agent", flow=dict(op="create", id="c-ctl", session="m8m14", folder=str(lab.folder), title="原生控件联调"))["flow"]["status"] == "ok"
+        repo = lab.root / "review"
+        repo.mkdir()
+        git(repo, "init", "-b", "main")
+        source = repo / "first.txt"
+        source.write_text("original\n")
+        git(repo, "add", "first.txt")
+        index_before = git(repo, "write-tree")
+        first = snapshot_tree(repo, lab.root / "review.idx", "refs/amazme-rewind/m8m14/1-start")
+        source.write_text("updated\n")
+        last = snapshot_tree(repo, lab.root / "review.idx", "refs/amazme-rewind/m8m14/1")
+        assert lab.ask("agent", flow=dict(op="create", id="c-ctl", session="m8m14", folder=str(repo), title="原生控件联调"))["flow"]["status"] == "ok"
         cp = {
-            "sid": "m8m14", "turn": 1, "branch": "main",
-            "start_tree": "1" * 40, "end_tree": "2" * 40,
+            "sid": "m8m14", "turn": 1, "branch": "main", "start_tree": first, "end_tree": last,
             "ref_name": "refs/amazme-rewind/m8m14/1",
-            "files": [{"path": "first.txt", "status": "M", "added": 2, "removed": 1}],
-            "diff_preview": "--- a/first.txt\n+++ b/first.txt\n+updated"
+            "files": [{"path": "first.txt", "status": "M", "added": 1, "removed": 1}],
+            "diff_preview": git(repo, "diff-tree", "-p", first, last)
         }
         assert lab.ask("agent", flow=dict(op="save_checkpoint", id="cp-ctl", session="m8m14", text=json.dumps(cp)))["flow"]["status"] == "ok"
 
@@ -811,10 +822,27 @@ def interactive_controls(bindir):
             # 3. Double-Esc opens Rewind Timeline & loads real checkpoint from service!
             ui.act("escape")
             ui.act("escape")
-            until(lambda: any("回退时间线" in t for t in ui.labels()) and any("第 1 轮：" in t for t in ui.labels()),
-                  "double-Esc opened rewind timeline with live checkpoint")
+            ui.visible("回退时间线", "查看第 1 轮文件变更")
+            assert not {"回退到此", "仅对话", "对话与代码", "撤销本轮"}.intersection(ui.labels())
+            ui.act("press", "查看第 1 轮文件变更")
+            ui.visible("恢复本轮文件…", "+updated")
+            ui.act("press", "恢复本轮文件…")
+            ui.visible("确认恢复", "取消")
+            ui.act("press", "取消")
+            ui.visible("恢复本轮文件…")
+            assert source.read_text() == "updated\n"
+            ui.act("press", "恢复本轮文件…")
+            ui.visible("确认恢复")
+            ui.act("press", "确认恢复")
+            until(lambda: source.read_text() == "original\n", "only the confirmed restore wrote files")
+            assert git(repo, "write-tree") == index_before
+            ui.act("press", "会话管理")
+            ui.visible("回退时间线")
+            ui.act("press", "回退时间线")
+            ui.visible("已恢复", "查看第 1 轮文件变更")
             ui.act("escape")
-            until(lambda: all("回退时间线" not in t for t in ui.labels()), "Esc closed rewind timeline")
+            ui.act("press", "返回对话")
+            until(lambda: "回退时间线" not in ui.labels(), "back to the composer")
 
             # 4. Open Composer Policy popover -> click 工作区自动 & 即时撤销 -> verify real service policy + audit!
             ui.visible("确认")

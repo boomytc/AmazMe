@@ -1,13 +1,12 @@
 namespace desktop
 
-test "double-Esc opens rewind timeline and renders per-turn code review card and session ref pills" {
+test "double-Esc opens a bounded checkpoint list and session references with a review per turn" {
     let s = seeded_chat(agent.Session { id: "rw-1", folder: "/demo", title: "回退测试", phase: "done", seq: 3 })
     // Single Esc does not open; second Esc within 450ms opens timeline.
     assert !tap_rewind_escape(mut s.rewind, 1000)
     assert tap_rewind_escape(mut s.rewind, 1300)
+    open_rewind(mut s, 0)
     assert s.rewind.open
-    assert select_rewind_mode(mut s.rewind, "code_only")
-    assert !select_rewind_mode(mut s.rewind, "invalid")
 
     s.rewind.checkpoints.push(agent.Checkpoint {
         sid: "rw-1", turn: 2, start_tree: "aaa", end_tree: "bbb"
@@ -19,19 +18,54 @@ test "double-Esc opens rewind timeline and renders per-turn code review card and
         ]
         diff_preview: "--- a/src/a.blood\n+++ b/src/a.blood\n+let x = 1"
     })
-    s.rewind.expanded_diff = true
+    for turn in 3..65u64 { s.rewind.checkpoints.push(agent.Checkpoint { sid: "rw-1", turn }) }
     s.rewind.session_refs.push(agent.SessionRef { sid: "rw-1", target_sid: "old-1", target_title: "旧排查", excerpts: ["摘要1"] })
 
-    let scene = ui.Scene.open<Msg>(2048, 1080.0, 720.0)
+    let scene = ui.Scene.open<Msg>(4096, 600.0, 520.0)
     defer scene.close()
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let body = ui.key("root").child("popover-host").child("backdrop").child("anchor").child("rewind-panel")
-    assert scene.rect_of(body.child("title")).is_some()
-    assert scene.rect_of(body.child("turn:2").child("summary")).is_some()
-    assert scene.rect_of(body.child("session-refs").child("ref:old-1")).is_some()
+    assert scene.rect_of(body.child("head").child("title")).is_some()
+    assert scene.rect_of(body.child("list").child("turn:2").child("summary")).is_some()
+    assert scene.rect_of(body.child("list").child("ref:old-1")).is_some()
+    assert box(scene, body).y >= NAV_BAR_HEIGHT
+    click(mut scene, mut s, body.child("list").child("turn:2"))
+    assert s.rewind.selected_turn == 2
+    act(mut s, control(.RewindEscape))
+    assert s.rewind.open && s.rewind.selected_turn == 0
 
     // Esc again closes timeline.
     assert !tap_rewind_escape(mut s.rewind, 2000) && !s.rewind.open
+}
+
+test "file restore cannot outlive its branch, session or reviewed checkpoint" {
+    let s = chat_demo()
+    act(mut s, control(.RewindEscape))
+    act(mut s, control(.RewindEscape))
+    assert !s.rewind.open && next_control_rpc(s).is_none()
+    let cp = agent.Checkpoint {
+        sid: "one", turn: 1, start_tree: "a", end_tree: "b", created: 20, previewed_at: 30
+        files: [agent.TurnFileChange { path: "a", status: "A" }]
+    }
+    for change in ["branch", "session", "tree", "busy", "readonly", "stale", "refresh"] {
+        let item = seeded_chat(agent.Session { id: "one", folder: "/demo", phase: "done", seq: 2 })
+        item.rewind.open = true
+        item.rewind.selected_turn = 1
+        item.rewind.checkpoints = [cp.clone()]
+        act(mut item, control(.ReviewRestore { request: agent.rewind_request(cp) }))
+        assert item.confirm is .Some(t) && t.detail.contains("移除本轮新增的 1 个文件") && next_control_rpc(item).is_none()
+        match change {
+            "branch" => item.book.branch = "other"
+            "session" => navigate(mut item, "other", "/demo")
+            "tree" => item.rewind.checkpoints[0].end_tree = "new"
+            "busy" => item.start = true
+            "readonly" => item.conversation.view = .Some(agent.Session { id: "one", folder: "/demo", readonly: true })
+            "stale" => item.conversation.stale = true
+            _ => item.rewind.checkpoints[0].previewed_at = 31
+        }
+        act(mut item, .Confirm { action: .Accept })
+        assert item.confirm.is_none() && next_control_rpc(item).is_none()
+    }
 }

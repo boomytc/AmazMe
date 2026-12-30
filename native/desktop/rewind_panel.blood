@@ -4,23 +4,19 @@ priv struct RewindTimelineState {
     open: bool = false
     esc_count: u64 = 0
     last_esc_ms: u64 = 0
-    mode: str = "both"
     checkpoints: Vec<agent.Checkpoint> = []
     selected_turn: u64 = 0
-    expanded_diff: bool = false
     session_refs: Vec<agent.SessionRef> = []
-    disclaimer: str = "注意：代码回退仅恢复工作区文件，不会撤销命令、网络或外部数据库副作用。"
+    error: str = ""
 }
 
-/// Double-Escape within 450ms opens the conversation/code Rewind timeline.
 priv fn tap_rewind_escape(mut rw: RewindTimelineState, now_ms: u64) -> bool {
     if rw.open {
-        rw.open = false
+        if rw.selected_turn != 0 { rw.selected_turn = 0 } else { rw.open = false }
         rw.esc_count = 0
         return false
     }
     if rw.esc_count == 1 && now_ms.saturating_sub(rw.last_esc_ms) <= 450 {
-        rw.open = true
         rw.esc_count = 0
         return true
     }
@@ -29,92 +25,215 @@ priv fn tap_rewind_escape(mut rw: RewindTimelineState, now_ms: u64) -> bool {
     false
 }
 
-priv fn select_rewind_mode(mut rw: RewindTimelineState, mode: str) -> bool {
-    if mode != "conversation_only" && mode != "code_only" && mode != "both" { return false }
-    rw.mode = mode.clone()
-    true
+priv fn checkpoint_index(rw: RewindTimelineState, turn: u64) -> Option<u64> {
+    if turn == 0 { return .None }
+    for i in 0..rw.checkpoints.len() {
+        if rw.checkpoints[i].turn == turn { return .Some(i) }
+    }
+    .None
 }
 
-priv fn rewind_mode_label(mode: str) -> str {
-    match mode {
-        "code_only" => "仅代码"
-        "conversation_only" => "仅对话"
-        _ => "对话与代码"
+priv fn refresh_checkpoints(mut s: State) {
+    if s.book.session.is_empty() { return }
+    s.rewind.error = ""
+    if s.controls.pending_rpc.len() >= 16 {
+        s.rewind.error = "正在处理其他请求，请稍后刷新。"
+        return
+    }
+    enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
+}
+
+priv fn open_rewind(mut s: State, turn: u64) {
+    if s.book.session.is_empty() || s.confirm.is_some() || composing(s.note) || !s.book.chat { return }
+    if turn != 0 && checkpoint_index(s.rewind, turn).is_none() { return }
+    if !s.rewind.open {
+        close_composer_popovers(mut s)
+        s.rewind.open = true
+        refresh_checkpoints(mut s)
+        enqueue_control_rpc(mut s, agent.Request { op: "session_refs", session: s.book.session.clone() })
+    }
+    s.rewind.esc_count = 0
+    s.rewind.selected_turn = turn
+}
+
+priv fn restore_blocker(s: State, cp: agent.Checkpoint) -> str {
+    if control_request_pending(s, "rewind", "") { return "正在恢复文件…" }
+    if control_request_pending(s, "checkpoints", "") { return "正在刷新检查点…" }
+    if !s.rewind.error.is_empty() { return s.rewind.error.clone() }
+    let .Some(c) = s.conversation.view else { return "请先打开会话" }
+    if !s.online || s.conversation.stale || s.book.session != c.id || cp.sid != c.id ||
+        c.folder != s.book.folder || c.branch != s.book.branch { return "请刷新会话后重试" }
+    if c.archived || c.readonly { return "当前会话仅可预览" }
+    if agent.active(c) || c.phase == "unknown" { return "请等待当前任务结束" }
+    if cp.branch != c.branch { return "请先切换到分支 ${visible_name(cp.branch)}" }
+    if blocked(s) || composing(s.note) || s.controls.pending_rpc.len() >= 16 { return "请等待当前操作完成" }
+    let check = agent.validate_code_restore(cp, cp.previewed_at)
+    if !check.ok { return check.reason.clone() }
+    if !cp.backup_tree.is_empty() { return "此轮文件已恢复" }
+    ""
+}
+
+// Both the review button and the confirmation must refer to the same preview.
+priv fn current_restore(s: State, req: agent.Request) -> bool {
+    if !s.rewind.open || s.rewind.selected_turn != req.at || s.confirm.is_some() { return false }
+    let .Some(i) = checkpoint_index(s.rewind, req.at) else { return false }
+    let cp = s.rewind.checkpoints[i]
+    req == agent.rewind_request(cp) && restore_blocker(s, cp).is_empty()
+}
+
+priv fn review_restore(mut s: State, req: agent.Request) {
+    if !current_restore(s, req) { return }
+    let .Some(i) = checkpoint_index(s.rewind, req.at) else { return }
+    let files = s.rewind.checkpoints[i].files
+    let count = files.len()
+    let added = 0u64
+    for file in files { if file.status == "A" { added += 1 } }
+    let detail = if added == count { "将移除本轮新增的 $count 个文件。" }
+        else if added > 0 { "将恢复 ${count - added} 个文件，并移除本轮新增的 $added 个文件。" }
+        else { "将 $count 个文件恢复到本轮开始前的状态。" }
+    s.confirm = .Some(ConfirmTarget {
+        kind: "rewind", name: "第 ${req.at} 轮", confirm_label: "确认恢复",
+        detail: move detail
+        request: .Some(req.clone())
+    })
+}
+
+priv fn accept_restore(mut s: State, req: agent.Request) {
+    if !current_restore(s, req) {
+        if req.session == s.book.session {
+            s.rewind.error = "检查点或会话已改变，请刷新后重新确认。"
+        }
+        return
+    }
+    let command = req.clone()
+    command.id = next_control_id(mut s, "rw")
+    enqueue_control_rpc(mut s, move command)
+    close_composer_popovers(mut s)
+    s.focus_on_open = true
+}
+
+priv fn checkpoint_row(mut v: ui.View<Msg>, t: bloodlineui.Theme, cp: agent.Checkpoint) {
+    let files = agent.collapsed_paths(cp.files.view_of())
+    let paths = if files.is_empty() { "没有文件变更" } else { visible_name(std.text.join(files, "、")) }
+    let status = if !cp.backup_tree.is_empty() { "已恢复" } else { "${cp.files.len()} 个文件" }
+    v.row("turn:${cp.turn}", ui.Box {
+        h: .Fixed { pt: 40.0 }, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0), align: .Center
+        style: v.style(ui.Style { radius: 8.0, hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t)) })
+    }) { mut v =>
+        bloodlineui.text(mut v, "turn", "第 ${cp.turn} 轮", t, bloodlineui.Text { size: 12.5, strong: true })
+        line(mut v, "summary", paths, t.muted, 12.0, false)
+        bloodlineui.text(mut v, "count", status, t, bloodlineui.Text { size: 11.5, muted: true })
+        icons.icon(mut v, "next", .ChevronRight, 12.0, t.muted)
+    }
+    v.on_click(control(.OpenRewind { turn: cp.turn }))
+    v.describe_label("查看第 ${cp.turn} 轮文件变更")
+    hint_for(mut v, paths, t, "turn:${cp.turn}")
+}
+
+priv fn checkpoint_detail(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, cp: agent.Checkpoint, card_w: f32) {
+    let lines = Vec.new<str>()
+    // The file row already identifies a single path. Keep Git's hunk ranges,
+    // mode-only changes and multi-file boundaries, and copy the original diff.
+    let at = if cp.files.len() == 1 && cp.diff_preview.starts_with("diff --git ") {
+        let hunk = cp.diff_preview.find("\n@@ ") catch { std.NotFound {} => cp.diff_preview.len() }
+        if hunk < cp.diff_preview.len() && !cp.diff_preview[0..hunk].contains(" mode ") { hunk + 1 } else { 0u64 }
+    } else { 0u64 }
+    let cols = ((card_w - 46.0) / 7.2).to_u64()
+    while at < cp.diff_preview.len() && lines.len() < 120 {
+        lines.push(reading_line(cp.diff_preview, cols, mut at))
+    }
+    if at < cp.diff_preview.len() { lines.push("… 可复制差异预览查看其余内容") }
+    let count = std.num.min(cp.files.len(), agent.REWIND_MAX_FILES)
+    let height = count.to_f32() * 28.0 + (if lines.is_empty() { 0.0 } else { 20.0 + lines.len().to_f32() * 18.0 })
+    let list_h = task_list_height(s, v.width(), v.height(), height, 108.0)
+    v.scroll("preview:${cp.turn}", ui.Box { h: .Fixed { pt: list_h } }) { mut v =>
+        for i in 0..count {
+            let file = cp.files[i]
+            v.row("file:$i", ui.Box { h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                bloodlineui.text(mut v, "kind", file.status, bloodlineui.Theme { text: git_status_ink(file.status, t), ..t },
+                    bloodlineui.Text { size: 12.0, mono: true })
+                line(mut v, "path", visible_name(file.path), t.text, 12.5, false)
+                if file.binary {
+                    bloodlineui.text(mut v, "binary", "二进制", t, bloodlineui.Text { size: 11.5, muted: true })
+                } else {
+                    bloodlineui.text(mut v, "stat", "+${file.added}  −${file.removed}", t, bloodlineui.Text { size: 11.5, mono: true, muted: true })
+                }
+            }
+            hint_for(mut v, visible_name(file.path), t, "file:$i")
+        }
+        if !lines.is_empty() {
+            v.col("diff", ui.Box { pad: ui.Insets.all(9.0),
+                style: v.style(ui.Style { radius: 8.0, bg: .Some(ui.Color.from_rgb(t.text, 0.045)) }) }) { mut v =>
+                for i in 0..lines.len() {
+                    let row = lines[i]
+                    let ink = if row.starts_with("+") && !row.starts_with("+++") { t.success }
+                        else if row.starts_with("-") && !row.starts_with("---") { t.danger } else { t.muted }
+                    v.text_box("line:$i", row.clone(), .Fill, .Fixed { pt: 18.0 }, v.style(ui.Style {
+                        font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO }, text_trim: .Cap, color: .Some(bloodlineui.color(ink))
+                    }))
+                }
+            }
+        }
+    }
+    bloodlineui.divider(mut v, "edge", t, false)
+    v.row("actions", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 30.0 } }) { mut v =>
+        let reason = restore_blocker(s, cp)
+        if reason.is_empty() {
+            line(mut v, "scope", "恢复文件，保留对话和提交", t.muted, 12.0, false)
+            icon_pill(mut v, "restore", .Undo, "恢复本轮文件…", t, bloodlineui.Action { height: 30.0 },
+                control(.ReviewRestore { request: agent.rewind_request(cp) }))
+        } else {
+            line(mut v, "scope", reason, t.muted, 12.0, false)
+            hint_for(mut v, reason, t, "scope")
+        }
     }
 }
 
 priv fn rewind_panel_view(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let rw = s.rewind
-    if !rw.open && rw.checkpoints.is_empty() && rw.session_refs.is_empty() { return }
     let card_w = std.f32.min(440.0, std.f32.max(300.0, v.width() - 24.0))
+    let selected = checkpoint_index(rw, rw.selected_turn)
+    let pending = control_request_pending(s, "checkpoints", "")
     v.col("rewind-panel", ui.Box {
-        w: .Fixed { pt: card_w }, gap: 10.0, pad: ui.Insets.all(14.0)
-        style: v.style(glass_popover_style(s, t, popover_radius(s)))
+        w: .Fixed { pt: card_w }, gap: 8.0, pad: ui.Insets.all(12.0)
+        style: v.style(solid_popover_style(s, t))
     }) { mut v =>
-        v.key(.Escape, ui.Mods {}, control(.ClosePopovers))
-        if rw.open {
-            v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                icons.icon(mut v, "icon", .Rewind, 15.0, t.accent)
-                line(mut v, "label", "回退时间线", t.text, 14.0, true)
-                icon_button(mut v, "close", .Close, "关闭", t,
-                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleRewindPanel))
-            }
-            // Keep direct child key `title` for existing layout/a11y contracts while showing clean localized mode text.
-            line(mut v, "title", "回退范围：${rewind_mode_label(rw.mode)}", t.muted, 12.0, false)
-            v.row("modes", ui.Box {
-                gap: 3.0, align: .Center, pad: ui.Insets.all(3.0)
-                style: v.style(glass_segmented_track_style(s, t, true))
-            }) { mut v =>
-                for m in ["both", "code_only", "conversation_only"] {
-                    let active = rw.mode == m
-                    v.row("mode:$m", ui.Box {
-                        w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center
-                        style: v.style(glass_segmented_item_style(s, t, active, true))
-                    }) { mut v =>
-                        v.text_box("t", rewind_mode_label(m), .Hug, .Hug, v.style(ui.Style {
-                            overlay: true, font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM }
-                            color: .Some(bloodlineui.color(if active { t.accent } else { t.text })), text_trim: .Cap
-                        }))
-                    }
-                    v.on_click(control(.SetRewindMode { mode: m.clone() }))
+        v.key(.Escape, ui.Mods {}, control(.RewindEscape))
+        v.row("head", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 28.0 } }) { mut v =>
+            if selected is .Some(i) {
+                let cp = rw.checkpoints[i]
+                icon_button(mut v, "back", .Back, "返回检查点列表", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.OpenRewind { turn: 0 }))
+                line(mut v, "title", "第 ${cp.turn} 轮 · ${cp.files.len()} 个文件", t.text, 14.0, true)
+                if !cp.diff_preview.is_empty() {
+                    icon_button(mut v, "copy", .Copy, "复制差异预览", t,
+                        bloodlineui.Action { kind: .Ghost, height: 26.0 }, Msg.Copy { value: cp.diff_preview.clone() })
                 }
+            } else {
+                icons.icon(mut v, "icon", .Rewind, 15.0, t.muted)
+                line(mut v, "title", "回退时间线", t.text, 14.0, true)
             }
-            v.row("disclaimer", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                icons.icon(mut v, "warn", .AlertTriangle, 13.0, t.warning)
-                line(mut v, "short", "仅恢复工作区文件（不撤销外部副作用）", t.warning, 11.5, false)
-            }
-            hint_for(mut v, rw.disclaimer, t, "disclaimer")
+            icon_button(mut v, "refresh", .Refresh, "刷新检查点", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: pending }, control(.RefreshCheckpoints))
+            icon_button(mut v, "close", .Close, "关闭", t,
+                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ClosePopovers))
         }
-        for i in 0..rw.checkpoints.len() {
-            if i > 0 { bloodlineui.divider(mut v, "cp-div:$i", t, false) }
-            let cp = rw.checkpoints[i]
-            let paths = agent.collapsed_paths(cp.files.view_of())
-            let more = if cp.files.len() > 3 { " 等 ${cp.files.len()} 个文件" } else { "" }
-            let joined = std.text.join(paths, ", ")
-            v.col("turn:${cp.turn}", ui.Box { gap: 5.0, pad: ui.Insets.xy(2.0, 2.0) }) { mut v =>
-                line(mut v, "summary", "第 ${cp.turn} 轮：$joined$more", t.text, 12.5, true)
-                v.row("actions", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                    let diff_open = rw.expanded_diff && rw.selected_turn == cp.turn
-                    icon_button(mut v, "diff-btn", if diff_open { .Collapse } else { .FileDiff },
-                        if diff_open { "收起差异" } else { "查看差异" }, t,
-                        bloodlineui.Action { kind: .Ghost, height: 26.0, selected: diff_open }, control(.ToggleRewindDiff { turn: cp.turn }))
-                    icon_button(mut v, "undo-btn", .Undo, "撤销本轮", t,
-                        bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ExecuteRewind { turn: cp.turn }))
-                }
-                if rw.expanded_diff && (rw.selected_turn == 0 || rw.selected_turn == cp.turn) && !cp.diff_preview.is_empty() {
-                    v.text_box("diff", agent.clamp_diff_preview(cp.diff_preview), .Fill, .Hug, v.style(ui.Style {
-                        overlay: true, font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO }
-                        color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                    }))
-                }
-            }
-        }
-        if !rw.session_refs.is_empty() {
-            bloodlineui.divider(mut v, "refs-edge", t, false)
-            v.row("session-refs", ui.Box { gap: 6.0 }) { mut v =>
+        if selected is .Some(i) {
+            checkpoint_detail(s, mut v, t, rw.checkpoints[i], card_w)
+        } else if !rw.error.is_empty() {
+            line(mut v, "error", rw.error, t.warning, 12.5, false)
+        } else if rw.checkpoints.is_empty() && rw.session_refs.is_empty() {
+            line(mut v, "empty", if pending { "正在读取检查点…" } else { "此会话暂无文件检查点" }, t.muted, 12.5, false)
+        } else {
+            let list_h = task_list_height(s, v.width(), v.height(),
+                rw.checkpoints.len().to_f32() * 40.0 + rw.session_refs.len().to_f32() * 28.0, 60.0)
+            v.scroll("list", ui.Box { h: .Fixed { pt: list_h } }) { mut v =>
+                for cp in rw.checkpoints { checkpoint_row(mut v, t, cp) }
                 for sr in rw.session_refs {
-                    let lbl = if sr.target_title.is_empty() { sr.target_sid.clone() } else { sr.target_title.clone() }
-                    line(mut v, "ref:${sr.target_sid}", "@$lbl (${sr.excerpts.len()} 段摘录)", t.accent, 12.0, false)
+                    let label = if sr.target_title.is_empty() { sr.target_sid.clone() } else { sr.target_title.clone() }
+                    v.row("ref:${sr.target_sid}", ui.Box { align: .Center, h: .Fixed { pt: 28.0 }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                        line(mut v, "text", "引用 · $label（${sr.excerpts.len()} 段摘录）", t.muted, 12.0, false)
+                    }
                 }
             }
         }

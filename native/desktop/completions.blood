@@ -114,7 +114,7 @@ priv fn candidates(mut menu: Slash, bound: bool) {
             list.push(Completion { name: "/timeline", label: "查看运行时间线", shortcut: "⌘⇧T" })
             list.push(Completion { name: "/branches", label: "查看分支", shortcut: "⌘B" })
             list.push(Completion { name: "/compact", label: "填写上下文摘要" })
-            list.push(Completion { name: "/rewind", label: "打开检查点回溯", shortcut: "Esc×2" })
+            list.push(Completion { name: "/rewind", label: "查看并恢复各轮文件", shortcut: "Esc×2" })
             list.push(Completion { name: "/archive", label: "归档当前会话" })
         }
     }

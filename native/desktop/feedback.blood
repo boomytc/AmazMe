@@ -3,7 +3,7 @@ namespace desktop
 // Success is a brief, noninteractive receipt. Never echo a clipboard value,
 // a file name, or server-supplied text in this layer.
 @derive(Copy, Eq)
-priv enum Feedback { Copied, Cut, Unregistered }
+priv enum Feedback { Copied, Cut, Unregistered, FilesRestored }
 
 @derive(Copy)
 priv struct Flash {
@@ -29,6 +29,7 @@ priv fn feedback_overlay(item: Flash, mut v: ui.View<Msg>, t: bloodlineui.Theme)
         .Copied => "已复制"
         .Cut => "已剪切"
         .Unregistered => "已解除登记"
+        .FilesRestored => "已恢复工作区文件"
     }
     let width = v.width()
     let host = v.style(ui.Style { overlay: true, blocks_input: false, transition: .Snap })

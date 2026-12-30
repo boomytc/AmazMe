@@ -43,7 +43,7 @@ test "user pill and unboxed assistant prose align cleanly with turn-end ghost fo
         let user_copy = user_footer.child("copy-message")
         let user_fork = user_footer.child("fork")
         let user_rewind = user_footer.child("rewind")
-        assert scene.rect_of(user_copy).is_some() && scene.rect_of(user_fork).is_some() && scene.rect_of(user_rewind).is_some()
+        assert scene.rect_of(user_copy).is_some() && scene.rect_of(user_fork).is_some() && scene.rect_of(user_rewind).is_none()
         click(mut scene, mut s, user_copy)
         assert s.copy == text && s.note.clip.is_none() && s.conversation.plan.is_none()
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
@@ -57,16 +57,12 @@ test "user pill and unboxed assistant prose align cleanly with turn-end ghost fo
         let reply_copy = turn_footer.child("copy-message")
         let reply_fork = turn_footer.child("fork")
         let reply_rewind = turn_footer.child("rewind")
-        assert scene.rect_of(reply_copy).is_some() && scene.rect_of(reply_fork).is_some() && scene.rect_of(reply_rewind).is_some()
+        assert scene.rect_of(reply_copy).is_some() && scene.rect_of(reply_fork).is_some() && scene.rect_of(reply_rewind).is_none()
         hover_control(mut scene, mut s, reply_copy)
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert box(scene, answer.child("text")) == label
         click(mut scene, mut s, reply_copy)
         assert s.copy == "回复正文"
-        click(mut scene, mut s, reply_rewind)
-        assert s.rewind.open
-        click(mut scene, mut s, reply_rewind)
-        assert !s.rewind.open
         scene.input(mut s, .Focus { id: user_fork })
         let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
         assert s.hint.keyboard && s.hint.text.contains("从此分支")
@@ -162,10 +158,10 @@ test "live reasoning preview streams above the answer and persisted reasoning to
         let t = palette(dark)
         assert thinking_accent(t) != t.accent && thinking_accent(t) != t.muted
     }
-    // Persisted assistant turn with reasoning shows subtle reasoning metadata pill in the turn footer.
+    // The disclosure above the answer already communicates that reasoning is available.
     scene.invalidate()
     let _ = scene.step_outline(s, mut sh, ui.OutlineText {})
     let footer_idx = find_row(s.conversation.feed, "turn-footer", 6)
-    assert footer_idx < s.conversation.feed.rows.len() && s.conversation.feed.rows[footer_idx].raw == "含思考过程"
-    assert scene.rect_of(list.child("row:$footer_idx").child("meta-pill")).is_some()
+    assert footer_idx < s.conversation.feed.rows.len() && s.conversation.feed.rows[footer_idx].raw.is_empty()
+    assert scene.rect_of(list.child("row:$footer_idx").child("meta-pill")).is_none()
 }

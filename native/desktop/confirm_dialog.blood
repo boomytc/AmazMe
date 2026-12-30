@@ -19,6 +19,7 @@ priv fn confirm_title(kind: str, raw_name: str) -> str {
     let clean = if trimmed.is_empty() { "" } else { visible_name(short(trimmed, 64)) }
     if !clean.is_empty() {
         return match kind {
+            "rewind" => "恢复${clean}的文件？"
             "archive" => "归档会话「$clean」？"
             "clear_goal" => "清除目标「$clean」？"
             "unregister" => "解除登记「$clean」？"
@@ -26,6 +27,7 @@ priv fn confirm_title(kind: str, raw_name: str) -> str {
         }
     }
     match kind {
+        "rewind" => "恢复本轮文件？"
         "archive" => "归档此会话？"
         "clear_goal" => "清除当前目标？"
         "unregister" => "解除此成果登记？"
@@ -51,7 +53,8 @@ priv fn handle_confirm(mut s: State, action: ConfirmAction) {
             let .Some(target) = s.confirm.clone() else { return }
             s.confirm = .None
             if target.request is .Some(req) {
-                chat_action(mut s, .Command { request: req })
+                if target.kind == "rewind" { accept_restore(mut s, req) }
+                else { chat_action(mut s, .Command { request: req }) }
             }
         }
     }
@@ -77,6 +80,9 @@ priv fn confirm_dialog(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
                     v.describe_live_polite()
                 }
                 if !target.detail.is_empty() { body_text(mut v, "detail", target.detail, t) }
+                if target.kind == "rewind" {
+                    body_text(mut v, "scope", "保留对话、提交和暂存区。已执行的命令不会撤销。", t)
+                }
                 v.row("actions", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                     v.spacer("space", .Fill, .Hug)
                     bloodlineui.action(mut v, "cancel", "取消", t, bloodlineui.Action { kind: .Ghost }, .Confirm { action: .Cancel })

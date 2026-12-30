@@ -79,7 +79,7 @@ priv fn slash_pick(mut s: State, generation: u64, name: str, mut cmds: ui.Cmds<M
             }
         }
         "/rewind" => {
-            control_action(mut s, .ToggleRewindPanel)
+            control_action(mut s, .OpenRewind { turn: 0 })
         }
         "/clear" => {
             let focused = s.note.focused

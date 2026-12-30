@@ -102,12 +102,11 @@ priv enum ControlAction {
     SetPolicyMode { mode: str }
     RevokePolicy
     RefreshPolicy
-    // M10 Double-Esc Rewind Timeline & Per-Turn Undo Cards
+    // File checkpoint review
     RewindEscape
-    ToggleRewindPanel
-    SetRewindMode { mode: str }
-    ToggleRewindDiff { turn: u64 }
-    ExecuteRewind { turn: u64 }
+    OpenRewind { turn: u64 }
+    RefreshCheckpoints
+    ReviewRestore { request: agent.Request }
     // M11 Runner Background Terminal Observer / Stop Panel
     RefreshBgJobs
     StopBgJob { job_id: str }
@@ -294,6 +293,8 @@ priv fn close_composer_popovers(mut s: State) {
     s.controls.running_tasks_open = false
     s.reply_dock.open = false
     s.rewind.open = false
+    s.rewind.selected_turn = 0
+    s.rewind.esc_count = 0
     s.bg_terminals.selected = ""
     close_swarm(mut s.swarm_panel)
 }
@@ -464,7 +465,7 @@ priv fn load_right_pane(mut s: State) {
     if s.book.session.is_empty() { return }
     if s.book.right_pane == "changes" {
         s.controls.right_git_pending = true
-        enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
+        refresh_checkpoints(mut s)
     } else if s.book.right_pane == "activity" {
         for op in ["usage_detail", "bg_jobs", "swarm_list"] {
             enqueue_control_rpc(mut s, agent.Request { op: op.clone(), session: s.book.session.clone() })
@@ -540,10 +541,8 @@ priv fn reset_controls_for_session(mut s: State) {
     s.context_monitor.metrics = providers.ContextMetrics {
         context_window: active_model_spec(s.model_picker).context_window
     }
-    s.rewind.checkpoints.clear()
-    s.rewind.session_refs.clear()
-    s.rewind.selected_turn = 0
-    s.rewind.expanded_diff = false
+    s.rewind = RewindTimelineState {}
+    if s.confirm is .Some(target) && target.kind == "rewind" { s.confirm = .None }
     s.bg_terminals = BgTerminalPanel {}
     s.swarm_panel = SwarmPanelState {}
     s.reply_dock = ReplyDockState {}
@@ -553,6 +552,15 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
     pop_matching_rpc(mut s, req)
     if !req.session.is_empty() && req.session != s.book.session { return }
     if reply.status != "ok" {
+        if req.op == "checkpoints" {
+            s.rewind.error = "无法读取检查点，请刷新后重试。"
+            s.rewind.checkpoints.clear()
+            s.rewind.selected_turn = 0
+        }
+        if req.op == "rewind" {
+            s.notice = if reply.message.is_empty() { "文件恢复未完成，请检查工作区。" } else { reply.message.clone() }
+            refresh_checkpoints(mut s)
+        }
         if req.op == "bg_read" { s.notice = "暂时无法读取后台进程日志。" }
         if req.op == "swarm_cancel" || req.op == "bg_stop" {
             s.notice = "停止请求未成功，请刷新任务状态后重试。"
@@ -769,14 +777,18 @@ priv fn control_rpc_received(mut s: State, req: agent.Request, move reply: agent
         }
         "checkpoints" => {
             if decode_opt<Vec<agent.Checkpoint>>(reply.content) is .Some(cps) {
+                s.rewind.error = ""
                 s.rewind.checkpoints = move cps
+            } else {
+                s.rewind.error = "无法读取检查点，请刷新后重试。"
+                s.rewind.checkpoints.clear()
             }
+            if checkpoint_index(s.rewind, s.rewind.selected_turn).is_none() { s.rewind.selected_turn = 0 }
         }
         "rewind" => {
-            s.controls.status_line = "已完成第 ${req.at} 轮检查点核验与备份"
-            if !s.book.session.is_empty() {
-                enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
-            }
+            confirm_action(mut s, .FilesRestored, std.perf.now_ns())
+            refresh_checkpoints(mut s)
+            if s.book.right_pane == "changes" { s.controls.right_git_pending = true }
         }
         "session_refs" => {
             if decode_opt<Vec<agent.SessionRef>>(reply.content) is .Some(refs) {
@@ -1653,35 +1665,20 @@ priv fn control_action(mut s: State, action: ControlAction) {
             if s.controls.policy_open { s.controls.policy_open = false; s.focus_on_open = true; return }
             if s.controls.running_tasks_open { s.controls.running_tasks_open = false; s.focus_on_open = true; return }
             if s.reply_dock.open { collapse_reply_dock(mut s.reply_dock); s.focus_on_open = true; return }
-            if s.rewind.open { s.rewind.open = false; s.focus_on_open = true; return }
+            if s.rewind.open {
+                let _ = tap_rewind_escape(mut s.rewind, 0)
+                s.focus_on_open = !s.rewind.open
+                return
+            }
             if !s.bg_terminals.selected.is_empty() { s.bg_terminals.selected = ""; s.focus_on_open = true; return }
             if !s.swarm_panel.selected.is_empty() { close_swarm(mut s.swarm_panel); s.focus_on_open = true; return }
-            let now_ms = std.perf.now_ns() / 1_000_000
-            if tap_rewind_escape(mut s.rewind, now_ms) && !s.book.session.is_empty() {
-                enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
-                enqueue_control_rpc(mut s, agent.Request { op: "session_refs", session: s.book.session.clone() })
+            if !s.book.session.is_empty() && s.confirm.is_none() && tap_rewind_escape(mut s.rewind, std.perf.now_ns() / 1_000_000) {
+                open_rewind(mut s, 0)
             }
         }
-        .ToggleRewindPanel => {
-            s.rewind.open = !s.rewind.open
-            if s.rewind.open && !s.book.session.is_empty() {
-                enqueue_control_rpc(mut s, agent.Request { op: "checkpoints", session: s.book.session.clone() })
-                enqueue_control_rpc(mut s, agent.Request { op: "session_refs", session: s.book.session.clone() })
-            }
-        }
-        .SetRewindMode { mode } => { let _ = select_rewind_mode(mut s.rewind, mode) }
-        .ToggleRewindDiff { turn } => {
-            if s.rewind.selected_turn == turn { s.rewind.expanded_diff = !s.rewind.expanded_diff }
-            else { s.rewind.selected_turn = turn; s.rewind.expanded_diff = true }
-        }
-        .ExecuteRewind { turn } => {
-            if !s.book.session.is_empty() && turn > 0 {
-                let id = next_control_id(mut s, "rw")
-                enqueue_control_rpc(mut s, agent.Request {
-                    op: "rewind", id, session: s.book.session.clone(), at: turn, text: s.rewind.mode.clone()
-                })
-            }
-        }
+        .OpenRewind { turn } => open_rewind(mut s, turn)
+        .RefreshCheckpoints => refresh_checkpoints(mut s)
+        .ReviewRestore { request } => review_restore(mut s, request)
         .RefreshBgJobs => {
             if !s.book.session.is_empty() {
                 enqueue_control_rpc(mut s, agent.Request { op: "bg_jobs", session: s.book.session.clone() })

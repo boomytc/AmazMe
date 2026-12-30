@@ -174,41 +174,22 @@ priv fn right_changes_tab(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             }
         }
     }
-    // 2. Per-turn Rewind Checkpoints Card
-    v.col("checkpoints-card", ui.Box { gap: 8.0, pad: ui.Insets.all(12.0), style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
-        v.row("cp-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-            line(mut v, "title", "轮次检查点 (${s.rewind.checkpoints.len()})", t.text, 13.5, true)
-            icon_button(mut v, "open-rewind", .Rewind, "打开回退时间线", t,
-                bloodlineui.Action { kind: .Ghost, height: 26.0 }, control(.ToggleRewindPanel))
-        }
-        if s.rewind.checkpoints.is_empty() {
-            body_text(mut v, "empty", "暂无检查点", t)
-        } else {
-            for ci in 0..s.rewind.checkpoints.len() {
-                if ci > 0 { bloodlineui.divider(mut v, "cp-div:$ci", t, false) }
-                let cp = s.rewind.checkpoints[ci]
-                let paths = agent.collapsed_paths(cp.files.view_of())
-                let expanded = s.rewind.selected_turn == cp.turn && s.rewind.expanded_diff
-                v.col("cp:${cp.turn}", ui.Box { gap: 4.0, pad: ui.Insets.xy(2.0, 4.0) }) { mut v =>
-                    v.row("ops", ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                        line(mut v, "sum", "第 ${cp.turn} 轮：${std.text.join(paths, ", ")}", t.text, 12.0, true)
-                        if !cp.diff_preview.is_empty() {
-                            icon_button(mut v, "diff", if expanded { .Collapse } else { .FileDiff },
-                                if expanded { "收起差异" } else { "预览差异" }, t,
-                                bloodlineui.Action { kind: .Ghost, height: 24.0, selected: expanded },
-                                control(.ToggleRewindDiff { turn: cp.turn }))
-                        }
-                        icon_button(mut v, "undo", .Undo, "撤销本轮", t,
-                            bloodlineui.Action { kind: .Ghost, height: 24.0 },
-                            control(.ExecuteRewind { turn: cp.turn }))
-                    }
-                    if expanded && !cp.diff_preview.is_empty() {
-                        v.text_box("diff-body", short(cp.diff_preview, 220), .Fill, .Hug, v.style(ui.Style {
-                            font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO }
-                            color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
-                        }))
-                    }
-                }
+    if !s.book.session.is_empty() {
+        v.col("checkpoints-card", ui.Box { gap: 6.0, pad: ui.Insets.all(12.0),
+            style: v.style(glass_inner_card_style(s, t, false)) }) { mut v =>
+            v.row("cp-head", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                line(mut v, "title", "文件检查点", t.text, 13.5, true)
+                icon_button(mut v, "refresh", .Refresh, "刷新检查点", t,
+                    bloodlineui.Action { kind: .Ghost, height: 26.0, disabled: control_request_pending(s, "checkpoints", "") },
+                    control(.RefreshCheckpoints))
+            }
+            if !s.rewind.error.is_empty() {
+                body_text(mut v, "error", s.rewind.error, t)
+            } else if s.rewind.checkpoints.is_empty() {
+                let loading = control_request_pending(s, "checkpoints", "")
+                body_text(mut v, "empty", if loading { "正在读取检查点…" } else { "暂无文件检查点" }, t)
+            } else {
+                for cp in s.rewind.checkpoints { checkpoint_row(mut v, t, cp) }
             }
         }
     }
@@ -735,7 +716,7 @@ priv fn all_shortcuts() -> Vec<ShortcutItem> {
         ShortcutItem { category: "chat", title: "新建对话", desc: "在当前项目目录开启新会话", keys: "⌘ N" }
         ShortcutItem { category: "chat", title: "发送消息", desc: "提交当前输入框内容（回车或 ⌘回车）", keys: "⌘ ⏎" }
         ShortcutItem { category: "chat", title: "停止生成", desc: "立即中止当前运行中的助手任务", keys: "⌘ ." }
-        ShortcutItem { category: "chat", title: "打开回退时间线", desc: "快速查看并撤销本会话各轮文件检查点", keys: "Esc × 2" }
+        ShortcutItem { category: "chat", title: "打开回退时间线", desc: "按轮次查看差异并恢复工作区文件", keys: "Esc × 2" }
         ShortcutItem { category: "chat", title: "离线语音输入", desc: "开始或结束本机 16 kHz 语音转写", keys: "⌥ ⇧ V" }
         ShortcutItem { category: "nav", title: "打开项目目录", desc: "调用系统目录选择器切换工作区", keys: "⌘ O" }
         ShortcutItem { category: "nav", title: "收起 / 展开左侧栏", desc: "切换 256pt 左侧会话与项目导航栏", keys: "⌘ \\" }
@@ -1507,6 +1488,10 @@ priv fn details(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, c: agent.Se
         if !c.context_note.is_empty() { body_text(mut v, "context", c.context_note, t) }
         v.row("edit", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             icon_button(mut v, "timeline", .History, "时间线", t, bloodlineui.Action { height: 32.0 }, chat(.Panel { name: "timeline" }))
+            if !c.readonly {
+                icon_button(mut v, "rewind", .Rewind, "回退时间线", t,
+                    bloodlineui.Action { height: 32.0, disabled: !s.online }, control(.OpenRewind { turn: 0 }), "Esc × 2")
+            }
             icon_button(mut v, "pin", .Bookmark, if c.pinned != 0 { "取消置顶" } else { "置顶会话" }, t,
                 bloodlineui.Action { height: 32.0, selected: c.pinned != 0, disabled: blocked(s) || !s.online || c.archived },
                 command(c, if c.pinned != 0 { "unpin" } else { "pin" }))
