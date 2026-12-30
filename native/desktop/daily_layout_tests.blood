@@ -365,3 +365,63 @@ test "switching sidebars rewraps the complete question, answer, and code inside 
         assert !show_qa_index(s, 1120.0) && !right_pane_available(s, 1120.0)
     }
 }
+
+test "composer keeps follow-up controls and the stop button in bounds for wide model labels" {
+    provide { ui.WindowHost } {
+        for width in [1080.0f32, 1098.0f32, 1120.0f32, 824.0f32, 600.0f32, 1240.0f32, 1480.0f32] {
+            let win = ui.Window.open(width, 660.0, "Composer metrics", .Light, .Headless { scale: .Scale1x })
+            defer win.close()
+            let s = seeded_dialogue_chat(agent.Session { id: "controls", folder: "/demo", phase: "generating", run: "r", seq: 2, budget: 4096 })
+            s.book.right_pane = "overview"
+            s.conversation.viewport = width
+            let scene = ui.Scene.open<Msg>(4096, width, 660.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let input = ui.key("root").child("body").child("composer")
+            let controls = input.child("commands")
+            act(mut s, .Typed { value: "继续核对文档" })
+            for custom in [false, true] {
+                if custom {
+                    s.model_picker.catalog.push(providers.ModelSpec {
+                        id: "ext", name: "Long custom model name for reasoning in a crowded workspace 2.1", provider: "openrouter"
+                        fast_eligible: true, thinking_levels: ["off", "medium", "high"]
+                    })
+                    assert pick_model(mut s.model_picker, "openrouter", "ext")
+                    set_thinking_level(mut s.model_picker, "medium")
+                    s.model_picker.fast_mode = true
+                    s.model_picker.zdr_required = true
+                }
+                scene.invalidate()
+                let _ = scene.step_host(s, mut win)
+                assert scene.rect_of(controls.child("goal-toggle")).is_none()
+                assert scene.rect_of(controls.child("attach-image")).is_none()
+                let bar = box(scene, input)
+                let model = box(scene, controls.child("model"))
+                let policy = box(scene, controls.child("policy-pill"))
+                let steer = box(scene, controls.child("steer"))
+                let queue = box(scene, controls.child("queue"))
+                let stop = box(scene, controls.child("start"))
+                let detail = box(scene, controls.child("model").child("detail"))
+                let caret = box(scene, controls.child("model").child("caret"))
+                let label = box(scene, controls.child("model").child("lbl"))
+                assert detail.w > 18.0 && label.w > 25.0 && caret.x + caret.w <= model.x + model.w
+                let policy_name = box(scene, controls.child("policy-pill").child("lbl"))
+                assert steer.w >= 46.0 && queue.w >= 46.0
+                assert policy_name.w + 0.5 >= win.measure_text("确认", 13.5, ui.FACE_MEDIUM, "")
+                let suffix = if custom {
+                    if width == 1080.0 || width == 1098.0 { "中 · ZDR" } else { "· medium · ZDR" }
+                } else { "· off" }
+                assert aligned(detail.w, win.measure_text(suffix, 13.0, ui.FACE_REGULAR, ""))
+                assert model.x + model.w <= policy.x && policy.x + policy.w <= steer.x
+                assert steer.x + steer.w <= queue.x && queue.x + queue.w <= stop.x
+                assert stop.x + stop.w <= bar.x + bar.w - 9.0 && stop.w >= 35.0
+            }
+            s.conversation.plan = .Some(agent.Request { op: "followup", session: "controls", expected: "r" })
+            scene.invalidate()
+            let _ = scene.step_host(s, mut win)
+            assert scene.rect_of(controls.child("queue")).is_none() && scene.rect_of(controls.child("steer")).is_none()
+            let status = box(scene, controls.child("help"))
+            assert status.w >= win.measure_text("等待确认", 12.5, ui.FACE_REGULAR, "") - 1.0
+        }
+    }
+}

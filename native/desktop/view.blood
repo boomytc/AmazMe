@@ -336,23 +336,26 @@ priv fn welcome(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     }
 }
 
+priv const COMPOSER_INSETS: ui.Insets = ui.Insets {
+    left: MESSAGE_INSET - bloodlineui.CONTROL_INSET, right: 10.0, top: COMPOSER_PAD, bottom: COMPOSER_PAD
+}
+
 priv fn composer(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     if s.book.chat && s.conversation.view is .Some(c) && c.readonly {
-        v.row("readonly", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 36.0 } }) { mut v => chat_controls(s, mut v, t) }
+        v.row("readonly", ui.Box { align: .Center, gap: 10.0, h: .Fixed { pt: 36.0 } }) { mut v => chat_controls(s, mut v, t, 10.0) }
         return
     }
     let active = running(s)
     let busy = s.book.pending.is_some()
-    let inset = ui.Insets { left: MESSAGE_INSET - bloodlineui.CONTROL_INSET, right: 10.0, top: COMPOSER_PAD, bottom: COMPOSER_PAD }
     let predict_active = s.book.chat && s.book.intent == "send" && s.note.doc.len() == 0 && !s.input_prediction.suggestion.is_empty()
-    v.col("composer", ui.Box { h: .Fixed { pt: composer_height(s, v.width()) }, pad: inset, gap: bloodlineui.SPACE_XS,
+    v.col("composer", ui.Box { h: .Fixed { pt: composer_height(s, v.width()) }, pad: COMPOSER_INSETS, gap: bloodlineui.SPACE_XS,
         style: v.style(glass_composer_style(s, t, s.note.focused)) }) { mut v =>
         let width = draft_width_for(s, v.width())
         draw_note(s.note, mut v, t, width, if s.book.chat { "对话输入" } else { "检查备注" },
             if s.book.chat { prompt_hint(s.book) } else { "添加检查备注（可选）" }, completing(s), predict_active)
         let gap = if content_width_for(s, v.width()) < 560.0 { bloodlineui.SPACE_XS } else { bloodlineui.SPACE_SM }
         v.row("commands", ui.Box { gap, align: .Center }) { mut v =>
-            if s.book.chat { chat_controls(s, mut v, t) }
+            if s.book.chat { chat_controls(s, mut v, t, gap) }
             else {
                 let hint = if busy {
                     if s.book.pending is .Some(p) && p.command.op == "stop" { "正在确认停止请求" } else { "正在确认检查请求" }

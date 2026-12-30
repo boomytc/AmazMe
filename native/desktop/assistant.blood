@@ -143,9 +143,16 @@ priv fn submit_label(intent: str) -> str {
     }
 }
 
+priv const TRIGGER_FONT: ui.Font = ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM }
+priv const TRIGGER_GAP: f32 = 4.0
+priv const TRIGGER_CARET: f32 = 12.0
+priv const POLICY_ICON: f32 = 13.0
+priv const TRIGGER_PAD: f32 = 8.0
+priv const FAST_ICON: f32 = 12.5
+
 priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label: str, open: bool,
     ink: u32, left_pad: f32, right_pad: f32, t: bloodlineui.Theme, move msg: Msg,
-    leading: Option<icons.Symbol> = .None, fast_bolt: bool = false, detail: str = "")
+    leading: Option<icons.Symbol> = .None, fast_bolt: bool = false, detail: str = "", available: f32 = 0.0)
 {
     let owner = v.scope_id().child(key)
     let st = v.style(ui.Style {
@@ -154,20 +161,24 @@ priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label
         hover_bg: .Some(glass_hover_bg(t)), pressed_bg: .Some(glass_pressed_bg(t))
         focus_for: owner
     })
-    let font = ui.Font { size_pt: 13.5, face: ui.FACE_MEDIUM }
+    let font = TRIGGER_FONT
     let secondary = ui.Font { size_pt: 13.0, face: ui.FACE_REGULAR }
-    let room = content_width_for(s, v.width())
-    let controls = if room < 480.0 { 245.0f32 } else if room < 560.0 { 325.0f32 } else { 350.0f32 }
-    let model_room = std.f32.clamp(room - controls, 96.0, 320.0)
+    let chrome = left_pad + right_pad + TRIGGER_CARET + TRIGGER_GAP + (if fast_bolt { FAST_ICON + TRIGGER_GAP } else { 0.0 })
+    let room = std.f32.min(available - chrome, 320.0)
     let suffix = if detail.is_empty() { "" } else { "· $detail" }
-    let reserve = if suffix.is_empty() { 0.0f32 } else { v.measure_text(suffix, secondary) + 4.0 }
-    let name = if key == "model" { nav_label(mut v, label, model_room - reserve, font) } else { label.clone() }
+    if !suffix.is_empty() && room - v.measure_text(suffix, secondary) < 56.0 {
+        let effort = thinking_label(s.model_picker.selected_thinking)
+        suffix = if detail == "ZDR" { "ZDR" } else if s.model_picker.zdr_required { "$effort · ZDR" } else { "· $effort" }
+        if room - v.measure_text(suffix, secondary) < 41.0 && s.model_picker.zdr_required { suffix = "ZDR" }
+    }
+    let reserve = if suffix.is_empty() { 0.0f32 } else { v.measure_text(suffix, secondary).ceil() + TRIGGER_GAP }
+    let name = if key == "model" { nav_label(mut v, label, room - reserve, font) } else { label.clone() }
     v.row(key, ui.Box {
-        w: .Hug, h: .Fixed { pt: bloodlineui.CONTROL_HEIGHT }, gap: 4.0, align: .Center
+        w: .Hug, h: .Fixed { pt: bloodlineui.CONTROL_HEIGHT }, gap: TRIGGER_GAP, align: .Center
         pad: ui.Insets { left: left_pad, right: right_pad }, style: st
     }) { mut v =>
-        if leading is .Some(sym) { icons.icon(mut v, "lead", sym, 13.0, ink) }
-        if fast_bolt { icons.icon(mut v, "bolt", .Bolt, 12.5, t.accent) }
+        if leading is .Some(sym) { icons.icon(mut v, "lead", sym, POLICY_ICON, ink) }
+        if fast_bolt { icons.icon(mut v, "bolt", .Bolt, FAST_ICON, t.accent) }
         v.text_box("lbl", name, .Hug, .Hug, v.style(ui.Style {
             font, color: .Some(bloodlineui.color(ink)), text_trim: .Cap
         }))
@@ -176,7 +187,7 @@ priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label
                 font: secondary, color: .Some(bloodlineui.color(t.muted)), text_trim: .Cap
             }))
         }
-        icons.icon(mut v, "caret", if open { .ChevronUp } else { .ChevronDown }, 12.0, t.muted)
+        icons.icon(mut v, "caret", if open { .ChevronUp } else { .ChevronDown }, TRIGGER_CARET, t.muted)
         v.decorative()
     }
     v.on_click(move msg)
@@ -184,7 +195,7 @@ priv fn composer_dropdown_trigger(s: State, mut v: ui.View<Msg>, key: str, label
     v.describe(ui.SELECTABLE | (if open { ui.SELECTED } else { 0u8 }), detail)
 }
 
-priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
+priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme, gap: f32) {
     if showing_inbox(s) { inbox_controls(s, mut v, t); return }
     if completing(s) {
         completion_controls(s, mut v, t)
@@ -206,16 +217,40 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
     let active = running(s)
     let pending = blocked(s)
     let in_ime = composing(s.note)
-    let compact_bar = content_width_for(s, v.width()) < 480.0
+    let width = content_width_for(s, v.width())
+    let compact_bar = width < 480.0
     if ordinary && s.conversation.view is .Some(c) && agent.is_paused(c) {
         pause_controls(s, mut v, t, c)
         return
     }
-    // Left controls: Model · Effort (aligned with note left edge) · Policy · Attach (+) · Goal toggle
+    let voice = !compact_bar && voice_available(s)
+    let context = ordinary && !in_ime && ext_enabled(s, "amazme.context-monitor")
+    let detach = ordinary && !in_ime && !active && attached(s) > 0
+    let followup = ordinary && !in_ime && !pending && active && !s.note.doc.text().trim().is_empty() &&
+        s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0
+    let hint = if pending { "等待确认" } else if in_ime { "正在输入" } else { "" }
     if !ordinary {
         icon_button(mut v, "cancel-intent", .Back, "返回对话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
             chat(.Intent { name: "send" }))
     } else {
+        let pol = s.controls.policy_grant
+        let pol_label = if pol.revoked { "已撤销" } else { policy_mode_short(pol.mode) }
+        let archived = s.conversation.view is .Some(c) && c.archived
+        let send_options = !active && !archived && !compact_bar && !in_ime
+        // Count the same controls we draw. Reserve the trailing action and the flexible status slot first.
+        let last = if archived {
+            if s.conversation.panel == "details" { 0.0f32 } else { bloodlineui.action_width(mut v, "恢复会话") }
+        } else { bloodlineui.CONTROL_HEIGHT }
+        let room = width - COMPOSER_INSETS.left - COMPOSER_INSETS.right - last - gap * 2.0
+        if !in_ime {
+            room -= 2.0 * TRIGGER_PAD + POLICY_ICON + TRIGGER_CARET + 2.0 * TRIGGER_GAP + v.measure_text(pol_label, TRIGGER_FONT).ceil() + gap
+        }
+        if send_options { room -= 2.0 * (bloodlineui.CONTROL_HEIGHT + gap) }
+        for show in [voice, context, in_ime, detach] {
+            if show { room -= bloodlineui.CONTROL_HEIGHT + gap }
+        }
+        if followup { room -= bloodlineui.action_width(mut v, "插话") + bloodlineui.action_width(mut v, "排队") + gap * 2.0 }
+        if !hint.is_empty() { room -= v.measure_text(hint, ui.Font { size_pt: 12.5 }).ceil() }
         let model_ready = !picker_unconfigured(s)
         let spec = active_model_spec(s.model_picker)
         let model_lbl = if model_ready { spec.name.clone() } else { "选择模型" }
@@ -224,24 +259,21 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             if effort.is_empty() { "ZDR" } else { "$effort · ZDR" }
         } else { effort.clone() }
         composer_dropdown_trigger(s, mut v, "model", model_lbl, s.model_picker.open,
-            if model_ready { t.text } else { t.warning }, bloodlineui.CONTROL_INSET, 8.0, t, control(.ToggleModelPicker),
-            .None, model_ready && s.model_picker.fast_mode && spec.fast_eligible, detail)
-        hint_for(mut v, if model_ready { "$model_lbl · 思考强度 ${thinking_label(s.model_picker.selected_thinking)}" } else { "选择模型" }, t, "model")
+            if model_ready { t.text } else { t.warning }, bloodlineui.CONTROL_INSET, TRIGGER_PAD, t, control(.ToggleModelPicker),
+            .None, model_ready && s.model_picker.fast_mode && spec.fast_eligible, detail, room)
+        let info = if effort.is_empty() { model_lbl.clone() } else { "$model_lbl · 思考强度 ${thinking_label(effort)}" }
+        hint_for(mut v, if model_ready && s.model_picker.zdr_required { "$info · ZDR" } else { info.clone() }, t, "model")
         if !in_ime {
-            let pol = s.controls.policy_grant
             let pol_ink = if pol.revoked { t.warning }
                 else if pol.mode == "workspace_auto" { t.success }
                 else if pol.mode == "isolated_auto" { t.accent }
                 else { t.text }
-            let pol_label = if pol.revoked { "已撤销" } else { policy_mode_short(pol.mode) }
             composer_dropdown_trigger(s, mut v, "policy-pill", pol_label, s.controls.policy_open, pol_ink,
-                8.0, 8.0, t, control(.TogglePolicyPopover), .Some(.Shield), false)
+                TRIGGER_PAD, TRIGGER_PAD, t, control(.TogglePolicyPopover), .Some(.Shield), false)
             hint_for(mut v, "权限模式：${policy_mode_label(pol.mode)} — 点击切换", t, "policy-pill")
-            if !active && !compact_bar {
+            if send_options {
                 icon_button(mut v, "attach-image", .Plus, "附带图片", t,
                     bloodlineui.Action { kind: .Ghost, disabled: pending }, control(.PickImage))
-            }
-            if !compact_bar {
                 let goal_on = s.book.goal_mode
                 icon_button(mut v, "goal-toggle", .Target, if goal_on { "目标验证：已开启" } else { "目标验证模式" }, t,
                     bloodlineui.Action { kind: .Ghost, selected: goal_on, disabled: pending }, chat(.ToggleGoalMode),
@@ -249,29 +281,27 @@ priv fn chat_controls(s: State, mut v: ui.View<Msg>, t: bloodlineui.Theme) {
             }
         }
     }
-    let hint = if pending { "等待确认" } else if in_ime { "正在输入" }
-        else { "" }
     if hint.is_empty() { v.spacer("help", .Fill, .Hug) }
     else {
         line(mut v, "help", hint, t.muted, 12.5, false)
         v.describe_live_polite()
     }
     // Right controls: Voice (idle) · Context Ring · Send / Stop
-    if !compact_bar && voice_available(s) {
+    if voice {
         icon_button(mut v, "voice-btn", .Mic, "离线语音输入", t,
             bloodlineui.Action { kind: .Ghost }, control(.ToggleVoice), "⌥⇧V")
     }
-    if ordinary && !in_ime && ext_enabled(s, "amazme.context-monitor") {
+    if context {
         context_ring_trigger(s.context_monitor, mut v, t)
     }
     if in_ime {
         icon_button(mut v, "cancel", .Close, "取消拼写", t, bloodlineui.Action { kind: .Ghost }, Msg.CancelMark)
-    } else if ordinary && !active && attached(s) > 0 {
+    } else if detach {
         detach_action(s, mut v, t)
-    } else if active && s.conversation.view is .Some(c) && c.pause_id.is_empty() && c.run != c.plan && c.budget > 0 && s.note.doc.len() > 0 && ordinary {
-        bloodlineui.action(mut v, "steer", "插话", t, bloodlineui.Action { kind: .Ghost, disabled: pending },
+    } else if followup && s.conversation.view is .Some(c) {
+        bloodlineui.action(mut v, "steer", "插话", t, bloodlineui.Action { kind: .Ghost },
             chat(.Queue { run: c.run.clone(), steer: true }))
-        bloodlineui.action(mut v, "queue", "排队", t, bloodlineui.Action { disabled: pending },
+        bloodlineui.action(mut v, "queue", "排队", t, bloodlineui.Action {},
             chat(.Queue { run: c.run.clone(), steer: false }))
     }
     if s.conversation.view is .Some(c) && c.archived {
